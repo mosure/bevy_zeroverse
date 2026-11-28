@@ -38,6 +38,7 @@ struct Job {
     lens: LensCamera,
     gt: Option<crate::render::ground_truth::GroundTruthCamera>,
     active: bool,
+    sources_ready: bool,
     request: u64,
     mode: u32,
     world: Mat4,
@@ -45,7 +46,10 @@ struct Job {
     preview: [f32; 4],
 }
 #[derive(Resource, Default)]
-struct Jobs(Vec<Job>);
+pub(crate) struct LensJobs {
+    views: Vec<Job>,
+    pub(crate) ready: bool,
+}
 #[derive(Resource, Default)]
 struct State {
     pipeline: Option<(CachedRenderPipelineId, BindGroupLayout)>,
@@ -65,9 +69,14 @@ pub(super) fn install(app: &mut App) {
     let Some(render) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
-    render.init_resource::<State>().init_resource::<Jobs>();
+    render.init_resource::<State>().init_resource::<LensJobs>();
     render.add_systems(ExtractSchedule, extract);
-    render.add_systems(Render, prepare.in_set(RenderSystems::PrepareResources));
+    render.add_systems(
+        Render,
+        (prepare, check_sources)
+            .chain()
+            .in_set(RenderSystems::PrepareResources),
+    );
     render.add_systems(
         RenderGraph,
         resolve
@@ -80,7 +89,7 @@ pub(super) fn install(app: &mut App) {
 }
 #[allow(clippy::type_complexity)]
 fn extract(
-    mut jobs: ResMut<Jobs>,
+    mut jobs: ResMut<LensJobs>,
     mode: Extract<Res<crate::render::RenderMode>>,
     config: Extract<Res<crate::app::BevyZeroverseConfig>>,
     bounds: Extract<Query<&crate::scene::SceneAabb>>,
@@ -98,9 +107,9 @@ fn extract(
     >,
 ) {
     use crate::render::RenderMode::*;
-    jobs.0.clear();
+    jobs.views.clear();
     for (lens, camera, transform, copier, gt, preview_aa) in &cameras {
-        jobs.0.push(Job {
+        jobs.views.push(Job {
             lens: lens.clone(),
             world: transform.to_matrix(),
             bounds: bounds
@@ -118,6 +127,7 @@ fn extract(
                 camera.is_active,
                 copier,
             ),
+            sources_ready: false,
             request: copier.map_or(0, |c| c.requested_id()),
             mode: match **mode {
                 Color => 0,
@@ -132,14 +142,14 @@ fn extract(
     }
 }
 fn prepare(
-    jobs: Res<Jobs>,
+    jobs: Res<LensJobs>,
     mut state: ResMut<State>,
     images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
 ) {
-    if jobs.0.is_empty() {
+    if jobs.views.is_empty() {
         state.bindings.clear();
         return;
     }
@@ -188,7 +198,7 @@ fn prepare(
         });
         state.pipeline = Some((id, cache.get_bind_group_layout(&layout)));
     }
-    for job in &jobs.0 {
+    for job in &jobs.views {
         if let Some(binding) = state.bindings.get_mut(&job.lens.output.id()) {
             binding.present = true;
         }
@@ -350,9 +360,9 @@ fn semantic_colors() -> &'static [[f32; 4]; 128] {
     })
 }
 
-fn resolve(
-    world: &World,
-    mut context: RenderContext,
+fn check_sources(
+    mut jobs: ResMut<LensJobs>,
+    state: Res<State>,
     mut face_poses: Local<FacePoses>,
     cameras: Query<(
         &bevy::render::camera::ExtractedCamera,
@@ -360,6 +370,47 @@ fn resolve(
         &bevy::render::view::ViewTarget,
     )>,
 ) {
+    // At small rig sizes a direct scan costs less than constructing the index.
+    // Count only active optical resolves, including in mixed projection rigs.
+    let indexed = jobs
+        .views
+        .iter()
+        .filter(|job| job.active && job.mode == 0)
+        .nth(8)
+        .is_some();
+    if indexed {
+        face_poses.rebuild(cameras.iter().filter_map(|(camera, view, _)| {
+            let Some(bevy::camera::NormalizedRenderTarget::Image(image)) = &camera.target else {
+                return None;
+            };
+            Some((image.handle.id(), view.world_from_view.to_matrix()))
+        }));
+    }
+    let source_matches = |id, expected| {
+        if indexed {
+            return face_poses.matches(id, expected);
+        }
+        cameras.iter().any(|(camera, view, _)| {
+            let Some(bevy::camera::NormalizedRenderTarget::Image(target)) = &camera.target else {
+                return false;
+            };
+            target.handle.id() == id && view.world_from_view.to_matrix().abs_diff_eq(expected, 1e-5)
+        })
+    };
+    let mut ready = true;
+    for job in jobs
+        .views
+        .iter_mut()
+        .filter(|job| job.active && job.mode == 0)
+    {
+        job.sources_ready = state.bindings.contains_key(&job.lens.output.id())
+            && face_poses::ready(&job.lens.faces, job.world, orientations(), source_matches);
+        ready &= job.sources_ready;
+    }
+    jobs.ready = ready;
+}
+
+fn resolve(world: &World, mut context: RenderContext) {
     #[cfg(not(target_arch = "wasm32"))]
     if crate::sample::render_settling::defer_camera_render(world) {
         return;
@@ -376,24 +427,9 @@ fn resolve(
         return;
     };
     let images = world.resource::<RenderAssets<GpuImage>>();
-    let jobs = &world.resource::<Jobs>().0;
-    // At small rig sizes a direct scan costs less than constructing the index.
-    // Count only active optical resolves, including in mixed projection rigs.
-    let indexed = jobs
-        .iter()
-        .filter(|job| job.active && job.mode == 0)
-        .nth(8)
-        .is_some();
-    if indexed {
-        face_poses.rebuild(cameras.iter().filter_map(|(camera, view, _)| {
-            let Some(bevy::camera::NormalizedRenderTarget::Image(image)) = &camera.target else {
-                return None;
-            };
-            Some((image.handle.id(), view.world_from_view.to_matrix()))
-        }));
-    }
+    let jobs = &world.resource::<LensJobs>().views;
     for job in jobs {
-        if !job.active {
+        if !job.active || (job.mode == 0 && !job.sources_ready) {
             continue;
         }
         // Co-visibility has its own shared-palette preview. Numeric flow is
@@ -406,27 +442,6 @@ fn resolve(
             {
                 job.lens.completed.store(job.request, Ordering::Release);
             }
-            continue;
-        }
-        // All source faces must belong to this exact logical pose and frame.
-        // A newly extracted logical camera cannot release incomplete cube faces.
-        if job.mode == 0
-            && !face_poses::ready(
-                &job.lens.faces,
-                job.world,
-                orientations(),
-                |id, expected| {
-                    if indexed {
-                        face_poses.matches(id, expected)
-                    } else {
-                        cameras.iter().any(|(camera, view, _)| {
-                    matches!(&camera.target, Some(bevy::camera::NormalizedRenderTarget::Image(image)) if image.handle.id() == id)
-                        && view.world_from_view.to_matrix().abs_diff_eq(expected, 1e-5)
-                })
-                    }
-                },
-            )
-        {
             continue;
         }
         if job.mode != 0

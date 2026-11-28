@@ -637,6 +637,7 @@ pub mod image_copy {
             render_app.add_systems(
                 RenderGraph,
                 readiness::update
+                    .run_if(copy_requested)
                     .after(bevy::core_pipeline::schedule::camera_driver)
                     .before(ImageCopyLabel)
                     .in_set(RenderGraphSystems::Render),
@@ -649,6 +650,7 @@ pub mod image_copy {
             );
             render_app.add_systems(ExtractSchedule, image_copy_extract);
             let copy = copy_images
+                .run_if(copy_requested)
                 .after(bevy::core_pipeline::schedule::camera_driver)
                 .after(crate::render::ssaa::SsaaResolveLabel)
                 .after(crate::camera::lens::LensResolveLabel)
@@ -747,6 +749,15 @@ pub mod image_copy {
         false
     }
 
+    // Cleanup publishes readiness even while the generator is idle. Only a
+    // pending copy also needs the post-draw asset/pipeline check.
+    fn copy_requested(copiers: Res<ImageCopiers>) -> bool {
+        copiers.0.iter().any(|view| {
+            let id = view.copier.requested_id();
+            id != 0 && id != view.copier.submitted_id()
+        })
+    }
+
     fn copy_images(world: &World, mut context: RenderContext) {
         let copiers = world.resource::<ImageCopiers>();
         let images = world.resource::<RenderAssets<GpuImage>>();
@@ -758,6 +769,10 @@ pub mod image_copy {
         // error before any lens, SSAA or all-views readiness gate can mask it.
         #[cfg(not(target_arch = "wasm32"))]
         if copiers.0.iter().any(propagate_annotation_failure) {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::sample::render_settling::defer_capture_copy(world) {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
