@@ -124,7 +124,8 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = ZeroverseSceneType::SemanticRoom)]
     scene_type: ZeroverseSceneType,
 
-    /// Indoor room program; mixed (alias all) samples every supported program uniformly.
+    /// Choose an indoor room program. Mixed (alias all) samples every program
+    /// with a preference for open offices, conference rooms and coworking spaces.
     #[arg(long, value_enum, default_value_t = IndoorLayout::Mixed)]
     indoor_layout: IndoorLayout,
 

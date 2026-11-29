@@ -194,6 +194,7 @@ fn alternate_reference(
         ][attempt % 8];
         let end = origin + direction * length;
         let mut camera = IndoorCamera {
+            output_extent: None,
             roll_radians: 0.,
             ceiling_mount: None,
             fisheye: None,
@@ -478,6 +479,7 @@ pub(super) fn complete(
                             let direction = [optical, -optical, Vec3::Y][mode - 1];
                             let end = origin + direction * length;
                             IndoorCamera {
+                                output_extent: None,
                                 roll_radians: 0.,
                                 ceiling_mount: None,
                                 fisheye: None,
@@ -548,6 +550,7 @@ pub(super) fn complete(
                         let end = origin + direction * length;
                         let aim = content[index % content.len()];
                         IndoorCamera {
+                            output_extent: None,
                             roll_radians: 0.,
                             ceiling_mount: None,
                             fisheye: None,
@@ -733,7 +736,7 @@ pub(super) fn complete(
                     // its seeded lens before every coverage/overlap decision.
                     scene
                         .camera_settings
-                        .bind_room_roll(scene.seed, camera_index, &mut camera);
+                        .bind_room_slot(scene.seed, camera_index, &mut camera);
                     camera.fisheye = scene
                         .camera_settings
                         .lenses

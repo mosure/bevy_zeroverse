@@ -7,7 +7,7 @@ use super::super::{
     metrics_sort::NumericCollector,
     objects::{equipment, seating},
 };
-use bevy::math::Vec3Swizzles;
+use bevy::math::{Vec2, Vec3Swizzles};
 use std::{collections::BTreeMap, io};
 
 mod drinkware;
@@ -1219,7 +1219,8 @@ pub(super) fn record_object(
         )?;
     }
     if o.kind == ObjectKind::Chair && o.variant >= 10 {
-        let chair = super::super::objects::chairs::TeachingSeat::sample(o);
+        let chair =
+            super::super::objects::chairs::TeachingSeat::sample_at(o, scene.generator_version);
         category(categories, "teaching_seat_family", chair.family);
         numeric.push("teaching_seat_depth_m", chair.seat_depth as f64)?;
         if let Some(tablet) = chair.tablet {
@@ -2080,7 +2081,7 @@ pub(super) fn record_object(
         }
     }
     if o.kind == ObjectKind::Phone {
-        let p = super::super::clutter::tabletop::phone::parameters(o);
+        let p = super::super::clutter::tabletop::phone::parameters_at(o, scene.generator_version);
         category(categories, "phone_case", p.case);
         category(categories, "phone_shell", format!("{:?}", p.shell));
         category(categories, "phone_face_up", p.face_up);
@@ -2110,25 +2111,53 @@ pub(super) fn record_object(
             )?;
             numeric.push("phone_screen_width_m", p.screen_span.x as f64)?;
             numeric.push("phone_screen_length_m", p.screen_span.y as f64)?;
-        } else {
+        } else if let Some(camera) = &p.rear {
             category(
                 categories,
                 "phone_flash_location",
-                match p.rear_flash {
+                match camera.rear_flash {
                     Some(f) if f.on_island => "island",
                     Some(_) => "back_cover",
                     None => "absent",
                 },
             );
-            category(categories, "phone_glazed_camera_island", p.glazed_island);
-            category(categories, "phone_camera_layout", p.camera_layout);
-            category(categories, "phone_lens_count", p.lens_count);
+            category(
+                categories,
+                "phone_camera_layout",
+                u8::from(camera.camera_layout),
+            );
+            category(categories, "phone_lens_count", camera.lens_count);
             category(categories, "phone_back", format!("{:?}", p.back));
-            numeric.push("phone_lens_radius_m", p.lens_radius as f64)?;
-            for radius in &p.lens_radii[..p.lens_count] {
+            numeric.push("phone_lens_radius_m", camera.lens_radius as f64)?;
+            for radius in &camera.lens_radii[..camera.lens_count] {
                 numeric.push("phone_individual_lens_radius_m", f64::from(*radius))?;
             }
-            numeric.push("phone_camera_island_width_m", p.island_span.x as f64)?;
+            if camera.has_island() {
+                category(
+                    categories,
+                    "phone_glazed_camera_island",
+                    camera.glazed_island,
+                );
+                numeric.push("phone_camera_island_width_m", camera.island_span.x as f64)?;
+            }
+            let centroid = camera.lens_centers[..camera.lens_count]
+                .iter()
+                .copied()
+                .sum::<Vec2>()
+                / camera.lens_count as f32;
+            numeric.push(
+                "phone_rear_optics_x_fraction",
+                (centroid.x / p.span.x) as f64,
+            )?;
+            numeric.push(
+                "phone_rear_optics_z_fraction",
+                (centroid.y / p.span.y) as f64,
+            )?;
+            category(
+                categories,
+                "phone_folded_telephoto_window",
+                camera.folded_window.is_some(),
+            );
         }
     }
     if o.kind == ObjectKind::Whiteboard {
@@ -2238,6 +2267,65 @@ pub(super) fn record_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handset_metrics_count_installed_optics_at_the_manifest_version() {
+        use super::super::super::{clutter::tabletop::phone, objects::audit};
+        let directory = tempfile::tempdir().unwrap();
+        let mut scene = IndoorManifest::generate_with_humans(
+            0,
+            super::super::IndoorLayout::Conference,
+            0.65,
+            0,
+            0.,
+        )
+        .unwrap();
+        for version in [phone::REAR_MODULE_VERSION - 1, phone::REAR_MODULE_VERSION] {
+            scene.generator_version = version;
+            let mut categories = Categories::new();
+            let mut numeric = NumericCollector::new(directory.path()).unwrap();
+            let mut centers = Vec::new();
+            let mut islands = 0;
+            let mut lenses = 0;
+            let mut folded = 0;
+            for seed in 0..256 {
+                let o = audit::fixture(ObjectKind::Phone, seed);
+                record_object(&scene, &o, &mut categories, &mut numeric).unwrap();
+                let p = phone::parameters_at(&o, version);
+                if let Some(c) = p.rear {
+                    let x = c.lens_centers[..c.lens_count]
+                        .iter()
+                        .map(|at| at.x)
+                        .sum::<f32>()
+                        / c.lens_count as f32;
+                    centers.push(f64::from(x / p.span.x));
+                    islands += usize::from(c.has_island());
+                    lenses += c.lens_count;
+                    folded += usize::from(c.folded_window.is_some());
+                }
+            }
+            let stats = numeric.finish().unwrap();
+            assert_eq!(stats["phone_rear_optics_x_fraction"].count, centers.len());
+            assert!(
+                (stats["phone_rear_optics_x_fraction"].mean
+                    - centers.iter().sum::<f64>() / centers.len() as f64)
+                    .abs()
+                    < 1e-9
+            );
+            assert_eq!(stats["phone_camera_island_width_m"].count, islands);
+            assert_eq!(stats["phone_individual_lens_radius_m"].count, lenses);
+            assert_eq!(
+                categories["phone_folded_telephoto_window"]
+                    .get("true")
+                    .copied()
+                    .unwrap_or_default(),
+                folded
+            );
+            assert_eq!(
+                islands < centers.len() && folded > 0,
+                version >= phone::REAR_MODULE_VERSION
+            );
+        }
+    }
     #[test]
     fn bookcase_metrics_follow_installed_bays_and_versioned_supports() {
         use super::super::super::objects::{audit, storage::bookcase};

@@ -35,7 +35,20 @@ fn doors_cover_mechanisms_states_hardware_and_materials() {
             };
             let mut a = Assembly::default();
             d.build(&mut a, true);
+            let colliders = d.obstacles();
             for ((_, label), g) in a.parts {
+                if mechanism != DoorMechanism::Revolving && label.starts_with("door_frame#") {
+                    for &v in &g.positions {
+                        let p = Vec3::from_array(v);
+                        assert!(
+                            colliders.iter().any(|(lo, hi)| {
+                                p.cmpge(*lo - Vec3::splat(1e-5)).all()
+                                    && p.cmple(*hi + Vec3::splat(1e-5)).all()
+                            }),
+                            "{mechanism:?}/{seed}: unreserved lining or stop at {p:?}"
+                        );
+                    }
+                }
                 assert!(crate::render::semantic::SemanticLabel::from_label(
                     label.split('#').next().unwrap()
                 )
@@ -53,7 +66,6 @@ fn doors_cover_mechanisms_states_hardware_and_materials() {
                     );
                 }
             }
-            let colliders = d.obstacles();
             for leaf in d.leaves() {
                 for x in [-0.49, 0., 0.49] {
                     let point = leaf.transform.transform_point(Vec3::X * leaf.size.x * x);

@@ -195,39 +195,53 @@ pub(super) fn roots(
 ) -> Vec<Root> {
     let style = HairStyle::from_id(h.hairstyle).unwrap();
     let count = if style == HairStyle::TwinBraids { 2 } else { 1 };
+    let tie = groom.program.tie;
     let height = if style == HairStyle::HighPonytail {
-        0.76
+        tie.map_or(0.76, |_| 0.635 + 0.30 * groom.program.tie_height)
     } else {
         groom.program.tie_height
     };
     (0..count)
         .filter_map(|i| {
             let side = if count == 2 { i as f32 * 2. - 1. } else { 0. };
-            let target = groom.centre
-                + Vec3::new(
-                    side * groom.size.x * 0.30,
-                    groom.size.y * (height - 0.5),
-                    groom.size.z * 0.5,
-                );
-            scalp
-                .iter()
-                .filter(|&&(p, _)| {
-                    p.z > groom.centre.z
-                        && groom.sample(p).1 > 0.022
-                        && (side == 0. || (p.x - groom.centre.x) * side > 0.)
-                })
-                .min_by(|(a, _), (b, _)| {
-                    a.distance_squared(target)
-                        .total_cmp(&b.distance_squared(target))
-                })
-                .map(|&(p, normal)| Root {
-                    // Bury the gathered base slightly in the rendered cap.
-                    // Height is a world-metre offset; the rest mesh is scaled.
-                    point: p + normal * (groom.sample(p).0 - 0.003) / scale,
-                    normal,
-                })
+            let offset = tie.map_or(side * 0.30, |t| {
+                if count == 2 {
+                    t.offset.clamp(-0.025, 0.025) + side * t.twin_half_span
+                } else {
+                    t.offset
+                }
+            });
+            let rise = tie.map_or(0., |t| side * t.twin_rise);
+            let target = groom.centre + groom.size * Vec3::new(offset, height + rise - 0.5, 0.5);
+            // Only evaluate the hairline whenever a vertex could displace the
+            // current closest covered root. Fibre UVs and bulk are needed once.
+            let mut nearest = f32::INFINITY;
+            let mut source = None;
+            for &(p, normal) in scalp {
+                if p.z <= groom.centre.z || (side != 0. && (p.x - groom.centre.x) * side <= 0.) {
+                    continue;
+                }
+                let distance = p.distance_squared(target);
+                if distance < nearest && groom.hairline_field(p) > 0.022 {
+                    nearest = distance;
+                    source = Some((p, normal));
+                }
+            }
+            source.map(|(p, normal)| Root {
+                // Bury the gathered base slightly in the rendered cap.
+                // Height is a world-metre offset; the rest mesh is scaled.
+                point: p + normal * (groom.sample(p).0 - 0.003) / scale,
+                normal,
+            })
         })
         .collect()
+}
+
+/// A three-strand plait alternates over and under at each crossing. At the
+/// side-to-centre half-turn the same strand has crossed the other two.
+fn plait_course(angle: f32) -> Vec3 {
+    let (sin, cos) = angle.sin_cos();
+    Vec3::new(1.08 * sin, 0., 0.76 * 2. * sin * cos)
 }
 
 pub(super) fn tied(h: &IndoorHuman, groom: &Groom, roots: &[Root], g: &mut Geometry) {
@@ -268,39 +282,73 @@ pub(super) fn tied(h: &IndoorHuman, groom: &Groom, roots: &[Root], g: &mut Geome
     }
     for root in roots {
         let start = root.point;
+        let braided = matches!(style, HairStyle::Braid | HairStyle::TwinBraids);
+        let plait = program.tie.filter(|_| braided);
+        let splay = if style == HairStyle::TwinBraids && plait.is_some() {
+            (start.x - groom.centre.x).signum() * width
+        } else {
+            0.
+        };
         let axis = |t: f32| {
+            let fall = (PI * t * 0.75).sin();
             start
                 + Vec3::new(
-                    program.sweep * 0.038 * t * t,
+                    program.sweep * 0.038 * t * t + splay * fall,
                     -length * t
                         + if style == HairStyle::HighPonytail {
                             0.065 * (PI * t).sin()
                         } else {
                             0.
                         },
-                    (0.06 + width) * (PI * t * 0.75).sin(),
+                    (0.06 + width) * fall,
                 )
         };
-        let braided = matches!(style, HairStyle::Braid | HairStyle::TwinBraids);
         let strands = if braided { 3 } else { 7 };
+        let turns = plait.map_or(length / 0.07, |tie| length / (2. * tie.braid_pitch_m));
+        let steps = if plait.is_some() {
+            (turns * 16.).ceil().clamp(26., 120.) as u32
+        } else if braided {
+            72
+        } else {
+            40
+        };
+        let strand_width = if plait.is_some() {
+            0.46
+        } else if braided {
+            0.48
+        } else {
+            0.33
+        };
+        // Gather the three centres a little faster than the tufts taper, so
+        // their tips still meet. Free ponytail locks retain their spread.
+        let taper = if plait.is_some() { 0.73 } else { 0.65 };
         for k in 0..strands {
             let phase = k as f32 * TAU / strands as f32;
             tube(
                 g,
-                if braided { 72 } else { 40 },
+                steps,
                 10,
-                width * if braided { 0.48 } else { 0.33 },
+                width * strand_width,
                 |t| {
                     let a = phase
                         + if braided {
-                            t * length / 0.07 * TAU
+                            if plait.is_some() {
+                                t * turns * TAU
+                            } else {
+                                t * length / 0.07 * TAU
+                            }
                         } else {
                             t * groom.curl * TAU * 0.65
                         };
                     let gather = (t * length / 0.045).clamp(0., 1.);
                     let gather = gather * gather * (3. - 2. * gather);
-                    let radius = width * (0.18 + 0.46 * gather) * (1. - 0.65 * t.powf(1.4));
-                    axis(t) + Vec3::new(a.sin(), 0., a.cos()) * radius
+                    let radius = width * (0.18 + 0.46 * gather) * (1. - taper * t.powf(1.4));
+                    let section = if plait.is_some() {
+                        plait_course(a)
+                    } else {
+                        Vec3::new(a.sin(), 0., a.cos())
+                    };
+                    axis(t) + section * radius
                 },
                 |t| 0.95 - 0.73 * t.powf(2.4),
                 k as f32 * 0.009,
@@ -449,6 +497,23 @@ mod tests {
     }
 
     #[test]
+    fn plait_crossings_alternate_and_the_strands_remain_separate() {
+        for (step, degrees) in [30., 150., 210., 330.].into_iter().enumerate() {
+            let theta = degrees * PI / 180.;
+            let a = plait_course(theta);
+            let phase = if step % 2 == 0 {
+                TAU / 3.
+            } else {
+                2. * TAU / 3.
+            };
+            let b = plait_course(theta + phase);
+            assert!((a.x - b.x).abs() < 1e-5);
+            assert!((1.20..1.38).contains(&(a.z - b.z).abs()));
+            assert_eq!(a.z > b.z, step % 2 == 0);
+        }
+    }
+
+    #[test]
     fn tied_roots_stay_on_individual_scalp_sides_at_extreme_tie_heights() {
         let mut h = sample_person(
             31,
@@ -485,6 +550,9 @@ mod tests {
                 HairStyle::HighPonytail,
             ] {
                 h.hairstyle = style as u8;
+                h.appearance.as_mut().unwrap().hair_program.tie =
+                    super::super::HairTie::sample(91, style);
+                let mut heights = Vec::new();
                 for height in [0., 0.18, 0.5, 0.78, 1.] {
                     h.appearance.as_mut().unwrap().hair_program.tie_height = height;
                     let groom = Groom::new(&h, centre - size * 0.5, centre + size * 0.5);
@@ -498,6 +566,9 @@ mod tests {
                             assert!(roots[0].point.x < centre.x && roots[1].point.x > centre.x);
                             assert!(roots[0].point.distance(roots[1].point) > size.x * 0.2);
                         }
+                        if scale == 0.8 {
+                            heights.push(roots[0].point.y);
+                        }
                         for root in roots {
                             let distance = scalp
                                 .iter()
@@ -510,6 +581,18 @@ mod tests {
                             );
                         }
                     }
+                }
+                if style == HairStyle::HighPonytail {
+                    assert!(heights[4] - heights[0] > 0.018, "{heights:?}");
+                    assert!(heights.windows(2).all(|p| p[1] + 0.001 >= p[0]));
+                    h.appearance.as_mut().unwrap().hair_program.tie = None;
+                    let legacy_root = |h: &IndoorHuman| {
+                        let groom = Groom::new(h, centre - size * 0.5, centre + size * 0.5);
+                        roots(h, &groom, &scalp, 1.)[0].point
+                    };
+                    let upper = legacy_root(&h);
+                    h.appearance.as_mut().unwrap().hair_program.tie_height = 0.;
+                    assert_eq!(upper, legacy_root(&h));
                 }
             }
         }

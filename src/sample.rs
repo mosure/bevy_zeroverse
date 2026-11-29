@@ -73,6 +73,12 @@ pub struct View {
     pub time: f32,
 }
 
+impl View {
+    pub fn image_size(&self, legacy: [u32; 2]) -> [u32; 2] {
+        self.calibration.as_ref().map_or(legacy, |c| c.image_size)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ObjectObbSample {
     /// Indoor manifest instance ID; absent for legacy untracked identities.
@@ -1080,14 +1086,15 @@ pub fn sample_stream(
                 });
                 view.near = lens.map_or(perspective.near, |l| l.near);
                 view.far = lens.map_or(perspective.far, |l| l.far);
+                let size = indoor
+                    .as_ref()
+                    .and_then(|s| s.cameras.get(i))
+                    .and_then(|c| c.output_extent)
+                    .map_or([args.width as u32, args.height as u32], |e| e.size());
                 view.calibration = lens.map(|l| l.calibration.clone()).or_else(|| {
                     Some(
-                        crate::camera::pinhole::calibration(
-                            projection,
-                            args.width as u32,
-                            args.height as u32,
-                        )
-                        .expect("validated capture projection"),
+                        crate::camera::pinhole::calibration(projection, size[0], size[1])
+                            .expect("validated capture projection"),
                     )
                 });
 
@@ -1168,6 +1175,7 @@ pub fn sample_stream(
             if float32_geometry {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
+                    let size = view.image_size([args.width as u32, args.height as u32]);
                     let mut planes = packet.planes;
                     if requested_modes.contains(&RenderMode::CoVisibility) {
                         let Some(plane) = planes.pop() else {
@@ -1177,7 +1185,7 @@ pub fn sample_stream(
                         };
                         if let Err(error) = crate::render::co_visibility::validate_plane(
                             &plane,
-                            args.width as usize * args.height as usize,
+                            size[0] as usize * size[1] as usize,
                             camera_count,
                             i,
                         ) {
@@ -1206,13 +1214,9 @@ pub fn sample_stream(
                         }
                         if state.step > 0 {
                             let previous = &mut buffered_sample.views[view_idx - camera_count];
-                            if let Err(message) = unpack_flow(
-                                previous,
-                                flow,
-                                &requested_modes,
-                                args.width as u32,
-                                args.height as u32,
-                            ) {
+                            if let Err(message) =
+                                unpack_flow(previous, flow, &requested_modes, size[0], size[1])
+                            {
                                 failure.0 = Some(message);
                                 state.enabled = false;
                                 return;
@@ -1364,7 +1368,25 @@ pub fn sample_stream(
     }));
     let human_pose_steps = std::mem::take(&mut buffered_sample.human_pose_steps);
     let views = std::mem::take(&mut buffered_sample.views);
-    let ssaa_factor = if args.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor {
+    let native_factors = indoor
+        .as_ref()
+        .filter(|m| m.cameras.iter().any(|c| c.output_extent.is_some()))
+        .map(|_| {
+            let mut factors = vec![1; camera_count];
+            for (_, index, _, _, _, _, ssaa) in &cameras {
+                if let Some(factor) = index.and_then(|id| factors.get_mut(id.0)) {
+                    *factor = ssaa.map_or(1, |s| s.factor);
+                }
+            }
+            factors
+        });
+    let ssaa_factor = if let Some(factors) = &native_factors {
+        factors
+            .first()
+            .copied()
+            .filter(|first| factors.iter().all(|v| v == first))
+            .unwrap_or(1)
+    } else if args.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor {
         cameras
             .iter()
             .next()
@@ -1451,6 +1473,27 @@ pub fn sample_stream(
         human_bone_parents: buffered_sample.human_bone_parents.clone(),
         ovoxel,
     };
+    if let (Some(factors), Some(scene), Some(meta)) = (
+        native_factors,
+        sample.indoor.as_ref(),
+        sample.indoor_render_metadata.as_mut(),
+    ) {
+        let bank: Vec<_> = scene
+            .cameras
+            .iter()
+            .filter_map(|c| c.output_extent)
+            .collect();
+        let pixels: u64 = bank
+            .iter()
+            .map(|e| u64::from(e.width) * u64::from(e.height))
+            .sum();
+        meta["camera_formats"] = serde_json::json!({"schema_version":1,"policy":scene.camera_settings.formats,
+            "extents_by_camera":bank,"rgba32f_bytes_per_row_by_camera":bank.iter().map(|e|e.padded_width()*16).collect::<Vec<_>>(),"native_pixels_per_timestep":pixels,"ssaa_factor_by_camera":factors,
+            "pinhole_fov":"vertical","fisheye_fov":"angular_diameter","pixel_coordinates":"calibration.image_size"});
+        if !factors.iter().all(|v| *v == ssaa_factor) {
+            meta["ssaa"]["linear_factor"] = serde_json::Value::Null;
+        }
+    }
 
     if let Some(metadata) = sample.indoor_render_metadata.as_mut() {
         let rows = state.rgb_artifact_eligible_cameras_by_timestep.as_deref();

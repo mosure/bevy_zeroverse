@@ -21,7 +21,27 @@ pub(crate) struct WaitPolicy {
     pub readback_in_flight: bool,
 }
 impl WaitPolicy {
-    fn enabled(self) -> bool {
+    pub(crate) fn for_capture(
+        args: &crate::app::BevyZeroverseConfig,
+        sampler: Option<&crate::sample::SamplerState>,
+        capture: Option<&crate::sample::CaptureProgress>,
+        current_indoor: bool,
+        request_matches: bool,
+    ) -> Self {
+        Self {
+            // A single-threaded Bevy executor needs its ordinary app updates.
+            threaded: cfg!(feature = "multi_threaded"),
+            headless: args.headless,
+            image_copiers: args.image_copiers,
+            editor: args.editor,
+            sampler_enabled: sampler.is_some_and(|s| s.enabled),
+            current_indoor,
+            request_matches,
+            readback_in_flight: capture.is_some_and(|c| c.readback_in_flight()),
+        }
+    }
+
+    pub(in crate::scene::procedural_indoor) fn enabled(self) -> bool {
         self.threaded
             && self.headless
             && self.image_copiers
@@ -49,7 +69,7 @@ impl Wake for TaskWake {
     }
 }
 
-pub(super) fn poll_current<F: Future + Unpin>(
+pub(in crate::scene::procedural_indoor) fn poll_current<F: Future + Unpin>(
     policy: WaitPolicy,
     task: &mut F,
 ) -> Option<F::Output> {

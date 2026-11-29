@@ -49,6 +49,16 @@ pub fn size_room(seed: u64, activity: IndoorLayout, size: &mut Vec3) {
             r.random_range(2.9..3.85)
         } else if activity == IndoorLayout::LectureHall {
             r.random_range(5.5..6.2)
+        } else if activity == IndoorLayout::Classroom {
+            crate::scene::procedural_indoor::domain::metric_quantiles(
+                &mut r,
+                [2.85, 3.05, 3.38, 4.22, 4.8],
+            )
+        } else if matches!(activity, IndoorLayout::Cafe | IndoorLayout::Restaurant) {
+            crate::scene::procedural_indoor::domain::metric_quantiles(
+                &mut r,
+                [2.70, 2.88, 3.32, 4.36, 5.0],
+            )
         } else {
             r.random_range(3.6..4.8)
         },

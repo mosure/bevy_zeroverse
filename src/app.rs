@@ -34,6 +34,8 @@ mod presentation;
 pub use presentation::run_native_viewer;
 mod settings;
 #[cfg(feature = "viewer")]
+mod studio_shadows;
+#[cfg(feature = "viewer")]
 use bevy::camera_controller::pan_orbit_camera::{
     controller::MinimalPanOrbitCameraPlugin, prelude::PanOrbitCamera,
 };
@@ -96,7 +98,7 @@ fn deserialize_human_motion<'de, D: serde::Deserializer<'de>>(
                 _ => {
                     return Err(serde::de::Error::custom(
                         "human_motion must be a JSON object or JSON string",
-                    ))
+                    ));
                 }
             };
             crate::human_motion::HumanMotionConfig::parse(&json)
@@ -118,7 +120,7 @@ fn deserialize_indoor_motion<'de, D: serde::Deserializer<'de>>(
                 _ => {
                     return Err(serde::de::Error::custom(
                         "indoor_motion must be a JSON object or JSON string",
-                    ))
+                    ));
                 }
             };
             crate::scene::procedural_indoor::motion::IndoorMotionConfig::parse(&json)
@@ -467,7 +469,8 @@ pub struct BevyZeroverseConfig {
     #[serde(default)]
     pub indoor_seed: Option<u64>,
 
-    /// Indoor room program; mixed (alias all) samples every supported program uniformly.
+    /// Choose an indoor room program. Mixed (alias all) samples every program
+    /// with a preference for open offices, conference rooms and coworking spaces.
     #[pyo3(get, set)]
     #[arg(long, value_enum, default_value_t = IndoorLayout::Mixed)]
     #[serde(default)]
@@ -485,7 +488,7 @@ pub struct BevyZeroverseConfig {
     #[serde(default = "default_indoor_human_density")]
     pub indoor_human_density: f32,
 
-    /// Camera policy JSON for motion_fraction (0=fixed, 1=moving), roll {max_degrees, spread, wide_probability}, lens intrinsics, baseline, path length and multi-view constraints.
+    /// Camera policy JSON for native sensor formats, lens intrinsics, baseline, roll, motion_fraction, path length and multi-view constraints.
     #[pyo3(get, set)]
     #[arg(long)]
     #[serde(default, deserialize_with = "deserialize_indoor_camera")]
@@ -793,7 +796,8 @@ pub struct BevyZeroverseConfig {
     #[serde(default)]
     pub indoor_seed: Option<u64>,
 
-    /// Indoor room program; mixed (alias all) samples every supported program uniformly.
+    /// Choose an indoor room program. Mixed (alias all) samples every program
+    /// with a preference for open offices, conference rooms and coworking spaces.
     #[arg(long, value_enum, default_value_t = IndoorLayout::Mixed)]
     #[serde(default)]
     pub indoor_layout: IndoorLayout,
@@ -808,7 +812,7 @@ pub struct BevyZeroverseConfig {
     #[serde(default = "default_indoor_human_density")]
     pub indoor_human_density: f32,
 
-    /// Camera policy JSON for motion_fraction (0=fixed, 1=moving), roll {max_degrees, spread, wide_probability}, lens intrinsics, baseline, path length and multi-view constraints.
+    /// Camera policy JSON for native sensor formats, lens intrinsics, baseline, roll, motion_fraction, path length and multi-view constraints.
     #[arg(long)]
     #[serde(default, deserialize_with = "deserialize_indoor_camera")]
     pub indoor_camera: Option<String>,
@@ -1411,7 +1415,9 @@ fn try_viewer_app(
         && args.scene_type == ZeroverseSceneType::ProceduralIndoor
         && args.indoor_quality == crate::scene::procedural_indoor::IndoorQuality::Portable
     {
-        warn!("Portable indoor capture explicitly disables shadows, GI, SSAO, bloom and refraction; use the default Auto quality for full-quality datasets");
+        warn!(
+            "Portable indoor capture explicitly disables shadows, GI, SSAO, bloom and refraction; use the default Auto quality for full-quality datasets"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1486,6 +1492,7 @@ fn try_viewer_app(
         );
         if !args.headless {
             camera_grid::install(&mut app);
+            studio_shadows::install(&mut app);
         }
     }
 
@@ -1631,6 +1638,10 @@ fn setup_camera(
                 ..default()
             },
             bevy::render::view::Msaa::Off,
+            // UI nodes target this camera independently of world render layers.
+            // A window-sized orthographic view otherwise sees the whole room.
+            bevy::camera::visibility::RenderLayers::none(),
+            studio_shadows::Studio2dCamera,
             MaterialGridCameraMarker,
             bevy::ui::IsDefaultUiCamera,
             Name::new("viewer_ui_camera"),

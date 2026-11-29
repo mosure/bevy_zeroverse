@@ -539,7 +539,7 @@ fn moving_desk_lamp_keeps_direct_light_attached_during_reverse_playback() {
     );
     world.flush();
     let (entity, rest) = world
-        .query_filtered::<(Entity, &Transform), With<AnimatedLight>>()
+        .query_filtered::<(Entity, &Transform), With<CarriedTransform>>()
         .single(world)
         .map(|(e, t)| (e, *t))
         .unwrap();

@@ -16,8 +16,12 @@ pub(super) const SOLE_CLEARANCE_VERSION: u32 = 235;
 /// on its actual support plane, including when a stool carries both feet.
 pub(super) fn seated_soles(human: &super::IndoorHuman) -> [(Vec3, Vec3, f32); 2] {
     let scale = human.stature / 1.75;
-    let height = human.foot_support_height() + 0.043 * scale;
     [15, 19].map(|i| {
+        let support = human.exercise_support().map_or_else(
+            || human.foot_support_height(),
+            |v| v.sole_heights()[(i - 15) / 4],
+        );
+        let height = support + 0.043 * scale;
         let ankle = human.joints[i].with_y(height);
         let forward = (human.joints[i + 1] - human.joints[i])
             .with_y(0.)

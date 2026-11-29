@@ -225,6 +225,15 @@ fn validate_layout_integrity(
                 .get(target)
                 .ok_or_else(|| format!("seed {}: missing interaction target", scene.seed))?;
             let valid = if object.kind == super::layout::ObjectKind::Chair {
+                if scene.generator_version >= super::objects::chairs::METRIC_SEAT_VERSION
+                    && !super::objects::chairs::working_floor_fits(
+                        object,
+                        other,
+                        scene.generator_version,
+                    )
+                {
+                    return fail("chair and working surface occupy different floor levels");
+                }
                 matches!(
                     other.kind,
                     super::layout::ObjectKind::Desk
@@ -246,6 +255,11 @@ fn validate_layout_integrity(
                     && other.kind == super::layout::ObjectKind::Locker
                     && object.support.is_none()
                     && other.support.is_none()
+            } else if object.kind == super::layout::ObjectKind::Bench
+                && object.variant == super::objects::tables::garden::VARIANT
+            {
+                scene.layout == IndoorLayout::Courtyard
+                    && super::objects::tables::garden::GardenFurniture::paired(object, other)
             } else if object.kind == super::layout::ObjectKind::Banquette {
                 other.kind == super::layout::ObjectKind::Table
                     && object.support.is_none()
@@ -382,7 +396,8 @@ fn validate_layout_integrity(
                 .skip(i + 1)
                 .filter(|o| o.solid && !o.neighbor)
             {
-                if super::layout::furniture_overlap(object, other, 0.0) {
+                if super::layout::furniture_overlap_at(object, other, 0.0, scene.generator_version)
+                {
                     return fail(&format!(
                         "furniture overlap: {} and {}",
                         object.id, other.id
@@ -488,11 +503,21 @@ fn validate_layout_integrity(
         return fail("insufficient main room furniture");
     }
     let clearance = super::cameras::clearance::Clearance::default();
+    let extents = scene
+        .camera_settings
+        .formats
+        .as_ref()
+        .filter(|_| !scene.cameras.is_empty())
+        .map(|policy| policy.resolve(scene.seed, scene.cameras.len()))
+        .transpose()?;
     for (index, camera) in scene.cameras.iter().enumerate() {
+        if camera.output_extent != extents.as_ref().map(|bank| bank[index]) {
+            return fail("native camera extent differs from seeded logical slot");
+        }
         if let Some(lens) = camera.fisheye {
             if lens
                 .calibration(
-                    [1024, 1024],
+                    camera.output_extent.map_or([1024, 1024], |e| e.size()),
                     camera.principal_point_offset.unwrap_or_default().to_array(),
                 )
                 .is_err()

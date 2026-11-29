@@ -248,13 +248,16 @@ impl Schematic {
                         * c.transform_at(progress).to_matrix())
                     .to_cols_array_2d(),
                     fov_y: c.fov_degrees.to_radians(),
-                    aspect: scene.camera_aspect_ratio,
+                    aspect: c.aspect(scene.camera_aspect_ratio),
                     principal_point_offset: c.principal_point_offset,
                     calibration: c
                         .fisheye
                         .map(|lens| {
                             lens.calibration(
-                                [(scene.camera_aspect_ratio * 1024.).round() as u32, 1024],
+                                c.output_extent.map_or(
+                                    [(scene.camera_aspect_ratio * 1024.).round() as u32, 1024],
+                                    |e| e.size(),
+                                ),
                                 c.principal_point_offset.unwrap_or_default().to_array(),
                             )
                         })

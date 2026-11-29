@@ -437,6 +437,7 @@ impl IndoorManifest {
                 };
                 let bend = right * rng.random_range(-0.60..0.60) * distance * frame_scale;
                 let mut camera = IndoorCamera {
+                    output_extent: None,
                     roll_radians: 0.,
                     ceiling_mount: None,
                     fisheye: None,
@@ -580,6 +581,7 @@ impl IndoorManifest {
             };
             let end = start + radial.cross(Vec3::Y) * (distance * direction_sign);
             let mut camera = IndoorCamera {
+                output_extent: None,
                 roll_radians: 0.,
                 ceiling_mount: None,
                 fisheye: None,

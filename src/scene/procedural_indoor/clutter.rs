@@ -21,7 +21,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             beverages::build(a, o, version)
         }
         ObjectKind::Notepad | ObjectKind::Pencil | ObjectKind::Microphone | ObjectKind::Phone => {
-            tabletop::build(a, o)
+            tabletop::build(a, o, version)
         }
         ObjectKind::PenHolder => pen_holder::build(a, o),
         _ => unreachable!("non-clutter object"),

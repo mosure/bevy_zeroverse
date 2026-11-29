@@ -49,7 +49,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             }
         }
     }
-    let sample = |xy: Vec2| -> Option<(Vec3, Vec3)> {
+    let project = |xy: Vec2, max_distance_sq: f32| -> Option<(Vec3, Vec3)> {
         let (x, y) = cell(xy);
         let mut best = None;
         let mut score = f32::INFINITY;
@@ -70,7 +70,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
                             + corners[1] * weights.y
                             + corners[2] * weights.z;
                         let distance = xy.distance_squared(projected);
-                        if distance > 0.0036 {
+                        if distance > max_distance_sq {
                             continue;
                         }
                         let depth = ids
@@ -101,6 +101,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
         }
         best
     };
+    let sample = |xy| project(xy, 0.0036);
     let mut panel = |surface, outline: &[Vec2], lift: f32| {
         let n = (outline
             .iter()
@@ -225,7 +226,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             }
         }
     }
-    if cut.program.pocket {
+    if cut.program.pocket && cut.program.pocket_cut.is_none() {
         let centre = layers.map_or(0.085, |f| f.pocket_side * f.pocket_offset);
         let half = cut.program.pocket_width * 0.5;
         let top = cut.chest - 0.035;
@@ -249,6 +250,17 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             ],
             0.002,
         );
+    }
+    if let Some(pattern) = cut.program.pocket_cut.filter(|_| cut.program.pocket) {
+        let side = layers.map_or(1., |f| f.pocket_side);
+        let offset = layers.map_or(0.085, |f| f.pocket_offset);
+        for pocket in pattern
+            .fit(cut, h.outfit, side, offset)
+            .into_iter()
+            .flatten()
+        {
+            pocket.append(|xy| project(xy, 0.002_f32.powi(2)), mesh);
+        }
     }
     if let Some(f) = layers.filter(|_| h.outfit.buttoned()) {
         for (centre, r) in super::fastenings::buttons(cut, h.outfit, f) {

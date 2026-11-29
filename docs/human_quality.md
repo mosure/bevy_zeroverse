@@ -42,6 +42,27 @@ Actor tint, textile scale and rotation vary independently. Normal/data maps use
 linear channels and mipmaps. These are procedural aggregate PBR approximations,
 not measured cloth BSDFs or a cloth dynamics simulation.
 
+High ponytails use the sampled height within the upper rear scalp. Single ties
+range from centered to side gathers, while twin braids vary their spacing and
+small height differences. Three strands pass over and under each other. The distance for a strand to
+reach the opposite edge varies from 4.8 to 10.4 cm.
+Tie positions snap to covered scalp vertices on the individual head.
+
+### Chest pockets and facial hair
+
+Patch pockets come in square, rounded, clipped-corner and pointed cuts. Drop,
+taper, opening angle and hem width vary independently. Woven shirts can have a
+matched pair. Placement uses the fitted torso width and the front opening or
+lapel. The folded hem shares an edge with the pocket body. A pocket needs
+continuous support on the dressed surface across its entire pattern.
+
+Short facial hair can cover the jaw as stubble or a boxed beard, or follow a
+goatee, moustache or chinstrap cut. The boundary follows the shaped mouth and
+chin in rest space. Lip and eye geometry keep their own materials. Shared follicle detail is tinted and
+filtered into one small pigment map per groomed actor. Its edge blends into
+the wearer's complexion. Density and greying vary per wearer. Saved appearances carry the cut and fit
+parameters. Earlier manifests use their original facial-hair and pocket patterns.
+
 ## Constructed footwear
 
 ![Standing footwear](https://raw.githubusercontent.com/mosure/bevy_zeroverse/6cc9ee235004b0e71b7eeb69bc5990375f77d48c/docs/evidence/human_quality/final_standing_footwears.jpg)

@@ -195,7 +195,7 @@ impl LiveDataset {
     fn request_next(
         &self,
         request: Option<&CaptureRequest>,
-        prefetch_indoor: usize,
+        lookahead: (usize, &[CaptureRequest]),
         idle_work: bevy_zeroverse::io::channels::IdleWork,
         recover_scene_rejections: bool,
     ) -> Result<()> {
@@ -213,9 +213,19 @@ impl LiveDataset {
         sender
             .send(bevy_zeroverse::io::channels::AppFrameRequest {
                 indoor_seed: request.map(|r| r.seed),
+                camera_extents: request.and_then(|r| r.camera_extents.clone()),
                 rgb_artifact_eligible_cameras_by_timestep: request
                     .and_then(|r| r.rgb_artifact_eligible_cameras_by_timestep.clone()),
-                prefetch_indoor,
+                prefetch_indoor: lookahead.0,
+                planned_camera_extents: if lookahead.1.iter().any(|r| r.camera_extents.is_some()) {
+                    lookahead
+                        .1
+                        .iter()
+                        .map(|r| r.camera_extents.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 idle_work,
                 recover_scene_rejections,
             })
@@ -280,7 +290,7 @@ impl LiveDataset {
     pub fn capture_request(&self, request: &CaptureRequest) -> Result<ZeroverseSample> {
         self.capture(
             Some(request),
-            Some(0),
+            Some((0, &[])),
             bevy_zeroverse::io::channels::IdleWork::CpuOnly,
             false,
         )
@@ -292,7 +302,7 @@ impl LiveDataset {
     pub(crate) fn capture_next(
         &self,
         request: Option<&CaptureRequest>,
-        prefetch_indoor: usize,
+        lookahead: (usize, &[CaptureRequest]),
         idle_work: bevy_zeroverse::io::channels::IdleWork,
         recover_scene_rejections: bool,
     ) -> Result<(
@@ -301,7 +311,7 @@ impl LiveDataset {
     )> {
         self.capture(
             request,
-            Some(prefetch_indoor),
+            Some(lookahead),
             idle_work,
             recover_scene_rejections,
         )
@@ -310,7 +320,7 @@ impl LiveDataset {
     fn capture(
         &self,
         request: Option<&CaptureRequest>,
-        lookahead_override: Option<usize>,
+        lookahead_override: Option<(usize, &[CaptureRequest])>,
         idle_work: bevy_zeroverse::io::channels::IdleWork,
         recover_scene_rejections: bool,
     ) -> Result<(
@@ -336,13 +346,14 @@ impl LiveDataset {
             .lock()
             .map_err(|_| anyhow::anyhow!("capture sequence lock poisoned"))?;
         let lookahead = lookahead_override.unwrap_or_else(|| {
-            if self.config.zeroverse_config.scene_type
+            let depth = if self.config.zeroverse_config.scene_type
                 == bevy_zeroverse::scene::ZeroverseSceneType::ProceduralIndoor
             {
                 automatic_lookahead(self.config.num_samples, *completed)
             } else {
                 0
-            }
+            };
+            (depth, &[][..])
         });
         self.request_next(request, lookahead, idle_work, recover_scene_rejections)?;
         let result = self.receive_sample();

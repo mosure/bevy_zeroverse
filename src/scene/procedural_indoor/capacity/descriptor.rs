@@ -61,6 +61,7 @@ pub fn observe(
         return Err("scene has incomplete cameras".into());
     }
     if scene.indoor_motion.is_some()
+        || !scene.supported_activities.is_empty()
         || plan.factors.iter().any(|f| {
             matches!(f.id.as_str(), "human_motion" | "object_motion")
                 && f.state == CapturedFactorState::Unqualified

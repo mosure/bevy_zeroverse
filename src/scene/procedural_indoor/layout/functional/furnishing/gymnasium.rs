@@ -16,17 +16,17 @@ impl IndoorManifest {
         let (lo, hi) = c.protected_bounds();
         let mut r = stream(self.seed, u64::from_le_bytes(*b"VBSeats "));
         let first = self.objects.len();
-        let o = self.floor_candidate(
-            ObjectKind::VolleyballNet,
-            c.center.extend(0.).xzy(),
-            c.net_size(),
-            c.net_yaw(),
-            &mut r,
-        );
-        // The equipment occupies its own centreline. Every subsequent solid
-        // fixture must clear the entire court and its surrounding run-off.
-        if self.placement_clear(&o, 0.035) {
-            self.objects.push(o);
+        if c.net_deployed {
+            let o = self.floor_candidate(
+                ObjectKind::VolleyballNet,
+                c.center.extend(0.).xzy(),
+                c.net_size(),
+                c.net_yaw(),
+                &mut r,
+            );
+            if self.placement_clear(&o, 0.035) {
+                self.objects.push(o);
+            }
         }
         let target = c.world(Vec2::new(
             r.random_range(-0.33..0.33) * c.width,
@@ -41,7 +41,11 @@ impl IndoorManifest {
             min: -half,
             max: half,
             members: vec![],
-            required: vec![ObjectKind::VolleyballNet],
+            required: c
+                .net_deployed
+                .then_some(ObjectKind::VolleyballNet)
+                .into_iter()
+                .collect(),
             requested_capacity: 1,
             accepted_capacity: 0,
             rejected_candidates: 0,
@@ -202,7 +206,8 @@ pub(in super::super) fn valid_bank(o: &IndoorObject, c: VolleyballCourt) -> bool
 }
 
 pub(in super::super) fn matches_net(o: &IndoorObject, c: VolleyballCourt) -> bool {
-    o.kind == ObjectKind::VolleyballNet
+    c.net_deployed
+        && o.kind == ObjectKind::VolleyballNet
         && o.solid
         && !o.neighbor
         && o.position

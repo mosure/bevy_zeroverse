@@ -141,6 +141,9 @@ pub(in crate::scene::procedural_indoor) fn build(a: &mut Assembly, m: &Mezzanine
             &mut posts,
         );
     }
+    if let Some(grip) = c.stair_grip {
+        grip.build(a, m, c, &posts);
+    }
 }
 
 fn support_column(a: &mut Assembly, c: &Construction, lo: Vec3, hi: Vec3) {

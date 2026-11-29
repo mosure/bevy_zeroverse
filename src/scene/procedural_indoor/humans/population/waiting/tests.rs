@@ -11,14 +11,11 @@ fn waiting_passengers_preserve_the_population_and_replay_the_selected_place() {
                 .unwrap();
         scene.human_density = 1.;
         let mut reference = scene.clone();
-        reference.generator_version = VERSION - 1;
-        populate(&mut reference, 1.);
+        let first_standing = super::super::place_occupants(&mut reference, 1.);
         populate(&mut scene, 1.);
         assert_eq!(reference.humans.len(), scene.humans.len());
         let mut repeat = reference.clone();
-        repeat.humans.clear();
-        repeat.generator_version = VERSION;
-        populate(&mut repeat, 1.);
+        stage(&mut repeat, first_standing);
         assert_eq!(scene.humans, repeat.humans);
         for (h, previous) in scene.humans.iter().zip(&reference.humans) {
             assert_eq!(
@@ -205,6 +202,8 @@ fn waiting_passengers_use_their_own_bay_for_motion_waypoints() {
         crate::scene::procedural_indoor::validation::validate_layout(&scene).unwrap();
         let mut config = HumanMotionConfig {
             fraction: 1.,
+            // Exercise seated waypoints without reserving these actors for a walk.
+            locomotion_fraction: 0.,
             ..Default::default()
         };
         for plan in planning::plan(&scene, &config).unwrap().0 {

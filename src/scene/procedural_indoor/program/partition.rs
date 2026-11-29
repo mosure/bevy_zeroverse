@@ -1,4 +1,5 @@
 //! Partition construction consumes the same room-wide joinery as its neighbors.
+pub(super) mod overlight;
 use super::Partition;
 use crate::scene::procedural_indoor::{
     architecture::{details::FinishParameters, trim},
@@ -7,7 +8,16 @@ use crate::scene::procedural_indoor::{
 };
 use bevy::prelude::*;
 
+/// Clearance cut on both side spans around the installed jambs.
+pub(super) const JAMB_CUT: f32 = 0.022;
+
 impl Partition {
+    /// Side walls stop at the construction reveals around the installed jambs.
+    pub(crate) fn spans_beside_jambs(&self) -> [(f32, f32); 2] {
+        let [(start, left), (right, end)] = self.spans();
+        [(start, left - JAMB_CUT), (right + JAMB_CUT, end)]
+    }
+
     pub fn build(&self, height: f32, a: &mut Assembly) {
         self.build_with_finishes(height, a, None);
     }
@@ -40,14 +50,12 @@ impl Partition {
                 0.0,
             );
         }
-        for (index, (mut lo, mut hi)) in self.spans().into_iter().enumerate() {
+        for (index, (mut lo, mut hi)) in self.spans_beside_jambs().into_iter().enumerate() {
             // Window posts must terminate beside the door jamb, not occupy the
             // same volume. A 4.5 mm construction reveal separates their side faces.
             if index == 0 {
-                hi -= 0.022;
                 lo += 0.006;
             } else {
-                lo += 0.022;
                 hi -= 0.006;
             }
             let length = hi - lo;
@@ -175,13 +183,17 @@ impl Partition {
             super::super::envelope::construction::arched_portal(self, height, a);
             return;
         }
-        a.box_part(
-            Surface::Paint,
-            "wall",
-            self.position(self.door_center, (height + self.door_height) * 0.5),
-            self.size(self.door_width, height - self.door_height, self.thickness),
-            0.003,
-        );
+        if let Some(light) = self.door_overlight {
+            light.build(self, height, a, glazing);
+        } else {
+            a.box_part(
+                Surface::Paint,
+                "wall",
+                self.position(self.door_center, (height + self.door_height) * 0.5),
+                self.size(self.door_width, height - self.door_height, self.thickness),
+                0.003,
+            );
+        }
         if self.door.is_none() {
             for along in [
                 self.door_center - self.door_width * 0.5,

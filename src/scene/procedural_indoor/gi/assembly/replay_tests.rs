@@ -132,10 +132,11 @@ fn original_from_geometry(
                     | HumanSurface::Shirt
                     | HumanSurface::Seam
             );
-            let mapped_eye = surface == HumanSurface::Eye && person.eye_optics().is_some();
-            let mut material = if mapped_eye {
-                let eye = humans::person_material(person, surface, set, materials);
-                DiffuseMaterial::from_standard(&eye, images, &set.gpu_bakes)
+            let mapped_pigment = (surface == HumanSurface::Eye && person.eye_optics().is_some())
+                || (surface == HumanSurface::FacialHair && set.stubble.contains_key(&person.id));
+            let mut material = if mapped_pigment {
+                let pigment = humans::person_material(person, surface, set, materials);
+                DiffuseMaterial::from_standard(&pigment, images, &set.gpu_bakes)
             } else if person.outfit.knitted()
                 && matches!(surface, HumanSurface::Top | HumanSurface::Seam)
             {
@@ -157,7 +158,7 @@ fn original_from_geometry(
                 material.uv_transform =
                     humans::person_material(person, surface, set, materials).uv_transform;
             }
-            if !mapped_eye {
+            if !mapped_pigment {
                 material.albedo = linear(person.material_color(surface));
             }
             let index = result.materials.len();
@@ -579,6 +580,12 @@ fn fixture(seed: u64, occupied: bool) -> (IndoorManifest, SceneGeometry) {
             HumanOutfit::Cardigan
         };
         if let Some(appearance) = &mut person.appearance {
+            if i == 0 {
+                appearance.face = (0..128)
+                    .map(humans::appearance::FaceProgram::sample)
+                    .find(|f| f.groom.is_some())
+                    .unwrap();
+            }
             appearance.weave_scale = 1.73 + i as f32 * 0.58;
         }
         let mut human = HumanAssembly::default();
@@ -591,6 +598,7 @@ fn fixture(seed: u64, occupied: bool) -> (IndoorManifest, SceneGeometry) {
             HumanSurface::Hair,
             HumanSurface::Lens,
             HumanSurface::Eyewear,
+            HumanSurface::FacialHair,
         ]
         .into_iter()
         .enumerate()
@@ -745,6 +753,72 @@ fn complete_room_probe_trees_preserve_scalar_reference() {
 }
 
 #[test]
+fn switched_circuit_bakes_only_its_guaranteed_flux_and_keeps_the_reflecting_surface() {
+    use crate::scene::procedural_indoor::motion::{
+        DimmerCurve, IndoorMotionReport, LightChange, LightSource,
+    };
+    let mut room =
+        IndoorManifest::generate_with_humans(78716, IndoorLayout::OpenOffice, 0.66, 0, 0.).unwrap();
+    room.objects.clear();
+    let geometry = SceneGeometry {
+        architecture: default(),
+        objects: vec![],
+        humans: vec![],
+    };
+    let positions = architecture::fixture_positions(&room);
+    let (id, p, _, _) = architecture::powered_ceiling_fixtures(&room, &positions)
+        .next()
+        .unwrap();
+    let emitter = architecture::fixtures::emitter(&room, p);
+    let (_, aperture) = architecture::fixtures::reflection_aperture(&room, p);
+    let triangle = aperture
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .find_map(|indices| {
+            let [a, b, c] = indices.map(|i| Vec3::from_array(aperture.positions[i as usize]));
+            Some(((a + b + c) / 3., (b - a).cross(c - a).try_normalize()?))
+        })
+        .unwrap();
+    let measure = |room: &IndoorManifest| {
+        let lights = GeometryTransport::emit(room, &[], &geometry).0.scene.lights;
+        let candela = lights
+            .iter()
+            .find(|l| l.position == emitter)
+            .map(|l| l.candela);
+        let (center, normal) = triangle;
+        let reflection = ReflectionEmitters::new(room)
+            .radiance(center + normal * 0.01, -normal, 0.02)
+            .expect("the fixture aperture must still intercept the reflection ray");
+        (candela, reflection)
+    };
+    let (candela, reflection) = measure(&room);
+    assert!(candela.unwrap() > 0. && reflection.min_element() > 0.);
+    for (starts_off, target, expected_flux) in
+        [(false, 0.25, 0.25), (true, 1., 0.), (false, 0., 0.)]
+    {
+        let mut report = IndoorMotionReport::new(default());
+        report.appearance.lights.push(LightChange {
+            source: LightSource::Ceiling(id),
+            curve: DimmerCurve {
+                interval: [0.2, 0.2],
+                end_multiplier: target,
+                starts_off,
+                restore_interval: Some([0.7, 0.7]),
+            },
+        });
+        room.indoor_motion = Some(report);
+        let (direct, reflected) = measure(&room);
+        assert_eq!(
+            direct,
+            (expected_flux > 0.).then(|| candela.unwrap() * expected_flux)
+        );
+        assert!((reflected - reflection * expected_flux).length() < 1e-4);
+    }
+}
+
+#[test]
 fn rest_pose_irradiance_does_not_leave_a_light_behind_after_the_lamp_moves() {
     use crate::scene::procedural_indoor::{
         motion::{IndoorMotionReport, MechanismReport, MotionKind},
@@ -774,7 +848,11 @@ fn rest_pose_irradiance_does_not_leave_a_light_behind_after_the_lamp_moves() {
     assert!(baked(&room));
     let mut report = IndoorMotionReport::new(default());
     report.mechanisms.push(MechanismReport {
+        rider_id: None,
         operation_cycle: None,
+        locker_compartment: None,
+        laundry_pocket: None,
+        window_sash: None,
         object_id: Some(0),
         carried_object_ids: vec![],
         semantic_labels: vec!["lamp".into()],

@@ -54,6 +54,10 @@ pub struct SofaProgram {
     pub double_return: bool,
 }
 pub fn parameters(o: &IndoorObject) -> SofaProgram {
+    parameters_at(o, super::super::layout::GENERATOR_VERSION)
+}
+
+pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> SofaProgram {
     let mut rng = stream(o.seed, 3031);
     let mut p = SofaProgram {
         modules: if o.kind == ObjectKind::Chair {
@@ -67,7 +71,7 @@ pub fn parameters(o: &IndoorObject) -> SofaProgram {
         left_return: rng.random_bool(0.5),
         arm_width: rng.random_range(0.065..0.17_f32).min(o.size.x * 0.17),
         seat_height: if o.kind == ObjectKind::Chair {
-            0.47
+            super::chairs::seat_surface_height(o, version)
         } else {
             rng.random_range(0.41..0.48)
         },
@@ -190,19 +194,32 @@ fn module_depth(o: &IndoorObject, p: &SofaProgram, index: usize) -> f32 {
 /// Metric dimensions sampled before placement, including compact loveseats and
 /// deep returns. No rescaling after a clearance rejection.
 pub(crate) fn dimensions(r: &mut impl rand::Rng) -> Vec3 {
-    let width = r.random_range(1.25..3.45);
+    dimensions_for_bay(r, 3.45, 0.32)
+}
+
+pub(crate) fn dimensions_for_bay(
+    r: &mut impl rand::Rng,
+    width_limit: f32,
+    chaise_chance: f64,
+) -> Vec3 {
+    use super::super::domain::metric_quantiles;
+    // Condition the product distribution on the available wall before sampling.
+    // Even in a very wide lounge, smaller products remain possible.
+    let width_scale = (width_limit.min(3.45) - 1.25) / (3.45 - 1.25);
+    let widths = [1.25, 1.50, 2.16, 3.05, 3.45].map(|w| 1.25 + (w - 1.25) * width_scale);
+    let width = metric_quantiles(r, widths);
     Vec3::new(
         width,
-        r.random_range(0.76..1.12),
-        if width > 2.0 && r.random_bool(0.32) {
-            r.random_range(1.35..2.05)
+        metric_quantiles(r, [0.76, 0.79, 0.88, 1.03, 1.12]),
+        if width > 2.0 && r.random_bool(chaise_chance) {
+            metric_quantiles(r, [1.35, 1.42, 1.64, 1.91, 2.05])
         } else {
-            r.random_range(0.78..1.15)
+            metric_quantiles(r, [0.78, 0.82, 0.93, 1.06, 1.15])
         },
     )
 }
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
-    let p = parameters(o);
+    let p = parameters_at(o, version);
     build_program(a, o, p, version);
 }
 

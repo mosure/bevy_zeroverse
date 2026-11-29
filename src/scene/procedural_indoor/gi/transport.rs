@@ -65,6 +65,35 @@ pub(super) struct TransportTree {
 }
 
 impl TransportTree {
+    /// A large native CPU bake can amortize the same compact shadow tree as
+    /// the GPU path. Count only valid probes and use a deliberately conservative
+    /// build threshold. Small bakes continue using the already resident median tree.
+    pub(super) fn worthwhile_for_cpu(
+        triangles: usize,
+        local_lights: usize,
+        valid_probes: usize,
+        settings: super::BakeSettings,
+    ) -> bool {
+        // Each binary tree has at most two nodes per triangle. Bound additional
+        // resident geometry even when a caller requests an unusually large room.
+        const MAX_BYTES: usize = 96 * 1024 * 1024;
+        const BYTES_PER_TRIANGLE: usize =
+            size_of::<TransportTriangle>() + 2 * size_of::<TransportNode>();
+        if !(16..=MAX_BYTES / BYTES_PER_TRIANGLE).contains(&triangles) || local_lights == 0 {
+            return false;
+        }
+        let light_samples = (valid_probes as u64)
+            .saturating_mul(u64::from(settings.rays_per_probe))
+            .saturating_mul(u64::from(settings.diffuse_bounces))
+            .saturating_mul(local_lights as u64);
+        light_samples >= (8 * triangles as u64).max(65_536)
+    }
+
+    pub(super) fn resident_bytes(&self) -> usize {
+        self.triangles.capacity() * size_of::<TransportTriangle>()
+            + self.nodes.capacity() * size_of::<TransportNode>()
+    }
+
     pub(super) fn surfaces<'a>(
         &'a self,
         scene: &'a super::BakeScene,

@@ -102,16 +102,19 @@ impl Importer {
         spec: &ResolvedCaptureSpec,
         metadata: bevy_zeroverse::sample::Sample,
         ranges: &[wire::ViewRange],
+        extents: &[CameraExtent],
+        require_extent: bool,
         timeout: Duration,
     ) -> Result<(GpuSample, CudaImportTimings)> {
         let import_started = Instant::now();
         let mut timings = CudaImportTimings::default();
-        wire::validate_views(
+        wire::validate_native_views(
             ranges,
-            spec.scene().num_cameras,
+            extents,
             spec.scene().playback_steps as usize,
-            spec.view_bytes,
+            spec.plan.copied.len(),
             self.allocation.bytes,
+            require_extent,
         )
         .map_err(anyhow::Error::msg)?;
         ensure!(
@@ -119,14 +122,14 @@ impl Importer {
                 && metadata.view_dim as usize == spec.scene().num_cameras,
             "CUDA metadata view identity mismatch"
         );
-        for view in &metadata.views {
+        for (i, view) in metadata.views.iter().enumerate() {
             let calibration = view
                 .calibration
                 .as_ref()
                 .context("missing camera calibration")?;
             calibration.validate().map_err(anyhow::Error::msg)?;
             ensure!(
-                calibration.image_size == [spec.scene().width as u32, spec.scene().height as u32],
+                calibration.image_size == extents[i % extents.len()].size(),
                 "calibration/image extent mismatch"
             );
             ensure!(
@@ -145,16 +148,15 @@ impl Importer {
                 "IPC metadata must not contain host images"
             );
         }
-        let shape = [
-            spec.views * spec.plan.copied.len(),
-            spec.scene().height as usize,
-            spec.row_pixels,
-            4,
-        ];
+        let room_bytes = ranges.iter().map(|r| r.bytes).sum::<u64>();
+        ensure!(
+            room_bytes <= spec.room_bytes,
+            "camera payload exceeds capture budget"
+        );
         let allocation_started = Instant::now();
-        let storage =
-            Tensor::<1>::empty([spec.room_bytes as usize / 4], &self.device).reshape(shape);
-        let destination = primitive(storage.clone())?;
+        let words = usize::try_from(room_bytes / 4)?;
+        let storage = Tensor::<1>::empty([words], &self.device);
+        let destination = primitive(storage.clone().reshape([1, 1, words, 1]))?;
         ensure!(
             !destination.client.is_capturing(),
             "IPC ingress cannot execute inside a Burn CUDA graph capture"
@@ -164,7 +166,7 @@ impl Importer {
             .get_resource::<CudaServer>(destination.handle.clone())?;
         let ptr = resource.resource().ptr;
         ensure!(
-            resource.resource().size >= spec.room_bytes,
+            resource.resource().size >= room_bytes,
             "CUDA destination undersized"
         );
         Self::check_context(&self.context, ptr)?;
@@ -191,7 +193,7 @@ impl Importer {
             written += bytes;
             submissions += 1;
         }
-        debug_assert_eq!(written, spec.room_bytes);
+        debug_assert_eq!(written, room_bytes);
         timings.copy_enqueue_seconds = enqueue_started.elapsed().as_secs_f64();
         let start = Instant::now();
         loop {
@@ -217,22 +219,8 @@ impl Importer {
         );
         self.reservations.clear();
         let pack_started = Instant::now();
-        let planes = spec.plan.copied.len();
-        let color_batch = spec
-            .plan
-            .index(Plane::Color)
-            .map(|plane| {
-                color::convert_room(
-                    storage.clone(),
-                    plane,
-                    spec.scene().width as usize,
-                    planes,
-                    spec.color_output(),
-                )
-            })
-            .transpose()?;
-        let tensors = (0..spec.views).map(|i| (&storage, i * planes));
-        let mut sample = pack_sample(spec, &self.device, metadata, tensors, color_batch)?;
+        let mut sample =
+            packing::from_contiguous_room(spec, &self.device, metadata, extents, storage)?;
         if let Some(contract) = sample
             .metadata
             .indoor_render_metadata
@@ -256,7 +244,7 @@ impl Importer {
         }
         timings.tensor_pack_seconds = pack_started.elapsed().as_secs_f64();
         timings.import_seconds = import_started.elapsed().as_secs_f64();
-        timings.copied_bytes = spec.room_bytes;
+        timings.copied_bytes = written;
         timings.copied_views = ranges.len();
         Ok((sample, timings))
     }
@@ -285,6 +273,8 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, &offset)| wire::ViewRange {
+                    extent: None,
+                    bytes_per_row: None,
                     timestep: (i / 2) as u32,
                     camera: (i % 2) as u32,
                     offset,

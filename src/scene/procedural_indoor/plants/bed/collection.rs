@@ -26,7 +26,7 @@ impl Collection {
         }
     }
 
-    pub(super) fn companions(self) -> &'static [u32] {
+    pub(crate) fn companions(self) -> &'static [u32] {
         match self {
             Self::Woodland => &[13, 4, 16, 12, 0],
             Self::Tropical => &[16, 3, 14, 4, 12],

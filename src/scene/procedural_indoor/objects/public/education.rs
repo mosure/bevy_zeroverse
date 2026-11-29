@@ -4,10 +4,12 @@ use rand_chacha::ChaCha8Rng;
 mod changing;
 mod contents;
 mod fronts;
+mod operation;
 mod sheet;
 pub use fronts::{Fittings, Handing};
 pub use sheet::VentStock;
 pub const FITTED_VERSION: u32 = 219;
+const OPERATING_VERSION: u32 = 332;
 pub(crate) const WALL_BANK: u32 = 16;
 pub(crate) const FREESTANDING_BANK: u32 = 17;
 pub(crate) const CHANGING: u32 = 1 << 8;
@@ -195,6 +197,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         );
     }
     let mut r = stream(o.seed, 0x4c4f_434b_434f_4e54);
+    let visit = operation::Visit::sample(a, o, &p, version);
     for (bay_index, b) in p.bays.iter().enumerate() {
         for (row, limits) in b.levels.windows(2).enumerate() {
             let bottom = limits[0];
@@ -211,7 +214,16 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             let lo = bottom + if row > 0 { t * 0.5 } else { 0. };
             let hi = top - if row + 1 < b.open.len() { t * 0.5 } else { 0. };
             if let Some(fittings) = &p.fittings {
-                if matches!(p.front, 2 | 3) || b.open[row] {
+                let cell = [bay_index, row];
+                let operating = visit.is_some_and(|v| v.includes(cell));
+                // Punched steel has real sightlines through its vents even with
+                // the door shut. An opaque closed bay only needs its interior
+                // if the selected clip can expose it.
+                if matches!(p.front, 2 | 3)
+                    || b.open[row]
+                    || operating
+                    || (version >= OPERATING_VERSION && fittings.vents.is_some())
+                {
                     if o.variant & CHANGING != 0 {
                         changing::fittings(a, o, &p, bay_index, row, (lo, hi), l);
                     } else {
@@ -219,7 +231,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
                     }
                 }
                 if p.front != 3 {
-                    fittings.door(a, o, &p, bay_index, row, (lo, hi), l);
+                    fittings.door(a, o, &p, cell, (lo, hi), l, operating);
                 }
             } else {
                 legacy::cell(a, o, &p, b, row, (lo, hi), &mut r, version);

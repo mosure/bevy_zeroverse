@@ -52,7 +52,8 @@ impl SashStock {
 
 /// Hinge side as seen from inside the room. Casements and bottom-hung
 /// hoppers open inward. A top-hung awning sheds water to the exterior.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SashHinge {
     Fixed,
     LeftCasement,
@@ -95,34 +96,33 @@ impl PaneInstallation {
         (self.min + gap, self.max - gap)
     }
 
-    pub(super) fn pose(&self, f: &Facade, face: f32, back: f32) -> Transform {
+    /// Axis oriented towards increasing opening and a point on the pin in the closed wall frame.
+    pub(super) fn pin(&self, face: f32, back: f32) -> (Vec3, Vec3) {
         let (lo, hi) = self.bounds(true);
-        // Place the pin on the face facing the sweep. The 4 mm sash joint
-        // accepts the opposite corner throughout the small permitted swing.
-        let (pivot, rotation) = match self.hinge {
-            SashHinge::Fixed => (Vec3::ZERO, Quat::IDENTITY),
-            SashHinge::LeftCasement => (
-                Vec3::new(lo.x, 0., face),
-                Quat::from_rotation_y(-self.swing_radians),
-            ),
-            SashHinge::RightCasement => (
-                Vec3::new(hi.x, 0., face),
-                Quat::from_rotation_y(self.swing_radians),
-            ),
-            SashHinge::TopAwning => (
-                Vec3::new(0., hi.y, back),
-                Quat::from_rotation_x(self.swing_radians),
-            ),
-            SashHinge::BottomHopper => (
-                Vec3::new(0., lo.y, face),
-                Quat::from_rotation_x(self.swing_radians),
-            ),
+        match self.hinge {
+            SashHinge::Fixed => (Vec3::ZERO, Vec3::Y),
+            SashHinge::LeftCasement => (Vec3::new(lo.x, 0., face), Vec3::NEG_Y),
+            SashHinge::RightCasement => (Vec3::new(hi.x, 0., face), Vec3::Y),
+            SashHinge::TopAwning => (Vec3::new(0., hi.y, back), Vec3::X),
+            SashHinge::BottomHopper => (Vec3::new(0., lo.y, face), Vec3::X),
+        }
+    }
+
+    pub(super) fn pose(&self, f: &Facade, face: f32, back: f32) -> Transform {
+        let (pivot, _) = self.pin(face, back);
+        let rotation = match self.hinge {
+            SashHinge::Fixed => Quat::IDENTITY,
+            SashHinge::LeftCasement => Quat::from_rotation_y(-self.swing_radians),
+            SashHinge::RightCasement => Quat::from_rotation_y(self.swing_radians),
+            SashHinge::BottomHopper | SashHinge::TopAwning => {
+                Quat::from_rotation_x(self.swing_radians)
+            }
         };
         Transform::from_translation(pivot - rotation * pivot - Vec3::Z * f.recess)
             .with_rotation(rotation)
     }
 
-    fn set_opening(&mut self, fraction: f32, limit: f32) {
+    pub(super) fn set_opening(&mut self, fraction: f32, limit: f32) {
         let span = self.max - self.min - Vec2::splat(2. * FIT_GAP_M);
         let travel = match self.hinge {
             SashHinge::LeftCasement | SashHinge::RightCasement => span.x,

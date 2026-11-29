@@ -1,5 +1,18 @@
 //! Shaped, closed back shells and mechanically connected open-back constructions.
 use super::*;
+use crate::scene::procedural_indoor::geometry::ChairBackGrid;
+mod panels;
+#[cfg(test)]
+mod tests;
+pub(super) use panels::build as panel_back;
+
+pub(super) const FITTED_FRAME_VERSION: u32 = 355;
+
+pub(super) struct Joints {
+    pub(super) feet: [Vec3; 2],
+    /// Upper rim points, ordered left to right, for an optional head restraint.
+    pub(super) crown: [Vec3; 2],
+}
 
 pub(super) fn shell(
     g: &mut super::super::Geometry,
@@ -8,9 +21,9 @@ pub(super) fn shell(
     height: f32,
     profile: [f32; 6],
     tf: Transform,
-) {
+) -> ChairBackGrid {
     let first = g.positions.len();
-    g.chair_back_contour(width, height, profile, Transform::IDENTITY);
+    let grid = g.chair_back_grid(width, height, profile, Transform::IDENTITY);
     for i in first..g.positions.len() {
         let v = Vec3::from_array(g.positions[i]);
         let t = (v.y / height).clamp(0., 1.);
@@ -38,172 +51,212 @@ pub(super) fn shell(
         g.positions[i] = tf.transform_point(shaped).to_array();
         g.normals[i] = (tf.rotation * n).to_array();
     }
+    grid
 }
 
-pub(super) fn segmented(
-    a: &mut Assembly,
-    p: &ChairProgram,
-    width: f32,
-    height: f32,
-    tf: Transform,
-) -> [Vec3; 2] {
-    // Continuous rails carry the separated panels. Every panel's backing touches
-    // both rails; the openings are geometry in all annotation modes.
-    let sockets =
-        [-1., 1.].map(|side| tf.transform_point(Vec3::new(side * width * 0.31, 0., 0.020)));
-    for (side, socket) in [-1., 1.].into_iter().zip(sockets) {
-        a.part(p.frame_surface, "chair").rod(
-            socket,
-            tf.transform_point(Vec3::new(
-                side * width * 0.31,
-                height - 0.025,
-                height * 0.13 + 0.020,
-            )),
-            0.012,
-        );
-    }
-    let count = if p.back_construction == 3 {
-        (height / p.slat_pitch_m).round().clamp(2., 6.) as usize
-    } else if p.back_construction == 4 {
-        2
-    } else {
-        (height / p.slat_pitch_m).round().clamp(3., 9.) as usize
-    };
-    let gap = if count == 2 {
-        height * p.back_aperture
-    } else {
-        height / count as f32 * p.back_gap_fraction
-    };
-    let panel_height = (height - gap * (count - 1) as f32) / count as f32;
-    for i in 0..count {
-        let y = i as f32 * (panel_height + gap);
-        let w = width * (1. - p.back_waist * (PI * (y + panel_height * 0.5) / height).sin());
-        shell(
-            a.part(p.back_surface, "chair"),
-            p,
-            w,
-            panel_height,
-            [
-                p.curvature * 0.45,
-                p.taper * 0.35,
-                0.13,
-                p.shell_thickness,
-                0.,
-                p.shoulder_flare * 0.25,
-            ],
-            tf.with_translation(tf.transform_point(Vec3::new(0., y, y * 0.13))),
-        );
-    }
-    sockets
+/// Install the complete upper back and its connection to the seat pan in
+/// chair-local coordinates. The same pieces move with the swivelling seat.
+pub(super) struct Backrest {
+    pub(super) size: Vec2,
+    pub(super) pose: Transform,
 }
 
-/// Split ergonomic lobes, an open lumbar aperture, upholstered ribs, and
-/// fanned vertical slats. Every element is connected to a carrying frame.
-pub(super) fn constructed(
-    a: &mut Assembly,
-    p: &ChairProgram,
-    width: f32,
-    height: f32,
-    tf: Transform,
-) -> [Vec3; 2] {
-    let rail = |x, y| tf.transform_point(Vec3::new(x, y, y * 0.13 + 0.024));
-    let sockets = [-1., 1.].map(|side| rail(side * width * 0.32, 0.));
-    for (side, socket) in [-1., 1.].into_iter().zip(sockets) {
-        a.part(p.frame_surface, "chair").rod(
-            socket,
-            rail(side * width * 0.32, height - 0.018),
-            0.012,
-        );
-    }
-    for y in [0.025, height - 0.028] {
-        a.part(p.frame_surface, "chair")
-            .rod(rail(-width * 0.45, y), rail(width * 0.45, y), 0.012);
-    }
-    let mut panel = |x: f32, y: f32, w: f32, h: f32, curve: f32| {
-        // Inner offsets must fit the local bend radius. A full-back thickness
-        // cannot be reused on a 30 mm slat without folding its inner surface.
-        let thickness = p.shell_thickness.min(w * 0.10).min(h * 0.12);
-        let curve = curve.min(w * 0.14);
-        shell(
-            a.part(p.back_surface, "chair"),
-            p,
-            w,
-            h,
-            [
-                curve,
-                p.taper * 0.25,
-                0.13,
-                thickness,
-                (p.lumbar * 0.3).min(h * 0.035),
-                p.shoulder_flare * 0.3,
-            ],
-            tf.with_translation(tf.transform_point(Vec3::new(x, y, y * 0.13))),
-        );
-        // Short brackets terminate inside the panel and on the continuous
-        // vertical rails, including the offset split-lobe constructions.
-        for side in [-1., 1.] {
-            if x.abs() > 1e-5 && x.signum() != side {
-                continue;
-            }
-            let mid = y + h * 0.5;
-            a.part(p.frame_surface, "chair").rod(
-                rail(side * width * 0.32, mid),
-                tf.transform_point(Vec3::new(
-                    x,
-                    mid,
-                    mid * 0.13 + curve - (p.lumbar * 0.3).min(h * 0.035) + thickness * 0.5,
-                )),
-                0.009,
-            );
-        }
-    };
-    match p.back_construction {
-        6 => {
-            let gap = width * p.back_aperture;
-            for side in [-1., 1.] {
-                panel(
-                    side * (width + gap) * 0.25,
-                    0.,
-                    (width - gap) * 0.5,
-                    height,
-                    p.curvature * 0.45,
-                );
-            }
-        }
-        7 => {
-            let aperture = height * p.back_gap_fraction;
-            let lower = height * p.back_panel_fraction;
-            panel(0., 0., width, lower, p.curvature);
-            panel(
-                0.,
-                lower + aperture,
+impl Backrest {
+    pub(super) fn install(
+        self,
+        a: &mut Assembly,
+        o: &IndoorObject,
+        program: &ChairProgram,
+        version: u32,
+        pan: Vec2,
+        pan_bottom: f32,
+    ) {
+        let back = self.pose;
+        let Vec2 { x: width, y: depth } = pan;
+        let Vec2 {
+            x: back_width,
+            y: back_height,
+        } = self.size;
+        let label = "chair";
+        let frame = program.frame_surface;
+        let seat = program.seat_height_m;
+        let back_mount = program.back_mount(o, version);
+        let fitted = version >= FITTED_FRAME_VERSION;
+        let joints = if let Some(stock) = program.tension_back(o, version) {
+            tension::build(a, program, Vec2::new(back_width, back_height), back, stock)
+        } else if program.back_construction == 1 {
+            self.spindles(a, program, fitted, back_mount.is_some())
+        } else if program.back_construction >= 3 {
+            panel_back(a, program, back_width, back_height, back, version)
+        } else {
+            self.solid(a, program, fitted)
+        };
+
+        if program.headrest {
+            upper::headrest(
+                a,
+                program,
                 width,
-                height - lower - aperture,
-                p.curvature,
+                back_height,
+                back,
+                fitted.then_some(joints.crown),
             );
         }
-        8 => {
-            let count = (height / (p.slat_pitch_m * 1.7)).round().clamp(3., 6.) as usize;
-            let pitch = height / count as f32;
-            for i in 0..count {
-                panel(
-                    0.,
-                    i as f32 * pitch,
-                    width,
-                    pitch * 0.83,
-                    p.curvature * 0.75,
+        if program.formed_seat.is_some() {
+            formed::back_stays(
+                a.part(frame, label),
+                width,
+                depth,
+                seat - UPRIGHT_SEAT_HEIGHT,
+                joints.feet,
+            );
+        } else if let Some(mount) = back_mount {
+            let inset = back.rotation * Vec3::Y * 0.003;
+            mount.build(
+                a,
+                o,
+                frame,
+                depth,
+                (pan_bottom, seat),
+                joints.feet.map(|p| p + inset),
+            );
+        } else {
+            for side in [-1.0, 1.0] {
+                a.part(frame, label).rod(
+                    Vec3::new(side * width * 0.38, seat - 0.04, 0.17),
+                    back.transform_point(Vec3::new(side * back_width * 0.38, 0.045, 0.015)),
+                    0.012,
                 );
             }
         }
-        _ => {
-            let count = (width / p.slat_pitch_m).round().clamp(4., 8.) as usize;
-            let pitch = width / count as f32;
-            for i in 0..count {
-                let x = (i as f32 - (count - 1) as f32 * 0.5) * pitch;
-                // Broad formed slats carry real gaps through the back.
-                panel(x, 0.014, pitch * 0.68, height - 0.028, p.curvature * 0.25);
-            }
+    }
+
+    fn spindles(
+        &self,
+        a: &mut Assembly,
+        program: &ChairProgram,
+        fitted: bool,
+        has_pan_mount: bool,
+    ) -> Joints {
+        let Vec2 {
+            x: back_width,
+            y: back_height,
+        } = self.size;
+        let back = self.pose;
+        // Bentwood crest and individual spindles, with open space between them.
+        let count = (back_width / program.spindle_pitch).round().max(3.0) as usize;
+        let radius = if fitted {
+            (back_width / count as f32 * 0.13).clamp(0.006, 0.010)
+        } else {
+            0.014
+        };
+        for i in 0..=count {
+            let x = (i as f32 / count as f32 - 0.5) * back_width;
+            a.part(program.frame_surface, "chair").rod(
+                back.transform_point(Vec3::new(x, 0.0, 0.0)),
+                back.transform_point(Vec3::new(x * 0.9, back_height, 0.0)),
+                radius,
+            );
+        }
+        a.part(program.back_surface, "chair").cuboid(
+            Vec3::new(back_width + 0.035, 0.07, 0.04),
+            0.015,
+            back.with_translation(back.transform_point(Vec3::Y * (back_height - 0.02))),
+        );
+        if fitted {
+            // Both ends of each dowel seat in a rail, including on padded chairs.
+            a.part(program.frame_surface, "chair").cuboid(
+                Vec3::new(back_width + 2.6 * radius, 0.027, 0.033),
+                0.006,
+                back.with_translation(back.transform_point(Vec3::Y * 0.007)),
+            );
+        } else if program.formed_seat.is_some() {
+            let foot = |x| back.transform_point(Vec3::X * x);
+            a.part(program.frame_surface, "chair").rod(
+                foot(-back_width * 0.5),
+                foot(back_width * 0.5),
+                0.014,
+            );
+        }
+        // Align the stays with two spindle feet, including on archived
+        // upholstered models that predate the lower rail.
+        let half_span = if has_pan_mount {
+            back_width * (0.5 - (count as f32 / 6.).round() / count as f32)
+        } else {
+            back_width / 3.
+        };
+        Joints {
+            feet: [-1., 1.].map(|side| back.transform_point(Vec3::X * (side * half_span))),
+            crown: [Vec3::ZERO; 2], // Dining spindles do not carry a headrest.
         }
     }
-    sockets
+
+    fn solid(&self, a: &mut Assembly, program: &ChairProgram, fitted: bool) -> Joints {
+        let Vec2 {
+            x: back_width,
+            y: back_height,
+        } = self.size;
+        let back = self.pose;
+        let g = a.part(program.back_surface, "chair");
+        let grid = shell(
+            g,
+            program,
+            back_width,
+            back_height,
+            [
+                program.curvature,
+                program.taper,
+                0.13,
+                program.shell_thickness,
+                program.lumbar,
+                program.shoulder_flare,
+            ],
+            back,
+        );
+        let crown = [4, 8].map(|col| grid.point(g, 8, col, 0.5));
+        let feet = if fitted {
+            // A broad bent strap can show through a thin, deeply cupped back
+            // even when its centreline ends inside the lower edge. Carry it
+            // on the rear face using the local slope of the actual shell.
+            let pads = [3, 9].map(|col| rear_pad(g, grid, col, back_width, back_height));
+            let frame = a.part(program.frame_surface, "chair");
+            pads.map(|(pose, size, socket)| {
+                frame.cuboid(size, 0.0025, pose);
+                socket
+            })
+        } else {
+            [-1., 1.].map(|side| {
+                back.transform_point(Vec3::new(
+                    side * back_width / 3.,
+                    0.003,
+                    program.curvature * (5. / 9.) + program.shell_thickness * 0.5,
+                ))
+            })
+        };
+        Joints { feet, crown }
+    }
+}
+
+// A shallow rear pad follows the first strip of the formed shell. Both the
+// finish and the mounting socket share this pose at every cup and recline.
+fn rear_pad(
+    g: &Geometry,
+    grid: ChairBackGrid,
+    col: usize,
+    width: f32,
+    height: f32,
+) -> (Transform, Vec3, Vec3) {
+    let base = grid.point(g, 0, col, 1.);
+    let above = grid.point(g, 1, col, 1.);
+    let x = (grid.point(g, 0, col + 1, 1.) - grid.point(g, 0, col - 1, 1.)).normalize();
+    let normal = x.cross(above - base).normalize();
+    let up = normal.cross(x);
+    let length = (height * 0.15)
+        .clamp(0.024, 0.044)
+        .min((above - base).length() * 1.5);
+    let size = Vec3::new((width * 0.088).clamp(0.026, 0.044), length, 0.012);
+    let center = base + up * (length * 0.50) + normal * (size.z * 0.5 - 0.001);
+    let pose = Transform::from_translation(center)
+        .with_rotation(Quat::from_mat3(&Mat3::from_cols(x, up, normal)));
+    (pose, size, base + up * 0.003 + normal * (size.z - 0.002))
 }

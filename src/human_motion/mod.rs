@@ -29,6 +29,10 @@ use bevy::prelude::*;
 use burn_human_motion::{MotionRequest, Waypoint};
 use serde::{Deserialize, Serialize};
 
+pub const MAX_CLIP_FRAMES: usize = 1200;
+pub const MIN_WALK_METRES: f32 = 1.2;
+pub const MAX_WALK_METRES: f32 = 75.0;
+
 /// Immutable policy captured when a scene is requested. Editing a viewer slider
 /// must not cancel inference, reload models or replace the active actors.
 #[derive(Component, Clone, Default)]
@@ -38,11 +42,14 @@ pub(crate) struct SceneMotionPolicy(pub Option<String>);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HumanMotionConfig {
-    /// Requested fraction of people (rounded up, capped by max_actors).
+    /// Fraction of eligible people, rounded up and capped by max_actors.
+    /// Fitted bike and mat users retain their station contacts.
     pub fraction: f32,
-    /// Share of automatically selected people staged in navigable standing space.
-    /// Others keep their support and may sit, stand or gesture in a chair.
+    /// Share of selected actors assigned room travel with the default family weights.
     pub locomotion_fraction: f32,
+    /// Total horizontal metres along an automatic walking route, including turns.
+    /// Within this interval the sampler chooses a pace appropriate to the clip duration.
+    pub travel_distance_m: [f32; 2],
     /// Share of feasible walking clips composed with a timed action and resumption.
     pub sequence_fraction: f32,
     /// Share of travel-gait proposals using skipping/jogging when speed and space permit.
@@ -71,6 +78,7 @@ impl Default for HumanMotionConfig {
         Self {
             fraction: 0.35,
             locomotion_fraction: 0.85,
+            travel_distance_m: [MIN_WALK_METRES, 15.0],
             sequence_fraction: 0.45,
             energetic_fraction: 0.15,
             prompt_sampling: PromptSamplingConfig::default(),
@@ -97,6 +105,15 @@ impl HumanMotionConfig {
     }
     pub fn validate(&self) -> Result<(), String> {
         self.prompt_sampling.validate()?;
+        let [min, max] = self.travel_distance_m;
+        if !(MIN_WALK_METRES..=MAX_WALK_METRES).contains(&min)
+            || !(MIN_WALK_METRES..=MAX_WALK_METRES).contains(&max)
+            || min > max
+        {
+            return Err(
+                "travel_distance_m requires ordered finite bounds in metres, in 1.2..=75".into(),
+            );
+        }
         if !self.fraction.is_finite()
             || !(0.0..=1.0).contains(&self.fraction)
             || !self.locomotion_fraction.is_finite()
@@ -106,7 +123,7 @@ impl HumanMotionConfig {
             || !(1..=16).contains(&self.max_actors)
             || !(1..=8).contains(&self.batch_size)
             || !(1..=3).contains(&self.max_attempts)
-            || !(40..=640).contains(&self.frames)
+            || !(40..=MAX_CLIP_FRAMES).contains(&self.frames)
             || !self.frames.is_multiple_of(4)
             || !(1..=10).contains(&self.diffusion_steps)
             || self.history_frames > 160
@@ -116,7 +133,15 @@ impl HumanMotionConfig {
                 .any(|v| !v.is_finite() || !(0.0..=10.0).contains(v))
             || self.trajectories.len() > self.max_actors
         {
-            return Err("invalid motion fraction, actor limit (1..16), batch limit (1..8), frames (40..640, multiple of 4), steps (1..10), history (0..160, multiple of 4), or guidance".into());
+            return Err("invalid motion fraction, actor limit (1..16), batch limit (1..8), frames (40..1200, multiple of 4), steps (1..10), history (0..160, multiple of 4), or guidance".into());
+        }
+        if self.fraction > 0.
+            && self.locomotion_fraction > 0.
+            && self.prompt_sampling.locomotion > 0.
+            && self.trajectories.len() < self.max_actors
+            && min > self.maximum_travel()
+        {
+            return Err("minimum travel_distance_m exceeds the clip duration at 1.25 m/s; increase frames or reduce the minimum".into());
         }
         let mut ids = std::collections::HashSet::new();
         for trajectory in &self.trajectories {
@@ -132,7 +157,36 @@ impl HumanMotionConfig {
         }
         Ok(())
     }
-    pub fn request(&self, prompt: String, seed: u64, waypoints: Vec<Waypoint>) -> MotionRequest {
+    fn maximum_travel(&self) -> f32 {
+        self.travel_distance_m[1].min((self.frames - 1) as f32 / 20. * 1.25)
+    }
+    pub fn request(
+        &self,
+        prompt: String,
+        seed: u64,
+        mut waypoints: Vec<Waypoint>,
+    ) -> MotionRequest {
+        // The planner and admission checks reserve the first and last positions
+        // outside authored times. ARDY interpolates only between supplied keys.
+        if self.dense_trajectory && waypoints.len() >= 2 {
+            if waypoints[0].frame > 0 {
+                waypoints.insert(
+                    0,
+                    Waypoint {
+                        frame: 0,
+                        ..waypoints[0].clone()
+                    },
+                );
+            }
+            let last = waypoints.last().unwrap();
+            let end_frame = self.frames.saturating_sub(1);
+            if last.frame < end_frame {
+                waypoints.push(Waypoint {
+                    frame: end_frame,
+                    ..last.clone()
+                });
+            }
+        }
         MotionRequest {
             prompt,
             seed,
@@ -169,6 +223,15 @@ pub struct MotionPlan {
     /// Sampled grammar and physical action schedule; absent for explicit prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_recipe: Option<PromptRecipe>,
+}
+
+#[cfg(feature = "human_motion")]
+impl MotionPlan {
+    fn next_attempt(&self) -> Self {
+        let mut next = self.clone();
+        next.request.seed = next.request.seed.wrapping_add(0x9e3779b97f4a7c15);
+        next
+    }
 }
 
 #[derive(Resource, Default, Clone, Debug, Serialize, Deserialize)]
@@ -243,10 +306,14 @@ mod policy_tests {
             r#"{"diffusion_steps":11}"#,
             r#"{"history_frames":3}"#,
             r#"{"history_frames":164}"#,
+            r#"{"travel_distance_m":[10,8]}"#,
+            r#"{"frames":40,"travel_distance_m":[6,12]}"#,
+            r#"{"travel_distance_m":[0,0.8]}"#,
         ] {
             assert!(HumanMotionConfig::parse(invalid).is_err());
         }
         let legacy = HumanMotionConfig::parse("{}").unwrap();
+        assert_eq!(legacy.travel_distance_m, [1.2, 15.0]);
         assert_eq!(legacy.history_frames, 80);
         assert!(legacy.dense_trajectory);
     }

@@ -154,7 +154,7 @@ impl Clearance {
         } else {
             intrinsics::near_clearance(
                 camera.fov_degrees,
-                scene.camera_aspect_ratio,
+                camera.aspect(scene.camera_aspect_ratio),
                 camera
                     .principal_point_offset
                     .unwrap_or(scene.camera_settings.principal_point_jitter),

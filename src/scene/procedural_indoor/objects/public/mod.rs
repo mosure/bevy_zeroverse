@@ -20,7 +20,10 @@ pub mod espresso;
 pub(crate) mod fitness;
 mod fitting;
 pub mod fountain;
+mod plumbing;
+pub use plumbing::mount_height as plumbing_mount_height;
 pub mod volleyball;
+pub mod washbasin;
 pub mod workbench;
 pub use fitting::{fitting_room, CurtainBay, FittingRoomSpec};
 pub mod furnishing;
@@ -98,6 +101,7 @@ pub fn dimensions(kind: ObjectKind, seed: u64) -> Vec3 {
         BasketStack => return baskets::dimensions(seed),
         WaterCooler => return cooler::dimensions(seed),
         DrinkingFountain => return fountain::dimensions(seed),
+        HandwashBasin => return washbasin::dimensions(seed),
         EspressoMachine | CoffeeGrinder => return espresso::dimensions(kind, seed),
         BleacherBank => return bleachers::catalog_dimensions(&mut r),
         VolleyballNet => return volleyball::dimensions(seed),
@@ -152,9 +156,9 @@ pub fn build(a: &mut Assembly, o: &IndoorObject) {
 pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::WashingMachine | ObjectKind::TumbleDryer | ObjectKind::LaundryFoldingTable => {
-            laundry::build(a, o)
+            laundry::build(a, o, version)
         }
-        ObjectKind::MusicStand => music::stand(a, o),
+        ObjectKind::MusicStand => music::stand(a, o, version),
         ObjectKind::BeamSeating => beam_seating::build(a, o, version),
         ObjectKind::LaundryCart => laundry::cart::build(a, o),
         ObjectKind::Timpani => music::timpani::build(a, o),
@@ -162,6 +166,7 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
         ObjectKind::BasketStack => baskets::build(a, o),
         ObjectKind::WaterCooler => cooler::build(a, o),
         ObjectKind::DrinkingFountain => fountain::build(a, o),
+        ObjectKind::HandwashBasin => washbasin::build(a, o),
         ObjectKind::EspressoMachine => espresso::build_machine(a, o),
         ObjectKind::CoffeeGrinder => espresso::build_grinder(a, o),
         ObjectKind::Workbench => workbench::build(a, o),
@@ -182,7 +187,7 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
         ObjectKind::DrinkDispenser => dispenser::build(a, o),
         ObjectKind::ServiceCounter => service::counter(a, o),
         ObjectKind::ExtractionHood => service::hood::build(a, o, version),
-        ObjectKind::StationaryBike | ObjectKind::Treadmill => cardio::build(a, o),
+        ObjectKind::StationaryBike | ObjectKind::Treadmill => cardio::build(a, o, version),
         ObjectKind::DumbbellRack if version >= dumbbells::VERSION => dumbbells::build(a, o),
         ObjectKind::ExerciseMat if version >= mats::VERSION => mats::build(a, o),
         ObjectKind::ExerciseMatRack => mats::build_rack(a, o),

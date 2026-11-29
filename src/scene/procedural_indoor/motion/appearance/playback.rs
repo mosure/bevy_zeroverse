@@ -27,11 +27,11 @@ pub(crate) struct DimmedLight {
     last: f32,
 }
 impl DimmedLight {
-    pub(crate) fn new(curve: DimmerCurve, rest: f32) -> Self {
+    fn new(curve: DimmerCurve, rest: f32) -> Self {
         Self {
             curve,
             rest,
-            last: 1.,
+            last: curve.initial_multiplier(),
         }
     }
     fn change(&mut self, t: f32) -> Option<f32> {
@@ -41,6 +41,34 @@ impl DimmedLight {
         }
         self.last = factor;
         Some(self.rest * factor)
+    }
+}
+
+impl LightSource {
+    /// Initialize the physical light before its very first extraction, including
+    /// for a prefetched room whose switch starts open.
+    pub(crate) fn bind_light(
+        self,
+        scene: &IndoorManifest,
+        power: &mut f32,
+    ) -> Option<(DimmedLight, Visibility)> {
+        let dimmer = DimmedLight::new(self.dimmer(scene)?, *power);
+        *power *= dimmer.last;
+        Some((dimmer, light_visibility(*power)))
+    }
+}
+
+fn scaled_emission(c: LinearRgba, gain: f32) -> LinearRgba {
+    LinearRgba::new(c.red * gain, c.green * gain, c.blue * gain, c.alpha)
+}
+
+// This visibility belongs only to the analytic light entity. The physical
+// fixture mesh remains present in RGB, silhouettes and every geometry target.
+fn light_visibility(power: f32) -> Visibility {
+    if power == 0. {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
     }
 }
 
@@ -62,8 +90,12 @@ impl AppearancePlayback {
         &mut self,
         curve: DimmerCurve,
         material: Handle<StandardMaterial>,
-        emission: LinearRgba,
+        aperture: &mut StandardMaterial,
     ) {
+        let emission = aperture.emissive;
+        if curve.starts_off {
+            aperture.emissive = scaled_emission(emission, 0.);
+        }
         self.apertures.push(Aperture {
             source: DimmedLight::new(curve, 1.),
             material,
@@ -107,9 +139,7 @@ fn materials(
             let Some(mut material) = assets.get_mut(&aperture.material) else {
                 continue;
             };
-            let c = aperture.emission;
-            material.emissive =
-                LinearRgba::new(c.red * gain, c.green * gain, c.blue * gain, c.alpha);
+            material.emissive = scaled_emission(aperture.emission, gain);
             aperture.source.last = gain;
         }
     }
@@ -118,13 +148,18 @@ fn lights(
     playback: Res<Playback>,
     mut lights: Query<(
         &mut DimmedLight,
+        &mut Visibility,
         Option<&mut PointLight>,
         Option<&mut SpotLight>,
     )>,
 ) {
     let t = playback.trajectory_progress();
-    for (mut dimmer, point, spot) in &mut lights {
+    for (mut dimmer, mut visibility, point, spot) in &mut lights {
+        let was_off = dimmer.last == 0.;
         if let Some(power) = dimmer.change(t) {
+            if was_off != (power == 0.) {
+                *visibility = light_visibility(power);
+            }
             if let Some(mut light) = point {
                 light.intensity = power;
             }

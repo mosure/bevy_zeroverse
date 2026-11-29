@@ -27,16 +27,47 @@ impl IndoorManifest {
         else {
             return;
         };
-        let kind = ObjectKind::DrinkingFountain;
-        let mut o = self.candidate(kind, Vec3::ZERO, Vec3::ONE, 0., &mut r);
+        self.install_wall_basin(ObjectKind::DrinkingFountain, Some(index), &mut r);
+    }
+
+    pub(in crate::scene::procedural_indoor::layout) fn furnish_handwash(&mut self) {
+        use geometry::washbasin;
+        if self.generator_version < washbasin::VERSION {
+            return;
+        }
+        let (anchor, probability) = match self.layout {
+            IndoorLayout::LockerRoom => (ObjectKind::Locker, 0.86),
+            IndoorLayout::Workshop => (ObjectKind::Workbench, 0.64),
+            IndoorLayout::Studio => (ObjectKind::ArtistEasel, 0.70),
+            _ => return,
+        };
+        let mut r = stream(self.seed, u64::from_le_bytes(*b"WashWall"));
+        if !r.random_bool(probability)
+            || !self.objects.iter().any(|o| o.kind == anchor && !o.neighbor)
+        {
+            return;
+        }
+        let program = self
+            .functional_programs()
+            .iter()
+            .position(|p| p.activity == self.layout);
+        self.install_wall_basin(ObjectKind::HandwashBasin, program, &mut r);
+    }
+
+    fn install_wall_basin(&mut self, kind: ObjectKind, program: Option<usize>, r: &mut ChaCha8Rng) {
+        let mut o = self.candidate(kind, Vec3::ZERO, Vec3::ONE, 0., r);
         o.size = geometry::dimensions(kind, o.seed);
-        let region = self.functional_programs()[index].member_region(self, &o);
+        let region = program.map_or_else(
+            || self.primary_room_bounds(),
+            |index| self.functional_programs()[index].member_region(self, &o),
+        );
+        let mount = geometry::plumbing_mount_height(&o).expect("plumbed wall fixture");
         let Some(e) = &self.envelope else { return };
         // Envelope walls have physical backing; the separate glazed entrance is excluded.
         let mut walls: Vec<_> = e.walls.iter().map(|w| w.edge).collect();
-        walls.shuffle(&mut r);
+        walls.shuffle(r);
         let structure = PlacementStructure::new();
-        let offset = wall::mount_offset(&o).expect("wall-mounted fountain");
+        let offset = wall::mount_offset(&o).expect("wall-mounted basin");
         for edge in walls {
             let tf = e.wall_transform(edge);
             let extent = 0.5
@@ -59,9 +90,8 @@ impl IndoorManifest {
             for k in 0..3 {
                 let along = start + (end - start) * (phase + k as f32 / 3.).fract();
                 let center = tf.transform_point(Vec3::new(along, 0., offset));
-                o.position =
-                    center.with_y(e.floor_height(center.xz()) + stock::mount_height_m(o.seed));
-                let (lo, hi) = access::envelope(&o).expect("fountain approach").bounds();
+                o.position = center.with_y(e.floor_height(center.xz()) + mount);
+                let (lo, hi) = access::envelope(&o).expect("basin approach").bounds();
                 let (body_min, body_max) = o.bounds();
                 if lo.xz().cmpge(region.0).all()
                     && hi.xz().cmple(region.1).all()
@@ -75,7 +105,9 @@ impl IndoorManifest {
                             !(body_min.cmplt(b + 0.01).all() && body_max.cmpgt(a - 0.01).all())
                         })
                 {
-                    self.assembly_diagnostics.programs[index].members.push(o.id);
+                    if let Some(index) = program {
+                        self.assembly_diagnostics.programs[index].members.push(o.id);
+                    }
                     self.objects.push(o);
                     return;
                 }

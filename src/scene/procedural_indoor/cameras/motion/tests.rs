@@ -95,6 +95,7 @@ fn fixed_camera_has_no_handheld_rotation_drift_or_intrinsic_change() {
         ..default()
     };
     let mut camera = IndoorCamera {
+        output_extent: None,
         roll_radians: 0.,
         ceiling_mount: None,
         fisheye: None,

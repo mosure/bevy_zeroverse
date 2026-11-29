@@ -17,6 +17,7 @@ mod material;
 use material::TransportMap;
 use material::{DiffuseMaterial, EmissionMap};
 mod reflection_emitters;
+mod reflection_rays;
 mod texture_address;
 pub(crate) use reflection_emitters::ReflectionEmitters;
 use texture_address::TextureAddress;
@@ -601,8 +602,22 @@ impl BakeScene {
         self.hit(origin, direction, max, true).is_some()
     }
 
-    /// Sample the nearest visible emitter or the opaque surface behind it.
-    pub(crate) fn visible_reflection(
+    pub(crate) fn visible_reflections(
+        &self,
+        origin: Vec3,
+        directions: &[Vec3; 4],
+        ambient: f32,
+        emitters: &ReflectionEmitters,
+    ) -> [Vec3; 4] {
+        let hits =
+            reflection_rays::closest(&self.triangles, &self.nodes, origin, directions, 1000.);
+        std::array::from_fn(|i| {
+            self.visible_reflection_hit(origin, directions[i], ambient, emitters, hits[i])
+        })
+    }
+
+    #[cfg(test)]
+    fn visible_reflection(
         &self,
         origin: Vec3,
         direction: Vec3,
@@ -610,6 +625,17 @@ impl BakeScene {
         emitters: &ReflectionEmitters,
     ) -> Vec3 {
         let surface = self.hit(origin, direction, 1000., false);
+        self.visible_reflection_hit(origin, direction, ambient, emitters, surface)
+    }
+
+    fn visible_reflection_hit(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        ambient: f32,
+        emitters: &ReflectionEmitters,
+        surface: Option<(usize, f32, Vec2)>,
+    ) -> Vec3 {
         let limit = surface.map_or(1000., |(_, distance, _)| distance);
         emitters
             .radiance(origin, direction, limit)
@@ -977,6 +1003,35 @@ impl BakeScene {
             .expect("validated CPU irradiance volume");
         let count = resolution.element_product() as usize;
         let (points, valid) = self.probe_grid(resolution);
+        let valid_probes = valid.iter().filter(|&&v| v).count();
+        let transport_bytes =
+            self.triangles.len() * size_of::<Triangle>() + self.nodes.len() * size_of::<Node>();
+        #[cfg(not(target_arch = "wasm32"))]
+        let transport_bytes = {
+            if !wanted() {
+                return None;
+            }
+            // Only boolean shadow rays use this tree. Closest hits, UVs, solid
+            // classification and the random sequence keep the original traversal.
+            if self.transport_tree.get().is_none()
+                && TransportTree::worthwhile_for_cpu(
+                    self.triangles.len(),
+                    self.lights.len(),
+                    valid_probes,
+                    settings,
+                )
+            {
+                self.gpu_transport();
+                if !wanted() {
+                    return None;
+                }
+            }
+            transport_bytes
+                + self
+                    .transport_tree
+                    .get()
+                    .map_or(0, TransportTree::resident_bytes)
+        };
         let links = self.probe_links(resolution, &points, &valid);
         let mut raw = vec![[Vec4::ZERO; 6]; count];
         let calculate = |i: usize| {
@@ -1057,17 +1112,13 @@ impl BakeScene {
                 probes: count,
                 relocated_probes: relocated,
                 primary_rays: ((count - relocated) as u64) * settings.rays_per_probe as u64,
-                traced_primary_rays: Some(
-                    valid.iter().filter(|&&v| v).count() as u64
-                        * u64::from(settings.rays_per_probe),
-                ),
+                traced_primary_rays: Some(valid_probes as u64 * u64::from(settings.rays_per_probe)),
                 diffuse_bounces: settings.diffuse_bounces,
                 texture_bytes: count * 6 * 8,
                 preparation_ms: self.preparation_ms,
                 bake_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
                 mean_radiance: Some(mean.to_array()),
-                transport_bytes: self.triangles.len() * std::mem::size_of::<Triangle>()
-                    + self.nodes.len() * std::mem::size_of::<Node>(),
+                transport_bytes,
                 prefetch_hit: false,
                 prefetch_wait_ms: 0.0,
             },
@@ -1415,6 +1466,58 @@ mod tests {
         }
         drop(scene.build_bvh());
         scene
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn busy_cpu_bakes_reuse_exact_shadow_queries_with_a_bounded_tree() {
+        let mut scene = daylight_floor();
+        let mut block = Assembly::default();
+        block.box_part(Surface::Paint, "block", Vec3::ZERO, Vec3::splat(0.4), 0.);
+        for geometry in block.parts.values() {
+            scene.add_geometry(geometry, Transform::IDENTITY, 0);
+        }
+        drop(scene.build_bvh());
+        for i in 0..8 {
+            let phase = i as f32 * TAU / 8.;
+            scene.lights.push(LocalLight {
+                position: Vec3::new(phase.cos(), 0.8, phase.sin()),
+                direction: Vec3::NEG_Y,
+                color: Vec3::ONE,
+                candela: 10.,
+                range: 3.,
+                spot: i % 2 == 0,
+                inner_cos: 0.8,
+                outer_cos: 0.4,
+            });
+        }
+        let positions = [Vec3::X, -Vec3::Z, Vec3::new(0.2, 0.3, 0.)];
+        let samples = |s: &BakeScene| positions.map(|p| s.integrate_moments(p, 128, 3, 27));
+        let reference = samples(&scene);
+        let mut settings = BakeSettings {
+            spacing: 2.,
+            rays_per_probe: 16,
+            workers: 1,
+            ..default()
+        };
+        scene.bake(settings, 27);
+        assert!(scene.transport_tree.get().is_none());
+        settings.spacing = 0.5;
+        settings.rays_per_probe = 128;
+        let bake = scene.bake(settings, 27);
+        let tree = scene.transport_tree.get().unwrap();
+        assert_eq!(samples(&scene), reference);
+        assert_eq!(
+            bake.statistics.transport_bytes,
+            scene.triangles.len() * size_of::<Triangle>()
+                + scene.nodes.len() * size_of::<Node>()
+                + tree.resident_bytes()
+        );
+        assert!(!TransportTree::worthwhile_for_cpu(
+            2_000_000, 64, 100_000, settings
+        ));
+        assert!(!TransportTree::worthwhile_for_cpu(1_000, 64, 0, settings));
+        assert!(std::ptr::eq(tree, scene.gpu_transport()));
     }
 
     #[test]

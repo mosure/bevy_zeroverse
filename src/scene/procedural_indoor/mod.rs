@@ -398,10 +398,11 @@ fn regenerate(
         #[cfg(not(target_arch = "wasm32"))]
         if pending.prefetched.len() != prefetch.depth.min(preparation::pipeline::MAX_DEPTH) {
             if let Some(key) = pending.key.clone() {
-                let (started, discarded) = pending.prefetched.fill_seeds(
+                let (started, discarded) = pending.prefetched.fill_plan(
                     &key,
                     prefetch.depth,
                     prefetch.explicit_seeds.as_deref(),
+                    &prefetch.planned_camera_extents,
                     |next| next.spawn(&images, &materials, &meshes),
                 );
                 prefetch.started += started as u64;
@@ -484,7 +485,12 @@ fn regenerate(
     if waiting_for_humans {
         return;
     }
-    let key = preparation::pipeline::Request::new(seed, &args, &settings, gi_settings);
+    let mut key = preparation::pipeline::Request::new(seed, &args, &settings, gi_settings);
+    key.camera_extents = prefetch
+        .active_camera_extents
+        .as_ref()
+        .filter(|(s, _)| *s == seed)
+        .map(|(_, bank)| bank.clone());
     if pending.key.as_ref() != Some(&key) {
         pending.key = Some(key.clone());
         pending.task = None;
@@ -510,19 +516,13 @@ fn regenerate(
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let policy = preparation::wait::WaitPolicy {
-        // Single-threaded native task pools must yield to the main executor.
-        threaded: cfg!(feature = "multi_threaded"),
-        headless: args.headless,
-        image_copiers: args.image_copiers,
-        editor: args.editor,
-        sampler_enabled: sampler.as_ref().is_some_and(|state| state.enabled),
+    let policy = preparation::wait::WaitPolicy::for_capture(
+        &args,
+        sampler.as_deref(),
+        capture.as_deref(),
         current_indoor,
-        request_matches: pending.key.as_ref() == Some(&key),
-        readback_in_flight: capture
-            .as_ref()
-            .is_some_and(|capture| capture.readback_in_flight()),
-    };
+        pending.key.as_ref() == Some(&key),
+    );
     let job = pending.task.as_mut().unwrap();
     #[cfg(not(target_arch = "wasm32"))]
     let result = job.take_for_capture(policy);
@@ -665,6 +665,7 @@ fn regenerate(
         let mut entity = commands.spawn((
             crate::camera::CaptureCameraIndex(index),
             ZeroverseCamera {
+                resolution: camera.output_extent.map(|e| UVec2::from_array(e.size())),
                 fisheye: camera.fisheye,
                 perspective_sampler: PerspectiveSampler::exact(camera.fov_degrees),
                 principal_point_offset: camera.principal_point_offset.unwrap_or_default(),
@@ -708,12 +709,13 @@ fn regenerate(
     } else {
         0
     };
-    let (started, discarded) =
-        pending
-            .prefetched
-            .fill_seeds(&key, depth, prefetch.explicit_seeds.as_deref(), |next| {
-                next.spawn(&images, &materials, &meshes)
-            });
+    let (started, discarded) = pending.prefetched.fill_plan(
+        &key,
+        depth,
+        prefetch.explicit_seeds.as_deref(),
+        &prefetch.planned_camera_extents,
+        |next| next.spawn(&images, &materials, &meshes),
+    );
     prefetch.started += started as u64;
     prefetch.discarded += discarded as u64;
 }

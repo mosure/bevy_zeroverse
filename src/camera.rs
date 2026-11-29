@@ -20,6 +20,7 @@ mod capture_targets;
 pub mod gizmo;
 pub use gizmo::draw_camera_gizmo;
 pub mod lens;
+pub use bevy_zeroverse_capture::formats;
 pub mod pinhole;
 pub mod playback;
 pub mod sampling;
@@ -281,7 +282,7 @@ fn insert_cameras(
     render_mode: Res<RenderMode>,
     render_device: Option<Res<RenderDevice>>,
     mut capture_targets: ResMut<capture_targets::CaptureTargets>,
-    cameras: Query<(), With<Camera>>,
+    live_entities: Query<()>,
 ) {
     capture_targets.retain(&args);
     let Some(render_device) = render_device.as_ref() else {
@@ -320,7 +321,7 @@ fn insert_cameras(
             resolution,
             factor,
             &args,
-            &cameras,
+            &live_entities,
             &mut images,
             render_device,
         );

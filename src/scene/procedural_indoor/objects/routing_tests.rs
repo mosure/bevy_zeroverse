@@ -21,6 +21,7 @@ fn original_route(a: &mut Assembly, o: &IndoorObject) {
         | ObjectKind::LaundryCart
         | ObjectKind::LaundryFoldingTable
         | ObjectKind::BasketStack
+        | ObjectKind::HandwashBasin
         | ObjectKind::DrinkingFountain
         | ObjectKind::WaterCooler
         | ObjectKind::CoffeeGrinder

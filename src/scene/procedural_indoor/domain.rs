@@ -18,6 +18,55 @@ fn log_sample(rng: &mut impl Rng, lo: f32, hi: f32) -> f32 {
     rng.random_range(lo.ln()..hi.ln()).exp()
 }
 
+/// Continuous inverse CDF specified in metres at the minimum, 5th, 50th,
+/// 95th percentile and maximum. One draw, including in the tails.
+pub(crate) fn metric_quantiles(rng: &mut impl Rng, knots: [f32; 5]) -> f32 {
+    metric_quantile(rng.random(), knots)
+}
+
+// Shared by repeatedly queried fixtures and camera slots without RNG setup or allocation.
+pub(super) fn seed_unit(mut x: u64) -> f64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    (x >> 11) as f64 / (1_u64 << 53) as f64
+}
+
+pub(super) fn metric_quantile(u: f32, [lo, p05, p50, p95, hi]: [f32; 5]) -> f32 {
+    let (a, b, t) = if u < 0.05 {
+        (lo, p05, u / 0.05)
+    } else if u < 0.50 {
+        (p05, p50, (u - 0.05) / 0.45)
+    } else if u < 0.95 {
+        (p50, p95, (u - 0.50) / 0.45)
+    } else {
+        (p95, hi, (u - 0.95) / 0.05)
+    };
+    a + (b - a) * t
+}
+
+pub(super) fn kitchen_size(seed: u64, kitchenette: bool) -> Vec3 {
+    let mut rng = stream(seed, 8050);
+    let (width, depth, height) = if kitchenette {
+        (
+            [4.75, 5.0, 5.75, 7.25, 8.65],
+            [4.65, 4.9, 5.4, 6.9, 8.1],
+            [2.55, 2.65, 2.88, 3.50, 4.15],
+        )
+    } else {
+        (
+            [5.90, 6.2, 7.65, 9.7, 11.0],
+            [5.7, 6.0, 7.1, 9.1, 10.0],
+            [2.65, 2.78, 3.15, 4.16, 5.20],
+        )
+    };
+    Vec3::new(
+        metric_quantiles(&mut rng, width),
+        metric_quantiles(&mut rng, height),
+        metric_quantiles(&mut rng, depth),
+    )
+}
+
 pub fn room_size(seed: u64) -> Vec3 {
     let mut rng = stream(seed, 211);
     let area = log_sample(&mut rng, 38.0, 270.0);
@@ -30,7 +79,11 @@ pub fn room_size(seed: u64) -> Vec3 {
         aspect = log_sample(&mut stream(seed, 0x5350_414e_4649_5400), lo, hi);
     }
     let width = (area * aspect).sqrt();
-    Vec3::new(width, rng.random_range(2.65..4.8), area / width)
+    Vec3::new(
+        width,
+        metric_quantiles(&mut rng, [2.65, 2.78, 3.12, 4.15, 4.8]),
+        area / width,
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -33,13 +33,12 @@ a pose. A paused Studio link preserves that pose, curve and travel direction.
 The quintic curve is also available as `--playback-mode smootherstep` or
 `?playback_mode=smootherstep`.
 
-**Mixed · all room types** draws uniformly from 29 concrete programs, including
-the ten office/lounge profiles and the dining, teaching, fitness, sports, retail,
-kitchen, courtyard, transit and exhibition programs. Each has a 1-in-29 probability
-before construction and camera admission. `indoor_layout=all` and `indoor_layout=mixed` select the
-same sampler. Selecting a specific program restricts generation to that program.
-The selected concrete program is stored in each manifest. Public suites can
-contain several functional zones within a single top-level draw.
+**Mixed · all room types** samples all 33 programs. About one room in five is
+an open office, conference room or coworking space. Dedicated sports and service
+venues appear less often. `indoor_layout=all` and `indoor_layout=mixed` select
+the same sampler. Select a particular program to use it for every seed.
+The manifest records the sampled program, including public suites that contain
+several functional zones. [Room selection probabilities](procedural_public_spaces.md)
 
 On WebGPU, the address bar is updated with `history.replaceState` after valid edits
 and scene generation. It records the current seed, complete nested policies,

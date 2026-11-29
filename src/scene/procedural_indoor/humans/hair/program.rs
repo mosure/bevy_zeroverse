@@ -73,14 +73,61 @@ impl HairStyle {
             )
     }
 
+    pub(in crate::scene::procedural_indoor::humans) fn tied(self) -> bool {
+        matches!(
+            self,
+            Self::Bun | Self::Ponytail | Self::HighPonytail | Self::Braid | Self::TwinBraids
+        )
+    }
+
     pub(super) fn coiled(self) -> bool {
         matches!(self, Self::TightCurls | Self::Afro)
+    }
+}
+
+/// Placement in head fractions and braid construction in rest-body metres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HairTie {
+    /// Lateral offset of one gather, or the centre of a twin pair, in head widths.
+    pub offset: f32,
+    /// Each twin root's distance from that centre, in head widths.
+    pub twin_half_span: f32,
+    /// Small opposing rise in head heights for twin ties.
+    pub twin_rise: f32,
+    /// Longitudinal distance for a strand to travel to the opposite side.
+    pub braid_pitch_m: f32,
+}
+impl HairTie {
+    pub fn sample(seed: u64, style: HairStyle) -> Option<Self> {
+        style.tied().then(|| {
+            let mut rng = stream(seed, 0x4841495254494553);
+            let offset = if style == HairStyle::TwinBraids {
+                rng.random_range(-0.025..0.025)
+            } else {
+                let x: f32 = rng.random_range(-1.0..1.0);
+                x * x.abs() * 0.26
+            };
+            Self {
+                offset,
+                twin_half_span: rng.random_range(0.235..0.36),
+                twin_rise: rng.random_range(-0.025..0.025),
+                braid_pitch_m: rng.random_range(0.048..0.104),
+            }
+        })
+    }
+    fn valid(self) -> bool {
+        (-0.30..=0.30).contains(&self.offset)
+            && (0.22..=0.38).contains(&self.twin_half_span)
+            && (-0.04..=0.04).contains(&self.twin_rise)
+            && (0.042..=0.115).contains(&self.braid_pitch_m)
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HairProgram {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tie: Option<HairTie>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scalp_cut: Option<super::ScalpCut>,
     /// Curved part and crown whorl guide scalp combing; neither adds flyaways.
@@ -101,6 +148,7 @@ pub struct HairProgram {
 impl Default for HairProgram {
     fn default() -> Self {
         Self {
+            tie: None,
             scalp_cut: None,
             part_curve: 0.15,
             crown_whorl: 0.25,
@@ -122,6 +170,7 @@ impl HairProgram {
         let mut rng = stream(seed, 0x4841495243555453);
         let mut guides = stream(seed, 0x4841495247554944);
         Self {
+            tie: None,
             scalp_cut: Some(super::ScalpCut::sample(seed)),
             part_curve: guides.random_range(-0.65..0.65),
             crown_whorl: guides.random_range(-0.8..0.8),
@@ -142,6 +191,9 @@ impl HairProgram {
         }
     }
     pub fn validate(&self) -> Result<(), String> {
+        if self.tie.is_some_and(|tie| !tie.valid()) {
+            return Err("invalid scalp gather or braid pitch".into());
+        }
         if self.scalp_cut.is_some_and(|cut| !cut.valid()) {
             return Err("invalid fitted scalp cut".into());
         }

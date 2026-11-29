@@ -65,22 +65,41 @@ impl LaptopProgram {
     }
 }
 
+/// Keep the bezel stock used to size a new closed product identical to the
+/// visible border. Archived envelopes retain their height-dependent limits.
+fn bezel_stock(o: &IndoorObject, p: &LaptopProgram, r: &mut impl Rng) -> (Bezel, f32, f32, f32) {
+    let bezel = match r.random_range(0..100) {
+        0..=41 => Bezel::BondedGlass,
+        42..=57 => Bezel::CaseMatched,
+        _ => Bezel::Molded,
+    };
+    let side = (p.bezel_m * r.random_range(0.48..1.05))
+        .max(0.0028)
+        .min(o.size.x * 0.08);
+    let top = (side * r.random_range(0.64..1.30) + r.random_range(0.0014..0.0058)).max(0.0048);
+    let chin = side * r.random_range(0.72..1.46) + r.random_range(0.001..0.013);
+    (bezel, side, top, chin)
+}
+
+pub(super) fn product_height(o: &IndoorObject, p: &LaptopProgram) -> f32 {
+    let (_, side, top, chin) =
+        bezel_stock(o, p, &mut stream(o.seed, u64::from_le_bytes(*b"LidGlass")));
+    (o.size.x - 2. * side) / p.aspect_ratio + top + chin
+}
+
 impl LidFace {
     fn fit(o: &IndoorObject, p: &LaptopProgram, deck: Deck) -> Self {
         let mut r = stream(o.seed, u64::from_le_bytes(*b"LidGlass"));
-        let bezel = match r.random_range(0..100) {
-            0..=41 => Bezel::BondedGlass,
-            42..=57 => Bezel::CaseMatched,
-            _ => Bezel::Molded,
+        let (bezel, side, top, chin) = bezel_stock(o, p, &mut r);
+        let (top, chin) = if o.variant & FITTED_CASE != 0 {
+            // An externally supplied, shortened envelope still needs an active
+            // panel between the two borders. Installed cases have unit scale.
+            let nominal = (o.size.x - 2. * side) / p.aspect_ratio + top + chin;
+            let scale = (deck.height / nominal).min(1.);
+            (top * scale, chin * scale)
+        } else {
+            (top.min(deck.height * 0.15), chin.min(deck.height * 0.19))
         };
-        let side = (p.bezel_m * r.random_range(0.48..1.05))
-            .max(0.0028)
-            .min(o.size.x * 0.08);
-        let top = (side * r.random_range(0.64..1.30) + r.random_range(0.0014..0.0058))
-            .max(0.0048)
-            .min(deck.height * 0.15);
-        let chin = (side * r.random_range(0.72..1.46) + r.random_range(0.001..0.013))
-            .min(deck.height * 0.19);
         let edge = p.corner_m.min(0.0016).min(p.lid_m * 0.45);
         let land = side.min(top).min(chin);
         let screen_recess_m = match bezel {

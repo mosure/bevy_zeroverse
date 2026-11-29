@@ -6,7 +6,9 @@ use std::f32::consts::TAU;
 
 mod cabinet;
 pub mod cart;
+mod door;
 mod drum;
+pub(crate) const SPIN_EXTRACTION_VERSION: u32 = 335;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +50,32 @@ pub struct Pocket {
     pub fabric_slot: usize,
 }
 
+impl Pocket {
+    /// Whether the installed wash program is extracting at this pocket's indicated time.
+    /// This phase determines the parked load shape even with object animation disabled.
+    pub fn in_spin_extraction(&self, o: &IndoorObject, generator_version: u32) -> bool {
+        if generator_version < SPIN_EXTRACTION_VERSION
+            || o.kind != ObjectKind::WashingMachine
+            || self.remaining_minutes == 0
+            || self.load_fraction <= 0.
+        {
+            return false;
+        }
+        // A bank shares the installed wash program. Customers are at independently
+        // sampled points in it. Some programs also extract briefly between rinses.
+        let mut cycle = stream(
+            o.finish_seed.unwrap_or(o.seed),
+            u64::from_le_bytes(*b"WashProg"),
+        );
+        let final_spin = cycle.random_range(5..=11);
+        let rinse_end = cycle.random_range(18..=32);
+        let rinse_duration = cycle.random_range(2..=4);
+        self.remaining_minutes <= final_spin
+            || (cycle.random_bool(0.65)
+                && (rinse_end..rinse_end + rinse_duration).contains(&self.remaining_minutes))
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Machine {
     pub pockets: Vec<Pocket>,
@@ -68,6 +96,11 @@ pub enum CabinetFinish {
 }
 
 impl Machine {
+    fn porthole_frame(&self, p: &Pocket) -> Transform {
+        Transform::from_xyz(0., p.center_y_m, self.front_z_m)
+            .with_rotation(Quat::from_rotation_x(FRAC_PI_2))
+    }
+
     pub fn for_object(o: &IndoorObject) -> Self {
         let dry = o.kind == ObjectKind::TumbleDryer;
         let mut stock = stream(
@@ -161,7 +194,7 @@ impl FoldingTable {
     }
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if o.kind == ObjectKind::LaundryFoldingTable {
         let p = FoldingTable::for_object(o);
         let (w, h, d) = (o.size.x, o.size.y, o.size.z);
@@ -222,5 +255,5 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         return;
     }
     let machine = Machine::for_object(o);
-    cabinet::build(a, o, &machine);
+    cabinet::build(a, o, &machine, version);
 }

@@ -467,7 +467,9 @@ fn concave_notch_is_empty_and_sweeps_cannot_bridge_it() {
 #[test]
 fn architecture_program_replays_and_validates_consecutive_seeds() {
     let mut counts = [0usize; 6];
-    for seed in 0..256 {
+    // Mixed includes level service rooms and public programs with dedicated
+    // floors. Exercise the less frequent recessed bays in the replay cohort too.
+    for seed in 0..512 {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.25).unwrap();
         let e = scene.envelope.as_ref().unwrap();

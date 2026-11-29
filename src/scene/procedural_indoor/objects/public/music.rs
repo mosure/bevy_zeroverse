@@ -8,7 +8,8 @@ pub(crate) mod timpani;
 pub(super) use keyboard::build as piano;
 pub use keyboard::Keyboard;
 pub(super) use stand::build as stand;
-pub use stand::Stand;
+pub(crate) use stand::VERSION as FITTED_DESK_VERSION;
+pub use stand::{Punches, ScorePages, Stand};
 pub use timpani::{BowlStock, Timpani};
 
 pub(super) fn dimensions(kind: ObjectKind, r: &mut impl Rng) -> Vec3 {

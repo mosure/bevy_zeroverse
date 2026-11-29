@@ -43,12 +43,13 @@ Native headless capture uses image targets and needs a working graphics adapter,
 but no window or display server. The CPU audit does not require a graphics adapter.
 
 The viewer starts inside the generated room. The existing regeneration control
-advances the scene seed. `--indoor-layout mixed` (alias `all`) samples all 29
-concrete programs uniformly. Explicit choices are `conference`, `open-office`,
+advances the scene seed. `--indoor-layout mixed` (alias `all`) samples all 33
+concrete programs. Open offices, conference rooms and coworking spaces together
+receive about 21% of whole-room proposals. Explicit choices are `conference`, `open-office`,
 `lounge`, `training`, `coworking`, `breakroom`, `reception`, `library`, `workshop`,
 `studio`, `kitchenette`, `kitchen`, `elevator-landing`, `cafe`, `cafeteria`,
 `classroom`, `lecture-hall`, `showroom`, `gallery`, `public-suite`, `restaurant`,
-`fitness-room`, `cycling-studio` (alias `spin-studio`), `gymnasium` (alias `sports-hall` or `volleyball-hall`), `grocery-store`, `clothing-store`, `hallway` (alias `corridor`), `stair-hall` (aliases `stairway` and `stairwell`), and `courtyard`.
+`fitness-room`, `cycling-studio` (alias `spin-studio`), `gymnasium` (alias `sports-hall` or `volleyball-hall`), `grocery-store`, `clothing-store`, `hallway` (alias `corridor`), `stair-hall` (aliases `stairway` and `stairwell`), `courtyard`, `yoga-studio`, `laundromat`, `rehearsal-room` and `locker-room`.
 
 Within `conference`, 55% of seeds draw an executive boardroom. General
 meeting and suite layouts also support small, nearly round tables. The same
@@ -182,8 +183,13 @@ support relationships, camera paths and optional world rotation.
   The daylight meter accounts for the width occupied by stacked panels.
   An internal glazed partition connects the furnished neighboring room.
 - Arched portals, pillars, acoustic treatments, trim and ventilation add structural
-  detail. Raised and sunken floors have treads and risers; mezzanines include
-  supports, stairs, guards and furnishings. Glass and solid guard panels fit
+  detail. Sunken bays occur most often in lounges. They can have a broad stepped
+  front or a narrower, offset stair with solid floor on either side. The room
+  reserves a level landing at each end. Empty seating bays may receive a sofa or
+  bench against the back wall. Kitchen work zones keep their floor free of
+  depressions. Tread edges and retaining faces share the floor annotation and
+  can use different finishes. Mezzanines include supports, stairs, guards and
+  furnishings. Glass and solid guard panels fit
   between post-mounted edge clips or continuous channels. Metal jaws and rubber
   gaskets grip both faces. Channel ends follow the stair rake. Each installation
   records the hardware dimensions, finish and clip heights or channel setback.

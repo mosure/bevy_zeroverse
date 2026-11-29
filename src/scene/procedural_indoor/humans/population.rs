@@ -170,6 +170,14 @@ pub fn populate(scene: &mut IndoorManifest, density: f32) {
     if density == 0.0 {
         return;
     }
+    let first_standing = place_occupants(scene, density);
+    if first_standing < scene.humans.len() && scene.generator_version >= waiting::VERSION {
+        waiting::stage(scene, first_standing);
+    }
+}
+
+/// Place the population and return the first standing passenger eligible for a waiting seat.
+fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
     let mut rng = stream(scene.seed, 39);
     let engagement = stream(scene.seed, 0x454e47414745).random_range(0.25..0.95);
     let computer_surfaces: std::collections::BTreeSet<_> = scene
@@ -213,41 +221,50 @@ pub fn populate(scene: &mut IndoorManifest, density: f32) {
             Some(chair_id),
             chair.neighbor,
         );
-        if matches!(chair.variant, 6 | 7)
-            && scene.generator_version >= super::super::objects::chairs::stool::FIT_VERSION
-        {
+        use super::super::objects::chairs;
+        let seat = chairs::installed_seat_height(chair, scene.generator_version);
+        let stool =
+            matches!(chair.variant, 6 | 7) && scene.generator_version >= chairs::stool::FIT_VERSION;
+        if seat.is_some() || stool {
             let program = person
                 .pose_program
                 .as_mut()
                 .expect("sampled person has a pose program");
-            program.stool_support =
-                Some(super::super::objects::chairs::stool::parameters(chair).support(chair));
+            program.chair_seat_height_m = seat;
+            program.stool_support = stool.then(|| {
+                chairs::stool::parameters_at(chair, scene.generator_version).support(chair)
+            });
             person.joints =
                 program.solve(person.stature, person.build, person.shoulder_width, true);
             update_bounds(&mut person);
         }
         contextual_gaze(scene, &mut person, &mut rng);
-        let fitted = (0..if working_surface && pose != HumanPoseKind::SeatedListening {
-            WORKTOP_POSE_ATTEMPTS
-        } else {
-            1
-        })
-            .find_map(|proposal| {
-                let mut h = person.clone();
-                if pose == HumanPoseKind::SeatedWorking
-                    || (pose == HumanPoseKind::SeatedTalking && proposal > 0)
-                {
-                    if let Some(table) = chair.interaction_target.map(|id| &scene.objects[id]) {
-                        fit_worktop(&mut h, table, proposal);
-                    }
+        let attempts = match (working_surface, pose) {
+            (true, HumanPoseKind::SeatedListening) if seat.is_some() => FITTED_LISTENER_POSES,
+            (true, HumanPoseKind::SeatedTalking | HumanPoseKind::SeatedWorking) => {
+                WORKTOP_POSE_ATTEMPTS
+            }
+            _ => 1,
+        };
+        let fitted = (0..attempts).find_map(|proposal| {
+            let mut h = person.clone();
+            if pose == HumanPoseKind::SeatedWorking || proposal > 0 {
+                if let Some(table) = surface {
+                    fit_worktop(&mut h, table, proposal);
                 }
-                placement_clear(scene, &h).then_some(h)
-            });
+            }
+            placement_clear(scene, &h).then_some(h)
+        });
         if let Some(person) = fitted {
             scene.humans.push(person);
         } else {
             scene.rejected_human_placements += 1;
         }
+    }
+    if scene.layout.is_exercise() && scene.generator_version >= 349 {
+        exercise::populate(scene, density);
+    } else if scene.layout == IndoorLayout::Gymnasium && scene.generator_version >= 349 {
+        exercise::populate_court(scene, density);
     }
     let standing = (density * 2.0).floor() as usize
         + usize::from(rng.random_bool((density * 2.0).fract() as f64));
@@ -283,9 +300,7 @@ pub fn populate(scene: &mut IndoorManifest, density: f32) {
     if first_standing < scene.humans.len() && !scene.assembly_diagnostics.kitchens.is_empty() {
         workstation::stage(scene, first_standing);
     }
-    if first_standing < scene.humans.len() && scene.generator_version >= waiting::VERSION {
-        waiting::stage(scene, first_standing);
-    }
+    first_standing
 }
 
 #[cfg(test)]

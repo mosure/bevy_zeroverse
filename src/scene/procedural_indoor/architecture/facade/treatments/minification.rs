@@ -230,6 +230,7 @@ mod tests {
         let at = tf.transform_point(Vec3::new(0., 1.5, 0.));
         let eye = tf.transform_point(Vec3::new(0., 1.5, 7.));
         let camera = IndoorCamera {
+            output_extent: None,
             roll_radians: 0.,
             ceiling_mount: None,
             fisheye: None,

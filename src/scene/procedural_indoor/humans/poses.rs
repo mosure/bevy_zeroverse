@@ -9,9 +9,11 @@ pub struct WaitingSeat {
     pub seat_height_m: f32,
 }
 
-impl WaitingSeat {
-    pub(super) const FIT_TRAVEL_M: f32 = 0.045;
+pub(super) const SEAT_FIT_TRAVEL_M: f32 = 0.045;
+pub(super) const SADDLE_FIT_TRAVEL_M: f32 = 0.065;
+pub(super) const SADDLE_JOINT_SWEEP_M: f32 = 0.095;
 
+impl WaitingSeat {
     /// Initial skeletal estimate. Skinning fits the actual seated body while
     /// both ankles remain planted on the floor.
     pub(super) fn pelvis_height(self, stature: f32) -> f32 {
@@ -23,11 +25,23 @@ impl WaitingSeat {
 pub struct PoseProgram {
     #[serde(default)]
     pub limb_proportions: morphology::LimbProportions,
+    /// Fitted chair pan above the local floor. Older poses retain their original datum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chair_seat_height_m: Option<f32>,
+    /// Distance drawn back from the usual floor-supported ankle position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seated_ankle_setback_m: Option<f32>,
     /// Installed stool and its front footrest, in actor-local metres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stool_support: Option<super::super::objects::chairs::stool::SeatedSupport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_seat: Option<WaitingSeat>,
+    /// Installed equipment contacts expressed in person-local metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exercise: Option<exercise::ExerciseSupport>,
+    /// Lower the standing pelvis for a knee-bent athletic ready stance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_drop_m: Option<f32>,
     pub lean: Vec2,
     pub torso_twist: f32,
     pub weight_shift: f32,
@@ -110,8 +124,13 @@ impl PoseProgram {
         });
         Self {
             limb_proportions: morphology::LimbProportions::sample(seed),
+            chair_seat_height_m: None,
+            seated_ankle_setback_m: None,
             stool_support: None,
             waiting_seat: None,
+            exercise: None,
+            ready_drop_m: (pose == HumanPoseKind::CourtPractice)
+                .then(|| rng.random_range(0.06..0.14)),
             lean: Vec2::new(
                 rng.random_range(-0.065..0.065),
                 rng.random_range(-0.14..0.045),
@@ -168,16 +187,22 @@ impl PoseProgram {
         let side = if arm == 0 { -1. } else { 1. };
         self.arm_elevation[arm] = delta.y.atan2(delta.xz().length());
         self.arm_sweep[arm] = (side * delta.x).atan2(-delta.z);
-        self.arm_reach[arm] = (delta.length() / (0.55 * stature / 1.75)).clamp(0.25, 0.98);
+        let arm_length = self.limb_proportions.reference_arm_length_m() * stature / 1.75;
+        self.arm_reach[arm] = (delta.length() / arm_length).clamp(0.25, 0.98);
     }
     pub fn solve(&self, stature: f32, build: f32, shoulder_width: f32, seated: bool) -> Vec<Vec3> {
         let s = stature / 1.75;
+        let cycle = self.exercise.as_ref().and_then(|v| v.cycle());
         let hip_half_span = 0.092 * build.sqrt() * s;
         let support = self.stool_support.filter(|_| seated);
         let mut pelvis = Vec3::new(
             self.weight_shift,
             if let Some(place) = self.waiting_seat.filter(|_| seated) {
                 place.pelvis_height(stature)
+            } else if let Some(pan) = self.chair_seat_height_m.filter(|_| seated) {
+                // Initial floor-to-hip estimate for an upright, weight-bearing
+                // pose. The skin fit refines it with the person's own anatomy.
+                pan + 0.10 * s
             } else {
                 support.map_or(0.585, |p| p.seat_height_m + 0.115)
             },
@@ -195,12 +220,29 @@ impl PoseProgram {
                     hip.distance_squared(ankle)
                 })
                 .fold(0.0, f32::max);
-            pelvis.y = 0.105 + ((0.86 * s * 0.987).powi(2) - horizontal).max(0.1).sqrt();
+            let extension = self.limb_proportions.reference_leg_length_m() * s * 0.987;
+            pelvis.y = 0.105 + (extension.powi(2) - horizontal).max(0.1).sqrt();
+            pelvis.y -= self.ready_drop_m.unwrap_or(0.);
+            if matches!(
+                self.exercise,
+                Some(exercise::ExerciseSupport::Treadmill { .. })
+            ) {
+                pelvis.y -= 0.04 * s;
+            }
+        }
+        if let Some(mount) = cycle {
+            let forward = (0.043 + (self.lean.y.abs() - 0.60) * 0.05) * s;
+            pelvis = mount.saddle + Vec3::new(self.weight_shift, 0.14 * s, -forward);
+        } else if let Some(support) = &self.exercise {
+            pelvis.y += support.sole_heights()[0];
         }
         let torso = self.torso_rotation();
-        let waist = pelvis + torso * Vec3::Y * 0.15 * s;
-        let chest = pelvis + torso * Vec3::Y * 0.43 * s;
-        let neck = pelvis + torso * Vec3::Y * 0.55 * s;
+        // Trade leg length against the three trunk segments at fixed stature.
+        // The head and the independently measured arm lengths keep their scale.
+        let trunk_scale = s * (1. - self.limb_proportions.leg_length_offset_m / 0.55);
+        let waist = pelvis + torso * Vec3::Y * 0.15 * trunk_scale;
+        let chest = pelvis + torso * Vec3::Y * 0.43 * trunk_scale;
+        let neck = pelvis + torso * Vec3::Y * 0.55 * trunk_scale;
         let head = neck + torso * Vec3::new(0.0, 0.13, -0.006) * s;
         let mut joints = vec![pelvis, waist, chest, neck, head];
         let [upper, forearm] = self.limb_proportions.arm_lengths(s);
@@ -214,7 +256,11 @@ impl PoseProgram {
                 elevation.sin(),
                 -sweep.cos() * elevation.cos(),
             );
-            let goal = shoulder + torso * direction * (0.55 * s * self.arm_reach[i]);
+            let goal = shoulder
+                + torso
+                    * direction
+                    * (self.limb_proportions.reference_arm_length_m() * s * self.arm_reach[i]);
+            let goal = cycle.map_or(goal, |m| m.wrist(i, s));
             let (elbow, wrist) = two_bone(
                 shoulder,
                 goal,
@@ -225,7 +271,8 @@ impl PoseProgram {
                 upper,
                 forearm,
             );
-            let hand = wrist + (wrist - elbow).normalize_or(Vec3::NEG_Y) * 0.075 * s;
+            let hand_dir = cycle.map_or(wrist - elbow, |m| m.grips[i] + Vec3::Y * 0.014 - wrist);
+            let hand = wrist + hand_dir.normalize_or(Vec3::NEG_Y) * 0.075 * s;
             joints.extend([shoulder, elbow, wrist, hand]);
         }
         for (i, side) in [-1.0, 1.0].into_iter().enumerate() {
@@ -234,12 +281,23 @@ impl PoseProgram {
             let goal = Vec3::new(
                 side * self.stance * 0.5,
                 0.105,
-                if seated { -0.34 * s + stride } else { stride },
+                if seated {
+                    -0.34 * s + stride + self.seated_ankle_setback_m.unwrap_or(0.)
+                } else {
+                    stride
+                },
             );
             let goal = support
                 .filter(|p| p.uses_rail(stature))
                 .map_or(goal, |p| p.foot_goal(goal.x, stature));
-            let (knee, ankle) = two_bone(hip, goal, Vec3::new(side * 0.12, 0.0, -1.0), thigh, shin);
+            let goal = match (&self.exercise, cycle) {
+                (_, Some(mount)) => mount.ankle(i, s),
+                (Some(support), None) => goal + Vec3::Y * support.sole_heights()[i],
+                _ => goal,
+            };
+            let lateral = if cycle.is_some() { 0.43 } else { 0.12 };
+            let (knee, ankle) =
+                two_bone(hip, goal, Vec3::new(side * lateral, 0.0, -1.0), thigh, shin);
             let toe = ankle
                 + Quat::from_rotation_y(-side * self.foot_splay[i])
                     * Vec3::new(0.0, -0.06, -0.17 * s);
@@ -352,7 +410,10 @@ mod tests {
                 let [upper, forearm] = program.limb_proportions.arm_lengths(1.);
                 let [thigh, shin] = program.limb_proportions.leg_lengths(1.);
                 assert!(
-                    (upper + forearm - 0.55).abs() < 1e-6 && (thigh + shin - 0.86).abs() < 1e-6
+                    (upper + forearm - program.limb_proportions.reference_arm_length_m()).abs()
+                        < 1e-6
+                        && (thigh + shin - program.limb_proportions.reference_leg_length_m()).abs()
+                            < 1e-6
                 );
                 for i in [5, 9] {
                     assert!((joints[i].distance(joints[i + 1]) - upper).abs() < 1e-5);

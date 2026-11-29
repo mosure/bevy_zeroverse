@@ -232,6 +232,14 @@ pub(super) fn install(
         let mut keys = std::collections::BTreeSet::new();
         for o in &scene.objects {
             match o.kind {
+                ObjectKind::HandwashBasin => {
+                    let p = super::super::objects::public::washbasin::Washbasin::for_object(o);
+                    keys.extend([
+                        (p.surface(), BASIN),
+                        (Surface::Metal, BASIN),
+                        (Surface::Chrome, TAP),
+                    ]);
+                }
                 ObjectKind::DrinkingFountain => {
                     let f = super::super::objects::public::fountain::Fountain::for_object(o);
                     keys.insert((f.bowl, BASIN));

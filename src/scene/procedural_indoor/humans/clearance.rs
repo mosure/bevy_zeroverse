@@ -3,10 +3,124 @@
 use super::*;
 use crate::scene::procedural_indoor::layout::IndoorObject;
 
+fn capsule_meets_triangle(a: Vec3, b: Vec3, radius: f32, tri: [Vec3; 3]) -> bool {
+    use crate::scene::procedural_indoor::objects::equipment::wires::segment_distance_squared;
+    let [u, v, w] = tri;
+    let edges = [(u, v), (v, w), (w, u)];
+    let normal = (v - u).cross(w - u).normalize_or_zero();
+    let d0 = (a - u).dot(normal);
+    let d1 = (b - u).dot(normal);
+    if d0.min(d1) > radius || d0.max(d1) < -radius {
+        return false;
+    }
+    // The closest point is on an edge, a projected endpoint in the face,
+    // or the point where the segment crosses the triangle's plane.
+    if normal != Vec3::ZERO {
+        let inside = |p: Vec3| {
+            edges
+                .iter()
+                .all(|&(x, y)| (y - x).cross(p - x).dot(normal) >= 0.)
+        };
+        if (d0.abs() <= radius && inside(a))
+            || (d1.abs() <= radius && inside(b))
+            || (d0 * d1 < 0. && inside(a.lerp(b, d0 / (d0 - d1))))
+        {
+            return true;
+        }
+    }
+    edges
+        .into_iter()
+        .any(|(x, y)| segment_distance_squared(a, b, x, y) <= f64::from(radius).powi(2))
+}
+
+#[cfg(test)]
+#[test]
+fn chair_frame_capsule_contacts_use_faces_edges_and_corners() {
+    let tri = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let hit = |a: Vec3, b: Vec3| capsule_meets_triangle(a, b, 0.05, tri);
+    assert!(hit(Vec3::new(0.2, 0.2, -0.2), Vec3::new(0.2, 0.2, 0.15)));
+    assert!(hit(
+        Vec3::new(0.22, 0.21, 0.04),
+        Vec3::new(0.32, 0.21, 0.11)
+    ));
+    assert!(hit(Vec3::new(-0.2, 0.2, 0.02), Vec3::new(1.1, 0.2, 0.02)));
+    assert!(hit(Vec3::new(-0.03, -0.02, 0.), Vec3::new(-0.2, -0.2, 0.)));
+    assert!(!hit(
+        Vec3::new(0.88, 0.88, -0.1),
+        Vec3::new(0.88, 0.88, 0.1)
+    ));
+    assert!(!hit(Vec3::new(0.2, 0.2, 0.06), Vec3::new(0.4, 0.2, 0.06)));
+}
+
+/// Chair and supported person share an origin and yaw. Test the actual frame
+/// under the seat, where a caster, floor runner or crossbar can block a heel.
+pub(in super::super) fn drawn_feet_clear_chair(
+    person: &IndoorHuman,
+    chair: &IndoorObject,
+    version: u32,
+) -> bool {
+    if chair.kind != super::super::layout::ObjectKind::Chair
+        || person.joints.len() != HUMAN_BONE_NAMES.len()
+    {
+        return false;
+    }
+    let Some(pan) = person.fitted_pan_height() else {
+        return false;
+    };
+    let shoes = footwear::seated_soles(person);
+    let ease = person.appearance.as_ref().map_or(0., |a| {
+        0.035 * a.garment.leg_straightness + a.garment.trouser_ease
+    });
+    let shins = [14, 18].map(|knee| {
+        (
+            person.joints[knee],
+            person.joints[knee + 1],
+            0.075 * person.build + ease + poses::SEAT_FIT_TRAVEL_M,
+        )
+    });
+    let frame = super::super::objects::build_object_at_version(chair, None, version);
+    frame.parts.values().all(|g| {
+        g.indices.as_chunks::<3>().0.iter().all(|tri| {
+            let [a, b, c] = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
+            let lo = a.min(b).min(c);
+            if lo.y >= pan - 0.075 {
+                return true;
+            }
+            let hi = a.max(b).max(c);
+            !shoes.iter().chain(&shins).any(|&(start, end, r)| {
+                box_hit(start, end, r, lo, hi) && capsule_meets_triangle(start, end, r, [a, b, c])
+            })
+        })
+    })
+}
+
 pub(super) fn at_workstation(person: &IndoorHuman, object: &IndoorObject) -> bool {
     person
         .workstation
         .is_some_and(|id| object.id == id || object.support == Some(id))
+}
+
+/// The upper body can settle vertically by at most `travel`. Two translated
+/// capsules cover that sweep: at the midpoint the worst radial distance is
+/// hypot(radius, travel), and beyond either endpoint its own endcap suffices.
+/// Knees also bend in depth. Shoes stay planted at their original locations.
+pub(super) fn reserve_seat_fit(parts: &mut Vec<(Vec3, Vec3, f32)>, first_leg: usize) {
+    let travel = poses::SEAT_FIT_TRAVEL_M;
+    let dy = Vec3::Y * travel;
+    let original = parts.len();
+    parts.reserve(original - 6);
+    for i in 0..original {
+        let (a, b, r) = parts[i];
+        if (first_leg..first_leg + 6).contains(&i) {
+            if (i - first_leg) % 3 != 2 {
+                parts[i].2 += travel;
+            }
+        } else {
+            let radius = (r * r + travel * travel).sqrt();
+            parts[i] = (a - dy, b - dy, radius);
+            parts.push((a + dy, b + dy, radius));
+        }
+    }
 }
 
 pub(super) fn worktop_capsules(person: &IndoorHuman, tf: Transform) -> Vec<(Vec3, Vec3, f32)> {
@@ -18,6 +132,7 @@ pub(super) fn worktop_capsules(person: &IndoorHuman, tf: Transform) -> Vec<(Vec3
         .map(|(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r))
         .collect();
     let (waist, chest, width) = table_capsules.remove(1);
+    let first_leg = table_capsules.len() - 6;
     // Anny's weight anchor does not shrink the chest/bust linearly with `build`.
     // Draped cloth also bridges the chest-to-waist profile instead of following
     // the abdomen inward. Retain an adult torso-depth floor scaled by stature.
@@ -65,6 +180,13 @@ pub(super) fn worktop_capsules(person: &IndoorHuman, tf: Transform) -> Vec<(Vec3
                 r,
             ));
         }
+    }
+    if person
+        .pose_program
+        .as_ref()
+        .is_some_and(|p| p.chair_seat_height_m.is_some())
+    {
+        reserve_seat_fit(&mut table_capsules, first_leg);
     }
     table_capsules
 }

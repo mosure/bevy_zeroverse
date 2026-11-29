@@ -161,6 +161,7 @@ fn interior_tv_needs_an_opaque_span_on_the_correct_side_of_the_door() {
         glazing_fraction: 0.,
         mullion_pitch: 1.4,
         transom_fraction: None,
+        door_overlight: None,
     }];
     let mut tv = fixture(ObjectKind::Display, 2);
     tv.support = None;

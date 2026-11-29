@@ -7,7 +7,7 @@ use paving::{Frame, Paving, Rect};
 
 pub(super) const FIRST_VERSION: u32 = 173;
 const GRADE: f32 = -0.07;
-const PATIO: f32 = 0.03;
+pub(super) const PATIO: f32 = 0.03;
 
 #[derive(Clone, Copy)]
 struct Forecourt {
@@ -170,7 +170,11 @@ struct Bed {
 }
 
 impl Bed {
-    fn fit(p: &Parcel, frame: Frame, plants: &[IndoorObject]) -> Option<Self> {
+    fn bounds(self) -> bevy::math::Rect {
+        bevy::math::Rect::from_corners(self.outer.lo, self.outer.hi)
+    }
+
+    fn fit(p: &Parcel, frame: Frame, plants: &[IndoorObject], version: u32) -> Option<Self> {
         if p.kind != 2 || plants.is_empty() {
             return None;
         }
@@ -190,7 +194,11 @@ impl Bed {
         let half = p.size * 0.5;
         let soil = Rect {
             lo: lo.max(-half + 0.12),
-            hi: hi.min(Vec2::new(half.x - 0.12, p.size.y * 0.18)),
+            hi: hi.min(if version >= plants::LANDSCAPE_VERSION {
+                half - 0.12
+            } else {
+                Vec2::new(half.x - 0.12, p.size.y * 0.18)
+            }),
         };
         Some(Self {
             outer: soil.inset(-r.random_range(0.038..0.082)),
@@ -203,14 +211,19 @@ impl Bed {
 
 /// Raised courtyard / pergola deck. Paver joints and the tree opening both have
 /// real returns, so surface normals, depth and RGB agree at their edges.
-pub(super) fn patio(a: &mut Assembly, p: &Parcel, plants: &mut [IndoorObject]) {
+pub(super) fn patio(
+    a: &mut Assembly,
+    p: &Parcel,
+    plants: &mut [IndoorObject],
+    version: u32,
+) -> Option<bevy::math::Rect> {
     let frame = Frame::new(p.center, p.yaw);
     let rect = Rect {
         lo: -p.size * 0.5,
         hi: p.size * 0.5,
     };
     let program = Paving::sample(p.seed, rect);
-    let bed = Bed::fit(p, frame, plants);
+    let bed = Bed::fit(p, frame, plants, version);
     let substrate = a.part(
         Surface::Concrete,
         &label(Surface::Concrete, "floor", p.seed),
@@ -252,6 +265,7 @@ pub(super) fn patio(a: &mut Assembly, p: &Parcel, plants: &mut [IndoorObject]) {
             plant.position.y = b.elevation;
         }
     }
+    bed.map(Bed::bounds)
 }
 
 pub(super) fn measure(
@@ -278,7 +292,14 @@ pub(super) fn measure(
         }
     });
     out.push(("exterior_forecourts", courts as f32));
-    for p in sites.iter().filter(|p| matches!(p.kind, 2 | 3)) {
+    for p in sites {
+        if p.kind == 1 && scene.generator_version >= plants::LANDSCAPE_VERSION {
+            planting::measure(p, &garden_plants(scene, p), out);
+        }
+        if !matches!(p.kind, 2 | 3) {
+            continue;
+        }
+        let p = &seating::patio_frame(p, scene.generator_version);
         let rect = Rect {
             lo: -p.size * 0.5,
             hi: p.size * 0.5,
@@ -287,7 +308,27 @@ pub(super) fn measure(
         if p.kind != 2 {
             continue;
         }
-        if let Some(b) = Bed::fit(p, Frame::new(p.center, p.yaw), &garden_plants(scene, p)) {
+        let plants = garden_plants(scene, p);
+        if scene.generator_version >= plants::LANDSCAPE_VERSION {
+            planting::measure(p, &plants, out);
+        }
+        let bed = Bed::fit(
+            p,
+            Frame::new(p.center, p.yaw),
+            &plants,
+            scene.generator_version,
+        );
+        if scene.generator_version >= seating::FIRST_VERSION {
+            let seats = seating::plan(p, bed.map(Bed::bounds), &plants);
+            out.push((
+                "exterior_courtyard_benches",
+                seats.iter().flatten().count() as f32,
+            ));
+            for seat in seats.iter().flatten() {
+                seat.measure(out);
+            }
+        }
+        if let Some(b) = bed {
             out.push((
                 "exterior_courtyard_soil_area_m2",
                 b.soil.size().element_product(),

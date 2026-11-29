@@ -5,7 +5,7 @@ use crate::scene::procedural_indoor::materials::appliance_panel::Glyph;
 pub(super) const TOE: f32 = 0.047;
 pub(super) const SIDES: u32 = 32;
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &Machine) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &Machine, version: u32) {
     let s = o.size;
     let class = o.kind.class_name();
     use crate::scene::procedural_indoor::materials::{self, coated_stock, variants};
@@ -53,6 +53,8 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &Machine) {
         g.metric_quad([b[j], f[j], f[k], b[k]], normal);
     }
     let module_h = (h - TOE) / p.pockets.len() as f32;
+    let stock =
+        (version >= door::VERSION).then(|| (door::Stock::sample(o), drum::Lifters::sample(o)));
     for (i, drum) in p.pockets.iter().enumerate() {
         let low = TOE + i as f32 * module_h;
         fascia(
@@ -63,7 +65,19 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &Machine) {
             drum,
             front,
         );
-        drum::build(a, o, p, drum, &steel);
+        if let Some((door, _)) = stock {
+            door::install(a, o, p, i, door, &steel);
+        } else {
+            door::legacy::front(a, o, drum, p.porthole_frame(drum), &steel);
+        }
+        if let Some((_, lifters)) = stock.filter(|_| drum.in_spin_extraction(o, version)) {
+            drum::install_extraction(a, o, p, i, &steel, lifters);
+        } else {
+            drum::build(a, o, p, drum, &steel, stock.map(|(_, lifters)| lifters));
+        }
+        if stock.is_none() {
+            door::legacy::hardware(a, o, p, drum, &steel);
+        }
         console(a, o, p, drum, low, module_h);
     }
 }

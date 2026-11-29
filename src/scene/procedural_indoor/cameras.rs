@@ -32,6 +32,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CameraSettings {
+    /// Optional native sensor formats sampled before camera placement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formats: Option<bevy_zeroverse_capture::formats::CameraFormatPolicy>,
     /// Optional per-view mounting mixture. None retains room-only sampling.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ceiling_mount: Option<ceiling::CeilingCameraSettings>,
@@ -69,6 +72,7 @@ fn principal_point_centered(v: &Vec2) -> bool {
 impl Default for CameraSettings {
     fn default() -> Self {
         Self {
+            formats: None,
             ceiling_mount: None,
             lenses: None,
             intrinsics: default(),
@@ -94,6 +98,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
     #[derive(Deserialize)]
     #[serde(default, deny_unknown_fields)]
     struct Archived {
+        formats: Option<bevy_zeroverse_capture::formats::CameraFormatPolicy>,
         ceiling_mount: Option<ceiling::CeilingCameraSettings>,
         lenses: Option<crate::camera::lens::LensSampling>,
         intrinsics: intrinsics::IntrinsicsSettings,
@@ -115,6 +120,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
         fn default() -> Self {
             let independent = CameraSettings::independent();
             Self {
+                formats: None,
                 ceiling_mount: None,
                 lenses: None,
                 intrinsics: intrinsics::IntrinsicsSettings::legacy(),
@@ -134,6 +140,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
     }
     let archived = Archived::deserialize(deserializer)?;
     Ok(CameraSettings {
+        formats: archived.formats,
         ceiling_mount: archived.ceiling_mount,
         lenses: archived.lenses,
         intrinsics: archived.intrinsics,
@@ -152,6 +159,17 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
 }
 
 impl CameraSettings {
+    pub(super) fn slot_extent(
+        &self,
+        index: usize,
+    ) -> Option<bevy_zeroverse_capture::formats::CameraExtent> {
+        match &self.formats {
+            Some(bevy_zeroverse_capture::formats::CameraFormatPolicy::PerCamera { extents }) => {
+                extents.get(index).copied()
+            }
+            _ => None,
+        }
+    }
     pub(super) fn archived_independent() -> Self {
         Self {
             intrinsics: intrinsics::IntrinsicsSettings::legacy(),
@@ -173,6 +191,9 @@ impl CameraSettings {
         Ok(settings)
     }
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(formats) = &self.formats {
+            formats.validate()?;
+        }
         if let Some(mount) = &self.ceiling_mount {
             mount.validate()?;
         }
@@ -243,6 +264,13 @@ pub struct CameraMotion {
     pub route: Vec<Vec3>,
 }
 impl IndoorCamera {
+    pub fn aspect(&self, fallback: f32) -> f32 {
+        self.output_extent.map_or(fallback, |e| e.aspect())
+    }
+    pub(crate) fn sensor_size(&self, fallback: f32) -> [u32; 2] {
+        self.output_extent
+            .map_or_else(|| [(1000. * fallback).round() as u32, 1000], |e| e.size())
+    }
     pub fn runtime_trajectory(&self) -> TrajectorySampler {
         if let Some(mount) = &self.ceiling_mount {
             if let Some(m) = &self.motion {
@@ -371,6 +399,15 @@ impl IndoorManifest {
                     .into(),
             );
         }
+        let mut settings = settings;
+        let formats = settings.formats.take();
+        if let Some(policy) = &formats {
+            settings.formats = Some(
+                bevy_zeroverse_capture::formats::CameraFormatPolicy::PerCamera {
+                    extents: policy.resolve(self.seed, count)?,
+                },
+            );
+        }
         let old_settings = std::mem::replace(&mut self.camera_settings, settings);
         let old_aspect = std::mem::replace(&mut self.camera_aspect_ratio, aspect_ratio);
         let old_cameras = std::mem::take(&mut self.cameras);
@@ -386,6 +423,7 @@ impl IndoorManifest {
                 error,
             ));
         }
+        self.camera_settings.formats = formats;
         Ok(())
     }
 
@@ -509,5 +547,84 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod native_format_tests {
+    use super::*;
+    use bevy_zeroverse_capture::formats::{CameraExtent, CameraFormatPolicy};
+    #[test]
+    fn mounted_and_room_cameras_share_the_seeded_format_policy() {
+        use crate::scene::procedural_indoor::{layout::IndoorLayout, validation::validate_layout};
+        let settings=CameraSettings::parse(r#"{"ceiling_mount":{"probability":0.5},"formats":{"mode":"weighted","choices":[{"width":129,"height":97,"weight":1},{"width":97,"height":129,"weight":1},{"width":128,"height":128,"weight":1}]}}"#).unwrap();
+        let mut roles = [0u32; 2];
+        let mut sizes = std::collections::HashSet::new();
+        for seed in 0..4 {
+            let mut scene = IndoorManifest::generate(seed, IndoorLayout::Mixed, 0.65, 0).unwrap();
+            scene.resample_cameras(4, settings.clone(), 1.).unwrap();
+            validate_layout(&scene).unwrap();
+            let bank = settings.formats.as_ref().unwrap().resolve(seed, 4).unwrap();
+            for (slot, (camera, extent)) in scene.cameras.iter().zip(bank).enumerate() {
+                let mounted = settings.ceiling_mounted(seed, slot);
+                assert_eq!(camera.is_ceiling_mounted(), mounted);
+                assert_eq!(camera.output_extent, Some(extent));
+                roles[usize::from(mounted)] += 1;
+                sizes.insert(extent);
+            }
+        }
+        assert!(roles.iter().all(|&n| n > 0));
+        assert_eq!(sizes.len(), 3);
+    }
+
+    #[test]
+    fn seeded_camera_formats_are_bound_before_admission_and_replay() {
+        let fixture = training_studio_fixture();
+        let bank = vec![
+            CameraExtent {
+                width: 512,
+                height: 384,
+            },
+            CameraExtent {
+                width: 384,
+                height: 512,
+            },
+            CameraExtent {
+                width: 256,
+                height: 256,
+            },
+        ];
+        let mut settings = CameraSettings::independent();
+        settings.ceiling_mount = None;
+        settings.formats = Some(CameraFormatPolicy::PerCamera {
+            extents: bank.clone(),
+        });
+        let mut first = fixture.clone();
+        first.resample_cameras(3, settings.clone(), 1.).unwrap();
+        let mut replay = fixture.clone();
+        replay.resample_cameras(3, settings, 1.).unwrap();
+        assert_eq!(
+            serde_json::to_value(&first.cameras).unwrap(),
+            serde_json::to_value(&replay.cameras).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&first.camera_diagnostics).unwrap(),
+            serde_json::to_value(&replay.camera_diagnostics).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&first.objects).unwrap(),
+            serde_json::to_value(&fixture.objects).unwrap()
+        );
+        for (c, e) in first.cameras.iter().zip(&bank) {
+            assert_eq!(c.output_extent, Some(*e));
+            assert_eq!(c.aspect(1.), e.aspect());
+            assert!(first.camera_curve_clear(c));
+        }
+        let omitted = CameraSettings::parse("{}").unwrap();
+        assert!(omitted.formats.is_none());
+        assert!(serde_json::to_value(omitted)
+            .unwrap()
+            .get("formats")
+            .is_none());
     }
 }

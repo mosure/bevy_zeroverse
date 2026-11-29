@@ -2,7 +2,7 @@
 //! cargo run --example review_humans --features human_motion -- out/human_review
 //! Add --standing after the output directory to review the same wardrobes upright.
 //! --fit-review stages short, muscular bodies across all six garment cuts.
-//! --beard-review forces fitted stubble on eight varied adult faces.
+//! --beard-review cycles through the five fitted short facial-hair cuts.
 //! --portraits-only --people 4 captures just the four face views.
 //! --size sets the square output size (default 640).
 use bevy::prelude::*;
@@ -92,6 +92,9 @@ fn main() {
         h.yaw = 0.0;
         h.glasses = seed % 2 == 0;
         h.hairstyle = (hair_start + seed as u8) % humans::hair::HairStyle::ALL.len() as u8;
+        let style = humans::hair::HairStyle::from_id(h.hairstyle).unwrap();
+        h.appearance.as_mut().unwrap().hair_program.tie =
+            humans::hair::HairTie::sample(h.seed, style);
         if args.iter().any(|a| a == "--female") {
             h.appearance.as_mut().unwrap().body_gender = Some(0.95);
         }
@@ -99,6 +102,11 @@ fn main() {
             let appearance = h.appearance.as_mut().unwrap();
             appearance.body_gender = Some(0.05);
             appearance.face.stubble = 1.0;
+            use humans::grooming::{FacialGroom, FacialHairStyle::*};
+            appearance.face.groom = Some(FacialGroom {
+                style: [Stubble, Boxed, Goatee, Moustache, Chinstrap][seed as usize % 5],
+                ..FacialGroom::sample(h.seed)
+            });
         }
         if body_review {
             // Same wardrobe/pose/pigments and fixed full-body cameras: compare

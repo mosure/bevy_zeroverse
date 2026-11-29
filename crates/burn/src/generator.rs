@@ -279,8 +279,18 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
     .map_err(anyhow::Error::msg)?;
 
     if let Some(json) = &config.indoor_camera {
-        bevy_zeroverse::scene::procedural_indoor::cameras::CameraSettings::parse(json)
-            .map_err(anyhow::Error::msg)?;
+        let settings =
+            bevy_zeroverse::scene::procedural_indoor::cameras::CameraSettings::parse(json)
+                .map_err(anyhow::Error::msg)?;
+        if let Some(policy) = settings.formats {
+            anyhow::ensure!(
+                config.scene_type == ZeroverseSceneType::ProceduralIndoor,
+                "native camera formats require procedural_indoor"
+            );
+            policy
+                .max_plane_bytes(config.cameras)
+                .map_err(anyhow::Error::msg)?;
+        }
     }
     if let Some(json) = &config.indoor_clutter {
         anyhow::ensure!(
@@ -488,6 +498,7 @@ fn sample_has_signal(
         return true;
     }
     sample.views.iter().any(|view| {
+        let [width, height] = view.image_size([width, height]);
         render_modes.iter().any(|mode| {
             let bytes: &[u8] = match mode {
                 RenderMode::Color => view.color.as_slice(),
@@ -528,6 +539,7 @@ fn sample_has_required_modes(
     let has_position = modes.iter().any(|m| matches!(m, RenderMode::Position));
 
     for (index, view) in sample.views.iter().enumerate() {
+        let [width, height] = view.image_size([width, height]);
         for mode in modes {
             let buf: &[u8] = match mode {
                 RenderMode::Color => view.color.as_slice(),
@@ -879,7 +891,8 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
                     // Prepare consecutive successors only when they are present in the caller's ledger.
                     let lookahead = capture_requests.as_ref().map_or(lookahead, |requests|
                         requests[idx+1..].iter().take(lookahead).enumerate().take_while(|(i, next)| next.seed == expected_seed.unwrap().wrapping_add(*i as u64+1)).count());
-                    let result = dataset.capture_next(explicit,lookahead, if control.is_some() { bevy_zeroverse::io::channels::IdleWork::CpuOnly } else { bevy_zeroverse::io::channels::IdleWork::Preflight }, control.as_ref().is_some_and(|c| c.recovers_rejections()));
+                    let future = capture_requests.as_deref().map_or(&[][..], |requests| &requests[idx+1..idx+1+lookahead]);
+                    let result = dataset.capture_next(explicit,(lookahead, future), if control.is_some() { bevy_zeroverse::io::channels::IdleWork::CpuOnly } else { bevy_zeroverse::io::channels::IdleWork::Preflight }, control.as_ref().is_some_and(|c| c.recovers_rejections()));
                     let (sample, telemetry) = match result {
                         Ok(result) => result,
                         Err(error) => {
@@ -913,6 +926,7 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
                                 "sample {idx} has wrong camera/timestep dimensions");
                             if [RenderMode::Depth, RenderMode::Normal, RenderMode::Position].iter().all(|mode| render_modes_for_signal.contains(mode)) {
                                 for view in &sample.views {
+                                    let [width,height]=view.image_size([width,height]);
                                     bevy_zeroverse::scene::procedural_indoor::validation::validate_annotations_with_precision(view, sample.aabb, width, height, sample.annotation_precision)
                                         .map_err(|error| anyhow!("sample {idx} failed geometric annotation alignment: {error}"))?;
                                 }
@@ -927,7 +941,7 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
                         "failed to capture required render modes for sample {idx} after {MAX_SAMPLE_RETRIES} attempts");
                 };
 
-                if let Some(permit) = &mut permit { permit.captured(capture_started.elapsed(), telemetry); }
+                if let Some(permit) = &mut permit { permit.captured(capture_started.elapsed(), telemetry, &sample); }
                 if let Some(progress) = progress.as_ref() {
                     progress.record_samples(1);
                 }

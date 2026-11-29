@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) fn build(a: &mut Assembly, p: &TeachingSeat) {
     let s = p.frame_stock;
+    let lift = p.seat_height_metres - UPRIGHT_SEAT_HEIGHT;
     let z = p.hinge.z;
     let x = p.seat_width * 0.5 + 0.022;
     let y = p.hinge.y;
@@ -63,15 +64,26 @@ pub(super) fn build(a: &mut Assembly, p: &TeachingSeat) {
         }
         // Outside the seat sweep until the stay is behind the back, where its
         // two ends are captured by the upright and the moulded back insert.
-        let (root, bend_z, end) = if !p.floor_mounted {
+        let (root, bend_z, end) = if p.rear_stay_plates {
             let (plate, size, end) = p.back.stay_plate(side);
             a.part(s, "chair").cuboid(size, 0.003, plate);
-            (post.with_y(beam_y), end.z + 0.004, end)
+            (
+                if p.floor_mounted {
+                    post
+                } else {
+                    post.with_y(beam_y)
+                },
+                end.z + 0.004,
+                end,
+            )
         } else {
             (post, p.back.z + 0.012, p.back.mount(side))
         };
-        a.part(s, "chair")
-            .tube(&[root, Vec3::new(side * x, 0.491, bend_z), end], 0.012, 10);
+        a.part(s, "chair").tube(
+            &[root, Vec3::new(side * x, 0.491 + lift, bend_z), end],
+            0.012,
+            10,
+        );
     }
     a.part(s, "chair")
         .rod(Vec3::new(-x, beam_y, z), Vec3::new(x, beam_y, z), 0.014);
@@ -87,7 +99,7 @@ pub(super) fn build(a: &mut Assembly, p: &TeachingSeat) {
     if let Some(t) = p.tablet {
         let side = t.side();
         let (plate, size) = t.mounting_plate();
-        let bend = Vec3::new(side * x, 0.49, plate.translation.z + 0.025);
+        let bend = Vec3::new(side * x, 0.49 + lift, plate.translation.z + 0.025);
         a.part(s, "chair").tube(
             &[Vec3::new(side * x, beam_y, front), bend, plate.translation],
             0.013,

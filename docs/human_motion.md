@@ -1,10 +1,8 @@
 # Optional indoor human motion
 
-Motion uses the published `burn_ardy` 0.1.4, `burn_llama` 0.1.2,
-`burn_human_inference` 0.1.4 and `burn_human_motion` 0.1.1 releases, including
-ARDY and Llama's model-owned, digest-pinned loaders. No sibling checkout is
-required. The companion Bevy plugin's studio UI
-dependencies are optional, so zeroverse does not pull in its separate editor.
+Motion uses the registry releases of `burn_ardy`, `burn_llama`,
+`burn_human_inference` and `burn_human_motion` (0.2.0). ARDY and Llama use
+digest-pinned model loaders. The studio UI in the companion Bevy plugin is optional.
 The [batch-fix upgrade review](human_motion_registry_upgrade.md) records the new
 version requirements, serial/batch checks and registry transition validation.
 
@@ -23,7 +21,7 @@ inference. Builds without the optional Cargo feature reject an enabled policy
 instead of silently ignoring it. The `Human motion` inspector section exposes
 the moving fraction, navigation fraction, actor limit and **ARDY generation
 parameters** in feature-enabled builds: diffusion steps (1–10), clip frames
-(40–640 at 20 Hz), history frames (0–160, multiples of four), text and trajectory
+(40–1,200 at 20 Hz), history frames (0–160, multiples of four), text and trajectory
 guidance (0–10), dense path conditioning, batch size and retry limit.
 Defaults remain 10 steps, 80 history frames, text guidance 2 and trajectory guidance 3.
 Ten steps is the published model's maximum; increasing guidance is not a general
@@ -48,23 +46,57 @@ localhost. Model residency requires a capable GPU, as documented by burn_human.
 ## Planning and time
 
 `human_motion::planning` is independent of rendering and model initialization.
-The requested fraction is a deterministic population quota, capped by `max_actors`
-(1–16). `locomotion_fraction` (default 0.85) stages that share of selected people
-in walkable space after furnishing, before geometry, lighting and camera preparation.
-It retains their identity, phenotype and outfit. Explicit actor trajectories keep
-their original placement. Camera framing is recomputed for the staged population.
+The requested fraction is a deterministic quota of eligible people, capped by `max_actors`
+(1–16). With the default prompt weights, `locomotion_fraction` (0.85) assigns
+that share of selected actors to walking. The room seed resolves fractional
+counts, including rooms with one walker candidate. The same assignment stages
+the walker in free space after furnishing and gives them a walking route.
+Other people can gesture, exercise or use their original seat. Explicit actor
+paths keep their original placement. Fitted cyclists, treadmill walkers and mat users retain their station contacts. The people policy can animate exercises within its remaining actor budget. With furnishing motion enabled, `supported_person_fraction` controls support-bound clips. Learned trajectories take priority for their selected actors. An explicit walking path targeting an installed exercise participant returns a placement error. Cameras are placed against the staged people.
+
+**Longer walks.** In Studio, choose **People → Human motion**, set the clip
+length under **Motion model & quality**, then set the minimum and maximum walking
+distance. The native equivalent for a 24-second clip with 8–15 m of travel is
+
+```sh
+--human-motion '{"frames":480,"fraction":1,"locomotion_fraction":1,"travel_distance_m":[8,15]}'
+```
+
+`travel_distance_m` measures horizontal distance along the whole route, including
+turns. The default upper limit is **15 m**. The 1.2 m lower limit allows a
+two-second take to fit a few steps. The planner ordinarily chooses a walking
+pace of 0.65–1.05 m/s. When the recording could accommodate more travel than
+requested, it samples a distance within the configured interval. If spreading
+that distance across the entire take would bring the pace below 0.55 m/s,
+it places a walking bout between stationary endpoint holds. When those holds
+occupy at least half the take and one lasts four seconds or more, the sampler
+keeps an ordinary walking prompt or replaces a specialised gait with a short
+walk-or-jog prompt that describes the standing phases. The motion report
+records their actual positions and times. Explicit distance overrides support
+up to 75 m for longer-route experiments. Automatic walks allocate time for
+corners, limiting changes of facing while traveling to 150 degrees per second.
+Pauses for gestures keep their scheduled frames. In tight space the planner
+tries shorter trips within the configured interval. An infeasible walk has a reason
+in the motion report. The maximum supported mean travel speed is 1.25 m/s and
+clips cover up to 1,200 frames (60 seconds) at 20 Hz. Longer clips use more
+inference windows and retain more poses for playback. Only actors with admitted
+model clips move during playback. To observe their movement in a dataset,
+capture at least two distinct timesteps.
+
 Routes reserve simultaneous occupancy instead of blocking the AABB of an entire
 path. Camera trajectories are checked before inference as well as during admission.
-Automatic walking requests condition standing pelvis height on the source rig;
-otherwise the model can produce crouched walking despite horizontal waypoints.
-It samples people deterministically from the scene seed, keeping unselected
+Ordinary walks condition standing pelvis height. Dense jog and skip requests
+observe that height at 1.2-second intervals so the model can raise and lower
+the pelvis between observations. Timed actions keep their authored height
+curves. Sparse automatic requests use their existing waypoint times.
+The planner samples people deterministically from the scene seed, keeping unselected
 people static. Behaviors include doorway entry/exit, room traversal, sitting,
 standing up, gestures, stretching, balance, squats, knee raises, lunges, marching,
 dancing, and crouching. Prompts combine actions with manner and posture cues;
 paths, occupancy, dimensions, actor identity, and seeds vary independently.
 Behavior availability depends on the actual free space and supporting furniture.
 
-Prompt program 2 composes concrete actions with handedness, direction, repetition
+Prompt program 4 composes concrete actions with handedness, direction, repetition
 and amplitude, plus at most one optional posture, arm or gaze modifier. The default
 modifier probability is 0.35. It avoids stacked posture instructions such as
 folded arms plus a stiff gait; the core action and navigation program retain
@@ -78,9 +110,12 @@ are restricted to travel so they cannot contradict an action such as clapping.
 `sequence_fraction` (default 0.45) proposes travel/action/travel programs, with up
 to two distinct stops. Text describes the intervening travel. Action times,
 repetition cycles, pelvis heights and clearances are sampled together; route
-vertices survive frame rounding. Longer clips allow longer actions and more
-combinations. `energetic_fraction` (default 0.15) proposes skipping/jogging where
-speed and space permit. These are proposal probabilities, not admission quotas.
+vertices survive frame rounding. Two distinct stops share one prompt only when
+they fit the model context available from the first stop's generation window.
+Short walks can include sideways and backward steps. These gaits fade out by
+5 m. Shuffling and tiptoeing fade out by 10 m, marching and skipping by 16 m.
+`energetic_fraction` (default 0.15) proposes skipping or jogging where speed
+and space permit. The room and pose checks determine which proposals are admitted.
 Pick-up actions do not attach props.
 
 `prompt_sampling` controls relative family weights and optional modifiers:
@@ -101,13 +136,13 @@ Pick-up actions do not attach props.
 ```
 
 Zero excludes a family, including its actions inside sequences. At least one
-weight must remain positive. `locomotion` covers travel and supported chair
-transitions; `locomotion_fraction` separately controls how many selected people
-are staged in navigable space. A family is drawn per actor and kept through the
-main geometry search, avoiding bias toward easy gestures on each retry. Failed
-searches can fall back to another enabled family. Room geometry still changes
-the final distribution. The inspector exposes these settings under **Motion
-prompt sampling**; they apply only on **Regenerate / R**.
+weight must remain positive. At intermediate navigation fractions, changing
+the odds of locomotion relative to the five in-place families changes the odds
+of assigning room travel by the same factor. A zero navigation fraction keeps
+people at their original support, where a chair transition can still occur.
+At a navigation fraction of one, every automatically selected person is assigned
+a walk if locomotion has positive weight. Actors assigned to an in-place action
+can try another enabled action if their first choice lacks clearance.
 
 Each automatic `MotionPlan` exports a `prompt_recipe`: version, family, gait,
 travel speed, modifiers and action phases with frame ranges, repetition counts,
@@ -132,8 +167,9 @@ The [prompt grammar evaluation](motion_prompt_grammar.md) records text/token,
 room-distribution and real-model checks. Use the [camera guide](multiview_cameras.md)
 for primary-room trajectory and overlap controls.
 
-Navigation uses swept clearance and A* around objects, columns, solid/glass
-partitions, door frames, the open door leaf, and other people. Moving paths
+Room walks grow along swept-clear segments and round turns where there is room.
+Doorway trips use A* around objects, columns, solid or glass partitions, door
+frames, the open door leaf and other people. Moving paths
 reserve space against subsequent requests. The main doorway connects the
 existing furnished neighboring room; walls are never treated as traversable
 just because they are transparent. Explicit paths outside the generated floor
@@ -169,7 +205,11 @@ For a fixed-camera motion sequence, set `indoor_camera` to
 and orientation while people continue to follow the shared playback clock.
 
 Explicit trajectories use stable manifest human IDs, scene-local metres, +Y
-up, and frame-indexed waypoints. World rotation augmentation applies afterward.
+up, and frame-indexed waypoints. Dense conditioning holds the first position
+until its specified time and holds the last position through the end of the clip.
+Sparse conditioning supplies only the authored keys. Collision checks reserve
+the endpoint positions during these intervals in either mode.
+World rotation augmentation applies afterward.
 
 ```json
 {
@@ -201,13 +241,20 @@ Native inference runs off the ECS thread. Browser inference yields between
 model loading stages, text layers, and diffusion steps. Both wrap Bevy's
 existing GPU device/queue. No separate graphics adapter is initialized.
 Requests are conditioned in person-centred coordinates and rigidly transformed
-back into the scene; model trajectory errors are retained for validation.
+back into the scene. With dense conditioning, ARDY receives horizontal position
+and sampled heading for each covered frame. It generates 40 frames per step.
+Once the default 80-frame history is full, the model has room for up to 120
+frames of current and upcoming route in its 200-frame context. Each step reads
+the next part of the same room-space path. Each actor uses one text embedding
+throughout the take. Sparse conditioning observes only the explicit waypoint frames.
+Playback and pose annotations use the generated skeleton. Admission measures
+the model's deviations from the route.
 `batch_size` (1–8) groups complete autoregressive clips with independent prompts,
 noise, and waypoints. Histories remain on the GPU and are bounded to 160 frames.
 The dataset CLI defaults to one model-owning process when motion is requested;
 an explicit `--workers` still controls concurrency. Batch actors within that
 process before increasing process count, since processes cannot share model
-weights. ARDY 0.1.4 pins its WGPU matmul, attention and reduction strategies to
+weights. ARDY pins its WGPU matmul, attention and reduction strategies to
 address batch-dependent FSQ drift. Serial/batch equivalence is checked during
 dependency upgrades; retain backend and model identities for seeded comparisons
 across devices. Model downloads use upstream disk/CacheStorage caching and integrity checks;
@@ -221,6 +268,7 @@ is observed. Models remain resident for reuse until the app exits.
 Moving people retain Anny phenotype geometry, clothes, hair, eyes, and accessories.
 Preparation creates an Anny rest surface, transfers its four strongest normalized
 skin weights to garment seams/details, and retargets Core27 onto the full Anny rig.
+Loose strands and ponytails bind in the same grounded rest frame as the scalp.
 Interactive rendering updates bones instead of regenerating meshes. Dataset and
 O-voxel capture use the identical deformation on CPU to supply baked geometry to
 the existing annotation pipelines. Changed meshes invalidate capture/voxel caches;
@@ -235,9 +283,12 @@ candidate stays out of that bake too; other static people remain included.
 Waypoint conditioning is approximate. Generated clips are checked before use:
 finite coordinates, corridor deviation, floor/ceiling and obstacle intersections,
 penetration of the actual generated support-chair mesh (12 mm contact tolerance),
-camera contact, and overlap with other accepted actors. Pose interpolation receives
-intermediate checks. Contact flags permit a
-small vertical foot alignment adjustment; this is not a physics/contact solver.
+camera contact, and overlap with other accepted actors. During an automatic
+gait, ten consecutive frames (0.5 s) with the torso tilted more than 60°
+or both feet elevated more than 12 cm at 1.75 m stature trigger a retry.
+Scheduled actions have a short approach and recovery margin. Intermediate
+poses also receive collision checks. Foot-contact flags permit a small
+vertical alignment adjustment.
 
 Rejected clips receive at most `max_attempts` independent deterministic samples
 (default 2, allowed 1–3). Retries reuse the models and prompt embeddings, and their
@@ -251,6 +302,46 @@ These fields distinguish planned behavior from motion actually admitted.
 The manifest retains the placement recipe. Read timestep pose tensors for moving
 people's actual positions; manifest human positions and pose families describe
 their original static placement.
+
+With seeds 120–143 across hallways, offices, courtyards, mixed rooms, conference
+rooms and galleries, the planner selected 44 actors per duration. The sample
+uses two cameras, up to two actors and the default travel distance and share.
+
+| Take length | Walking plans | Median path | Observed range |
+| --- | ---: | ---: | ---: |
+| 4 s | 39 | 3.28 m | 1.81–4.11 m |
+| 8 s | 38 | 6.62 m | 4.76–8.27 m |
+| 24 s | 37 | 11.75 m | 7.49–14.88 m |
+| 60 s | 37 | 11.96 m | 7.75–14.88 m |
+
+These are planned horizontal distances. With the pinned model on CPU, the
+walking portions of 60-second takes in rooms 143 and 137 produced 11.78 m and
+14.98 m of horizontal pelvis travel. Both dressed characters passed room
+collision checks across all 1,200 poses and their interpolated transitions.
+
+In a separate matched stress test,
+the pinned ARDY model followed a 50.65 m route with the same text, horizontal
+trajectory, facing and noise. With unconstrained pelvis height, the hips-to-head
+axis leaned up to 94.9° from upright and both toe joints were more than 12 cm
+above the floor for 7.9 consecutive seconds. Periodic height observations
+reduced the peak lean to 36.9° and brought at least one toe within 12 cm of
+the floor in every frame. These measurements use the model's source skeleton.
+
+The optional test below deliberately overrides the default cap. It compares
+two generated walks with the same seed and text, including one with a mid-clip
+stop, and checks dressed geometry and joint annotations.
+
+```sh
+cargo test --lib measure_human_routes_by_clip_duration -- --ignored --nocapture
+# With a local pinned model bundle and its matching walk prompt embedding:
+ZEROVERSE_ARDY_MODEL_ROOT=/path/to/model \
+ZEROVERSE_WALK_EMBEDDING=/path/to/walk.json ZEROVERSE_MOTION_SEED=122 \
+ZEROVERSE_MOTION_FRAMES=1200 \
+cargo test --features human_motion --lib generated_root_follows_a_long_route -- --ignored --nocapture
+```
+
+For a CPU replay of the model test, enable `human_motion,burn/flex` and set
+`BURN_DEVICE=flex`. The viewer uses its Bevy WebGPU device.
 
 ```sh
 # CPU manifest/navigation coverage, without model initialization

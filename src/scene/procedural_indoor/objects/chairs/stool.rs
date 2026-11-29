@@ -123,7 +123,38 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     }
     let underside = p.seat_height_m - p.padding_m;
     base::build(a, &p, radius, underside, version);
-    if version >= FIT_VERSION && !is_backless(o) {
+    if version >= back::FITTED_FRAME_VERSION && !is_backless(o) {
+        let bottom = p.seat_height_m + p.back_gap_m;
+        let g = a.part(p.cover, "chair");
+        let skin = g.chair_back_grid(
+            radius * 1.6,
+            p.back_height_m,
+            [p.back_curve_m, 0., 0.045, 0.025, 0., 0.],
+            Transform::from_xyz(0., bottom, half.z * 0.70),
+        );
+        let sockets = [2, 10].map(|col| skin.point(g, 0, col, 0.5) + Vec3::Y * 0.003);
+        let stock = (radius * 0.046).clamp(0.0065, 0.009);
+        let bend = (half.z * 0.11).min(0.018);
+        for socket in sockets {
+            let root = Vec3::new(socket.x, underside - stock, half.z * 0.18);
+            // A welded saddle picks up the underside, including a dished pad.
+            a.box_part(
+                p.frame,
+                "chair",
+                Vec3::new(root.x, underside, root.z),
+                Vec3::new(3.2 * stock, 2. * stock, half.z * 0.27),
+                stock * 0.25,
+            );
+            let path = back_mount::rounded_stay(
+                root,
+                half.z + stock + 0.003 + bend,
+                p.seat_height_m + p.back_gap_m * 0.48,
+                bend,
+                socket,
+            );
+            a.part(p.frame, "chair").tube(&path, stock, 10);
+        }
+    } else if version >= FIT_VERSION && !is_backless(o) {
         let z = radius * p.seat_aspect * 0.70;
         let bottom = p.seat_height_m + p.back_gap_m;
         let h = p.back_height_m;

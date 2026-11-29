@@ -15,6 +15,7 @@ struct PartPlan {
     human_surface: Option<humans::HumanSurface>,
     ovoxel_excluded: bool,
     motion: Option<super::super::motion::AnimatedPart>,
+    drive: Option<humans::activity::equipment::DrivePart>,
     bounds: Option<(Vec3, Vec3)>,
 }
 
@@ -59,6 +60,7 @@ impl GroupPlan {
                     human_surface: part.human_surface,
                     ovoxel_excluded: part.ovoxel_excluded,
                     motion: part.motion,
+                    drive: part.drive,
                     bounds: part.bounds,
                 }
             })
@@ -77,7 +79,7 @@ impl GroupPlan {
 
 pub(super) async fn plan(
     manifest: &IndoorManifest,
-    geometry: SceneGeometry,
+    mut geometry: SceneGeometry,
     meshes: &StagedAssets<Mesh>,
 ) -> (
     Vec<GroupPlan>,
@@ -85,62 +87,74 @@ pub(super) async fn plan(
 ) {
     let mut groups = Vec::new();
     let mut mesh_jobs = Vec::new();
-    let mut add =
-        |assembly: objects::Assembly, name: String, transform: Transform, object, annotation| {
-            let bounds = assembly.bounds();
-            let dynamic = assembly.joints.iter().any(|j| j.accepted);
-            let parts = assembly
-                .parts
-                .into_iter()
-                .filter(|(_, g)| !g.indices.is_empty())
-                .map(|((surface, label), geometry)| {
-                    let motion = dynamic
-                        .then(|| super::super::motion::tag(&label))
-                        .flatten()
-                        .and_then(|id| assembly.joints.get(id))
-                        .filter(|j| j.accepted)
-                        .map(|j| {
-                            super::super::motion::AnimatedPart::new(
-                                j,
-                                &(surface, label.clone()),
-                                &geometry,
-                            )
-                        });
-                    let bounds = dynamic.then(|| {
-                        geometry
-                            .positions
-                            .iter()
-                            .map(|p| Vec3::from_array(*p))
-                            .fold(
-                                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                                |(a, b), p| (a.min(p), b.max(p)),
-                            )
+    let mut add = |assembly: objects::Assembly,
+                   name: String,
+                   transform: Transform,
+                   object: Option<(usize, super::super::layout::ObjectKind)>,
+                   annotation| {
+        let bounds = assembly.bounds();
+        let dynamic = assembly.joints.iter().any(|j| j.accepted);
+        let parts = assembly
+            .parts
+            .into_iter()
+            .filter(|(_, g)| !g.indices.is_empty())
+            .map(|((surface, label), geometry)| {
+                let motion = dynamic
+                    .then(|| super::super::motion::tag(&label))
+                    .flatten()
+                    .and_then(|id| assembly.joints.get(id))
+                    .filter(|j| j.accepted)
+                    .map(|j| {
+                        super::super::motion::AnimatedPart::new(
+                            j,
+                            &(surface, label.clone()),
+                            &geometry,
+                        )
                     });
-                    PartPlan {
-                        motion,
-                        bounds,
-                        mesh: meshes.defer_geometry(geometry, &mut mesh_jobs),
-                        label: SemanticLabel::from_label(objects::part_label(&label))
-                            .expect("indoor semantic vocabulary"),
-                        surface: Some(surface),
-                        human_surface: None,
-                        ovoxel_excluded: label.split('#').any(|tag| tag == "exterior"),
-                        binding: Binding::Surface(surface, label),
-                    }
-                })
-                .collect();
-            groups.push(GroupPlan {
-                name,
-                transform,
-                bounds,
-                object,
-                human: None,
-                annotation,
-                parts,
-            });
-        };
+                let bounds = dynamic.then(|| {
+                    geometry
+                        .positions
+                        .iter()
+                        .map(|p| Vec3::from_array(*p))
+                        .fold(
+                            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                            |(a, b), p| (a.min(p), b.max(p)),
+                        )
+                });
+                let drive = object.and_then(|(id, _)| {
+                    humans::activity::equipment::DrivePart::new(
+                        manifest,
+                        &manifest.objects[id],
+                        &label,
+                    )
+                });
+                PartPlan {
+                    drive,
+                    motion,
+                    bounds,
+                    mesh: meshes.defer_geometry(geometry, &mut mesh_jobs),
+                    label: SemanticLabel::from_label(objects::part_label(&label))
+                        .expect("indoor semantic vocabulary"),
+                    surface: Some(surface),
+                    human_surface: None,
+                    ovoxel_excluded: label.split('#').any(|tag| tag == "exterior"),
+                    binding: Binding::Surface(surface, label),
+                }
+            })
+            .collect();
+        groups.push(GroupPlan {
+            name,
+            transform,
+            bounds,
+            object,
+            human: None,
+            annotation,
+            parts,
+        });
+    };
     let mut shell = objects::Assembly::default();
     let mut fixtures = std::collections::BTreeMap::<String, objects::Assembly>::new();
+    geometry.architecture.batch_stationary_sash_parts();
     let architecture_joints = geometry.architecture.joints;
     for ((surface, label), geometry) in geometry.architecture.parts {
         if let Some((key, _)) = architectural_instance(&label) {
@@ -194,6 +208,27 @@ pub(super) async fn plan(
     for (index, (person, assembly)) in manifest.humans.iter().zip(geometry.humans).enumerate() {
         cooperate().await;
         let bounds = assembly.bounds();
+        let bounds_by_surface = if manifest
+            .supported_activities
+            .iter()
+            .any(|a| a.actor_id == person.id)
+        {
+            assembly
+                .parts
+                .iter()
+                .map(|(&s, g)| {
+                    (
+                        s,
+                        g.positions.iter().copied().map(Vec3::from).fold(
+                            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                            |(lo, hi), p| (lo.min(p), hi.max(p)),
+                        ),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        } else {
+            Default::default()
+        };
         let parts = assembly
             .parts
             .into_iter()
@@ -206,7 +241,8 @@ pub(super) async fn plan(
                 human_surface: Some(surface),
                 ovoxel_excluded: false,
                 motion: None,
-                bounds: None,
+                drive: None,
+                bounds: bounds_by_surface.get(&surface).copied(),
             })
             .collect();
         groups.push(GroupPlan {
@@ -254,6 +290,7 @@ mod tests {
                 .filter(|(_, g)| !g.indices.is_empty())
                 .map(|((surface, label), geometry)| Part {
                     motion: None,
+                    drive: None,
                     bounds: None,
                     mesh: meshes.defer_geometry(geometry, &mut mesh_jobs),
                     material: material_set.for_part(surface, &label),
@@ -335,6 +372,7 @@ mod tests {
                         human_surface: Some(surface),
                         ovoxel_excluded: false,
                         motion: None,
+                        drive: None,
                         bounds: None,
                     }
                 })

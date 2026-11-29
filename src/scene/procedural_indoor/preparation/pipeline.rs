@@ -91,6 +91,11 @@ pub struct IndoorPrefetch {
     /// consecutive speculation. This reserves CPU preparation, never GPU demand.
     #[serde(skip)]
     pub explicit_seeds: Option<Vec<u64>>,
+    #[serde(skip)]
+    pub active_camera_extents: Option<(u64, Vec<bevy_zeroverse_capture::formats::CameraExtent>)>,
+    /// Exact banks for consecutive or explicitly planned successors. Omitted entries sample the generator policy.
+    #[serde(skip)]
+    pub planned_camera_extents: Vec<Option<Vec<crate::camera::formats::CameraExtent>>>,
     pub started: u64,
     pub hits: u64,
     pub discarded: u64,
@@ -152,11 +157,22 @@ impl<T> Lookahead<T> {
     ) -> (usize, usize) {
         self.fill_seeds(current, depth, None, spawn)
     }
+    #[cfg(test)]
     pub(crate) fn fill_seeds(
         &mut self,
         current: &Request,
         depth: usize,
         seeds: Option<&[u64]>,
+        spawn: impl FnMut(&Request) -> T,
+    ) -> (usize, usize) {
+        self.fill_plan(current, depth, seeds, &[], spawn)
+    }
+    pub(crate) fn fill_plan(
+        &mut self,
+        current: &Request,
+        depth: usize,
+        seeds: Option<&[u64]>,
+        banks: &[Option<Vec<crate::camera::formats::CameraExtent>>],
         mut spawn: impl FnMut(&Request) -> T,
     ) -> (usize, usize) {
         let depth = depth
@@ -167,13 +183,8 @@ impl<T> Lookahead<T> {
         let mut key = current.clone();
         let mut started = 0;
         for i in 0..depth {
-            key = seeds.map_or_else(
-                || key.successor(),
-                |seeds| Request {
-                    seed: seeds[i],
-                    ..current.clone()
-                },
-            );
+            key.seed = seeds.map_or_else(|| key.seed.wrapping_add(1), |seeds| seeds[i]);
+            key.camera_extents = banks.get(i).cloned().flatten();
             if self.0.get(i).is_some_and(|(old, _)| *old != key) {
                 discarded += self.0.len() - i;
                 self.0.truncate(i);
@@ -196,6 +207,8 @@ impl<T> Lookahead<T> {
 )]
 pub(crate) struct Request {
     pub(crate) seed: u64,
+    #[cfg_attr(any(test, target_arch = "wasm32"), serde(default))]
+    pub(crate) camera_extents: Option<Vec<bevy_zeroverse_capture::formats::CameraExtent>>,
     layout: layout::IndoorLayout,
     density: u32,
     humans: u32,
@@ -228,6 +241,9 @@ impl Request {
     ) -> bool {
         let mut expected = Self::new(self.seed, args, settings, gi);
         expected.gpu_materials &= material_compute;
+        // Exact extents belong to this transaction. A renderer config comparison
+        // must not retire its valid lookahead on every idle update.
+        expected.camera_extents.clone_from(&self.camera_extents);
         *self == expected
     }
 
@@ -239,6 +255,7 @@ impl Request {
     ) -> Self {
         Self {
             seed,
+            camera_extents: None,
             layout: args.indoor_layout,
             density: args.indoor_density.to_bits(),
             humans: args.indoor_human_density.to_bits(),
@@ -275,9 +292,11 @@ impl Request {
         self.gpu_materials &= available;
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn successor(&self) -> Self {
         Self {
             seed: self.seed.wrapping_add(1),
+            camera_extents: None,
             ..self.clone()
         }
     }
@@ -451,6 +470,41 @@ mod tests {
         assert_eq!(queue.second_mut().unwrap().0.seed, 2);
         assert_eq!(queue.take(&key), (None, 2));
         assert!(queue.second_mut().is_none());
+    }
+
+    #[test]
+    fn lookahead_matches_seed_and_format_including_repeated_requests() {
+        use crate::camera::formats::CameraExtent;
+        let key = Request::new(10, &default(), &default(), default());
+        let landscape = Some(vec![CameraExtent {
+            width: 21,
+            height: 15,
+        }]);
+        let portrait = Some(vec![CameraExtent {
+            width: 15,
+            height: 21,
+        }]);
+        for seeds in [None, Some([11, 11].as_slice())] {
+            let mut queue = Lookahead::default();
+            let plan = [landscape.clone(), portrait.clone()];
+            assert_eq!(
+                queue.fill_plan(&key, 2, seeds, &plan, |next| next.clone()),
+                (2, 0)
+            );
+            let swapped = [landscape.clone(), landscape.clone()];
+            assert_eq!(
+                queue.fill_plan(&key, 2, seeds, &swapped, |next| next.clone()),
+                (1, 1)
+            );
+            for i in 0..2 {
+                let requested = Request {
+                    seed: seeds.map_or(11 + i as u64, |s| s[i]),
+                    camera_extents: landscape.clone(),
+                    ..key.clone()
+                };
+                assert_eq!(queue.take(&requested), (Some(requested), 0));
+            }
+        }
     }
 
     #[test]

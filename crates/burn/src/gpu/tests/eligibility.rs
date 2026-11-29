@@ -50,6 +50,7 @@ fn mixed_roles_match_both_rgb_references() -> Result<()> {
         .map(|(sequence, rows)| CaptureRequest {
             sequence,
             seed: SEED,
+            camera_extents: None,
             rgb_artifact_eligible_cameras_by_timestep: Some(rows),
         })
         .collect();

@@ -13,10 +13,10 @@ use crate::scene::procedural_indoor::{
 
 pub(in super::super) const VERSION: u32 = 316;
 
-fn transit(zone: &ProgramAssembly) -> bool {
+fn offers_seats(zone: &ProgramAssembly) -> bool {
     matches!(
         zone.activity,
-        IndoorLayout::ElevatorLanding | IndoorLayout::Hallway
+        IndoorLayout::ElevatorLanding | IndoorLayout::Hallway | IndoorLayout::Courtyard
     )
 }
 
@@ -50,6 +50,29 @@ fn places(bank: &IndoorObject) -> Vec<Place> {
                         front: bank.size.z * 0.44,
                         arms,
                     }
+                })
+                .collect()
+        }
+        ObjectKind::Bench
+            if bank.variant
+                == crate::scene::procedural_indoor::objects::tables::garden::VARIANT =>
+        {
+            // Multiple pelvis contacts can share a backless bench. Leave the
+            // ends clear and allow for the full hip width of each occupant.
+            let span = bank.size.x - 0.066;
+            let count = (span / 0.53).floor().clamp(1., 5.) as usize;
+            let width = span / count as f32;
+            (0..count)
+                .map(|bay| Place {
+                    seat: poses::WaitingSeat {
+                        bay,
+                        seat_height_m: bank.size.y,
+                    },
+                    x: -span * 0.5 + (bay as f32 + 0.5) * width,
+                    width,
+                    back: -bank.size.z * 0.49,
+                    front: bank.size.z * 0.49,
+                    arms: [None; 2],
                 })
                 .collect()
         }
@@ -95,7 +118,7 @@ impl Place {
         let hip = pt(0);
         let scale = h.stature / 1.75;
         let seat_y = self.seat.seat_height_m;
-        let travel = poses::WaitingSeat::FIT_TRAVEL_M;
+        let travel = poses::SEAT_FIT_TRAVEL_M;
         if forward.z < 0.975
             || local.translation.y.abs() > 0.001
             || (hip.y - self.seat.pelvis_height(h.stature)).abs() > 0.001
@@ -131,7 +154,8 @@ impl Place {
             -bank.size.z * 0.5,
         );
         let face = Vec3::new(self.x + self.width * 0.5, bank.size.y + travel, self.back);
-        if box_hit(pt(0), pt(2), 0.13 * scale, back, face) {
+        let has_back = bank.kind != ObjectKind::Bench;
+        if has_back && box_hit(pt(0), pt(2), 0.13 * scale, back, face) {
             return false;
         }
         for arm in [5, 9] {
@@ -142,7 +166,7 @@ impl Place {
                 (pt(arm + 1), pt(arm + 2), 0.059 * h.build),
                 (pt(arm + 2), tip, 0.050 * scale),
             ] {
-                if box_hit(a, b, radius, back, face)
+                if (has_back && box_hit(a, b, radius, back, face))
                     || a.y.min(b.y) - radius < seat_y + travel + 0.006
                     || self.arms.into_iter().flatten().any(|x| {
                         box_hit(
@@ -178,9 +202,11 @@ pub(in super::super) fn valid(
         && scene
             .functional_programs()
             .iter()
-            .filter(|p| transit(p))
+            .filter(|p| offers_seats(p))
             .any(|p| {
-                p.members.contains(&bank.id)
+                (p.activity == IndoorLayout::Courtyard) == (bank.kind == ObjectKind::Bench)
+                    && p.members.contains(&bank.id)
+                    && bench_access_clear(bank, p, h)
                     && places(bank).into_iter().any(|place| {
                         place.seat.bay == seat.bay
                             && (place.seat.seat_height_m - seat.seat_height_m).abs() < 0.0001
@@ -189,8 +215,16 @@ pub(in super::super) fn valid(
             })
 }
 
+fn bench_access_clear(bank: &IndoorObject, zone: &ProgramAssembly, human: &IndoorHuman) -> bool {
+    if bank.kind != ObjectKind::Bench {
+        return true;
+    }
+    let (lo, hi) = human.bounds();
+    zone.reservations.iter().all(|r| !r.overlaps(lo, hi))
+}
+
 pub(super) fn stage(scene: &mut IndoorManifest, first: usize) {
-    if !scene.functional_programs().iter().any(transit) {
+    if !scene.functional_programs().iter().any(offers_seats) {
         return;
     }
     let mut rng = stream(scene.seed, u64::from_le_bytes(*b"WaitPax1"));
@@ -199,7 +233,7 @@ pub(super) fn stage(scene: &mut IndoorManifest, first: usize) {
         .functional_programs()
         .iter()
         .enumerate()
-        .filter(|(_, p)| transit(p))
+        .filter(|(_, p)| offers_seats(p))
         .flat_map(|(zone, p)| {
             p.members.iter().flat_map(move |&id| {
                 places(&objects[id])
@@ -268,7 +302,7 @@ pub(super) fn stage(scene: &mut IndoorManifest, first: usize) {
                 continue;
             }
             update_bounds(&mut h);
-            if placement_clear(scene, &h) {
+            if bench_access_clear(bank, p, &h) && placement_clear(scene, &h) {
                 scene.humans[i] = h;
                 candidates.swap_remove(which);
                 break;

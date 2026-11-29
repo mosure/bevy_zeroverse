@@ -11,7 +11,7 @@ use super::{super::geometry::Geometry, IndoorHuman};
 use bevy::prelude::*;
 pub use cut::ScalpCut;
 pub(crate) use program::torso_weight;
-pub use program::{HairProgram, HairStyle};
+pub use program::{HairProgram, HairStyle, HairTie};
 
 pub(super) fn finish_material(material: &mut StandardMaterial, h: &IndoorHuman) {
     material.reflectance = 0.28;
@@ -87,14 +87,7 @@ pub(super) fn append(
     if style.loose() {
         curtain::append(h, &groom, rest, dominant, labels, g);
     }
-    if matches!(
-        style,
-        HairStyle::Bun
-            | HairStyle::Ponytail
-            | HairStyle::HighPonytail
-            | HairStyle::Braid
-            | HairStyle::TwinBraids
-    ) {
+    if style.tied() {
         let scalp: Vec<_> = rest
             .iter()
             .enumerate()

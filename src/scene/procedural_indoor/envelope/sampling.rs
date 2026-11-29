@@ -70,8 +70,9 @@ impl EnvelopeProgram {
         if chamfer > 0. {
             footprint.push(Vec2::new(-half.x + left, -half.y + chamfer));
         }
-        let slope = if r.random_bool(0.70) {
-            r.random_range(0.1..(size.y - 2.5).clamp(0.11, 1.3))
+        let available_drop = (size.y - 2.50).clamp(0., 1.3);
+        let slope = if r.random_bool(0.70) && available_drop > 0. {
+            r.random_range(0.1_f32.min(0.9 * available_drop)..available_drop)
         } else {
             0.
         };
@@ -151,6 +152,9 @@ impl EnvelopeProgram {
             && boardroom.is_none()
             && zone.min_element() > 4.6
             && r.random_bool(0.43)
+            // A sunken/raised area and its approach compete with the level
+            // appliance run and working aisle in a compact service kitchen.
+            && (!scene.layout.is_kitchen() || zone.min_element() >= 6.)
         {
             for _ in 0..24 {
                 let width = r.random_range(1.8..(zone.x * 0.55).max(1.81));
@@ -165,6 +169,9 @@ impl EnvelopeProgram {
                 let steps = r.random_range(1..=3);
                 let rise = r.random_range(0.12..0.17) * if r.random_bool(0.5) { 1. } else { -1. };
                 let tread = r.random_range(0.28..0.36);
+                if rise < 0. && !steps::sunken::permits_bay(scene, lo, hi) {
+                    break;
+                }
                 if steps::short_flight(scene, &mut result, lo, hi, steps, rise, tread) {
                     break;
                 }

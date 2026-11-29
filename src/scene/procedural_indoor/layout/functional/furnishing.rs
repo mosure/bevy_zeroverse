@@ -65,7 +65,12 @@ impl IndoorManifest {
         }
         o.solid = false;
         o.support = Some(support.id);
-        o.finish_seed = support.finish_seed;
+        // A visitor's belongings are independent of the purchased garden set.
+        if support.variant != crate::scene::procedural_indoor::objects::tables::garden::VARIANT
+            || support.kind != ObjectKind::Table
+        {
+            o.finish_seed = support.finish_seed;
+        }
         if !self.orient_and_check_prop(&mut o, support, None) {
             return false;
         }
@@ -543,11 +548,22 @@ impl IndoorManifest {
         // Deterministic local alternatives, all subject to the same floor/portal,
         // physical-occupancy and circulation constraints as the rest of the engine.
         let core_passes = if kind == ObjectKind::Elevator { 2 } else { 1 };
+        let room_lot = self.seed.wrapping_add(index as u64);
+        let cycle_stock = (kind == ObjectKind::StationaryBike && self.generator_version >= 349)
+            .then(|| {
+                use crate::scene::procedural_indoor::objects::public::cardio;
+                let lot = cardio::cycle_lot(room_lot, self.objects.len());
+                (lot, cardio::cycle_variant(lot))
+            });
         for pass in 0..core_passes {
             for delta in offsets {
                 let p = pos + Vec3::new(delta.x, 0., delta.y);
                 let mut o = self.floor_candidate(kind, p, size, yaw, rng);
-                o.finish_seed = Some(self.seed.wrapping_add(index as u64));
+                o.finish_seed = Some(room_lot);
+                if let Some((lot, variant)) = cycle_stock {
+                    o.finish_seed = Some(lot);
+                    o.variant = variant;
+                }
                 if !prepare(&mut o) {
                     self.assembly_diagnostics.programs[index].rejected_candidates += 1;
                     continue;
@@ -603,6 +619,9 @@ impl IndoorManifest {
                     && self.generator_version >= geometry::elevator::LANDING_VERSION
                 {
                     o.variant = geometry::elevator::Levels::sample(self.seed).core_variant();
+                    if self.generator_version >= geometry::elevator::METRIC_ENTRANCE_VERSION {
+                        o.variant |= geometry::elevator::METRIC_ENTRANCE;
+                    }
                 }
                 if matches!(
                     kind,

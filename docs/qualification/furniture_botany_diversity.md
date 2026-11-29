@@ -56,7 +56,9 @@ normal vectors transformed along with their surfaces. Separate back panels
 are attached to continuous structural rails. Stools have rounded/rectangular
 or elliptical seats, three/four splayed legs, pedestal bases or tubular sled
 frames. Footrests connect to the actual supports. Low-back and backless stools
-retain the 0.47 m seating datum used by static people and furniture placement.
+fit their installed pan and foot support to the working surface.
+[Measured seat-to-worktop clearances](indoor_metric_scale.md#seats-and-working-surfaces)
+
 Swivel bases sample both casters and grounded glides; conference-style bases
 favor glides while task-chair bases favor casters.
 

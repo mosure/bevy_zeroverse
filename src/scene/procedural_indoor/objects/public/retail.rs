@@ -180,7 +180,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             layers,
             frame,
         } => apparel::legacy_folded(a, s, piles, layers, frame, &mut r),
-        Installation::Register(spec) => checkout::build(a, o, spec),
+        Installation::Register(spec) => checkout::build(a, o, spec, version),
         Installation::Checkout {
             top_m,
             belt,

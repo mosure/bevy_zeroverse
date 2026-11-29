@@ -839,10 +839,36 @@ fn first_pointer_frame_over_controls_cannot_start_orbit() {
 }
 
 #[test]
+fn human_motion_walking_distance_survives_studio_sharing() {
+    let mut state = EditorState::new(&BevyZeroverseConfig::default());
+    edit(&mut state, "@motion", json!(true)).unwrap();
+    edit(&mut state, "/human_motion/frames", json!(480)).unwrap();
+    edit(&mut state, "/human_motion/travel_distance_m/0", json!(12.)).unwrap();
+    edit(&mut state, "/human_motion/travel_distance_m/1", json!(18.)).unwrap();
+    let config = state.config().unwrap();
+    let query = share::query(&config, &model::ViewState::default());
+    assert!(query.contains("human_motion.travel_distance_m"));
+    let parsed =
+        super::super::config_with_query(super::super::web_viewer_defaults(), decode_query(&query))
+            .unwrap();
+    let policy =
+        crate::human_motion::HumanMotionConfig::parse(parsed.human_motion.as_deref().unwrap())
+            .unwrap();
+    assert_eq!(policy.travel_distance_m, [12., 18.]);
+    assert_eq!(policy.frames, 480);
+}
+
+#[test]
 fn room_motion_controls_roundtrip_without_enabling_human_models() {
     let mut state = EditorState::new(&BevyZeroverseConfig::default());
     edit(&mut state, "@indoor_motion", json!(true)).unwrap();
     edit(&mut state, "/indoor_motion/chair_fraction", json!(0.8)).unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/supported_person_fraction",
+        json!(0.43),
+    )
+    .unwrap();
     edit(&mut state, "/indoor_motion/fan_fraction", json!(1.0)).unwrap();
     edit(
         &mut state,
@@ -863,6 +889,12 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
     )
     .unwrap();
     edit(&mut state, "/indoor_motion/desk_fan_fraction", json!(0.45)).unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/window_sash_fraction",
+        json!(0.63),
+    )
+    .unwrap();
     edit(&mut state, "/indoor_motion/appliance_fraction", json!(0.9)).unwrap();
     edit(&mut state, "/indoor_motion/prop_fraction", json!(1.0)).unwrap();
     edit(&mut state, "/indoor_motion/cart_fraction", json!(1.0)).unwrap();
@@ -877,6 +909,13 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
     edit(&mut state, "/indoor_motion/cart_travel_m", json!(1.2)).unwrap();
     edit(&mut state, "/indoor_motion/fan_turns/0", json!(2.0)).unwrap();
     edit(&mut state, "/indoor_motion/fan_turns/1", json!(8.0)).unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/washer_spin_fraction",
+        json!(0.72),
+    )
+    .unwrap();
+    edit(&mut state, "/indoor_motion/washer_spin_turns/1", json!(9.0)).unwrap();
     let config = state.config().unwrap();
     assert!(config.human_motion.is_none());
     assert_eq!(
@@ -891,10 +930,12 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
         config.indoor_motion.as_deref().unwrap(),
     )
     .unwrap();
+    assert_eq!(policy.supported_person_fraction, 0.43);
     assert_eq!(policy.fan_fraction, 1.);
     assert_eq!(policy.desk_fan_fraction, 0.45);
     assert_eq!(policy.projection_screen_fraction, 0.84);
     assert_eq!(policy.teaching_board_fraction, 0.52);
+    assert_eq!(policy.window_sash_fraction, 0.63);
     assert_eq!(policy.operation_return_fraction, 0.81);
     assert_eq!(policy.appliance_fraction, 0.9);
     assert_eq!(policy.prop_fraction, 1.);
@@ -904,6 +945,8 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
     assert_eq!(policy.prop_rotation_degrees, 95.);
     assert_eq!(policy.cart_travel_m, 1.2);
     assert_eq!(policy.fan_turns, [2., 8.]);
+    assert_eq!(policy.washer_spin_fraction, 0.72);
+    assert_eq!(policy.washer_spin_turns, [2.5, 9.]);
     edit(&mut state, "@indoor_motion", json!(false)).unwrap();
     assert!(state.config().unwrap().indoor_motion.is_none());
 }

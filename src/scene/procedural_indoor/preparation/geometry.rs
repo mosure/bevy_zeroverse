@@ -97,7 +97,7 @@ impl SceneGeometry {
                 for person in &scene.humans {
                     scope.spawn(async move {
                         let start = bevy::platform::time::Instant::now();
-                        let part = Part::Human(humans::build_human(person));
+                        let part = Part::Human(humans::body::build_for_scene(scene, person));
                         (part, start.elapsed().as_secs_f64())
                     });
                 }
@@ -150,7 +150,7 @@ impl SceneGeometry {
             for person in &scene.humans {
                 cooperate().await;
                 let start = bevy::platform::time::Instant::now();
-                humans.push(humans::build_human(person));
+                humans.push(humans::body::build_for_scene(scene, person));
                 timings.humans.add(start.elapsed().as_secs_f64());
             }
             (

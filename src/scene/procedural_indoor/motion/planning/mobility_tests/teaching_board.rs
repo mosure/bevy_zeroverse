@@ -295,7 +295,7 @@ fn teaching_board_clearance_matches_full_furnished_geometry() {
                 for (id, j) in a.joints.iter().enumerate() {
                     assert_eq!(j.kind, MotionKind::TeachingBoard);
                     let tf = o.transform();
-                    let (lo, hi) = board::search_bounds(a, j, tf).unwrap();
+                    let (lo, hi) = hinge::search_bounds(a, j, tf).unwrap();
                     let mut stroke = j.clone();
                     for fraction in [1., 0.37] {
                         stroke.adjustment.rotation = fraction;

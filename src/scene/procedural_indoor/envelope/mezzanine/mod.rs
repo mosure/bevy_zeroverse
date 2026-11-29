@@ -4,6 +4,8 @@
 use super::*;
 use crate::scene::procedural_indoor::materials::Surface;
 mod geometry;
+mod grip;
+pub use grip::StairGrip;
 mod legacy;
 #[cfg(test)]
 mod qualification;
@@ -60,6 +62,8 @@ pub struct Construction {
     pub beam_depth: f32,
     pub guard: super::guardrail::GuardSection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stair_grip: Option<StairGrip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_abutment: Option<DeckAbutment>,
 }
 
@@ -96,6 +100,9 @@ impl Construction {
             return Err("invalid mezzanine stair dimensions".into());
         }
         self.guard.validate()?;
+        if self.stair_grip.is_some_and(|g| !g.valid(m, self)) {
+            return Err("invalid stair handrail or clear width".into());
+        }
         for (v, lo, hi) in [
             (self.tread_thickness, 0.03, 0.09),
             (self.nosing_depth, 0., 0.065),

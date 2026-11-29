@@ -51,12 +51,12 @@ pub fn parameters(o: &IndoorObject) -> DesktopItemProgram {
     }
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::Notepad => pad::build(a, o),
         ObjectKind::Pencil => writing::build(a, o),
         ObjectKind::Microphone => super::microphone::build(a, o),
-        ObjectKind::Phone => phone::build(a, o),
+        ObjectKind::Phone => phone::build(a, o, version),
         _ => unreachable!(),
     }
 }

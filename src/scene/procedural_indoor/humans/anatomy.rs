@@ -3,8 +3,15 @@
 //! covers philtrum/chin, and metacarpals belong to the uncovered palm.
 //! This small vermilion mask follows existing mouth edge loops through every
 //! phenotype and pose, without adding coincident coloured geometry.
-pub(super) fn lip_face(index: usize) -> bool {
-    LIP_FACES.binary_search(&index).is_ok()
+/// Quad assembly visits the reference faces in order. Traverse the sparse mouth
+/// loops once instead of searching them again for each of the two triangles.
+pub(super) fn lip_flags() -> impl Iterator<Item = bool> {
+    let mut lips = LIP_FACES.iter().copied().peekable();
+    (0..).map(move |i| lips.next_if_eq(&i).is_some())
+}
+pub(super) fn lip_quads(faces: &[i64]) -> impl Iterator<Item = &[i64; 4]> {
+    let quads = faces.as_chunks::<4>().0;
+    LIP_FACES.iter().filter_map(move |&i| quads.get(i))
 }
 const LIP_FACES: &[usize] = &[
     260, 262, 263, 264, 265, 267, 268, 269, 271, 273, 274, 275, 276, 278, 279, 280, 283, 284, 287,

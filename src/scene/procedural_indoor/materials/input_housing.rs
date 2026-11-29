@@ -178,6 +178,16 @@ pub(super) fn install(
     } else {
         let mut keys = BTreeSet::new();
         for o in &scene.objects {
+            if o.kind == ObjectKind::MusicStand {
+                use crate::scene::procedural_indoor::objects::public::music;
+                if scene.generator_version >= music::FITTED_DESK_VERSION {
+                    if let Some(desk) = music::Stand::at_version(o, scene.generator_version).punches
+                    {
+                        keys.insert((Surface::Metal, desk.finish_slot));
+                    }
+                }
+                continue;
+            }
             if o.kind == ObjectKind::StagePiano {
                 // The naturals and accidentals reuse pearl and graphite molded-polymer stocks.
                 keys.extend([

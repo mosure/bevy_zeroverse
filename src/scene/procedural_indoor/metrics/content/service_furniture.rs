@@ -1,6 +1,6 @@
 //! Built service-furniture fields, including conditional banks and front sizes.
 use super::*;
-use crate::scene::procedural_indoor::objects::services;
+use crate::scene::procedural_indoor::objects::{public::music, services};
 
 pub(super) fn record(
     o: &IndoorObject,
@@ -10,6 +10,40 @@ pub(super) fn record(
 ) -> io::Result<()> {
     use ObjectKind::*;
     let finishes = match o.kind {
+        MusicStand if version >= music::FITTED_DESK_VERSION => {
+            let s = music::Stand::at_version(o, version);
+            let form = match s.punches {
+                Some(p) => {
+                    numeric.push("music_desk_apertures", (p.rows * p.columns) as f64)?;
+                    if p.oval {
+                        "punched_oval"
+                    } else {
+                        "punched_round"
+                    }
+                }
+                None if s.open_frame => "wire",
+                None if s.desk_finish == super::super::super::materials::Surface::Wood => "wood",
+                None => "solid_metal",
+            };
+            category(categories, "music_desk", form);
+            category(
+                categories,
+                "music_desk_score",
+                match s.pages {
+                    None => "empty",
+                    Some(_) if s.spread => "folio",
+                    Some(_) => "loose_part",
+                },
+            );
+            if let Some(pages) = s.pages {
+                numeric.push(
+                    "score_width_m",
+                    (pages.wings_m[0] + pages.wings_m[1]).into(),
+                )?;
+                numeric.push("score_height_m", pages.height_m.into())?;
+            }
+            return Ok(());
+        }
         BeamSeating => {
             let p = crate::scene::procedural_indoor::objects::public::beam_seating::BeamSeating::for_object(o);
             category(categories, "waiting_seat_stock", format!("{:?}", p.stock));

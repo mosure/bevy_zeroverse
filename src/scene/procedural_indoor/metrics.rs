@@ -446,6 +446,19 @@ fn export_inner(
                     numeric.push("sky_beam_transmission", f64::from(sky.beam_transmission))?;
                     numeric.push("sky_haze", f64::from(sky.haze))?;
                     numeric.push("sky_cloud_frequency", f64::from(sky.cloud_frequency))?;
+                    if scene.generator_version >= super::sky::clouds::FIRST_VERSION {
+                        let layer = super::sky::clouds::CloudLayer::sample(sky);
+                        *report
+                            .categories
+                            .entry("sky_cloud_form".into())
+                            .or_default()
+                            .entry(format!("{:?}", layer.form))
+                            .or_default() += 1;
+                        numeric.push("sky_cloud_cover_prior", f64::from(layer.cover))?;
+                        if layer.cover > 0. {
+                            numeric.push("sky_cloud_stretch_ratio", f64::from(layer.stretch))?;
+                        }
+                    }
                 }
                 if let Some(meter) = d.photometry.meter {
                     for (key, value) in [
@@ -637,6 +650,17 @@ fn export_inner(
                 }
                 if let Some(f) = partition.transom_fraction {
                     numeric.push("partition_transom_fraction", f as f64)?;
+                }
+                numeric.push(
+                    "partition_door_overlight",
+                    f64::from(partition.door_overlight.is_some()),
+                )?;
+                if let Some(light) = partition.door_overlight {
+                    numeric.push("door_overlight_panes", light.division.panes() as f64)?;
+                    numeric.push(
+                        "door_overlight_frame_height_m",
+                        (light.top_m - light.bottom_m) as f64,
+                    )?;
                 }
             }
             for material in &program.materials {
@@ -1155,7 +1179,7 @@ fn export_inner(
             if object.kind == ObjectKind::Sofa
                 || object.kind == ObjectKind::Chair && object.variant == 8
             {
-                let p = super::objects::seating::parameters(object);
+                let p = super::objects::seating::parameters_at(object, scene.generator_version);
                 for (name, value) in [
                     ("sofa_cushion_m", p.cushion),
                     ("sofa_seat_height_m", p.seat_height),
@@ -1278,7 +1302,29 @@ fn export_inner(
                     numeric.push("dining_soup_fill_height_m", f64::from(soup.fill_height_m))?;
                 }
             }
-            if object.kind.has_table_outline() {
+            if let Some(garden) =
+                super::objects::tables::garden::GardenFurniture::for_object(object)
+            {
+                *report
+                    .categories
+                    .entry("garden_dining_base".into())
+                    .or_default()
+                    .entry(format!("{:?}", garden.base))
+                    .or_default() += 1;
+                numeric.push("garden_dining_drainage_gap_m", f64::from(garden.gap_m))?;
+                numeric.push("garden_dining_slat_count", garden.slats as f64)?;
+                if object.kind == ObjectKind::Table {
+                    numeric.push("table_length_m", f64::from(object.size.x))?;
+                    numeric.push("table_width_m", f64::from(object.size.z))?;
+                    numeric.push("table_top_thickness_m", f64::from(garden.thickness_m))?;
+                    *report
+                        .categories
+                        .entry("table_top_surface".into())
+                        .or_default()
+                        .entry(format!("{:?}", garden.deck))
+                        .or_default() += 1;
+                }
+            } else if object.kind.has_table_outline() {
                 let p = super::objects::tables::parameters(object);
                 if p.top_surface == super::materials::Surface::Wood {
                     let wood = super::objects::tables::TimberProgram::sample(
@@ -1558,7 +1604,7 @@ fn export_inner(
                 {
                     continue;
                 }
-                let p = super::objects::chairs::parameters(object);
+                let p = super::objects::chairs::parameters_at(object, scene.generator_version);
                 if let Some(stock) = p.swivel_pedestal(object, scene.generator_version) {
                     content::record_swivel(&stock, &mut numeric, &mut report.categories)?;
                 }
@@ -1848,6 +1894,24 @@ fn export_inner(
                     ] {
                         numeric.push(name, value.into())?;
                     }
+                }
+                if let Some(groom) = a.face.groom.filter(|_| a.face.stubble > 0.) {
+                    *report
+                        .categories
+                        .entry("human_facial_hair_style".into())
+                        .or_default()
+                        .entry(format!("{:?}", groom.style).to_lowercase())
+                        .or_default() += 1;
+                    numeric.push("human_facial_hair_mouth_span", groom.mouth_span.into())?;
+                }
+                if let Some(pocket) = a.garment.pocket_cut.filter(|_| a.garment.pocket) {
+                    *report
+                        .categories
+                        .entry("human_planned_pocket_shape".into())
+                        .or_default()
+                        .entry(format!("{:?}", pocket.shape).to_lowercase())
+                        .or_default() += 1;
+                    numeric.push("human_planned_pocket_drop_rest_m", pocket.drop.into())?;
                 }
                 if let Some(c) = &a.face.complexion {
                     for (name, v) in [

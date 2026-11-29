@@ -38,6 +38,7 @@ impl IndoorManifest {
                                 .map(|f| self.camera_settings.intrinsics.recovery(f))
                             {
                                 let mut still = IndoorCamera {
+                                    output_extent: None,
                                     roll_radians: 0.,
                                     ceiling_mount: None,
                                     fisheye: self
@@ -53,7 +54,7 @@ impl IndoorManifest {
                                     motion: None,
                                 };
                                 self.camera_settings
-                                    .bind_room_roll(self.seed, 0, &mut still);
+                                    .bind_room_slot(self.seed, 0, &mut still);
                                 if !coverage.suitable(&still, true) {
                                     continue;
                                 }

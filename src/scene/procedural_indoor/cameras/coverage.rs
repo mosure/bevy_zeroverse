@@ -148,6 +148,7 @@ impl Coverage {
         aspect: f32,
         pose: Transform,
     ) -> VisibilityView {
+        let aspect = camera.aspect(aspect);
         let scale = Vec2::new(aspect, 1.0) * (camera.fov_degrees.to_radians() * 0.5).tan();
         let offset = self.optical_center(camera);
         let lens = self.angular_grid(camera, offset);
@@ -325,8 +326,13 @@ impl Coverage {
         // Sparse exposed framing also needs exact optical surfaces for room
         // views. Its conservative I-section/truss boxes are valid collision
         // reserves, but treating their empty space as walls biases view overlap.
-        let corridor =
-            scene.layout == super::super::layout::IndoorLayout::Hallway && scene.program.is_some();
+        let optical_partitions = scene.program.as_ref().is_some_and(|program| {
+            scene.layout == super::super::layout::IndoorLayout::Hallway
+                || program
+                    .partitions
+                    .iter()
+                    .any(|wall| wall.door_overlight.is_some())
+        });
         let stair_envelope = scene.envelope.as_ref().filter(|e| {
             scene.layout == super::super::layout::IndoorLayout::StairHall && e.mezzanine.is_some()
         });
@@ -336,7 +342,7 @@ impl Coverage {
             let mut boxes = e.fixed_structure_boxes(scene.room_size);
             scene.append_installed_obstacles(&mut boxes, !detailed_ceiling, false);
             boxes
-        } else if corridor {
+        } else if optical_partitions {
             scene.column_obstacles(!detailed_ceiling, false)
         } else {
             scene.structural_obstacles_with_ceiling(!detailed_ceiling)
@@ -378,7 +384,7 @@ impl Coverage {
         if let Some(stair) = stair_envelope.and_then(|e| e.mezzanine.as_ref()) {
             triangles::append_stair(stair, &mut colliders);
         }
-        if corridor || (stair_envelope.is_some() && scene.program.is_some()) {
+        if optical_partitions || (stair_envelope.is_some() && scene.program.is_some()) {
             partitions::append(scene, &mut colliders);
         }
         for o in scene.objects.iter().filter(|o| !o.neighbor) {
@@ -402,7 +408,29 @@ impl Coverage {
                 }
                 continue;
             }
+            if o.kind == super::super::layout::ObjectKind::MusicStand
+                && scene.generator_version
+                    >= super::super::objects::public::music::FITTED_DESK_VERSION
+            {
+                let tf = o.transform();
+                super::super::objects::public::music::Stand::at_version(o, scene.generator_version)
+                    .sight_boxes(o, |part, half, label| {
+                        colliders.push(Collider {
+                            triangle: None,
+                            center: tf.transform_point(part.translation),
+                            half,
+                            inverse: (tf.rotation * part.rotation).inverse(),
+                            label,
+                        });
+                    });
+                continue;
+            }
+            if o.kind == super::super::layout::ObjectKind::HandwashBasin {
+                triangles::append_washbasin(o, &mut colliders);
+                continue;
+            }
             let till = super::super::objects::public::checkout_station(o);
+            let garden = super::super::objects::tables::garden::GardenFurniture::for_object(o);
             if matches!(
                 o.kind,
                 super::super::layout::ObjectKind::VolleyballNet
@@ -412,6 +440,7 @@ impl Coverage {
                     | super::super::layout::ObjectKind::ExerciseMatRack
                     | super::super::layout::ObjectKind::PowerRack
             ) || till.is_some()
+                || garden.is_some()
             {
                 use super::super::objects::public::{bleachers::BleacherBank, volleyball::Net};
                 let tf = o.transform();
@@ -425,7 +454,9 @@ impl Coverage {
                         label: o.kind.class_name(),
                     });
                 };
-                if let Some(till) = till {
+                if let Some(garden) = garden {
+                    garden.view_boxes(o.size, emit);
+                } else if let Some(till) = till {
                     till.view_boxes(o.size, emit);
                 } else if o.kind == super::super::layout::ObjectKind::BasketStack {
                     super::super::objects::public::baskets::BasketStack::for_object(o)
@@ -471,14 +502,26 @@ impl Coverage {
                 // face even when the front of the real chair is completely open.
                 // Use its seat/back/headrest structure for view proposals.
                 let (headrest, arm_height) = super::super::objects::chairs::view_supports(o);
+                let lift = super::super::objects::chairs::installed_seat_height(
+                    o,
+                    scene.generator_version,
+                )
+                .map_or(0., |seat| seat - 0.47);
+                let back_bottom = 0.57 + lift;
                 let back_top = o.size.y - if headrest { 0.22 } else { 0.02 };
                 let mut parts = vec![
-                    (Vec3::new(0.0, 0.43, -0.015), Vec3::new(0.27, 0.045, 0.25)),
                     (
-                        Vec3::new(0.0, (0.57 + back_top) * 0.5, 0.24),
-                        Vec3::new(0.24, (back_top - 0.57) * 0.5, 0.055),
+                        Vec3::new(0.0, 0.43 + lift, -0.015),
+                        Vec3::new(0.27, 0.045, 0.25),
                     ),
-                    (Vec3::new(0.0, 0.23, 0.0), Vec3::new(0.055, 0.20, 0.055)),
+                    (
+                        Vec3::new(0.0, (back_bottom + back_top) * 0.5, 0.24),
+                        Vec3::new(0.24, (back_top - back_bottom) * 0.5, 0.055),
+                    ),
+                    (
+                        Vec3::new(0.0, 0.23 + lift * 0.5, 0.0),
+                        Vec3::new(0.055, 0.20 + lift * 0.5, 0.055),
+                    ),
                 ];
                 if headrest {
                     parts.push((
@@ -489,7 +532,7 @@ impl Coverage {
                 if let Some(arm_height) = arm_height {
                     for x in [-0.285, 0.285] {
                         parts.push((
-                            Vec3::new(x, arm_height, 0.0),
+                            Vec3::new(x, arm_height + lift, 0.0),
                             Vec3::new(0.023, 0.025, 0.125),
                         ));
                     }
@@ -547,15 +590,15 @@ impl Coverage {
         }
     }
 
-    fn body_visible(&self, pose: Transform, scale: f32, offset: Vec2) -> bool {
+    fn body_visible(&self, pose: Transform, scale: f32, offset: Vec2, aspect: f32) -> bool {
         self.body_points.iter().any(|point| {
             let local = pose.rotation.inverse() * (*point - pose.translation);
             // Test anatomical points, not empty corners of a person's envelope.
             // Otherwise two rays through a doorway can hit the padded envelope
             // while the actual person remains behind annotation-opaque glazing.
             if local.z >= -0.1
-                || (local.x / (-local.z * scale * self.aspect.min(1.))
-                    + 2. * offset.x * self.aspect / self.aspect.min(1.))
+                || (local.x / (-local.z * scale * aspect.min(1.))
+                    + 2. * offset.x * aspect / aspect.min(1.))
                 .abs()
                     > 0.8
                 || (local.y / (-local.z * scale) - 2. * offset.y).abs() > 0.8
@@ -583,11 +626,8 @@ impl Coverage {
         offset: Vec2,
     ) -> Option<std::sync::Arc<rays::AngularGrid>> {
         camera.fisheye.map(|lens| {
-            self.rays.get(
-                lens,
-                [(1000. * self.aspect).round() as u32, 1000],
-                offset.to_array(),
-            )
+            self.rays
+                .get(lens, camera.sensor_size(self.aspect), offset.to_array())
         })
     }
     pub fn suitable(&self, camera: &IndoorCamera, require_person: bool) -> bool {
@@ -602,6 +642,7 @@ impl Coverage {
         require_person: bool,
         subject: Option<fn(&str) -> bool>,
     ) -> bool {
+        let aspect = camera.aspect(self.aspect);
         let scale = (camera.fov_degrees.to_radians() * 0.5).tan();
         let offset = self.optical_center(camera);
         let lens = self.angular_grid(camera, offset);
@@ -614,7 +655,7 @@ impl Coverage {
         times.iter().copied().all(|t| {
             let pose = path.sample(t);
             let required_subject = if t == 0. { subject } else { None };
-            if require_person && lens.is_none() && !self.body_visible(pose, scale, offset) {
+            if require_person && lens.is_none() && !self.body_visible(pose, scale, offset, aspect) {
                 return false;
             }
             let mut counts = BTreeMap::new();
@@ -630,8 +671,8 @@ impl Coverage {
                         ray
                     } else {
                         Vec3::new(
-                            ((x as f32 / 6.0 - 0.5) * 1.6 * self.aspect.min(1.)
-                                - 2. * offset.x * self.aspect)
+                            ((x as f32 / 6.0 - 0.5) * 1.6 * aspect.min(1.)
+                                - 2. * offset.x * aspect)
                                 * scale,
                             ((y as f32 / 4.0 - 0.5) * 1.6 + 2. * offset.y) * scale,
                             -1.0,
@@ -681,6 +722,78 @@ fn ray_box(origin: Vec3, direction: Vec3, half: Vec3) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn music_stand_sight_uses_the_mast_and_the_actual_stocked_desk() {
+        use crate::scene::procedural_indoor::{
+            layout::{IndoorLayout, ObjectKind},
+            objects::public::music::{Stand, FITTED_DESK_VERSION},
+        };
+        let mut tested = [0_usize; 3];
+        for seed in 20..44 {
+            let mut scene = IndoorManifest::generate_with_humans(
+                seed,
+                IndoorLayout::RehearsalRoom,
+                0.65,
+                0,
+                0.,
+            )
+            .unwrap();
+            let current = Coverage::new(&scene);
+            scene.generator_version = FITTED_DESK_VERSION - 1;
+            let old = Coverage::new(&scene);
+            for o in scene
+                .objects
+                .iter()
+                .filter(|o| o.kind == ObjectKind::MusicStand && !o.neighbor)
+            {
+                let s = Stand::sample(o);
+                let tf = o.transform();
+                let eye = tf.transform_point(Vec3::new(
+                    o.size.x * 0.29,
+                    s.lip_height_m * 0.69,
+                    -o.size.z * 0.5 - 0.055,
+                ));
+                let ray = tf.rotation * Vec3::Z;
+                let hit = |c: &Coverage, origin, dir, limit| {
+                    c.closest_collider(origin, dir, limit, false)
+                        .map(|(i, _)| c.colliders[i].label)
+                };
+                assert_eq!(hit(&old, eye, ray, 0.14), Some("music_stand"));
+                assert_eq!(hit(&current, eye, ray, 0.14), None);
+                tested[0] += 1;
+                let Some(p) = s.punches else { continue };
+                let w = o.size.x - 0.008;
+                let panel = tf.mul_transform(s.desk_transform());
+                let pitch = Vec2::new(w / p.columns as f32, s.desk_height_m / p.rows as f32);
+                for col in 0..p.columns {
+                    for row in 0..p.rows {
+                        let center = pitch
+                            * Vec2::new(
+                                col as f32 + 0.5 - p.columns as f32 * 0.5,
+                                row as f32 + 0.5,
+                            );
+                        let stocked = s.pages.is_some_and(|f| {
+                            center.x > f.bearing_x_m - f.wings_m[0]
+                                && center.x < f.bearing_x_m + f.wings_m[1]
+                                && center.y < 0.006 + f.height_m
+                        });
+                        let origin = panel.transform_point(center.extend(-0.035));
+                        let ray = panel.rotation * Vec3::Z;
+                        assert_eq!(
+                            hit(&current, origin, ray, 0.065),
+                            stocked.then_some("paper")
+                        );
+                        tested[1 + usize::from(stocked)] += 1;
+                    }
+                }
+            }
+            if tested.iter().all(|&n| n >= 12) {
+                break;
+            }
+        }
+        assert!(tested.iter().all(|&n| n >= 12), "{tested:?}");
+    }
+
     #[test]
     fn content_prefix_cannot_hide_dominance_or_missing_subjects() {
         let mut counts = BTreeMap::from([("wall", 15), ("desk", 2), ("chair", 3), ("person", 1)]);
@@ -880,11 +993,11 @@ mod tests {
             shell: None,
         };
         let pose = Transform::from_xyz(0.0, 1.5, 0.0);
-        assert!(!coverage.body_visible(pose, 1.0, Vec2::ZERO));
+        assert!(!coverage.body_visible(pose, 1.0, Vec2::ZERO, coverage.aspect));
         coverage.body_points[0].z = -1.0;
-        assert!(coverage.body_visible(pose, 1.0, Vec2::ZERO));
+        assert!(coverage.body_visible(pose, 1.0, Vec2::ZERO, coverage.aspect));
         coverage.body_points[0].x = 2.0;
-        assert!(!coverage.body_visible(pose, 1.0, Vec2::ZERO));
+        assert!(!coverage.body_visible(pose, 1.0, Vec2::ZERO, coverage.aspect));
     }
 
     #[test]
@@ -917,6 +1030,7 @@ mod tests {
         )
         .unwrap();
         let wall_view = IndoorCamera {
+            output_extent: None,
             roll_radians: 0.,
             ceiling_mount: None,
             fisheye: None,

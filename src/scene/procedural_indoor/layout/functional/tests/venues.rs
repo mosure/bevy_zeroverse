@@ -238,14 +238,12 @@ fn restaurants_and_fitness_rooms_have_usable_stations_routes_and_cameras() {
 #[test]
 fn waiter_counter_and_staff_fit_the_narrow_mixed_restaurant() {
     for density in [0., 0.65, 1.] {
-        let scene = IndoorManifest::generate_with_profiles(
+        let scene = IndoorManifest::historical_mixed_fixture(
             69_531_153,
-            IndoorLayout::Mixed,
             density,
             3,
             0.5,
             &IndoorLayout::PROFILES[..22],
-            Default::default(),
         )
         .unwrap();
         assert_eq!(scene.layout, IndoorLayout::Restaurant);

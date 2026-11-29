@@ -7,8 +7,11 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EyeOptics {
-    /// Nominal radius on the unscaled Anny head.
+    /// Nominal projected iris radius, in metres in the selected frame.
     pub iris_radius_m: f32,
+    /// Current adults use physical metres. Earlier charts used Anny rest metres.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub metric_iris: bool,
     /// Pupil radius as a fraction of iris radius around 200 lux.
     pub pupil_fraction: f32,
     pub tear_roughness: f32,
@@ -18,7 +21,11 @@ impl EyeOptics {
     pub(super) fn sample(seed: u64) -> Self {
         let mut rng = stream(seed, u64::from_le_bytes(*b"EyeMedia"));
         Self {
-            iris_radius_m: rng.random_range(0.0050..0.0060),
+            iris_radius_m: super::super::domain::metric_quantiles(
+                &mut rng,
+                [0.0052, 0.00548, 0.0059, 0.00632, 0.00655],
+            ),
+            metric_iris: true,
             pupil_fraction: rng.random_range(0.29..0.44),
             tear_roughness: rng.random_range(0.13..0.22),
         }
@@ -96,7 +103,8 @@ impl EyeCharts {
     ) -> Self {
         // The rig's rest coordinates predate the per-person stature scale.
         let target = (origins[0] + origins[1]) * 0.5 + fixation(seed, pose) / scale;
-        let units = (2. * CHART_EXTENT * optics.iris_radius_m.clamp(0.004, 0.007)).recip();
+        let units = (2. * CHART_EXTENT * optics.iris_radius_m.clamp(0.004, 0.007)).recip()
+            * if optics.metric_iris { scale } else { 1. };
         let charts = std::array::from_fn(|i| {
             let forward = (target - origins[i]).normalize();
             let right = forward.cross(Vec3::Y).normalize();
@@ -142,4 +150,4 @@ impl EyeChart {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

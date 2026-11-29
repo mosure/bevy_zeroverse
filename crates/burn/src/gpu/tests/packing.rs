@@ -127,3 +127,81 @@ fn room_offsets_and_forward_flow_match_individual_views() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "runs the CUDA importer tensor layout on any Bevy-registered WGPU device"]
+fn heterogeneous_room_storage_removes_per_camera_padding() -> Result<()> {
+    setup_test_assets();
+    let dataset = GpuLiveDataset::indoor()?;
+    let device = dataset.device();
+    let extents = [
+        CameraExtent {
+            width: 17,
+            height: 9,
+        },
+        CameraExtent {
+            width: 9,
+            height: 17,
+        },
+    ];
+    let spec = CaptureSpec::from_scene(BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        num_cameras: 2,
+        playback_steps: 2,
+        playback_step: 0.3,
+        z_depth: true,
+        depth_format: DepthFormat::Linear,
+        render_modes: vec![RenderMode::Color, RenderMode::Depth],
+        ..default()
+    })
+    .resolve()?;
+    let mut metadata = Sample {
+        view_dim: 2,
+        ..default()
+    };
+    let mut data = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..spec.views {
+        let e = extents[i % 2];
+        let cal = bevy_zeroverse::calibration::CameraCalibration::centered_pinhole(
+            e.width,
+            e.height,
+            1.,
+            e.aspect(),
+        )
+        .unwrap();
+        metadata.views.push(bevy_zeroverse::sample::View {
+            calibration: Some(cal),
+            ..default()
+        });
+        for plane in 0..spec.plan.copied.len() {
+            let mut native = Vec::new();
+            for y in 0..e.height {
+                for x in 0..e.padded_width() {
+                    let value = [i as f32, plane as f32, x as f32, y as f32];
+                    if x < e.width {
+                        native.extend(value);
+                        data.extend(value);
+                    } else {
+                        data.extend([-999.; 4]);
+                    }
+                }
+            }
+            expected.push(native);
+        }
+    }
+    let len = data.len();
+    let storage = Tensor::from_data(TensorData::new(data, [len]), device);
+    let sample =
+        super::super::packing::from_contiguous_room(&spec, device, metadata, &extents, storage)?;
+    for (i, view) in sample.views.iter().enumerate() {
+        for (plane_index, &plane) in spec.plan.copied.iter().enumerate() {
+            equal_plane(
+                values(view.plane(plane).unwrap().clone()),
+                expected[i * spec.plan.copied.len() + plane_index].clone(),
+                "native contiguous ingress",
+            );
+        }
+    }
+    Ok(())
+}

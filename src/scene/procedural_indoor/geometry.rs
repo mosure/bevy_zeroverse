@@ -29,6 +29,24 @@ pub struct Geometry {
     pub indices: Vec<u32>,
 }
 
+/// Indices into the two aligned skins of a tessellated chair back. Fittings
+/// read the finished vertices, including any subsequent waist or crest shaping.
+#[derive(Clone, Copy)]
+pub(crate) struct ChairBackGrid {
+    front: usize,
+    rear: usize,
+}
+
+impl ChairBackGrid {
+    pub(crate) fn point(self, mesh: &Geometry, row: usize, col: usize, depth: f32) -> Vec3 {
+        debug_assert!(row <= 8 && col <= 12);
+        let i = 13 * row + col;
+        let front = Vec3::from_array(mesh.positions[self.front + i]);
+        let rear = Vec3::from_array(mesh.positions[self.rear + i]);
+        front.lerp(rear, depth)
+    }
+}
+
 impl Geometry {
     /// A planar quad with outward winding and continuous world-metric UVs.
     pub(crate) fn metric_quad(&mut self, points: [Vec3; 4], outside: Vec3) {
@@ -315,10 +333,19 @@ impl Geometry {
             }
             let offset = self.positions.len() as u32;
             let tangent = step * length.recip();
+            // At a given azimuth both ends of a ruled strip have exactly
+            // the same transformed normal, including on flat caps and under
+            // nonuniform scale. Copy it before starting the next profile crease.
+            let first_normal = self.normals.len();
+            self.normals.extend(angles.iter().map(|angle| {
+                let n = Vec3::new(tangent.y * angle.cos, -tangent.x, tangent.y * angle.sin);
+                (tf.rotation * (n / tf.scale))
+                    .normalize_or_zero()
+                    .to_array()
+            }));
+            self.normals.extend_from_within(first_normal..);
             for (r, y, along) in [(r0, y0, distance), (r1, y1, distance + length)] {
                 for angle in angles.iter() {
-                    let normal =
-                        Vec3::new(tangent.y * angle.cos, -tangent.x, tangent.y * angle.sin);
                     let point = Vec3::new(r * angle.cos, y, r * angle.sin);
                     // A horizontal cap or annular rim is a planar cut through
                     // the material. Cylindrical UVs pinch at the centre.
@@ -327,7 +354,8 @@ impl Geometry {
                     } else {
                         Vec2::new(angle.radians * radius, along)
                     };
-                    self.vertex(point, normal, uv, &tf);
+                    self.positions.push(tf.transform_point(point).to_array());
+                    self.uvs.push(uv.to_array());
                 }
             }
             for i in 0..segments {
@@ -423,6 +451,16 @@ impl Geometry {
         profile: [f32; 6],
         tf: Transform,
     ) {
+        self.chair_back_grid(width, height, profile, tf);
+    }
+
+    pub(crate) fn chair_back_grid(
+        &mut self,
+        width: f32,
+        height: f32,
+        profile: [f32; 6],
+        tf: Transform,
+    ) -> ChairBackGrid {
         let [curvature, taper, rake, thickness, lumbar, flare] = profile;
         let offset = self.positions.len() as u32;
         for row in 0..=8 {
@@ -495,6 +533,10 @@ impl Geometry {
             }
             self.indices
                 .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+        }
+        ChairBackGrid {
+            front: offset as usize,
+            rear: inner as usize,
         }
     }
 

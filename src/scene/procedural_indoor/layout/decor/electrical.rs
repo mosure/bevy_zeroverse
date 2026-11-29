@@ -10,6 +10,7 @@ pub struct ElectricalProgram {
     pub switches: usize,
     pub outlet_height: f32,
     pub switch_height: f32,
+    pub single_plate_width: f32,
     pub pitch: f32,
     pub plate_height: f32,
     pub plate_depth: f32,
@@ -25,14 +26,37 @@ pub(in super::super) fn electrical_standard(seed: u64) -> u32 {
     standard_and_stream(seed).0
 }
 pub fn electrical_parameters(scene: &IndoorManifest) -> ElectricalProgram {
+    use crate::scene::procedural_indoor::domain::metric_quantiles;
     let (standard, mut r) = standard_and_stream(scene.seed);
+    let switches = r.random_range(1..=4);
+    // Current installations specify the center above the local finished floor.
+    // Older manifests used the lower edge of a generic plate.
+    let (outlet_height, switch_height, single_plate_width, pitch, plate_height) =
+        if scene.generator_version >= wall::plate::VERSION {
+            let outlet = metric_quantiles(&mut r, [0.245, 0.310, 0.426, 0.530, 0.630]);
+            let switch = metric_quantiles(&mut r, [0.920, 1.000, 1.105, 1.215, 1.420]);
+            let stock = wall::plate::stock(standard, r.random());
+            (
+                outlet,
+                switch,
+                stock.x,
+                wall::plate::box_pitch(standard),
+                stock.y,
+            )
+        } else {
+            let outlet = r.random_range(0.19..0.62);
+            let switch = r.random_range(0.96..1.43);
+            let pitch = r.random_range(0.065..0.090);
+            (outlet, switch, pitch, pitch, r.random_range(0.095..0.137))
+        };
     ElectricalProgram {
         standard,
-        switches: r.random_range(1..=4),
-        outlet_height: r.random_range(0.19..0.62),
-        switch_height: r.random_range(0.96..1.43),
-        pitch: r.random_range(0.065..0.090),
-        plate_height: r.random_range(0.095..0.137),
+        switches,
+        outlet_height,
+        switch_height,
+        single_plate_width,
+        pitch,
+        plate_height,
         plate_depth: r.random_range(0.016..0.026),
         worktop_probability: r.random_range(0.25..0.85),
     }
@@ -41,6 +65,7 @@ impl IndoorManifest {
     pub(in super::super) fn wall_hardware(&mut self) {
         let mut count_rng = sampling::Domain::Electrical.rng(self.seed);
         let electrical = electrical_parameters(self);
+        let fitted = self.generator_version >= wall::plate::VERSION;
         let worktops = worktop_anchors(self);
         let mut occupied: Vec<_> = self
             .objects
@@ -59,12 +84,33 @@ impl IndoorManifest {
             } else {
                 ObjectKind::WallOutlet
             };
-            let gangs = rng.random_range(1..=3);
-            let size = Vec3::new(
-                electrical.pitch * gangs as f32 * rng.random_range(0.96..1.04),
-                electrical.plate_height * rng.random_range(0.96..1.04),
-                electrical.plate_depth,
-            );
+            let (slots, size) = if fitted {
+                let slots = wall::plate::sample_slots(electrical.standard, kind, rng);
+                let width = wall::plate::case_width(
+                    electrical.standard,
+                    kind,
+                    electrical.single_plate_width,
+                    slots,
+                );
+                (
+                    slots,
+                    Vec3::new(
+                        width + rng.random_range(-0.0007..0.0007),
+                        electrical.plate_height + rng.random_range(-0.0007..0.0007),
+                        electrical.plate_depth,
+                    ),
+                )
+            } else {
+                let slots = rng.random_range(1..=3);
+                (
+                    slots,
+                    Vec3::new(
+                        electrical.pitch * slots as f32 * rng.random_range(0.96..1.04),
+                        electrical.plate_height * rng.random_range(0.96..1.04),
+                        electrical.plate_depth,
+                    ),
+                )
+            };
             let raised = !switch
                 && !worktops.is_empty()
                 && rng.random_bool(electrical.worktop_probability as f64);
@@ -101,6 +147,8 @@ impl IndoorManifest {
                     continue;
                 }
                 height = worktop.top + rng.random_range(0.12..0.26);
+            } else if fitted {
+                height -= size.y * 0.5;
             }
             height += rng.random_range(-0.025..0.025);
             let position = anchor + Vec3::Y * height;
@@ -117,6 +165,9 @@ impl IndoorManifest {
                 } else {
                     wall::installed_variant(electrical.standard)
                 };
+            }
+            if fitted {
+                obj.variant = wall::plate::record(obj.variant, slots);
             }
             // One circuit may be operated on entry. Other zone controls and
             // service sockets keep independent unconstrained wall proposals.

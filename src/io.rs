@@ -15,11 +15,15 @@ pub mod channels {
     #[derive(Clone, Debug, Default)]
     pub struct AppFrameRequest {
         pub indoor_seed: Option<u64>,
+        pub camera_extents: Option<Vec<bevy_zeroverse_capture::formats::CameraExtent>>,
         pub rgb_artifact_eligible_cameras_by_timestep:
             Option<bevy_zeroverse_capture::request::CameraRows>,
         /// Future consecutive indoor rooms to prepare on the CPU (capped at 4).
         /// Limit to remaining requests; zero disables speculative preparation.
         pub prefetch_indoor: usize,
+        /// Optional exact banks for the next consecutive requests. An empty
+        /// plan lets each future room sample from the generator policy.
+        pub planned_camera_extents: Vec<Option<Vec<crate::camera::formats::CameraExtent>>>,
         /// During consumer idle, permit one known successor's asset/GI preflight.
         /// Demand-controlled producers use `CpuOnly`: dispatched CPU jobs finish,
         /// but the app does not update, upload or dispatch future GPU work.

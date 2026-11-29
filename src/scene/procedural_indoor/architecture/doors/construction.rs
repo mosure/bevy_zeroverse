@@ -8,6 +8,29 @@ mod panel;
 use joinery::{Fit, Joinery};
 
 impl DoorInstallation {
+    /// Local centers, stock dimensions and grain directions of the fixed lining.
+    pub(crate) fn frame_members(&self) -> [(Vec3, Vec3, GrainAxis); 3] {
+        let jamb = Vec3::new(FRAME_WIDTH_M, self.height - 0.018, self.wall_depth + 0.02);
+        let head = Vec3::new(
+            self.width + FRAME_WIDTH_M,
+            FRAME_WIDTH_M,
+            self.wall_depth + 0.02,
+        );
+        [
+            (
+                Vec3::new(-self.width * 0.5, jamb.y * 0.5, 0.),
+                jamb,
+                GrainAxis::Y,
+            ),
+            (
+                Vec3::new(self.width * 0.5, jamb.y * 0.5, 0.),
+                jamb,
+                GrainAxis::Y,
+            ),
+            (Vec3::Y * self.height, head, GrainAxis::X),
+        ]
+    }
+
     /// Installed sheets in moving-leaf coordinates, including cutout and frame clearances.
     pub fn kick_plates(&self) -> Vec<FittedKickPlate> {
         if self.program.kick_plate.is_none() {
@@ -122,22 +145,8 @@ pub(super) fn build(d: &DoorInstallation, a: &mut Assembly, frame: bool) {
     let frame_label = format!("door_frame#portal{}#finish{}", d.id, p.finish_variant);
     if frame {
         let mut cuts = TimberCuts::new(Joinery::stock_seed(p), 0);
-        let jamb = Vec3::new(FRAME_WIDTH_M, d.height - 0.018, d.wall_depth + 0.02);
-        let head = Vec3::new(d.width + FRAME_WIDTH_M, FRAME_WIDTH_M, d.wall_depth + 0.02);
         let g = a.part(p.frame_finish, &frame_label);
-        for (center, size, axis) in [
-            (
-                Vec3::new(-d.width * 0.5, jamb.y * 0.5, 0.),
-                jamb,
-                GrainAxis::Y,
-            ),
-            (
-                Vec3::new(d.width * 0.5, jamb.y * 0.5, 0.),
-                jamb,
-                GrainAxis::Y,
-            ),
-            (Vec3::Y * d.height, head, GrainAxis::X),
-        ] {
+        for (center, size, axis) in d.frame_members() {
             cuts.cuboid(
                 g,
                 p.frame_finish,

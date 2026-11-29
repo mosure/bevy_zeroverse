@@ -76,6 +76,16 @@ impl TorsoFit {
         }
     }
 
+    pub(super) fn front_half_width(&self, y: f32) -> f32 {
+        let t =
+            ((y - self.bottom) / (self.top - self.bottom)).clamp(0., 1.) * (SECTIONS - 1) as f32;
+        let i = (t as usize).min(SECTIONS - 2);
+        self.sections[i]
+            .x
+            .lerp(self.sections[i + 1].x, t - i as f32)
+            * 0.85
+    }
+
     pub fn with_program(mut self, program: &super::GarmentProgram, suspended_front: bool) -> Self {
         self.roundness = program.section_roundness;
         self.drape = program.drape;

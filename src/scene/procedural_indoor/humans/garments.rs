@@ -4,6 +4,8 @@ pub(super) mod details;
 mod fastenings;
 pub(super) mod fit;
 pub(super) mod legs;
+mod pocket;
+pub use pocket::{PocketCut, PocketShape};
 mod program;
 pub use program::GarmentProgram;
 pub(super) mod drape;
@@ -244,7 +246,7 @@ mod tests {
     use super::super::{finishes::LayerFinishes, HumanOutfit};
     use super::*;
 
-    fn test_cut() -> GarmentCut {
+    pub(super) fn test_cut() -> GarmentCut {
         GarmentCut {
             legs: std::array::from_fn(|_| {
                 legs::LegFit::new(&[], Vec3::Y, Vec3::ZERO, &GarmentProgram::default())

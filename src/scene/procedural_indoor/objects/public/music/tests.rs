@@ -57,13 +57,17 @@ fn playable_keyboards_have_correct_pitch_groups_and_bounded_meshes() {
 }
 
 #[test]
-fn music_desks_support_readable_mipmapped_parts_and_grounded_feet() {
+fn archived_music_desks_rebuild_their_flat_scores_and_grounded_feet() {
     let mut variants = BTreeSet::new();
     let mut slots = BTreeSet::new();
     for seed in 0..128 {
         let o = audit::fixture(ObjectKind::MusicStand, seed);
         let desk = Stand::sample(&o);
-        let mesh = build_object(&o);
+        let mesh = crate::scene::procedural_indoor::objects::build_object_at_version(
+            &o,
+            None,
+            super::FITTED_DESK_VERSION - 1,
+        );
         let check = audit::check(&o, &mesh).unwrap();
         assert!(check.batches <= 6 && check.min_y_m.abs() < 0.001);
         variants.insert((desk.open_frame, desk.folding, desk.score_slot.is_some()));

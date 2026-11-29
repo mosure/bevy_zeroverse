@@ -62,6 +62,7 @@ fn main() {
         let mut dining = Vec::new();
         let mut hydration = Vec::new();
         let mut fountains = Vec::new();
+        let mut handwash_basins = Vec::new();
         let mut baskets = Vec::new();
         let mut laundries = Vec::new();
         let mut laundry_carts = Vec::new();
@@ -150,6 +151,13 @@ fn main() {
                         use bevy_zeroverse::scene::procedural_indoor::objects::public::laundry::cart::LaundryCart;
                         laundry_carts.push(serde_json::json!({"seed":seed,"object":o,"stock":LaundryCart::for_object(o),
                             "station":o.interaction_target.map(|id|s.objects[id].kind)}));
+                    }
+                    if o.kind == ObjectKind::HandwashBasin {
+                        use bevy_zeroverse::scene::procedural_indoor::objects::public::washbasin;
+                        let basin = washbasin::Washbasin::for_object(o);
+                        handwash_basins.push(serde_json::json!({
+                            "seed":seed,"object":o,"rim_above_floor_m":washbasin::mount_height_m(o.seed)+basin.deck_m,"stock":basin
+                        }));
                     }
                     if o.kind == ObjectKind::DrinkingFountain {
                         use bevy_zeroverse::scene::procedural_indoor::objects::public::fountain::Fountain;
@@ -426,7 +434,8 @@ fn main() {
                             let goal = bevy_zeroverse::scene::procedural_indoor::objects::public::basketball::BasketballGoal::for_object(o);
                             serde_json::json!({"id":o.id,"position":o.position,"yaw":o.yaw,"size":o.size,"rim_height_m":o.position.y+goal.rim_height(),"construction":goal})
                         }).collect();
-                    courts.push(serde_json::json!({"seed":seed,"court":court,"room_size":s.room_size,"nets":nets,"sideline_benches":benches,"bleachers":stands,"basketball_goals":goals,"free_throw_marks":s.program.as_ref().unwrap().free_throw_marks}));
+                    let players = s.humans.iter().filter(|h| h.pose == bevy_zeroverse::scene::procedural_indoor::humans::HumanPoseKind::CourtPractice).count();
+                    courts.push(serde_json::json!({"seed":seed,"court":court,"room_size":s.room_size,"nets":nets,"practice_players":players,"sideline_benches":benches,"bleachers":stands,"basketball_goals":goals,"free_throw_marks":s.program.as_ref().unwrap().free_throw_marks}));
                 }
                 if s.layout.is_exercise() {
                     let p = &s.functional_programs()[0];
@@ -437,6 +446,14 @@ fn main() {
                             .count()
                     };
                     let instructor = p.class_instructor(&s.objects);
+                    let visits: Vec<_> = s
+                        .humans
+                        .iter()
+                        .filter_map(|h| {
+                            h.exercise_support().map(|v|
+                        serde_json::json!({"actor":h.id, "station":v.station(), "pose":h.pose}))
+                        })
+                        .collect();
                     let practice_props: Vec<_> = p.members.iter().map(|&i| &s.objects[i])
                         .filter(|o| matches!(o.kind, ObjectKind::YogaBlock | ObjectKind::YogaBolster))
                         .map(|o| serde_json::json!({"object":o,
@@ -459,7 +476,9 @@ fn main() {
                         "seed": seed, "bikes": count(ObjectKind::StationaryBike),
                         "treadmills": count(ObjectKind::Treadmill), "benches":count(ObjectKind::WeightBench),
                         "mats":count(ObjectKind::ExerciseMat), "folding_mats":folding, "mat_facings":mat_programs, "floor_style":s.floor_style, "mat_racks":count(ObjectKind::ExerciseMatRack), "racks":count(ObjectKind::DumbbellRack),
-                        "practice_props":practice_props,
+                        "practice_props":practice_props, "station_users":visits,
+                        "bike_stock":p.members.iter().map(|&i| &s.objects[i]).filter(|o|o.kind==ObjectKind::StationaryBike)
+                            .map(|o|serde_json::json!({"id":o.id,"lot":o.finish_seed,"construction":bevy_zeroverse::scene::procedural_indoor::objects::audit::program(o)})).collect::<Vec<_>>(),
                         "dumbbell_racks":p.members.iter().map(|&i| &s.objects[i]).filter(|o|o.kind==ObjectKind::DumbbellRack).map(|o|serde_json::json!({
                             "object":o, "construction":bevy_zeroverse::scene::procedural_indoor::objects::public::dumbbells::FreeWeightRack::for_object(o)
                         })).collect::<Vec<_>>(),
@@ -585,11 +604,21 @@ fn main() {
                         .domain()
                         .and_then(|d| d.photometry.meter)
                         .ok_or("missing courtyard meter")?;
+                    let dining: Vec<_> = p.members.iter().map(|&id| &s.objects[id])
+                        .filter(|o| o.kind == ObjectKind::Table)
+                        .filter_map(|o| {
+                            let product = bevy_zeroverse::scene::procedural_indoor::objects::tables::garden::GardenFurniture::for_object(o)?;
+                            let benches: Vec<_> = p.members.iter().copied().filter(|&id| {
+                                let seat = &s.objects[id]; seat.kind == ObjectKind::Bench && seat.interaction_target == Some(o.id)
+                            }).collect();
+                            Some(serde_json::json!({"table":o.id,"position_m":o.position,"yaw_rad":o.yaw,"size_m":o.size,
+                                "stock":product,"benches":benches,"supported_items":p.members.iter().filter(|&&id|s.objects[id].support==Some(o.id)).count()}))
+                        }).collect();
                     courtyards.push(serde_json::json!({
                         "seed": seed, "room_m": s.room_size, "open_area_fraction":roof.open_area_m2()/(s.room_size.x*s.room_size.z),
                         "opening_min":roof.min,"opening_max":roof.max,"slab_m":roof.slab_m,"soffit":roof.soffit,
                         "columns":envelope.pillars.len(),"plant_species":species,"seats":p.accepted_capacity,
-                        "planting_beds":garden_beds.len(),"garden_beds":garden_beds,
+                        "planting_beds":garden_beds.len(),"garden_beds":garden_beds,"dining_groups":dining,
                         "paving":floor.flooring.as_ref().unwrap().layout,"roughness":floor.roughness,
                         "fixture_count":fixture_positions(&s).iter().filter(|p|p.z<s.room_size.z*0.5).count(),
                         "diffuse_daylight_lux":meter.diffuse_daylight_lux,"direct_daylight_lux":meter.direct_daylight_lux
@@ -683,6 +712,9 @@ fn main() {
         }
         if !laundries.is_empty() {
             summary["laundries"] = serde_json::json!(laundries);
+        }
+        if !handwash_basins.is_empty() {
+            summary["handwash_basins"] = serde_json::json!(handwash_basins);
         }
         if !fountains.is_empty() {
             summary["drinking_fountains"] = serde_json::json!(fountains);

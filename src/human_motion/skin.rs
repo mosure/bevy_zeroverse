@@ -265,6 +265,17 @@ pub fn prepare(
             .map(|(i, &p)| blend(&matrices, rest.indices[i], rest.weights[i]).transform_point3(p))
             .collect()
     };
+    let mut cameras: Vec<_> = scene
+        .cameras
+        .iter()
+        .map(|c| c.runtime_trajectory())
+        .collect();
+    let mut posture = validation::WalkingPosture::default();
+    let walking_actions = plan
+        .prompt_recipe
+        .as_ref()
+        .filter(|r| r.gait.is_some())
+        .map(|r| r.actions.as_slice());
     for (index, source) in clip.frames.iter().enumerate() {
         let expected = validation::expected_position(&plan, index).with_y(0.0);
         if source.root_translation.with_y(0.0).distance(expected) > 0.75 {
@@ -311,6 +322,9 @@ pub fn prepare(
         let frame_bounds = bounds(&vertices);
         validate(&vertices, frame_bounds).map_err(|e| format!("frame {index}: {e}"))?;
         let joints = rig.joints(&bones);
+        if let Some(actions) = walking_actions {
+            posture.check(actions, index, &joints, person.stature)?;
+        }
         let frame = MotionFrame {
             bones,
             joints,
@@ -342,10 +356,9 @@ pub fn prepare(
             }
         }
         let time = index as f32 / (clip.frames.len() - 1) as f32;
-        if scene
-            .cameras
-            .iter()
-            .any(|c| validation::point_inside(c.transform_at(time).translation, frame_bounds, 0.10))
+        if cameras
+            .iter_mut()
+            .any(|c| validation::point_inside(c.sample(time).translation, frame_bounds, 0.10))
         {
             return Err(format!("frame {index}: camera intersects moving person"));
         }
@@ -573,6 +586,26 @@ fn bounds(vertices: &[Vec3]) -> (Vec3, Vec3) {
 mod tests {
     use super::*;
     #[test]
+    fn motion_bind_hair_is_grounded_with_the_skin_and_independent_of_the_static_pose() {
+        use crate::scene::procedural_indoor::layout::IndoorLayout;
+        let room =
+            IndoorManifest::generate_with_humans(120, IndoorLayout::Hallway, 0.4, 2, 0.8).unwrap();
+        let mut person = room.humans[0].clone();
+        person.hairstyle = 8;
+        let hair = |person: &IndoorHuman| {
+            humans::body::build_rest(person).0.parts[&HumanSurface::Hair]
+                .positions
+                .clone()
+        };
+        let original = hair(&person);
+        assert!(!original.is_empty());
+        assert!(original.iter().all(|p| p[1] < person.stature + 0.20));
+        for joint in &mut person.joints {
+            *joint += Vec3::new(0.1, -0.30, -0.12);
+        }
+        assert_eq!(original, hair(&person));
+    }
+    #[test]
     fn constructed_shoes_keep_their_shape_when_the_toes_bend() {
         let person = IndoorManifest::generate_with_humans(12, default(), 0.35, 0, 1.)
             .unwrap()
@@ -615,56 +648,87 @@ mod tests {
         }
     }
     #[test]
-    fn long_groom_follows_head_turn_without_shoulder_stretch() {
-        let mut person = IndoorManifest::generate_with_humans(
-            31,
-            crate::scene::procedural_indoor::layout::IndoorLayout::Mixed,
-            0.35,
-            0,
-            1.0,
-        )
-        .unwrap()
-        .humans
-        .remove(0);
-        person.hairstyle = 6;
-        person.appearance.as_mut().unwrap().hair_length = 0.11;
+    fn loose_hair_roots_stay_on_the_shaped_scalp_during_head_motion() {
+        use humans::hair::HairStyle;
+        let mut person = IndoorManifest::generate_with_humans(3010, default(), 0.65, 0, 0.85)
+            .unwrap()
+            .humans
+            .remove(0);
+        person.hairstyle = HairStyle::CurlyLong as u8;
+        person.appearance.as_mut().unwrap().hair_program.drop_m = 0.42;
         let (mut assembly, rest) = humans::body::build_rest(&person);
         let body = humans::body::installed().unwrap();
-        let head = body
-            .bone_hierarchy()
+        let (labels, _) = body.bone_hierarchy();
+        let index = |name| labels.iter().position(|label| label == name).unwrap();
+        let head = index("head");
+        let torso = index("spine01");
+        let pivot = rest.bones[head].transform_point3(Vec3::ZERO);
+        let g = assembly.parts.remove(&HumanSurface::Hair).unwrap();
+        // Only the closing faces at the start of a lock have zero fibre length
+        // at every corner. The scalp itself uses a different, signed UV chart.
+        let roots: std::collections::BTreeSet<_> = g
+            .indices
+            .as_chunks::<3>()
             .0
             .iter()
-            .position(|n| n == "head")
-            .unwrap();
-        let geometry = assembly.parts.remove(&HumanSurface::Hair).unwrap();
+            .filter(|tri| tri.iter().all(|&i| g.uvs[i as usize][1] == 0.))
+            .map(|tri| tri[0] as usize)
+            .collect();
+        assert!(roots.len() >= 18, "expected closed roots around the crown");
         let mut skin = SkinVertices {
-            positions: geometry
-                .positions
-                .iter()
-                .copied()
-                .map(Vec3::from_array)
-                .collect(),
-            normals: geometry
-                .normals
-                .iter()
-                .copied()
-                .map(Vec3::from_array)
-                .collect(),
+            positions: g.positions.iter().copied().map(Vec3::from_array).collect(),
+            normals: g.normals.iter().copied().map(Vec3::from_array).collect(),
             tangents: Vec::new(),
             indices: Vec::new(),
             weights: Vec::new(),
         };
-        skin.attach_to_joint(head);
-        let pivot = rest.bones[head].transform_point3(Vec3::ZERO);
-        let turn = Mat4::from_translation(pivot)
-            * Mat4::from_quat(Quat::from_rotation_y(1.2))
-            * Mat4::from_translation(-pivot);
-        // Neighbouring shoulder/neck bones deliberately move somewhere else.
-        let mut matrices = vec![Mat4::from_translation(Vec3::X * 0.4); rest.bones.len()];
-        matrices[head] = turn;
-        let moved = skin.deform(&matrices);
-        for (p, original) in moved.positions.iter().zip(&skin.positions) {
-            assert!(Vec3::from_array(*p).distance(turn.transform_point3(*original)) < 1e-6);
+        skin.attach_groom(head, torso, pivot.y, &person);
+        assert!(
+            skin.weights.iter().any(|w| w[1] > 0.99),
+            "missing shoulder-supported lengths"
+        );
+        let scalp: Vec<_> = rest
+            .positions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &p)| {
+                (rest.indices[i][0] as usize == head && rest.weights[i][0] > 0.99).then_some((i, p))
+            })
+            .collect();
+        let nearest: Vec<_> = roots
+            .iter()
+            .map(|&i| {
+                let root = skin.positions[i];
+                *scalp
+                    .iter()
+                    .min_by(|a, b| {
+                        root.distance_squared(a.1)
+                            .total_cmp(&root.distance_squared(b.1))
+                    })
+                    .unwrap()
+            })
+            .collect();
+        let turn = Quat::from_rotation_y(1.1) * Quat::from_rotation_x(-0.55);
+        for t in [0., 0.25, 0.5, 0.75, 1.] {
+            let translate = Mat4::from_translation(Vec3::new(0.8, -0.45, 0.65) * t);
+            let mut matrices = vec![translate; rest.bones.len()];
+            let head_matrix = translate
+                * Mat4::from_translation(pivot)
+                * Mat4::from_quat(Quat::IDENTITY.slerp(turn, t))
+                * Mat4::from_translation(-pivot);
+            matrices[head] = head_matrix;
+            let moved = skin.deform(&matrices);
+            for (&i, &(j, p)) in roots.iter().zip(&nearest) {
+                assert_eq!(skin.weights[i][0], 1., "lock root follows torso");
+                let gap = Vec3::from_array(moved.positions[i]).distance(
+                    blend(&matrices, rest.indices[j], rest.weights[j]).transform_point3(p),
+                );
+                assert!(
+                    gap < 0.025,
+                    "lock root {i} at {:?} is {gap:.3} m from the shaped head at {p:?}",
+                    skin.positions[i]
+                );
+            }
         }
     }
     #[test]

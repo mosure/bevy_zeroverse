@@ -229,18 +229,30 @@ pub fn dimensions(kind: ObjectKind, seed: u64) -> Vec3 {
             )
         }
         ObjectKind::Refrigerator => {
+            let width = r.random_range(0.55..1.12);
+            // Wider freestanding cabinets are normally also full height.
+            let min_height = 1.35 + 0.37 * ((width - 0.60_f32) / 0.32).clamp(0., 1.);
             o.size = Vec3::new(
-                r.random_range(0.55..1.12),
-                r.random_range(1.35..2.10),
+                width,
+                r.random_range(min_height..2.10),
                 r.random_range(0.54..0.82),
             )
         }
         ObjectKind::Range => {
-            o.size.x = r.random_range(0.53..1.02);
+            o.size.x = crate::scene::procedural_indoor::domain::metric_quantiles(
+                &mut r,
+                [0.50, 0.55, 0.72, 0.91, 1.02],
+            );
             o.size.z = r.random_range(0.57..0.74);
         }
         ObjectKind::Dishwasher => {
-            o.size.x = r.random_range(0.44..0.79);
+            // Compact and full-size built-ins fit nominal 45/60 cm cabinet
+            // openings. Door extension is added independently below.
+            o.size.x = if r.random_bool(0.25) {
+                r.random_range(0.440..0.450)
+            } else {
+                r.random_range(0.585..0.606)
+            };
             o.size.z = r.random_range(0.54..0.70);
         }
         _ => {}

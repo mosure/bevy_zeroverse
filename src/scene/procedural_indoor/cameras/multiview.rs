@@ -351,7 +351,10 @@ impl IndoorManifest {
                 .filter(|p| p.exceeds_metric_packing_bound(count))
             {
                 self.camera_settings.validate()?;
-                return Err(format!("seed {}: {count} cameras with minimum pair spacing {} m cannot fit within the {} m reference radius", self.seed, policy.min_baseline, policy.max_baseline));
+                return Err(format!(
+                    "seed {}: {count} cameras with minimum pair spacing {} m cannot fit within the {} m reference radius",
+                    self.seed, policy.min_baseline, policy.max_baseline
+                ));
             }
         }
         if super::coherence::CameraCoherencePolicy::new(&self.camera_settings, count).is_some()
@@ -831,7 +834,7 @@ impl IndoorManifest {
                     .skip(omit)
                     .all(|(index, camera)| {
                         self.camera_settings
-                            .bind_room_roll(self.seed, index, camera);
+                            .bind_room_slot(self.seed, index, camera);
                         coverage.clearance.curve_clear(self, camera)
                             && coverage.suitable(camera, false)
                             && policy.accepts(&pair_samples(

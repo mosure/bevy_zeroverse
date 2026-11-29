@@ -143,7 +143,7 @@ fn partition(
     glazing_fraction: f32,
 ) -> Partition {
     let (start, end) = span;
-    let width = r.random_range(0.93..1.48);
+    let width = super::super::architecture::doors::partition_width(r);
     let margin = width * 0.5 + 0.51;
     Partition {
         axis,
@@ -152,7 +152,7 @@ fn partition(
         end,
         door_center: r.random_range(start + margin..end - margin),
         door_width: width,
-        door_height: r.random_range(2.05..2.34),
+        door_height: super::super::architecture::doors::passage_height(r),
         arch_rise: 0.,
         door: None,
         thickness,
@@ -160,6 +160,7 @@ fn partition(
         glazing_fraction,
         mullion_pitch: r.random_range(0.79..1.94),
         transom_fraction: r.random_bool(0.36).then(|| r.random_range(0.38..0.79)),
+        door_overlight: None,
     }
 }
 

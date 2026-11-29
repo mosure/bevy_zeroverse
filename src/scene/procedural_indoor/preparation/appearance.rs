@@ -56,11 +56,10 @@ pub(super) async fn bind(
             LightSource::Object(id) => set.object_emitter(id),
         };
         if let Some(handle) = handle {
-            let emission = materials
-                .get(handle)
-                .expect("prepared emitter material")
-                .emissive;
-            playback.aperture(light.curve, handle.clone(), emission);
+            let material = materials
+                .get_mut(handle)
+                .expect("prepared emitter material");
+            playback.aperture(light.curve, handle.clone(), material);
         }
     }
     Some(playback)

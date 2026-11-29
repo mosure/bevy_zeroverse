@@ -65,17 +65,7 @@ impl EnvelopeProgram {
             boxes.extend(m.columns());
             boxes.extend(m.beams());
             boxes.extend(m.stair_boxes());
-            for (a, b) in m.rails() {
-                if let Some(c) = &m.construction {
-                    boxes.push(c.guard.bounds(m.rail_height, a, b));
-                } else {
-                    // Conservative continuous clearance for thin glass guard panels.
-                    boxes.push((
-                        a.min(b) - Vec3::new(0.035, 0., 0.035),
-                        a.max(b) + Vec3::new(0.035, m.rail_height + 0.03, 0.035),
-                    ));
-                }
-            }
+            boxes.extend(m.guard_bounds());
         }
         boxes
     }
@@ -188,22 +178,22 @@ impl EnvelopeProgram {
                 }
             }
         }
-        let slope = -self.ceiling_drop / size.xz();
-        let h = self.roof_height(size, origin.xz());
-        let denominator = ray.y - slope.dot(ray.xz());
         if let Some(roof) = &self.courtyard {
-            if let Some(t) = roof.ray_hit(size, origin, ray) {
-                if t > 1e-5 && t < nearest.0 {
+            if let Some(t) = roof.ray_hit_before(size, origin, ray, nearest.0) {
+                nearest = (t, Some("ceiling"));
+            }
+        } else {
+            let slope = -self.ceiling_drop / size.xz();
+            let denominator = ray.y - slope.dot(ray.xz());
+            if denominator.abs() > 1e-8 {
+                let h = self.roof_height(size, origin.xz());
+                let t = (h - origin.y) / denominator;
+                if t > 1e-5
+                    && t < nearest.0
+                    && polygon::contains(&self.footprint, (origin + ray * t).xz(), 0.)
+                {
                     nearest = (t, Some("ceiling"));
                 }
-            }
-        } else if denominator.abs() > 1e-8 {
-            let t = (h - origin.y) / denominator;
-            if t > 1e-5
-                && t < nearest.0
-                && polygon::contains(&self.footprint, (origin + ray * t).xz(), 0.)
-            {
-                nearest = (t, Some("ceiling"));
             }
         }
         for patch in &self.soffits {

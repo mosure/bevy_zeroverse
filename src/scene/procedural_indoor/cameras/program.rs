@@ -128,6 +128,7 @@ mod tests {
     #[test]
     fn framing_is_angular_across_subject_distances_and_finite_at_poles() {
         let mut camera = IndoorCamera {
+            output_extent: None,
             start: Vec3::ZERO,
             end: Vec3::ZERO,
             target: Vec3::NEG_Z,

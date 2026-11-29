@@ -1,56 +1,58 @@
-//! The sill, seal, glass, drum and vented back form one continuous sightline.
+//! Pierced drum, lifters and gravity-settled textiles behind each loading door.
 use super::*;
+mod lifters;
+mod spin;
+pub(super) use lifters::Lifters;
+pub(super) use spin::install_extraction;
 const N: u32 = cabinet::SIDES;
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, m: &Machine, p: &Pocket, steel: &str) {
+pub(super) fn build(
+    a: &mut Assembly,
+    o: &IndoorObject,
+    m: &Machine,
+    p: &Pocket,
+    steel: &str,
+    lifters: Option<Lifters>,
+) {
     let c = o.kind.class_name();
     let r = p.radius_m;
-    let tf = Transform::from_xyz(0., p.center_y_m, m.front_z_m)
-        .with_rotation(Quat::from_rotation_x(FRAC_PI_2));
+    let tf = m.porthole_frame(p);
     let zback = -p.depth_m;
-    let g = a.part(Surface::Metal, steel);
-    g.lathe(
-        &[
-            (r, 0.),
-            (r, 0.019),
-            (r * 0.97, 0.029),
-            (r * 0.875, 0.032),
-            (r * 0.854, 0.026),
-        ],
-        N,
-        tf,
-    );
-    a.part(Surface::Rubber, c).lathe(
-        &[
-            (r * 0.854, 0.026),
-            (r * 0.82, 0.021),
-            (r * 0.795, 0.018),
-            (r * 0.785, -0.019),
-            (r * 0.798, -0.043),
-        ],
-        N,
-        tf,
-    );
-    let glass = format!("{c}#finish65");
-    // Pressed door glass dishes into the boot. A single optical interface uses
-    // the renderer's five-millimetre stock thickness and avoids double refraction.
-    a.part(Surface::ContainerGlass, &glass).lathe(
-        &[
-            (r * 0.795, 0.018),
-            (r * 0.74, 0.014),
-            (r * 0.63, -0.004),
-            (r * 0.49, -0.023),
-            (r * 0.29, -0.034),
-            (0., -0.036),
-        ],
-        N,
-        tf,
-    );
     let inner = r * 1.08;
-    let g = a.part(Surface::Metal, steel);
+    basket(a.part(Surface::Metal, steel), m, p, (r * 0.798, -0.043));
+    plenum(a, c, p, tf);
+    if let Some(stock) = lifters {
+        stock.build(a.part(Surface::Metal, steel), tf.translation, p);
+    } else {
+        // Three longitudinal lifters are joined to the inside of the shell.
+        for i in 0..3 {
+            let (sy, cx) = (p.phase_rad + i as f32 * TAU / 3.).sin_cos();
+            let mid = tf.translation
+                + Vec3::new(
+                    (inner - 0.012) * cx,
+                    (inner - 0.012) * sy,
+                    (zback - 0.091) * 0.5,
+                );
+            a.part(Surface::Metal, steel).cuboid(
+                Vec3::new(0.030, inner * 0.19, p.depth_m - 0.131),
+                0.006,
+                Transform::from_translation(mid).with_rotation(Quat::from_rotation_z(sy.atan2(cx))),
+            );
+        }
+    }
+    if p.load_fraction > 0. {
+        load(a, p, m.front_z_m, inner);
+    }
+}
+
+fn basket(g: &mut Geometry, m: &Machine, p: &Pocket, mouth: (f32, f32)) {
+    let r = p.radius_m;
+    let inner = r * 1.08;
+    let zback = -p.depth_m;
+    let tf = m.porthole_frame(p);
     g.lathe(
         &[
-            (r * 0.798, -0.043),
+            mouth,
             (r * 0.84, -0.055),
             (inner, -0.091),
             (inner, zback),
@@ -99,49 +101,20 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, m: &Machine, p: &Pocket,
             );
         }
     }
+}
+fn plenum(a: &mut Assembly, c: &str, p: &Pocket, tf: Transform) {
+    let inner = p.radius_m * 1.08;
+    let zback = -p.depth_m;
     a.part(Surface::Rubber, c).lathe(
         &[(inner * 0.73, zback - 0.015), (inner * 0.52, zback - 0.015)],
         N,
         tf,
     );
-    // Three longitudinal lifters are joined to the inside of the shell.
-    for i in 0..3 {
-        let (sy, cx) = (p.phase_rad + i as f32 * TAU / 3.).sin_cos();
-        let mid = at(
-            (inner - 0.012) * cx,
-            (inner - 0.012) * sy,
-            (zback - 0.091) * 0.5,
-        );
-        a.part(Surface::Metal, steel).cuboid(
-            Vec3::new(0.030, inner * 0.19, p.depth_m - 0.131),
-            0.006,
-            Transform::from_translation(mid).with_rotation(Quat::from_rotation_z(sy.atan2(cx))),
-        );
-    }
-    if p.load_fraction > 0. {
-        load(a, p, m.front_z_m, inner);
-    }
-    let sign = if m.hinge_right { 1. } else { -1. };
-    for dy in [-0.17, 0.17] {
-        a.box_part(
-            Surface::Metal,
-            steel,
-            at(sign * r * 0.974, dy * r, 0.012),
-            Vec3::new(0.030, 0.029, 0.028),
-            0.003,
-        );
-    }
-    let grip_z = 0.039;
-    a.part(Surface::Rubber, c).tube(
-        &[
-            at(-sign * r * 0.939, -r * 0.30, 0.018),
-            at(-sign * r * 0.94, -r * 0.23, grip_z),
-            at(-sign * r * 0.94, r * 0.23, grip_z),
-            at(-sign * r * 0.939, r * 0.30, 0.018),
-        ],
-        0.005,
-        8,
-    );
+}
+
+fn wall_radius(radius: f32, angle: f32) -> f32 {
+    let step = TAU / N as f32;
+    radius * (step * 0.5).cos() / (angle.rem_euclid(step) - step * 0.5).cos()
 }
 
 fn load(a: &mut Assembly, p: &Pocket, front: f32, r: f32) {

@@ -33,6 +33,7 @@ use rand::Rng;
 use std::f32::consts::{PI, TAU};
 
 pub const SPECIES: u32 = 17;
+pub(super) const LANDSCAPE_VERSION: u32 = 330;
 
 pub fn species_name(variant: u32) -> &'static str {
     [
@@ -171,7 +172,12 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
 }
 
 pub(super) fn build_in_ground(a: &mut Assembly, o: &IndoorObject, version: u32) {
-    build_plant(a, o, version, Roots::Landscape);
+    let roots = if version >= LANDSCAPE_VERSION {
+        Roots::Bed
+    } else {
+        Roots::Landscape
+    };
+    build_plant(a, o, version, roots);
 }
 
 enum Roots {

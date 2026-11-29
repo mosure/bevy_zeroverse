@@ -30,7 +30,8 @@ impl CameraSettings {
     }
 
     /// Bind independent and handheld poses before their path is admitted.
-    pub(super) fn bind_room_roll(&self, seed: u64, index: usize, camera: &mut IndoorCamera) {
+    pub(super) fn bind_room_slot(&self, seed: u64, index: usize, camera: &mut IndoorCamera) {
+        camera.output_extent = self.slot_extent(index);
         if camera.is_ceiling_mounted() || self.fit_roll_after_placement() {
             return;
         }

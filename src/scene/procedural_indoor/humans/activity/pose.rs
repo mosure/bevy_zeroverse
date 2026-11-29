@@ -1,0 +1,232 @@
+use super::*;
+
+#[derive(Clone)]
+pub(crate) struct Frame {
+    pub joints: [Vec3; 21],
+    pub bones: [Mat4; 21],
+    pub head: Quat,
+}
+
+fn around(q: Quat, from: Vec3, to: Vec3) -> Mat4 {
+    Mat4::from_rotation_translation(q, to - q * from)
+}
+
+pub(crate) struct Clip(pub Vec<Frame>);
+impl Clip {
+    pub fn new(a: &SupportedActivity, h: &IndoorHuman, rest: &[Vec3], head: Quat) -> Self {
+        let rest: &[Vec3; 21] = rest.try_into().expect("fitted Anny skeleton");
+        let mut frames: Vec<_> = (0..STEPS)
+            .map(|i| frame(a, h, rest, head, TAU * i as f32 / STEPS as f32))
+            .collect();
+        frames.push(frames[0].clone());
+        Self(frames)
+    }
+    pub fn moving_bones(&self) -> [bool; 21] {
+        std::array::from_fn(|i| self.0.iter().any(|f| f.bones[i] != Mat4::IDENTITY))
+    }
+    pub fn at(&self, phase: f32) -> Frame {
+        let t = (phase / TAU * STEPS as f32).clamp(0., STEPS as f32);
+        let i = (t as usize).min(STEPS - 1);
+        let (a, b) = (&self.0[i], &self.0[i + 1]);
+        let f = t - i as f32;
+        Frame {
+            joints: std::array::from_fn(|j| a.joints[j] + (b.joints[j] - a.joints[j]) * f),
+            bones: std::array::from_fn(|j| a.bones[j] + (b.bones[j] - a.bones[j]) * f),
+            head: a.head.slerp(b.head, f),
+        }
+    }
+}
+
+/// The Euclidean distance to the farthest point on the ankle's circular orbit.
+/// Tight saddles can admit the fitted still pose yet prevent a complete turn.
+pub(crate) fn fit_pedals(a: &mut SupportedActivity, h: &IndoorHuman, j: &[Vec3]) -> bool {
+    let Some(exercise::ExerciseSupport::Cycle { contacts, .. }) = h.exercise_support() else {
+        return true;
+    };
+    let center = (contacts.pedals[0] + contacts.pedals[1]) * 0.5;
+    let feasible = |end: f32| {
+        (0..2).all(|i| {
+            let k = 13 + 4 * i;
+            let radial = (contacts.pedals[i] - center).with_x(0.);
+            let d = j[k + 2] - radial - j[k];
+            let (upper, lower) = (j[k].distance(j[k + 1]), j[k + 1].distance(j[k + 2]));
+            // Squared hip-to-ankle reach is a sinusoid in crank angle. Check both
+            // endpoints and each interior extremum, including when turning backwards.
+            let peak = (d.y * radial.z - d.z * radial.y).atan2(d.dot(radial));
+            let limit = (upper + lower - 0.001).max(j[k].distance(j[k + 2]) + 1e-6);
+            let minimum = (upper - lower).abs() + 0.0001;
+            [0., end, peak, peak + PI]
+                .into_iter()
+                .enumerate()
+                .all(|(n, angle)| {
+                    let progress = if end < 0. { -angle } else { angle };
+                    if n >= 2 && progress.rem_euclid(TAU) > end.abs() {
+                        return true;
+                    }
+                    let distance = (d + Quat::from_rotation_x(-angle) * radial).length();
+                    distance <= limit && distance >= minimum
+                })
+        })
+    };
+    if feasible(TAU) {
+        a.action = SupportedAction::Pedal { rocking_angle: 0. };
+        return true;
+    }
+    let extent = |sign: f32| {
+        let (mut low, mut high) = (0., TAU);
+        for _ in 0..12 {
+            let mid = (low + high) * 0.5;
+            if feasible(sign * mid) {
+                low = mid
+            } else {
+                high = mid
+            }
+        }
+        low.min(PI * 1.45) * sign
+    };
+    let positive = extent(1.);
+    let negative = extent(-1.);
+    let angle = if positive >= 0.38 && positive >= -negative * 0.68 {
+        positive
+    } else {
+        negative
+    };
+    if angle.abs() < 0.20 {
+        return false;
+    }
+    a.action = SupportedAction::Pedal {
+        rocking_angle: angle,
+    };
+    true
+}
+
+fn frame(a: &SupportedActivity, h: &IndoorHuman, j: &[Vec3; 21], head: Quat, p: f32) -> Frame {
+    let mut f = Frame {
+        joints: *j,
+        bones: [Mat4::IDENTITY; 21],
+        head,
+    };
+    if p == 0. {
+        return f;
+    }
+    let (s, c) = p.sin_cos();
+    let amp = a.amplitude;
+    let gaze = match a.action {
+        SupportedAction::Seated { .. } => 0.31,
+        SupportedAction::Stretch => 0.12,
+        _ => 0.045,
+    };
+    let q = Quat::from_euler(
+        EulerRot::YXZ,
+        a.lead * gaze * s * amp,
+        0.19 * gaze * (2. * p).sin(),
+        0.,
+    );
+    let pivot = j[4] - head * Vec3::Y * (0.055 * h.stature / 1.75);
+    f.bones[4] = around(q, pivot, pivot);
+    f.joints[4] = f.bones[4].transform_point3(j[4]);
+    f.head = q * head;
+    for i in 0..2 {
+        let k = 5 + i * 4;
+        let side = if i == 0 { -1. } else { 1. };
+        let (shoulder, elbow) = match a.action {
+            SupportedAction::Seated { hands } if hands[i] == SeatedHandMotion::Arm => {
+                let strength = if side == a.lead { 1. } else { 0.55 };
+                // Lift a free forearm away from its rest. A supported palm stays planted.
+                (
+                    Quat::from_rotation_z(side * 0.075 * (1. - c) * amp * strength),
+                    Quat::from_rotation_x(0.22 * (1. - c) * amp * strength),
+                )
+            }
+            SupportedAction::Stretch => (
+                Quat::from_euler(
+                    EulerRot::ZXY,
+                    side * 0.19 * s * amp,
+                    -0.10 * (1. - c) * amp,
+                    0.,
+                ),
+                Quat::from_rotation_x(-0.10 * (1. - c) * amp),
+            ),
+            SupportedAction::BeltWalk => (
+                Quat::from_rotation_x(-side * 0.30 * (1. - c) * amp),
+                Quat::IDENTITY,
+            ),
+            _ => (Quat::IDENTITY, Quat::IDENTITY),
+        };
+        if shoulder != Quat::IDENTITY || elbow != Quat::IDENTITY {
+            f.bones[k] = around(shoulder, j[k], j[k]);
+            f.joints[k + 1] = f.bones[k].transform_point3(j[k + 1]);
+            f.bones[k + 1] = around(shoulder * elbow, j[k + 1], f.joints[k + 1]);
+            f.bones[k + 2] = f.bones[k + 1];
+            for n in [k + 2, k + 3] {
+                f.joints[n] = f.bones[k + 1].transform_point3(j[n]);
+            }
+        }
+        if matches!(a.action,SupportedAction::Seated {hands} if hands[i]==SeatedHandMotion::Wrist) {
+            // An arm can rest on an armrest while the wrist lifts and waves.
+            let tip = (j[k + 3] - j[k + 2]).normalize_or(Vec3::NEG_Z);
+            let lift = tip.cross(Vec3::Y).normalize_or(Vec3::X);
+            let q = Quat::from_rotation_y(side * 0.16 * s * amp)
+                * Quat::from_axis_angle(lift, 0.28 * (1. - c) * amp);
+            f.bones[k + 2] = around(q, j[k + 2], j[k + 2]);
+            f.joints[k + 3] = f.bones[k + 2].transform_point3(j[k + 3]);
+        }
+        let k = 13 + 4 * i;
+        let ankle = j[k + 2];
+        let delta = match (a.action, h.exercise_support()) {
+            (
+                SupportedAction::Pedal { .. },
+                Some(exercise::ExerciseSupport::Cycle { contacts, .. }),
+            ) => {
+                let v = (contacts.pedals[i] - (contacts.pedals[0] + contacts.pedals[1]) * 0.5)
+                    .with_x(0.);
+                Quat::from_rotation_x(-a.crank_angle(p)) * v - v
+            }
+            (SupportedAction::BeltWalk, _) => {
+                // The motor has constant belt speed. A planted foot recedes
+                // linearly; the airborne foot smoothly reverses with the same
+                // horizontal velocity at liftoff and touchdown.
+                let front = j[15].z.min(j[19].z);
+                let stride = (j[15].z - j[19].z).abs();
+                let u = (p / TAU + if ankle.z > front { 0.5 } else { 0. }).fract() * 2.;
+                let (travel, lift) = if u <= 1. {
+                    (u, 0.)
+                } else {
+                    let swing = u - 1.;
+                    let smooth = swing * swing * (3. - 2. * swing);
+                    (1. + swing - 2. * smooth, (PI * swing).sin().powi(2))
+                };
+                Vec3::new(0., 0.064 * amp * lift, front + travel * stride - ankle.z)
+            }
+            _ => continue,
+        };
+        let goal = ankle + delta;
+        // Transport the fitted knee plane as the ankle travels. Re-projecting
+        // the original downhill thigh vector can reverse the knee at mid-stride.
+        let old_axis = (ankle - j[k]).normalize();
+        let new_axis = (goal - j[k]).normalize();
+        let bend = (j[k + 1] - j[k])
+            .reject_from_normalized(old_axis)
+            .normalize_or(Vec3::NEG_Z);
+        let pole = Quat::from_rotation_arc(old_axis, new_axis) * bend;
+        let (knee, foot) = poses::two_bone(
+            j[k],
+            goal,
+            pole,
+            j[k].distance(j[k + 1]),
+            j[k + 1].distance(ankle),
+        );
+        f.joints[k + 1] = knee;
+        f.joints[k + 2] = foot;
+        f.joints[k + 3] = j[k + 3] + (foot - ankle);
+        for n in k..k + 2 {
+            let q = Quat::from_rotation_arc(
+                (j[n + 1] - j[n]).normalize(),
+                (f.joints[n + 1] - f.joints[n]).normalize(),
+            );
+            f.bones[n] = around(q, j[n], f.joints[n]);
+        }
+        f.bones[k + 2] = Mat4::from_translation(foot - ankle);
+    }
+    f
+}

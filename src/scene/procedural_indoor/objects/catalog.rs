@@ -214,4 +214,5 @@ object_catalog! {
     DrinkingGlass => ("drink_container", Tabletop, false, false),
     TableNapkin => ("towel", Tabletop, false, false),
     DrinkingFountain => ("sink", Public, false, false),
+    HandwashBasin => ("sink", Public, false, false),
 }

@@ -226,7 +226,7 @@ impl ProgramAssembly {
                 object.kind,
                 ObjectKind::WashingMachine | ObjectKind::TumbleDryer
             ),
-            CapacityUnit::PlayingCourts => object.kind == ObjectKind::VolleyballNet,
+            CapacityUnit::PlayingCourts => false, // Count the reserved playing surfaces.
             CapacityUnit::ChairStations => object.kind == ObjectKind::Chair,
             CapacityUnit::SeatingStations => {
                 matches!(
@@ -265,10 +265,12 @@ impl ProgramAssembly {
         object: &IndoorObject,
     ) -> (Vec2, Vec2) {
         use super::super::objects::public::education;
-        if object.kind == ObjectKind::DrinkingFountain
-            || (object.kind == ObjectKind::Locker
-                && education::wall_bank(object)
-                && scene.generator_version >= education::FITTED_VERSION)
+        if matches!(
+            object.kind,
+            ObjectKind::DrinkingFountain | ObjectKind::HandwashBasin
+        ) || (object.kind == ObjectKind::Locker
+            && education::wall_bank(object)
+            && scene.generator_version >= education::FITTED_VERSION)
         {
             if let Some(z) = scene.program.as_ref().and_then(|p| p.zones.get(self.zone)) {
                 return (z.min, z.max);
@@ -278,6 +280,13 @@ impl ProgramAssembly {
     }
 
     pub fn realized_capacity(&self, objects: &[IndoorObject]) -> usize {
+        if self.capacity_unit == CapacityUnit::PlayingCourts {
+            return self
+                .reservations
+                .iter()
+                .filter(|r| r.role == ReservationRole::PlayingArea)
+                .count();
+        }
         self.members
             .iter()
             .filter_map(|&id| objects.get(id))

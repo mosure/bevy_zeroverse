@@ -17,10 +17,9 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
         | ApparelDisplay | VolleyballNet | BleacherBank | FittingRoom | CheckoutCounter
         | PowerRack | HotFoodWell | ExerciseMatRack | BasketballGoal | ReceptionDesk
         | ArtistEasel | Workbench | TimberOffcut | EspressoMachine | CoffeeGrinder
-        | WaterCooler | DrinkingFountain | BasketStack | WashingMachine | TumbleDryer
-        | LaundryFoldingTable | MusicStand | StagePiano | Timpani | LaundryCart | BeamSeating => {
-            public::dimensions(kind, seed).to_array()
-        }
+        | WaterCooler | DrinkingFountain | HandwashBasin | BasketStack | WashingMachine
+        | TumbleDryer | LaundryFoldingTable | MusicStand | StagePiano | Timpani | LaundryCart
+        | BeamSeating => public::dimensions(kind, seed).to_array(),
         KitchenCounter | KitchenSink | KitchenCupboard | Pantry | Cooktop | Range | Oven
         | Microwave | Dishwasher | Refrigerator | DryingRack | SoapDispenser | Sponge
         | KnifeBlock | UtensilHolder | PaperTowel | KitchenTowel | Dishware | Flatware
@@ -172,6 +171,18 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
         o.finish_seed = Some(seed);
         o.solid = false;
     }
+    if kind == StationaryBike {
+        o.finish_seed = Some(seed);
+        o.variant = public::cardio::cycle_variant(seed);
+    }
+    if kind == Elevator {
+        o.variant |= public::elevator::METRIC_ENTRANCE;
+    }
+    if kind == FirePullStation {
+        let (variant, size, _) = equipment::signals::fire::station_stock(&mut stream(seed, 3195));
+        o.variant = variant;
+        o.size = size;
+    }
     if kind == Clock {
         clocks::install(&mut o, seed, super::super::layout::LightingMood::Daylight);
     }
@@ -192,9 +203,16 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
     }
     if kind == Laptop {
         o.variant |= computers::io::FITTED_IO;
+        computers::install_case(&mut o);
+    }
+    if kind == Monitor {
+        computers::displays::stock::install(&mut o, false);
     }
     if kind == Notebook {
         o.variant |= literature::SPREAD_BINDING;
+    }
+    if kind == SodaCan {
+        o.variant |= super::super::clutter::beverages::can::FITTED_STOCK;
     }
     if kind == CheckoutCounter {
         use public::CheckoutForm::*;
@@ -221,6 +239,15 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
     }
     if kind == LightSwitch {
         wall::switches::install(&mut o, seed, (seed % 3) as u32);
+    }
+    if matches!(kind, WallOutlet | LightSwitch) {
+        let standard = o.variant % 3;
+        let mut r = stream(seed, u64::from_le_bytes(*b"WallCase"));
+        let stock = wall::plate::stock(standard, r.random());
+        let slots = wall::plate::sample_slots(standard, kind, &mut r);
+        o.size.x = wall::plate::case_width(standard, kind, stock.x, slots);
+        o.size.y = stock.y;
+        o.variant = wall::plate::record(o.variant, slots);
     }
     if kind == FloorOutlet {
         let mut stock = stream(seed, u64::from_le_bytes(*b"FloorSku"));
@@ -530,6 +557,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         BasketStack => serde_json::json!(public::baskets::BasketStack::for_object(o)),
         WaterCooler => serde_json::json!(public::cooler::Cooler::for_object(o)),
         DrinkingFountain => serde_json::json!(public::fountain::Fountain::for_object(o)),
+        HandwashBasin => serde_json::json!(public::washbasin::Washbasin::for_object(o)),
         EspressoMachine => serde_json::json!(public::espresso::Machine::for_object(o)),
         CoffeeGrinder => serde_json::json!(public::espresso::Grinder::for_object(o)),
         Workbench => serde_json::json!(public::workbench::Bench::sample(o)),
@@ -584,6 +612,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         Laptop => {
             let p = computers::parameters(o);
             let mut report = serde_json::json!(p);
+            report["chassis_depth_m"] = serde_json::json!(p.chassis_depth_m(o));
             report["lid_face"] =
                 serde_json::json!(p.lid_face(o, super::super::layout::GENERATOR_VERSION));
             if let Some(bank) = p.speaker_bank(o, super::super::layout::GENERATOR_VERSION) {

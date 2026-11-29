@@ -74,6 +74,7 @@ impl<'de> Deserialize<'de> for CameraSettings {
         #[derive(Deserialize)]
         #[serde(default, deny_unknown_fields)]
         struct Concrete {
+            formats: Option<bevy_zeroverse_capture::formats::CameraFormatPolicy>,
             ceiling_mount: Option<super::ceiling::CeilingCameraSettings>,
             lenses: Option<crate::camera::lens::LensSampling>,
             intrinsics: super::intrinsics::IntrinsicsSettings,
@@ -93,6 +94,7 @@ impl<'de> Deserialize<'de> for CameraSettings {
             fn default() -> Self {
                 let c = CameraSettings::default();
                 Self {
+                    formats: c.formats,
                     ceiling_mount: c.ceiling_mount,
                     lenses: c.lenses,
                     intrinsics: c.intrinsics,
@@ -112,6 +114,7 @@ impl<'de> Deserialize<'de> for CameraSettings {
         }
         let c: Concrete = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
         Ok(Self {
+            formats: c.formats,
             ceiling_mount: c.ceiling_mount,
             lenses: c.lenses,
             intrinsics: c.intrinsics,

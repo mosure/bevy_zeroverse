@@ -16,6 +16,7 @@ use bevy_zeroverse::{
     sample::{CaptureFailure, SamplerState, gpu::GpuSampleSink},
     scene::{RegenerateSceneEvent, ZeroverseSceneType, procedural_indoor},
 };
+use bevy_zeroverse_capture::formats::{CameraExtent, CameraFormatPolicy};
 use burn::{
     backend::wgpu::{AutoCompiler, Wgpu},
     tensor::{Device, Tensor, wgpu::WgpuSetup},
@@ -34,6 +35,8 @@ mod cuda;
 mod diagnostics;
 #[cfg(all(feature = "cuda_ipc", target_os = "linux"))]
 pub mod ipc;
+#[cfg(any(test, all(feature = "cuda_ipc", target_os = "linux")))]
+mod packing;
 mod spec;
 pub use diagnostics::{CudaImportTimings, CudaTransferTimings, GpuCaptureTimings};
 pub use spec::{
@@ -95,6 +98,10 @@ impl GpuSample {
             })
             .collect::<Result<Vec<_>>>()?;
         ensure!(!tensors.is_empty(), "empty GPU sample");
+        ensure!(
+            tensors.iter().all(|t| t.dims() == tensors[0].dims()),
+            "mixed native camera shapes: access individual views or group equal shapes before stacking"
+        );
         Ok(Tensor::stack(tensors, 0))
     }
     /// Explicit qualification guard: reduce on device, read one boolean only.
@@ -345,14 +352,15 @@ impl Renderer {
     }
     #[cfg(test)]
     fn sample_seed(&mut self, seed: u64) -> Result<GpuSample> {
-        self.capture(seed, None)
+        self.capture(seed, None, None)
     }
     fn capture(
         &mut self,
         seed: u64,
         rows: Option<bevy_zeroverse_capture::request::CameraRows>,
+        extents: Option<Vec<CameraExtent>>,
     ) -> Result<GpuSample> {
-        let (metadata, images) = self.render(seed, rows)?;
+        let (metadata, images) = self.render(seed, rows, extents)?;
         let start = Instant::now();
         let tensors = images
             .into_iter()
@@ -380,6 +388,7 @@ impl Renderer {
         &mut self,
         seed: u64,
         rows: Option<bevy_zeroverse_capture::request::CameraRows>,
+        extents: Option<Vec<CameraExtent>>,
     ) -> Result<(
         bevy_zeroverse::sample::Sample,
         Vec<(usize, bevy_zeroverse::io::image_copy::GpuCapturedImages)>,
@@ -402,6 +411,10 @@ impl Renderer {
         self.app.world_mut().resource_mut::<CaptureFailure>().0 = None;
         self.app.world_mut().resource_mut::<SamplerState>().enabled = false;
         let reset_started = Instant::now();
+        self.app
+            .world_mut()
+            .resource_mut::<procedural_indoor::preparation::IndoorPrefetch>()
+            .active_camera_extents = extents.map(|bank| (seed, bank));
         procedural_indoor::reset_indoor_sequence(self.app.world_mut(), seed);
         self.app.world_mut().write_message(RegenerateSceneEvent);
         self.app.update();
@@ -592,8 +605,7 @@ fn pack_sample<T: std::borrow::Borrow<Tensor<4>>>(
             && metadata.view_dim as usize == spec.scene().num_cameras,
         "GPU view count or camera order stride mismatch"
     );
-    let width = spec.spec.scene.width as usize;
-    let height = spec.spec.scene.height as usize;
+    let legacy = [spec.scene().width as u32, spec.scene().height as u32];
     let cameras = metadata.view_dim as usize;
     let flow = spec
         .spec
@@ -603,7 +615,16 @@ fn pack_sample<T: std::borrow::Borrow<Tensor<4>>>(
         .any(bevy_zeroverse::render::RenderMode::is_flow);
     let mut views = Vec::with_capacity(tensors.len());
     for (index, (tensor, first_plane)) in tensors.enumerate() {
+        let [width, height] = metadata.views[index].image_size(legacy).map(|v| v as usize);
         let tensor = tensor.borrow();
+        let [planes, h, pitch, channels] = tensor.dims();
+        ensure!(
+            h == height
+                && pitch == width.div_ceil(16) * 16
+                && channels == 4
+                && first_plane + spec.plan.copied.len() <= planes,
+            "GPU tensor shape differs from native camera calibration"
+        );
         let plane = |offset: usize| {
             let i = first_plane + offset;
             tensor
@@ -657,10 +678,13 @@ fn pack_sample<T: std::borrow::Borrow<Tensor<4>>>(
             .contains(&bevy_zeroverse::render::RenderMode::MotionVectors);
         // All terminal flows are invalid zeros. Share that immutable device
         // allocation across cameras and normalized-vector aliases.
-        let terminal = Tensor::zeros([height, width, 4], device);
+        let mut terminal = HashMap::new();
         // The raster writes source N-1 when target N is rendered. Shift by
         // one timestep exactly like CPU export; terminal sources are invalid.
         for source in 0..views.len() {
+            let [width, height] = metadata.views[source]
+                .image_size(legacy)
+                .map(|v| v as usize);
             let next = source + cameras;
             let pixels = if next < views.len() {
                 views[next]
@@ -668,7 +692,10 @@ fn pack_sample<T: std::borrow::Borrow<Tensor<4>>>(
                     .take()
                     .context("optical flow dependency missing")?
             } else {
-                terminal.clone()
+                terminal
+                    .entry([height, width])
+                    .or_insert_with(|| Tensor::zeros([height, width, 4], device))
+                    .clone()
             };
             if output_vectors {
                 views[source].motion_vectors = Some(if next < views.len() {
@@ -681,7 +708,10 @@ fn pack_sample<T: std::borrow::Borrow<Tensor<4>>>(
                         2,
                     )
                 } else {
-                    terminal.clone()
+                    terminal
+                        .entry([height, width])
+                        .or_insert_with(|| Tensor::zeros([height, width, 4], device))
+                        .clone()
                 });
             }
             views[source].optical_flow = output_flow.then_some(pixels);
@@ -762,6 +792,7 @@ fn primitive(tensor: Tensor<4>) -> Result<CubeTensor> {
 #[cfg(test)]
 mod tests {
     mod eligibility;
+    mod formats;
     mod packing;
     use super::*;
     use bevy_zeroverse::{
@@ -790,7 +821,9 @@ mod tests {
         while dataset.app.world().resource::<SamplerState>().enabled {
             assert!(start.elapsed() < Duration::from_secs(120));
             update_capture(&mut dataset.app);
-            assert!(dataset.app.world().resource::<CaptureFailure>().0.is_none());
+            if let Some(failure) = &dataset.app.world().resource::<CaptureFailure>().0 {
+                panic!("CPU archive capture of seed {seed} failed: {failure}");
+            }
         }
         let sample = channels::sample_receiver()
             .unwrap()

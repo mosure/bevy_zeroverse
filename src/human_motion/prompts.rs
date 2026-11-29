@@ -11,7 +11,7 @@ use rand::Rng;
 pub(super) use sequence::walking_sequence;
 use serde::{Deserialize, Serialize};
 
-pub const PROMPT_PROGRAM_VERSION: u32 = 3;
+pub const PROMPT_PROGRAM_VERSION: u32 = 4;
 const STANDING_PELVIS: f32 = 0.94;
 const MAX_PROMPT_BYTES: usize = 230;
 const MAX_PROMPT_WORDS: usize = 36;
@@ -101,6 +101,28 @@ impl PromptSamplingConfig {
     }
     pub(super) fn sample_family(&self, rng: &mut impl Rng) -> Family {
         weighted_family(self, &Family::ALL, rng).expect("validated positive family weights")
+    }
+    pub(super) fn sample_in_place(&self, rng: &mut impl Rng) -> Option<Family> {
+        weighted_family(self, &Family::ALL[1..], rng)
+    }
+    /// A navigation fraction is calibrated at the default family mix. Changing
+    /// the relative family weights scales its odds without a second actor draw.
+    pub(super) fn travel_share(&self, fraction: f32) -> f32 {
+        if fraction == 0. || self.locomotion == 0. {
+            return 0.;
+        }
+        let others = |config: &Self| {
+            Family::ALL[1..]
+                .iter()
+                .map(|&f| config.weight(f))
+                .sum::<f32>()
+        };
+        let baseline = Self::default();
+        let travel =
+            f64::from(fraction) * f64::from(self.locomotion) * f64::from(others(&baseline));
+        let stationary =
+            f64::from(1. - fraction) * f64::from(others(self)) * f64::from(baseline.locomotion);
+        (travel / (travel + stationary)) as f32
     }
 }
 fn weighted_family(
@@ -317,9 +339,9 @@ fn action_keys(
             h + if peak && action.spec.turn {
                 std::f32::consts::FRAC_PI_2
                     * if action.phase.side == "left" {
-                        -1.0
-                    } else {
                         1.0
+                    } else {
+                        -1.0
                     }
             } else {
                 0.0
@@ -521,7 +543,13 @@ const GAITS: &[Gait] = &[
         elastic_height: true,
     },
 ];
-fn gait(speed: f32, headroom: f32, energetic_fraction: f32, rng: &mut impl Rng) -> &'static Gait {
+fn gait(
+    distance: f32,
+    speed: f32,
+    headroom: f32,
+    energetic_fraction: f32,
+    rng: &mut impl Rng,
+) -> &'static Gait {
     let energetic = rng.random_bool(energetic_fraction as f64);
     let choices: Vec<_> = GAITS
         .iter()
@@ -535,7 +563,25 @@ fn gait(speed: f32, headroom: f32, energetic_fraction: f32, rng: &mut impl Rng) 
     if choices.is_empty() {
         &GAITS[0]
     } else {
-        choices[rng.random_range(0..choices.len())]
+        let proposed = choices[rng.random_range(0..choices.len())];
+        // These prompts describe the entire trip. Fade specialised bouts into
+        // ordinary travel before they become a room-length sidestep or skip.
+        let (typical, longest) = match proposed.id {
+            "backward_walk" | "side_step" => (2., 5.),
+            "shuffle" | "tiptoe" => (4., 10.),
+            "march" | "skip" => (6., 16.),
+            _ => return proposed,
+        };
+        let keep = ((longest - distance) / (longest - typical)).clamp(0., 1.);
+        if keep >= 1. || (keep > 0. && rng.random_bool(keep.into())) {
+            return proposed;
+        }
+        // Preserve the energetic share where a sustained jog fits the pace.
+        choices
+            .iter()
+            .copied()
+            .find(|g| g.id == "jog")
+            .unwrap_or(&GAITS[0])
     }
 }
 fn condition_gait(points: &mut [Waypoint], gait: &Gait) {
@@ -544,6 +590,53 @@ fn condition_gait(points: &mut [Waypoint], gait: &Gait) {
         w.constrain_height = !gait.elastic_height;
         w.heading = w.heading.map(|h| h + gait.heading_offset);
     }
+}
+
+/// Jogging and skipping need vertical freedom between footfalls. An occasional
+/// standing-height observation keeps the autoregressive body from drifting
+/// into a suspended crouch while its horizontal root still follows the route.
+pub(super) fn anchor_elastic_gait(points: &mut Vec<Waypoint>, gait: Option<&str>, dense: bool) {
+    if !GAITS.iter().any(|g| g.elastic_height && Some(g.id) == gait) {
+        return;
+    }
+    if !dense {
+        for key in points {
+            key.constrain_height = true;
+        }
+        return;
+    }
+    const PERIOD: usize = 24; // 1.2 seconds at the model's 20 Hz.
+    let last = points.last().unwrap().frame;
+    let mut keys = Vec::with_capacity(points.len() + last / (PERIOD / 2));
+    for pair in points.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let mut key = a.clone();
+        key.constrain_height |= a.frame.is_multiple_of(PERIOD);
+        keys.push(key);
+        if a.constrain_height && b.constrain_height {
+            continue; // This is an authored stop/action with its own height curve.
+        }
+        // Include a free midpoint between anchors. ARDY's dense interpolation
+        // observes height throughout an interval if both endpoints request it.
+        let half = PERIOD / 2;
+        let first = (a.frame / half + 1) * half;
+        for frame in (first..b.frame).step_by(half) {
+            let t = (frame - a.frame) as f32 / (b.frame - a.frame) as f32;
+            keys.push(Waypoint {
+                frame,
+                position: a.position.lerp(b.position, t),
+                heading: a.heading.zip(b.heading).map(|(u, v)| {
+                    let delta = v - u;
+                    u + t * delta.sin().atan2(delta.cos())
+                }),
+                constrain_height: frame.is_multiple_of(PERIOD),
+            });
+        }
+    }
+    let mut end = points.last().unwrap().clone();
+    end.constrain_height = true;
+    keys.push(end);
+    *points = keys;
 }
 fn pace(speed: f32) -> &'static str {
     if speed < 0.45 {
@@ -554,11 +647,49 @@ fn pace(speed: f32) -> &'static str {
         "briskly"
     }
 }
+
+/// A single embedding serves the whole take. When most of it is spent at the
+/// endpoints, describe the standing phases explicitly instead of asking the
+/// model to keep marching or performing gestures at a fixed position.
+#[derive(Clone, Copy)]
+pub(super) struct EndpointHolds {
+    before: bool,
+    after: bool,
+}
+
+impl EndpointHolds {
+    pub(super) fn for_take(start: usize, moving_intervals: usize, frames: usize) -> Option<Self> {
+        let end_hold = frames - 1 - start - moving_intervals;
+        if start + end_hold < moving_intervals || start.max(end_hold) < 80 {
+            return None;
+        }
+        Some(Self {
+            before: start >= 40,
+            after: end_hold >= 40,
+        })
+    }
+
+    fn prompt(self, verb: &str, destination: &str) -> String {
+        let first = match (self.before, self.after) {
+            (true, true) => "stands, ",
+            (true, false) => "stands, then ",
+            _ => "",
+        };
+        let last = if self.after {
+            ", then stops and stands with both feet planted"
+        } else {
+            ""
+        };
+        format!("A person {first}{verb}{destination}{last}.")
+    }
+}
+
 pub(super) fn locomotion(
     behavior: &str,
     points: &mut [Waypoint],
     config: &HumanMotionConfig,
     headroom: f32,
+    holds: Option<EndpointHolds>,
     rng: &mut impl Rng,
 ) -> Draft {
     let distance: f32 = points
@@ -569,11 +700,20 @@ pub(super) fn locomotion(
                 .distance(p[1].position.with_y(0.0))
         })
         .sum();
-    let speed = distance / ((config.frames - 1) as f32 / 20.0);
+    let speed = distance * 20. / points.last().unwrap().frame as f32;
     let gait = if matches!(behavior, "walk" | "return") {
-        gait(speed, headroom, config.energetic_fraction, rng)
+        gait(distance, speed, headroom, config.energetic_fraction, rng)
     } else {
         &GAITS[0]
+    };
+    // A plain walk already responds well to the timed root stops. Preserve
+    // its sampled prompt and noise. A specialised gait can leave a knee
+    // raised or a torso pitched forward through a long stationary phase.
+    let rest_cue = holds.filter(|_| gait.id != "walk");
+    let gait = if rest_cue.is_some() && gait.id != "jog" {
+        &GAITS[0]
+    } else {
+        gait
     };
     condition_gait(points, gait);
     let mut recipe = recipe(Family::Locomotion);
@@ -585,13 +725,16 @@ pub(super) fn locomotion(
         "return" => ", turns around and comes back",
         _ => "",
     };
-    let text = finish(
-        format!("A person {} {}{destination}", gait.verb, pace(speed)),
-        &mut recipe,
-        &config.prompt_sampling,
-        true,
-        rng,
-    );
+    let text = match rest_cue {
+        Some(holds) => holds.prompt(gait.verb, destination),
+        None => finish(
+            format!("A person {} {}{destination}", gait.verb, pace(speed)),
+            &mut recipe,
+            &config.prompt_sampling,
+            true,
+            rng,
+        ),
+    };
     Draft {
         behavior: if matches!(behavior, "walk" | "return") {
             gait.id.into()

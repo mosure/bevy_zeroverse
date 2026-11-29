@@ -146,11 +146,15 @@ impl<'a> ProbeTrace<'a> {
     }
 
     fn row_at(&self, origin: Vec3, face: u32, y: u32, pixels: &mut Vec<Vec3>) {
+        const { assert!(SIZE.is_multiple_of(4)) };
         let start = ((face * SIZE + y) * SIZE) as usize;
-        for &ray in &reflection_rays()[start..start + SIZE as usize] {
-            pixels.push(self.transport.visible_reflection(
+        for rays in reflection_rays()[start..start + SIZE as usize]
+            .as_chunks::<4>()
+            .0
+        {
+            pixels.extend(self.transport.visible_reflections(
                 origin,
-                ray,
+                rays,
                 self.ambient,
                 &self.emitters,
             ));

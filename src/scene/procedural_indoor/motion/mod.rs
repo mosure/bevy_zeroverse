@@ -3,10 +3,10 @@
 //! deliberately trade some motion acceptance for safe, reversible playback.
 mod appearance;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod capture_tests;
+pub(super) mod capture_tests;
 mod cloth;
 mod operation;
-pub(crate) use appearance::{display, AppearancePlayback, DimmedLight};
+pub(crate) use appearance::{display, AppearancePlayback};
 pub use appearance::{AppearanceTimeline, DimmerCurve, LightChange, LightSource, ScreenChange};
 pub use operation::OperationCycle;
 pub(crate) mod construction;
@@ -25,7 +25,7 @@ use bevy::prelude::*;
 pub(crate) use planning::prepare;
 use rand::Rng;
 pub use runtime::IndoorMotionPlugin;
-pub(crate) use runtime::{AnimatedBounds, AnimatedLight, AnimatedPart};
+pub(crate) use runtime::{AnimatedBounds, AnimatedPart, CarriedTransform};
 use serde::{Deserialize, Serialize};
 
 type Bounds = (Vec3, Vec3);
@@ -34,19 +34,29 @@ type Bounds = (Vec3, Vec3);
 #[serde(default, deny_unknown_fields)]
 pub struct IndoorMotionConfig {
     pub chair_fraction: f32,
+    /// Probability that a seated or fitted exercise participant uses a support-bound clip.
+    pub supported_person_fraction: f32,
+    /// Selection probability per architectural door or eligible elevator door bank.
     pub door_fraction: f32,
+    /// Selection probability for cabinet doors, drawers, locker banks and staffed cash tills.
     pub cabinet_fraction: f32,
     pub covering_fraction: f32,
+    /// Probability per fitted, reachable window sash with clearance from its window treatment.
+    pub window_sash_fraction: f32,
     /// Probability of winding a spring or motorized projection screen.
     pub projection_screen_fraction: f32,
     /// Probability per hinged outer leaf of a folding teaching board.
     pub teaching_board_fraction: f32,
-    /// Fraction of admitted doors, drawers, lids and board wings that pause and return.
+    /// Fraction of admitted doors, drawers, lids, board wings and window sashes that pause and return.
     pub operation_return_fraction: f32,
     pub fan_fraction: f32,
     /// Probability of a desk fan running on its own spindle. Shares `fan_turns`.
     pub desk_fan_fraction: f32,
     pub appliance_fraction: f32,
+    /// Selection probability per loaded washer in an extraction phase.
+    pub washer_spin_fraction: f32,
+    /// Constant-speed basket revolutions across the normalized clip.
+    pub washer_spin_turns: [f32; 2],
     pub prop_fraction: f32,
     /// Among selected hand-held tabletop props, fraction lifted and set down.
     pub prop_pickup_fraction: f32,
@@ -54,7 +64,7 @@ pub struct IndoorMotionConfig {
     pub prop_lift_m: f32,
     /// Probability of a page change on an awake optical display.
     pub screen_change_fraction: f32,
-    /// Probability of a smooth power change per installed ceiling circuit or powered lamp.
+    /// Probability of switching or dimming per installed ceiling circuit or powered lamp.
     pub light_change_fraction: f32,
     pub cart_fraction: f32,
     /// Maximum supported sliding travel, in metres.
@@ -71,29 +81,33 @@ pub struct IndoorMotionConfig {
 impl Default for IndoorMotionConfig {
     fn default() -> Self {
         Self {
-            chair_fraction: 0.35,
-            door_fraction: 0.65,
-            cabinet_fraction: 0.5,
-            covering_fraction: 0.5,
+            chair_fraction: 0.85,
+            supported_person_fraction: 0.86,
+            door_fraction: 0.80,
+            cabinet_fraction: 0.70,
+            covering_fraction: 0.65,
+            window_sash_fraction: 0.,
             projection_screen_fraction: 0.,
             teaching_board_fraction: 0.,
             operation_return_fraction: 0.,
             fan_fraction: 0.8,
             desk_fan_fraction: 0.,
-            appliance_fraction: 0.5,
-            prop_fraction: 0.35,
+            appliance_fraction: 0.70,
+            washer_spin_fraction: 0.,
+            washer_spin_turns: [2.5, 10.5],
+            prop_fraction: 0.60,
             prop_pickup_fraction: 0.,
             prop_lift_m: 0.16,
             screen_change_fraction: 0.,
             light_change_fraction: 0.,
-            cart_fraction: 0.5,
-            prop_travel_m: 0.25,
-            prop_rotation_degrees: 60.,
-            cart_travel_m: 0.8,
+            cart_fraction: 0.85,
+            prop_travel_m: 0.40,
+            prop_rotation_degrees: 90.,
+            cart_travel_m: 1.5,
             fan_turns: [0.75, 12.0],
-            max_mechanisms: 12,
-            chair_travel_m: 0.65,
-            chair_swivel_degrees: 70.,
+            max_mechanisms: 24,
+            chair_travel_m: 1.35,
+            chair_swivel_degrees: 110.,
         }
     }
 }
@@ -106,15 +120,18 @@ impl IndoorMotionConfig {
     pub fn validate(&self) -> Result<(), String> {
         if [
             self.chair_fraction,
+            self.supported_person_fraction,
             self.door_fraction,
             self.cabinet_fraction,
             self.covering_fraction,
+            self.window_sash_fraction,
             self.projection_screen_fraction,
             self.teaching_board_fraction,
             self.operation_return_fraction,
             self.fan_fraction,
             self.desk_fan_fraction,
             self.appliance_fraction,
+            self.washer_spin_fraction,
             self.prop_fraction,
             self.prop_pickup_fraction,
             self.screen_change_fraction,
@@ -135,13 +152,11 @@ impl IndoorMotionConfig {
             || !(0.0..=1.5).contains(&self.chair_travel_m)
             || !self.chair_swivel_degrees.is_finite()
             || !(0.0..=120.).contains(&self.chair_swivel_degrees)
-            || self
-                .fan_turns
+            || [self.fan_turns, self.washer_spin_turns]
                 .iter()
-                .any(|v| !v.is_finite() || !(0.0..=120.).contains(v))
-            || self.fan_turns[0] > self.fan_turns[1]
+                .any(|&[lo, hi]| !(0.0..=120.).contains(&lo) || !(lo..=120.).contains(&hi))
         {
-            return Err("indoor_motion requires fractions in [0,1], 1..128 mechanisms, chair travel 0..1.5 m, swivel 0..120 degrees, prop travel 0..0.75 m, lift 0..0.45 m, prop rotation 0..180 degrees, cart travel 0..2 m and ordered fan_turns in [0,120]".into());
+            return Err("indoor_motion requires fractions in [0,1], 1..128 mechanisms, chair travel 0..1.5 m, swivel 0..120 degrees, prop travel 0..0.75 m, lift 0..0.45 m, prop rotation 0..180 degrees, cart travel 0..2 m and ordered fan_turns and washer_spin_turns in [0,120]".into());
         }
         Ok(())
     }
@@ -156,6 +171,8 @@ impl IndoorMotionConfig {
             MotionKind::Prop => self.prop_fraction,
             MotionKind::Cart => self.cart_fraction,
             MotionKind::TeachingBoard => self.teaching_board_fraction,
+            MotionKind::WindowSash => self.window_sash_fraction,
+            MotionKind::WasherSpin => self.washer_spin_fraction,
         }
     }
 }
@@ -171,6 +188,13 @@ pub enum MotionKind {
     Prop,
     Cart,
     TeachingBoard,
+    WindowSash,
+    WasherSpin,
+}
+impl MotionKind {
+    fn continuous_rotor(self) -> bool {
+        matches!(self, Self::Fan | Self::WasherSpin)
+    }
 }
 
 /// Capture manifest metadata. Bounds are in scene-local metres; playback maps
@@ -186,7 +210,11 @@ pub struct IndoorMotionReport {
 impl IndoorMotionReport {
     pub fn new(policy: IndoorMotionConfig) -> Self {
         Self {
-            version: 8,
+            version: if policy.window_sash_fraction > 0. {
+                9
+            } else {
+                8
+            },
             policy,
             mechanisms: vec![],
             appearance: Default::default(),
@@ -228,10 +256,20 @@ pub struct MechanismReport {
     pub operation_cycle: Option<OperationCycle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection_screen_travel: Option<ProjectionScreenTravel>,
+    /// Zero-based locker bay from left to right and tier from bottom to top, seen from the front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locker_compartment: Option<[usize; 2]>,
+    /// Washer or dryer opening, indexed from the bottom of its cabinet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laundry_pocket: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_sash: Option<WindowSashMotion>,
     pub object_id: Option<usize>,
     /// Objects carried rigidly by this mechanism, retaining their own instance IDs.
     #[serde(default)]
     pub carried_object_ids: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rider_id: Option<usize>,
     /// Semantic labels of the actual driven mesh parts, including carried cargo.
     #[serde(default)]
     pub semantic_labels: Vec<String>,
@@ -273,6 +311,56 @@ pub(crate) enum Contact {
     Surface,
 }
 
+#[derive(Clone)]
+pub(crate) struct HingedPanel {
+    pub source: PanelSource,
+    /// A projecting latch can have a separate envelope from the thin frame.
+    pub handle: Option<Bounds>,
+    /// Bounds in the resting hinge frame, excluding a separately bounded handle.
+    pub bounds: Bounds,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PanelSource {
+    Locker([usize; 2]),
+    Window(WindowSashMotion),
+    Laundry(usize),
+}
+impl PanelSource {
+    pub fn locker(self) -> Option<[usize; 2]> {
+        match self {
+            Self::Locker(cell) => Some(cell),
+            _ => None,
+        }
+    }
+    pub(crate) fn laundry(self) -> Option<usize> {
+        match self {
+            Self::Laundry(index) => Some(index),
+            _ => None,
+        }
+    }
+    fn window(self) -> Option<WindowSashMotion> {
+        match self {
+            Self::Window(sash) => Some(sash),
+            _ => None,
+        }
+    }
+}
+
+/// Identifies a moving sash within its installed glazing unit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowSashMotion {
+    pub glazing_id: u64,
+    /// Center of this rough opening at the closed glazing plane in room coordinates.
+    pub opening_center_m: Vec3,
+    /// Index in `Facade::pane_installations` for this opening.
+    pub pane_index: usize,
+    pub hinge: super::architecture::facade::SashHinge,
+    /// Unsigned, measured from the closed sash plane. Positive rotation about
+    /// the reported scene-space axis opens the sash.
+    pub initial_angle_radians: f32,
+}
+
 /// Motion in the assembly coordinate system. Rigid motion is exact; cloth
 /// endpoint interpolation preserves topology/UVs and fixed hem/rail attachments.
 #[derive(Clone)]
@@ -285,6 +373,10 @@ pub(crate) struct Joint {
     /// Construction-aligned frame used only for tight swept collision bounds.
     pub frame: Transform,
     pub cloth_motion: Option<ClothMotion>,
+    pub hinged_panel: Option<Box<HingedPanel>>,
+    /// Rest bounds of a rigid tray on one straight track, including its load and pull.
+    pub slide_bounds: Option<Box<Bounds>>,
+    pub washer_pocket: Option<usize>,
     pub axis: Vec3,
     pub angle: f32,
     pub translation: Vec3,
@@ -313,6 +405,9 @@ impl Joint {
             pivot: Vec3::ZERO,
             frame: Transform::IDENTITY,
             cloth_motion: None,
+            hinged_panel: None,
+            slide_bounds: None,
+            washer_pocket: None,
             axis: Vec3::Y,
             angle: 0.,
             translation: Vec3::ZERO,
@@ -335,6 +430,9 @@ impl Joint {
             pivot: self.pivot,
             frame: self.frame,
             cloth_motion: self.cloth_motion,
+            hinged_panel: self.hinged_panel.clone(),
+            slide_bounds: self.slide_bounds.clone(),
+            washer_pocket: self.washer_pocket,
             axis: self.axis,
             angle: self.angle,
             translation: self.translation,
@@ -405,7 +503,7 @@ fn motion_amount(
     if let Some(cycle) = cycle {
         return cycle.stroke_fraction_at(progress);
     }
-    if kind == MotionKind::Fan {
+    if kind.continuous_rotor() {
         return progress.clamp(0., 1.);
     }
     let t = ((progress - interval[0]) / (interval[1] - interval[0])).clamp(0., 1.);
@@ -419,6 +517,14 @@ impl MechanismReport {
             return 0.;
         }
         motion_amount(self.kind, self.interval, self.operation_cycle, progress)
+    }
+
+    /// Window opening angle from its closed seat, after clearance and any return cycle.
+    pub fn window_sash_angle_at(&self, progress: f32) -> Option<f32> {
+        Some(
+            self.window_sash?.initial_angle_radians
+                + self.angle_radians * self.stroke_fraction_at(progress),
+        )
     }
 
     /// Visible cloth length at normalized playback progress, including clearance-limited travel.
@@ -469,3 +575,4 @@ pub(super) const TEMPORAL_PROGRAM_VERSION: u32 = 275;
 pub(super) const ROTOR_CARGO_VERSION: u32 = 276;
 pub(super) const PROJECTION_MOTION_VERSION: u32 = 277;
 pub(super) const OPERATION_CYCLE_VERSION: u32 = 278;
+pub(super) const MOBILE_FURNITURE_VERSION: u32 = 352;

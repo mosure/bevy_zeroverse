@@ -396,7 +396,7 @@ mod tests {
     #[test]
     fn temporal_room_controls_share_the_cli_and_sparse_studio_url() {
         use crate::scene::procedural_indoor::motion;
-        let policy = r#"{"prop_pickup_fraction":0.75,"prop_lift_m":0.21,"screen_change_fraction":0.37,"light_change_fraction":0.5,"desk_fan_fraction":0.63,"projection_screen_fraction":0.78,"teaching_board_fraction":0.42,"operation_return_fraction":0.81}"#;
+        let policy = r#"{"prop_pickup_fraction":0.75,"prop_lift_m":0.21,"screen_change_fraction":0.37,"light_change_fraction":0.5,"desk_fan_fraction":0.63,"projection_screen_fraction":0.78,"teaching_board_fraction":0.42,"window_sash_fraction":0.62,"operation_return_fraction":0.81,"washer_spin_fraction":0.57,"washer_spin_turns":[1.5,7.25]}"#;
         let cli =
             BevyZeroverseConfig::try_parse_from(["bevy_zeroverse", "--indoor-motion", policy])
                 .unwrap();
@@ -420,7 +420,11 @@ mod tests {
                     "object_motion.operation_return_fraction".into(),
                     "0.81".into(),
                 ),
+                ("object_motion.window_sash_fraction".into(), "0.62".into()),
                 ("object_motion.desk_fan_fraction".into(), "0.63".into()),
+                ("object_motion.washer_spin_fraction".into(), "0.57".into()),
+                ("object_motion.washer_spin_turns.0".into(), "1.5".into()),
+                ("object_motion.washer_spin_turns.1".into(), "7.25".into()),
             ],
         )
         .unwrap();
@@ -434,6 +438,7 @@ mod tests {
         assert!(url.contains("object_motion.projection_screen_fraction="));
         assert!(url.contains("object_motion.operation_return_fraction="));
         assert!(url.contains("object_motion.teaching_board_fraction="));
+        assert!(url.contains("object_motion.window_sash_fraction="));
         assert_eq!(
             policy_of(&parse(base, decode(&url)).unwrap()),
             policy_of(&cli)

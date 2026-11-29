@@ -1,7 +1,73 @@
 use super::*;
+use crate::scene::procedural_indoor::geometry::Geometry as EyeMesh;
 use crate::scene::procedural_indoor::humans::{
     appearance::FaceProgram, body, sample_person, HumanOutfit, HumanSurface,
 };
+
+/// Recover U's physical gradient from the constructed eyeball triangles.
+/// The chart's iris diameter occupies 1/CHART_EXTENT of its texture width.
+pub(crate) fn mesh_iris_diameter(eye: &EyeMesh) -> f32 {
+    use bevy::math::{DMat3, DVec3};
+    let first = Vec3::from_array(eye.positions[0]);
+    let mut gram = DMat3::ZERO;
+    let mut rhs = DVec3::ZERO;
+    for t in eye.indices.as_chunks::<3>().0 {
+        let p = t.map(|i| Vec3::from_array(eye.positions[i as usize]));
+        let u = t.map(|i| eye.uvs[i as usize][0] as f64);
+        if p[0].distance_squared(first) > 0.030_f32.powi(2) || (u[0] == u[1] && u[1] == u[2]) {
+            continue;
+        }
+        for j in [1, 2] {
+            let dp = (p[j] - p[0]).as_dvec3();
+            gram += DMat3::from_cols(dp * dp.x, dp * dp.y, dp * dp.z);
+            rhs += dp * (u[j] - u[0]);
+        }
+    }
+    ((gram.inverse() * rhs).length() as f32 * CHART_EXTENT).recip()
+}
+
+#[test]
+fn adult_iris_scale_survives_retargeting_and_archived_charts_retain_rest_units() {
+    for seed in [12, 43, 61] {
+        let mut human = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingReading,
+            None,
+            false,
+        );
+        let optics = human.eye_optics().unwrap();
+        let mut raw = serde_json::to_value(optics).unwrap();
+        raw.as_object_mut().unwrap().remove("metric_iris");
+        let old: EyeOptics = serde_json::from_value(raw).unwrap();
+        assert!(!old.metric_iris);
+        let origins = [Vec3::X * -0.031, Vec3::X * 0.031];
+        for scale in [0.84, 1., 1.15] {
+            let chart = EyeCharts::new(old, seed, human.pose, [0, 1], origins, scale);
+            let diameter = scale / (chart.charts[0].u.length() * CHART_EXTENT);
+            assert!((diameter - 2. * scale * old.iris_radius_m).abs() < 1e-6);
+        }
+        for height in [1.50, 1.75, 1.95] {
+            human.stature = height;
+            // Re-solve the skeleton for this stature before measuring the final surface.
+            let posed = super::super::standing_at(&human, Vec3::ZERO, 0., false);
+            let mesh = body::build(&posed);
+            let actual = mesh_iris_diameter(&mesh.parts[&HumanSurface::Eye]);
+            assert!(
+                (actual - 2. * optics.iris_radius_m).abs() < 0.00007,
+                "{seed}/{height}: {actual}"
+            );
+            #[cfg(feature = "human_motion")]
+            {
+                let (rest, _) = body::build_rest(&posed);
+                let moving = mesh_iris_diameter(&rest.parts[&HumanSurface::Eye]);
+                assert!((moving - actual).abs() < 0.00007);
+            }
+        }
+    }
+}
 
 #[test]
 fn rest_chart_faces_forward_and_preserves_every_geometric_attribute() {

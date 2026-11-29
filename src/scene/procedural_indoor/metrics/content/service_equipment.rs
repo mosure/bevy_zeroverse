@@ -2,7 +2,7 @@
 use super::*;
 use crate::scene::procedural_indoor::objects::{
     hospitality::{coffee, kettle},
-    public::{cooler, dispenser, espresso, fountain},
+    public::{cooler, dispenser, espresso, fountain, washbasin},
 };
 
 pub(super) fn record(
@@ -11,7 +11,21 @@ pub(super) fn record(
     categories: &mut Categories,
     numeric: &mut NumericCollector,
 ) -> io::Result<()> {
-    if o.kind == ObjectKind::DrinkingFountain {
+    if o.kind == ObjectKind::HandwashBasin {
+        let p = washbasin::Washbasin::for_object(o);
+        category(categories, "handwash_basin_form", format!("{:?}", p.form));
+        category(
+            categories,
+            "handwash_tap_control",
+            format!("{:?}", p.control),
+        );
+        category(categories, "handwash_soap_pump", p.soap_x_m.is_some());
+        numeric.push("handwash_taps", p.taps as f64)?;
+        numeric.push(
+            "handwash_rim_above_floor_m",
+            (p.deck_m + washbasin::mount_height_m(o.seed)).into(),
+        )?;
+    } else if o.kind == ObjectKind::DrinkingFountain {
         let p = fountain::Fountain::for_object(o);
         category(
             categories,

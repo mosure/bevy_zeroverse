@@ -14,6 +14,49 @@ fn fixture(seed: u64) -> IndoorObject {
 }
 
 #[test]
+fn manufactured_panel_fits_the_closed_deck_and_its_open_reservation() {
+    let mut formats = BTreeSet::new();
+    for seed in 0..512 {
+        let mut o = fixture(seed);
+        install_case(&mut o);
+        let p = parameters(&o);
+        let deck = Deck::fit(&o, &p);
+        let face = p.lid_face(&o, CASE_VERSION).unwrap();
+        assert!((face.active_size_m.x / face.active_size_m.y - p.aspect_ratio).abs() < 2e-5);
+        assert!((0.00199..=0.02801).contains(&(deck.depth - deck.height)));
+        formats.insert(p.aspect_ratio.to_bits());
+        if seed < 64 {
+            let mesh = crate::scene::procedural_indoor::objects::build_object(&o);
+            audit::check(&o, &mesh).unwrap();
+            let hinge = Vec3::new(0., p.chassis_m + 0.004, deck.rear);
+            let inverse = Quat::from_rotation_x(p.hinge_radians - FRAC_PI_2);
+            let glass = mesh
+                .parts
+                .iter()
+                .find_map(|((surface, _), g)| (*surface == Surface::Screen).then_some(g))
+                .expect("rendered active screen");
+            let mut lo = Vec2::splat(f32::INFINITY);
+            let mut hi = Vec2::splat(f32::NEG_INFINITY);
+            for point in &glass.positions {
+                let local = (inverse * (Vec3::from_array(*point) - hinge)).xy();
+                lo = lo.min(local);
+                hi = hi.max(local);
+            }
+            assert!((hi - lo - face.active_size_m).abs().max_element() < 1e-5);
+        }
+        let mut old = o;
+        old.variant &= !FITTED_CASE;
+        let archived = parameters(&old);
+        let tilt = archived.hinge_radians - FRAC_PI_2;
+        let height = (old.size.x / archived.aspect_ratio)
+            .min((old.size.y - archived.chassis_m - 0.008) / tilt.cos())
+            .min((old.size.z - 0.114) / tilt.sin().max(0.001));
+        assert_eq!(Deck::fit(&old, &archived).height, height);
+    }
+    assert_eq!(formats.len(), 5);
+}
+
+#[test]
 fn active_face_and_optics_tile_one_closed_oriented_lid() {
     let mut cameras = BTreeSet::new();
     let mut narrow_chin = 0;

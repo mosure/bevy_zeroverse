@@ -29,6 +29,22 @@ impl Inputs {
         {
             return Err("indoor capture needs 1..=256 cameras and a finite positive aspect".into());
         }
+        let mut camera = request
+            .camera
+            .as_deref()
+            .map(cameras::CameraSettings::parse)
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(bank) = &request.camera_extents {
+            camera.formats = Some(
+                bevy_zeroverse_capture::formats::CameraFormatPolicy::PerCamera {
+                    extents: bank.clone(),
+                },
+            );
+        }
+        if let Some(formats) = &camera.formats {
+            formats.max_plane_bytes(request.cameras)?;
+        }
         Ok(Self {
             clutter: crate::scene::procedural_indoor::items::distribution::ClutterSettings::parse(
                 request.clutter.as_deref().unwrap_or("{}"),
@@ -38,12 +54,7 @@ impl Inputs {
                 .as_deref()
                 .map(appearance::AppearanceSettings::parse)
                 .transpose()?,
-            camera: request
-                .camera
-                .as_deref()
-                .map(cameras::CameraSettings::parse)
-                .transpose()?
-                .unwrap_or_default(),
+            camera,
             motion: request
                 .motion
                 .as_deref()
@@ -112,6 +123,13 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
             .map_err(|error| failure(request.seed, "appearance", error.into()))?;
     }
     let layout_seconds = started.elapsed().as_secs_f64();
+    let staging_seconds = if let Some(policy) = &inputs.motion {
+        let started = bevy::platform::time::Instant::now();
+        crate::human_motion::planning::stage_walkers(&mut scene, policy);
+        started.elapsed().as_secs_f64()
+    } else {
+        0.
+    };
     let started = bevy::platform::time::Instant::now();
     let policy = inputs.camera;
     if let Err(error) =
@@ -132,10 +150,8 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
     if request.rotation {
         scene.world_yaw = layout::stream(request.seed, 11).random_range(0.0..std::f32::consts::TAU);
     }
-    let moving_humans = if let Some(config) = inputs.motion {
-        crate::human_motion::planning::prepare_scene(&mut scene, &config)
-            .map_err(|error| failure(request.seed, "motion preparation", error.into()))?;
-        crate::human_motion::planning::plan(&scene, &config)
+    let moving_humans = if let Some(config) = &inputs.motion {
+        crate::human_motion::planning::plan(&scene, config)
             .map_err(|error| failure(request.seed, "motion planning", error.into()))?
             .0
             .into_iter()
@@ -148,7 +164,12 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
         scene.indoor_motion =
             Some(crate::scene::procedural_indoor::motion::IndoorMotionReport::new(config));
     }
-    let motion_planning_seconds = started.elapsed().as_secs_f64();
+    crate::scene::procedural_indoor::humans::activity::select(
+        &mut scene,
+        &moving_humans,
+        inputs.motion.as_ref(),
+    );
+    let motion_planning_seconds = staging_seconds + started.elapsed().as_secs_f64();
     Ok(Plan {
         scene,
         moving_humans,
@@ -168,6 +189,48 @@ mod tests {
             num_cameras: 3,
             ..default()
         }
+    }
+
+    #[test]
+    fn human_motion_single_camera_solve_matches_restaging_a_furnished_room() {
+        use crate::human_motion::planning;
+        let args = BevyZeroverseConfig {
+            indoor_layout: layout::IndoorLayout::Hallway,
+            indoor_density: 0.4,
+            indoor_human_density: 0.8,
+            indoor_camera: Some(r#"{"motion_fraction":0}"#.into()),
+            human_motion: Some(
+                r#"{"frames":240,"fraction":1,"locomotion_fraction":1,"max_actors":1}"#.into(),
+            ),
+            ..default()
+        };
+        let mut request = Request::new(120, &args, &settings(), default());
+        request.aspect = 1.6f32.to_bits();
+        request.rotation = false;
+        let actual = plan(&request).unwrap();
+        let inputs = Inputs::parse(&request).unwrap();
+        let policy = inputs.motion.unwrap();
+        let mut room = IndoorManifest::generate_with_clutter(
+            120,
+            args.indoor_layout,
+            args.indoor_density,
+            0,
+            args.indoor_human_density,
+            inputs.clutter,
+        )
+        .unwrap();
+        room.resample_cameras_typed(request.cameras, inputs.camera, 1.6)
+            .unwrap();
+        let initial = room.humans.clone();
+        planning::prepare_scene(&mut room, &policy).unwrap();
+        assert_ne!(initial, room.humans);
+        assert_eq!(actual.scene, room);
+        let (plans, _) = planning::plan(&room, &policy).unwrap();
+        assert!(!plans.is_empty());
+        assert_eq!(
+            actual.moving_humans,
+            plans.iter().map(|p| p.actor_id).collect::<Vec<_>>()
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -37,16 +37,7 @@ struct Station<'a> {
     front: f32,
 }
 impl Station<'_> {
-    fn fit(
-        &self,
-        scene: &mut IndoorManifest,
-        kind: ObjectKind,
-        size: Vec3,
-        placement: (Vec2, f32),
-        target: Option<usize>,
-        r: &mut ChaCha8Rng,
-    ) -> Option<usize> {
-        let (point, yaw) = placement;
+    fn transform(&self, (point, yaw): (Vec2, f32)) -> (Vec3, f32) {
         let desk = self.desk;
         let pos = desk.transform().transform_point(Vec3::new(
             point.x * self.sign,
@@ -60,10 +51,22 @@ impl Station<'_> {
                 0.
             }
             + yaw;
+        (pos, angle)
+    }
+    fn fit(
+        &self,
+        scene: &mut IndoorManifest,
+        kind: ObjectKind,
+        size: Vec3,
+        placement: (Vec2, f32),
+        target: Option<usize>,
+        r: &mut ChaCha8Rng,
+    ) -> Option<usize> {
+        let (pos, angle) = self.transform(placement);
         let mut o = scene.candidate(kind, pos, size, angle, r);
         o.interaction_target = target;
         let id = o.id;
-        scene.admit_supported_prop(desk, o).then_some(id)
+        scene.admit_supported_prop(self.desk, o).then_some(id)
     }
     fn screens(
         &self,
@@ -110,14 +113,11 @@ impl Station<'_> {
             };
             // Bring curved/tapered-edge displays inward before giving up a useful station.
             for (dx, dz) in [(x, 0.), (x * 0.92, 0.032), (x * 0.90, -0.027)] {
-                if let Some(id) = self.fit(
-                    scene,
-                    ObjectKind::Monitor,
-                    size,
-                    (Vec2::new(dx, self.rear + dz), yaw),
-                    self.seat,
-                    r,
-                ) {
+                let (pos, angle) = self.transform((Vec2::new(dx, self.rear + dz), yaw));
+                let mut o = scene.candidate(ObjectKind::Monitor, pos, size, angle, r);
+                o.interaction_target = self.seat;
+                let id = o.id;
+                if scene.admit_monitor(desk, o, i == 1 && portrait) {
                     screens.push(id);
                     break;
                 }

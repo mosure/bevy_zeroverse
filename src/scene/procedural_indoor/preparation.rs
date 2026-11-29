@@ -67,6 +67,9 @@ impl<A: Asset> StagedAssets<A> {
     pub fn commit(mut self, assets: &mut Assets<A>) {
         self.upload(assets);
     }
+    fn get_mut(&mut self, handle: &Handle<A>) -> Option<&mut A> {
+        self.entries.get_mut(&handle.id()).map(|(_, asset)| asset)
+    }
     fn upload(&mut self, assets: &mut Assets<A>) {
         for (id, (handle, asset)) in self.entries.drain() {
             assets
@@ -150,6 +153,7 @@ struct Part {
     human_surface: Option<humans::HumanSurface>,
     ovoxel_excluded: bool,
     motion: Option<super::motion::AnimatedPart>,
+    drive: Option<humans::activity::equipment::DrivePart>,
     bounds: Option<(Vec3, Vec3)>,
 }
 struct Group {
@@ -171,6 +175,7 @@ pub struct PreparedIndoor {
     pub meshes: StagedAssets<Mesh>,
     groups: Vec<Group>,
     appearance: Option<super::motion::AppearancePlayback>,
+    participants: std::collections::BTreeMap<usize, humans::activity::runtime::Participant>,
     pub probes: Option<(Handle<Image>, Transform, gi::BakeStatistics)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub gpu_request: Option<gi::gpu::GpuBakeRequest>,
@@ -228,7 +233,7 @@ impl PreparedIndoor {
         mut manifest: IndoorManifest,
         quality: IndoorQuality,
         settings: gi::IndoorGiSettings,
-        moving_humans: Vec<usize>,
+        mut moving_humans: Vec<usize>,
         mut images: StagedAssets<Image>,
         mut materials: StagedAssets<StandardMaterial>,
         mut meshes: StagedAssets<Mesh>,
@@ -240,15 +245,33 @@ impl PreparedIndoor {
         }
         let build_started = bevy::platform::time::Instant::now();
         let started = bevy::platform::time::Instant::now();
+        if manifest.supported_activities.is_empty() && manifest.indoor_motion.is_some() {
+            humans::activity::select(&mut manifest, &moving_humans, None);
+        }
         let (mut geometry, geometry_jobs) = SceneGeometry::build(&manifest).await;
         let mut geometry_seconds = started.elapsed().as_secs_f64();
-        let motion_seconds = if manifest.indoor_motion.is_some() {
-            let started = bevy::platform::time::Instant::now();
-            super::motion::prepare(&mut manifest, &mut geometry);
-            started.elapsed().as_secs_f64()
-        } else {
-            0.
-        };
+        let motion_seconds =
+            if manifest.indoor_motion.is_some() || !manifest.supported_activities.is_empty() {
+                let started = bevy::platform::time::Instant::now();
+                super::motion::prepare(&mut manifest, &mut geometry);
+                started.elapsed().as_secs_f64()
+            } else {
+                0.
+            };
+        let participants = manifest
+            .supported_activities
+            .iter()
+            .filter_map(|a| {
+                let i = manifest.humans.iter().position(|h| h.id == a.actor_id)?;
+                let actor = humans::activity::runtime::Participant::new(
+                    a.clone(),
+                    &mut geometry.humans[i],
+                    &manifest.humans[i],
+                )?;
+                moving_humans.push(a.actor_id);
+                Some((a.actor_id, actor))
+            })
+            .collect();
         let mut wall = PreparationWall {
             assembly_seconds: geometry_seconds,
             motion_planning_seconds: motion_seconds,
@@ -548,6 +571,7 @@ impl PreparedIndoor {
             materials,
             meshes,
             groups,
+            participants,
             appearance,
             probes,
             #[cfg(not(target_arch = "wasm32"))]
@@ -601,6 +625,24 @@ impl PreparedIndoor {
                 if person.neighbor || !self.manifest.in_primary_room(person.position, 0.0) {
                     root.insert(OvoxelExcluded);
                 }
+                if let Some(actor) = self.participants.remove(&id) {
+                    root.insert(actor);
+                }
+                if let Some(chair) = person.chair.filter(|chair| {
+                    self.manifest
+                        .indoor_motion
+                        .as_ref()
+                        .and_then(|r| r.mechanism_for_object(*chair))
+                        .is_some_and(|m| m.rider_id == Some(id))
+                }) {
+                    if let Some(carry) = super::motion::CarriedTransform::for_object(
+                        &self.manifest,
+                        chair,
+                        group.transform,
+                    ) {
+                        root.insert(carry);
+                    }
+                }
                 root.insert((
                     humans::IndoorHumanInstance {
                         id,
@@ -642,6 +684,9 @@ impl PreparedIndoor {
                 }
                 if let Some(bounds) = part.bounds {
                     child.insert(Aabb::from_min_max(bounds.0, bounds.1));
+                }
+                if let Some(drive) = part.drive {
+                    child.insert(drive);
                 }
                 if let Some(motion) = part.motion {
                     child.insert(motion);

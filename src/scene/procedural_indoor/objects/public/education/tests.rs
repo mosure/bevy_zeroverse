@@ -1,5 +1,6 @@
 use super::*;
 use crate::scene::procedural_indoor::objects::{audit, build_object};
+mod motion;
 
 // Independent +Z ray/triangle intersection in door space.
 fn front_depth(g: &Geometry, x: f32, y: f32) -> Option<f32> {
@@ -94,7 +95,7 @@ fn installed_banks_fit_the_admitted_volume_and_glazed_latches_land_on_stiles() {
                 let mut closed = p.clone();
                 closed.bays[i].angles[row] = 0.;
                 let mut leaf = Assembly::default();
-                fit.door(&mut leaf, &o, &closed, i, row, (lo, hi), "locker");
+                fit.door(&mut leaf, &o, &closed, [i, row], (lo, hi), "locker", false);
                 let w = b.width - 0.006;
                 let stile = fit.stile_width_m.min(w * 0.17);
                 let center = b.left + b.width * 0.5;

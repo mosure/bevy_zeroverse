@@ -45,14 +45,56 @@ impl TimberCuts {
     ) {
         // Consume one cut per authored member, including painted or metal
         // members. Refinishing an upright must not move the knots on its shelves.
-        let origin = self.origin();
+        g.stock_cuboid(surface, size, bevel, tf, grain, self.origin());
+    }
+
+    /// Build the bevel mesh once. Each member advances the cut sequence and
+    /// keeps its own timber grain coordinates.
+    pub(crate) fn repeated_boards(
+        &mut self,
+        g: &mut Geometry,
+        surface: Surface,
+        size: Vec3,
+        bevel: f32,
+        grain: GrainAxis,
+        centers: impl ExactSizeIterator<Item = Vec3>,
+    ) {
+        let mut blank = Geometry::default();
+        blank.stock_cuboid(surface, size, bevel, Transform::IDENTITY, grain, Vec2::ZERO);
+        let n = centers.len();
+        g.positions.reserve(n * blank.positions.len());
+        g.normals.reserve(n * blank.normals.len());
+        g.uvs.reserve(n * blank.uvs.len());
+        g.indices.reserve(n * blank.indices.len());
+        for center in centers {
+            let cut = self.origin();
+            let offset = if surface.is_cut_timber() {
+                cut
+            } else {
+                Vec2::ZERO
+            };
+            g.append_translated(&blank, center, offset);
+        }
+    }
+}
+
+impl Geometry {
+    fn stock_cuboid(
+        &mut self,
+        surface: Surface,
+        size: Vec3,
+        bevel: f32,
+        tf: Transform,
+        grain: GrainAxis,
+        origin: Vec2,
+    ) {
         if !surface.is_cut_timber() {
-            g.cuboid(size, bevel, tf);
+            self.cuboid(size, bevel, tf);
             return;
         }
         let [length, a, b] = grain.frame();
         let (da, db) = (size.dot(a), size.dot(b));
-        g.mapped_cuboid(size, bevel, tf, |n, u, v, _, _, dn| {
+        self.mapped_cuboid(size, bevel, tf, |n, u, v, _, _, dn| {
             // Unroll the four long faces around the section, with one UV seam.
             // End caps have their own two-dimensional chart, including on thin boards.
             let (across, along, offset) = if n.dot(length) != 0. {
@@ -72,9 +114,7 @@ impl TimberCuts {
             move |x, y| start + dx * x + dy * y
         });
     }
-}
 
-impl Geometry {
     /// Flat returns on a moulding use the same running coordinate as its face.
     /// End cuts have a separate planar chart and should call metric_quad.
     pub(crate) fn stock_quad(

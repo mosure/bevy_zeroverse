@@ -225,3 +225,23 @@ fn upholstery_controls_change_actual_surfaces_with_fixed_other_parameters() {
         }
     }
 }
+#[test]
+fn sofas_span_real_products_in_narrow_and_wide_lounges() {
+    for limit in [2.24, 12.] {
+        let mut widths = std::collections::BTreeSet::new();
+        let mut ends = [f32::MAX, 0.0_f32];
+        let mut deep = 0;
+        for seed in 0..256 {
+            let s = super::dimensions_for_bay(&mut stream(seed, 61), limit, 0.45);
+            assert!((1.25..=limit.min(3.45)).contains(&s.x));
+            widths.insert((s.x * 1000.) as u32);
+            ends = [ends[0].min(s.x), ends[1].max(s.x)];
+            if s.z > 1.15 {
+                assert!(s.x > 2. && (1.35..=2.05).contains(&s.z));
+                deep += 1;
+            }
+        }
+        assert!(widths.len() > 150 && ends[0] < 1.54);
+        assert!(ends[1] > limit.min(3.45) * 0.95 && deep > 0);
+    }
+}

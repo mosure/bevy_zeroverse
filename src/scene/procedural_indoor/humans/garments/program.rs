@@ -25,6 +25,8 @@ pub struct GarmentProgram {
     pub pocket_width: f32,
     pub pocket_height: f32,
     pub pocket: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pocket_cut: Option<super::PocketCut>,
 }
 impl Default for GarmentProgram {
     fn default() -> Self {
@@ -45,6 +47,7 @@ impl Default for GarmentProgram {
             pocket_width: 0.095,
             pocket_height: 0.10,
             pocket: false,
+            pocket_cut: None,
         }
     }
 }
@@ -52,7 +55,7 @@ impl GarmentProgram {
     pub fn sample(seed: u64) -> Self {
         let mut rng = super::super::stream(seed, 0x5345574e435554);
         let mut fit = super::super::stream(seed, 0x5345574e464954);
-        Self {
+        let mut program = Self {
             torso_ease_m: fit.random_range(0.004..0.022),
             waist_taper: fit.random_range(0.85..1.04),
             neckline_width: rng.random_range(0.058..0.115),
@@ -71,9 +74,12 @@ impl GarmentProgram {
             pocket_width: rng.random_range(0.065..0.105),
             pocket_height: rng.random_range(0.065..0.11),
             pocket: rng.random_bool(0.38),
+            pocket_cut: None,
             leg_straightness: rng.random_range(0.15..0.98),
             hem_width: rng.random_range(0.70..1.35),
-        }
+        };
+        program.pocket_cut = program.pocket.then(|| super::PocketCut::sample(seed));
+        program
     }
     pub(super) fn neckline(&self, p: Vec3, neck: f32, depth_center: f32) -> f32 {
         let width = (1.0 - p.x.abs() / self.neckline_width).max(0.0);

@@ -5,6 +5,7 @@ These guides describe the current generator and export contracts.
 | Task | Guide |
 | --- | --- |
 | Build and inspect procedural interiors | [Generation, controls and validation](procedural_indoor.md) |
+| Inspect the scale of rooms, furnishings and people | [Measured dimensions and ergonomic clearances](qualification/indoor_metric_scale.md) |
 | Generate native datasets or use Python | [Dataset configuration and export](procedural_indoor_dataset.md) |
 | Tune native generation throughput | [Measured performance and correctness](generation_cpu_efficiency.md) |
 | Set camera spacing, overlap and trajectories | [Multi-view cameras](multiview_cameras.md) |

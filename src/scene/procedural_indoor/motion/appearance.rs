@@ -9,7 +9,22 @@ use super::super::{
 use super::*;
 mod playback;
 pub(super) use playback::install;
-pub(crate) use playback::{AppearancePlayback, DimmedLight};
+pub(crate) use playback::AppearancePlayback;
+
+const LIGHT_CONTROLS_VERSION: u32 = 336;
+const LAMP_SWITCH_PROBABILITY: f64 = 0.57;
+const CIRCUIT_SWITCH_PROBABILITY: f64 = 0.39;
+
+fn circuit_seeds(lighting_seed: u64, version: u32) -> impl Iterator<Item = u64> {
+    const DOMAIN: u64 = u64::from_le_bytes(*b"Circuit0");
+    // Draw one key per circuit from the room's lighting stream. XORing the
+    // circuit index into the room seed swapped schedules between adjacent rooms.
+    let mut rng = (version >= LIGHT_CONTROLS_VERSION).then(|| stream(lighting_seed, DOMAIN));
+    (0_u64..).map(move |index| match &mut rng {
+        Some(rng) => rng.random(),
+        None => lighting_seed ^ DOMAIN ^ index,
+    })
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceTimeline {
@@ -42,19 +57,44 @@ pub struct LightChange {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DimmerCurve {
+    /// Start and finish of the first change, in normalized scene time. Equal
+    /// endpoints describe a switch that takes effect exactly at that instant.
     pub interval: [f32; 2],
-    /// Multiplier of the source's calibrated rest luminance and luminous flux.
+    /// Multiplier of the calibrated luminance and flux after the first change.
     pub end_multiplier: f32,
+    /// A powered fixture can be switched on during the clip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starts_off: bool,
+    /// Optional second change back to the initial power, following a hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_interval: Option<[f32; 2]>,
 }
 
 impl DimmerCurve {
-    pub fn multiplier_at(self, progress: f32) -> f32 {
-        let t =
-            ((progress - self.interval[0]) / (self.interval[1] - self.interval[0])).clamp(0., 1.);
-        1. + (self.end_multiplier - 1.) * t * t * (3. - 2. * t)
+    pub fn initial_multiplier(self) -> f32 {
+        if self.starts_off {
+            0.
+        } else {
+            1.
+        }
     }
 
-    fn sample(seed: u64, fraction: f32) -> Option<Self> {
+    pub fn multiplier_at(self, progress: f32) -> f32 {
+        fn phase(progress: f32, [begin, end]: [f32; 2]) -> f32 {
+            if begin == end {
+                return f32::from(progress >= begin);
+            }
+            ((progress - begin) / (end - begin)).clamp(0., 1.)
+        }
+        let t = match self.restore_interval {
+            Some(restore) if progress >= restore[0] => 1. - phase(progress, restore),
+            _ => phase(progress, self.interval),
+        };
+        let initial = self.initial_multiplier();
+        initial + (self.end_multiplier - initial) * t * t * (3. - 2. * t)
+    }
+
+    fn sample(seed: u64, fraction: f32, version: u32, switch_probability: f64) -> Option<Self> {
         let mut rng = stream(seed, u64::from_le_bytes(*b"LightDim"));
         if rng.random::<f32>() >= fraction {
             return None;
@@ -66,10 +106,36 @@ impl DimmerCurve {
         } else {
             rng.random_range(1.10..1.40)
         };
-        Some(Self {
+        let mut curve = Self {
             interval: [start, start + duration],
             end_multiplier,
-        })
+            starts_off: false,
+            restore_interval: None,
+        };
+        if version < LIGHT_CONTROLS_VERSION {
+            return Some(curve);
+        }
+        // Selection and the original dimmer levels are independent of the control type.
+        let mut control = stream(seed, u64::from_le_bytes(*b"LightCtl"));
+        let switch = control.random_bool(switch_probability);
+        if switch {
+            curve.starts_off = control.random_bool(0.5);
+            curve.end_multiplier = f32::from(curve.starts_off);
+            curve.interval[1] = start;
+        }
+        if control.random_bool(0.36) {
+            let onset = control.random_range(0.06..0.40);
+            let stop = if switch { onset } else { onset + duration };
+            let back = control.random_range(stop + 0.075..0.80);
+            let finish = if switch {
+                back
+            } else {
+                back + control.random_range(0.07..0.19)
+            };
+            curve.interval = [onset, stop];
+            curve.restore_interval = Some([back, finish]);
+        }
+        Some(curve)
     }
 }
 
@@ -85,7 +151,8 @@ impl LightSource {
     /// Shared probes are static across the exposure sequence. Bake the flux
     /// present throughout the sweep; direct illumination follows the live curve.
     pub(crate) fn baked_multiplier(self, scene: &IndoorManifest) -> f32 {
-        self.dimmer(scene).map_or(1., |c| c.end_multiplier.min(1.))
+        self.dimmer(scene)
+            .map_or(1., |c| c.end_multiplier.min(c.initial_multiplier()))
     }
 }
 
@@ -160,6 +227,8 @@ impl AppearanceTimeline {
                 if let Some(curve) = DimmerCurve::sample(
                     obj.seed ^ photometry::lighting_seed(scene).rotate_left(21),
                     policy.light_change_fraction,
+                    scene.generator_version,
+                    LAMP_SWITCH_PROBABILITY,
                 ) {
                     timeline.lights.push(LightChange {
                         source: LightSource::Object(obj.id),
@@ -176,11 +245,14 @@ impl AppearanceTimeline {
                 .domain()
                 .and_then(|d| d.photometry.ceiling_circuits.as_ref());
             let circuit_count = wiring.map_or(2, |w| w.circuits.len());
-            let circuits: Vec<_> = (0..circuit_count)
-                .map(|i| {
+            let circuits: Vec<_> = circuit_seeds(seed, scene.generator_version)
+                .take(circuit_count)
+                .map(|key| {
                     DimmerCurve::sample(
-                        seed ^ u64::from_le_bytes(*b"Circuit0") ^ i as u64,
+                        key,
                         policy.light_change_fraction,
+                        scene.generator_version,
+                        CIRCUIT_SWITCH_PROBABILITY,
                     )
                 })
                 .collect();

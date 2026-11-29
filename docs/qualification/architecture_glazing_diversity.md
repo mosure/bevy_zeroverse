@@ -21,6 +21,13 @@ skirting installation; individual openings retain their own frame and finish.
   opening. Sills span the actual wall depth. Unequal panes, multiple transoms,
   different sill/header levels and independent window treatments remain active.
   `Facade::pane_rectangles()` exposes the same clear rectangles used by meshes.
+- Interior swing-door partitions can have a fixed glazed transom above the door.
+  The optional `Partition.door_overlight` records the frame elevations, setback,
+  stock dimensions, glass gauge and divider positions. The head fits under
+  the local roof, soffits and ceiling services. Single, paired and three-pane
+  installations share the partition finish. Timber grain runs down the stiles and
+  along the rails. The glass follows the room's
+  surface/through annotation setting, while the frame and glazing seals are opaque.
 - `FinishParameters.trim` controls optional base/crown height, projection,
   shoulder, tip depth, profile, substrate, finish, construction joint and corner
   clearance. Base heights span 25–420 mm and projections 6–70 mm. Sampling spans

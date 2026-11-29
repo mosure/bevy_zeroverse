@@ -1,6 +1,8 @@
 use super::*;
 use crate::scene::procedural_indoor::{envelope::construction, layout::IndoorLayout};
 
+mod sunken;
+
 /// A long tier meets two different neighbors. The ray hits beside the
 /// midpoint, exactly where adding a riser would falsely occlude the aisle.
 #[test]
@@ -105,10 +107,20 @@ fn fitted_aisles_preserve_the_mesh_support_and_floor_class() {
 fn plain_archive_keeps_the_original_floor_and_round_trips() {
     let room = IndoorManifest::generate_with_humans(75188, IndoorLayout::LectureHall, 0.65, 0, 0.)
         .unwrap();
-    let e = room.envelope.unwrap();
+    let mut e = room.envelope.unwrap();
+    e.step_installation.as_mut().unwrap().retaining_surface = Some(Surface::Concrete);
     let mut value = serde_json::to_value(&e).unwrap();
     let decoded: EnvelopeProgram = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(decoded, e);
+    let old_finish = value["step_installation"].as_object_mut().unwrap();
+    old_finish.remove("retaining_surface");
+    let old_edges: EnvelopeProgram = serde_json::from_value(value.clone()).unwrap();
+    assert!(old_edges
+        .step_installation
+        .as_ref()
+        .unwrap()
+        .retaining_surface
+        .is_none());
     value.as_object_mut().unwrap().remove("step_installation");
     let old: EnvelopeProgram = serde_json::from_value(value).unwrap();
     assert!(old.step_installation.is_none());

@@ -8,6 +8,9 @@ pub const LINE: f32 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VolleyballCourt {
+    /// The floor markings and run-off remain usable with the portable net stored.
+    #[serde(default = "legacy_net")]
+    pub net_deployed: bool,
     pub full_size: bool,
     pub long_x: bool,
     pub center: Vec2,
@@ -18,6 +21,10 @@ pub struct VolleyballCourt {
     pub post_outset: f32,
     pub pad_radius: f32,
     pub free_zone: f32,
+}
+
+fn legacy_net() -> bool {
+    true
 }
 
 fn design(seed: u64) -> (bool, f32, f32) {
@@ -71,6 +78,7 @@ impl VolleyballCourt {
             return None;
         }
         Some(Self {
+            net_deployed: stream(seed, u64::from_le_bytes(*b"CourtUse")).random_bool(0.34),
             full_size,
             long_x,
             width,

@@ -457,7 +457,12 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
         );
         cornice(&mut a, scene, entry.edge, holes);
         if let Some(f) = &entry.facade {
-            architecture::facade::glazing_at(&mut a, e.wall_transform(entry.edge), f);
+            architecture::facade::glazing_at_version(
+                &mut a,
+                e.wall_transform(entry.edge),
+                f,
+                scene.generator_version,
+            );
         }
     }
     yield_if_due().await;

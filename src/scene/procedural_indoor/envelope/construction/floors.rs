@@ -236,9 +236,16 @@ pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifes
                 let high = left.max(right);
                 let low = left.min(right);
                 let finish = e.step_installation.as_ref();
-                let stock = finish.map_or(Surface::Floor, |s| s.riser_surface);
-                let nosing = finish
-                    .filter(|s| s.run_axis.index() == axis && s.is_walk_edge(edge, p[1 - axis]))
+                let walking = finish
+                    .filter(|s| s.run_axis.index() == axis && s.is_walk_edge(edge, p[1 - axis]));
+                let stock = finish.map_or(Surface::Floor, |s| {
+                    if walking.is_some() {
+                        s.riser_surface
+                    } else {
+                        s.retaining_surface.unwrap_or(s.riser_surface)
+                    }
+                });
+                let nosing = walking
                     .and_then(|s| Some((s.nosing.surface()?, s.face_return_m.min(high - low))));
                 let draw = |a: &mut Assembly, stock: Surface, top: f32, bottom: f32| {
                     // Keep the original face/diagonal for unfitted archived floors.

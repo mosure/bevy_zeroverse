@@ -195,7 +195,19 @@ impl IndoorManifest {
                 p.activity,
                 IndoorLayout::CyclingStudio | IndoorLayout::YogaStudio
             ) {
-                if p.accepted_capacity < 2 {
+                let station = if p.activity == IndoorLayout::CyclingStudio {
+                    ObjectKind::StationaryBike
+                } else {
+                    ObjectKind::ExerciseMat
+                };
+                if p.members
+                    .iter()
+                    .filter_map(|&id| self.objects.get(id))
+                    .filter(|o| o.kind == station)
+                    .take(2)
+                    .count()
+                    < 2
+                {
                     rejection.get_or_insert_with(|| {
                         CaptureError::rejected(
                             self.seed,
@@ -385,10 +397,17 @@ impl IndoorManifest {
                     })
                     || p.capacity_unit != CapacityUnit::PlayingCourts
                     || p.accepted_capacity != 1
-                    || !p
-                        .members
+                    || p.required.contains(&ObjectKind::VolleyballNet) != court.net_deployed
+                    || self
+                        .objects
                         .iter()
-                        .any(|&id| furnishing::gymnasium::matches_net(&self.objects[id], court))
+                        .filter(|o| !o.neighbor && o.kind == ObjectKind::VolleyballNet)
+                        .count()
+                        != usize::from(court.net_deployed)
+                    || (court.net_deployed
+                        && !p.members.iter().any(|&id| {
+                            furnishing::gymnasium::matches_net(&self.objects[id], court)
+                        }))
                 {
                     return Err(fail(
                         "court run-off or net installation differs from its plan",
@@ -447,13 +466,14 @@ impl IndoorManifest {
                     .courtyard
                     .as_ref()
                     .ok_or_else(|| fail("missing courtyard opening"))?;
+                let walk = furnishing::courtyard::routes(self, roof);
                 if p.role != SpaceRole::Waiting
                     || p.zone != 0
                     || !matches!(
                         p.required.as_slice(),
                         [ObjectKind::Plant | ObjectKind::PlantingBed]
                     )
-                    || p.reservations != furnishing::courtyard::routes(self, roof)
+                    || !furnishing::courtyard::seating_valid(self, p, &walk)
                     || e.pillars.iter().any(|col| {
                         let pad = Vec2::splat(col.radius);
                         p.reservations.iter().any(|r| {

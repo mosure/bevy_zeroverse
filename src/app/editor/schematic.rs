@@ -222,6 +222,7 @@ pub(super) fn update(
             RenderTarget::Image(image.clone().into()),
             Msaa::Sample4,
             LAYER,
+            crate::app::studio_shadows::Studio2dCamera,
             ChildOf(root),
             Name::new("schematic_2d_camera"),
         ));

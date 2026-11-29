@@ -6,6 +6,8 @@ pub mod court;
 pub mod furnishing;
 pub(crate) mod hallway;
 mod partition;
+pub(crate) use partition::overlight::install_overlights;
+pub use partition::overlight::{DoorOverlight, OverlightDivision};
 pub mod region;
 pub mod relationships;
 pub mod topology;
@@ -52,6 +54,9 @@ pub struct Partition {
     pub mullion_pitch: f32,
     #[serde(default)]
     pub transom_fraction: Option<f32>,
+    /// Fixed borrowed-light glazing above this particular door head, in room metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_overlight: Option<DoorOverlight>,
 }
 fn default_mullion_pitch() -> f32 {
     1.35
@@ -216,7 +221,7 @@ impl IndoorProgram {
             }) {
                 continue;
             }
-            let width = rng.random_range(0.95..1.55);
+            let width = super::architecture::doors::partition_width(&mut rng);
             let door =
                 rng.random_range(lo[along] + width * 0.5 + 0.30..hi[along] - width * 0.5 - 0.30);
             partitions.push(Partition {
@@ -226,7 +231,7 @@ impl IndoorProgram {
                 end: hi[along],
                 door_center: door,
                 door_width: width,
-                door_height: rng.random_range(2.08..2.35),
+                door_height: super::architecture::doors::passage_height(&mut rng),
                 arch_rise: 0.0,
                 door: None,
                 thickness: rng.random_range(0.10..0.18),
@@ -238,6 +243,7 @@ impl IndoorProgram {
                 },
                 mullion_pitch: rng.random_range(0.65..2.1),
                 transom_fraction: rng.random_bool(0.45).then(|| rng.random_range(0.35..0.80)),
+                door_overlight: None,
             });
             let mut mid_hi = hi;
             mid_hi[axis] = coordinate;
@@ -304,6 +310,12 @@ impl IndoorProgram {
         }
         program
     }
+    pub(super) fn zone_containing(&self, lo: Vec2, hi: Vec2) -> Option<&Zone> {
+        self.zones
+            .iter()
+            .find(|z| lo.cmpge(z.min).all() && hi.cmple(z.max).all())
+    }
+
     pub fn portal_clear(&self, lo: Vec3, hi: Vec3) -> bool {
         !self.partitions.iter().any(|p| {
             let (a, b) = p.approach();
@@ -335,8 +347,14 @@ impl IndoorProgram {
             court::FreeThrowMark::validate_set(scene, &self.free_throw_marks)?;
         }
         if scene.layout == IndoorLayout::Gymnasium {
+            let expected = court::VolleyballCourt::fit(scene.seed, scene.room_size).map(|mut c| {
+                if scene.generator_version < 349 {
+                    c.net_deployed = true;
+                }
+                c
+            });
             if self.volleyball.is_none()
-                || self.volleyball != court::VolleyballCourt::fit(scene.seed, scene.room_size)
+                || self.volleyball != expected
                 || self.zones.len() != 1
                 || !self.partitions.is_empty()
             {
@@ -450,6 +468,8 @@ impl IndoorProgram {
                 || p.arch_rise < 0.0
                 || p.arch_rise > 0.8
                 || p.door_height - p.arch_rise < 2.0
+                || p.door_overlight
+                    .is_some_and(|light| !light.valid_in(scene, p))
                 || !(0.0..=1.0).contains(&p.glazing_fraction)
             {
                 return Err("invalid partition or portal".into());

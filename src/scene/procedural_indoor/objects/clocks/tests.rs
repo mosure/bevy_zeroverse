@@ -183,8 +183,8 @@ fn digital_hour_format_wraps_midnight_noon_and_suppresses_leading_zeros() {
 #[test]
 fn thin_stamped_hands_fit_the_clock_from_room_93496() {
     use crate::scene::procedural_indoor::layout::{IndoorLayout, IndoorManifest};
-    let room =
-        IndoorManifest::generate_with_humans(93496, IndoorLayout::Mixed, 0.65, 3, 0.25).unwrap();
+    let room = IndoorManifest::initial_mixed_fixture(93496, 0.65, 3, 0.25).unwrap();
+    assert_eq!(room.layout, IndoorLayout::Showroom);
     let clock = room
         .objects
         .iter()

@@ -5,6 +5,7 @@ pub struct IndoorMotionPlugin;
 impl Plugin for IndoorMotionPlugin {
     fn build(&self, app: &mut App) {
         super::appearance::install(app);
+        super::super::humans::activity::runtime::install(app);
         app.init_resource::<crate::sample::CaptureFailure>()
             .add_systems(
                 Update,
@@ -17,23 +18,22 @@ impl Plugin for IndoorMotionPlugin {
             )
             .add_systems(
                 Update,
-                animate_lights
+                animate_carried
                     .after(crate::camera::update_camera_trajectory)
-                    .run_if(any_with_component::<AnimatedLight>),
+                    .run_if(any_with_component::<CarriedTransform>),
             );
     }
 }
 #[derive(Component)]
 pub(crate) struct AnimatedBounds;
-/// Direct emitters follow the same scene-local rigid delta as their mesh.
-/// This also handles lamps carried on a cart without reparenting annotation roots.
+/// A rider or emitter follows its carrier in scene coordinates, preserving its annotation root.
 #[derive(Component)]
-pub(crate) struct AnimatedLight {
+pub(crate) struct CarriedTransform {
     joint: Joint,
     rest: Transform,
     last: f32,
 }
-impl AnimatedLight {
+impl CarriedTransform {
     pub(crate) fn for_object(
         scene: &super::super::layout::IndoorManifest,
         id: usize,
@@ -52,16 +52,16 @@ impl AnimatedLight {
         })
     }
 }
-fn animate_lights(
+fn animate_carried(
     time: Res<crate::camera::Playback>,
-    mut lights: Query<(&mut AnimatedLight, &mut Transform)>,
+    mut carried: Query<(&mut CarriedTransform, &mut Transform)>,
 ) {
     let t = time.trajectory_progress();
-    for (mut light, mut tf) in &mut lights {
-        let amount = light.joint.amount(t);
-        if amount != light.last {
-            *tf = light.joint.transform(amount).mul_transform(light.rest);
-            light.last = amount;
+    for (mut part, mut tf) in &mut carried {
+        let amount = part.joint.amount(t);
+        if amount != part.last {
+            *tf = part.joint.transform(amount).mul_transform(part.rest);
+            part.last = amount;
         }
     }
 }
@@ -89,6 +89,9 @@ impl AnimatedPart {
             pivot: joint.pivot,
             frame: joint.frame,
             cloth_motion: joint.cloth_motion.filter(|law| law.applies(&key.1)),
+            hinged_panel: None,
+            slide_bounds: None,
+            washer_pocket: joint.washer_pocket,
             axis: joint.axis,
             angle: joint.angle,
             translation: joint.translation,
@@ -231,16 +234,27 @@ fn bounds(
             let Ok((tf, b)) = parts.get(*child) else {
                 continue;
             };
-            let center = tf.transform_point(b.center.into());
-            let matrix = Mat3::from_quat(tf.rotation) * Mat3::from_diagonal(tf.scale);
-            let h = Vec3::from(b.half_extents);
-            let extent =
-                matrix.x_axis.abs() * h.x + matrix.y_axis.abs() * h.y + matrix.z_axis.abs() * h.z;
+            let (center, extent) = if tf.rotation == Quat::IDENTITY && tf.scale == Vec3::ONE {
+                // Fixed panels and translating leaves retain their local half extents.
+                (
+                    Vec3::from(b.center) + tf.translation,
+                    Vec3::from(b.half_extents),
+                )
+            } else {
+                let matrix = Mat3::from_quat(tf.rotation) * Mat3::from_diagonal(tf.scale);
+                let h = Vec3::from(b.half_extents);
+                (
+                    tf.transform_point(b.center.into()),
+                    matrix.x_axis.abs() * h.x
+                        + matrix.y_axis.abs() * h.y
+                        + matrix.z_axis.abs() * h.z,
+                )
+            };
             lo = lo.min(center - extent);
             hi = hi.max(center + extent);
         }
         if lo.is_finite() && hi.is_finite() {
-            *bb = Aabb::from_min_max(lo, hi);
+            bb.set_if_neq(Aabb::from_min_max(lo, hi));
         }
     }
 }
@@ -248,6 +262,68 @@ fn bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enclosed_slides_preserve_the_parent_bounds_change_tick() {
+        let mut app = App::new();
+        app.add_systems(Update, bounds);
+        let shell = Aabb::from_min_max(-Vec3::ONE, Vec3::ONE);
+        let leaf = Aabb::from_min_max(Vec3::new(-0.2, -0.4, -0.02), Vec3::new(0.2, 0.4, 0.02));
+        let root = app
+            .world_mut()
+            .spawn((AnimatedBounds, Aabb::default()))
+            .id();
+        app.world_mut()
+            .spawn((ChildOf(root), Transform::IDENTITY, shell));
+        let panel = app
+            .world_mut()
+            .spawn((ChildOf(root), Transform::IDENTITY, leaf))
+            .id();
+        let change = |app: &App| {
+            app.world()
+                .entity(root)
+                .get_ref::<Aabb>()
+                .unwrap()
+                .last_changed()
+        };
+        app.update();
+        let rest_tick = change(&app);
+        for x in [0., 0.3, -0.6, -0.6, 0.] {
+            app.world_mut()
+                .get_mut::<Transform>(panel)
+                .unwrap()
+                .translation
+                .x = x;
+            app.update();
+            assert_eq!(*app.world().get::<Aabb>(root).unwrap(), shell);
+            assert_eq!(change(&app), rest_tick);
+        }
+        let outside = Transform::from_xyz(1.4, 0.7, -0.2)
+            .with_rotation(Quat::from_rotation_z(0.73))
+            .with_scale(Vec3::new(-1.2, 2.7, 0.5));
+        *app.world_mut().get_mut::<Transform>(panel).unwrap() = outside;
+        app.update();
+        let bound = app.world().get::<Aabb>(root).unwrap();
+        let mut lo = -Vec3::ONE;
+        let mut hi = Vec3::ONE;
+        for x in [-1., 1.] {
+            for y in [-1., 1.] {
+                for z in [-1., 1.] {
+                    let p = Vec3::from(leaf.center)
+                        + Vec3::from(leaf.half_extents) * Vec3::new(x, y, z);
+                    let p = outside.transform_point(p);
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        assert!(Vec3::from(bound.min()).abs_diff_eq(lo, 1e-6));
+        assert!(Vec3::from(bound.max()).abs_diff_eq(hi, 1e-6));
+        assert_ne!(change(&app), rest_tick);
+        app.world_mut().despawn(panel);
+        app.update();
+        assert_eq!(*app.world().get::<Aabb>(root).unwrap(), shell);
+    }
     #[test]
     fn playback_changes_real_mesh_transforms_bounds_and_preserves_correspondence() {
         use crate::camera::{Playback, PlaybackMode, TrajectorySampler, ZeroverseCamera};

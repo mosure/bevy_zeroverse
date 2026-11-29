@@ -133,7 +133,7 @@ impl BevyZeroverseConfig {
                 "architecture",
                 vec![],
                 Observed,
-                "uniform supported root profiles; conditional spatial programs",
+                "weighted whole-room programs and conditional activities",
                 "accepted primary geometry",
             ),
             (

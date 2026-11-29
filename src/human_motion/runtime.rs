@@ -474,10 +474,7 @@ async fn run_job(
                     Ok(actor) => outcome.actors.push(actor),
                     Err(reason) => {
                         if attempt + 1 < job.config.max_attempts {
-                            let mut retry = plan.clone();
-                            retry.request.seed =
-                                retry.request.seed.wrapping_add(0x9e3779b97f4a7c15);
-                            remaining.push(retry);
+                            remaining.push(plan.next_attempt());
                             continue;
                         }
                         if job.config.strict {

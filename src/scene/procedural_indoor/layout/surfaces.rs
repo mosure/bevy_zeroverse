@@ -1,5 +1,6 @@
 //! Seeded work-area transforms and mixed clustered/uniform surface proposals.
 //! All proposals still pass the same true-outline and peer-overlap checks.
+use super::super::objects::computers::displays::stock as monitor_stock;
 use super::*;
 mod desk_fans;
 mod workstations;
@@ -100,6 +101,18 @@ pub(crate) fn workspace_parameters(support: &IndoorObject) -> WorkspaceProgram {
 }
 
 impl IndoorManifest {
+    fn admit_monitor(
+        &mut self,
+        support: &IndoorObject,
+        mut o: IndoorObject,
+        portrait: bool,
+    ) -> bool {
+        if self.generator_version >= monitor_stock::VERSION {
+            monitor_stock::install(&mut o, portrait);
+        }
+        self.admit_supported_prop(support, o)
+    }
+
     /// Aim edge-mounted adjustable lamps toward a usable part of a worktop.
     /// Each heading still has to pass full support, peer and cable clearance.
     pub(super) fn orient_and_check_prop(
@@ -192,26 +205,25 @@ impl IndoorManifest {
                     // Portrait and broad displays reserve their true dimensions,
                     // including stand and tilt; there is no post-placement scale.
                     let portrait = rng.random_bool(0.17);
-                    let width = if portrait { width.min(0.36) } else { width };
-                    let height = if portrait {
-                        rng.random_range(0.44..0.60)
-                    } else {
-                        rng.random_range(0.33..0.49)
-                    };
-                    self.supported_prop(
-                        support,
-                        ObjectKind::Monitor,
-                        Vec3::new(
-                            x,
-                            0.,
-                            rear + rng.random_range(
-                                -p.monitor_depth_scatter_m..=p.monitor_depth_scatter_m,
-                            ),
-                        ),
-                        Vec3::new(width, height, rng.random_range(0.19..0.28)),
-                        p.workstation_heading + side * rng.random_range(0.08..0.25),
-                        &mut rng,
-                    );
+                    let (width, height) =
+                        if portrait && self.generator_version >= monitor_stock::VERSION {
+                            // The product sets the installed height before admission.
+                            (monitor_stock::portrait_width(width, rng.random()), 0.)
+                        } else if portrait {
+                            (width.min(0.36), rng.random_range(0.44..0.60))
+                        } else {
+                            (width, rng.random_range(0.33..0.49))
+                        };
+                    let z = rear
+                        + rng.random_range(-p.monitor_depth_scatter_m..=p.monitor_depth_scatter_m);
+                    let pos = support
+                        .transform()
+                        .transform_point(Vec3::new(x, support.size.y, z));
+                    let size = Vec3::new(width, height, rng.random_range(0.19..0.28));
+                    let yaw = p.workstation_heading + side * rng.random_range(0.08..0.25);
+                    let o =
+                        self.candidate(ObjectKind::Monitor, pos, size, support.yaw + yaw, &mut rng);
+                    self.admit_monitor(support, o, portrait);
                 }
             }
             if screen && (!monitor || docked) {

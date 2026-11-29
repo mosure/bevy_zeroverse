@@ -190,10 +190,11 @@ impl IndoorManifest {
                     o.solid
                         && !o.neighbor
                         && !moved.contains(&o.id)
-                        && seating::furniture_overlap(
+                        && seating::furniture_overlap_at(
                             o,
                             &rug,
                             seating::furniture_margin(o, &rug, 0.),
+                            self.generator_version,
                         )
                 }) {
                     continue;

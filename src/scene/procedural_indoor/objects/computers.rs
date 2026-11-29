@@ -7,6 +7,8 @@ mod palmrest;
 pub mod speakers;
 
 pub const LAPTOP_FAMILIES: u32 = 4;
+pub(crate) const CASE_VERSION: u32 = 346;
+const FITTED_CASE: u32 = 1 << 9;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LaptopProgram {
@@ -41,6 +43,18 @@ pub fn parameters(o: &IndoorObject) -> LaptopProgram {
     if o.variant & io::FITTED_IO != 0 {
         program.port_count += rng.random_range(0..3);
     }
+    if o.variant & FITTED_CASE != 0 {
+        // Active panels come in manufactured formats. The case, lid bezel,
+        // keyboard, hinge and palm rest retain their independent dimensions.
+        let format = super::super::domain::seed_unit(o.seed ^ u64::from_le_bytes(*b"PanelFmt"));
+        program.aspect_ratio = match format {
+            v if v < 0.40 => 16. / 9.,
+            v if v < 0.84 => 16. / 10.,
+            v if v < 0.96 => 3. / 2.,
+            v if v < 0.985 => 4. / 3.,
+            _ => 5. / 3.,
+        };
+    }
     program.keyboard_columns = super::keyboard::columns(
         o.size.x * program.keyboard_fraction,
         program.keyboard_columns as usize,
@@ -49,6 +63,11 @@ pub fn parameters(o: &IndoorObject) -> LaptopProgram {
     program
 }
 impl LaptopProgram {
+    /// Physical depth of the base, excluding the open lid's rear overhang.
+    pub fn chassis_depth_m(&self, o: &IndoorObject) -> f32 {
+        Deck::fit(o, self).depth
+    }
+
     /// Fitted device sockets, including the primary charge/dock receptacle.
     pub fn io_bank(&self, o: &IndoorObject) -> Option<io::Bank> {
         if o.kind != ObjectKind::Laptop || o.variant & io::FITTED_IO == 0 {
@@ -69,16 +88,47 @@ struct Deck {
     rear: f32,
 }
 
+/// Reserve the opened product before surface admission. The lid must cover the
+/// keyboard when closed. Hinge angle changes the reservation, not the case depth.
+pub(crate) fn install_case(o: &mut IndoorObject) {
+    o.variant |= FITTED_CASE;
+    let p = parameters(o);
+    let height = lid::product_height(o, &p);
+    let depth = closed_depth(o, height);
+    let (sin, cos) = (p.hinge_radians - FRAC_PI_2).sin_cos();
+    o.size.y = p.chassis_m + 0.008 + height * cos;
+    o.size.z = 0.014 + depth + height * sin.max(0.);
+}
+
+fn closed_depth(o: &IndoorObject, height: f32) -> f32 {
+    height
+        + super::super::domain::metric_quantile(
+            super::super::domain::seed_unit(o.seed ^ u64::from_le_bytes(*b"Lid2Deck")) as f32,
+            [0.002, 0.003, 0.008, 0.018, 0.028],
+        )
+}
+
 impl Deck {
     fn fit(o: &IndoorObject, p: &LaptopProgram) -> Self {
         let tilt = p.hinge_radians - FRAC_PI_2;
-        let height = (o.size.x / p.aspect_ratio)
+        let fitted = o.variant & FITTED_CASE != 0;
+        let nominal = if fitted {
+            lid::product_height(o, p)
+        } else {
+            o.size.x / p.aspect_ratio
+        };
+        let height = nominal
             .min((o.size.y - p.chassis_m - 0.008) / tilt.cos())
             .min((o.size.z - 0.114) / tilt.sin().max(0.001));
         let sweep = tilt.sin().max(0.) * height;
+        let depth = (o.size.z - sweep - 0.014).max(0.10);
         Self {
             height,
-            depth: (o.size.z - sweep - 0.014).max(0.10),
+            depth: if fitted {
+                depth.min(closed_depth(o, nominal))
+            } else {
+                depth
+            },
             rear: -o.size.z * 0.5 + sweep + 0.008,
         }
     }

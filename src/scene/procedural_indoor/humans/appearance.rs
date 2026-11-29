@@ -157,6 +157,8 @@ pub struct FaceProgram {
     pub brow_arch: f32,
     pub lip_tint: f32,
     pub stubble: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groom: Option<super::grooming::FacialGroom>,
     pub frame_metallic: f32,
     pub frame_color: [f32; 3],
 }
@@ -171,6 +173,7 @@ impl Default for FaceProgram {
             brow_thickness: 0.0045,
             brow_arch: 0.004,
             lip_tint: 0.5,
+            groom: None,
             stubble: 0.0,
             frame_metallic: 0.0,
             frame_color: [0.08, 0.07, 0.06],
@@ -196,6 +199,7 @@ impl FaceProgram {
             brow_thickness: rng.random_range(0.0026..0.0065),
             brow_arch: rng.random_range(0.0015..0.007),
             lip_tint: rng.random_range(0.1..0.85),
+            groom: None,
             stubble: if rng.random_bool(0.25) {
                 rng.random_range(0.25..0.9)
             } else {
@@ -208,6 +212,7 @@ impl FaceProgram {
             },
             frame_color: [frame.red, frame.green, frame.blue],
         };
+        face.groom = (face.stubble > 0.).then(|| super::grooming::FacialGroom::sample(seed));
         face.eyewear = Some(super::eyewear::EyewearProgram::sample(
             seed,
             face.frame_metallic,
@@ -329,6 +334,19 @@ impl Appearance {
             HumanSurface::Hair | HumanSurface::Brow => self
                 .hair
                 .map(|v| v * (1.0 - self.hair_grey * 0.65) + 0.56 * self.hair_grey),
+            HumanSurface::FacialHair if self.face.groom.is_some() => {
+                let groom = self.face.groom.unwrap();
+                let grey = self.hair_grey + (1. - self.hair_grey) * groom.silver;
+                let density = if groom.style == super::grooming::FacialHairStyle::Stubble {
+                    self.face.stubble * 0.72
+                } else {
+                    0.56 + self.face.stubble * 0.38
+                };
+                std::array::from_fn(|i| {
+                    let pigment = self.hair[i] * (1. - grey) + 0.63 * grey;
+                    skin[i] + (pigment - skin[i]) * density
+                })
+            }
             HumanSurface::FacialHair => std::array::from_fn(|i| {
                 skin[i] * (1.0 - self.face.stubble * 0.65) + self.hair[i] * self.face.stubble * 0.65
             }),

@@ -106,10 +106,12 @@ fn mixed_fitness_preserves_clear_floor_at_the_exit_of_each_moving_belt() {
 }
 
 #[test]
-fn cycling_classes_face_an_admitted_instructor_share_a_fleet_and_leave_an_aisle() {
+fn cycling_classes_fit_coherent_stock_and_mixed_activity_bays_around_a_clear_aisle() {
     let mut directions = BTreeSet::new();
     let mut capacities = BTreeSet::new();
     let mut headings = BTreeSet::new();
+    let (mut shared, mut mixed_stock, mut mixed_frames, mut circuits) = (0, 0, 0, 0);
+    let mut forms = BTreeSet::new();
     for seed in 54300..54332 {
         let density = [0., 0.65, 1.][(seed % 3) as usize];
         let s = IndoorManifest::generate_with_humans(
@@ -143,10 +145,16 @@ fn cycling_classes_face_an_admitted_instructor_share_a_fleet_and_leave_an_aisle(
             .map(|&id| &s.objects[id])
             .filter(|o| o.kind == ObjectKind::StationaryBike)
             .collect();
-        assert_eq!(bikes.len(), p.accepted_capacity);
+        assert!(bikes.len() >= 2);
+        circuits += usize::from(bikes.len() < p.accepted_capacity);
+        mixed_frames += usize::from(bikes.iter().any(|o| o.variant != bikes[0].variant));
+        let mut stock = std::collections::BTreeMap::new();
         for o in bikes {
-            assert_eq!(o.size.xz(), coach.size.xz());
-            assert_eq!(o.finish_seed, coach.finish_seed);
+            forms.insert(o.variant);
+            let dimensions = (o.variant, o.size.xz());
+            if let Some(prior) = stock.insert(o.finish_seed.unwrap(), dimensions) {
+                assert_eq!(prior, dimensions);
+            }
             if o.id == coach.id {
                 continue;
             }
@@ -154,6 +162,8 @@ fn cycling_classes_face_an_admitted_instructor_share_a_fleet_and_leave_an_aisle(
             assert!(to_coach.dot(Vec2::new(o.yaw.sin(), o.yaw.cos())) > 0.55);
             headings.insert((o.yaw * 50.).round() as i32);
         }
+        mixed_stock += usize::from(stock.len() == 2);
+        shared += usize::from(stock.len() == 1);
         if seed == 54300 {
             let mut invalid = s.clone();
             invalid.assembly_diagnostics.programs[0].focus.x += 1.;
@@ -165,6 +175,10 @@ fn cycling_classes_face_an_admitted_instructor_share_a_fleet_and_leave_an_aisle(
     }
     assert_eq!(directions.len(), 2);
     assert!(capacities.len() > 5 && headings.len() > 16);
+    assert_eq!(forms, BTreeSet::from([3, 4, 5]));
+    assert!(mixed_stock > 2 && shared > 2 && (2..30).contains(&circuits));
+    assert!(mixed_frames > 2);
+    println!("32 cycling studios, {mixed_stock} with two lots, {mixed_frames} with two frame types, {circuits} with a mat or bench bay");
 }
 
 #[test]

@@ -12,6 +12,7 @@ pub(crate) fn mount_offset(o: &IndoorObject) -> Option<f32> {
         | ObjectKind::WallShelf
         | ObjectKind::NoticeBoard
         | ObjectKind::WallSconce
+        | ObjectKind::HandwashBasin
         | ObjectKind::DrinkingFountain
         | ObjectKind::BasketballGoal
         | ObjectKind::FirePullStation
@@ -40,6 +41,7 @@ pub(crate) fn mount_offset(o: &IndoorObject) -> Option<f32> {
 }
 
 mod fixtures;
+pub(crate) mod plate;
 mod receptacles;
 pub mod switches;
 pub(crate) use super::electrical::installed_variant;

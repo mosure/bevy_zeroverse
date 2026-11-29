@@ -7,6 +7,7 @@ mod fixtures;
 pub(super) mod legacy;
 #[cfg(test)]
 mod tests;
+pub(crate) mod till;
 
 pub(crate) const VERSION: u32 = 291;
 const APPAREL_SELF_CHECKOUT: u32 = 0x514;
@@ -206,7 +207,7 @@ impl CheckoutStation {
     }
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, d: CheckoutStation) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, d: CheckoutStation, version: u32) {
     let s = o.size;
     let [(cx, core), (wx, work)] = d.bays(s.x);
     let top = d.worktop_height_m;
@@ -227,7 +228,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, d: CheckoutStation) {
             fixtures::bag_holder(a, wx, work, h, s.z);
         }
     } else {
-        fixtures::cabinet(a, o, d, &mut cuts);
+        fixtures::cabinet(a, o, d, &mut cuts, version);
         let deck = if d.form == CheckoutForm::ConveyorLane {
             Surface::Rubber
         } else {

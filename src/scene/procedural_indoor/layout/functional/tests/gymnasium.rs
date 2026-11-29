@@ -139,8 +139,13 @@ fn gymnasium_courts_replay_across_densities_and_reserve_real_clearance() {
 
 #[test]
 fn gymnasium_rejects_a_displaced_net_and_an_obstruction_on_its_court() {
-    let mut s =
-        IndoorManifest::generate_with_humans(58101, IndoorLayout::Gymnasium, 0.65, 0, 0.).unwrap();
+    let mut s = (58101..58141)
+        .map(|seed| {
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Gymnasium, 0.65, 0, 0.)
+                .unwrap()
+        })
+        .find(|s| s.program.as_ref().unwrap().volleyball.unwrap().net_deployed)
+        .unwrap();
     s.validate_public_programs().unwrap();
     let index = s
         .objects

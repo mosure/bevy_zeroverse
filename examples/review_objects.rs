@@ -88,10 +88,8 @@ fn install(
     }
     for (i, o) in batch.objects.iter().enumerate() {
         objects::spawn_object(o, root, &mut commands, &mut meshes, &materials.0);
-        let wall_equipment = matches!(
-            o.kind,
-            ObjectKind::BasketballGoal | ObjectKind::DrinkingFountain
-        );
+        let wall_equipment = o.kind == ObjectKind::BasketballGoal
+            || objects::public::plumbing_mount_height(o).is_some();
         if matches!(o.kind, ObjectKind::ExitSign | ObjectKind::WallSconce)
             || (wall_equipment && !batch.rear)
         {
@@ -324,8 +322,8 @@ fn main() -> Result<()> {
                     audit::check(&o, &objects::build_object(&o)).unwrap();
                 }
                 o.position = Vec3::X * i as f32 * 8.;
-                if o.kind == ObjectKind::DrinkingFountain {
-                    o.position.y = objects::public::fountain::mount_height_m(o.seed);
+                if let Some(height) = objects::public::plumbing_mount_height(&o) {
+                    o.position.y = height;
                 }
                 if o.kind == ObjectKind::BasketballGoal {
                     let goal = objects::public::basketball::BasketballGoal::for_object(&o);

@@ -400,11 +400,12 @@ pub fn initialize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (indoor_seed=None, rgb_artifact_eligible_cameras_by_timestep=None))]
+#[pyo3(signature = (indoor_seed=None, rgb_artifact_eligible_cameras_by_timestep=None, camera_extents=None))]
 pub fn next(
     py: Python<'_>,
     indoor_seed: Option<u64>,
     rgb_artifact_eligible_cameras_by_timestep: Option<Vec<Vec<usize>>>,
+    camera_extents: Option<Vec<(u32, u32)>>,
 ) -> PyResult<Sample> {
     if indoor_seed.is_some() && !INDOOR_INITIALIZED.load(Ordering::Acquire) {
         return Err(PyRuntimeError::new_err(
@@ -422,6 +423,17 @@ pub fn next(
         channels::app_frame_sender()
             .send(channels::AppFrameRequest {
                 indoor_seed,
+                planned_camera_extents: Vec::new(),
+                camera_extents: camera_extents.map(|bank| {
+                    bank.into_iter()
+                        .map(
+                            |(width, height)| bevy_zeroverse::camera::formats::CameraExtent {
+                                width,
+                                height,
+                            },
+                        )
+                        .collect()
+                }),
                 rgb_artifact_eligible_cameras_by_timestep,
                 ..Default::default()
             })

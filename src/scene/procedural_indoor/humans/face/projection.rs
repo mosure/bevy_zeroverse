@@ -30,6 +30,12 @@ impl Topology {
             .collect();
         Self { sources, quads }
     }
+    pub(super) fn rest_points<'a>(
+        &'a self,
+        vertices: &'a [Vec3],
+    ) -> impl Iterator<Item = Vec3> + 'a {
+        self.sources.iter().map(|&i| vertices[i])
+    }
     pub(in super::super) fn project(
         &self,
         posed: &[Vec3],

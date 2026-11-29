@@ -419,7 +419,9 @@ from the bezel. `display_case_edge_bevel_m` measures the outer edge bevel, and
 `display_rear_shoulder_fraction` records how much of the ledge slopes toward the rear mount.
 Desktop stands connect through an underside socket or a rear standoff. Rear uprights
 fit between the tilted case and the back of the reserved desktop footprint.
-Shallow desktop reservations limit screen curvature before fitting the tilt.
+Shallow desktop reservations limit screen curvature before fitting the tilt. If a fitted
+monitor is resized into a shorter space, its adjustable stand lowers enough to keep
+the tilted glass inside the reserved height.
 
 `display_case_finish_process` and `display_case_tone` count each installed display housing
 once, including timber cases. Polymer cases carry a fine molded grain. Metal cases can
@@ -430,9 +432,16 @@ tower, printer and thermostat housings. Material seed and detail control their r
 
 Face-up phones report their camera mount (bezel, display punch or sensor pill),
 its horizontal position and width. Face-down phones report the optical cluster
-and flash location. `phone_individual_lens_radius_m` counts each installed rear
-lens once. `phone_display_state` counts visible sleeping, clock-only
-and active displays. `screen_luminance` records zero for a sleeping phone.
+and flash location. The six rear layouts are a corner plate, horizontal bar,
+round or oval surround, vertical pill, individual rings, and a diagonal pair.
+`phone_rear_optics_x_fraction` and `phone_rear_optics_z_fraction` locate the
+mean of the visible optical centers in handset widths and lengths from the
+center of the back. Negative X is left and negative Z is toward the top in a
+portrait rear view. A horizontal bar can span the phone while its lenses sit
+near one end. `phone_folded_telephoto_window` records a rectangular aperture.
+`phone_individual_lens_radius_m` reports the outer collar radius per lens
+(the bounding radius for a rectangular window). `phone_display_state` counts
+visible sleeping, clock-only and active displays. `screen_luminance` records zero for a sleeping phone.
 Sleeping and clock-only phones are excluded from handset application-layout counts.
 
 Wall clocks share a seeded local time consistent with the room's sampled daytime

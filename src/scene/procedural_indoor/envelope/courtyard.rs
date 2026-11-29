@@ -190,14 +190,27 @@ impl CourtyardRoof {
 
     /// Physical roof hit from inside the court, including grazing views of the
     /// aperture reveal. The scene's finite sky mesh closes the open directions.
-    pub(super) fn ray_hit(&self, size: Vec3, origin: Vec3, ray: Vec3) -> Option<f32> {
-        let mut closest = f32::INFINITY;
+    pub(super) fn ray_hit_before(
+        &self,
+        size: Vec3,
+        origin: Vec3,
+        ray: Vec3,
+        limit: f32,
+    ) -> Option<f32> {
+        let top = size.y + self.slab_m;
+        if (origin.y < size.y && ray.y <= 0.) || (origin.y > top && ray.y >= 0.) {
+            return None;
+        }
+        let mut closest = limit;
         if ray.y.abs() > 1e-8 {
-            for y in [size.y, size.y + self.slab_m] {
+            for y in [size.y, top] {
                 let t = (y - origin.y) / ray.y;
+                if !(t > 1e-5 && t < closest) {
+                    continue;
+                }
                 let at = (origin + ray * t).xz();
-                if t > 1e-5 && at.abs().cmple(size.xz() * 0.5).all() && !self.contains(at) {
-                    closest = closest.min(t);
+                if at.abs().cmple(size.xz() * 0.5).all() && !self.contains(at) {
+                    closest = t;
                 }
             }
         }
@@ -208,16 +221,18 @@ impl CourtyardRoof {
             }
             for edge in [self.min[axis], self.max[axis]] {
                 let t = (edge - origin.xz()[axis]) / d;
+                if !(t > 1e-5 && t < closest) {
+                    continue;
+                }
                 let at = origin + ray * t;
-                if t > 1e-5
-                    && (size.y..=size.y + self.slab_m).contains(&at.y)
+                if (size.y..=top).contains(&at.y)
                     && (self.min[1 - axis]..=self.max[1 - axis]).contains(&at.xz()[1 - axis])
                 {
-                    closest = closest.min(t);
+                    closest = t;
                 }
             }
         }
-        closest.is_finite().then_some(closest)
+        (closest < limit).then_some(closest)
     }
 
     pub(crate) fn build(&self, a: &mut Assembly, size: Vec3) {
@@ -301,15 +316,21 @@ mod tests {
                 (covered, Vec3::Y),
                 (sky, (lip - sky).normalize()),
                 (covered.with_y(size.y + 2.), Vec3::NEG_Y),
+                (lip.with_x(roof.max.x - 0.4), Vec3::X),
+                (sky, Vec3::NEG_Y),
+                (covered.with_y(size.y + 2.), Vec3::Y),
+                (covered.with_y(size.y - 0.001), Vec3::X),
             ] {
                 let mesh = tris
                     .iter()
                     .filter_map(|&t| ray_triangle(eye, ray, t))
                     .min_by(f32::total_cmp);
-                let hit = roof.ray_hit(size, eye, ray);
+                let hit = roof.ray_hit_before(size, eye, ray, f32::INFINITY);
                 assert_eq!(mesh.is_some(), hit.is_some());
                 if let Some(d) = hit {
                     assert!((d - mesh.unwrap()).abs() < 2e-5);
+                    assert_eq!(roof.ray_hit_before(size, eye, ray, d), None);
+                    assert_eq!(roof.ray_hit_before(size, eye, ray, d.next_up()), Some(d));
                 }
             }
             let factors = roof.daylight_factors(size, Vec3::Y);

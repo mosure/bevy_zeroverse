@@ -164,13 +164,26 @@ impl CaptureSpec {
             .checked_mul(config.playback_steps as usize)
             .context("view count overflow")?;
         ensure!(views <= 4096, "capture exceeds 4096 views per room");
-        let row_pixels = (config.width as usize).div_ceil(16) * 16;
-        let view_bytes = (plan.copied.len() as u64)
-            .checked_mul(config.height as u64)
-            .and_then(|n| n.checked_mul(row_pixels as u64 * 16))
-            .context("capture byte count overflow")?;
-        let room_bytes = view_bytes
-            .checked_mul(views as u64)
+        let formats = config
+            .indoor_camera
+            .as_deref()
+            .map(procedural_indoor::cameras::CameraSettings::parse)
+            .transpose()
+            .map_err(anyhow::Error::msg)?
+            .and_then(|settings| settings.formats);
+        let legacy = CameraExtent {
+            width: config.width as u32,
+            height: config.height as u32,
+        };
+        let per_step = match &formats {
+            Some(policy) => policy
+                .max_plane_bytes(config.num_cameras)
+                .map_err(anyhow::Error::msg)?,
+            None => legacy.plane_bytes() * config.num_cameras as u64,
+        };
+        let room_bytes = per_step
+            .checked_mul(config.playback_steps as u64)
+            .and_then(|v| v.checked_mul(plan.copied.len() as u64))
             .context("capture byte count overflow")?;
         // Seed belongs to a request, not the immutable session policy.
         let mut identity = self.clone();
@@ -180,10 +193,7 @@ impl CaptureSpec {
             spec: self,
             plan,
             views,
-            #[cfg(all(feature = "cuda_ipc", target_os = "linux"))]
-            row_pixels,
-            #[cfg(all(feature = "cuda_ipc", target_os = "linux"))]
-            view_bytes,
+            formats,
             room_bytes,
             fingerprint,
         })
@@ -196,16 +206,64 @@ pub struct ResolvedCaptureSpec {
     pub(crate) spec: CaptureSpec,
     pub(crate) plan: AttachmentPlan,
     pub(crate) views: usize,
-    #[cfg(all(feature = "cuda_ipc", target_os = "linux"))]
-    pub(crate) row_pixels: usize,
-    #[cfg(all(feature = "cuda_ipc", target_os = "linux"))]
-    pub(crate) view_bytes: u64,
+    pub(crate) formats: Option<CameraFormatPolicy>,
     pub(crate) room_bytes: u64,
     pub(crate) fingerprint: String,
 }
 impl ResolvedCaptureSpec {
     pub fn scene(&self) -> &BevyZeroverseConfig {
         &self.spec.scene
+    }
+    pub(super) fn check_extent_budget(&self, extents: &[CameraExtent]) -> Result<()> {
+        let bytes = extents.iter().map(|e| e.plane_bytes()).sum::<u64>()
+            * self.scene().playback_steps as u64
+            * self.plan.copied.len() as u64;
+        ensure!(
+            bytes <= self.room_bytes,
+            "requested camera extents exceed the registered capture budget"
+        );
+        Ok(())
+    }
+    pub(super) fn validate_request(
+        &self,
+        request: &bevy_zeroverse_capture::request::CaptureRequest,
+    ) -> Result<()> {
+        request
+            .validate(
+                self.scene().num_cameras,
+                self.scene().playback_steps as usize,
+            )
+            .map_err(anyhow::Error::msg)?;
+        if let Some(bank) = &request.camera_extents {
+            self.check_extent_budget(bank)?;
+        }
+        Ok(())
+    }
+    /// Ordered native output extents for the admitted logical cameras.
+    pub fn camera_extents(
+        &self,
+        seed: u64,
+        exact: Option<&[CameraExtent]>,
+    ) -> Result<Vec<CameraExtent>> {
+        let count = self.scene().num_cameras;
+        match (exact, &self.formats) {
+            (Some(bank), _) => {
+                ensure!(bank.len() == count, "camera extent count mismatch");
+                for e in bank {
+                    e.validate().map_err(anyhow::Error::msg)?;
+                }
+                self.check_extent_budget(bank)?;
+                Ok(bank.to_vec())
+            }
+            (None, Some(policy)) => policy.resolve(seed, count).map_err(anyhow::Error::msg),
+            (None, None) => Ok(vec![
+                CameraExtent {
+                    width: self.scene().width as u32,
+                    height: self.scene().height as u32
+                };
+                count
+            ]),
+        }
     }
     pub fn attachments(&self) -> &AttachmentPlan {
         &self.plan
@@ -216,6 +274,8 @@ impl ResolvedCaptureSpec {
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
+    /// Registered capture capacity, including row padding and all timesteps.
+    /// Sampled rooms can use less; `GpuCaptureTimings::captured_storage_bytes` reports actual use.
     pub fn captured_room_bytes(&self) -> u64 {
         self.room_bytes
     }
@@ -420,6 +480,50 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn format_budget_charges_real_pairs_and_rejects_oversize_requests() {
+        let mut config = scene();
+        config.num_cameras = 2;
+        config.playback_steps = 2;
+        config.indoor_camera=Some(r#"{"formats":{"mode":"weighted","choices":[{"width":33,"height":17,"weight":2},{"width":17,"height":33,"weight":1}]}}"#.into());
+        let spec = CaptureSpec::from_scene(config).resolve().unwrap();
+        let choices = [
+            CameraExtent {
+                width: 33,
+                height: 17,
+            },
+            CameraExtent {
+                width: 17,
+                height: 33,
+            },
+        ];
+        let largest = choices.iter().map(|e| e.plane_bytes()).max().unwrap();
+        assert_eq!(
+            spec.captured_room_bytes(),
+            largest * 4 * spec.plan.copied.len() as u64
+        );
+        assert!(
+            spec.camera_extents(12, None)
+                .unwrap()
+                .iter()
+                .all(|e| choices.contains(e))
+        );
+        assert_eq!(spec.camera_extents(12, Some(&choices)).unwrap(), choices);
+        assert!(spec.camera_extents(12, Some(&choices[..1])).is_err());
+        assert!(
+            spec.camera_extents(
+                12,
+                Some(
+                    &[CameraExtent {
+                        width: 512,
+                        height: 512
+                    }; 2]
+                )
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn policy_identity_includes_color_but_not_request_seed() {
         let mut config = scene();

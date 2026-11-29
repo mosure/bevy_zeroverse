@@ -55,7 +55,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::DrawerUnit => return drawers::build(a, o, version),
         ObjectKind::BaseboardHeater => return heater::build(a, o, version),
-        ObjectKind::Bench => return bench::build(a, o),
+        ObjectKind::Bench => return bench::build(a, o, version),
         ObjectKind::MobileCart => return cart::build(a, o, version),
         ObjectKind::RoomDivider => return divider::build(a, o),
         _ => {}

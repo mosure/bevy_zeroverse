@@ -14,7 +14,10 @@ pub struct OperationCycle {
 impl OperationCycle {
     pub(super) fn sample(joint: &Joint, fraction: f32) -> Option<Self> {
         let operates = match joint.kind {
-            MotionKind::TeachingBoard | MotionKind::Cabinet | MotionKind::Appliance => true,
+            MotionKind::WindowSash
+            | MotionKind::TeachingBoard
+            | MotionKind::Cabinet
+            | MotionKind::Appliance => true,
             // Synchronized sliding leaves share a cycle; revolving wings keep their direction.
             MotionKind::Door => !joint.coupled || joint.angle.abs() < 1e-6,
             // A hinged laptop lid and a loose tabletop object both report as a prop.

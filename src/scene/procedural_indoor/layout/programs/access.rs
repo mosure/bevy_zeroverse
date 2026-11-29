@@ -1,9 +1,45 @@
 //! Standing/browsing space belongs to placement only. Rays and cameras see the actual millwork.
 use super::*;
-use crate::scene::procedural_indoor::footprint::Footprint;
+use crate::scene::procedural_indoor::footprint::{oriented_bounds, Footprint};
 use crate::scene::procedural_indoor::objects::public::furnishing::lectern;
 
-fn area(o: &IndoorObject) -> Option<(Vec3, Vec3)> {
+#[derive(Clone, Copy)]
+pub(in crate::scene::procedural_indoor::layout) struct StandingSpace {
+    position: Vec3,
+    pub size: Vec3,
+    yaw: f32,
+    pub footprint: Footprint,
+}
+
+impl StandingSpace {
+    pub fn bounds(self) -> (Vec3, Vec3) {
+        oriented_bounds(self.position, self.size, self.yaw)
+    }
+
+    fn blocked_by(&self, fixture: &IndoorObject, other: &IndoorObject) -> bool {
+        if !other.solid
+            || other.support.is_some()
+            || other.position.y + other.size.y <= self.position.y + 0.03
+            || other.position.y >= self.position.y + self.size.y
+        {
+            return false;
+        }
+        if fixture.kind == ObjectKind::ReceptionDesk
+            && other.kind == ObjectKind::Chair
+            && other.interaction_target == Some(fixture.id)
+        {
+            let offset = other.position - fixture.position;
+            if offset.dot(fixture.transform().rotation * Vec3::Z) < -fixture.size.z * 0.5 {
+                return false;
+            }
+        }
+        self.footprint.overlaps(Footprint::object(other), 0.)
+    }
+}
+
+pub(in crate::scene::procedural_indoor::layout) fn envelope(
+    o: &IndoorObject,
+) -> Option<StandingSpace> {
     let (side, front, rear) = match o.kind {
         ObjectKind::Lectern if lectern::installed(o) => (
             ((0.70 - o.size.x) * 0.5).max(0.06),
@@ -11,6 +47,7 @@ fn area(o: &IndoorObject) -> Option<(Vec3, Vec3)> {
             0.,
         ),
         ObjectKind::DrinkingFountain => (0.075, 0.77, 0.),
+        ObjectKind::HandwashBasin => (0.08, 0.80, 0.),
         ObjectKind::WaterCooler => (
             0.075,
             crate::scene::procedural_indoor::objects::public::cooler::approach_m(o.seed),
@@ -54,58 +91,94 @@ fn area(o: &IndoorObject) -> Option<(Vec3, Vec3)> {
     } else {
         o.transform().transform_point(Vec3::Z * shift)
     };
-    let center = if o.kind == ObjectKind::DrinkingFountain {
-        center
-            - Vec3::Y
-                * crate::scene::procedural_indoor::objects::public::fountain::mount_height_m(o.seed)
+    let center = if let Some(height) =
+        crate::scene::procedural_indoor::objects::public::plumbing_mount_height(o)
+    {
+        center - Vec3::Y * height
     } else {
         center
     };
-    Some((center, size))
-}
-
-pub(in crate::scene::procedural_indoor::layout) fn envelope(
-    o: &IndoorObject,
-) -> Option<IndoorObject> {
-    let (position, size) = area(o)?;
-    Some(IndoorObject {
-        position,
+    Some(StandingSpace {
+        position: center,
         size,
-        ..o.clone()
+        yaw: o.yaw,
+        footprint: Footprint::oriented(center.xz(), size.xz(), o.yaw),
     })
 }
 
 /// A later aisle or door approach must leave the working face of an installed fixture usable.
 pub(in crate::scene::procedural_indoor::layout) fn bounds(o: &IndoorObject) -> (Vec3, Vec3) {
-    envelope(o).as_ref().unwrap_or(o).bounds()
+    envelope(o).map_or_else(|| o.bounds(), StandingSpace::bounds)
 }
 
+/// The candidate approaches each existing furnishing with the same standing space.
+pub(in crate::scene::procedural_indoor::layout) fn blocks_with_approach(
+    a: &IndoorObject,
+    approach: Option<&StandingSpace>,
+    b: &IndoorObject,
+) -> bool {
+    approach.is_some_and(|space| space.blocked_by(a, b))
+        || (a.solid
+            && a.support.is_none()
+            && envelope(b).is_some_and(|space| space.blocked_by(b, a)))
+}
+
+#[cfg(test)]
 pub(in crate::scene::procedural_indoor::layout) fn blocks(
     a: &IndoorObject,
     b: &IndoorObject,
 ) -> bool {
-    fn one(fixture: &IndoorObject, other: &IndoorObject) -> bool {
-        let Some((center, size)) = area(fixture) else {
-            return false;
-        };
-        if !other.solid
-            || other.support.is_some()
-            || other.position.y + other.size.y <= center.y + 0.03
-            || other.position.y >= center.y + size.y
-        {
-            return false;
-        }
-        if fixture.kind == ObjectKind::ReceptionDesk
-            && other.kind == ObjectKind::Chair
-            && other.interaction_target == Some(fixture.id)
-        {
-            let offset = other.position - fixture.position;
-            if offset.dot(fixture.transform().rotation * Vec3::Z) < -fixture.size.z * 0.5 {
-                return false;
+    blocks_with_approach(a, envelope(a).as_ref(), b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::procedural_indoor::objects::audit;
+
+    #[test]
+    fn standing_space_matches_the_materialized_approach_for_rotations_and_contacts() {
+        for seed in 0..48 {
+            for kind in [
+                ObjectKind::Workbench,
+                ObjectKind::ReceptionDesk,
+                ObjectKind::ArtistEasel,
+                ObjectKind::HandwashBasin,
+                ObjectKind::LibraryStack,
+            ] {
+                let mut fixture = audit::fixture(kind, seed);
+                fixture.yaw = seed as f32 * 0.37;
+                fixture.position = Vec3::new(-2.1, 0.49, 3.7);
+                let zone = envelope(&fixture).unwrap();
+                let legacy = IndoorObject {
+                    position: zone.position,
+                    size: zone.size,
+                    ..fixture.clone()
+                };
+                assert_eq!(zone.bounds(), legacy.bounds());
+                let mut blocker = audit::fixture(ObjectKind::Chair, seed);
+                for (offset, supported) in [
+                    (Vec3::ZERO, false),
+                    (Vec3::Z * 0.4, false),
+                    (Vec3::Z * 1.9, false),
+                    (Vec3::Y * 2.6, false),
+                    (Vec3::Y * -2., false),
+                    (Vec3::ZERO, true),
+                ] {
+                    blocker.position = fixture.transform().transform_point(offset);
+                    blocker.support = supported.then_some(fixture.id);
+                    let reference = blocker.solid
+                        && !supported
+                        && blocker.position.y + blocker.size.y > legacy.position.y + 0.03
+                        && blocker.position.y < legacy.position.y + legacy.size.y
+                        && Footprint::object(&legacy).overlaps(Footprint::object(&blocker), 0.);
+                    assert_eq!(
+                        blocks_with_approach(&fixture, Some(&zone), &blocker),
+                        reference
+                    );
+                    assert_eq!(blocks_with_approach(&blocker, None, &fixture), reference);
+                }
             }
         }
-        Footprint::oriented(center.xz(), size.xz(), fixture.yaw)
-            .overlaps(Footprint::object(other), 0.)
     }
-    one(a, b) || one(b, a)
 }

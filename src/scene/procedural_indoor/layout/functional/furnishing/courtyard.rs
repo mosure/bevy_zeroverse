@@ -1,9 +1,11 @@
 //! An entrance walk goes through a real bay of the colonnade. Plant groups
 //! and outdoor seats fit around that walk and the individual column bases.
 use super::*;
+mod dining;
 use crate::scene::procedural_indoor::{
     envelope::courtyard::CourtyardRoof, objects::services::bench, plants,
 };
+pub(in crate::scene::procedural_indoor::layout::functional) use dining::seating_valid;
 
 pub(in crate::scene::procedural_indoor::layout::functional) fn routes(
     s: &IndoorManifest,
@@ -47,6 +49,7 @@ impl IndoorManifest {
     pub(super) fn furnish_courtyard(&mut self) {
         let roof = self.envelope.as_ref().unwrap().courtyard.unwrap();
         let mut rng = stream(self.seed, u64::from_le_bytes(*b"CourtFit"));
+        let structure = PlacementStructure::new();
         let half = self.room_size.xz() * 0.5;
         let opening = roof.max - roof.min;
         let center = (roof.min + roof.max) * 0.5;
@@ -97,11 +100,13 @@ impl IndoorManifest {
                     size,
                     yaw: bed_rng.random_range(-PI..PI),
                 };
-                if let Some(id) = self.public_fit_with(0, proposal, &mut bed_rng, |o| {
-                    o.variant = variant;
-                    let (lo, hi) = o.bounds();
-                    lo.xz().cmpge(roof.min).all() && hi.xz().cmple(roof.max).all()
-                }) {
+                if let Some(id) =
+                    self.public_fit_with_structure(0, proposal, &mut bed_rng, &structure, |o| {
+                        o.variant = variant;
+                        let (lo, hi) = o.bounds();
+                        lo.xz().cmpge(roof.min).all() && hi.xz().cmple(roof.max).all()
+                    })
+                {
                     planted.push(self.objects[id].position.xz());
                     self.assembly_diagnostics.programs[0].required[0] = ObjectKind::PlantingBed;
                     break;
@@ -147,10 +152,12 @@ impl IndoorManifest {
                         size,
                         yaw,
                     };
-                    if let Some(id) = self.public_fit_with(0, proposal, &mut rng, |o| {
-                        o.variant = species;
-                        true
-                    }) {
+                    if let Some(id) =
+                        self.public_fit_with_structure(0, proposal, &mut rng, &structure, |o| {
+                            o.variant = species;
+                            true
+                        })
+                    {
                         let pos = self.objects[id].position.xz();
                         planted.push(pos);
                         anchor.get_or_insert(pos);
@@ -175,17 +182,20 @@ impl IndoorManifest {
                     size: plants::sample_size(13, false, &mut rng),
                     yaw: rng.random_range(-PI..PI),
                 };
-                if let Some(id) = self.public_fit_with(0, proposal, &mut rng, |o| {
-                    o.variant = 13;
-                    true
-                }) {
+                if let Some(id) =
+                    self.public_fit_with_structure(0, proposal, &mut rng, &structure, |o| {
+                        o.variant = 13;
+                        true
+                    })
+                {
                     planted.push(self.objects[id].position.xz());
                     break;
                 }
             }
         }
         let eased = |r: &mut ChaCha8Rng| r.random_range(0.12..0.88);
-        for _ in 0..stations {
+        let dining_seats = self.courtyard_dining(roof, stations, &structure);
+        for _ in dining_seats..stations {
             let size = Vec3::new(
                 rng.random_range(1.08..2.58),
                 rng.random_range(0.62..1.02),
@@ -215,7 +225,7 @@ impl IndoorManifest {
                     yaw,
                 };
                 if self
-                    .public_fit_with(0, proposal, &mut rng, |o| {
+                    .public_fit_with_structure(0, proposal, &mut rng, &structure, |o| {
                         o.variant = bench::OUTDOOR;
                         bench::fit_height(o);
                         true
@@ -231,3 +241,6 @@ impl IndoorManifest {
         p.accepted_capacity = p.realized_capacity(&self.objects);
     }
 }
+
+#[cfg(test)]
+mod qualification;

@@ -128,7 +128,7 @@ pub(super) fn update(input: Inputs, mut readiness: ResMut<CaptureReadiness>) {
         && input
             .indoor
             .as_ref()
-            .is_some_and(|s| s.indoor_motion.is_some())
+            .is_some_and(|s| s.indoor_motion.is_some() || !s.supported_activities.is_empty())
     {
         input.failure.0 =
             Some("O-voxel requires static geometry; regenerate with indoor_motion disabled".into());

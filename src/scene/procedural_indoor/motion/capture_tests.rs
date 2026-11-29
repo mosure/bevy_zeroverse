@@ -14,12 +14,20 @@ use crate::{
 use bevy::prelude::*;
 use std::time::{Duration, Instant};
 
+mod chairs;
+mod checkout;
 mod desk_fan;
+mod elevator;
+mod laundry;
+mod locker;
+mod office_lights;
+mod washer;
 
 // The native headless sampler has one process-wide output channel.
-pub(super) static SAMPLER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(in crate::scene::procedural_indoor) static SAMPLER: std::sync::Mutex<()> =
+    std::sync::Mutex::new(());
 
-pub(super) fn load(cfg: BevyZeroverseConfig) -> (App, IndoorManifest) {
+pub(in crate::scene::procedural_indoor) fn load(cfg: BevyZeroverseConfig) -> (App, IndoorManifest) {
     setup_globals(None);
     let mut app = create_app(None, Some(cfg), false);
     app.finish();
@@ -50,7 +58,7 @@ pub(super) fn load(cfg: BevyZeroverseConfig) -> (App, IndoorManifest) {
     (app, scene)
 }
 
-pub(super) fn aim(app: &mut App, shots: &[(Vec3, Vec3)], fov: f32) {
+pub(in crate::scene::procedural_indoor) fn aim(app: &mut App, shots: &[(Vec3, Vec3)], fov: f32) {
     let world = app.world_mut();
     for (index, mut c, projection) in world
         .query::<(
@@ -78,7 +86,11 @@ pub(super) fn aim(app: &mut App, shots: &[(Vec3, Vec3)], fov: f32) {
     }
 }
 
-pub(super) fn capture(app: &mut App, timesteps: Vec<f32>, modes: Vec<RenderMode>) -> Sample {
+pub(in crate::scene::procedural_indoor) fn capture(
+    app: &mut App,
+    timesteps: Vec<f32>,
+    modes: Vec<RenderMode>,
+) -> Sample {
     let started = Instant::now();
     app.insert_resource(SamplerState {
         enabled: true,
@@ -112,5 +124,39 @@ pub(super) fn capture(app: &mut App, timesteps: Vec<f32>, modes: Vec<RenderMode>
     }
 }
 
+pub(in crate::scene::procedural_indoor) fn save_color_gallery(
+    sample: &Sample,
+    cameras: usize,
+    steps: &[usize],
+    output_env: &str,
+) {
+    let Some(path) = std::env::var_os(output_env) else {
+        return;
+    };
+    let [w, h] = sample.views[0].calibration.as_ref().unwrap().image_size;
+    let mut gallery = image::RgbImage::new(steps.len() as u32 * w, cameras as u32 * h);
+    for (col, &step) in steps.iter().enumerate() {
+        for camera in 0..cameras {
+            let view = &sample.views[step * cameras + camera];
+            for (i, p) in bytemuck::cast_slice::<u8, [f32; 4]>(&view.color)
+                .iter()
+                .enumerate()
+            {
+                let rgb = std::array::from_fn(|k| {
+                    (crate::render::color::linear_to_srgb(p[k]).clamp(0., 1.) * 255.).round() as u8
+                });
+                gallery.put_pixel(
+                    col as u32 * w + i as u32 % w,
+                    camera as u32 * h + i as u32 / w,
+                    image::Rgb(rgb),
+                );
+            }
+        }
+    }
+    gallery.save(path).unwrap();
+}
+
 mod projection_screen;
 mod teaching_board;
+
+mod window_sash;

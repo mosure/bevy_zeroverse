@@ -157,7 +157,8 @@ fn changing_room_aliases_and_mixed_sampling_preserve_other_profiles() {
             );
         }
     }
-    assert!((70..180).contains(&count));
+    // About 1.99% of full-catalog proposals are changing rooms.
+    assert!((48..117).contains(&count), "{count} / 4096");
 }
 
 #[test]

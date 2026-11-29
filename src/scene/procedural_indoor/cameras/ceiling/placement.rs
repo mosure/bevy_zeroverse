@@ -310,7 +310,7 @@ fn near_corners(scene: &IndoorManifest, camera: &IndoorCamera) -> [Vec3; 4] {
         .principal_point_offset
         .unwrap_or(scene.camera_settings.principal_point_jitter);
     // Reserve both signs until the realized principal point is archived.
-    let half = Vec2::new(scene.camera_aspect_ratio, 1.)
+    let half = Vec2::new(camera.aspect(scene.camera_aspect_ratio), 1.)
         * (Vec2::ONE + 2. * offset.abs())
         * (0.1 * (camera.fov_degrees.to_radians() * 0.5).tan());
     [
@@ -382,6 +382,7 @@ mod tests {
         let delta = Vec3::X * 0.6;
         let target = start + Vec3::NEG_Y * 2.;
         let camera = IndoorCamera {
+            output_extent: None,
             roll_radians: 0.,
             ceiling_mount: Some(CeilingCameraMount {
                 surface: Vec3::Y * 4.,

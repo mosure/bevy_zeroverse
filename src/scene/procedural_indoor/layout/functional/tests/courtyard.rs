@@ -56,6 +56,10 @@ fn courtyard_has_clear_entrance_weatherproof_furniture_paving_and_supported_ligh
         for o in s.objects.iter().filter(|o| !o.neighbor) {
             match o.kind {
                 ObjectKind::Bench => {
+                    if let Some(dining) = crate::scene::procedural_indoor::objects::tables::garden::GardenFurniture::for_object(o) {
+                        assert_eq!(bench::parameters(o).seat, dining.deck);
+                        continue;
+                    }
                     assert_eq!(o.variant, bench::OUTDOOR);
                     assert!(matches!(
                         bench::parameters(o).seat,

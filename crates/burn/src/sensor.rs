@@ -123,6 +123,7 @@ impl SensorSettings {
         let active = gains != [1.; 3] || sigma > 0. || noise > 0. || quality.is_some();
         let encoding = sample.color_encoding;
         for (index, view) in sample.views.iter_mut().enumerate() {
+            let size = view.image_size(size);
             let eligible =
                 receipt.eligible_cameras_by_timestep[index / cameras].contains(&(index % cameras));
             if !active || !eligible {

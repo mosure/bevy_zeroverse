@@ -154,6 +154,37 @@ impl IndoorManifest {
                     }
                 }
             }
+            if count == 1 {
+                // A rack or the central aisle may leave only a side bay.
+                // Face the instructor from there, keeping the full mat,
+                // working margins and the same mutual sightline checks.
+                for uv in variation::recovery_points(6, rng) {
+                    let center = lo + uv * (hi - lo);
+                    let toward = front.xz() - center;
+                    let along_bank = if toward.y < 0. { PI } else { 0. };
+                    for yaw in [along_bank, toward.x.atan2(toward.y)] {
+                        let site = FloorProposal {
+                            kind,
+                            size,
+                            yaw,
+                            position: Vec3::new(center.x, 0., center.y),
+                        };
+                        if self
+                            .public_fit_at_offsets(
+                                index,
+                                site,
+                                rng,
+                                &structure,
+                                &[Vec2::ZERO],
+                                faces_instructor,
+                            )
+                            .is_some()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
         }
     }
 }

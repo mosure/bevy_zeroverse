@@ -1,6 +1,8 @@
 use super::{geometry::Geometry, layout::*, validation::*};
 use bevy::prelude::*;
 
+mod metric_scale;
+
 #[test]
 fn sampled_niches_keep_wall_mounts_on_solid_wall_and_reject_invalid_fields() {
     let mut niche_widths = std::collections::BTreeSet::new();
