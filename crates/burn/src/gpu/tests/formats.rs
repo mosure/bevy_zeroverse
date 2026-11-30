@@ -192,8 +192,10 @@ fn native_camera_formats_archive_and_device_replay() -> Result<()> {
         }
         let rgba = floats(&view.color);
         for (p, q) in values(device.color.clone().unwrap())
-            .chunks_exact(4)
-            .zip(rgba.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgba.as_chunks::<4>().0)
         {
             for c in 0..3 {
                 maximum = maximum.max((p[c] - q[c]).abs());
@@ -229,7 +231,12 @@ fn native_camera_formats_archive_and_device_replay() -> Result<()> {
             landmarks >= 8,
             "few valid projected landmarks in camera {i}"
         );
-        let depth: Vec<_> = floats(&view.depth).chunks_exact(4).map(|p| p[0]).collect();
+        let depth: Vec<_> = floats(&view.depth)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0])
+            .collect();
         equal_plane(values(device.depth().unwrap()), depth, "native depth");
     }
     assert_eq!(maximum, 0., "lossless linear RGB differs");

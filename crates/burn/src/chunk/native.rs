@@ -52,8 +52,10 @@ pub(crate) fn rgb(
 ) -> Result<Vec<f32>> {
     let source = decode_rgba_bytes(&view.color, w, h)?;
     let mut rgb: Vec<_> = source
-        .chunks_exact(4)
-        .flat_map(|p| [p[0], p[1], p[2]])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, _]| [r, g, b])
         .collect();
     match encoding {
         ColorEncoding::Srgb => {}
@@ -142,8 +144,10 @@ pub(super) fn encode(
                     let values = rgb(view, [w, h], sample.color_encoding, codec)?;
                     if codec == ColorCodec::Jpeg {
                         let rgba: Vec<_> = values
-                            .chunks_exact(3)
-                            .flat_map(|p| [p[0], p[1], p[2], 1.])
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .flat_map(|&[r, g, b]| [r, g, b, 1.])
                             .collect();
                         let bytes = encode_jpeg_from_rgba_f32(&rgba, w, h)?;
                         TensorData::new(label, Dtype::U8, vec![bytes.len()], bytes)
@@ -182,21 +186,20 @@ pub(super) fn header(tensors: &SafeTensors<'_>) -> Result<Option<([usize; 3], u3
             && tensors.tensor("color_shape").is_err(),
         "invalid native archive header"
     );
-    let values: Vec<_> = header
-        .data()
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        .collect();
-    let shape = [values[0] as usize, values[1] as usize, values[2] as usize];
+    let ([rooms, steps, cameras, flags], []) = header.data().as_chunks::<4>() else {
+        anyhow::bail!("invalid native archive header length");
+    };
+    let shape = [rooms, steps, cameras].map(|bytes| u32::from_le_bytes(*bytes) as usize);
+    let flags = u32::from_le_bytes(*flags);
     let count = shape
         .into_iter()
         .try_fold(1usize, usize::checked_mul)
         .context("view count overflow")?;
     ensure!(
-        count > 0 && count == tensors.tensor("image_size")?.data().len() / 16 && values[3] < 512,
+        count > 0 && count == tensors.tensor("image_size")?.data().len() / 16 && flags < 512,
         "native archive view count or flags invalid"
     );
-    Ok(Some((shape, values[3])))
+    Ok(Some((shape, flags)))
 }
 pub(super) fn decode(
     tensors: &SafeTensors<'_>,
@@ -257,7 +260,7 @@ pub(super) fn decode(
                     );
                     if id == 0 {
                         dest.reserve(w as usize * h as usize * 16);
-                        for rgb in tensor.data().chunks_exact(12) {
+                        for rgb in tensor.data().as_chunks::<12>().0 {
                             dest.extend_from_slice(rgb);
                             dest.extend_from_slice(&1f32.to_le_bytes());
                         }

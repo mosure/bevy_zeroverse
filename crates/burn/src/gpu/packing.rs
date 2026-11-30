@@ -52,7 +52,7 @@ pub(super) fn from_contiguous_room(
         let tensors = (0..spec.views).map(|i| {
             let e = extents[i % extents.len()];
             let end = start + (e.plane_bytes() / 4) as usize * planes;
-            let tensor = storage.clone().slice([start..end]).reshape([
+            let tensor = storage.clone().slice(start..end).reshape([
                 planes,
                 e.height as usize,
                 e.padded_width() as usize,
