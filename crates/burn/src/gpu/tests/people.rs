@@ -219,7 +219,12 @@ fn capture_and_compare(layout: IndoorLayout, seed: u64, dynamic_scene: bool) -> 
         let mut equal = true;
         let mut squared = 0.0;
         // Independent renders can differ slightly in the order of floating-point light sums.
-        for (pixel, target) in actual.chunks_exact(4).zip(reference.chunks_exact(4)) {
+        for (pixel, target) in actual
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(reference.as_chunks::<4>().0)
+        {
             assert_eq!(pixel[3].to_bits(), target[3].to_bits());
             for (&a, &b) in pixel[..3].iter().zip(&target[..3]) {
                 equal &= a.to_bits() == b.to_bits();
