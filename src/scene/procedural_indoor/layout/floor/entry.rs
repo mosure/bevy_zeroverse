@@ -129,6 +129,11 @@ mod tests {
     use super::*;
     use crate::scene::procedural_indoor::{objects::floor::rug::entry, validation};
 
+    fn rewind_to_mat_placement(room: &mut IndoorManifest, mat_id: usize) {
+        room.objects.truncate(mat_id);
+        room.rug_supports.retain(|support| support.object < mat_id);
+    }
+
     #[test]
     fn entry_mat_population_is_seeded_supported_and_clear_through_door_travel() {
         let mut styles = [0u32; 3];
@@ -151,28 +156,31 @@ mod tests {
                     if seed % 2 == 0 { 0.25 } else { 0. },
                 )
                 .unwrap();
-                let installed = room
-                    .objects
-                    .iter()
-                    .filter(|o| Stock::of(o).is_some())
-                    .count();
-                assert!(installed <= 1);
-                if installed == 0 {
+                let mut installed = room.objects.iter().filter(|o| Stock::of(o).is_some());
+                let Some(mat) = installed.next().cloned() else {
                     continue;
-                }
-                let mat = room.objects.pop().unwrap();
-                let support = room.rug_supports.pop().unwrap();
-                assert_eq!(support, area::RugSupport::from_object(&mat));
+                };
+                assert!(installed.next().is_none());
+                let support_index = room
+                    .rug_supports
+                    .iter()
+                    .position(|support| support.object == mat.id)
+                    .unwrap();
+                let support = &room.rug_supports[support_index];
+                assert_eq!(*support, area::RugSupport::from_object(&mat));
                 let stock = Stock::of(&mat).unwrap();
-                let (replay, replay_support) = propose(&room).unwrap();
+                let mut before = room.clone();
+                rewind_to_mat_placement(&mut before, mat.id);
+                let (replay, replay_support) = propose(&before).unwrap();
                 assert_eq!(mat, replay);
-                assert_eq!(support, replay_support);
+                assert_eq!(*support, replay_support);
                 let door = room.entry_door.as_ref().unwrap();
                 let (lo, hi) = mat.bounds();
-                assert!((lo.y - door.center.y).abs() < 0.001 && room.floor_support_clear(lo, hi));
+                assert!((lo.y - door.center.y).abs() < 0.001 && before.floor_support_clear(lo, hi));
                 assert!((mat.position.x - door.center.x).abs() < 0.18 * door.width);
                 assert!(
-                    detail_clear(&room, &mat) && equipment::cables_clear_proposed_prop(&room, &mat)
+                    detail_clear(&before, &mat)
+                        && equipment::cables_clear_proposed_prop(&before, &mat)
                 );
                 for phase in 0..=12 {
                     let mut d = door.clone();
@@ -185,32 +193,28 @@ mod tests {
                         "{layout:?} {seed} {phase}"
                     );
                 }
-                let version = room.generator_version;
-                room.generator_version = entry::VERSION - 1;
-                assert!(propose(&room).is_none());
-                room.generator_version = version;
-                if room.entry_approach_overlaps(lo, hi) {
+                if before.entry_approach_overlaps(lo, hi) {
                     let mut wrong = mat.clone();
                     wrong.size.y = 0.08;
-                    assert!(!room.placement_clear(&wrong, 0.025));
+                    assert!(!before.placement_clear(&wrong, 0.025));
                     wrong = mat.clone();
                     wrong.kind = ObjectKind::FloorOutlet;
-                    assert!(!room.placement_clear(&wrong, 0.025));
+                    assert!(!before.placement_clear(&wrong, 0.025));
                 }
+                before.generator_version = entry::VERSION - 1;
+                assert!(propose(&before).is_none());
                 admitted += 1;
                 styles[stock as usize - Stock::NeedlePunch as usize] += 1;
                 let center = mat.position.xz();
-                room.objects.push(mat);
-                room.rug_supports.push(support);
                 assert!((room.floor_height(center) - hi.y).abs() < 0.00001);
                 validation::validate_layout(&room).unwrap();
                 validation::validate_geometry(&room).unwrap();
                 if admitted == 1 {
-                    room.objects.last_mut().unwrap().position.y += 0.16;
+                    let raised = &mut room.objects[mat.id];
+                    raised.position.y += 0.16;
                     // Keep the contour consistent so the independent mounting check runs.
-                    *room.rug_supports.last_mut().unwrap() =
-                        area::RugSupport::from_object(room.objects.last().unwrap());
-                    assert!(!installation_clear(&room, room.objects.last().unwrap()));
+                    room.rug_supports[support_index] = area::RugSupport::from_object(raised);
+                    assert!(!installation_clear(&room, &room.objects[mat.id]));
                     assert!(validation::validate_layout(&room).is_err());
                 }
             }
@@ -252,10 +256,13 @@ mod tests {
         let mats: Vec<_> = rooms
             .iter_mut()
             .filter_map(|room| {
-                let mat = room.objects.last().filter(|o| Stock::of(o).is_some())?;
-                assert_eq!(mat.id + 1, room.objects.len());
-                room.rug_supports.pop();
-                room.objects.pop()
+                let mat = room
+                    .objects
+                    .iter()
+                    .find(|o| Stock::of(o).is_some())?
+                    .clone();
+                rewind_to_mat_placement(room, mat.id);
+                Some(mat)
             })
             .collect();
         let start = Instant::now();
