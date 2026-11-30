@@ -284,7 +284,7 @@ fn teaching_board_clearance_matches_full_furnished_geometry() {
         }
         let measure = |local| {
             let start = std::time::Instant::now();
-            let tree = if local {
+            let mut tree = if local {
                 Tree::for_admission(&scene, &geometry)
             } else {
                 Tree::new(&scene, &geometry)

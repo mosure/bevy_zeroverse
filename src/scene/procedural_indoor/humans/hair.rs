@@ -1,5 +1,6 @@
 //! Opaque fitted grooms: directional scalp relief, a tapered hairline and curved
 //! bundles. Roots follow the Anny head and supported long ends follow the torso.
+mod back;
 mod coils;
 mod curtain;
 mod cut;
@@ -43,14 +44,12 @@ pub(super) struct HairFrame {
     pub torso: Mat4,
     pub head_origin: Vec3,
 }
-impl HairFrame {
-    fn point(&self, h: &IndoorHuman, p: Vec3) -> Vec3 {
-        let scale = self.head.x_axis.truncate().length();
-        let t = torso_weight(h.hairstyle, (self.head_origin.y - p.y) * scale, h.stature);
-        self.head
-            .transform_point3(p)
-            .lerp(self.torso.transform_point3(p), t)
-    }
+#[derive(Clone, Default)]
+pub(crate) struct GroomBinding {
+    /// Quantized upper-back support in the original anatomy, including split seams.
+    pub torso_weights: Vec<u8>,
+    /// Generated rear locks, excluding the scalp, fringe and front panels.
+    pub rear_locks: std::ops::Range<usize>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -58,6 +57,7 @@ pub(super) fn append(
     h: &IndoorHuman,
     rest: &[Vec3],
     posed: &[Vec3],
+    garment: &[Vec3],
     normals: &[Vec3],
     faces: &[i64],
     dominant: &[usize],
@@ -65,9 +65,9 @@ pub(super) fn append(
     rotation: Quat,
     frame: HairFrame,
     g: &mut Geometry,
-) {
+) -> GroomBinding {
     if h.hairstyle == 5 {
-        return;
+        return GroomBinding::default();
     }
     let style = HairStyle::from_id(h.hairstyle).expect("validated hair style");
     let head = |i: usize| labels[dominant[i]] == "head";
@@ -84,8 +84,9 @@ pub(super) fn append(
     );
     let start = g.positions.len();
     let first_index = g.indices.len();
+    let mut rear_end = start;
     if style.loose() {
-        curtain::append(h, &groom, rest, dominant, labels, g);
+        rear_end = curtain::append(h, &groom, rest, dominant, labels, g);
     }
     if style.tied() {
         let scalp: Vec<_> = rest
@@ -96,6 +97,7 @@ pub(super) fn append(
             .collect();
         let roots = strands::roots(h, &groom, &scalp, frame.head.x_axis.truncate().length());
         strands::tied(h, &groom, &roots, g);
+        rear_end = g.positions.len();
     }
     if (groom.program.bangs > 0. || matches!(style, HairStyle::Pixie | HairStyle::Swept))
         && !matches!(
@@ -117,12 +119,54 @@ pub(super) fn append(
             .collect();
         strands::fringe(h, &groom, &triangles, g);
     }
-    // New fall meshes are constructed in the fitted rest frame. Upper roots
-    // follow the head and supported ends follow the torso in static poses too.
-    for p in &mut g.positions[start..] {
-        *p = frame.point(h, Vec3::from_array(*p)).to_array();
+    let scale = frame.head.x_axis.truncate().length();
+    let falling = style.falls();
+    let mut weights = if falling {
+        Vec::with_capacity(g.positions.len())
+    } else {
+        Vec::new()
+    };
+    if falling {
+        weights.resize(start, 0); // The scalp and all root attachment faces follow the head.
+    }
+    for (i, raw) in g.positions[start..].iter_mut().enumerate() {
+        let p = Vec3::from(*raw);
+        let below = (frame.head_origin.y - p.y) * scale;
+        let posterior = start + i < rear_end;
+        let mut weight = torso_weight(h.hairstyle, below, h.stature);
+        if falling && posterior {
+            // At the nape a lock transitions to the upper back. Compute this
+            // from its original anatomy, once, before head rotation or grounding.
+            let t = ((below / (h.stature / 1.75) - 0.026) / 0.133).clamp(0., 1.);
+            weight = weight.max(t * t * (3. - 2. * t));
+        }
+        let w = (255. * weight).round() as u8;
+        if falling {
+            weights.push(w);
+        }
+        *raw = frame
+            .head
+            .transform_point3(p)
+            .lerp(frame.torso.transform_point3(p), f32::from(w) / 255.)
+            .to_array();
+    }
+    let binding = GroomBinding {
+        torso_weights: weights,
+        rear_locks: start..rear_end,
+    };
+    if falling
+        && binding.torso_weights[binding.rear_locks.clone()]
+            .iter()
+            .any(|&w| w > 0)
+    {
+        back::Back::fit(&frame, garment, faces, dominant, labels).route(
+            &mut g.positions[binding.rear_locks.clone()],
+            &binding.torso_weights[binding.rear_locks.clone()],
+            &frame,
+        );
     }
     strands::recompute_normals(g, start, first_index);
+    binding
 }
 
 #[cfg(test)]

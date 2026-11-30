@@ -51,7 +51,12 @@ fn retail_stock_fits_both_display_formats_and_replays_with_registered_finishes()
             }
             match form {
                 retail::Installation::Gondola { .. } | retail::Installation::Refrigerated(_) => {
-                    assert_eq!(prints, retail::print_finishes(&o).into_iter().collect())
+                    assert_eq!(
+                        prints,
+                        retail::print_finishes(&o, GENERATOR_VERSION)
+                            .into_iter()
+                            .collect()
+                    )
                 }
                 retail::Installation::Produce { .. } => {
                     let stand = retail::produce_stand(&o, GENERATOR_VERSION).unwrap();

@@ -15,9 +15,21 @@ pub(super) struct Stencil {
 
 impl Stencil {
     pub(super) fn new(mark: FreeThrowMark) -> Self {
-        let r = mark.line_length_m * 0.5;
+        Self::half(
+            mark.center,
+            mark.forward,
+            mark.line_length_m * 0.5,
+            mark.semicircle,
+            true,
+        )
+    }
+
+    pub(super) fn half(center: Vec2, forward: Vec2, r: f32, arc: bool, stripe: bool) -> Self {
+        let world = |x, z| center + forward.perp() * x + forward * z;
+        let start = if stripe { -LINE * 0.5 } else { 0. };
+        let end = if stripe { LINE * 0.5 } else { 0. };
         let mut stencil = Self {
-            bounds: mark.bounds(),
+            bounds: Rect::from_corners(world(-r, start), world(r, if arc { r } else { end })),
             strips: Vec::new(),
         };
         let mut strip = |z0, z1, left: [f32; 2], right: [f32; 2], paint| {
@@ -25,14 +37,14 @@ impl Stencil {
                 return;
             }
             let corners = [
-                mark.world(left[0], z0),
-                mark.world(right[0], z0),
-                mark.world(right[1], z1),
-                mark.world(left[1], z1),
+                world(left[0], z0),
+                world(right[0], z0),
+                world(right[1], z1),
+                world(left[1], z1),
             ];
             let bounds = Rect::from_corners(
-                mark.world(left[0].min(left[1]), z0),
-                mark.world(right[0].max(right[1]), z1),
+                world(left[0].min(left[1]), z0),
+                world(right[0].max(right[1]), z1),
             );
             stencil.strips.push(Strip {
                 corners,
@@ -40,12 +52,14 @@ impl Stencil {
                 paint,
             });
         };
-        strip(-LINE * 0.5, LINE * 0.5, [-r; 2], [r; 2], true);
-        if mark.semicircle {
+        if stripe {
+            strip(start, end, [-r; 2], [r; 2], true);
+        }
+        if arc {
             // Include the crown of both edges exactly. Angular sampling limits
             // the sagitta to 4 mm at the 1.8 m outer radius.
             let inner = r - LINE;
-            let mut levels = vec![LINE * 0.5];
+            let mut levels = vec![end];
             for radius in [inner, r] {
                 for i in 1..=12 {
                     levels.push(radius * (std::f32::consts::FRAC_PI_2 * (i as f32 / 12.)).sin());

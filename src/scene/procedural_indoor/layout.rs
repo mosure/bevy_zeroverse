@@ -105,7 +105,7 @@ pub enum IndoorLayout {
     #[value(alias = "spin-studio")]
     #[serde(alias = "SpinStudio")]
     CyclingStudio,
-    /// Clear-span volleyball hall with optional spectator seating and basketball practice goals.
+    /// Clear-span sports hall set up for basketball, volleyball, mat classes or multipurpose use.
     #[value(alias = "sports-hall", alias = "volleyball-hall")]
     Gymnasium,
     /// Mat-based movement classes with an instructor station and accessible equipment storage.
@@ -433,6 +433,9 @@ pub struct IndoorManifest {
     pub indoor_motion: Option<super::motion::IndoorMotionReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_activities: Vec<super::humans::activity::SupportedActivity>,
+    /// Seeded procedural takes and their realized routes. Absent for static and ARDY scenes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_human_motion: Option<super::humans::activity::fast::FastHumanMotion>,
     #[serde(default)]
     pub camera_diagnostics: super::cameras::diagnostics::CameraSamplingDiagnostics,
     #[serde(default)]
@@ -659,6 +662,7 @@ impl IndoorManifest {
         let mut scene = Self {
             indoor_motion: None,
             supported_activities: vec![],
+            fast_human_motion: None,
             camera_diagnostics: default(),
             assembly_diagnostics: default(),
             appearance: None,
@@ -728,7 +732,19 @@ impl IndoorManifest {
         if layout == IndoorLayout::Courtyard {
             scene.floor_style = 2;
         } else if layout == IndoorLayout::Gymnasium {
-            scene.floor_style = 0;
+            use super::program::court::GymUse;
+            let resilient = match scene.program.as_ref().and_then(|p| p.gym_use) {
+                Some(GymUse::MatClass) => 0.74,
+                Some(GymUse::Multipurpose) => 0.50,
+                Some(GymUse::Volleyball) => 0.19,
+                _ => 0.,
+            };
+            scene.floor_style =
+                if stream(seed, u64::from_le_bytes(*b"HallDeck")).random_bool(resilient) {
+                    2
+                } else {
+                    0
+                };
         } else if layout.is_retail() {
             // Washable hard stock in food retail. Apparel shops also use carpet.
             let roll = stream(seed, u64::from_le_bytes(*b"ShopFlrs")).random::<f32>();
@@ -834,11 +850,14 @@ impl IndoorManifest {
         {
             scene.settle_studio_sightlines();
         }
+        scene.furnish_video_bar();
+        scene.furnish_extinguisher();
         // Routing depends on settled people, but may append new object instances.
         // Assign the final disjoint human ID range before camera/annotation export.
         for (index, human) in scene.humans.iter_mut().enumerate() {
             human.id = scene.objects.len() + index;
         }
+        super::program::room_signs::install(&mut scene);
         scene.meter_indoor_lighting();
         scene.sample_cameras(cameras)?;
         Ok(scene)
@@ -873,6 +892,7 @@ impl IndoorManifest {
         self.furnish_ceiling_fans();
         self.furnish_wall_installations();
         self.furnish_area_rugs();
+        self.furnish_library_returns();
         printer
     }
 
@@ -892,6 +912,7 @@ impl IndoorManifest {
             self.program.as_ref(),
         );
         self.furnish_lounge_shelves();
+        self.furnish_entry_mat();
     }
 
     fn candidate(
@@ -1123,7 +1144,9 @@ impl IndoorManifest {
             return false;
         }
         // A clear 1.3 m door approach is reserved across every grammar.
-        if self.entry_approach_overlaps(lo, hi) {
+        if self.entry_approach_overlaps(lo, hi)
+            && !floor::entry::walkable_at_entry(self, object, lo, hi)
+        {
             return false;
         }
         if structure

@@ -208,11 +208,7 @@ pub(super) async fn plan(
     for (index, (person, assembly)) in manifest.humans.iter().zip(geometry.humans).enumerate() {
         cooperate().await;
         let bounds = assembly.bounds();
-        let bounds_by_surface = if manifest
-            .supported_activities
-            .iter()
-            .any(|a| a.actor_id == person.id)
-        {
+        let bounds_by_surface = if super::humans::activity::has_skin(manifest, person.id) {
             assembly
                 .parts
                 .iter()

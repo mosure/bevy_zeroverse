@@ -91,6 +91,7 @@ pub(super) fn items_for(state: &EditorState, page: Page) -> Vec<Item> {
     cameras::append(state, page, &mut v);
     motion::append(state, page, &mut v);
     if indoor && page == Page::Scene {
+        append_to_section(&mut v, "scene.generation", toggle("/dynamic_scene", "Dynamic scene", "Enable fast human motion, moving furnishings, changing screens and lights, and RGB sensor variation. Fine-tune them under People and Appearance."));
         furnishing::append(&mut v);
     }
     if page == Page::View && state.view.camera.is_none() && d["room_schematic"] != true {

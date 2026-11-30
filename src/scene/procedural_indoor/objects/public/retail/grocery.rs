@@ -19,6 +19,16 @@ struct Sku {
     lot: usize,
 }
 
+impl Sku {
+    fn print_slot(self, chilled: bool) -> usize {
+        if chilled && matches!(self.pack, Pack::Tub | Pack::Gable) {
+            package_print::chilled_finish(self.lot)
+        } else {
+            package_print::retail_finish(self.lot)
+        }
+    }
+}
+
 fn assortment(o: &IndoorObject) -> [Sku; 4] {
     if o.variant & REFRIGERATED != 0 {
         use rand::seq::SliceRandom;
@@ -50,8 +60,9 @@ fn assortment(o: &IndoorObject) -> [Sku; 4] {
     })
 }
 
-pub(crate) fn print_finishes(o: &IndoorObject) -> [(Surface, usize); 4] {
-    assortment(o).map(|sku| (sku.pack.face().0, package_print::retail_finish(sku.lot)))
+pub(crate) fn print_finishes(o: &IndoorObject, version: u32) -> [(Surface, usize); 4] {
+    let chilled = version >= chilled::VERSION && is_refrigerated(o);
+    assortment(o).map(|sku| (sku.pack.face().0, sku.print_slot(chilled)))
 }
 
 /// The four SKU meshes live only during construction of this fixture. Copies
@@ -65,15 +76,27 @@ fn facing(a: &mut Assembly, template: &Assembly, base: Vec3, yaw: f32) {
 
 /// Material and geometry are constructed once per product lot, then appended
 /// directly to their annotation and material batches at the stocked positions.
-fn build_lots(a: &mut Assembly, products: [(Sku, Vec3); 4], lots: [Vec<(Vec3, f32, f32)>; 4]) {
-    for ((sku, size), instances) in products.into_iter().zip(lots) {
+fn build_lots(
+    a: &mut Assembly,
+    products: [(Sku, Vec3); 4],
+    lots: [Vec<(Vec3, f32, f32)>; 4],
+    chilled_shapes: Option<[package::PackageShape; 4]>,
+) {
+    let shaped = chilled_shapes.is_some();
+    let shapes = chilled_shapes.unwrap_or_default();
+    for (((sku, size), instances), shape) in products.into_iter().zip(lots).zip(shapes) {
         let mut template = Assembly::default();
-        sku.pack.build(
+        sku.pack.build_shaped(
             &mut template,
             Vec3::ZERO,
             size,
             0.,
-            &package_print::retail_label(sku.pack.face().1, sku.lot),
+            &format!(
+                "{}#finish{}#uv_local",
+                sku.pack.face().1,
+                sku.print_slot(shaped)
+            ),
+            shape,
         );
         append_stock(a, template, &instances);
     }

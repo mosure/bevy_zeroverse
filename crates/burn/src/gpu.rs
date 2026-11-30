@@ -794,6 +794,7 @@ mod tests {
     mod eligibility;
     mod formats;
     mod packing;
+    mod people;
     use super::*;
     use bevy_zeroverse::{
         headless::update_capture,

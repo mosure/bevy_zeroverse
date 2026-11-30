@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 fn installed_grips_follow_real_nosings_and_landings_on_both_sides() {
     let mut forms = BTreeSet::new();
     for seed in 0..36 {
-        let m = stair_hall::Section::sample(seed).flight(seed);
+        let m = stair_hall::Section::sample(seed)
+            .flight(seed, bevy_zeroverse_capture::GENERATOR_VERSION);
         let c = m.construction.as_ref().unwrap();
         let grip = c.stair_grip.unwrap();
         assert!(grip.valid(&m, c));
@@ -72,7 +73,10 @@ fn installed_grips_follow_real_nosings_and_landings_on_both_sides() {
         }
     }
     assert_eq!(forms.len(), 8);
-    let mut old = serde_json::to_value(stair_hall::Section::sample(2).flight(2)).unwrap();
+    let mut old = serde_json::to_value(
+        stair_hall::Section::sample(2).flight(2, bevy_zeroverse_capture::GENERATOR_VERSION),
+    )
+    .unwrap();
     old["construction"]
         .as_object_mut()
         .unwrap()

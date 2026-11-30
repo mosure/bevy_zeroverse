@@ -28,7 +28,7 @@ pub(super) fn append(
     dominant: &[usize],
     labels: &[String],
     g: &mut Geometry,
-) {
+) -> usize {
     let style = HairStyle::from_id(h.hairstyle).unwrap();
     let bob = matches!(style, HairStyle::Bob | HairStyle::AsymmetricBob);
     let drop = if bob {
@@ -67,6 +67,7 @@ pub(super) fn append(
     // Only build a backing inside each section, never across the ear opening.
     let (rear_l, temple_l, fringe_l) = ear_edges(groom, -1.);
     let (rear_r, temple_r, fringe_r) = ear_edges(groom, 1.);
+    let mut rear_end = g.positions.len();
     for (a_lo, a_hi, locks, front) in [
         (-rear_l, rear_r, count, false),
         (-fringe_l, -temple_l, 4, true),
@@ -178,7 +179,11 @@ pub(super) fn append(
         // A narrow closed inner layer fills gaps in loose hair, without widening
         // around shoulders. Locs deliberately retain individually separated locks.
         strands::backing(g, &backing);
+        if !front {
+            rear_end = g.positions.len();
+        }
     }
+    rear_end
 }
 
 #[cfg(test)]

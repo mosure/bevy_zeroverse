@@ -1,5 +1,6 @@
 use super::*;
 use crate::scene::procedural_indoor::layout::PlacementStructure;
+use crate::scene::procedural_indoor::objects::kitchen::supplies::towels;
 pub(super) mod changing;
 mod classroom;
 pub(super) mod courtyard;
@@ -17,6 +18,7 @@ pub(super) mod laundry;
 pub(super) mod laundry_carts;
 mod lecture;
 mod lockers;
+mod menus;
 pub(super) mod presenter;
 mod queue;
 mod recovery;
@@ -60,6 +62,13 @@ impl IndoorManifest {
             support.yaw + yaw,
             rng,
         );
+        if kind == ObjectKind::KitchenTowel
+            && support.kind == ObjectKind::Bench
+            && self.layout == IndoorLayout::LockerRoom
+            && self.generator_version >= towels::VERSION
+        {
+            towels::dress_changing_bench(&mut o);
+        }
         if !self.permits_table_item(support, kind) {
             return false;
         }
@@ -92,6 +101,7 @@ impl IndoorManifest {
         self.furnish_basket_stacks();
         self.furnish_laundry_carts();
         self.furnish_practice_props();
+        self.furnish_service_menus();
     }
 
     fn furnish_public_anchors(&mut self) {
@@ -293,8 +303,22 @@ impl IndoorManifest {
                     size
                 })
                 .collect();
+            // The tray return can terminate either end of the serving line.
+            // Its handedness and installation gap are independent of product sizes.
+            let (anchor_gap, reverse_line) = if zone.activity == IndoorLayout::Cafeteria
+                && self.generator_version
+                    >= crate::scene::procedural_indoor::objects::containers::bins::CONTENTS_VERSION
+            {
+                let mut line = stream(
+                    self.seed,
+                    u64::from_le_bytes(*b"TrayLine") ^ zone_index as u64,
+                );
+                (line.random_range(0.19..0.78), line.random_bool(0.5))
+            } else {
+                (0.30, false)
+            };
             let total = sizes.iter().map(|s| s.x).sum::<f32>()
-                + 0.30 * sizes.len().saturating_sub(1) as f32;
+                + anchor_gap * sizes.len().saturating_sub(1) as f32;
             let mut cursor = center.x - total * 0.5;
             for (i, &kind) in required.iter().enumerate() {
                 let mut size = sizes[i];
@@ -305,7 +329,10 @@ impl IndoorManifest {
                     continue;
                 }
                 let mut x = cursor + size.x * 0.5;
-                cursor += size.x + 0.30;
+                cursor += size.x + anchor_gap;
+                if reverse_line {
+                    x = center.x + (center.x - x);
+                }
                 if kind == ObjectKind::Lectern
                     && self.generator_version >= geometry::furnishing::lectern::VERSION
                 {

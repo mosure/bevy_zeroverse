@@ -8,6 +8,19 @@ mod panel;
 use joinery::{Fit, Joinery};
 
 impl DoorInstallation {
+    /// Fitted hand plates at grip height on the push side of each equipped leaf.
+    pub fn push_plates(&self) -> Vec<FittedDoorPlate> {
+        if self.program.push_pull.is_none() {
+            return Vec::new();
+        }
+        let stock = Joinery::sample(&self.program);
+        self.leaves()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, leaf)| Fit::new(self, leaf, i, &stock).push_plate)
+            .collect()
+    }
+
     /// Local centers, stock dimensions and grain directions of the fixed lining.
     pub(crate) fn frame_members(&self) -> [(Vec3, Vec3, GrainAxis); 3] {
         let jamb = Vec3::new(FRAME_WIDTH_M, self.height - 0.018, self.wall_depth + 0.02);
@@ -92,9 +105,15 @@ fn box_at(
     );
 }
 fn pipe(a: &mut Assembly, s: Surface, label: &str, tf: Transform, points: &[Vec3], radius: f32) {
+    let rounded = filleted_path(tf, points, radius);
+    a.part(s, label).tube(&rounded, radius, 12);
+}
+
+fn filleted_path(tf: Transform, points: &[Vec3], radius: f32) -> Vec<Vec3> {
     // Fillet mechanical bends before sweeping: a tube over a sharp 90-degree
     // polyline can invert its inner corner at short handle standoffs.
-    let mut rounded = vec![points[0]];
+    let mut rounded = Vec::with_capacity(2 + 7 * (points.len() - 2));
+    rounded.push(tf.transform_point(points[0]));
     for i in 1..points.len() - 1 {
         let before = points[i - 1] - points[i];
         let after = points[i + 1] - points[i];
@@ -105,12 +124,13 @@ fn pipe(a: &mut Assembly, s: Surface, label: &str, tf: Transform, points: &[Vec3
         let b0 = points[i] + after.normalize() * cut;
         for j in 0..=6 {
             let t = j as f32 / 6.;
-            rounded.push(a0 * (1. - t).powi(2) + points[i] * (2. * t * (1. - t)) + b0 * t * t);
+            rounded.push(tf.transform_point(
+                a0 * (1. - t).powi(2) + points[i] * (2. * t * (1. - t)) + b0 * t * t,
+            ));
         }
     }
-    rounded.push(*points.last().unwrap());
-    let points: Vec<_> = rounded.into_iter().map(|p| tf.transform_point(p)).collect();
-    a.part(s, label).tube(&points, radius, 12);
+    rounded.push(tf.transform_point(*points.last().unwrap()));
+    rounded
 }
 fn build_leaf(
     a: &mut Assembly,

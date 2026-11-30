@@ -133,11 +133,14 @@ pub enum SemanticLabel {
     TumbleDryer,
     MusicStand,
     MusicalInstrument,
+    RoomSign,
+    FireExtinguisher,
+    VideoBar,
 }
 
 impl SemanticLabel {
     /// Versioned, authoritative vocabulary for rendered colors and exports.
-    pub const TAXONOMY_VERSION: u32 = 20;
+    pub const TAXONOMY_VERSION: u32 = 22;
     pub const ALL: &[Self] = &[
         Self::Wall,
         Self::Floor,
@@ -255,11 +258,17 @@ impl SemanticLabel {
         Self::TumbleDryer,
         Self::MusicStand,
         Self::MusicalInstrument,
+        Self::RoomSign,
+        Self::FireExtinguisher,
+        Self::VideoBar,
     ];
 
     pub fn color(&self) -> Color {
         // https://github.com/apple/ml-hypersim/blob/main/code/cpp/tools/scene_annotation_tool/semantic_label_descs.csv
         match self {
+            Self::VideoBar => Color::srgb_u8(76, 161, 154),
+            Self::FireExtinguisher => Color::srgb_u8(207, 57, 83),
+            Self::RoomSign => Color::srgb_u8(198, 159, 91),
             SemanticLabel::CeilingFan => Color::srgb_u8(92, 164, 211),
             SemanticLabel::ExitSign => Color::srgb_u8(48, 218, 173),
             SemanticLabel::Workbench => Color::srgb_u8(119, 88, 160),
@@ -381,6 +390,9 @@ impl SemanticLabel {
 
     pub fn from_label(name: &str) -> Option<Self> {
         match name {
+            "video_bar" => Some(Self::VideoBar),
+            "fire_extinguisher" => Some(Self::FireExtinguisher),
+            "room_sign" => Some(Self::RoomSign),
             "ceiling_fan" => Some(SemanticLabel::CeilingFan),
             "exit_sign" => Some(SemanticLabel::ExitSign),
             "workbench" => Some(SemanticLabel::Workbench),
@@ -546,6 +558,9 @@ impl SemanticLabel {
             Self::WashingMachine => "washing_machine",
             Self::MusicStand => "music_stand",
             Self::MusicalInstrument => "musical_instrument",
+            Self::RoomSign => "room_sign",
+            Self::FireExtinguisher => "fire_extinguisher",
+            Self::VideoBar => "video_bar",
             Self::TumbleDryer => "tumble_dryer",
             SemanticLabel::FireAlarm => "fire_alarm",
             SemanticLabel::StringLights => "string_lights",

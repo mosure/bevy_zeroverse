@@ -4,7 +4,7 @@ use super::*;
 use crate::scene::procedural_indoor::materials::{paper::jacket, variants};
 
 #[derive(Clone, Copy)]
-pub(super) struct Cell {
+pub(crate) struct Cell {
     pub left: f32,
     pub width: f32,
     pub floor: f32,
@@ -12,6 +12,8 @@ pub(super) struct Cell {
     pub depth: f32,
     pub outer: f32,
     pub side: i8,
+    /// Probability of starting an unrelated edition with a different trim size.
+    pub next_edition_probability: f64,
 }
 
 impl Cell {
@@ -43,7 +45,7 @@ impl Cell {
         // Related volumes share print and trim dimensions, interrupted by
         // independent titles and genuine open spaces on each face and tier.
         for i in 0..18 {
-            if r.random_bool(0.48) {
+            if r.random_bool(self.next_edition_probability) {
                 edition = r.random();
                 height = r.random_range(0.15..0.34);
                 depth = r.random_range(0.14..0.26);
@@ -97,7 +99,7 @@ impl Cell {
     }
 }
 
-pub(super) struct Book {
+pub(crate) struct Book {
     pub(super) edition: u64,
     pub size: Vec3,
     pub tf: Transform,
@@ -118,7 +120,11 @@ impl Book {
             (w, d - crown),
             (w, -d),
         ];
-        let point = |(x, z), y| self.tf.transform_point(Vec3::new(x, y, z));
+        // Shared corners have identical world positions across the jacket and
+        // the page edges, even where their UVs and normals are discontinuous.
+        let ring = |y| track.map(|(x, z)| self.tf.transform_point(Vec3::new(x, y, z)));
+        let bottom = ring(-half.y);
+        let top = ring(half.y);
         let print = jacket::slot(version, self.edition, false);
         let (substrate, label) = if let Some(slot) = print {
             (
@@ -133,17 +139,12 @@ impl Book {
                 format!("books#finish{}", variants::slot(self.edition)),
             )
         };
-        let wrap = a.part(substrate, &label);
+        let wrap = a.parts.entry((substrate, label)).or_default();
         let [left, right] = jacket::SPINE;
         let shoulder_u = (right - left) * 0.13;
         let us = [0., left, left + shoulder_u, right - shoulder_u, right, 1.];
-        for (i, edge) in track.windows(2).enumerate() {
-            let points = [
-                point(edge[0], -half.y),
-                point(edge[1], -half.y),
-                point(edge[1], half.y),
-                point(edge[0], half.y),
-            ];
+        for i in 0..track.len() - 1 {
+            let points = [bottom[i], bottom[i + 1], top[i + 1], top[i]];
             let n = (points[1] - points[0])
                 .cross(points[3] - points[0])
                 .normalize();
@@ -159,19 +160,13 @@ impl Book {
         }
         let pages = a.part(Surface::Paper, "books");
         pages.metric_quad(
-            [
-                point(track[5], -half.y),
-                point(track[0], -half.y),
-                point(track[0], half.y),
-                point(track[5], half.y),
-            ],
+            [bottom[5], bottom[0], top[0], top[5]],
             self.tf.rotation * Vec3::NEG_Z,
         );
-        for sign in [-1., 1.] {
-            let y = sign * half.y;
+        for (ring, sign) in [(&bottom, -1.), (&top, 1.)] {
             let normal = self.tf.rotation * (Vec3::Y * sign);
             for inds in [[0, 1, 4, 5], [1, 2, 3, 4]] {
-                pages.metric_quad(inds.map(|i| point(track[i], y)), normal);
+                pages.metric_quad(inds.map(|i| ring[i]), normal);
             }
         }
     }

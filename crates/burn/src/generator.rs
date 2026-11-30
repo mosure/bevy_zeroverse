@@ -62,6 +62,9 @@ pub struct GenConfig {
     pub indoor_prefetch: bool,
     /// Maximum future CPU rooms (1..=4); each adds staging memory.
     pub indoor_prefetch_depth: usize,
+    /// Enable the shared indoor preset (fast people, furnishings, lights, screens and RGB sensor effects).
+    pub dynamic_scene: bool,
+    pub indoor_motion: Option<String>,
     pub human_motion: Option<String>,
     pub indoor_camera: Option<String>,
     pub indoor_appearance: Option<String>,
@@ -119,6 +122,8 @@ impl Default for GenConfig {
             indoor_human_density: 0.25,
             indoor_prefetch: true,
             indoor_prefetch_depth: 3,
+            dynamic_scene: false,
+            indoor_motion: None,
             human_motion: None,
             indoor_camera: None,
             indoor_appearance: None,
@@ -180,6 +185,8 @@ impl GenConfig {
         scene.indoor_layout = self.indoor_layout;
         scene.indoor_density = self.indoor_density;
         scene.indoor_human_density = self.indoor_human_density;
+        scene.dynamic_scene = self.dynamic_scene;
+        scene.indoor_motion = self.indoor_motion.clone();
         scene.human_motion = self.human_motion.clone();
         scene.indoor_camera = self.indoor_camera.clone();
         scene.indoor_appearance = self.indoor_appearance.clone();
@@ -265,19 +272,16 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
         !config.export_ovoxel || config.ov_mode != bevy_zeroverse::app::OvoxelMode::Disabled,
         "export_ovoxel requires an enabled ov_mode"
     );
-    bevy_zeroverse::ovoxel::contract::validate_config(
-        if config.export_ovoxel {
-            config.ov_mode
-        } else {
-            bevy_zeroverse::app::OvoxelMode::Disabled
-        },
-        config.playback_steps,
-        config.human_motion.as_deref(),
-        config.ov_resolution,
-        config.ov_max_output_voxels,
-    )
-    .map_err(anyhow::Error::msg)?;
-
+    let scene = config.scene_config();
+    scene.validate_ovoxel().map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        !(config.dynamic_scene || config.indoor_motion.is_some())
+            || config.scene_type == ZeroverseSceneType::ProceduralIndoor,
+        "dynamic scenes and furnishing motion require procedural_indoor"
+    );
+    scene
+        .effective_indoor_motion()
+        .map_err(anyhow::Error::msg)?;
     if let Some(json) = &config.indoor_camera {
         let settings =
             bevy_zeroverse::scene::procedural_indoor::cameras::CameraSettings::parse(json)
@@ -320,16 +324,12 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
             "rgb_sensor JPEG requires raw color storage to avoid double compression"
         );
     }
-    if let Some(json) = &config.human_motion {
-        anyhow::ensure!(
-            cfg!(feature = "human_motion"),
-            "rebuild with --features human_motion"
-        );
+    if let Some(policy) = scene.effective_human_motion().map_err(anyhow::Error::msg)? {
         anyhow::ensure!(
             config.scene_type == ZeroverseSceneType::ProceduralIndoor,
             "human motion requires procedural_indoor"
         );
-        bevy_zeroverse::human_motion::HumanMotionConfig::parse(json).map_err(anyhow::Error::msg)?;
+        policy.check_runtime().map_err(anyhow::Error::msg)?;
     }
     anyhow::ensure!(
         !config.render_modes.is_empty()
@@ -723,6 +723,8 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
         indoor_human_density: _,
         indoor_prefetch,
         indoor_prefetch_depth,
+        dynamic_scene: _,
+        indoor_motion: _,
         human_motion: _,
         indoor_camera: _,
         indoor_appearance: _,

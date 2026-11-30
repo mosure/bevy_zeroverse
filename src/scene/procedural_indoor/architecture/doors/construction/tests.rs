@@ -1,5 +1,6 @@
 use super::*;
 mod facing;
+mod passage_sets;
 mod swing;
 mod vision;
 
@@ -125,6 +126,13 @@ fn latch_fixings_contact_solid_stock_and_pockets_leave_a_closed_web() {
                 for side in [-1., 1.] {
                     let hz = leaf.size.z * 0.5;
                     let point = fit.mount;
+                    if let Some(plate) = fit.push_plate.filter(|plate| plate.side == side) {
+                        let (z, surface, label) =
+                            hit(&a, plate.bounds.center(), side, |_, _| true).unwrap();
+                        assert_eq!((surface, label), (plate.finish, labels.hardware.as_str()));
+                        assert!((z * side - hz - plate.gauge_m).abs() < 2e-6);
+                        continue;
+                    }
                     let handle = Fit::handle(&d.program, i, side);
                     let fixes = match handle {
                         DoorHandle::Recessed => {

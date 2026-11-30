@@ -3,7 +3,10 @@
 use super::*;
 use crate::scene::procedural_indoor::{
     layout::{stream, ObjectKind},
-    objects::tables::{self, LinenWeave},
+    objects::{
+        kitchen::supplies::towels,
+        tables::{self, LinenWeave},
+    },
     preparation::AssetStore,
 };
 use rand::Rng;
@@ -93,6 +96,8 @@ pub(super) fn install(
         for o in &scene.objects {
             if o.kind == ObjectKind::TableNapkin {
                 used[super::super::clutter::napkin::weave(o) as usize] = true;
+            } else if let Some(weave) = towels::installed_weave(o, scene.generator_version) {
+                used[weave as usize] = true;
             } else if let Some(linen) = tables::dining_linen(o) {
                 used[linen.weave as usize] = true;
             }
@@ -211,6 +216,13 @@ mod selection_tests {
                         .iter()
                         .filter(|o| o.kind == ObjectKind::TableNapkin)
                         .map(|o| super::super::super::clutter::napkin::weave(o).slot()),
+                );
+                slots.extend(
+                    scene
+                        .objects
+                        .iter()
+                        .filter_map(|o| towels::installed_weave(o, scene.generator_version))
+                        .map(|w| w.slot()),
                 );
                 slots.len()
             } else {

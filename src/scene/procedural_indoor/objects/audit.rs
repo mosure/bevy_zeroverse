@@ -15,11 +15,11 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
         | ExhibitionPanel | ExtractionHood | Banquette | WeightBench | DumbbellRack
         | ExerciseMat | YogaBlock | YogaBolster | StationaryBike | Treadmill | GroceryDisplay
         | ApparelDisplay | VolleyballNet | BleacherBank | FittingRoom | CheckoutCounter
-        | PowerRack | HotFoodWell | ExerciseMatRack | BasketballGoal | ReceptionDesk
-        | ArtistEasel | Workbench | TimberOffcut | EspressoMachine | CoffeeGrinder
-        | WaterCooler | DrinkingFountain | HandwashBasin | BasketStack | WashingMachine
-        | TumbleDryer | LaundryFoldingTable | MusicStand | StagePiano | Timpani | LaundryCart
-        | BeamSeating => public::dimensions(kind, seed).to_array(),
+        | PowerRack | HotFoodWell | ExerciseMatRack | Basketball | Volleyball | BasketballGoal
+        | ReceptionDesk | ArtistEasel | Workbench | TimberOffcut | EspressoMachine
+        | CoffeeGrinder | WaterCooler | DrinkingFountain | HandwashBasin | BasketStack
+        | WashingMachine | TumbleDryer | LaundryFoldingTable | MusicStand | StagePiano
+        | Timpani | LaundryCart | BeamSeating => public::dimensions(kind, seed).to_array(),
         KitchenCounter | KitchenSink | KitchenCupboard | Pantry | Cooktop | Range | Oven
         | Microwave | Dishwasher | Refrigerator | DryingRack | SoapDispenser | Sponge
         | KnifeBlock | UtensilHolder | PaperTowel | KitchenTowel | Dishware | Flatware
@@ -86,6 +86,7 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
         Bowl => [0.21, 0.075, 0.21],
         DeskFan => [0.23, 0.35, 0.19],
         Projector => [0.31, 0.12, 0.25],
+        VideoBar => equipment::video_bar::dimensions(seed).to_array(),
         ProjectionScreen => [1.4, 1.1, 0.09],
         PowerStrip => [0.29, 0.04, 0.075],
         Cable => [0.3, 0.03, 0.2],
@@ -94,6 +95,7 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
         CeilingPendant => [0.40, 0.70, 0.40],
         CeilingFan => [1.4, 0.55, 1.4],
         ExitSign => [0.36, 0.20, 0.045],
+        FireExtinguisher => equipment::signals::extinguisher::dimensions(seed).to_array(),
         FireAlarm => [0.15, 0.20, 0.06],
         FireDetector => [0.14, 0.055, 0.14],
         FirePullStation => [0.11, 0.15, 0.055],
@@ -132,6 +134,12 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
         cable_target: None,
         cable_target_socket: None,
     };
+    if kind == VideoBar {
+        o.finish_seed = Some(seed);
+    }
+    if matches!(kind, VideoBar | FireExtinguisher) {
+        o.solid = false;
+    }
     if kind == DrinkingGlass {
         super::super::clutter::beverages::glassware::Stock::catalog(seed).apply(&mut o);
     }
@@ -306,13 +314,21 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             return value;
         }
         MobileCart => {
+            use services::cart::{library::BookShelf, stock::CartJob};
+            let version = bevy_zeroverse_capture::GENERATOR_VERSION;
             let p = services::cart::parameters(o);
             let mut value = serde_json::json!(p);
-            value["shelf_use"] = serde_json::json!(services::cart::stock::CartJob::read(
-                o,
-                bevy_zeroverse_capture::GENERATOR_VERSION
-            )
-            .name());
+            let job = CartJob::read(o, version);
+            value["shelf_use"] = serde_json::json!(job.name());
+            if job == CartJob::LibraryReturns {
+                let tiers: Vec<_> = (0..p.shelf_tops.len()-1).map(|level| {
+                    let shelf = BookShelf::new(o, &p, level);
+                    let mut titles = 0;
+                    shelf.books(version, |_| titles += 1);
+                    serde_json::json!({"faces": shelf.faces, "pitch_deg": shelf.pitch_deg, "titles": titles})
+                }).collect();
+                value["return_shelves"] = serde_json::json!(tiers);
+            }
             let casters = services::casters::CasterSet::cart(o, &p);
             value["wheel_radius"] = serde_json::json!(casters.radius_m);
             value["casters"] = serde_json::json!(casters);
@@ -338,7 +354,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
                 .then(|| crate::scene::procedural_indoor::materials::printer_lcd::status(o)));
             return report;
         }
-        StorageBox => return serde_json::json!(utilities::boxes::parameters(o)),
+        StorageBox => return utilities::boxes::report(o),
         CoatRack => {
             let rack = utilities::racks::parameters(o);
             let mut report = serde_json::json!(&rack);
@@ -429,9 +445,20 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
     }
     if o.kind == NoticeBoard {
         let p = equipment::parameters(o);
-        return serde_json::json!({"frame_fraction":p.board_frame_fraction, "divider_fraction":p.board_divider_fraction, "section":equipment::board_section::parameters(o), "facing":equipment::board_section::Facing::for_board(o, bevy_zeroverse_capture::GENERATOR_VERSION), "attachments":equipment::pinups::placements(o)});
+        let notes = equipment::pinups::placements(o);
+        let postings: Vec<_> = notes
+            .iter()
+            .map(crate::scene::procedural_indoor::materials::paper::notices::Posting::for_sheet)
+            .collect();
+        return serde_json::json!({"frame_fraction":p.board_frame_fraction, "divider_fraction":p.board_divider_fraction, "section":equipment::board_section::parameters(o), "facing":equipment::board_section::Facing::for_board(o, bevy_zeroverse_capture::GENERATOR_VERSION), "attachments": notes, "postings": postings});
     }
     if matches!(o.kind, InformationStand | ExhibitionPanel) {
+        if let Some(menu) = public::signage::menu::MenuStand::for_object(
+            o,
+            bevy_zeroverse_capture::GENERATOR_VERSION,
+        ) {
+            return serde_json::json!({"menu":menu,"serving_counter":o.interaction_target,"size_m":o.size});
+        }
         let params = public::signage::parameters(o);
         let mut result = serde_json::json!(params);
         if let Some(sheet) = public::signage::floor_guide::Sheet::for_stand(
@@ -445,6 +472,9 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
     }
     let all = match o.kind {
         VolleyballNet => return serde_json::json!(public::volleyball::Net::for_object(o)),
+        Basketball | Volleyball => {
+            return serde_json::json!(public::balls::BallPanels::for_object(o))
+        }
         BasketballGoal => {
             return serde_json::json!(public::basketball::BasketballGoal::for_object(o))
         }
@@ -463,6 +493,11 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             }
             if let Some(stand) = public::produce_stand(o, super::super::layout::GENERATOR_VERSION) {
                 spec["Produce"]["stand"] = serde_json::json!(stand);
+            }
+            if let Some(stock) =
+                public::refrigerated_stock(o, super::super::layout::GENERATOR_VERSION)
+            {
+                spec["Refrigerated"]["merchandise"] = serde_json::json!(stock);
             }
             if let Some(stock) = public::gondola_stock(o, super::super::layout::GENERATOR_VERSION) {
                 spec["Gondola"]["merchandise"] = serde_json::json!(stock);
@@ -613,6 +648,8 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             let p = computers::parameters(o);
             let mut report = serde_json::json!(p);
             report["chassis_depth_m"] = serde_json::json!(p.chassis_depth_m(o));
+            report["enclosure"] =
+                serde_json::json!(p.enclosure(o, super::super::layout::GENERATOR_VERSION));
             report["lid_face"] =
                 serde_json::json!(p.lid_face(o, super::super::layout::GENERATOR_VERSION));
             if let Some(bank) = p.speaker_bank(o, super::super::layout::GENERATOR_VERSION) {
@@ -667,6 +704,9 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             serde_json::json!(services::parameters(o))
         }
         CeilingFan => return serde_json::json!(fans::parameters(o)),
+        FireExtinguisher => {
+            return serde_json::json!(equipment::signals::extinguisher::Stock::of(o))
+        }
         StringLights => return serde_json::json!(equipment::signals::string_program(o)),
         FireDetector => {
             return serde_json::json!(equipment::signals::fire::detector::parameters(o))
@@ -679,6 +719,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         DocumentTray | DeskOrganizer => {
             return accessories::organizers::metadata(o);
         }
+        VideoBar => return serde_json::json!(equipment::video_bar::Program::fit(o)),
         PowerStrip => return serde_json::json!(equipment::power_strip::parameters(o)),
         Speaker | Headphones | Stapler | TapeDispenser | DeskFan => {
             serde_json::json!(accessories::parameters(o))
@@ -700,6 +741,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             }
             program
         }
+        Rug if let Some(mat) = floor::rug::entry::parameters(o) => return serde_json::json!(mat),
         Rug if let Some(program) = floor::rug::parameters(o) => return serde_json::json!(program),
         FloorOutlet if let Some(p) = floor::service::parameters(o) => return serde_json::json!(p),
         Rug | FloorOutlet => serde_json::json!(floor::parameters(o)),
@@ -812,6 +854,14 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         Pencil => &["tip_fraction", "barrel_sides", "binding"],
         Notepad => &["binding", "leaf_fraction"],
         Microphone => &["microphone_bend", "microphone_head", "microphone_lateral"],
+        VideoBar => &[
+            "optics",
+            "lens_x_m",
+            "aperture_radius_m",
+            "facing",
+            "pitch_rad",
+            "end_radius_m",
+        ],
         Projector => &["corner_m", "lens_fraction", "lens_offset", "vent_count"],
         PowerStrip => &["corner_m", "socket_count"],
         ProjectionScreen => &["screen_drop", "screen_frame"],
@@ -885,8 +935,13 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             "construction",
             "taper",
             "roundness",
-            "lid_fraction",
+            "lid",
             "handle_span",
+            "board_gauge_m",
+            "outward_lean_rad",
+            "tape_width_m",
+            "lid_skirt_m",
+            "grip_width_m",
         ],
         Printer => &["construction", "roundness", "split", "lid_fraction"],
         Bag => &[

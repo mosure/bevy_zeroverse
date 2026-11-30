@@ -5,6 +5,7 @@ fn original_route(a: &mut Assembly, o: &IndoorObject) {
     match o.kind {
         ObjectKind::CeilingFan => fans::build(a, o),
         ObjectKind::ExitSign
+        | ObjectKind::FireExtinguisher
         | ObjectKind::FireAlarm
         | ObjectKind::FireDetector
         | ObjectKind::FirePullStation
@@ -36,6 +37,8 @@ fn original_route(a: &mut Assembly, o: &IndoorObject) {
         | ObjectKind::GroceryDisplay
         | ObjectKind::BleacherBank
         | ObjectKind::VolleyballNet
+        | ObjectKind::Basketball
+        | ObjectKind::Volleyball
         | ObjectKind::BasketballGoal
         | ObjectKind::FittingRoom
         | ObjectKind::ApparelDisplay
@@ -81,7 +84,8 @@ fn original_route(a: &mut Assembly, o: &IndoorObject) {
         | ObjectKind::CuttingBoard
         | ObjectKind::FruitBowl
         | ObjectKind::Bread => kitchen::build(a, o, bevy_zeroverse_capture::GENERATOR_VERSION),
-        ObjectKind::Projector
+        ObjectKind::VideoBar
+        | ObjectKind::Projector
         | ObjectKind::ProjectionScreen
         | ObjectKind::PowerStrip
         | ObjectKind::Cable
@@ -139,7 +143,7 @@ fn original_route(a: &mut Assembly, o: &IndoorObject) {
             super::super::clutter::build(a, o, super::super::layout::GENERATOR_VERSION)
         }
         ObjectKind::Plant | ObjectKind::PlantingBed => super::super::plants::build(a, o),
-        ObjectKind::TrashCan => containers::bin(a, o),
+        ObjectKind::TrashCan => containers::bin(a, o, super::super::layout::GENERATOR_VERSION),
         ObjectKind::Display | ObjectKind::Monitor => {
             computers::display(a, o, super::super::layout::GENERATOR_VERSION)
         }

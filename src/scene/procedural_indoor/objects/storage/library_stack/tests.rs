@@ -35,6 +35,7 @@ fn library_stacks_fit_both_collections_on_their_decks_and_replay() {
                         depth: (o.size.z - t) * 0.5,
                         outer: o.size.z * 0.5,
                         side,
+                        next_edition_probability: 0.48,
                     };
                     let idx = (i * 16 + 2 * j + k) as u64;
                     let mut prev = cell.left;

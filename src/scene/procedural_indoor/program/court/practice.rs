@@ -77,12 +77,14 @@ impl FreeThrowMark {
             return;
         }
         let mut r = stream(scene.seed, u64::from_le_bytes(*b"HoopLine"));
-        if !r.random_bool(0.78) {
+        let basketball =
+            scene.program.as_ref().and_then(|p| p.gym_use) == Some(GymUse::BasketballPractice);
+        if !r.random_bool(0.78) && !basketball {
             return;
         }
         // Opposed baskets share the contractor's set-out, including a possible
         // shorter throw for a lowered basket. Position still follows each bracket.
-        let semicircle = r.random_bool(0.60);
+        let semicircle = basketball || r.random_bool(0.60);
         let full = semicircle || r.random_bool(0.50);
         let short = r.random_range(0.95..2.05);
         let youth_distance = r.random_range(3.10..4.20);

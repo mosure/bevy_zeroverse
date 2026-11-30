@@ -1,11 +1,20 @@
 use super::*;
 use crate::scene::procedural_indoor::objects::Assembly;
 
-fn box_bounds(a: &mut Assembly, surface: Surface, label: &str, lo: Vec3, hi: Vec3) {
+pub(super) fn box_bounds(a: &mut Assembly, surface: Surface, label: &str, lo: Vec3, hi: Vec3) {
     a.box_part(surface, label, (lo + hi) * 0.5, hi - lo, 0.);
 }
 
 pub(in crate::scene::procedural_indoor) fn build(a: &mut Assembly, m: &Mezzanine) {
+    build_stair(a, m, true);
+}
+
+/// Coplanar finish boundaries all have the floor label in the visibility oracle.
+pub(in crate::scene::procedural_indoor) fn build_for_visibility(a: &mut Assembly, m: &Mezzanine) {
+    build_stair(a, m, false);
+}
+
+fn build_stair(a: &mut Assembly, m: &Mezzanine, finishes: bool) {
     let Some(c) = &m.construction else {
         legacy::build(a, m);
         return;
@@ -34,54 +43,19 @@ pub(in crate::scene::procedural_indoor) fn build(a: &mut Assembly, m: &Mezzanine
         box_bounds(a, c.frame_surface, "other_structure", lo, hi);
     }
     for (i, (lo, hi)) in m.treads().enumerate() {
-        let bottom = hi.y - c.tread_thickness;
-        if c.stair_structure == StairStructure::Solid {
-            box_bounds(a, c.frame_surface, "floor", lo, hi.with_y(bottom));
-        }
-        // Inlaid nosing is split out of the cap, not a coplanar overlay. Its
-        // upper surface agrees exactly with the recorded support elevation.
-        let axis = if m.stair_axis == 0 { 0 } else { 2 };
-        let mut cap_lo = lo.with_y(bottom);
-        let mut cap_hi = hi;
-        let mut nose_lo = cap_lo;
-        let mut nose_hi = cap_hi;
-        if m.ascending_positive() {
-            nose_hi[axis] = nose_lo[axis] + c.nosing_depth;
-            cap_lo[axis] = nose_hi[axis];
-        } else {
-            nose_lo[axis] = nose_hi[axis] - c.nosing_depth;
-            cap_hi[axis] = nose_lo[axis];
-        }
-        box_bounds(a, c.tread_surface, "floor", cap_lo, cap_hi);
-        if c.nosing_depth > 0. {
-            box_bounds(
-                a,
-                c.tread_surface,
-                "floor",
-                nose_lo,
-                nose_hi.with_y(hi.y - 0.004),
-            );
-            box_bounds(
-                a,
-                Surface::Rubber,
-                "floor",
-                nose_lo.with_y(hi.y - 0.004),
-                nose_hi,
-            );
-        }
-        if c.stair_structure == StairStructure::ClosedStringer {
-            let previous = m.deck.height * i as f32 / m.steps as f32;
-            let mut p = lo.with_y(previous);
-            let mut q = hi.with_y(bottom);
-            if m.ascending_positive() {
-                q[axis] = p[axis] + 0.025;
+        if let Some(edge) = c.tread_edge {
+            let finish = if finishes && edge.on_tread(i as u32, m) {
+                edge
             } else {
-                p[axis] = q[axis] - 0.025;
-            }
-            box_bounds(a, c.tread_surface, "floor", p, q);
+                TreadEdge::BARE
+            };
+            treads::mesh::build(a, m, c, i as u32, (lo, hi), finish);
+        } else {
+            legacy::tread(a, m, c, i, lo, hi);
         }
         if c.stair_structure != StairStructure::Solid {
-            let cross = 2 - axis;
+            let bottom = hi.y - c.tread_thickness;
+            let cross = 2 - 2 * m.stair_axis;
             for side in [lo[cross] + 0.10, hi[cross] - 0.10] {
                 let mut p = lo.with_y((bottom - m.riser_height() * 0.5).max(0.));
                 let mut q = hi.with_y(bottom);

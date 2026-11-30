@@ -153,6 +153,17 @@ impl Housing {
             CASE
         }
     }
+    /// RF windows can match the anodized case tone while retaining a dielectric
+    /// response. Metal badges also use the neutral alloy lots used for housings.
+    pub(crate) fn lid_trim_slot(&self, surface: Surface, seed: u64) -> usize {
+        let lot = super::super::domain::seed_unit(seed ^ u64::from_le_bytes(*b"CoverLot"));
+        match surface {
+            Surface::Plastic if lot < 0.60 => self.case_slot,
+            Surface::Metal if lot < 0.40 => CASE + 1,
+            Surface::Metal if lot < 0.73 => CASE + 2,
+            _ => self.trim_slot(),
+        }
+    }
     pub(crate) fn trim_label(&self, o: &IndoorObject) -> String {
         format!("{}#finish{}", o.kind.class_name(), self.trim_slot())
     }
@@ -193,6 +204,15 @@ pub(super) fn install(
                 keys.extend([
                     (Surface::Plastic, PIANO_NATURALS),
                     (Surface::Plastic, PIANO_ACCIDENTALS),
+                ]);
+                continue;
+            }
+            if o.kind == ObjectKind::VideoBar {
+                let case = Housing::for_object(o);
+                keys.extend([
+                    (case.surface, case.case_slot),
+                    (Surface::Plastic, LidStock::Lens.slot()),
+                    (Surface::Plastic, LidStock::Bonded.slot()),
                 ]);
                 continue;
             }
@@ -257,6 +277,12 @@ pub(super) fn install(
             if o.kind == ObjectKind::Laptop {
                 keys.insert((Surface::Plastic, p.case_slot - CASE + PAD));
                 use crate::scene::procedural_indoor::objects::computers;
+                if scene.generator_version >= computers::exterior::INTRODUCED {
+                    let style = computers::exterior::CoverStyle::sample(o, &p);
+                    if let Some(key) = style.finish(&p, o.seed) {
+                        keys.insert(key);
+                    }
+                }
                 if scene.generator_version >= computers::lid::INTRODUCED {
                     let face = computers::parameters(o)
                         .lid_face(o, scene.generator_version)

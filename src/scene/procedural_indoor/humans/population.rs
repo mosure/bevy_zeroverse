@@ -261,7 +261,9 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
             scene.rejected_human_placements += 1;
         }
     }
-    if scene.layout.is_exercise() && scene.generator_version >= 349 {
+    let mat_class = scene.program.as_ref().and_then(|p| p.gym_use)
+        == Some(crate::scene::procedural_indoor::program::court::GymUse::MatClass);
+    if (scene.layout.is_exercise() || mat_class) && scene.generator_version >= 349 {
         exercise::populate(scene, density);
     } else if scene.layout == IndoorLayout::Gymnasium && scene.generator_version >= 349 {
         exercise::populate_court(scene, density);

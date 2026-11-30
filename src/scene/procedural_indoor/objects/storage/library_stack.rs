@@ -3,6 +3,7 @@ use super::*;
 mod display;
 mod stock;
 pub use display::{BookRest, FeaturedBook};
+pub(crate) use stock::{Book, Cell};
 #[cfg(test)]
 mod tests;
 
@@ -76,6 +77,7 @@ impl Stack {
             depth: (size.z - t) * 0.5,
             outer: size.z * 0.5,
             side,
+            next_edition_probability: 0.48,
         }
     }
 

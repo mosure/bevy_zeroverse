@@ -18,6 +18,7 @@ mod cold;
 pub(crate) use cold::{is_refrigerated, REFRIGERATED};
 pub use cold::{refrigerated_case, CaseStock, RefrigeratedCase};
 mod grocery;
+pub use grocery::chilled::{refrigerated_stock, ChilledPackage, RefrigeratedStock};
 pub use grocery::gondola::{gondola_stock, GondolaRow, GondolaStock};
 pub(crate) use grocery::print_finishes;
 pub use grocery::produce::{
@@ -129,7 +130,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let mut r = stream(o.seed, u64::from_le_bytes(*b"ShopLoad"));
     let s = o.size;
     match parameters(o) {
-        Installation::Refrigerated(case) => cold::build(a, o, case),
+        Installation::Refrigerated(case) => cold::build(a, o, case, version),
         Installation::Gondola {
             levels,
             facings,

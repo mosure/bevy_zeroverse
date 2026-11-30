@@ -126,10 +126,12 @@ impl CaptureSpec {
                 && (0.0..=1.0).contains(&config.indoor_human_density),
             "indoor densities must be finite in [0,1]"
         );
-        ensure!(
-            config.human_motion.is_none() || cfg!(feature = "human_motion"),
-            "human motion requires the human_motion Cargo feature"
-        );
+        if let Some(policy) = config
+            .effective_human_motion()
+            .map_err(anyhow::Error::msg)?
+        {
+            policy.check_runtime().map_err(anyhow::Error::msg)?;
+        }
         // Reuse field validators (camera, motion, appearance, GI), including when
         // Rust callers assembled the config directly rather than deserializing.
         *config = serde_json::from_slice(&serde_json::to_vec(&config)?)?;
@@ -375,6 +377,90 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn dynamic_scene_archive_and_gpu_share_presets_overrides_and_identity() {
+        use bevy_zeroverse::human_motion::HumanMotionEngine::Procedural;
+        let mut archive = crate::generator::GenConfig::indoor("unused", 1);
+        let static_id = CaptureSpec::from_gen(&archive)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .fingerprint()
+            .to_owned();
+        archive.dynamic_scene = true;
+        archive.indoor_motion = Some(r#"{"door_fraction":0}"#.to_owned());
+        let dynamic = CaptureSpec::from_gen(&archive).unwrap().resolve().unwrap();
+        let wire: CaptureSpec = serde_json::from_slice(
+            &serde_json::to_vec(
+                &CaptureSpec::from_scene(archive.scene_config())
+                    .color_output(ColorOutput::SrgbRgbF32),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(dynamic.fingerprint(), wire.resolve().unwrap().fingerprint());
+        assert_ne!(dynamic.fingerprint(), static_id);
+        assert_eq!(
+            dynamic
+                .scene()
+                .effective_human_motion()
+                .unwrap()
+                .unwrap()
+                .engine,
+            Procedural
+        );
+        let objects = dynamic.scene().effective_indoor_motion().unwrap().unwrap();
+        assert_eq!(objects.door_fraction, 0.);
+        assert!(objects.light_change_fraction > 0.);
+        archive.human_motion = Some("false".into());
+        archive.indoor_motion = Some("false".into());
+        assert!(
+            CaptureSpec::from_gen(&archive)
+                .unwrap()
+                .resolve()
+                .unwrap()
+                .scene()
+                .effective_human_motion()
+                .unwrap()
+                .is_none()
+        );
+        archive.export_ovoxel = true;
+        archive.ov_mode = bevy_zeroverse::app::OvoxelMode::CpuAsync;
+        archive.indoor_motion = None;
+        assert!(
+            crate::generator::validate_gen_config(&archive)
+                .unwrap_err()
+                .to_string()
+                .contains("static geometry")
+        );
+    }
+
+    #[test]
+    fn procedural_people_share_archive_and_gpu_policy_without_inference() {
+        let mut archive = crate::generator::GenConfig::indoor("unused", 93000);
+        archive.indoor_human_density = 0.8;
+        archive.playback_steps = 3;
+        archive.playback_step = 0.375;
+        let mut scene = archive.scene_config();
+        let static_id = CaptureSpec::from_scene(scene.clone())
+            .color_output(ColorOutput::SrgbRgbF32)
+            .resolve()
+            .unwrap()
+            .fingerprint()
+            .to_owned();
+        archive.human_motion = Some(r#"{"engine":"procedural","fraction":1}"#.into());
+        scene.human_motion = archive.human_motion.clone();
+        let direct = CaptureSpec::from_scene(scene)
+            .color_output(ColorOutput::SrgbRgbF32)
+            .resolve()
+            .unwrap();
+        let generated = CaptureSpec::from_gen(&archive).unwrap().resolve().unwrap();
+        assert_eq!(generated.fingerprint(), direct.fingerprint());
+        assert_ne!(generated.fingerprint(), static_id);
+        assert_eq!(generated.scene().human_motion, archive.human_motion);
+        assert_eq!(generated.view_count(), 9);
+    }
+
     #[test]
     fn rgb_only_has_no_annotation_dependency_and_production_sizes_are_checked() {
         let spec = CaptureSpec::from_scene(scene()).resolve().unwrap();

@@ -540,6 +540,22 @@ fn record_equipment(
     categories: &mut Categories,
     numeric: &mut NumericCollector,
 ) -> io::Result<()> {
+    if o.kind == ObjectKind::VideoBar {
+        let p = equipment::video_bar::Program::fit(o);
+        category(categories, "video_bar_optics", format!("{:?}", p.optics));
+        category(
+            categories,
+            "video_bar_mount",
+            if o.variant == equipment::video_bar::ABOVE_DISPLAY {
+                "above"
+            } else {
+                "below"
+            },
+        );
+        category(categories, "video_bar_grille", format!("{:?}", p.facing));
+        numeric.push("video_bar_width_m", o.size.x.into())?;
+        numeric.push("video_bar_pitch_degrees", p.pitch_rad.to_degrees().into())?;
+    }
     if o.kind == ObjectKind::Speaker {
         let p = super::super::objects::accessories::speaker::parameters(o);
         category(categories, "speaker_mount", format!("{:?}", p.mount.kind));
@@ -857,6 +873,12 @@ fn record_equipment(
             category(categories, "noticeboard_facing", format!("{facing:?}"));
             let notes = equipment::pinups::placements_at(o, &p, scene.generator_version);
             numeric.push("noticeboard_note_count", notes.len() as f64)?;
+            if scene.generator_version >= materials::paper::notices::VERSION {
+                for note in &notes {
+                    let form = materials::paper::notices::Posting::for_sheet(note);
+                    category(categories, "noticeboard_posting", format!("{form:?}"));
+                }
+            }
             let inset = o.size.x.min(o.size.y) * p.board_frame_fraction;
             let field_area = (o.size.x - 2. * inset) * (o.size.y - 2. * inset);
             let posted_area: f32 = notes.iter().map(|n| n.size.element_product()).sum();
@@ -2653,6 +2675,18 @@ mod tests {
         let p = presentation::projection::parameters(&screen);
         let notes = equipment::pinups::placements(&notices);
         assert_eq!(values["noticeboard_note_count"].mean, notes.len() as f64);
+        let mut expected = BTreeMap::new();
+        for note in &notes {
+            let form = materials::paper::notices::Posting::for_sheet(note);
+            *expected.entry(format!("{form:?}")).or_default() += 1;
+        }
+        assert_eq!(
+            categories
+                .get("noticeboard_posting")
+                .cloned()
+                .unwrap_or_default(),
+            expected
+        );
         let facing = equipment::board_section::Facing::for_board(&notices, scene.generator_version);
         assert_eq!(categories["noticeboard_facing"][&format!("{facing:?}")], 1);
         let frame = equipment::board_section::parameters(&notices).frame_surface;

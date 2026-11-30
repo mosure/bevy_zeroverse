@@ -31,10 +31,17 @@ impl GarmentCut {
         self.program.placket_width + y * y * self.program.collar_width
     }
     pub fn surface(&self, h: &IndoorHuman, p: Vec3, bone: &str) -> HumanSurface {
-        if bone.starts_with("eye.") {
-            return HumanSurface::Eye;
-        }
-        self.surface_with_skin_field(h, p, self.skin_field(p, bone))
+        self.vertex_cut(h, p, bone).1
+    }
+
+    pub fn vertex_cut(&self, h: &IndoorHuman, p: Vec3, bone: &str) -> (f32, HumanSurface) {
+        let field = self.skin_field(p, bone);
+        let surface = if bone.starts_with("eye.") {
+            HumanSurface::Eye
+        } else {
+            self.surface_with_skin_field(h, p, field)
+        };
+        (field, surface)
     }
 
     pub fn skin_field(&self, p: Vec3, bone: &str) -> f32 {

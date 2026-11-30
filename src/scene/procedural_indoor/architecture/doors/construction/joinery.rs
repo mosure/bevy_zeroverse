@@ -74,6 +74,7 @@ pub(super) struct Fit {
     pub(super) mount: Vec2,
     pub(super) bar_anchors: [f32; 2],
     pub(super) opening: Option<Rect>,
+    pub(super) push_plate: Option<FittedDoorPlate>,
     pub(super) pocket: Rect,
     veneer: Option<[bevy::math::Affine2; 2]>,
 }
@@ -142,6 +143,9 @@ impl Fit {
             bar_anchors,
             opening,
             pocket,
+            push_plate: p
+                .push_pull
+                .and_then(|stock| stock.fit(p, leaf, index, side, mount, opening)),
             veneer: p
                 .veneer
                 .filter(|_| {
@@ -182,7 +186,10 @@ impl Fit {
         let bottom = -half.y + stock.bottom_inset_m;
         // The pull has the longest vertical reach of this hardware set.
         let pull_foot = j.pull + 0.014_f32.min(self.stile * 0.36);
-        let limit = (bottom + stock.height_m).min(self.mount.y - pull_foot - 0.008);
+        let mut limit = (bottom + stock.height_m).min(self.mount.y - pull_foot - 0.008);
+        if let Some(plate) = self.push_plate.filter(|plate| plate.side == side) {
+            limit = limit.min(plate.bounds.min.y - 0.008);
+        }
         let top = self
             .opening
             .map_or(limit, |hole| limit.min(hole.min.y - 0.012));

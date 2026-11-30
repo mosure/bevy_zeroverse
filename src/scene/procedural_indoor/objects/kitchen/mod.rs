@@ -408,6 +408,9 @@ pub(crate) fn metadata_for_version(o: &IndoorObject, version: u32) -> serde_json
                     serde_json::json!({"pump":p.pump,"construction":supplies::dispenser::parameters(o.seed, p.pump)})
                 }
                 Bread => serde_json::json!(supplies::bread::parameters(o)),
+                KitchenTowel if version >= supplies::towels::VERSION => {
+                    serde_json::json!(supplies::towels::Towel::for_object(o))
+                }
                 KitchenTowel => serde_json::json!(supplies::towel_parameters(o)),
                 CuttingBoard => serde_json::json!(supplies::board_parameters(o)),
                 Sponge => serde_json::json!(supplies::sponge::parameters(o)),
@@ -464,6 +467,13 @@ pub(crate) fn metadata_for_version(o: &IndoorObject, version: u32) -> serde_json
         KitchenCounter | KitchenCupboard | Pantry | KitchenSink
     ) {
         value["front_construction"] = serde_json::json!(p.front);
+    }
+    if version >= supplies::towels::VERSION && supplies::towels::has_drying_towel(o, &p) {
+        value["drying_towel"] = serde_json::json!(supplies::towels::Drape::sample(
+            o,
+            &p,
+            cabinet::drawer_pitch(o, &p)
+        ));
     }
     value
 }

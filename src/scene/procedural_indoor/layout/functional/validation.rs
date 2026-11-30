@@ -389,6 +389,8 @@ impl IndoorManifest {
                     .ok_or_else(|| fail("missing gymnasium court"))?;
                 let (lo, hi) = court.protected_bounds();
                 let clear_height = court.clear_height();
+                let gym_use = self.program.as_ref().and_then(|p| p.gym_use);
+                use crate::scene::procedural_indoor::program::court::GymUse;
                 if p.reservations.first()
                     != Some(&Reservation {
                         min: lo,
@@ -398,6 +400,10 @@ impl IndoorManifest {
                     || p.capacity_unit != CapacityUnit::PlayingCourts
                     || p.accepted_capacity != 1
                     || p.required.contains(&ObjectKind::VolleyballNet) != court.net_deployed
+                    || p.required.contains(&ObjectKind::BasketballGoal)
+                        != (gym_use == Some(GymUse::BasketballPractice))
+                    || p.required.contains(&ObjectKind::ExerciseMat)
+                        != (gym_use == Some(GymUse::MatClass))
                     || self
                         .objects
                         .iter()
@@ -410,10 +416,15 @@ impl IndoorManifest {
                         }))
                 {
                     return Err(fail(
-                        "court run-off or net installation differs from its plan",
+                        "court run-off or installed sports equipment differs from its plan",
                     ));
                 }
-                let mut accesses = p.reservations[1..].iter();
+                let mut bank_routes = p.reservations[1..]
+                    .iter()
+                    .filter(|r| r.role == ReservationRole::Circulation);
+                let mut goal_routes = p.reservations[1..]
+                    .iter()
+                    .filter(|r| r.role == ReservationRole::EquipmentAccess);
                 let columns = self.columns();
                 for bank in self
                     .objects
@@ -422,7 +433,7 @@ impl IndoorManifest {
                 {
                     let access = furnishing::gymnasium::bank_access(bank);
                     if !furnishing::gymnasium::valid_bank(bank, court)
-                        || accesses.next() != Some(&access)
+                        || bank_routes.next() != Some(&access)
                         || columns
                             .iter()
                             .any(|&(lo, hi)| lo.y < 2.1 && hi.y > 0. && access.overlaps(lo, hi))
@@ -439,14 +450,22 @@ impl IndoorManifest {
                 {
                     if !p.members.contains(&goal.id)
                         || !furnishing::gymnasium::valid_goal(self, goal, court)
-                        || accesses.next() != Some(&furnishing::gymnasium::goal_access(goal))
+                        || goal_routes.next() != Some(&furnishing::gymnasium::goal_access(goal))
                     {
                         return Err(fail(
                             "basketball goal misses its backing, run-off or shooting approach",
                         ));
                     }
                 }
-                if accesses.next().is_some() {
+                if bank_routes.next().is_some()
+                    || goal_routes.next().is_some()
+                    || p.reservations[1..].iter().any(|r| {
+                        !matches!(
+                            r.role,
+                            ReservationRole::Circulation | ReservationRole::EquipmentAccess
+                        )
+                    })
+                {
                     return Err(fail("unexpected gymnasium access route"));
                 }
                 if self.minimum_ceiling_height(lo, hi) < clear_height

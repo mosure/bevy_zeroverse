@@ -1062,7 +1062,10 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                             ObjectKind::Cable
                             | ObjectKind::FloorOutlet
                             | ObjectKind::Thermostat => false,
-                            ObjectKind::Rug => s.rug_supports.iter().any(|rug| rug.object == o.id),
+                            ObjectKind::Rug => {
+                                super::objects::floor::rug::entry::Stock::of(o).is_none()
+                                    && s.rug_supports.iter().any(|rug| rug.object == o.id)
+                            }
                             ObjectKind::Flatware => o
                                 .support
                                 .is_none_or(|id| s.objects[id].kind != ObjectKind::KitchenCounter),
@@ -1121,7 +1124,12 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                 skin.insert(human.skin_tone);
                 hair.insert(human.hairstyle);
                 neighbor_count += usize::from(human.neighbor);
-                assert_eq!(human.pose.seated(), human.chair.is_some());
+                let saddle = matches!(
+                    human.exercise_support(),
+                    Some(super::humans::exercise::ExerciseSupport::Cycle { .. })
+                );
+                assert_eq!(human.pose.seated(), human.chair.is_some() || saddle);
+                assert!(!(human.chair.is_some() && saddle));
                 let (lo, hi) = build_human(human).bounds();
                 assert!(
                     lo.cmpge(human.bounds_min - Vec3::splat(0.001)).all()
@@ -1155,7 +1163,8 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
         HumanPoseKind::StandingWalking,
         HumanPoseKind::StandingPreparing,
     ];
-    assert_eq!(poses.len(), expected_poses.len(), "{poses:?}");
+    // Mixed includes recreation programs. Their exercise poses have their own
+    // station/contact checks and may appear alongside the everyday poses.
     assert!(
         expected_poses.iter().all(|pose| poses.contains(pose)),
         "{poses:?}"

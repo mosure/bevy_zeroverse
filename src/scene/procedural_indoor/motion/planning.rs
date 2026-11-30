@@ -3,8 +3,10 @@
 //! capture jumps do not weaken clearance or require runtime collision work.
 use super::super::{layout::IndoorManifest, preparation::SceneGeometry};
 use super::*;
+mod arc;
 mod hinge;
 mod hull;
+mod people;
 mod planar;
 mod rotor;
 mod supported;
@@ -18,6 +20,16 @@ struct Triangle {
     bounds: Bounds,
     centroid_sum: Vec3,
     part: usize,
+}
+impl Triangle {
+    fn new(p: [Vec3; 3], part: usize) -> Self {
+        Self {
+            p,
+            bounds: (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2])),
+            centroid_sum: p[0] + p[1] + p[2],
+            part,
+        }
+    }
 }
 struct CollisionPart {
     owner: Option<usize>,
@@ -145,6 +157,7 @@ impl Tree {
     fn with_region(scene: &IndoorManifest, g: &SceneGeometry, region: Option<Bounds>) -> Self {
         let mut triangles = vec![];
         let mut parts = vec![];
+        let mut world_vertices = Vec::new();
         for (owner, tf, a) in std::iter::once((None, Transform::IDENTITY, &g.architecture)).chain(
             scene
                 .objects
@@ -162,20 +175,29 @@ impl Tree {
             for ((_, label), g) in &a.parts {
                 let first = triangles.len();
                 let part = parts.len();
-                for tri in g.indices.as_chunks::<3>().0 {
-                    let p = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
-                    if region.is_some_and(|bb| {
-                        !overlaps((p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2])), bb)
-                    }) {
-                        continue;
+                let faces = g.indices.as_chunks::<3>().0;
+                if faces.is_empty() {
+                    continue;
+                }
+                if let Some(bb) = region {
+                    for tri in faces {
+                        let p = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
+                        if overlaps((p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2])), bb) {
+                            triangles.push(Triangle::new(p.map(|v| tf.transform_point(v)), part));
+                        }
                     }
-                    let p = p.map(|p| tf.transform_point(p));
-                    triangles.push(Triangle {
-                        p,
-                        bounds: (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2])),
-                        centroid_sum: p[0] + p[1] + p[2],
-                        part,
-                    });
+                } else {
+                    world_vertices.clear();
+                    world_vertices.extend(
+                        g.positions
+                            .iter()
+                            .map(|&v| tf.transform_point(Vec3::from_array(v))),
+                    );
+                    triangles.extend(
+                        faces.iter().map(|tri| {
+                            Triangle::new(tri.map(|i| world_vertices[i as usize]), part)
+                        }),
+                    );
                 }
                 if triangles.len() > first {
                     parts.push(CollisionPart {
@@ -200,11 +222,11 @@ impl Tree {
             nodes: vec![],
         };
         if !result.triangles.is_empty() {
-            result.build(0..result.triangles.len());
+            result.add_node(0..result.triangles.len());
         }
         result
     }
-    fn build(&mut self, range: std::ops::Range<usize>) -> usize {
+    fn add_node(&mut self, range: std::ops::Range<usize>) -> usize {
         let bb = self.triangles[range.clone()]
             .iter()
             .map(|t| t.bounds)
@@ -212,31 +234,43 @@ impl Tree {
         let id = self.nodes.len();
         self.nodes.push(Node {
             bounds: bb,
-            range: range.clone(),
+            range,
             children: None,
         });
-        if range.len() > 12 {
-            let d = bb.1 - bb.0;
-            let axis = if d.x > d.y && d.x > d.z {
-                0
-            } else if d.y > d.z {
-                1
-            } else {
-                2
-            };
-            let mid = range.start + range.len() / 2;
-            self.triangles[range.clone()].select_nth_unstable_by(mid - range.start, |a, b| {
-                a.centroid_sum[axis].total_cmp(&b.centroid_sum[axis])
-            });
-            let left = self.build(range.start..mid);
-            let right = self.build(mid..range.end);
-            self.nodes[id].children = Some([left, right]);
-        }
         id
+    }
+
+    // Most mechanisms sweep only a small part of the room. Partition that
+    // part on its first visit and reuse the children for all later actors.
+    fn children(&mut self, id: usize) -> Option<[usize; 2]> {
+        let node = &self.nodes[id];
+        if node.children.is_some() || node.range.len() <= 12 {
+            return node.children;
+        }
+        let range = node.range.clone();
+        let bb = node.bounds;
+        let d = bb.1 - bb.0;
+        let axis = if d.x > d.y && d.x > d.z {
+            0
+        } else if d.y > d.z {
+            1
+        } else {
+            2
+        };
+        let mid = range.start + range.len() / 2;
+        self.triangles[range.clone()].select_nth_unstable_by(mid - range.start, |a, b| {
+            a.centroid_sum[axis].total_cmp(&b.centroid_sum[axis])
+        });
+        let children = [
+            self.add_node(range.start..mid),
+            self.add_node(mid..range.end),
+        ];
+        self.nodes[id].children = Some(children);
+        Some(children)
     }
     #[cfg(test)]
     fn hits(
-        &self,
+        &mut self,
         sweep: Sweep,
         owner: Option<usize>,
         ids: &[usize],
@@ -256,7 +290,7 @@ impl Tree {
     }
     #[allow(clippy::too_many_arguments)]
     fn hits_context(
-        &self,
+        &mut self,
         sweep: Sweep,
         world_bounds: Bounds,
         owner: Option<usize>,
@@ -281,16 +315,15 @@ impl Tree {
         while pending > 0 {
             pending -= 1;
             let id = stack[pending];
-            let node = &self.nodes[id];
-            if !overlaps(world_bounds, node.bounds) {
+            if !overlaps(world_bounds, self.nodes[id].bounds) {
                 continue;
             }
-            if let Some(children) = node.children {
+            if let Some(children) = self.children(id) {
                 stack[pending..pending + 2].copy_from_slice(&children);
                 pending += 2;
                 continue;
             }
-            for t in &self.triangles[node.range.clone()] {
+            for t in &self.triangles[self.nodes[id].range.clone()] {
                 if !overlaps(triangle_query, t.bounds) {
                     continue;
                 }
@@ -457,6 +490,10 @@ fn sweeps(a: &Assembly, joint: &Joint, tf: Transform) -> Vec<Sweep> {
         }];
     }
     let local_from_assembly = joint.frame.compute_affine().inverse();
+    let mut arc = None;
+    let lift = joint.effective_lift();
+    let angle = joint.effective_angle();
+    let translation = joint.effective_translation();
     for key in &joint.parts {
         // Both projections of a pleat facet are monotone in the opening's
         // frame. Its endpoint bounds contain even a partially admitted draw.
@@ -516,20 +553,13 @@ fn sweeps(a: &Assembly, joint: &Joint, tf: Transform) -> Vec<Sweep> {
                     shape: SweepShape::Box,
                 });
             } else {
-                let lift = joint.effective_lift();
-                if joint.effective_translation() == Vec3::ZERO
-                    && joint.effective_angle() == 0.
-                    && lift == 0.
-                {
+                if translation == Vec3::ZERO && angle == 0. && lift == 0. {
                     continue;
                 }
                 let b = bounds(indices.iter().map(|&i| {
                     local_from_assembly.transform_point3(Vec3::from_array(g.positions[i as usize]))
                 }));
-                if lift > 0.
-                    && joint.effective_angle() == 0.
-                    && joint.effective_translation() == Vec3::ZERO
-                {
+                if lift > 0. && angle == 0. && translation == Vec3::ZERO {
                     // A vertical pickup retraces the same segment. Its entire swept box
                     // is the rest box extruded to the apex, independent of easing.
                     let delta = local_from_assembly.transform_vector3(Vec3::Y * lift);
@@ -543,63 +573,15 @@ fn sweeps(a: &Assembly, joint: &Joint, tf: Transform) -> Vec<Sweep> {
                     });
                     continue;
                 }
-                let radius = corners(b)
-                    .iter()
-                    .map(|&p| joint.frame.transform_point(p).distance(joint.pivot))
-                    .fold(0., f32::max);
-                let steps = (joint.effective_angle().abs() / ROTATION_STEP_RADIANS)
-                    .ceil()
-                    .clamp(if lift > 0. { 6. } else { 1. }, 96.)
-                    as usize;
-                let step = 1. / steps as f32;
-                let pad = Vec3::splat(
-                    radius * (1. - (joint.effective_angle().abs() * step * 0.5).cos()) + 0.0001,
+                let triangle = (block == 3).then(|| {
+                    std::array::from_fn(|k| Vec3::from_array(g.positions[indices[k] as usize]))
+                });
+                arc.get_or_insert_with(|| arc::Arc::new(tf, joint)).append(
+                    &mut result,
+                    joint,
+                    b,
+                    triangle,
                 );
-                for i in 0..steps {
-                    let frame = tf
-                        .mul_transform(joint.transform((i as f32 + 0.5) * step))
-                        .mul_transform(joint.frame);
-                    let inverse = frame.compute_affine().inverse();
-                    // Maximum rise of 4 h t(1-t) above its endpoint chord on
-                    // this subinterval, expressed in the local sweep frame.
-                    let rise = if lift > 0. {
-                        inverse.transform_vector3(tf.rotation * Vec3::Y * (lift * step * step))
-                    } else {
-                        Vec3::ZERO
-                    };
-                    let local = bounds(
-                        [i as f32 * step, (i + 1) as f32 * step]
-                            .into_iter()
-                            .flat_map(|t| {
-                                let pose = tf
-                                    .mul_transform(joint.transform(t))
-                                    .mul_transform(joint.frame);
-                                corners(b)
-                                    .map(|p| inverse.transform_point3(pose.transform_point(p)))
-                            }),
-                    );
-                    result.push(Sweep {
-                        local: (
-                            local.0 - pad + rise.min(Vec3::ZERO),
-                            local.1 + pad + rise.max(Vec3::ZERO),
-                        ),
-                        frame,
-                        shape: if block == 3 {
-                            SweepShape::Hull(TriangleHull {
-                                points: std::array::from_fn(|k| {
-                                    let amount = (i + k / 3) as f32 * step;
-                                    let pose = tf.mul_transform(joint.transform(amount));
-                                    inverse.transform_point3(pose.transform_point(
-                                        Vec3::from_array(g.positions[indices[k % 3] as usize]),
-                                    ))
-                                }),
-                                error: pad.x + lift * step * step,
-                            })
-                        } else {
-                            SweepShape::Box
-                        },
-                    });
-                }
             }
         }
     }
@@ -679,7 +661,11 @@ fn support_clear(
 }
 
 pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) {
-    let activities = !scene.supported_activities.is_empty();
+    let activities = !scene.supported_activities.is_empty()
+        || scene
+            .fast_human_motion
+            .as_ref()
+            .is_some_and(|m| !m.actors.is_empty());
     let mechanisms = scene.indoor_motion.is_some()
         && (!geometry.architecture.joints.is_empty()
             || geometry.objects.iter().any(|a| !a.joints.is_empty()));
@@ -691,9 +677,16 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
     } else {
         (Vec::new(), Vec::new())
     };
-    let activity_tree = activities.then(|| Tree::new(scene, geometry));
-    let riders = activity_tree.as_ref().map_or_else(Vec::new, |tree| {
-        supported::admit(scene, geometry, tree, &camera_bounds, &mut people)
+    let mut activity_tree = activities.then(|| Tree::new(scene, geometry));
+    let riders = activity_tree.as_mut().map_or_else(Vec::new, |tree| {
+        // Rechecking a fitted room can reject a previously admitted actor.
+        // Only the clips admitted in this pass belong to the geometry.
+        for body in &mut geometry.humans {
+            body.fast_clip = None;
+        }
+        let riders = supported::admit(scene, geometry, tree, &camera_bounds, &mut people);
+        people::admit(scene, geometry, tree, &camera_bounds, &mut people);
+        riders
     });
     let Some(report) = &scene.indoor_motion else {
         return;
@@ -740,7 +733,7 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
             a
         })
         .collect();
-    let tree = activity_tree.unwrap_or_else(|| Tree::for_admission(scene, geometry));
+    let mut tree = activity_tree.unwrap_or_else(|| Tree::for_admission(scene, geometry));
     let mut reports = vec![];
     let mut reserved: Vec<(Bounds, Vec<Bounds>)> = vec![];
     let mut accepted = 0;
@@ -752,6 +745,14 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
             .enumerate()
             .map(|(i, a)| (Some(i), a)),
     ) {
+        if owner.is_some_and(|id| {
+            scene
+                .fast_human_motion
+                .as_ref()
+                .is_some_and(|m| m.lifts(id))
+        }) {
+            continue;
+        }
         if !independent_cargo && owner.and_then(|id| cargo.cart_for[id]).is_some() {
             continue;
         }

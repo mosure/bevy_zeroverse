@@ -1,11 +1,17 @@
 //! Contact-preserving clips on the room clock. The fitted pose is the bind pose.
 use super::*;
 pub(crate) mod binding;
+mod cardio_form;
+pub use cardio_form::{CardioAttention, CardioForm};
 pub(crate) mod equipment;
+pub mod fast;
 pub use binding::Skin as SupportedSkin;
+mod mat;
 mod pose;
 pub(crate) mod runtime;
+mod seated;
 pub(crate) use pose::{fit_pedals, Clip};
+pub use seated::SeatedGesture;
 pub(crate) const VERSION: u32 = 353;
 pub(crate) const STEPS: usize = 64;
 
@@ -38,6 +44,17 @@ pub enum SupportedAction {
     BeltWalk,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatFlow {
+    OverheadReach,
+    SideBend,
+    TrunkTurn,
+    ChairPose,
+    HipHinge,
+    LateralWeightShift,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SupportedActivity {
     pub actor_id: usize,
@@ -45,10 +62,26 @@ pub struct SupportedActivity {
     pub action: SupportedAction,
     /// Cycles over one normalized camera trajectory; playback speed scales the whole scene.
     pub cycles: f32,
+    /// Fraction of a cycle already in progress at the first camera instant.
+    #[serde(default, skip_serializing_if = "steady")]
+    pub start_cycle: f32,
+    /// Fractional tempo variation around the mean cadence, shared by person and equipment.
+    #[serde(default, skip_serializing_if = "steady")]
+    pub cadence_variation: f32,
     pub amplitude: f32,
     pub lead: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mat_flow: Option<MatFlow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seated_gesture: Option<SeatedGesture>,
+    /// Sampled upper-body effort and attention for a fitted cardio station.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cardio_form: Option<CardioForm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swept_bounds: Option<(Vec3, Vec3)>,
+}
+fn steady(v: &f32) -> bool {
+    *v == 0.
 }
 impl SupportedActivity {
     pub(crate) fn sample(h: &IndoorHuman, probability: f32) -> Option<Self> {
@@ -101,12 +134,28 @@ impl SupportedActivity {
             cycles,
             amplitude: r.random_range(0.64..1.0),
             lead: if r.random_bool(0.5) { 1. } else { -1. },
+            mat_flow: None,
+            seated_gesture: None,
+            cardio_form: None,
+            start_cycle: 0.,
+            cadence_variation: 0.,
             swept_bounds: None,
         })
     }
     pub(crate) fn fits_actor(&self, h: &IndoorHuman) -> bool {
-        if !self.cycles.is_finite()
+        if (self.mat_flow.is_some() && self.action != SupportedAction::Stretch)
+            || (self.seated_gesture.is_some()
+                && !matches!(self.action, SupportedAction::Seated { .. }))
+            || self.cardio_form.is_some_and(|form| {
+                !matches!(
+                    self.action,
+                    SupportedAction::Pedal { .. } | SupportedAction::BeltWalk
+                ) || !(0.0..=1.0).contains(&form.effort)
+            })
+            || !(0.0..1.0).contains(&self.start_cycle)
+            || !self.cycles.is_finite()
             || self.cycles <= 0.
+            || !(0.0..=0.25).contains(&self.cadence_variation)
             || !(0.0..=1.).contains(&self.amplitude)
             || self.lead.abs() != 1.
         {
@@ -134,8 +183,25 @@ impl SupportedActivity {
             _ => false,
         }
     }
+    pub(crate) fn cycles_at(&self, t: f32) -> f32 {
+        let t = t.clamp(0., 1.);
+        let linear = t * self.cycles;
+        if self.cadence_variation == 0. || t == 0. || t == 1. {
+            return linear;
+        }
+        // Integrate a positive speed. Each bout still covers exactly the
+        // requested number of cycles, including fractional pedal revolutions.
+        let frequency = TAU * (self.cycles / 4.8).round().clamp(1., 32.);
+        let phase = self.lead * (0.5 + self.amplitude);
+        linear
+            + self.cycles * self.cadence_variation / frequency
+                * ((frequency * t + phase).sin() - phase.sin())
+    }
     pub(crate) fn phase(&self, t: f32) -> f32 {
-        (t.clamp(0., 1.) * self.cycles).fract() * TAU
+        self.drive_cycles(t).fract() * TAU
+    }
+    pub(super) fn drive_cycles(&self, t: f32) -> f32 {
+        self.start_cycle + self.cycles_at(t)
     }
     pub(crate) fn crank_angle(&self, phase: f32) -> f32 {
         match self.action {
@@ -145,6 +211,13 @@ impl SupportedActivity {
             _ => phase,
         }
     }
+}
+pub(crate) fn has_skin(scene: &IndoorManifest, id: usize) -> bool {
+    scene.supported_activities.iter().any(|a| a.actor_id == id)
+        || scene
+            .fast_human_motion
+            .as_ref()
+            .is_some_and(|m| m.actors.iter().any(|a| a.actor_id == id))
 }
 /// Learned trajectories own their actors. When only the people policy is set,
 /// installed exercises can use its remaining actor budget.

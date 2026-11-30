@@ -167,6 +167,7 @@ struct Group {
 }
 
 pub struct PreparedIndoor {
+    pub(super) model_motion: Option<String>,
     pub timings: PreparationTimings,
     pub manifest: IndoorManifest,
     pub material_set: IndoorMaterials,
@@ -216,7 +217,7 @@ impl PreparedIndoor {
         materials: StagedAssets<StandardMaterial>,
         meshes: StagedAssets<Mesh>,
     ) -> Result<Self, String> {
-        Self::build_with_materials(
+        let prepared = Self::build_with_materials(
             manifest,
             quality,
             settings,
@@ -226,7 +227,11 @@ impl PreparedIndoor {
             meshes,
             false,
         )
-        .await
+        .await?;
+        if let Some(fast) = &prepared.manifest.fast_human_motion {
+            fast.acceptance(&prepared.manifest)?;
+        }
+        Ok(prepared)
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn build_with_materials(
@@ -243,22 +248,33 @@ impl PreparedIndoor {
             settings.bake.validate_capture()?;
             settings.bake.validate_room(&manifest)?;
         }
+        if let Some(fast) = &manifest.fast_human_motion {
+            fast.validate(&manifest)?;
+        }
         let build_started = bevy::platform::time::Instant::now();
         let started = bevy::platform::time::Instant::now();
-        if manifest.supported_activities.is_empty() && manifest.indoor_motion.is_some() {
+        if manifest.fast_human_motion.is_none()
+            && manifest.supported_activities.is_empty()
+            && manifest.indoor_motion.is_some()
+        {
             humans::activity::select(&mut manifest, &moving_humans, None);
         }
         let (mut geometry, geometry_jobs) = SceneGeometry::build(&manifest).await;
         let mut geometry_seconds = started.elapsed().as_secs_f64();
-        let motion_seconds =
-            if manifest.indoor_motion.is_some() || !manifest.supported_activities.is_empty() {
-                let started = bevy::platform::time::Instant::now();
-                super::motion::prepare(&mut manifest, &mut geometry);
-                started.elapsed().as_secs_f64()
-            } else {
-                0.
-            };
-        let participants = manifest
+        let motion_seconds = if manifest.indoor_motion.is_some()
+            || !manifest.supported_activities.is_empty()
+            || manifest
+                .fast_human_motion
+                .as_ref()
+                .is_some_and(|f| !f.actors.is_empty())
+        {
+            let started = bevy::platform::time::Instant::now();
+            super::motion::prepare(&mut manifest, &mut geometry);
+            started.elapsed().as_secs_f64()
+        } else {
+            0.
+        };
+        let mut participants: std::collections::BTreeMap<_, _> = manifest
             .supported_activities
             .iter()
             .filter_map(|a| {
@@ -272,6 +288,24 @@ impl PreparedIndoor {
                 Some((a.actor_id, actor))
             })
             .collect();
+        if let Some(fast) = &manifest.fast_human_motion {
+            for take in &fast.actors {
+                let i = manifest
+                    .humans
+                    .iter()
+                    .position(|h| h.id == take.actor_id)
+                    .ok_or("procedural take lost its actor")?;
+                let body = &mut geometry.humans[i];
+                let clip = body
+                    .fast_clip
+                    .take()
+                    .ok_or("procedural take lost its admitted poses")?;
+                let actor = humans::activity::runtime::Participant::from_clip(None, body, clip)
+                    .ok_or("procedural take lost its skin bindings")?;
+                moving_humans.push(take.actor_id);
+                participants.insert(take.actor_id, actor);
+            }
+        }
         let mut wall = PreparationWall {
             assembly_seconds: geometry_seconds,
             motion_planning_seconds: motion_seconds,
@@ -550,6 +584,7 @@ impl PreparedIndoor {
         }
         wall.finish(build_started.elapsed().as_secs_f64());
         Ok(Self {
+            model_motion: None,
             timings: PreparationTimings {
                 wall,
                 geometry_jobs,
@@ -604,6 +639,11 @@ impl PreparedIndoor {
             }
             if let Some((id, kind)) = group.object {
                 let object = &self.manifest.objects[id];
+                if let Some(lift) = self.manifest.fast_human_motion.as_ref().and_then(|m| {
+                    humans::activity::fast::pickup::LiftedBall::new(m, id, group.transform)
+                }) {
+                    root.insert(lift);
+                }
                 if object.neighbor || !self.manifest.in_primary_room(object.position, 0.0) {
                     root.insert(OvoxelExcluded);
                 }

@@ -215,4 +215,8 @@ object_catalog! {
     TableNapkin => ("towel", Tabletop, false, false),
     DrinkingFountain => ("sink", Public, false, false),
     HandwashBasin => ("sink", Public, false, false),
+    FireExtinguisher => ("fire_extinguisher", Signals, false, false),
+    Basketball => ("sports_equipment", Public, false, false),
+    Volleyball => ("sports_equipment", Public, false, false),
+    VideoBar => ("video_bar", Equipment, false, false),
 }

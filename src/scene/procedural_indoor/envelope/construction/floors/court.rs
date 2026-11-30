@@ -1,6 +1,7 @@
 //! Paint and varnished timber share an edge, a height and the floor semantic.
 use super::*;
 use crate::scene::procedural_indoor::{materials::sport, program::court::LINE};
+pub(super) mod hall;
 mod practice;
 mod seams;
 

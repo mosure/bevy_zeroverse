@@ -64,13 +64,14 @@ impl DrivePart {
         })
     }
     pub(super) fn transform(&self, t: f32) -> Transform {
-        let angle = self.activity.crank_angle(self.activity.phase(t));
         match self.drive {
             Drive::Rotor { pivot, ratio } => {
+                let angle = self.activity.crank_angle(self.activity.phase(t));
                 let q = Quat::from_rotation_x(angle * ratio);
                 Transform::from_translation(pivot - q * pivot).with_rotation(q)
             }
             Drive::Pedal { radius } => {
+                let angle = self.activity.crank_angle(self.activity.phase(t));
                 Transform::from_translation(Quat::from_rotation_x(angle) * radius - radius)
             }
             Drive::Belt {
@@ -78,8 +79,8 @@ impl DrivePart {
                 length,
                 step_m,
             } => {
-                // Constant motor speed: one step length per half-cycle.
-                let distance = t.clamp(0., 1.) * self.activity.cycles * 2. * step_m;
+                // The stance shoe and belt advance one step length per half-cycle.
+                let distance = self.activity.drive_cycles(t) * 2. * step_m;
                 let pose = belt_seam(length, distance);
                 // Conjugate the splice pose about the installed belt's rigid frame.
                 // Both operations rotate about the roller's X axis.

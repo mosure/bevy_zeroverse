@@ -27,7 +27,7 @@ Run `bevy_zeroverse` alone to explore with the editor camera. **Apply changes**
 rebuilds the current seed. **R** advances to the next room, **F1** hides the controls,
 and **F11** toggles fullscreen. [Studio controls](docs/studio_controls.md)
 
-For a fullscreen presentation with automatic scene changes, run `bevy_zeroverse --kiosk`.
+For a fullscreen presentation with moving people, furnishings and automatic room changes, run `bevy_zeroverse --kiosk`.
 [Open kiosk in the browser](https://mosure.github.io/bevy_zeroverse/?kiosk)
 
 ## Object Zeroverse
@@ -88,8 +88,9 @@ galleries. Each thumbnail opens the full native capture.
   parquet grain, upholstery weave and tinted glass under daylight and interior fixtures.
 - **Camera rigs** mix room trajectories and ceiling mounts with pinhole or calibrated
   fisheye lenses. Baseline controls spacing and shared visibility.
-- **Motion** uses one timeline for cameras, people and furnishings. AnnyBody people
-  can hold a pose or follow ARDY text and waypoint prompts while chairs roll and doors open.
+- **Motion** uses one timeline for cameras, people and furnishings. Choose fast
+  procedural walking, gestures and equipment interactions, or use ARDY with text
+  and waypoint prompts. [Human motion](docs/human_motion.md)
 
 Cornell cube, simple room, semantic room and standalone human scenes are also available.
 

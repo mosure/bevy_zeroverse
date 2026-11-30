@@ -4,7 +4,9 @@ use super::*;
 use crate::scene::procedural_indoor::{layout::stream, preparation::AssetStore};
 use rand::Rng;
 use std::collections::BTreeMap;
+mod balls;
 mod court_paint;
+pub(crate) use balls::{BALL_ACCENT, BALL_CREAM, BALL_ORANGE, BALL_SEAM};
 pub(crate) const LINE: &str = "floor#finish965";
 pub(crate) const TAPE: &str = "sports_equipment#finish966";
 pub(crate) const CORD: &str = "sports_equipment#finish967";
@@ -26,6 +28,7 @@ pub(super) fn stock_parent(s: Surface, slot: usize) -> Option<usize> {
     (matches!(s, Surface::Leather | Surface::Plastic)
         && (PAD_FIRST..PAD_FIRST + variants::COUNT).contains(&slot))
     .then(|| slot - PAD_FIRST)
+    .or_else(|| balls::parent(s, slot))
 }
 pub(super) fn supports(s: Surface, slot: usize) -> bool {
     (s, slot) == PRACTICE_STOCK
@@ -39,6 +42,7 @@ pub(super) fn install(
     selection: Option<&MaterialSelection>,
     variants: &mut BTreeMap<(Surface, usize), Handle<StandardMaterial>>,
 ) {
+    balls::install(scene, materials, selection, variants);
     let goal = selection.map_or_else(
         || {
             scene.objects.iter().any(|o| {
@@ -132,7 +136,11 @@ pub(super) fn install(
     let cord = r.random_range(0.048..0.15);
     if let Some(p) = scene.program.as_ref().filter(|p| {
         selection.map_or_else(
-            || !p.free_throw_marks.is_empty(),
+            || {
+                !p.free_throw_marks.is_empty()
+                    || p.gym_use
+                        == Some(crate::scene::procedural_indoor::program::court::GymUse::Volleyball)
+            },
             |s| s.finishes.contains(&PRACTICE_STOCK),
         )
     }) {

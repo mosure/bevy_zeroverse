@@ -1,6 +1,7 @@
 //! Place a bounded collection in the reading room, sharing browsing aisles between stacks.
 use super::*;
 use crate::scene::procedural_indoor::{objects::storage::library_stack, program::Zone};
+mod returns;
 
 pub(super) const INTRODUCED: u32 = 296;
 
@@ -88,21 +89,47 @@ mod tests {
 
     #[test]
     fn library_rug_at_the_edge_of_a_browsing_aisle_preserves_shelf_support() {
-        let room =
-            IndoorManifest::generate_with_humans(83, IndoorLayout::Library, 0.65, 0, 0.25).unwrap();
-        let crosses_aisle = room
-            .objects
-            .iter()
-            .filter(|o| o.kind == ObjectKind::LibraryStack)
-            .any(|o| {
-                let (lo, hi) = o.bounds();
-                let (a, b) = super::super::access::envelope(o).unwrap().bounds();
-                room.floor_support_clear(lo, hi)
-                    && !room.floor_support_clear(a, b)
-                    && room.placement_clear(o, 0.)
-            });
-        assert!(crosses_aisle);
+        use crate::scene::procedural_indoor::{layout::floor::area::RugSupport, objects::audit};
+        let (mut room, stack) = (83..99)
+            .find_map(|seed| {
+                let room = IndoorManifest::generate_with_humans(
+                    seed,
+                    IndoorLayout::Library,
+                    0.65,
+                    0,
+                    0.25,
+                )
+                .unwrap();
+                let stack = room
+                    .objects
+                    .iter()
+                    .find(|o| {
+                        o.kind == ObjectKind::LibraryStack
+                            && room.floor_support_clear(o.bounds().0, o.bounds().1)
+                            && room.placement_clear(o, 0.)
+                    })?
+                    .clone();
+                Some((room, stack))
+            })
+            .expect("furnished library stack");
         crate::scene::procedural_indoor::validation::validate_layout(&room).unwrap();
+        let (lo, hi) = stack.bounds();
+        let (a, b) = super::super::access::envelope(&stack).unwrap().bounds();
+        let mut rug = audit::fixture(ObjectKind::Rug, 83);
+        rug.id = room.objects.len();
+        rug.solid = false;
+        rug.size = Vec3::new(0.48, 0.006, 0.32);
+        rug.yaw = stack.yaw;
+        rug.position = stack.transform().transform_point(
+            Vec3::Z * (stack.size.z * 0.5 + library_stack::browsing_depth_m(&stack) * 0.70),
+        );
+        let support = RugSupport::from_object(&rug);
+        assert!(support.crosses_support_plane(a, b) && !support.crosses_support_plane(lo, hi));
+        room.objects.push(rug);
+        room.rug_supports.push(support);
+        assert!(room.floor_support_clear(lo, hi));
+        assert!(!room.floor_support_clear(a, b));
+        assert!(room.placement_clear(&stack, 0.));
     }
 
     #[test]

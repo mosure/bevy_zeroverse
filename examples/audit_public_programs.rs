@@ -435,7 +435,9 @@ fn main() {
                             serde_json::json!({"id":o.id,"position":o.position,"yaw":o.yaw,"size":o.size,"rim_height_m":o.position.y+goal.rim_height(),"construction":goal})
                         }).collect();
                     let players = s.humans.iter().filter(|h| h.pose == bevy_zeroverse::scene::procedural_indoor::humans::HumanPoseKind::CourtPractice).count();
-                    courts.push(serde_json::json!({"seed":seed,"court":court,"room_size":s.room_size,"nets":nets,"practice_players":players,"sideline_benches":benches,"bleachers":stands,"basketball_goals":goals,"free_throw_marks":s.program.as_ref().unwrap().free_throw_marks}));
+                    let kit = s.objects.iter().filter(|o| !o.neighbor && matches!(o.kind, ObjectKind::Basketball | ObjectKind::Volleyball | ObjectKind::ExerciseMat))
+                        .map(|o| serde_json::json!({"id":o.id,"kind":o.kind,"position":o.position,"yaw":o.yaw,"size":o.size})).collect::<Vec<_>>();
+                    courts.push(serde_json::json!({"seed":seed,"gym_use":s.program.as_ref().unwrap().gym_use,"floor_style":s.floor_style,"portable_equipment":kit,"court":court,"room_size":s.room_size,"nets":nets,"practice_players":players,"sideline_benches":benches,"bleachers":stands,"basketball_goals":goals,"free_throw_marks":s.program.as_ref().unwrap().free_throw_marks}));
                 }
                 if s.layout.is_exercise() {
                     let p = &s.functional_programs()[0];
@@ -538,7 +540,22 @@ fn main() {
                         let cups=s.objects.iter().filter(|o| o.support==Some(c.id) && o.kind==ObjectKind::CoffeeCup).count();
                         serde_json::json!({"counter": c,"machine":m, "grinder":g,"brewing":Machine::for_object(m),"grinding":Grinder::for_object(g),"pickup_cups":cups})
                     }).collect();
-                    dining.push(serde_json::json!({"seed":seed, "zone":zone, "activity":p.activity, "tables":tables.len(), "dressed":dressed,
+                    use bevy_zeroverse::scene::procedural_indoor::objects::public::signage::menu::MenuStand;
+                    let menus: Vec<_> = p
+                        .members
+                        .iter()
+                        .filter_map(|&id| {
+                            let o = &s.objects[id];
+                            let stand = MenuStand::for_object(o, s.generator_version)?;
+                            Some(serde_json::json!({
+                                "object": id,
+                                "serving_counter": o.interaction_target,
+                                "stock": stand,
+                                "document": stand.document(s.material_seed()),
+                            }))
+                        })
+                        .collect();
+                    dining.push(serde_json::json!({"seed":seed, "zone":zone, "activity":p.activity, "menus":menus, "tables":tables.len(), "dressed":dressed,
                         "glassware":glassware, "napkins":napkins, "place_settings":place_settings, "hot_food_wells":wells, "espresso_bars":espresso_bars, "seats":p.accepted_capacity, "served_items":tabletop().count()}));
                 }
                 for p in s.functional_programs().iter().filter(|p| {
@@ -640,6 +657,7 @@ fn main() {
                         "gallery_m":m.deck.height, "width_m":m.stair_width(), "risers":m.steps,
                         "riser_m":m.riser_height(), "tread_m":m.tread_depth(), "structure":c.stair_structure,
                         "guard":c.guard.infill, "frame":c.frame_surface, "tread_surface":c.tread_surface,
+                        "tread_edge":c.tread_edge, "edge_width_m":c.nosing_depth,
                         "mid_landing":c.landing.is_some(), "upper_seats":p.accepted_capacity, "upper_contents":p.members.iter().map(|&i|&s.objects[i])
                             .filter(|o| o.solid && (o.position.y-m.deck.height).abs()<0.001).map(|o|o.kind).collect::<Vec<_>>()
                     }));

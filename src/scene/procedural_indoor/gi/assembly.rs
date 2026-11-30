@@ -120,6 +120,13 @@ impl GeometryTransport {
             false,
         );
         for (object, assembly) in scene.objects.iter().zip(&geometry.objects) {
+            if scene
+                .fast_human_motion
+                .as_ref()
+                .is_some_and(|m| m.lifts(object.id))
+            {
+                continue;
+            }
             let pedaling = scene
                 .supported_activities
                 .iter()

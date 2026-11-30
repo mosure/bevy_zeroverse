@@ -161,13 +161,22 @@ pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifes
         v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     }
     let triangles = polygon::triangles(&e.footprint);
-    if let Some((court, marks)) = scene
+    if let Some((court, program)) = scene
         .program
         .as_ref()
-        .and_then(|p| p.volleyball.map(|c| (c, p.free_throw_marks.as_slice())))
+        .and_then(|p| p.volleyball.map(|c| (c, p)))
     {
-        let marks = (scene.generator_version >= FreeThrowMark::FIRST_GENERATOR).then_some(marks);
-        court::top(a, court, size, marks);
+        let marks = program.free_throw_marks.as_slice();
+        if let Some(gym_use) = program.gym_use {
+            court::hall::top(a, court, size, gym_use, scene.seed, marks);
+        } else {
+            court::top(
+                a,
+                court,
+                size,
+                (scene.generator_version >= FreeThrowMark::FIRST_GENERATOR).then_some(marks),
+            );
+        }
     } else {
         let bands = tread_bands(e);
         for x in xs.windows(2) {

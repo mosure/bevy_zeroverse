@@ -6,6 +6,7 @@ use crate::scene::procedural_indoor::envelope::polygon;
 use audience::Audience;
 mod partitions;
 mod projection;
+mod video_bar;
 use partitions::PartitionFace;
 #[cfg(test)]
 mod tests;
@@ -45,7 +46,10 @@ impl MountSpace {
         let intersects = |(a, b): Bounds| {
             lo.cmplt(b + Vec3::splat(0.035)).all() && hi.cmpgt(a - Vec3::splat(0.035)).all()
         };
-        !self.objects.iter().any(|&(_, bounds)| intersects(bounds))
+        !self
+            .objects
+            .iter()
+            .any(|&(id, bounds)| id != o.id && intersects(bounds))
             && !self
                 .structure
                 .iter()

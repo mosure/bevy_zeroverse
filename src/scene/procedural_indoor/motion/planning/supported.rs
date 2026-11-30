@@ -15,8 +15,8 @@ pub(super) struct Rider {
 /// stays inside its group's clip envelope for all interpolated timesteps.
 pub(super) fn admit(
     scene: &mut IndoorManifest,
-    g: &SceneGeometry,
-    tree: &Tree,
+    g: &mut SceneGeometry,
+    tree: &mut Tree,
     cameras: &[Bounds],
     people: &mut [Bounds],
 ) -> Vec<Rider> {
@@ -45,7 +45,8 @@ pub(super) fn admit(
         let tf = h.transform();
         // Respect the authored hand contacts even if only the head can move.
         let mut allowed = None;
-        // Each retry shortens at least one gesture from arm to wrist to still.
+        // A blocked cardio user can keep the fitted pedal/stride without upper-body
+        // movement. Seated retries shorten at least one gesture from arm to wrist to still.
         // Recheck all remaining weighted skin, including shoulder seams.
         for _ in 0..5 {
             let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
@@ -98,8 +99,11 @@ pub(super) fn admit(
                 break;
             }
             if blocked == [false; 2] {
-                allowed = Some(full);
+                allowed = Some((full, clip));
                 break;
+            }
+            if a.cardio_form.take().is_some() {
+                continue;
             }
             let SupportedAction::Seated { hands } = a.action else {
                 break;
@@ -116,7 +120,9 @@ pub(super) fn admit(
             }
             a.action = SupportedAction::Seated { hands: remaining };
         }
-        let Some(full) = allowed else { continue };
+        let Some((full, clip)) = allowed else {
+            continue;
+        };
         let mut bb = transformed(full, tf);
         if matches!(a.action, SupportedAction::Pedal { .. }) {
             use super::super::super::objects::public::cardio;
@@ -188,6 +194,7 @@ pub(super) fn admit(
                 });
             }
         }
+        g.humans[i].fast_clip = Some(clip);
         a.swept_bounds = Some(bb);
         people[i] = union(people[i], bb);
         scene.supported_activities.push(a);

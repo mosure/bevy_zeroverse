@@ -21,6 +21,43 @@ fn block(center: Vec3, size: Vec3) -> Assembly {
 }
 
 #[test]
+fn localized_motion_reuses_only_the_visited_collision_branches() {
+    let (scene, mut g) = empty();
+    for x in 0..64 {
+        g.architecture
+            .append_assembly(block(Vec3::X * x as f32, Vec3::splat(0.4)));
+    }
+    let mut lazy = Tree::new(&scene, &g);
+    let mut eager = Tree::new(&scene, &g);
+    let mut id = 0;
+    while id < eager.nodes.len() {
+        eager.children(id);
+        id += 1;
+    }
+    let probe = |x| Sweep {
+        frame: Transform::from_xyz(x, 0., 0.),
+        local: (Vec3::splat(-0.09), Vec3::splat(0.09)),
+        shape: SweepShape::Box,
+    };
+    assert!(!lazy.hits(probe(-5.), None, &[], None, None));
+    assert_eq!(lazy.nodes.len(), 1);
+    assert!(lazy.hits(probe(0.2), None, &[], None, None));
+    let visited = lazy.nodes.len();
+    assert!(visited > 1 && visited < eager.nodes.len());
+    assert!(lazy.hits(probe(0.2), None, &[], None, None));
+    assert_eq!(visited, lazy.nodes.len());
+    for x in (0..64).rev() {
+        for offset in [-0.29, -0.25, 0., 0.25, 0.29, 0.5] {
+            let sweep = probe(x as f32 + offset);
+            assert_eq!(
+                lazy.hits(sweep, None, &[], None, None),
+                eager.hits(sweep, None, &[], None, None)
+            );
+        }
+    }
+}
+
+#[test]
 fn matching_hardware_contacts_are_exempt_only_on_the_same_machine_and_pocket() {
     use super::super::super::{layout::ObjectKind, objects::audit};
 
@@ -46,7 +83,7 @@ fn matching_hardware_contacts_are_exempt_only_on_the_same_machine_and_pocket() {
         scene.objects.push(machine);
         geometry.objects.push(cabinet);
     }
-    let tree = Tree::new(&scene, &geometry);
+    let mut tree = Tree::new(&scene, &geometry);
     for machine in &scene.objects {
         let probe = Sweep {
             frame: machine
@@ -55,7 +92,7 @@ fn matching_hardware_contacts_are_exempt_only_on_the_same_machine_and_pocket() {
             local: (Vec3::splat(-0.055), Vec3::splat(0.055)),
             shape: SweepShape::Box,
         };
-        let hits = |owner, mating| tree.hits(probe, owner, &[], mating, None);
+        let mut hits = |owner, mating| tree.hits(probe, owner, &[], mating, None);
         assert!(!hits(Some(machine.id), Some("contact_laundry_0")));
         assert!(hits(Some(machine.id), Some("contact_laundry_1")));
         assert!(hits(Some(1 - machine.id), Some("contact_laundry_0")));
@@ -84,7 +121,7 @@ fn full_arc_clearance_catches_obstacles_between_clear_endpoints() {
     assert!(m.rejection.is_none());
     assert_eq!(m.adaptation.as_deref(), Some("shortened"));
     assert!(m.angle_radians < std::f32::consts::FRAC_PI_4);
-    let tree = Tree::new(&scene, &geometry);
+    let mut tree = Tree::new(&scene, &geometry);
     assert!(sweeps(
         &geometry.architecture,
         &geometry.architecture.joints[0],

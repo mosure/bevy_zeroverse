@@ -30,6 +30,22 @@ impl Topology {
             .collect();
         Self { sources, quads }
     }
+    pub(in super::super) fn for_each_fitted_triangle(
+        &self,
+        posed: &[Vec3],
+        from_actor: Mat4,
+        mut visit: impl FnMut([Vec3; 3]),
+    ) {
+        let local: Vec<_> = self
+            .sources
+            .iter()
+            .map(|&i| from_actor.transform_point3(posed[i]))
+            .collect();
+        for &[a, b, c, d] in &self.quads {
+            visit([local[a], local[b], local[c]]);
+            visit([local[a], local[c], local[d]]);
+        }
+    }
     pub(super) fn rest_points<'a>(
         &'a self,
         vertices: &'a [Vec3],

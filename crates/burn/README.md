@@ -60,11 +60,14 @@ settings. `into_dataset(samples_per_epoch)` adapts either stream to Burn's
 dataset interface. If the model uses Burn fusion, also enable
 `gpu_tensor_fusion`. Static people do not initialize motion inference models.
 
-`human_motion` currently requires an unfused Burn WGPU backend. The published
-ARDY/inference 0.2.0 primitives are incompatible with `burn/fusion`, including
-`gpu_tensor_fusion`, in the same binary. Static-human capture supports either
-bridge configuration; motion generation and fused capture are qualified as
-separate feature configurations.
+For moving people in JIT training, set `GenConfig.human_motion` or
+`CaptureSpec.scene.human_motion` to a policy such as
+`{"engine":"procedural","fraction":0.8,"frames":160,"locomotion_fraction":0.65}`.
+Use positive `indoor_human_density` and multiple playback instants. This CPU
+solver works with fused WGPU and CUDA IPC capture with the ordinary worker
+features. The optional `human_motion` Cargo feature selects support for
+text-conditioned ARDY inference, which requires an unfused Burn WGPU backend.
+See [human motion options and capture metadata](../../docs/human_motion.md).
 
 Fisheye cameras are opt-in through `indoor_camera.lenses` in the generator
 configuration. Each view exports its full calibration and versioned lens model;
@@ -73,6 +76,8 @@ mixed rigs retain per-view pinhole Z-depth or fisheye ray range. Use calibration
 [lens contract](../../docs/fisheye_cameras.md) describes masks, coefficients,
 co-visibility, flow and the GPU color-space conversion. Camera intrinsics stay
 fixed through a trajectory. Existing pinhole configuration remains unchanged.
+
+For dynamic indoor data, set `GenConfig.dynamic_scene = true` or pass `--dynamic-scene` to `zeroverse_gen`. Archive and GPU capture share the fast people, furnishing, lighting, screen and RGB sensor policies. The CLI selects procedural indoor rooms and disables the static O-voxel export when this preset is selected. Use multiple playback instants to capture movement. Per-camera artifact eligibility still applies.
 
 Occupied rooms use the embedded AnnyBody reference. To use a local reference,
 set `BEVY_ASSET_ROOT` to the project containing your `assets/burn_human` pair. CPU archives, filesystem

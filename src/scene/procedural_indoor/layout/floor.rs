@@ -1,8 +1,9 @@
-//! Floor detail is placed after people and furniture settle, before cable routing.
-//! Low fixtures have explicit floor support, portal and occupied-volume checks.
+//! Floor outlets precede cable routing. Entrance mats are fitted afterward so
+//! they can clear installed leads as well as occupants, steps and door hardware.
 use super::*;
 mod accent;
 pub mod area;
+pub(crate) mod entry;
 
 fn outlet_yaw(furniture_yaw: f32, r: &mut impl Rng) -> f32 {
     if r.random_bool(0.28) {
@@ -15,11 +16,13 @@ fn outlet_yaw(furniture_yaw: f32, r: &mut impl Rng) -> f32 {
 }
 
 pub(crate) fn detail_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
-    if let Some(support) = scene
-        .rug_supports
-        .iter()
-        .find(|s| s.object == o.id && **s == area::RugSupport::from_object(o))
-    {
+    // Loose entrance mats register their walking surface after other objects
+    // settle. They still require the full loose-item furniture and foot checks.
+    if let Some(support) = scene.rug_supports.iter().find(|s| {
+        s.object == o.id
+            && super::super::objects::floor::rug::entry::Stock::of(o).is_none()
+            && **s == area::RugSupport::from_object(o)
+    }) {
         return scene.placement_clear_internal(o, 0.025, true)
             && scene.floor_support_clear(o.bounds().0, o.bounds().1)
             && support.ceiling_clear(scene);
@@ -216,22 +219,28 @@ mod tests {
     #[test]
     fn later_furniture_cannot_cover_an_accepted_floor_detail() {
         let mut scene =
-            IndoorManifest::generate_with_humans(29, IndoorLayout::Mixed, 0.75, 0, 0.35).unwrap();
-        let mat = scene
-            .objects
-            .iter()
-            .find(|o| o.kind == ObjectKind::Rug)
-            .unwrap()
-            .clone();
+            IndoorManifest::generate_with_humans(29, IndoorLayout::Lounge, 0.5, 0, 0.).unwrap();
+        // Isolate the floor fixture while retaining the room's real slab and portals.
+        scene.objects.clear();
+        scene.rug_supports.clear();
+        let mut mat = super::super::super::objects::audit::fixture(ObjectKind::Rug, 29);
+        mat.id = 0;
+        mat.size = Vec3::new(0.65, 0.006, 0.46);
+        mat.solid = false;
         let mut prop = mat.clone();
-        prop.id = scene.objects.len();
+        prop.id = 1;
         prop.kind = ObjectKind::Plant;
         prop.solid = true;
         prop.size = Vec3::new(0.08, 0.15, 0.08);
+        let mut sites = (-4..=4).flat_map(|x| (-4..=4).map(move |z| Vec2::new(x as f32, z as f32)));
+        assert!(sites.any(|p| {
+            mat.position = Vec3::new(p.x, scene.floor_height(p), p.y);
+            prop.position = mat.position;
+            detail_clear(&scene, &mat) && scene.placement_clear(&prop, 0.025)
+        }));
+        scene.objects.push(mat);
         assert!(!scene.placement_clear(&prop, 0.025));
-        // The fixture itself is what reserves this location, not a coincidental
-        // wall, ceiling or unrelated piece of furniture.
-        scene.objects.retain(|o| o.id != mat.id);
+        scene.objects.pop();
         assert!(scene.placement_clear(&prop, 0.025));
     }
     #[test]

@@ -10,7 +10,7 @@ pub mod reconstruction;
 pub mod request;
 pub mod sampling;
 
-pub const GENERATOR_VERSION: u32 = 356;
+pub const GENERATOR_VERSION: u32 = 381;
 pub const CAPTURE_SCHEMA_VERSION: u32 = 1;
 /// Population metrics contract shared by the renderer and publication gate.
 pub const INDOOR_METRICS_SCHEMA_VERSION: u32 = 26;

@@ -149,7 +149,7 @@ pub(in super::super) fn build(
         let (sin, cos) = p.yaw.sin_cos();
         lots[p.sku].push((p.base, sin, cos));
     });
-    build_lots(a, rack.products, lots);
+    build_lots(a, rack.products, lots, None);
 }
 
 /// Stock on one shelf face, in increasing fixture-local X. Occupied slots
@@ -213,14 +213,7 @@ pub fn gondola_stock(o: &IndoorObject, generator_version: u32) -> Option<Gondola
     Some(GondolaStock {
         deck_heights_m: rack.decks.iter().map(|d| d.top).collect(),
         deck_depths_m: rack.decks.iter().map(|d| d.projection).collect(),
-        package_forms: rack.products.map(|(s, _)| match s.pack {
-            Pack::Carton => "carton",
-            Pack::PaperBag => "paper bag",
-            Pack::Can => "can",
-            Pack::Bottle => "bottle",
-            Pack::Gable => "gable carton",
-            Pack::Tub => "tub",
-        }),
+        package_forms: rack.products.map(|(s, _)| s.pack.name()),
         rows,
     })
 }

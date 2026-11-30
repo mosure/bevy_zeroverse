@@ -20,6 +20,16 @@ pub fn validate(
     let mut dynamic_room_pixels = 0;
     let mut moving_classes = Vec::new();
     if let Some(scene) = &sample.indoor {
+        if let Some(motion) = &scene.fast_human_motion {
+            moving_classes.extend(
+                motion
+                    .actors
+                    .iter()
+                    .filter_map(|a| a.pickup)
+                    .filter_map(|p| scene.objects.get(p.object_id))
+                    .filter_map(|o| SemanticLabel::from_label(o.kind.class_name())),
+            );
+        }
         for a in &scene.supported_activities {
             if matches!(
                 a.action,

@@ -15,6 +15,7 @@ fn floor_plan_omits_overhead_fixture_envelopes_without_losing_furnishings() {
         |scene: &IndoorManifest,
          plan: &Schematic,
          omitted: &mut std::collections::BTreeSet<usize>| {
+            let mut solid = 0;
             for object in scene.objects.iter().filter(|o| !o.neighbor) {
                 let excluded = matches!(
                     object.kind,
@@ -23,39 +24,59 @@ fn floor_plan_omits_overhead_fixture_envelopes_without_losing_furnishings() {
                         | ObjectKind::StringLights
                         | ObjectKind::FireDetector
                 );
-                let represented = plan
+                let mut matches = plan
                     .footprints
                     .iter()
-                    .any(|p| p.instance_id == Some(object.id));
-                assert_eq!(represented, !excluded, "{:?}/{}", object.kind, object.id);
+                    .filter(|p| p.instance_id == Some(object.id));
                 if excluded {
+                    assert!(
+                        matches.next().is_none(),
+                        "overhead {:?}/{}",
+                        object.kind,
+                        object.id
+                    );
                     omitted.insert(object.kind as usize);
+                } else {
+                    let footprint = matches
+                        .next()
+                        .expect("furnishing missing from the floor plan");
+                    assert!(
+                        matches.next().is_none(),
+                        "duplicate footprint for {}",
+                        object.id
+                    );
+                    let expected = if object.kind == ObjectKind::Plant {
+                        FootprintKind::Plant
+                    } else if object.solid {
+                        FootprintKind::Furniture
+                    } else {
+                        FootprintKind::Prop
+                    };
+                    assert_eq!(footprint.kind, expected, "{:?}/{}", object.kind, object.id);
+                    solid += usize::from(object.solid);
                 }
             }
+            solid
         };
-    check_footprints(&scene, &plan, &mut overhead);
-    assert!(
-        scene
-            .objects
-            .iter()
-            .filter(|o| !o.neighbor && o.solid)
-            .count()
-            >= 8
-    );
-    // These are optional installations. Exercise the real schematic for each
-    // category without requiring all four to coexist in the reported room.
+    let mut most_furnishings = check_footprints(&scene, &plan, &mut overhead);
+    // Room programs and fixture mixes evolve. Retain the reported seed and
+    // exercise a furnished plan and every overhead category across real rooms.
     for seed in 0..32 {
-        if overhead.len() == 4 {
+        if overhead.len() == 4 && most_furnishings >= 8 {
             break;
         }
         let room =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-        check_footprints(
+        most_furnishings = most_furnishings.max(check_footprints(
             &room,
             &Schematic::from_manifest(&room, 0.).unwrap(),
             &mut overhead,
-        );
+        ));
     }
+    assert!(
+        most_furnishings >= 8,
+        "exercise at least one densely furnished floor plan"
+    );
     assert_eq!(overhead.len(), 4, "exercise each omitted fixture type");
     assert_eq!(
         scene, before,

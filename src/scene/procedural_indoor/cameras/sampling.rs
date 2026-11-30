@@ -156,7 +156,9 @@ impl IndoorManifest {
             .filter(|_| self.layout == super::super::layout::IndoorLayout::StairHall);
         let court = self.program.as_ref().and_then(|p| p.volleyball);
         let stands = court
-            .map(|_| court_view::sidelines(&self.objects))
+            .map(|_| {
+                court_view::sidelines(&self.objects, self.program.as_ref().and_then(|p| p.gym_use))
+            })
             .unwrap_or_default();
         let people: Vec<_> = self
             .humans

@@ -53,7 +53,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         }
         ObjectKind::Flatware => flatware::build(a, o, version),
         ObjectKind::CuttingBoard => super::supplies::board(a, o),
-        ObjectKind::KitchenTowel => super::supplies::towel(a, o),
+        ObjectKind::KitchenTowel => super::supplies::towel(a, o, version),
         ObjectKind::KnifeBlock => super::supplies::knives::build(a, o),
         ObjectKind::UtensilHolder => supplies::utensils::build(a, o),
         ObjectKind::PaperTowel => supplies::paper_towel::build(a, o),
@@ -63,8 +63,8 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     }
 }
 
-/// Folded around an actual handle: two fabric faces, narrow thickness and open hem.
-pub(super) fn hanging_towel(a: &mut Assembly, center: Vec3, width: f32, length: f32) {
+/// Original two-sheet drawer dressing for archived geometry.
+pub(super) fn legacy_hanging_towel(a: &mut Assembly, center: Vec3, width: f32, length: f32) {
     let g = a.part(Surface::FabricAlt, "towel");
     for side in [-1., 1.] {
         for row in 0..20 {

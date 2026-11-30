@@ -1,4 +1,4 @@
-//! Optional text-conditioned motion. Planning and metadata never load a model.
+//! Optional procedural and text-conditioned motion. Planning and metadata never load a model.
 //! Runtime inference is gated by the `human_motion` Cargo feature and configuration.
 #[cfg(feature = "human_motion")]
 mod contact;
@@ -39,9 +39,20 @@ pub const MAX_WALK_METRES: f32 = 75.0;
 #[cfg_attr(not(feature = "human_motion"), allow(dead_code))]
 pub(crate) struct SceneMotionPolicy(pub Option<String>);
 
+/// Motion source for an enabled people policy. Existing policies select ARDY.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanMotionEngine {
+    #[default]
+    Ardy,
+    #[serde(alias = "fast")]
+    Procedural,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HumanMotionConfig {
+    pub engine: HumanMotionEngine,
     /// Fraction of eligible people, rounded up and capped by max_actors.
     /// Fitted bike and mat users retain their station contacts.
     pub fraction: f32,
@@ -52,7 +63,7 @@ pub struct HumanMotionConfig {
     pub travel_distance_m: [f32; 2],
     /// Share of feasible walking clips composed with a timed action and resumption.
     pub sequence_fraction: f32,
-    /// Share of travel-gait proposals using skipping/jogging when speed and space permit.
+    /// Share of energetic travel proposals and higher-effort procedural cardio users.
     pub energetic_fraction: f32,
     pub prompt_sampling: PromptSamplingConfig,
     pub max_actors: usize,
@@ -76,6 +87,7 @@ pub struct HumanMotionConfig {
 impl Default for HumanMotionConfig {
     fn default() -> Self {
         Self {
+            engine: HumanMotionEngine::Ardy,
             fraction: 0.35,
             locomotion_fraction: 0.85,
             travel_distance_m: [MIN_WALK_METRES, 15.0],
@@ -98,6 +110,12 @@ impl Default for HumanMotionConfig {
     }
 }
 impl HumanMotionConfig {
+    pub fn check_runtime(&self) -> Result<(), String> {
+        if self.engine == HumanMotionEngine::Ardy && !cfg!(feature = "human_motion") {
+            return Err("ARDY requires the human_motion Cargo feature".into());
+        }
+        Ok(())
+    }
     pub fn parse(json: &str) -> Result<Self, String> {
         let value: Self = serde_json::from_str(json).map_err(|e| format!("human_motion: {e}"))?;
         value.validate()?;
@@ -105,6 +123,9 @@ impl HumanMotionConfig {
     }
     pub fn validate(&self) -> Result<(), String> {
         self.prompt_sampling.validate()?;
+        if self.engine == HumanMotionEngine::Procedural && !self.trajectories.is_empty() {
+            return Err("explicit text prompts and pelvis waypoints require the ardy engine; procedural motion samples its own floor routes".into());
+        }
         let [min, max] = self.travel_distance_m;
         if !(MIN_WALK_METRES..=MAX_WALK_METRES).contains(&min)
             || !(MIN_WALK_METRES..=MAX_WALK_METRES).contains(&max)
@@ -236,6 +257,13 @@ impl MotionPlan {
 
 #[derive(Resource, Default, Clone, Debug, Serialize, Deserialize)]
 pub struct HumanMotionReport {
+    #[serde(default)]
+    pub engine: HumanMotionEngine,
+    /// Realized fast clips, including support-bound participants.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub procedural_actors: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procedural_frames: Option<usize>,
     pub scene_seed: u64,
     pub pending: bool,
     pub stage: String,
@@ -273,8 +301,14 @@ impl Plugin for HumanMotionPlugin {
             PreUpdate,
             |config: Res<crate::app::BevyZeroverseConfig>,
              mut failure: ResMut<crate::sample::CaptureFailure>| {
-                if config.human_motion.is_some() && failure.0.is_none() {
-                    failure.0 = Some("human_motion requires cargo --features human_motion".into());
+                if config.is_changed() && failure.0.is_none() {
+                    let Err(error) = config
+                        .effective_human_motion()
+                        .and_then(|policy| policy.map_or(Ok(()), |p| p.check_runtime()))
+                    else {
+                        return;
+                    };
+                    failure.0 = Some(error);
                     error!("{}", failure.0.as_ref().unwrap());
                 }
             },

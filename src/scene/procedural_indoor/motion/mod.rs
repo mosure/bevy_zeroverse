@@ -456,17 +456,21 @@ impl Joint {
                 .collect(),
         }
     }
+    #[cfg(test)]
     pub fn amount(&self, t: f32) -> f32 {
         motion_amount(self.kind, self.interval, self.operation_cycle, t)
     }
     pub fn transform(&self, amount: f32) -> Transform {
-        let q = Quat::from_axis_angle(self.axis, self.effective_angle() * amount);
-        Transform::from_translation(
-            self.pivot - q * self.pivot
-                + self.effective_translation() * amount
-                + lift_offset(self.effective_lift(), amount),
-        )
-        .with_rotation(q)
+        self.rigid_stroke().transform(amount)
+    }
+    fn rigid_stroke(&self) -> RigidStroke {
+        RigidStroke {
+            pivot: self.pivot,
+            axis: self.axis,
+            angle: self.effective_angle(),
+            translation: self.effective_translation(),
+            lift: self.effective_lift(),
+        }
     }
     fn effective_angle(&self) -> f32 {
         self.angle * self.adjustment.rotation
@@ -556,14 +560,36 @@ impl MechanismReport {
         if self.rejection.is_some() || self.kind == MotionKind::Covering {
             return None;
         }
-        let t = self.stroke_fraction_at(progress);
-        let q = Quat::from_axis_angle(self.axis, self.angle_radians * t);
         Some(
-            Transform::from_translation(
-                self.pivot - q * self.pivot + translation * t + lift_offset(self.lift_m, t),
-            )
-            .with_rotation(q),
+            RigidStroke {
+                pivot: self.pivot,
+                axis: self.axis,
+                angle: self.angle_radians,
+                translation,
+                lift: self.lift_m,
+            }
+            .transform(self.stroke_fraction_at(progress)),
         )
+    }
+}
+
+/// Motion after clearance has fixed the heading, rotation, travel and lift.
+struct RigidStroke {
+    pivot: Vec3,
+    axis: Vec3,
+    angle: f32,
+    translation: Vec3,
+    lift: f32,
+}
+impl RigidStroke {
+    fn transform(&self, amount: f32) -> Transform {
+        let q = Quat::from_axis_angle(self.axis, self.angle * amount);
+        Transform::from_translation(
+            self.pivot - q * self.pivot
+                + self.translation * amount
+                + lift_offset(self.lift, amount),
+        )
+        .with_rotation(q)
     }
 }
 

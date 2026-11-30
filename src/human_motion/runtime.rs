@@ -160,6 +160,9 @@ fn manage(world: &mut World) {
         runtime.key = key.clone();
         runtime.pending = None;
         let epoch = runtime.epoch.fetch_add(1, Ordering::Relaxed) + 1;
+        // The incoming room can use the procedural engine indefinitely. Release
+        // any fitted ARDY result already waiting for the retired room.
+        runtime.shared.lock().unwrap().result = None;
         let own_failure = runtime.own_failure.take();
         if own_failure.is_some()
             && world.resource::<crate::sample::CaptureFailure>().0 == own_failure
@@ -168,7 +171,12 @@ fn manage(world: &mut World) {
         }
         world.resource_mut::<HumanMotionClips>().0.clear();
         world.insert_resource(HumanMotionReport::default());
-        if let Some((_, _, json)) = &key {
+        if let Some(report) = world
+            .get_resource::<IndoorManifest>()
+            .and_then(|s| s.fast_human_motion.as_ref().map(|m| m.report(s)))
+        {
+            world.insert_resource(report);
+        } else if let Some((_, _, json)) = &key {
             let result = HumanMotionConfig::parse(json).and_then(|config| {
                 let scene = world.resource::<IndoorManifest>().clone();
                 let (plans, rejected) = planning::plan(&scene, &config)?;
@@ -214,6 +222,9 @@ fn manage(world: &mut World) {
                 Err(error) => fail(world, error),
             }
         }
+    }
+    if world.resource::<HumanMotionReport>().engine == HumanMotionEngine::Procedural {
+        return;
     }
     let shared = world.resource::<Runtime>().shared.clone();
     {
@@ -285,13 +296,17 @@ fn manage(world: &mut World) {
                 let shared_job = shared.clone();
                 #[cfg(not(target_arch = "wasm32"))]
                 let stamp = job.epoch;
+                #[cfg(not(target_arch = "wasm32"))]
+                let panic_epoch = epoch.clone();
                 let task = move || async move {
                     let mut models = shared_job.lock().unwrap().models.take();
                     let result = run_job(&job, setup, &mut models, &shared_job, &epoch).await;
                     let mut state = shared_job.lock().unwrap();
                     state.models = models;
                     state.busy = false;
-                    state.result = Some((job.epoch, result));
+                    if epoch.load(Ordering::Relaxed) == job.epoch {
+                        state.result = Some((job.epoch, result));
+                    }
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -317,11 +332,13 @@ fn manage(world: &mut World) {
                             {
                                 let mut state = failed.lock().unwrap();
                                 state.busy = false;
-                                state.result = Some((
-                                    stamp,
-                                    Err("motion GPU worker panicked; inspect device diagnostics"
-                                        .into()),
-                                ));
+                                if panic_epoch.load(Ordering::Relaxed) == stamp {
+                                    state.result = Some((
+                                        stamp,
+                                        Err("motion GPU worker panicked; inspect device diagnostics"
+                                            .into()),
+                                    ));
+                                }
                             }
                         }))
                         .expect("motion worker alive");
@@ -761,6 +778,77 @@ mod tests {
         #[cfg(not(target_arch = "wasm32"))]
         assert!(runtime.worker.is_none());
         assert_eq!(app.world().resource::<HumanMotionReport>().model_loads, 0);
+    }
+
+    #[test]
+    fn procedural_room_retires_a_model_result_without_starting_inference() {
+        use crate::scene::procedural_indoor::{humans::activity::fast, layout::IndoorLayout};
+
+        let mut scene =
+            IndoorManifest::generate_with_humans(93002, IndoorLayout::Hallway, 0.65, 0, 0.85)
+                .unwrap();
+        let policy = HumanMotionConfig {
+            engine: HumanMotionEngine::Procedural,
+            fraction: 1.,
+            locomotion_fraction: 0.,
+            ..default()
+        };
+        fast::select(&mut scene, &policy);
+        let expected = scene.fast_human_motion.as_ref().unwrap().report(&scene);
+        assert!(!expected.procedural_actors.is_empty());
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<BevyZeroverseConfig>()
+            .init_resource::<Playback>()
+            .init_resource::<Assets<Mesh>>()
+            .insert_resource(scene)
+            .add_plugins(HumanMotionPlugin);
+        let root = app
+            .world_mut()
+            .spawn((
+                ZeroverseSceneRoot,
+                SceneMotionPolicy(Some(serde_json::to_string(&policy).unwrap())),
+            ))
+            .id();
+        app.finish();
+        app.cleanup();
+        app.world()
+            .resource::<Runtime>()
+            .shared
+            .lock()
+            .unwrap()
+            .result = Some((0, Err("retired ARDY job".into())));
+        for _ in 0..3 {
+            app.update();
+        }
+        let report = app.world().resource::<HumanMotionReport>();
+        assert_eq!(report.engine, HumanMotionEngine::Procedural);
+        assert_eq!(report.procedural_actors, expected.procedural_actors);
+        assert!(!report.pending && report.model_loads == 0 && report.generated_batches == 0);
+        assert!(app
+            .world()
+            .resource::<crate::sample::CaptureFailure>()
+            .0
+            .is_none());
+        let runtime = app.world().resource::<Runtime>();
+        let state = runtime.shared.lock().unwrap();
+        assert!(runtime.pending.is_none() && state.result.is_none());
+        assert!(state.models.is_none() && state.device.is_none() && !state.busy);
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(runtime.worker.is_none());
+        drop(state);
+
+        app.world_mut()
+            .resource_mut::<IndoorManifest>()
+            .fast_human_motion = None;
+        app.world_mut()
+            .entity_mut(root)
+            .insert(SceneMotionPolicy(Some(r#"{"fraction":0}"#.into())));
+        app.update();
+        let model = app.world().resource::<HumanMotionReport>();
+        assert_eq!(model.engine, HumanMotionEngine::Ardy);
+        assert!(model.procedural_actors.is_empty() && !model.pending);
+        assert_eq!(model.scene_seed, expected.scene_seed);
     }
 
     #[test]

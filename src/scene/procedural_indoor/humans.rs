@@ -362,9 +362,13 @@ pub struct HumanAssembly {
     /// Optional playback binding for a fitted participant, constructed during motion preparation.
     #[doc(hidden)]
     pub activity_skin: Option<activity::SupportedSkin>,
+    pub(crate) fast_clip: Option<activity::Clip>,
     pub parts: BTreeMap<HumanSurface, Geometry>,
     pub local_joints: Vec<Vec3>,
     pub local_head_rotation: Quat,
+    /// Farthest fitted hand surface point from each wrist, in metres.
+    pub(crate) hand_radii: [f32; 2],
+    pub(crate) groom_binding: hair::GroomBinding,
     pub body_measurements: morphology::BodyMeasurements,
     /// Realized skin/clothing contact measurements, before world transformation.
     pub contacts: Vec<contact::ContactReport>,

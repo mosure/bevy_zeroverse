@@ -1,6 +1,8 @@
 //! Poster stands and exhibition pinups share admitted bounds, not a fixed layout.
 use super::*;
 pub mod floor_guide;
+mod insert;
+pub mod menu;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct SignageProgram {
@@ -38,6 +40,10 @@ pub fn parameters(o: &IndoorObject) -> SignageProgram {
 }
 
 pub(super) fn stand(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    if let Some(stand) = menu::MenuStand::for_object(o, version) {
+        stand.build(a, o);
+        return;
+    }
     let p = parameters(o);
     let s = o.size;
     let label = o.kind.class_name();

@@ -9,6 +9,7 @@ pub mod projector;
 pub(crate) mod receptacles;
 pub mod sconce;
 pub mod signals;
+pub mod video_bar;
 pub mod wall_shelf;
 pub(crate) mod wires;
 use super::*;
@@ -113,6 +114,7 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> EquipmentProgram 
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::Projector => return projector::build(a, o),
+        ObjectKind::VideoBar => return video_bar::build(a, o),
         ObjectKind::PowerStrip => return power_strip::build(a, o),
         ObjectKind::Cable => return wires::build(a, o),
         ObjectKind::WallShelf => return wall_shelf::build(a, o, version),

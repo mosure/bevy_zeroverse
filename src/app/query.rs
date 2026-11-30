@@ -1,7 +1,7 @@
 //! Shared native/browser URL codec. Dotted policy fields, sparse defaults,
 //! deterministic ordering, and backwards-compatible whole-policy JSON links.
 use super::*;
-use crate::scene::procedural_indoor::{appearance::AppearanceSettings, cameras::CameraSettings};
+use crate::scene::procedural_indoor::cameras::CameraSettings;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -76,17 +76,48 @@ pub fn parse(
             return Err(format!("duplicate viewer setting: {key}"));
         }
     }
-    let defaults = match old.remove("kiosk").as_deref() {
+    let mut defaults = match old.remove("kiosk").as_deref() {
         Some("" | "true") => super::presentation::kiosk_defaults(defaults, |_| true),
         Some("false") | None => defaults,
         Some(_) => return Err("kiosk must be true or false".into()),
     };
+    if let Some(flag) = old.remove("dynamic_scene") {
+        defaults.dynamic_scene = match flag.as_str() {
+            "" | "true" => true,
+            "false" => false,
+            _ => return Err("dynamic_scene must be true or false".into()),
+        };
+    } else if defaults.kiosk
+        && old.get("scene_type").is_some_and(|v| {
+            ZeroverseSceneType::from_str(v, true)
+                .ok()
+                .or_else(|| serde_json::from_value(json!(v)).ok())
+                .is_some_and(|scene| scene != ZeroverseSceneType::ProceduralIndoor)
+        })
+    {
+        defaults.dynamic_scene = false;
+    }
+    for name in ["human_motion", "indoor_motion"] {
+        if let Some(value) = old
+            .get_mut(name)
+            .filter(|v| defaults.dynamic_scene && v.trim() == "null")
+        {
+            *value = "false".into();
+        }
+    }
     let mut disabled: Vec<String> = old
         .iter()
-        .filter(|(_, v)| v.trim() == "null")
+        .filter(|(k, v)| {
+            v.trim() == "null"
+                || (matches!(k.as_str(), "human_motion" | "indoor_motion") && v.trim() == "false")
+        })
         .map(|(k, _)| k.clone())
         .collect();
     let config = legacy(defaults, old)?;
+    // Resolve sparse overrides before expanding them into individually editable controls.
+    config.effective_human_motion()?;
+    config.effective_indoor_motion()?;
+    config.effective_indoor_appearance()?;
     let mut value = expand(&config);
     value["viewer_state"] = config
         .viewer_state
@@ -190,12 +221,15 @@ fn set(value: &mut Value, keys: &[&str], path: &str, replacement: Value) -> Resu
 pub fn encode(config: &BevyZeroverseConfig, view: &super::view_state::ViewState) -> String {
     let mut current = expand(config);
     let base = super::web_viewer_defaults();
-    let base = if config.kiosk {
+    let mut base = if config.kiosk {
         super::presentation::kiosk_defaults(base, |_| true)
     } else {
         base
     };
+    let default_dynamic = base.dynamic_scene;
+    base.dynamic_scene = config.dynamic_scene;
     let mut defaults = expand(&base);
+    defaults["dynamic_scene"] = json!(default_dynamic);
     // Keep the preset in the URL and encode only edits relative to it.
     defaults["kiosk"] = json!(false);
     current["viewer_state"] = json!(view);
@@ -310,9 +344,9 @@ pub fn expand(config: &BevyZeroverseConfig) -> Value {
             .or_insert(Value::Null);
     }
     v["indoor_appearance"] = json!(config
-        .indoor_appearance
-        .as_deref()
-        .and_then(|s| AppearanceSettings::parse(s).ok())
+        .effective_indoor_appearance()
+        .ok()
+        .flatten()
         .unwrap_or_default());
     v["indoor_clutter"] = json!(
         crate::scene::procedural_indoor::items::distribution::ClutterSettings::parse(
@@ -320,18 +354,25 @@ pub fn expand(config: &BevyZeroverseConfig) -> Value {
         )
         .unwrap_or_default()
     );
+    // Null means inherit in an authored config. In an expanded dynamic draft an
+    // absent effective group must stay explicitly disabled through Apply and Share.
+    let off = if config.dynamic_scene {
+        Value::Bool(false)
+    } else {
+        Value::Null
+    };
     v["human_motion"] = config
-        .human_motion
-        .as_deref()
-        .and_then(|s| crate::human_motion::HumanMotionConfig::parse(s).ok())
+        .effective_human_motion()
+        .ok()
+        .flatten()
         .map(|v| json!(v))
-        .unwrap_or(Value::Null);
+        .unwrap_or(off.clone());
     v["indoor_motion"] = config
-        .indoor_motion
-        .as_deref()
-        .and_then(|s| crate::scene::procedural_indoor::motion::IndoorMotionConfig::parse(s).ok())
+        .effective_indoor_motion()
+        .ok()
+        .flatten()
         .map(|v| json!(v))
-        .unwrap_or(Value::Null);
+        .unwrap_or(off);
     v["viewer_state"] = Value::Null;
     v
 }

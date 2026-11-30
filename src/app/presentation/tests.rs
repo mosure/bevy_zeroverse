@@ -178,3 +178,170 @@ fn kiosk_generated_paths_clear_furnishings_and_stay_within_the_roll_limit() {
     }
     assert!((1..24).contains(&fisheyes));
 }
+
+#[test]
+fn dynamic_scene_kiosk_and_capture_share_the_same_overridable_defaults() {
+    use crate::human_motion::HumanMotionEngine::{Ardy, Procedural};
+    let ordinary = url(&[]).unwrap();
+    assert!(!ordinary.dynamic_scene);
+    assert!(ordinary.effective_human_motion().unwrap().is_none());
+    assert!(ordinary.effective_indoor_motion().unwrap().is_none());
+    assert_eq!(
+        ordinary
+            .effective_indoor_appearance()
+            .unwrap()
+            .unwrap()
+            .sensor
+            .probability,
+        0.
+    );
+
+    for config in [
+        url(&[("kiosk", "")]).unwrap(),
+        url(&[("dynamic_scene", "")]).unwrap(),
+    ] {
+        assert!(config.dynamic_scene);
+        let people = config.effective_human_motion().unwrap().unwrap();
+        assert_eq!(people.engine, Procedural);
+        assert_eq!(people.fraction, 0.7);
+        people.check_runtime().unwrap();
+        let objects = config.effective_indoor_motion().unwrap().unwrap();
+        assert!(objects.chair_fraction > 0. && objects.prop_fraction > 0.);
+        assert!(objects.screen_change_fraction > 0. && objects.light_change_fraction > 0.);
+        assert_eq!(objects.supported_person_fraction, 0.);
+        assert_eq!(
+            config
+                .effective_indoor_appearance()
+                .unwrap()
+                .unwrap()
+                .sensor
+                .probability,
+            0.25
+        );
+        assert_eq!(
+            query::encode(&config, &view(&config)),
+            if config.kiosk {
+                "kiosk=true"
+            } else {
+                "dynamic_scene=true"
+            }
+        );
+    }
+    let overrides = url(&[
+        ("human_motion.engine", "ardy"),
+        ("object_motion.light_change_fraction", "0"),
+        ("appearance.material_seed", "73"),
+        ("appearance.sensor.probability", "0"),
+        ("kiosk", "true"),
+    ])
+    .unwrap();
+    assert_eq!(
+        overrides.effective_human_motion().unwrap().unwrap().engine,
+        Ardy
+    );
+    let objects = overrides.effective_indoor_motion().unwrap().unwrap();
+    assert_eq!(objects.light_change_fraction, 0.);
+    assert!(objects.screen_change_fraction > 0.);
+    let appearance = overrides.effective_indoor_appearance().unwrap().unwrap();
+    assert_eq!(appearance.material_seed, Some(73));
+    assert_eq!(appearance.sensor.probability, 0.);
+    let independent = url(&[
+        ("kiosk", ""),
+        ("human_motion", "null"),
+        ("object_motion.supported_person_fraction", "1"),
+    ])
+    .unwrap();
+    assert!(independent.effective_human_motion().unwrap().is_none());
+    assert_eq!(
+        independent
+            .effective_indoor_motion()
+            .unwrap()
+            .unwrap()
+            .supported_person_fraction,
+        0.
+    );
+    assert!(query::encode(&independent, &view(&independent)).contains("human_motion=false"));
+    assert!(url(&[
+        ("dynamic_scene", "true"),
+        ("human_motion", "false"),
+        ("human_motion.fraction", "1")
+    ])
+    .is_err());
+    assert!(url(&[("dynamic_scene", "invalid")]).is_err());
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let native = parse_cli(["bevy_zeroverse", "--kiosk"]).unwrap();
+        assert!(native.dynamic_scene);
+        assert_eq!(
+            native.effective_human_motion().unwrap().unwrap().engine,
+            Procedural
+        );
+        let native = parse_cli(["bevy_zeroverse", "--kiosk", "--dynamic-scene=false"]).unwrap();
+        assert!(native.kiosk && !native.dynamic_scene);
+        assert!(native.effective_human_motion().unwrap().is_none());
+        assert!(native.effective_indoor_motion().unwrap().is_none());
+        let native = parse_cli([
+            "bevy_zeroverse",
+            "--dynamic-scene",
+            "--human-motion",
+            "false",
+            "--indoor-motion",
+            "false",
+        ])
+        .unwrap();
+        assert!(
+            native.dynamic_scene
+                && native.effective_human_motion().unwrap().is_none()
+                && native.effective_indoor_motion().unwrap().is_none()
+        );
+    }
+}
+
+#[test]
+fn dynamic_scene_sparse_programs_keep_explicit_zeroes_and_legacy_ardy() {
+    use crate::human_motion::HumanMotionEngine::{Ardy, Procedural};
+    let mut config = BevyZeroverseConfig {
+        dynamic_scene: true,
+        human_motion: Some(r#"{"fraction":0.42}"#.into()),
+        indoor_motion: Some(r#"{"door_fraction":0,"screen_change_fraction":0}"#.into()),
+        indoor_appearance: Some(r#"{"exposure_ev100_offset":0.4,"sensor":{"noise":0}}"#.into()),
+        ..Default::default()
+    };
+    let people = config.effective_human_motion().unwrap().unwrap();
+    assert_eq!((people.fraction, people.engine), (0.42, Procedural));
+    let objects = config.effective_indoor_motion().unwrap().unwrap();
+    assert_eq!(
+        (objects.door_fraction, objects.screen_change_fraction),
+        (0., 0.)
+    );
+    assert!(objects.light_change_fraction > 0.);
+    let appearance = config.effective_indoor_appearance().unwrap().unwrap();
+    assert_eq!(
+        (
+            appearance.exposure_ev100_offset,
+            appearance.sensor.noise,
+            appearance.sensor.probability
+        ),
+        (0.4, 0., 0.25)
+    );
+    let roundtrip: BevyZeroverseConfig =
+        serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+    assert_eq!(
+        roundtrip.effective_indoor_motion().unwrap().unwrap(),
+        objects
+    );
+    config.dynamic_scene = false;
+    assert_eq!(
+        config.effective_human_motion().unwrap().unwrap().engine,
+        Ardy
+    );
+    assert_eq!(
+        config
+            .effective_indoor_motion()
+            .unwrap()
+            .unwrap()
+            .light_change_fraction,
+        0.
+    );
+}

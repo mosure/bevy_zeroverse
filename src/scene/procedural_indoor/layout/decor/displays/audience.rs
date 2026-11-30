@@ -89,7 +89,25 @@ impl Audience {
         host: Option<Bounds>,
         screen: Vec3,
     ) -> Option<f32> {
-        let front = o.transform().rotation * Vec3::Z;
+        self.score_facing(
+            scene,
+            o,
+            space,
+            host,
+            screen,
+            o.transform().rotation * Vec3::Z,
+        )
+    }
+
+    pub(super) fn score_facing(
+        &self,
+        scene: &IndoorManifest,
+        o: &IndoorObject,
+        space: &MountSpace,
+        host: Option<Bounds>,
+        screen: Vec3,
+        front: Vec3,
+    ) -> Option<f32> {
         let projection = o.kind == ObjectKind::ProjectionScreen;
         let mut visible = 0;
         let mut score = 0.;
@@ -131,7 +149,7 @@ impl Audience {
             visible += 1;
             score += 0.6 + facing + 0.5 * range_fit + 0.4 * orientation;
         }
-        let required = if projection {
+        let required = if projection || o.kind == ObjectKind::VideoBar {
             self.eyes.len().div_ceil(2).max(1)
         } else {
             1

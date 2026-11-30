@@ -1,14 +1,16 @@
 use super::equipment::DrivePart;
 use super::*;
-use bevy::mesh::VertexAttributeValues;
+mod surface;
+use surface::SurfaceRest;
 
 #[derive(Component)]
 pub(crate) struct Participant {
-    action: SupportedActivity,
+    activity: Option<SupportedActivity>,
     clip: Clip,
     skin: binding::Skin,
     matrices: Vec<SkinTransform>,
     moving_palette: Vec<usize>,
+    changing: Vec<bool>,
     surfaces: BTreeMap<HumanSurface, SurfaceRest>,
     last: f32,
 }
@@ -36,19 +38,24 @@ impl SkinTransform {
         }
     }
 }
-struct SurfaceRest {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    tangents: Vec<[f32; 4]>,
-}
 impl Participant {
     pub fn new(
         action: SupportedActivity,
         body: &mut HumanAssembly,
         h: &IndoorHuman,
     ) -> Option<Self> {
+        let clip = body
+            .fast_clip
+            .take()
+            .unwrap_or_else(|| Clip::new(&action, h, &body.local_joints, body.local_head_rotation));
+        Self::from_clip(Some(action), body, clip)
+    }
+    pub(crate) fn from_clip(
+        activity: Option<SupportedActivity>,
+        body: &mut HumanAssembly,
+        clip: Clip,
+    ) -> Option<Self> {
         let mut skin = body.activity_skin.take()?;
-        let clip = Clip::new(&action, h, &body.local_joints, body.local_head_rotation);
         let bones = clip.moving_bones();
         let changing: Vec<bool> = skin
             .palette
@@ -65,13 +72,14 @@ impl Participant {
             .collect();
         let matrices = vec![SkinTransform::IDENTITY; skin.palette.len()];
         Some(Self {
-            action,
+            last: if activity.is_some() { 0. } else { f32::NAN },
+            activity,
             clip,
             skin,
             matrices,
             moving_palette,
+            changing,
             surfaces: default(),
-            last: 0.,
         })
     }
 }
@@ -82,6 +90,9 @@ pub(crate) fn install(app: &mut App) {
             apply
                 .after(crate::camera::update_camera_trajectory)
                 .run_if(any_with_component::<Participant>),
+            fast::pickup::animate
+                .after(crate::camera::update_camera_trajectory)
+                .run_if(any_with_component::<fast::pickup::LiftedBall>),
             apply_drive
                 .after(crate::camera::update_camera_trajectory)
                 .run_if(any_with_component::<DrivePart>),
@@ -110,7 +121,7 @@ fn apply(
     let t = time.trajectory_progress();
     for (ids, mut participant, mut instance, mut bounds) in &mut actors {
         let actor = &mut *participant;
-        let phase = actor.action.phase(t);
+        let phase = actor.activity.as_ref().map_or(t, |a| a.phase(t));
         if actor.last == phase {
             continue;
         }
@@ -123,7 +134,11 @@ fn apply(
         {
             continue;
         }
-        let frame = actor.clip.at(phase);
+        let frame = if actor.activity.is_some() {
+            actor.clip.at(phase)
+        } else {
+            actor.clip.normalized(phase)
+        };
         for &i in &actor.moving_palette {
             actor.matrices[i] =
                 SkinTransform::from_matrix(actor.skin.palette[i].matrix(&frame.bones));
@@ -141,71 +156,8 @@ fn apply(
                 let rest = actor
                     .surfaces
                     .entry(surface.0)
-                    .or_insert_with(|| SurfaceRest {
-                        positions: mesh
-                            .attribute(Mesh::ATTRIBUTE_POSITION)
-                            .unwrap()
-                            .as_float3()
-                            .unwrap()
-                            .to_vec(),
-                        normals: mesh
-                            .attribute(Mesh::ATTRIBUTE_NORMAL)
-                            .unwrap()
-                            .as_float3()
-                            .unwrap()
-                            .to_vec(),
-                        tangents: match mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
-                            Some(VertexAttributeValues::Float32x4(v)) => v.clone(),
-                            _ => vec![],
-                        },
-                    });
-                let mut lo = Vec3::splat(f32::INFINITY);
-                let mut hi = -lo;
-                if let Some(VertexAttributeValues::Float32x3(points)) =
-                    mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-                {
-                    for ((out, &p), &i) in points.iter_mut().zip(&rest.positions).zip(indices) {
-                        let m = &matrices[i as usize];
-                        let p = if m.identity {
-                            Vec3::from(p)
-                        } else {
-                            m.matrix.transform_point3(Vec3::from(p))
-                        };
-                        *out = p.to_array();
-                        lo = lo.min(p);
-                        hi = hi.max(p);
-                    }
-                }
-                if let Some(VertexAttributeValues::Float32x3(normals)) =
-                    mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
-                {
-                    for ((out, &n), &i) in normals.iter_mut().zip(&rest.normals).zip(indices) {
-                        *out = if matrices[i as usize].identity {
-                            n
-                        } else {
-                            (matrices[i as usize].normal * Vec3::from(n))
-                                .normalize_or(Vec3::Y)
-                                .to_array()
-                        };
-                    }
-                }
-                if let Some(VertexAttributeValues::Float32x4(tangents)) =
-                    mesh.attribute_mut(Mesh::ATTRIBUTE_TANGENT)
-                {
-                    for ((out, &v), &i) in tangents.iter_mut().zip(&rest.tangents).zip(indices) {
-                        *out = if matrices[i as usize].identity {
-                            v
-                        } else {
-                            matrices[i as usize]
-                                .matrix
-                                .transform_vector3(Vec3::new(v[0], v[1], v[2]))
-                                .normalize_or(Vec3::X)
-                                .extend(v[3])
-                                .to_array()
-                        };
-                    }
-                }
-                *bb = Aabb::from_min_max(lo, hi);
+                    .or_insert_with(|| SurfaceRest::new(&mesh, indices, &actor.changing));
+                *bb = rest.deform(&mut mesh, indices, matrices);
                 handle.set_changed();
             }
             whole.0 = whole.0.min((bb.center - bb.half_extents).into());

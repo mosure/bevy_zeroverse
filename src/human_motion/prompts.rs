@@ -107,7 +107,7 @@ impl PromptSamplingConfig {
     }
     /// A navigation fraction is calibrated at the default family mix. Changing
     /// the relative family weights scales its odds without a second actor draw.
-    pub(super) fn travel_share(&self, fraction: f32) -> f32 {
+    pub(crate) fn travel_share(&self, fraction: f32) -> f32 {
         if fraction == 0. || self.locomotion == 0. {
             return 0.;
         }

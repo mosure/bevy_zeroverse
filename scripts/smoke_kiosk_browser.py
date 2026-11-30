@@ -24,8 +24,13 @@ GPUCanvasContext.prototype.configure = function(config) {
 };
 const acquire = GPUCanvasContext.prototype.getCurrentTexture;
 GPUCanvasContext.prototype.getCurrentTexture = function() {
-    probe.frames++;
-    return probe.texture = acquire.call(this);
+    const texture = acquire.call(this);
+    const frame = ++probe.frames;
+    probe.texture = texture;
+    // Bevy submits its surface draw synchronously. Later upload-only submits
+    // can occur after Chrome has presented and destroyed this canvas texture.
+    queueMicrotask(() => { if (probe.frames === frame) probe.texture = null; });
+    return texture;
 };
 const submit = GPUQueue.prototype.submit;
 GPUQueue.prototype.submit = function(commands) {
@@ -44,9 +49,9 @@ GPUQueue.prototype.submit = function(commands) {
             return result;
         }
         const b = d.createBuffer({size: stride * t.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
-        const e = d.createCommandEncoder();
+        const e = d.createCommandEncoder({label:'kiosk pixel readback'});
         e.copyTextureToBuffer({texture:t}, {buffer:b, bytesPerRow:stride}, [t.width,t.height]);
-        submit.call(this, [e.finish()]);
+        submit.call(this, [e.finish({label:'kiosk pixel readback'})]);
         b.mapAsync(GPUMapMode.READ).then(() => {
             const bytes = new Uint8Array(b.getMappedRange()), values = [];
             for (let y = 1; y < 32; y++) for (let x = 1; x < 32; x++) {

@@ -25,7 +25,7 @@ pub(super) fn append_stair(
 ) {
     use crate::scene::procedural_indoor::{envelope::mezzanine, objects::Assembly};
     let mut assembly = Assembly::default();
-    mezzanine::build(&mut assembly, stair);
+    mezzanine::build_for_visibility(&mut assembly, stair);
     for ((_, part), geometry) in assembly.parts {
         let label = if part == "floor" {
             "floor"
@@ -111,6 +111,7 @@ impl Collider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod stair_treads;
     use crate::scene::procedural_indoor::{
         architecture::ceiling::{
             CeilingDetail, CeilingInstallation, CeilingModule, CeilingShape, CeilingSystem,
@@ -162,7 +163,7 @@ mod tests {
             stair_hall::Section, StairStructure,
         };
         let stair = (0..64)
-            .map(|s| Section::sample(s).flight(s))
+            .map(|s| Section::sample(s).flight(s, bevy_zeroverse_capture::GENERATOR_VERSION))
             .find(|m| {
                 m.construction.as_ref().unwrap().stair_structure == StairStructure::OpenStringer
             })

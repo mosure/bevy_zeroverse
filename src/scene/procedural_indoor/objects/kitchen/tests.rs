@@ -140,12 +140,12 @@ fn glazed_appliance_doors_keep_their_owner_semantic_class() {
 }
 
 #[test]
-fn drying_towels_use_upper_bar_handles_with_clear_supported_folds() {
+fn archived_drying_towels_use_upper_bar_handles_with_clear_supported_folds() {
     let mut checked = 0;
     for seed in 0..128 {
         let o = super::super::audit::fixture(ObjectKind::KitchenCounter, seed);
         let p = parameters(&o);
-        let a = super::super::build_object(&o);
+        let a = super::super::build_object_at_version(&o, None, supplies::towels::VERSION - 1);
         let towels: Vec<_> = a
             .parts
             .iter()

@@ -136,6 +136,7 @@ pub(super) fn build(
     housing: &Housing,
     deck: Deck,
     lid: Transform,
+    rear: exterior::RearCover,
 ) {
     let face = LidFace::fit(o, program, deck);
     let half = Vec2::new(o.size.x, deck.height) * 0.5;
@@ -146,9 +147,9 @@ pub(super) fn build(
     let profile = Geometry::slab_profile(&outer, program.lid_m, program.corner_m.min(0.0016));
     let z = program.lid_m * 0.5;
     let case_label = housing.case_label(o);
-    let shell = a.part(housing.surface, &case_label);
-    shell.slab_cap(&outer, profile.1, Vec2::ZERO, -z, &tf, |p| p);
-    shell.slab_edge(&outer, program.lid_m, profile, &tf);
+    rear.build(a, o, housing, (&outer, profile.1), -z, &tf);
+    a.part(housing.surface, &case_label)
+        .slab_edge(&outer, program.lid_m, profile, &tf);
 
     let center = Vec2::Y * ((face.top_bezel_m - face.chin_m) * 0.5);
     // A narrow border must follow the outside corner. A square optical

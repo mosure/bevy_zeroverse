@@ -1,7 +1,7 @@
 //! Sightlines along the playing surface, interleaved with free room proposals.
 use crate::scene::procedural_indoor::{
     layout::{IndoorObject, ObjectKind},
-    program::court::VolleyballCourt,
+    program::court::{GymUse, VolleyballCourt},
 };
 use bevy::prelude::*;
 use rand::Rng;
@@ -19,16 +19,31 @@ pub(super) struct Proposal {
 pub(super) struct Sidelines {
     first: Option<(Transform, Vec3)>,
     second: Option<(Transform, Vec3)>,
+    baskets: [Option<Vec3>; 2],
 }
 
-pub(super) fn sidelines(objects: &[IndoorObject]) -> Sidelines {
+pub(super) fn sidelines(objects: &[IndoorObject], gym_use: Option<GymUse>) -> Sidelines {
     let mut banks = objects
         .iter()
         .filter(|o| !o.neighbor && o.kind == ObjectKind::BleacherBank)
         .map(|o| (o.transform(), o.size));
+    let mut goals = objects
+        .iter()
+        .filter(|o| o.kind == ObjectKind::BasketballGoal && !o.neighbor);
+    let baskets = if gym_use == Some(GymUse::BasketballPractice) {
+        std::array::from_fn(|_| {
+            goals.next().map(|o| {
+            let kit = crate::scene::procedural_indoor::objects::public::basketball::BasketballGoal::for_object(o);
+            o.transform().transform_point(kit.rim(o.size).0)
+        })
+        })
+    } else {
+        [None; 2]
+    };
     Sidelines {
         first: banks.next(),
         second: banks.next(),
+        baskets,
     }
 }
 
@@ -38,6 +53,23 @@ pub(super) fn propose(
     person: Option<Vec3>,
     rng: &mut impl Rng,
 ) -> Proposal {
+    if let Some(first) = stands.baskets[0].filter(|_| person.is_none() && rng.random_bool(0.36)) {
+        let rim = stands.baskets[1]
+            .filter(|_| rng.random_bool(0.5))
+            .unwrap_or(first);
+        let eye = c.world(Vec2::new(
+            c.width * rng.random_range(-0.48..0.48),
+            c.length * rng.random_range(-0.43..0.43),
+        ));
+        // Frame the basket with part of the lane. Normal sweep, overlap and
+        // visibility admission still decide which proposals become cameras.
+        let aim = rim.xz().lerp(c.center, rng.random_range(0.04..0.23));
+        return Proposal {
+            eye,
+            target: aim.extend(rim.y - rng.random_range(0.05..0.75)).xzy(),
+            person,
+        };
+    }
     if let Some(first) = stands
         .first
         .filter(|_| person.is_none() && rng.random_bool(0.35))
@@ -112,6 +144,7 @@ mod tests {
             let stands = Sidelines {
                 first: Some(banks[0]),
                 second: Some(banks[1]),
+                ..Default::default()
             };
             let mut rng = stream(seed, 91);
             let mut hits = [0; 2];

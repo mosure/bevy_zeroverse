@@ -25,6 +25,7 @@ use bevy_args::{Deserialize, Parser, Serialize, ValueEnum};
 #[cfg(feature = "viewer")]
 mod camera_grid;
 pub(crate) mod display;
+pub(crate) mod dynamics;
 #[cfg(feature = "viewer")]
 pub mod editor;
 #[cfg(feature = "viewer")]
@@ -86,48 +87,63 @@ fn default_ssaa_factor() -> u32 {
     0
 }
 
-fn deserialize_human_motion<'de, D: serde::Deserializer<'de>>(
+/// Apply sparse settings recursively. Arrays and explicit nulls replace the entire field.
+fn merge_config_fields(target: &mut serde_json::Value, patch: &serde_json::Value) {
+    if let (Some(target), Some(patch)) = (target.as_object_mut(), patch.as_object()) {
+        for (key, value) in patch {
+            merge_config_fields(
+                target.entry(key.clone()).or_insert(serde_json::Value::Null),
+                value,
+            );
+        }
+    } else {
+        *target = patch.clone();
+    }
+}
+
+fn deserialize_motion_policy<'de, D: serde::Deserializer<'de>, T>(
     deserializer: D,
+    name: &str,
+    parse: impl Fn(&str) -> Result<T, String>,
 ) -> Result<Option<String>, D::Error> {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    value
+    Option::<serde_json::Value>::deserialize(deserializer)?
         .map(|value| {
             let json = match value {
-                serde_json::Value::String(json) => json,
+                serde_json::Value::String(s) => s,
+                serde_json::Value::Bool(false) => return Ok("false".into()),
                 value if value.is_object() => value.to_string(),
                 _ => {
-                    return Err(serde::de::Error::custom(
-                        "human_motion must be a JSON object or JSON string",
-                    ));
+                    return Err(serde::de::Error::custom(format!(
+                        "{name} must be a JSON policy or false"
+                    )))
                 }
             };
-            crate::human_motion::HumanMotionConfig::parse(&json)
-                .map_err(serde::de::Error::custom)?;
+            if json.trim() != "false" {
+                parse(&json).map_err(serde::de::Error::custom)?;
+            }
             Ok(json)
         })
         .transpose()
 }
 
+fn deserialize_human_motion<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    deserialize_motion_policy(
+        deserializer,
+        "human_motion",
+        crate::human_motion::HumanMotionConfig::parse,
+    )
+}
+
 fn deserialize_indoor_motion<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    value
-        .map(|value| {
-            let json = match value {
-                serde_json::Value::String(json) => json,
-                value if value.is_object() => value.to_string(),
-                _ => {
-                    return Err(serde::de::Error::custom(
-                        "indoor_motion must be a JSON object or JSON string",
-                    ));
-                }
-            };
-            crate::scene::procedural_indoor::motion::IndoorMotionConfig::parse(&json)
-                .map_err(serde::de::Error::custom)?;
-            Ok(json)
-        })
-        .transpose()
+    deserialize_motion_policy(
+        deserializer,
+        "indoor_motion",
+        crate::scene::procedural_indoor::motion::IndoorMotionConfig::parse,
+    )
 }
 
 fn deserialize_indoor_camera<'de, D: serde::Deserializer<'de>>(
@@ -488,6 +504,12 @@ pub struct BevyZeroverseConfig {
     #[serde(default = "default_indoor_human_density")]
     pub indoor_human_density: f32,
 
+    /// Enable fast people, moving furnishings, changing screens/lights and per-camera RGB artifacts.
+    #[pyo3(get, set)]
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false)]
+    #[serde(default)]
+    pub dynamic_scene: bool,
+
     /// Camera policy JSON for native sensor formats, lens intrinsics, baseline, roll, motion_fraction, path length and multi-view constraints.
     #[pyo3(get, set)]
     #[arg(long)]
@@ -506,7 +528,7 @@ pub struct BevyZeroverseConfig {
     #[serde(default, deserialize_with = "deserialize_indoor_clutter")]
     pub indoor_clutter: Option<String>,
 
-    /// Opt-in motion policy as JSON; requires the human_motion Cargo feature.
+    /// Opt-in human motion JSON. Use engine "procedural" for CPU animation or "ardy" for the optional model.
     #[pyo3(get, set)]
     #[arg(long)]
     #[serde(default, deserialize_with = "deserialize_human_motion")]
@@ -812,6 +834,11 @@ pub struct BevyZeroverseConfig {
     #[serde(default = "default_indoor_human_density")]
     pub indoor_human_density: f32,
 
+    /// Enable fast people, moving furnishings, changing screens/lights and per-camera RGB artifacts.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false)]
+    #[serde(default)]
+    pub dynamic_scene: bool,
+
     /// Camera policy JSON for native sensor formats, lens intrinsics, baseline, roll, motion_fraction, path length and multi-view constraints.
     #[arg(long)]
     #[serde(default, deserialize_with = "deserialize_indoor_camera")]
@@ -827,7 +854,7 @@ pub struct BevyZeroverseConfig {
     #[serde(default, deserialize_with = "deserialize_indoor_clutter")]
     pub indoor_clutter: Option<String>,
 
-    /// Opt-in motion policy as JSON; requires the human_motion Cargo feature.
+    /// Opt-in human motion JSON. Use engine "procedural" for CPU animation or "ardy" for the optional model.
     #[arg(long)]
     #[serde(default, deserialize_with = "deserialize_human_motion")]
     pub human_motion: Option<String>,
@@ -958,6 +985,7 @@ impl Default for BevyZeroverseConfig {
             indoor_layout: IndoorLayout::Mixed,
             indoor_density: 0.65,
             indoor_human_density: 0.25,
+            dynamic_scene: false,
             indoor_camera: None,
             indoor_appearance: None,
             indoor_clutter: None,

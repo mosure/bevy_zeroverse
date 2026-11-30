@@ -56,22 +56,9 @@ impl BevyZeroverseConfig {
             .map(CameraSettings::parse)
             .transpose()?
             .unwrap_or_default();
-        let appearance = self
-            .indoor_appearance
-            .as_deref()
-            .map(AppearanceSettings::parse)
-            .transpose()?
-            .unwrap_or_default();
-        let human_motion = self
-            .human_motion
-            .as_deref()
-            .map(crate::human_motion::HumanMotionConfig::parse)
-            .transpose()?;
-        let object_motion = self
-            .indoor_motion
-            .as_deref()
-            .map(super::motion::IndoorMotionConfig::parse)
-            .transpose()?;
+        let appearance = self.effective_indoor_appearance()?.unwrap_or_default();
+        let human_motion = self.effective_human_motion()?;
+        let object_motion = self.effective_indoor_motion()?;
         let annotation_glass =
             serde_json::to_value(self.annotation_glass).map_err(|e| e.to_string())?;
         if annotation_glass.as_str().map(|s| s.to_lowercase())
@@ -86,6 +73,8 @@ impl BevyZeroverseConfig {
             .as_object_mut()
             .ok_or("configuration must be an object")?;
         runtime_fields.remove("indoor_seed");
+        // This replay already contains the effective policies, including explicit opt-outs.
+        runtime_fields.insert("dynamic_scene".into(), json!(false));
         let defaults =
             serde_json::to_value(BevyZeroverseConfig::default()).map_err(|e| e.to_string())?;
         for key in [
@@ -200,8 +189,8 @@ impl BevyZeroverseConfig {
                 } else {
                     Inactive
                 },
-                "opt-in upstream motion generation",
-                "requires completed model trajectories and rendered delivery",
+                "opt-in human motion generation",
+                "requires admitted actor trajectories and completed capture instants",
             ),
             (
                 "object_motion",

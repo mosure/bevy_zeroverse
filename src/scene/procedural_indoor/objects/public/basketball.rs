@@ -63,7 +63,7 @@ impl BasketballGoal {
     pub fn rim_height(self) -> f32 {
         self.net_drop + self.cord_radius + 2. * self.steel_radius
     }
-    fn rim(self, size: Vec3) -> (Vec3, f32) {
+    pub(crate) fn rim(self, size: Vec3) -> (Vec3, f32) {
         let radius = self.bore_radius + self.steel_radius;
         (
             Vec3::new(

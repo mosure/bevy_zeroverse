@@ -1,0 +1,274 @@
+use super::*;
+use crate::scene::procedural_indoor::humans::activity::pose::Frame;
+mod contact;
+
+/// Check the dressed surface in the coordinate frame of the exported chest.
+/// A perfect joint trajectory can still leave the shirt behind the shoulders.
+struct Probes {
+    chest: Vec<(Vec3, usize)>,
+    shoulders: [Vec<(Vec3, usize)>; 2],
+}
+
+impl Probes {
+    fn new(body: &HumanAssembly) -> Self {
+        let skin = body.activity_skin.as_ref().unwrap();
+        let j = &body.local_joints;
+        let spine = j[2] - j[0];
+        let right = (j[9] - j[5]).normalize();
+        let width = j[9].distance(j[5]);
+        let mut chest = Vec::new();
+        let mut shoulders = [vec![], vec![]];
+        let limb_or_head = std::array::from_fn(|i| i >= 4);
+        for (&surface, part) in &body.parts {
+            if !matches!(
+                surface,
+                HumanSurface::Top | HumanSurface::Shirt | HumanSurface::Skin
+            ) {
+                continue;
+            }
+            for (v, &b) in part.positions.iter().zip(&skin.parts[&surface]).step_by(3) {
+                let p = Vec3::from(*v);
+                let d = p - j[0];
+                let h = d.dot(spine) / spine.length_squared();
+                // Underarm cloth can bend with the sleeve. The independent
+                // rigid chest check uses vertices fully weighted to the trunk.
+                if (0.65..0.94).contains(&h)
+                    && d.dot(right).abs() < width * 0.29
+                    && skin.palette[b as usize]
+                        .first_moving_bone(&limb_or_head)
+                        .is_none()
+                {
+                    chest.push((p, b as usize));
+                }
+                for (i, k) in [5, 9].into_iter().enumerate() {
+                    let primary = usize::from(skin.palette[b as usize].bones[0]);
+                    if (primary <= 3 || primary == k)
+                        && p.distance_squared(j[k]) < (0.25 * width).powi(2)
+                    {
+                        shoulders[i].push((p, b as usize));
+                    }
+                }
+            }
+        }
+        assert!(
+            chest.len() >= 12 && shoulders.iter().all(|s| s.len() >= 8),
+            "chest {}, shoulders {:?}, width {width}",
+            chest.len(),
+            shoulders.each_ref().map(Vec::len)
+        );
+        Self { chest, shoulders }
+    }
+
+    fn errors(&self, body: &HumanAssembly, f: &Frame) -> [f32; 2] {
+        let skin = body.activity_skin.as_ref().unwrap();
+        let m: Vec<_> = skin.palette.iter().map(|b| b.matrix(&f.bones)).collect();
+        let mut errors = [0.0_f32; 2];
+        for &(p, b) in &self.chest {
+            let at = m[b].transform_point3(p);
+            errors[0] = errors[0].max(at.distance(f.bones[2].transform_point3(p)));
+        }
+        for (i, k) in [5, 9].into_iter().enumerate() {
+            for &(p, b) in &self.shoulders[i] {
+                let radius = p.distance(body.local_joints[k]);
+                errors[1] = errors[1].max(m[b].transform_point3(p).distance(f.joints[k]) - radius);
+            }
+        }
+        errors
+    }
+}
+
+#[test]
+fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
+    let mut room =
+        IndoorManifest::generate_with_humans(93000, IndoorLayout::OpenOffice, 0.65, 0, 0.85)
+            .unwrap();
+    let reported = room.humans.iter().find(|h| h.id == 63).unwrap().clone();
+    let mut actors = vec![reported];
+    for (seed, pose) in [
+        (7, HumanPoseKind::StandingRelaxed),
+        (104, HumanPoseKind::StandingPresenting),
+        (227, HumanPoseKind::StandingReading),
+        (422, HumanPoseKind::StandingWalking),
+        (29, HumanPoseKind::StandingReading),
+        (51, HumanPoseKind::StandingWalking),
+        (147, HumanPoseKind::StandingRelaxed),
+        (313, HumanPoseKind::StandingPresenting),
+        (552, HumanPoseKind::StandingWalking),
+        (982, HumanPoseKind::StandingRelaxed),
+    ] {
+        actors.push(sample_person(seed, 0, Vec3::ZERO, 0., pose, None, false));
+    }
+    let mut worst = [0.0_f32; 2];
+    let mut penetration = [0.0_f32; 3];
+    let mut samples = 0;
+    for h in actors {
+        room.humans = vec![h.clone()];
+        let mut t = take(Action::FloorReach);
+        t.actor_id = h.id;
+        room.fast_human_motion = Some(FastHumanMotion {
+            frames: 160,
+            strict: false,
+            selected: vec![h.id],
+            clearance_fallbacks: vec![],
+            actors: vec![t.clone()],
+        });
+        let body = crate::scene::procedural_indoor::humans::body::build_for_scene(&room, &h);
+        let probes = Probes::new(&body);
+        let ribs = contact::RibCage::fitted(&body);
+        if h.id == 63 {
+            // Positive control on the real dress mesh: putting the mouth
+            // inside the chest must register as a substantial penetration.
+            let lip = &body.parts[&HumanSurface::Lip].positions;
+            let center = lip.iter().map(|&p| Vec3::from(p)).sum::<Vec3>() / lip.len() as f32;
+            let mut bad = Frame {
+                joints: body.local_joints.as_slice().try_into().unwrap(),
+                bones: [Mat4::IDENTITY; 21],
+                head: body.local_head_rotation,
+            };
+            bad.bones[4] = Mat4::from_translation(bad.joints[0].lerp(bad.joints[2], 0.73) - center);
+            let injected = ribs.depth(&body, &bad)[0];
+            eprintln!("DRESSED_CONTROL injected_face_depth_m={injected:.5}");
+            assert!(injected > 0.035);
+        }
+        for action in [
+            Action::Bend,
+            Action::FloorReach,
+            Action::Converse,
+            Action::Reach,
+            Action::Wave,
+            Action::Look,
+            Action::Stretch,
+            Action::Sway,
+        ] {
+            t.action = action;
+            t.sample_floor_motion(93000, &h, 160);
+            t.sample_gestures(93000, &h, 160);
+            let clip = t.clip(160, &h, &body);
+            for f in clip.0.iter().step_by(4) {
+                for (w, e) in worst.iter_mut().zip(probes.errors(&body, f)) {
+                    *w = w.max(e);
+                }
+                samples += 1;
+            }
+            for (n, f) in clip.0.iter().enumerate().step_by(9) {
+                for (group, (w, d)) in penetration.iter_mut().zip(ribs.depth(&body, f)).enumerate()
+                {
+                    if d > 0.012 && d > *w {
+                        eprintln!("DRESSED_INTRUSION actor_seed={} action={action:?} frame={n} group={group} depth_m={d:.5}", h.seed);
+                    }
+                    *w = w.max(d);
+                }
+            }
+        }
+    }
+    eprintln!("DRESSED_UPPER frames={samples} max_chest_displacement_m={:.5} max_shoulder_separation_m={:.5}", worst[0], worst[1]);
+    eprintln!("DRESSED_CONTACT max_face_forearm_thigh_depth_m={penetration:?}");
+    assert!(worst[0] < 0.025 && worst[1] < 0.025, "{worst:?}");
+    assert!(penetration.iter().all(|&d| d < 0.012), "{penetration:?}");
+}
+
+#[test]
+fn dressed_shoulders_follow_seated_mat_cardio_walk_and_pickup_clips() {
+    let mut seen = [false; 6];
+    let mut contacts = [[0.0_f32; 3]; 6];
+    let mut worst = [0.0_f32; 2];
+    let mut frames = 0;
+    let mut hair_depths = [0.0_f32; 6];
+    for (kind, layout) in [
+        IndoorLayout::Coworking,
+        IndoorLayout::YogaStudio,
+        IndoorLayout::CyclingStudio,
+        IndoorLayout::FitnessRoom,
+        IndoorLayout::Hallway,
+        IndoorLayout::Gymnasium,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        'fixtures: for seed in 93000..93032 {
+            let mut room =
+                IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.85).unwrap();
+            let mut cfg = policy();
+            cfg.locomotion_fraction = if kind == 4 { 1. } else { 0. };
+            if kind == 5 {
+                cfg.prompt_sampling.floor = 12.;
+            }
+            stage(&mut room, &cfg);
+            select(&mut room, &cfg);
+            for h in &room.humans {
+                let supported = room.supported_activities.iter().find(|a| {
+                    a.actor_id == h.id
+                        && matches!(
+                            (kind, a.action),
+                            (0, SupportedAction::Seated { .. })
+                                | (1, SupportedAction::Stretch)
+                                | (2, SupportedAction::Pedal { .. })
+                                | (3, SupportedAction::BeltWalk)
+                        )
+                });
+                let free = room
+                    .fast_human_motion
+                    .as_ref()
+                    .unwrap()
+                    .actors
+                    .iter()
+                    .find(|a| {
+                        a.actor_id == h.id
+                            && matches!((kind, a.action), (4, Action::Walk) | (5, Action::PickUp))
+                    });
+                if supported.is_none() && free.is_none() {
+                    continue;
+                }
+                // Exercise a long worn groom on each real supported pose.
+                use crate::scene::procedural_indoor::humans::hair::HairStyle;
+                let mut fitted = h.clone();
+                fitted.hairstyle = [
+                    HairStyle::WavyLong,
+                    HairStyle::Ponytail,
+                    HairStyle::Braid,
+                    HairStyle::LayeredLong,
+                    HairStyle::CurlyLong,
+                    HairStyle::TwinBraids,
+                ][kind] as u8;
+                fitted.appearance.as_mut().unwrap().hair_program.drop_m = 0.46;
+                let h = &fitted;
+                let body = crate::scene::procedural_indoor::humans::body::build_for_scene(&room, h);
+                let clip = if let Some(a) = supported {
+                    let mut a = a.clone();
+                    if !fit_pedals(&mut a, h, &body.local_joints) {
+                        continue;
+                    }
+                    Clip::new(&a, h, &body.local_joints, body.local_head_rotation)
+                } else {
+                    free.unwrap().clip(cfg.frames, h, &body)
+                };
+                let probes = Probes::new(&body);
+                let ribs = contact::RibCage::fitted(&body);
+                let back = contact::RibCage::hair(&body);
+                for f in clip.0.iter().step_by(6) {
+                    hair_depths[kind] = hair_depths[kind].max(back.depth(&body, f)[3]);
+                    for (w, d) in contacts[kind].iter_mut().zip(ribs.depth(&body, f)) {
+                        *w = w.max(d);
+                    }
+                }
+                for f in clip.0.iter().step_by(2) {
+                    for (w, e) in worst.iter_mut().zip(probes.errors(&body, f)) {
+                        *w = w.max(e);
+                    }
+                    frames += 1;
+                }
+                seen[kind] = true;
+                break 'fixtures;
+            }
+        }
+    }
+    eprintln!("DRESSED_ACTIVITIES frames={frames} seated_mat_bike_treadmill_walk_pickup={seen:?} max_chest_shoulder_m={worst:?}");
+    eprintln!("DRESSED_ACTIVITY_CONTACT seated_mat_bike_treadmill_walk_pickup={contacts:?}");
+    eprintln!("HAIR_ACTIVITY seated_mat_bike_treadmill_walk_pickup_m={hair_depths:?}");
+    assert!(hair_depths.iter().all(|&d| d < 0.003), "{hair_depths:?}");
+    assert!(seen.iter().all(|v| *v) && worst[0] < 0.025 && worst[1] < 0.025);
+    assert!(
+        contacts.iter().flatten().all(|&d| d < 0.012),
+        "{contacts:?}"
+    );
+}

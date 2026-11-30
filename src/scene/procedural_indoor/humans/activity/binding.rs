@@ -2,6 +2,13 @@
 //! between coincident seams, garments and all the vertices with the same weights.
 use super::*;
 use std::collections::HashMap;
+use std::sync::OnceLock;
+mod nearest;
+/// Rigid shoe vertices follow the nearer fitted ankle on the lateral axis.
+pub(super) fn shoe_side(point: Vec3, ankles: [Vec3; 2]) -> usize {
+    usize::from((point.x - ankles[0].x).abs() >= (point.x - ankles[1].x).abs())
+}
+
 pub(crate) type Bounds = (Vec3, Vec3);
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Binding {
@@ -9,6 +16,16 @@ pub(crate) struct Binding {
     weights: [u8; 4],
 }
 impl Binding {
+    /// The grooming pipeline emits one byte per vertex for the torso influence.
+    fn hair(weight: u8) -> Self {
+        static GROOM: OnceLock<[Binding; 256]> = OnceLock::new();
+        GROOM.get_or_init(|| {
+            std::array::from_fn(|w| {
+                let t = w as f32 / 255.;
+                Binding::from_weights([(4, 1. - t), (2, t)].into_iter())
+            })
+        })[usize::from(weight)]
+    }
     fn rigid(b: u8) -> Self {
         Self {
             bones: [b, 0, 0, 0],
@@ -114,7 +131,15 @@ pub fn bone_map(names: &[String], parents: &[i64]) -> Vec<u8> {
     let mut ids = vec![0; names.len()];
     for (i, n) in names.iter().enumerate() {
         let side = usize::from(n.ends_with(".R")) * 4;
-        ids[i] = if n.starts_with("neck") || n == "head" {
+        // Anny numbers the spine upwards from spine05 at the pelvis.
+        // Breasts, clavicles and scapulae inherit their rib-cage transform.
+        ids[i] = if matches!(n.as_str(), "spine04" | "spine03") {
+            1
+        } else if matches!(n.as_str(), "spine02" | "spine01") {
+            2
+        } else if n == "neck01" {
+            3
+        } else if n.starts_with("neck") || n == "head" {
             4
         } else if n.starts_with("upperarm") {
             (5 + side) as u8
@@ -136,45 +161,29 @@ pub fn bone_map(names: &[String], parents: &[i64]) -> Vec<u8> {
     }
     ids
 }
-pub fn bind(
-    h: &IndoorHuman,
-    mesh: &HumanAssembly,
-    posed: &[Vec3],
-    clothed: &[Vec3],
-    weights: impl Fn(usize) -> Binding,
-) -> Skin {
-    let cell = |p: Vec3| (p * 25.).floor().as_ivec3();
-    let key = |p: Vec3| (p * 40000.).round().as_ivec3();
-    let mut exact = HashMap::new();
-    let mut grid: HashMap<IVec3, Vec<(Vec3, usize)>> = HashMap::new();
-    for (i, (&p, &q)) in posed.iter().zip(clothed).enumerate() {
-        for x in [p, q] {
-            exact.insert(key(x), i);
-            grid.entry(cell(x)).or_default().push((x, i));
-        }
-    }
-    let sources: Vec<_> = (0..posed.len()).map(weights).collect();
-    let head =
-        mesh.local_joints[4] - mesh.local_head_rotation * Vec3::Y * (0.055 * h.stature / 1.75);
+pub fn bind(mesh: &HumanAssembly, posed: &[Vec3], clothed: &[Vec3], sources: &[Binding]) -> Skin {
+    debug_assert_eq!(sources.len(), posed.len());
+    #[cfg(test)]
+    nearest::tests::check_fixture_if_requested(mesh, posed, clothed);
+    let mut vertices = nearest::Vertices::new(posed, clothed);
     let feet = [mesh.local_joints[15], mesh.local_joints[19]];
     let mut skin = Skin::default();
     let mut palette = HashMap::new();
     for (&surface, g) in &mesh.parts {
         let mut ids = Vec::with_capacity(g.positions.len());
-        for &p in &g.positions {
+        for (vertex, &p) in g.positions.iter().enumerate() {
             let p = Vec3::from_array(p);
             let b = match surface {
                 HumanSurface::Shoes | HumanSurface::Sole | HumanSurface::ShoeDetail => {
-                    Binding::rigid(if (p.x - feet[0].x).abs() < (p.x - feet[1].x).abs() {
-                        15
-                    } else {
-                        19
-                    })
+                    Binding::rigid(15 + 4 * shoe_side(p, feet) as u8)
                 }
-                HumanSurface::Hair => {
-                    let t = hair::torso_weight(h.hairstyle, head.y - p.y, h.stature);
-                    Binding::from_weights([(4, 1. - t), (0, t)].into_iter())
-                }
+                HumanSurface::Hair => Binding::hair(
+                    mesh.groom_binding
+                        .torso_weights
+                        .get(vertex)
+                        .copied()
+                        .unwrap_or(0),
+                ),
                 HumanSurface::Eye
                 | HumanSurface::Iris
                 | HumanSurface::Lip
@@ -182,39 +191,7 @@ pub fn bind(
                 | HumanSurface::Eyewear
                 | HumanSurface::Lens
                 | HumanSurface::FacialHair => Binding::rigid(4),
-                _ => {
-                    let i = *exact.entry(key(p)).or_insert_with(|| {
-                        let center = cell(p);
-                        let mut best = (f32::INFINITY, 0);
-                        for x in -1..=1 {
-                            for y in -1..=1 {
-                                for z in -1..=1 {
-                                    if let Some(v) = grid.get(&(center + IVec3::new(x, y, z))) {
-                                        for &(q, i) in v {
-                                            let d = p.distance_squared(q);
-                                            if d < best.0 {
-                                                best = (d, i)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if best.0.is_finite() {
-                            best.1
-                        } else {
-                            posed
-                                .iter()
-                                .enumerate()
-                                .min_by(|(_, a), (_, b)| {
-                                    p.distance_squared(**a).total_cmp(&p.distance_squared(**b))
-                                })
-                                .unwrap()
-                                .0
-                        }
-                    });
-                    sources[i]
-                }
+                _ => sources[vertices.index(p)],
             };
             let id = *palette.entry(b).or_insert_with(|| {
                 let id =
@@ -240,4 +217,164 @@ pub fn source(indices: &[i64], weights: &[f64], bones: &[u8]) -> Binding {
             .filter(|&(i, w)| *i >= 0 && *w > 0.)
             .map(|(&i, &w)| (bones[i as usize], w as f32)),
     )
+}
+
+impl Skin {
+    /// Each blended vertex is a convex combination of its bone images. Bound
+    /// each influencing bone once, independently of skin resolution and number
+    /// of distinct weight tuples. Linear key interpolation stays inside the
+    /// union of the endpoint boxes, including clothing, hair and accessories.
+    pub(crate) fn pose_sweeps<'a>(&self, clip: &'a Clip) -> impl Iterator<Item = Bounds> + 'a {
+        let mut bones = [extent(); 21];
+        let active = clip.moving_bones();
+        for (&b, &(lo, hi)) in self.palette.iter().zip(&self.bounds) {
+            if b.first_moving_bone(&active).is_none() {
+                continue;
+            }
+            for (&i, w) in b.bones.iter().zip(b.weights) {
+                if w > 0 {
+                    let bb = &mut bones[i as usize];
+                    bb.0 = bb.0.min(lo);
+                    bb.1 = bb.1.max(hi);
+                }
+            }
+        }
+        let occupied: Vec<_> = bones
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.0.is_finite())
+            .map(|(i, &(lo, hi))| (i, (lo + hi) * 0.5, (hi - lo) * 0.5))
+            .collect();
+        let at = move |f: &super::pose::Frame| {
+            let mut bb = extent();
+            for &(i, center, half) in &occupied {
+                let m = f.bones[i];
+                let c = m.transform_point3(center);
+                let d = m.x_axis.truncate().abs() * half.x
+                    + m.y_axis.truncate().abs() * half.y
+                    + m.z_axis.truncate().abs() * half.z;
+                bb.0 = bb.0.min(c - d);
+                bb.1 = bb.1.max(c + d);
+            }
+            bb
+        };
+        swept_blocks(&clip.0, at)
+    }
+}
+
+const SWEEP_INTERVALS: usize = 5;
+
+impl Skin {
+    /// A blended sleeve can stay clear even when the separate images of its
+    /// bone bounds hit furniture. Refine only a disputed block, with the same
+    /// linear skin matrices and interpolation endpoints that playback uses.
+    pub(crate) fn blended_sweep(&self, clip: &Clip, block: usize) -> Bounds {
+        let start = block * SWEEP_INTERVALS;
+        let end = (start + SWEEP_INTERVALS + 1).min(clip.0.len());
+        let mut result = extent();
+        for (&b, &(lo, hi)) in self.palette.iter().zip(&self.bounds) {
+            let center = (lo + hi) * 0.5;
+            let half = (hi - lo) * 0.5;
+            for f in &clip.0[start..end] {
+                let m = b.matrix(&f.bones);
+                let c = m.transform_point3(center);
+                let d = m.x_axis.truncate().abs() * half.x
+                    + m.y_axis.truncate().abs() * half.y
+                    + m.z_axis.truncate().abs() * half.z;
+                result = (result.0.min(c - d), result.1.max(c + d));
+            }
+        }
+        result
+    }
+}
+
+/// Short blocks share their boundary pose. A rejection stops the iterator
+/// before transforming any later poses.
+fn swept_blocks<'a, T>(
+    frames: &'a [T],
+    mut at: impl FnMut(&T) -> Bounds + 'a,
+) -> impl Iterator<Item = Bounds> + 'a {
+    let mut boundary = at(&frames[0]);
+    frames[1..].chunks(SWEEP_INTERVALS).map(move |frames| {
+        let mut bb = boundary;
+        for f in frames {
+            boundary = at(f);
+            bb = (bb.0.min(boundary.0), bb.1.max(boundary.1));
+        }
+        bb
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_blended_sleeve_stays_in_the_refined_bound_throughout_a_sweep() {
+        let skin = Skin {
+            palette: vec![Binding::from_weights([(2, 0.5), (5, 0.5)].into_iter())],
+            bounds: vec![(Vec3::splat(-0.04), Vec3::splat(0.04))],
+            ..Default::default()
+        };
+        let clip = Clip(
+            (0..12)
+                .map(|i| {
+                    let shift = Vec3::X * (0.60 + 0.02 * i as f32);
+                    let mut bones = [Mat4::IDENTITY; 21];
+                    bones[2] = Mat4::from_translation(shift);
+                    bones[5] = Mat4::from_translation(-shift);
+                    super::super::pose::Frame {
+                        bones,
+                        joints: [Vec3::ZERO; 21],
+                        head: Quat::IDENTITY,
+                    }
+                })
+                .collect(),
+        );
+        for (block, wide) in skin.pose_sweeps(&clip).enumerate() {
+            let (lo, hi) = skin.blended_sweep(&clip, block);
+            assert!(wide.1.x > 0.60 && hi.x < 0.05 && lo.x > -0.05);
+            for f in &clip.0[block * SWEEP_INTERVALS
+                ..=(block * SWEEP_INTERVALS + SWEEP_INTERVALS).min(clip.0.len() - 1)]
+            {
+                for p in [skin.bounds[0].0, Vec3::ZERO, skin.bounds[0].1] {
+                    let v = skin.palette[0].matrix(&f.bones).transform_point3(p);
+                    assert!(lo.cmple(v).all() && hi.cmpge(v).all());
+                }
+            }
+        }
+    }
+    #[test]
+    fn lazy_sweep_covers_the_same_ordered_boxes_and_stops_at_first_rejection() {
+        for count in [40, 160, 1200] {
+            let frames: Vec<_> = (0..count)
+                .map(|i| {
+                    let i = i as f32;
+                    let center = Vec3::new(i.sin(), (i * 0.7).cos(), i * 0.016);
+                    (center - Vec3::splat(0.05), center + Vec3::splat(0.15))
+                })
+                .collect();
+            let calls = Cell::new(0);
+            let sweeps = || {
+                swept_blocks(&frames, |f| {
+                    calls.set(calls.get() + 1);
+                    *f
+                })
+            };
+            assert!(sweeps().next().is_some());
+            assert_eq!(calls.get(), 6);
+            calls.set(0);
+            let expected: Vec<_> = (0..count - 1)
+                .step_by(5)
+                .map(|i| {
+                    frames[i..=(i + 5).min(count - 1)]
+                        .iter()
+                        .fold(extent(), |b, f| (b.0.min(f.0), b.1.max(f.1)))
+                })
+                .collect();
+            assert_eq!(sweeps().collect::<Vec<_>>(), expected);
+            assert_eq!(calls.get(), count);
+        }
+    }
 }

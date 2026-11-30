@@ -387,7 +387,7 @@ pub(super) fn record(
             [p.frame, p.front]
         }
         MobileCart => {
-            let p = services::cart::parameters(o);
+            let p = services::cart::parameters_at(o, version);
             let radius = if version >= services::casters::INTRODUCED {
                 let wheels = services::casters::CasterSet::cart(o, &p);
                 let radius = wheels.radius_m;
@@ -406,6 +406,17 @@ pub(super) fn record(
                 );
                 for level in 0..p.shelf_tops.len() - 1 {
                     let count = match ShelfLoad::sample(o, &p, level, version) {
+                        ShelfLoad::Returns(shelf) => {
+                            let mut count = 0;
+                            shelf.books(version, |_| {
+                                category(categories, "cart_shelf_stock", "books");
+                                count += 1;
+                            });
+                            numeric
+                                .push("book_cart_shelf_pitch_deg", f64::from(shelf.pitch_deg))?;
+                            numeric.push("book_cart_shelf_faces", f64::from(shelf.faces))?;
+                            count
+                        }
                         ShelfLoad::Utility(items) => {
                             for item in &items {
                                 category(categories, "cart_shelf_stock", item.kind.class_name());

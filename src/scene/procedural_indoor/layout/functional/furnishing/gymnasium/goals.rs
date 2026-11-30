@@ -1,4 +1,4 @@
-//! Optional basketball stations in a volleyball-configured multipurpose hall.
+//! Wall-backed basketball stations with a clear approach on the playing side.
 use super::*;
 use crate::scene::procedural_indoor::objects::{public::basketball, wall};
 
@@ -113,12 +113,12 @@ fn station_at(
 }
 
 impl IndoorManifest {
-    pub(super) fn install_practice_goals(&mut self, c: VolleyballCourt) {
+    pub(super) fn install_practice_goals(&mut self, c: VolleyballCourt, primary: bool) {
         if self.generator_version < basketball::VERSION {
             return;
         }
         let mut rng = stream(self.seed, u64::from_le_bytes(*b"GymHoops"));
-        if !rng.random_bool(0.70) {
+        if !primary && !rng.random_bool(0.70) {
             return;
         }
         let kit: u64 = rng.random();
@@ -128,9 +128,9 @@ impl IndoorManifest {
         } else {
             rng.random_range(2.58..2.89)
         };
-        let long_first = rng.random_bool(0.66);
+        let long_first = primary || rng.random_bool(0.66);
         let sign = if rng.random_bool(0.5) { 1. } else { -1. };
-        let wanted = 1 + usize::from(rng.random_bool(0.70));
+        let wanted = 1 + usize::from(primary || rng.random_bool(0.70));
         let ends = std::array::from_fn::<_, 2, _>(|_| {
             let mut o = self.candidate(ObjectKind::BasketballGoal, Vec3::ZERO, size, 0., &mut rng);
             o.solid = false;
@@ -165,7 +165,8 @@ impl IndoorManifest {
                 hand * rng.random_range(0.19..0.42),
                 -hand * rng.random_range(0.19..0.42),
             ];
-            for shift in offsets {
+            let centered = [0., hand * 0.09, -hand * 0.09, hand * 0.28, -hand * 0.28];
+            for &shift in centered.iter().filter(|_| primary).chain(&offsets) {
                 let aim = Vec3::new(c.center.x, 0., c.center.y) + tangent * (shift * span);
                 let mut found = Vec::with_capacity(wanted);
                 for (end, wall) in ends.iter().zip(walls) {

@@ -2,7 +2,11 @@
 //! Programs describe rest states; optional room motion supplies kinematic joints.
 mod construction;
 mod facing;
-pub use facing::{DoorVeneer, FittedKickPlate, KickPlateStock, ProtectedFaces, VeneerMatch};
+mod passage;
+pub use facing::{
+    DoorVeneer, FittedDoorPlate, FittedKickPlate, KickPlateStock, ProtectedFaces, VeneerMatch,
+};
+pub use passage::{PassageSet, PullForm};
 mod sliding;
 mod swing;
 mod vision;
@@ -87,6 +91,9 @@ pub struct DoorProgram {
     pub veneer: Option<DoorVeneer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kick_plate: Option<KickPlateStock>,
+    /// Push-side hand plate and opposite pull, fitted to a single-acting swing leaf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_pull: Option<PassageSet>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DoorInstallation {
@@ -117,6 +124,10 @@ impl Leaf {
 }
 impl DoorProgram {
     pub fn sample(seed: u64, mechanism: DoorMechanism) -> Self {
+        Self::sample_at(seed, mechanism, bevy_zeroverse_capture::GENERATOR_VERSION)
+    }
+
+    fn sample_at(seed: u64, mechanism: DoorMechanism, version: u32) -> Self {
         let mut r = stream(seed, 9200);
         let opening = match r.random_range(0..10) {
             0..=2 => 0.,
@@ -179,8 +190,12 @@ impl DoorProgram {
             vision_light: VisionLight::sample(seed, panel),
             veneer: None,
             kick_plate: None,
+            push_pull: None,
         };
         program.sample_faces(seed);
+        if version >= passage::INTRODUCED {
+            program.push_pull = PassageSet::sample(seed, &program);
+        }
         program
     }
     fn sample_faces(&mut self, seed: u64) {
@@ -208,6 +223,7 @@ impl DoorProgram {
             && (self.finish_variant as usize) < super::super::materials::variants::COUNT
             && self.veneer.is_none_or(|v| v.valid(self))
             && self.kick_plate.is_none_or(|k| k.valid(self))
+            && self.push_pull.is_none_or(|s| s.valid(self))
             && self
                 .vision_light
                 .is_none_or(|v| self.panel == DoorPanel::VisionLite && v.valid())
@@ -516,7 +532,7 @@ pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
         }
         _ => r.random_range(0.96..1.35),
     };
-    let mut program = DoorProgram::sample(scene.seed, mechanism);
+    let mut program = DoorProgram::sample_at(scene.seed, mechanism, scene.generator_version);
     if scene.layout == IndoorLayout::LockerRoom
         && matches!(program.panel, DoorPanel::Glazed | DoorPanel::VisionLite)
     {
@@ -614,7 +630,8 @@ pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
     };
     let mut spans = spans_for(&program, width);
     if spans.is_empty() {
-        program = DoorProgram::sample(scene.seed, DoorMechanism::Hinged);
+        program =
+            DoorProgram::sample_at(scene.seed, DoorMechanism::Hinged, scene.generator_version);
         program.swing_side = 1.;
         width = r.random_range(0.96..1.15);
         spans = spans_for(&program, width);
@@ -683,7 +700,7 @@ pub(crate) fn sample_partitions(scene: &mut IndoorManifest) {
             DoorMechanism::Hinged
         };
         let stock_seed = scene.seed.wrapping_add(i as u64 * 3571 + 1);
-        let mut door = DoorProgram::sample(stock_seed, mechanism);
+        let mut door = DoorProgram::sample_at(stock_seed, mechanism, scene.generator_version);
         if matches!(
             mechanism,
             DoorMechanism::Sliding | DoorMechanism::Telescoping

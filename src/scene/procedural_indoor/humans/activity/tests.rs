@@ -129,30 +129,35 @@ fn full_and_partial_crank_strokes_keep_each_shoe_on_its_moving_pedal() {
                 panic!("bike")
             };
             let (_, pedals, _) = fit.contacts(o.size);
-            room.supported_activities = vec![a.clone()];
             let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
-            for (side, tag) in [
-                "fitness_equipment#drive_pedal_l",
-                "fitness_equipment#drive_pedal_r",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let drive = equipment::DrivePart::new(&room, o, tag).unwrap();
-                let foot = 15 + 4 * side;
-                for i in 0..=384 {
-                    let t = i as f32 / (384. * a.cycles);
-                    let f = clip.at(a.phase(t));
-                    let pedal = drive.transform(t);
-                    let delta = o.transform().rotation
-                        * (pedal.transform_point(pedals[side]) - pedals[side]);
-                    let shoe = h.transform().rotation * (f.joints[foot] - body.local_joints[foot]);
-                    assert!(
-                        delta.distance(shoe) < 0.0008,
-                        "{seed} full={full} side={side} t={t}"
-                    );
-                    assert_eq!(pedal.rotation, Quat::IDENTITY);
-                    assert_eq!(f.joints[7 + side * 4], body.local_joints[7 + side * 4]);
+            for start_cycle in [0., 0.37, 0.72] {
+                a.start_cycle = start_cycle;
+                a.cadence_variation = if start_cycle == 0. { 0. } else { 0.10 };
+                room.supported_activities = vec![a.clone()];
+                for (side, tag) in [
+                    "fitness_equipment#drive_pedal_l",
+                    "fitness_equipment#drive_pedal_r",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let drive = equipment::DrivePart::new(&room, o, tag).unwrap();
+                    let foot = 15 + 4 * side;
+                    for i in 0..=384 {
+                        let t = i as f32 / (384. * a.cycles);
+                        let f = clip.at(a.phase(t));
+                        let pedal = drive.transform(t);
+                        let delta = o.transform().rotation
+                            * (pedal.transform_point(pedals[side]) - pedals[side]);
+                        let shoe =
+                            h.transform().rotation * (f.joints[foot] - body.local_joints[foot]);
+                        assert!(
+                            delta.distance(shoe) < 0.0008,
+                            "{seed} full={full} side={side} t={t}"
+                        );
+                        assert_eq!(pedal.rotation, Quat::IDENTITY);
+                        assert_eq!(f.joints[7 + side * 4], body.local_joints[7 + side * 4]);
+                    }
                 }
             }
             seen[usize::from(full)] = true;
@@ -227,6 +232,59 @@ fn stance_shoe_travels_with_the_treadmill_belt_and_a_supported_palm_stays_plante
     let wave = Clip::new(&a, h, &b.local_joints, b.local_head_rotation).at(PI);
     assert_eq!(&wave.joints[9..12], &b.local_joints[9..12]);
     assert!(wave.joints[12].distance(b.local_joints[12]) > 0.012);
+}
+
+#[test]
+fn offset_treadmill_clock_keeps_each_stance_shoe_at_the_speed_of_the_inclined_belt() {
+    use crate::scene::procedural_indoor::objects::public::cardio;
+    let (mut room, i) = participant(IndoorLayout::FitnessRoom, HumanPoseKind::TreadmillWalking);
+    let h = &room.humans[i];
+    let mut a = SupportedActivity::sample(h, 1.).unwrap();
+    a.start_cycle = 0.685;
+    a.cadence_variation = 0.045;
+    let o = &room.objects[a.support_id];
+    let cardio::Equipment::Treadmill(fit) = cardio::parameters(o) else {
+        unreachable!()
+    };
+    let (belt, _) = fit.belt(o.size);
+    room.supported_activities = vec![a.clone()];
+    let drive = equipment::DrivePart::new(&room, o, "fitness_equipment#drive_belt").unwrap();
+    let body = build_human(h);
+    let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
+    let (l, r) = (body.local_joints[15], body.local_joints[19]);
+    let mut checked = [0; 2];
+    for i in 1..360 {
+        let times = [(i - 1) as f32 / 360., i as f32 / 360.];
+        let drive_pose = times.map(|t| drive.transform(t));
+        if drive_pose.iter().any(|p| p.rotation != Quat::IDENTITY) {
+            continue;
+        }
+        let [b0, b1] = drive_pose.map(|d| d.transform_point(belt.translation));
+        let seam = o.transform().rotation * (b1 - b0);
+        let elapsed = a.drive_cycles(times[1]) - a.drive_cycles(times[0]);
+        let expected = o.transform().rotation
+            * belt.rotation
+            * Vec3::NEG_Z
+            * (2. * elapsed * (l.z - r.z).abs());
+        assert!(seam.distance(expected) < 1e-5);
+        for (side, ankle) in [15, 19].into_iter().enumerate() {
+            let offset = if body.local_joints[ankle].z > l.z.min(r.z) {
+                0.5
+            } else {
+                0.
+            };
+            if times
+                .iter()
+                .any(|&t| !(0.02..0.48).contains(&(a.drive_cycles(t) + offset).fract()))
+            {
+                continue;
+            }
+            let [s0, s1] = times.map(|t| clip.at(a.phase(t)).joints[ankle]);
+            assert!((h.transform().rotation * (s1 - s0)).distance(seam) < 0.0008);
+            checked[side] += 1;
+        }
+    }
+    assert!(checked.iter().all(|n| *n >= 10), "{checked:?}");
 }
 
 #[test]

@@ -199,3 +199,25 @@ pub(super) fn place_in_take(
         keys.push(hold);
     }
 }
+
+impl Travel {
+    pub(super) fn fast_path(
+        &self,
+        h: &IndoorHuman,
+        boxes: &[(Vec3, Vec3)],
+        attempt: usize,
+        rng: &mut impl Rng,
+    ) -> Option<(Vec<Vec3>, f32)> {
+        let target = (self.target * (1. - 0.09 * attempt as f32)).clamp(self.minimum, self.maximum);
+        let (path, recipe) = self.space.travel(
+            h.position,
+            target,
+            h.stature + 0.05,
+            WALK_RADIUS,
+            boxes,
+            rng,
+        )?;
+        (recipe.path_length_m + 1e-5 >= self.minimum && recipe.path_length_m <= self.maximum + 1e-5)
+            .then_some((path, recipe.path_length_m))
+    }
+}

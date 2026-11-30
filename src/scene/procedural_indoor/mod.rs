@@ -575,6 +575,12 @@ fn regenerate(
         commands.entity(entity).despawn();
     }
     let manifest = &prepared.manifest;
+    if let Some(fast) = &manifest.fast_human_motion {
+        commands.insert_resource(fast.report(manifest));
+    } else {
+        #[cfg(not(feature = "human_motion"))]
+        commands.remove_resource::<crate::human_motion::HumanMotionReport>();
+    }
     let material_set = &prepared.material_set;
     commands.insert_resource(material_set.gpu_bakes.statistics());
     commands.insert_resource(material_set.gpu_bakes.clone());
@@ -591,7 +597,12 @@ fn regenerate(
             Name::new(format!("procedural_indoor_{seed}")),
             ZeroverseScene,
             ZeroverseSceneRoot,
-            crate::human_motion::SceneMotionPolicy(args.human_motion.clone()),
+            crate::human_motion::SceneMotionPolicy(if manifest.fast_human_motion.is_some() {
+                // Give successive procedural rooms distinct root epochs in model-enabled builds.
+                Some(r#"{"engine":"procedural"}"#.into())
+            } else {
+                prepared.model_motion.take()
+            }),
             Transform::from_rotation(Quat::from_rotation_y(manifest.world_yaw)),
             SceneAabbNode,
             OvoxelTracked,

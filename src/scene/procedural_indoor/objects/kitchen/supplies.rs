@@ -9,6 +9,7 @@ pub mod rack;
 pub mod sponge;
 #[cfg(test)]
 mod tests;
+pub mod towels;
 pub mod utensils;
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -38,7 +39,11 @@ pub fn towel_parameters(o: &IndoorObject) -> TowelProgram {
         },
     }
 }
-pub(super) fn towel(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn towel(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    if version >= towels::VERSION {
+        towels::Towel::for_object(o).build(a, o.size);
+        return;
+    }
     let p = towel_parameters(o);
     let mut r = stream(o.seed, 0x544f57454c504c41);
     let s = o.size;

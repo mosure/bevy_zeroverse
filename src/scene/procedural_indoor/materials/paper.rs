@@ -3,9 +3,14 @@ use super::{raster::Canvas, *};
 use crate::scene::procedural_indoor::{layout::stream, preparation::AssetStore};
 use rand::Rng;
 
+pub(crate) mod extinguisher;
 pub(crate) mod floor_guide;
 pub(crate) mod jacket;
 mod lettering;
+pub(crate) mod menus;
+pub(crate) mod notices;
+pub(crate) mod packing;
+pub(crate) mod room_signs;
 pub(crate) mod score;
 mod spread;
 pub(crate) use spread::slot as spread_slot;

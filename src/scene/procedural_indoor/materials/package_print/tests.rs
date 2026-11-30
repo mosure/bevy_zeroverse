@@ -84,9 +84,108 @@ fn installed_packaging_matches_consumed_parts_and_replays_filtered_ink_per_lot()
     let retail = bake(&scene, None);
     assert_eq!(retail.0, sel.finishes);
     assert_eq!(retail, bake(&scene, Some(&sel)));
+    for s in [Surface::Plastic, Surface::Paper] {
+        assert!(retail
+            .0
+            .iter()
+            .any(|&(surface, i)| surface == s && chilled_print(surface, i)));
+    }
+    // An old manifest still installs exactly the original artwork for these
+    // same objects, through either material preparation path.
+    scene.generator_version = 359;
+    sel.finishes = scene
+        .objects
+        .iter()
+        .flat_map(|o| {
+            crate::scene::procedural_indoor::objects::public::retail::print_finishes(
+                o,
+                scene.generator_version,
+            )
+        })
+        .collect();
+    assert!(sel.finishes.iter().all(|&(s, i)| !chilled_print(s, i)));
+    let archived = bake(&scene, None);
+    assert_eq!(archived.0, sel.finishes);
+    assert_eq!(archived, bake(&scene, Some(&sel)));
     let key = *full.1.keys().next().unwrap();
     sel.finishes = BTreeSet::from([key]);
     let single = bake(&scene, Some(&sel));
     assert_eq!(single.0, sel.finishes);
     assert_eq!(single.1, BTreeMap::from([(key, full.1[&key])]));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "paired CPU preparation of furnished grocery rooms including material and GI requests"]
+fn measure_furnished_grocery_preparation() {
+    use crate::scene::procedural_indoor::{
+        objects::public::refrigerated_case,
+        preparation::{PreparedIndoor, StagedAssets},
+    };
+    use std::time::Instant;
+    crate::headless::setup_globals(None);
+    let rooms: Vec<_> = (56100..56164)
+        .filter_map(|seed| {
+            let scene =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::GroceryStore, 0.65, 0, 0.)
+                    .unwrap();
+            scene
+                .objects
+                .iter()
+                .any(|o| refrigerated_case(o).is_some())
+                .then_some(scene)
+        })
+        .take(8)
+        .collect();
+    assert_eq!(rooms.len(), 8);
+    let mut samples = [Vec::new(), Vec::new()];
+    let mut counts = [0, 0];
+    for trial in 0..5 {
+        for i in [trial % 2, 1 - trial % 2] {
+            let start = Instant::now();
+            counts[i] = 0;
+            for template in &rooms {
+                let mut room = template.clone();
+                room.generator_version = 359 + i as u32;
+                let owners = (
+                    Assets::<Image>::default(),
+                    Assets::<StandardMaterial>::default(),
+                    Assets::<Mesh>::default(),
+                );
+                let staged = bevy::tasks::block_on(PreparedIndoor::build_with_materials(
+                    room,
+                    default(),
+                    default(),
+                    vec![],
+                    StagedAssets::new(&owners.0),
+                    StagedAssets::new(&owners.1),
+                    StagedAssets::new(&owners.2),
+                    true,
+                ))
+                .unwrap();
+                counts[i] += staged
+                    .material_set
+                    .variants
+                    .keys()
+                    .filter(|&&(s, k)| {
+                        (FIRST..FIRST + LOTS).contains(&k) && supports(s, k) || chilled_print(s, k)
+                    })
+                    .count();
+                std::hint::black_box(staged);
+            }
+            if trial > 0 {
+                samples[i].push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+    }
+    for i in 0..2 {
+        samples[i].sort_by(f64::total_cmp);
+        eprintln!(
+            "furnished_prep version={} rooms={} package_maps={} wall_ms={:?}",
+            359 + i,
+            rooms.len(),
+            counts[i],
+            samples[i]
+        );
+    }
 }

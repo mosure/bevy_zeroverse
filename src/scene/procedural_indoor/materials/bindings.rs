@@ -64,10 +64,13 @@ impl MaterialSelection {
                 continue;
             }
             // These stock programs supply their own complete optical response.
-            if sport::supports(surface, slot)
+            if (scene.generator_version >= paper::packing::VERSION
+                && (surface, slot) == (Surface::Plastic, paper::packing::FILM))
+                || sport::supports(surface, slot)
                 || art::studies::supports(surface, slot)
                 || canvas_stock::supports(surface, slot)
                 || cutting_mat::supports(surface, slot)
+                || entry_mat::supports(surface, slot)
                 || mat_stock::supports(surface, slot)
                 || strength::supports(surface, slot)
                 || roast::supports(surface, slot)
@@ -93,6 +96,10 @@ impl MaterialSelection {
                 || point_of_sale::supports(surface, slot)
                 || printer_lcd::supports(surface, slot)
                 || paper::floor_guide::supports(surface, slot)
+                || paper::extinguisher::supports(surface, slot)
+                || paper::menus::supports(surface, slot)
+                || paper::room_signs::supports(surface, slot)
+                || paper::notices::supports(surface, slot)
                 || clock_face::supports(surface, slot)
                 || projection_cloth::supports(surface, slot)
                 || table_linen::supports(surface, slot)
@@ -565,6 +572,7 @@ impl IndoorMaterials {
         basket_resin::install(scene, materials, selection, &mut variants);
         garment_stock::install(scene, materials, selection, &mut variants);
         drinkware::install(scene, &handles, materials, selection, &mut variants);
+        paper::packing::install(scene, &handles, materials, selection, &mut variants);
         variants.extend(kitchen::build(
             scene,
             &handles,
@@ -597,6 +605,7 @@ impl IndoorMaterials {
         .await;
         canvas_stock::install(scene, images, materials, selection, &mut variants);
         cutting_mat::install(scene, images, materials, selection, &mut variants);
+        entry_mat::install(scene, images, materials, selection, &mut variants);
         mat_stock::install(scene, images, materials, selection, &mut variants);
         strength::install(scene, images, materials, selection, &mut variants);
         roast::install(scene, images, materials, selection, &mut variants);
@@ -615,6 +624,10 @@ impl IndoorMaterials {
         appliance_panel::install(scene, images, materials, selection, &mut variants);
         point_of_sale::install(scene, images, materials, selection, &mut variants);
         paper::floor_guide::install(scene, images, materials, selection, &mut variants);
+        paper::menus::install(scene, images, materials, selection, &mut variants);
+        paper::room_signs::install(scene, images, materials, selection, &mut variants);
+        paper::notices::install(scene, images, materials, selection, &mut variants);
+        paper::extinguisher::install(scene, images, materials, selection, &mut variants);
         printer_lcd::install(scene, images, materials, selection, &mut variants);
         clock_face::install(scene, images, materials, selection, &mut variants);
         projection_cloth::install(scene, images, materials, selection, &mut variants);
@@ -808,6 +821,7 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
         || art::studies::supports(surface, slot)
         || canvas_stock::supports(surface, slot)
         || cutting_mat::supports(surface, slot)
+        || entry_mat::supports(surface, slot)
         || mat_stock::supports(surface, slot)
         || strength::supports(surface, slot)
         || roast::supports(surface, slot)
@@ -825,6 +839,7 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
         || supplies::supports(surface, slot)
         || window_textile::supports(surface, slot)
         || drinkware::supports(surface, slot)
+        || paper::packing::supports(surface, slot)
         || coated_stock::supports(surface, slot)
         || drum_stock::supports(surface, slot)
         || acoustic_tile::supports(surface, slot)
@@ -836,6 +851,10 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
         || point_of_sale::supports(surface, slot)
         || printer_lcd::supports(surface, slot)
         || paper::floor_guide::supports(surface, slot)
+        || paper::extinguisher::supports(surface, slot)
+        || paper::menus::supports(surface, slot)
+        || paper::room_signs::supports(surface, slot)
+        || paper::notices::supports(surface, slot)
         || clock_face::supports(surface, slot)
         || projection_cloth::supports(surface, slot)
         || table_linen::supports(surface, slot)

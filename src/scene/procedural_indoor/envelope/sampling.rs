@@ -180,7 +180,10 @@ impl EnvelopeProgram {
         result.mezzanine = if courtyard {
             None
         } else if stair_hall {
-            Some(mezzanine::stair_hall::Section::sample(scene.seed).flight(scene.seed))
+            Some(
+                mezzanine::stair_hall::Section::sample(scene.seed)
+                    .flight(scene.seed, scene.generator_version),
+            )
         } else {
             Mezzanine::sample(scene, &result)
         };

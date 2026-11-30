@@ -59,6 +59,15 @@ impl IndoorManifest {
         o: &IndoorObject,
         structure: &[(Vec3, Vec3)],
     ) -> bool {
+        self.thermostat_accessible_with(o, structure, None)
+    }
+
+    pub(in crate::scene::procedural_indoor::layout) fn thermostat_accessible_with(
+        &self,
+        o: &IndoorObject,
+        structure: &[(Vec3, Vec3)],
+        pending: Option<&IndoorObject>,
+    ) -> bool {
         if o.solid || o.neighbor || o.support.is_some() || !self.wall_attachment_clear(o) {
             return false;
         }
@@ -103,6 +112,7 @@ impl IndoorManifest {
         }
         self.objects
             .iter()
+            .chain(pending)
             .filter(|p| p.id != o.id && !p.neighbor)
             .all(|p| {
                 let (a, b) = p.bounds();

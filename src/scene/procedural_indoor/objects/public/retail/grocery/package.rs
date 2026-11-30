@@ -12,7 +12,28 @@ pub(super) enum Pack {
     Bottle,
 }
 
+/// Two independent lot-level tooling variations. Zero reproduces the original
+/// container. All folds and turned sections still meet at the same boundaries.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PackageShape {
+    pub body: f32,
+    pub closure: f32,
+    /// Current cold stock presents the wordmark to the aisle and uses a rigid
+    /// polymer overcap on tubs. Archive templates retain their original finish and wrap.
+    pub chilled: bool,
+}
+
 impl Pack {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Gable => "gable carton",
+            Self::Tub => "tub",
+            Self::Carton => "carton",
+            Self::PaperBag => "paper bag",
+            Self::Can => "can",
+            Self::Bottle => "bottle",
+        }
+    }
     pub(super) fn face(self) -> (Surface, &'static str) {
         match self {
             Self::Gable => (Surface::Paper, "drink_container"),
@@ -54,14 +75,26 @@ impl Pack {
         Vec3::new(width.min(pitch * 0.88), h.min(clear * 0.92), depth)
     }
     pub(super) fn build(self, a: &mut Assembly, base: Vec3, size: Vec3, yaw: f32, print: &str) {
+        self.build_shaped(a, base, size, yaw, print, PackageShape::default());
+    }
+
+    pub(super) fn build_shaped(
+        self,
+        a: &mut Assembly,
+        base: Vec3,
+        size: Vec3,
+        yaw: f32,
+        print: &str,
+        shape: PackageShape,
+    ) {
         let (surface, class) = self.face();
         let rot = Quat::from_rotation_y(yaw);
         let tf = Transform::from_translation(base).with_rotation(rot);
         if matches!(self, Self::Gable) {
-            return gable(a, size, tf, print);
+            return gable(a, size, tf, print, shape);
         }
         if matches!(self, Self::Tub) {
-            return tub(a, size, tf, print);
+            return tub(a, size, tf, print, shape);
         }
         if matches!(self, Self::PaperBag) {
             return paper_bag::build(a, size, tf, print);
@@ -93,7 +126,10 @@ impl Pack {
         let (r, h) = (size.x * 0.5, size.y);
         let bottle = matches!(self, Self::Bottle);
         let (low, high) = if bottle {
-            (h * 0.15, h * 0.72)
+            (
+                h * (0.15 + 0.045 * shape.body),
+                h * (0.72 + 0.09 * shape.body),
+            )
         } else {
             (h * 0.055, h * 0.943)
         };
@@ -106,21 +142,27 @@ impl Pack {
         let segments = 12;
         body.lathe(&[(0., 0.), (r * 0.88, 0.), (r, low)], segments, tf);
         if bottle {
+            let neck = 0.42 + 0.11 * shape.closure;
+            let cap = 0.47 + 0.11 * shape.closure;
+            let finish_y = h * (0.92 + 0.017 * shape.closure);
             body.lathe(
                 &[
                     (r, high),
-                    (r * 0.92, h * 0.79),
-                    (r * 0.42, h * 0.88),
-                    (r * 0.42, h * 0.92),
+                    (
+                        r * (0.92 - 0.05 * shape.body),
+                        h * (0.79 + 0.05 * shape.body),
+                    ),
+                    (r * neck, h * (0.88 + 0.016 * shape.body)),
+                    (r * neck, finish_y),
                 ],
                 segments,
                 tf,
             );
             a.part(Surface::Accent, class).lathe(
                 &[
-                    (r * 0.42, h * 0.92),
-                    (r * 0.47, h * 0.925),
-                    (r * 0.47, h),
+                    (r * neck, finish_y),
+                    (r * cap, h * (0.925 + 0.017 * shape.closure)),
+                    (r * cap, h),
                     (0., h),
                 ],
                 segments,
@@ -136,15 +178,13 @@ impl Pack {
         let g = a.part(surface, print);
         let start = g.uvs.len();
         g.lathe(&[(r, low), (r, high)], segments, tf);
-        for (i, uv) in g.uvs[start..].iter_mut().enumerate() {
-            *uv = [1. - (i % 13) as f32 / 12., if i < 13 { 1. } else { 0. }];
-        }
+        printed_wrap(&mut g.uvs[start..], shape.chilled);
     }
 }
 
 /// A single folded shell: a square printed body, pitched shoulders and the
 /// sealed fin. Adjacent sections meet at their folds without hidden box faces.
-fn gable(a: &mut Assembly, s: Vec3, tf: Transform, print: &str) {
+fn gable(a: &mut Assembly, s: Vec3, tf: Transform, print: &str, shape: PackageShape) {
     let ring = |y: f32, z: f32| {
         let x = s.x * 0.5;
         [
@@ -156,8 +196,8 @@ fn gable(a: &mut Assembly, s: Vec3, tf: Transform, print: &str) {
     };
     let rings = [
         ring(0., s.z * 0.5),
-        ring(s.y * 0.73, s.z * 0.5),
-        ring(s.y * 0.945, 0.0017),
+        ring(s.y * (0.73 + 0.08 * shape.body), s.z * 0.5),
+        ring(s.y * (0.945 + 0.018 * shape.closure), 0.0017),
         ring(s.y, 0.0017),
     ];
     let paper = "drink_container";
@@ -198,22 +238,48 @@ fn gable(a: &mut Assembly, s: Vec3, tf: Transform, print: &str) {
     }
 }
 
-fn tub(a: &mut Assembly, size: Vec3, tf: Transform, print: &str) {
+/// The +Z aisle ray crosses segment three of this twelve-sided wrap.
+fn printed_wrap(uvs: &mut [[f32; 2]], chilled: bool) {
+    let start_u = if chilled { 0.625 } else { 1. };
+    for (i, uv) in uvs.iter_mut().enumerate() {
+        *uv = [
+            start_u - (i % 13) as f32 / 12.,
+            if i < 13 { 1. } else { 0. },
+        ];
+    }
+}
+
+fn tub(a: &mut Assembly, size: Vec3, tf: Transform, print: &str, shape: PackageShape) {
     let (r, h) = (size.x * 0.5, size.y);
+    let base = 0.77 + 0.12 * shape.body;
+    let rim_y = h * (0.88 + 0.044 * shape.closure);
     let side = a.part(Surface::Plastic, print);
     let start = side.uvs.len();
-    side.lathe(&[(0.77 * r, h * 0.045), (0.945 * r, h * 0.88)], 12, tf);
-    for (i, uv) in side.uvs[start..].iter_mut().enumerate() {
-        *uv = [1. - (i % 13) as f32 / 12., if i < 13 { 1. } else { 0. }];
-    }
+    side.lathe(&[(base * r, h * 0.045), (0.945 * r, rim_y)], 12, tf);
+    printed_wrap(&mut side.uvs[start..], shape.chilled);
     let body = a.part(Surface::Plastic, "food");
-    body.lathe(&[(0., 0.), (0.73 * r, 0.), (0.77 * r, h * 0.045)], 12, tf);
-    let lid = a.part(Surface::Paper, "food");
+    body.lathe(
+        &[
+            (0., 0.),
+            ((0.73 + 0.12 * shape.body) * r, 0.),
+            (base * r, h * 0.045),
+        ],
+        12,
+        tf,
+    );
+    let lid = a.part(
+        if shape.chilled {
+            Surface::Plastic
+        } else {
+            Surface::Paper
+        },
+        "food",
+    );
     lid.lathe(
         &[
-            (0.945 * r, h * 0.88),
-            (r, h * 0.91),
-            (r, h * 0.97),
+            (0.945 * r, rim_y),
+            (r, h * (0.91 + 0.035 * shape.closure)),
+            (r, h * (0.97 + 0.010 * shape.closure)),
             (0.95 * r, h),
             (0., h),
         ],

@@ -38,6 +38,7 @@ fn supported_people_move_in_rgb_and_registered_pose_steps() {
         indoor_density: 0.65,
         indoor_human_density: 1.,
         indoor_motion: Some(r#"{"supported_person_fraction":1,"chair_fraction":1}"#.into()),
+        human_motion: std::env::var("ZEROVERSE_SUPPORT_MOTION").ok(),
         indoor_camera: Some(
             r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
                 .into(),
@@ -55,10 +56,17 @@ fn supported_people_move_in_rgb_and_registered_pose_steps() {
         image_copiers: true,
         ..default()
     });
+    let requested_flow = std::env::var("ZEROVERSE_MAT_FLOW").ok();
     let (a, h, mover) = scene
         .supported_activities
         .iter()
         .filter_map(|a| {
+            if scene.fast_human_motion.as_ref().is_some_and(|motion| !motion.selected.contains(&a.actor_id)) {
+                return None;
+            }
+            if requested_flow.as_ref().is_some_and(|name| a.mat_flow.is_none_or(|f| format!("{f:?}") != *name)) {
+                return None;
+            }
             let h = scene.humans.iter().find(|h| {
                 h.id == a.actor_id && (h.pose == kind || family == "chair" && h.pose.seated())
             })?;
@@ -117,15 +125,31 @@ fn supported_people_move_in_rgb_and_registered_pose_steps() {
         .unwrap();
     let body = build_human(h);
     let clip = Clip::new(a, h, &body.local_joints, body.local_head_rotation);
+    if scene.fast_human_motion.is_some() {
+        let first = clip.at(a.phase(0.));
+        assert!(a.start_cycle > 0.);
+        assert!(
+            first.head.angle_between(body.local_head_rotation) > 0.005
+                || first
+                    .joints
+                    .iter()
+                    .zip(&body.local_joints)
+                    .any(|(p, rest)| p.distance(*rest) > 0.001)
+        );
+    }
     let root = Transform::from_rotation(Quat::from_rotation_y(scene.world_yaw));
     assert_eq!(sample.human_pose_steps.len(), 4);
     let mut fingertip_travel = 0.0_f32;
+    let mut shoulder_travel = 0.0_f32;
     for (&t, step) in times.iter().zip(&sample.human_pose_steps) {
         let seat = mover
             .and_then(|m| m.rigid_transform_at(t))
             .unwrap_or(Transform::IDENTITY);
         let tf = root.mul_transform(seat.mul_transform(transform));
         let frame = clip.at(a.phase(t));
+        for k in [5, 9] {
+            shoulder_travel = shoulder_travel.max(frame.joints[k].distance(body.local_joints[k]));
+        }
         for k in [8, 12] {
             fingertip_travel = fingertip_travel.max(frame.joints[k].distance(body.local_joints[k]));
         }
@@ -140,6 +164,21 @@ fn supported_people_move_in_rgb_and_registered_pose_steps() {
                 Vec3::from(*p).distance(tf.transform_point(local)) < 0.001,
                 "{seed} {family} t={t} landmark"
             );
+        }
+    }
+    if scene.fast_human_motion.is_some() && matches!(family.as_str(), "cycle" | "belt") {
+        assert!(
+            a.cardio_form.is_some(),
+            "this fitted participant must clear upper-body movement"
+        );
+        assert!(
+            shoulder_travel > 0.001,
+            "{family} shoulder travel {shoulder_travel}"
+        );
+        if family == "cycle" {
+            assert_eq!(fingertip_travel, 0.);
+        } else {
+            assert!(fingertip_travel > 0.015);
         }
     }
     if family == "chair" {
@@ -177,5 +216,5 @@ fn supported_people_move_in_rgb_and_registered_pose_steps() {
             && views[0].semantic == views[3].semantic
             && views[0].depth == views[3].depth
     );
-    eprintln!("{family} {seed} actor {}: {person_pixels} visible person pixels, {changed} changed mid-stroke, RGB/depth/semantic exact on rewind, action {:?}, finger travel {fingertip_travel:.3} m",h.id,a.action);
+    eprintln!("{family} {seed} actor {}: {person_pixels} visible person pixels, {changed} changed mid-stroke, RGB/depth/semantic exact on rewind, action {:?}, mat {:?}, start cycle {:.5}, gesture {:?}, finger travel {fingertip_travel:.3} m, shoulder travel {shoulder_travel:.4} m",h.id,a.action,a.mat_flow,a.start_cycle,a.seated_gesture);
 }

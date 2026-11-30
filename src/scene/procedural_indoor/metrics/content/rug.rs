@@ -12,6 +12,16 @@ pub(super) fn record(
     categories: &mut Categories,
     numeric: &mut NumericCollector,
 ) -> io::Result<()> {
+    if let Some(mat) = rug::entry::parameters(o) {
+        category(
+            categories,
+            "entrance_mat_facing",
+            format!("{:?}", mat.stock),
+        );
+        numeric.push("entrance_mat_width_m", f64::from(o.size.x))?;
+        numeric.push("entrance_mat_length_m", f64::from(o.size.z))?;
+        return numeric.push("entrance_mat_border_m", f64::from(mat.border_m));
+    }
     let Some(cut) = rug::parameters(o) else {
         return Ok(());
     };

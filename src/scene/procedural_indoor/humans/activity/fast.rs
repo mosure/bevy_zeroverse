@@ -1,0 +1,473 @@
+//! CPU-authored movement on the fitted body. Recipes live in the manifest,
+//! while the room owns the evaluated skin, collision reservations and clock.
+use super::*;
+use crate::human_motion::{
+    HumanMotionConfig, HumanMotionEngine, HumanMotionReport, MotionRejection,
+};
+use rand::seq::SliceRandom;
+
+mod gait;
+pub use gait::WalkingForm;
+mod gesture;
+pub(crate) use gesture::Audience;
+pub use gesture::{GestureSequence, Listener, Stroke, StrokeKind};
+mod lowering;
+pub use lowering::{FloorMotion, Lowering};
+pub(crate) mod pickup;
+pub use pickup::Pickup;
+mod skeleton;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Look,
+    Converse,
+    Wave,
+    Reach,
+    Stretch,
+    Sway,
+    Bend,
+    FloorReach,
+    PickUp,
+    Walk,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RouteKey {
+    pub frame: usize,
+    pub position: Vec2,
+    pub yaw: f32,
+    pub distance_m: f32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    pub actor_id: usize,
+    pub action: Action,
+    /// Signed dominant side, movement scale and cycles per source second.
+    pub lead: f32,
+    pub amplitude: f32,
+    pub frequency_hz: f32,
+    pub phase: f32,
+    pub step_m: f32,
+    /// How far ahead on a walking route the head anticipates a turn.
+    #[serde(default, skip_serializing_if = "steady")]
+    pub gaze_lead_seconds: f32,
+    /// Fitted heel/toe contact and stride timing for a routed walker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walking_form: Option<WalkingForm>,
+    /// Independently timed standing gestures, optionally directed at a nearby person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gestures: Option<GestureSequence>,
+    /// Ground-referenced bends and one-handed reaches on a fixed stance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_motion: Option<FloorMotion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<RouteKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickup: Option<Pickup>,
+    /// First proposed behavior when clearance required a different action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<Action>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FastHumanMotion {
+    pub frames: usize,
+    pub strict: bool,
+    pub selected: Vec<usize>,
+    /// Smaller standing actions permitted when a proposed motion is obstructed.
+    #[serde(default)]
+    pub clearance_fallbacks: Vec<Action>,
+    /// Accepted unsupported actors. Chair and exercise clips use the manifest's
+    /// supported_activities with their real furniture contacts and drives.
+    pub actors: Vec<Take>,
+}
+impl FastHumanMotion {
+    pub(crate) fn lifts(&self, id: usize) -> bool {
+        self.actors
+            .iter()
+            .any(|a| a.pickup.is_some_and(|p| p.object_id == id))
+    }
+    pub(crate) fn validate(&self, scene: &IndoorManifest) -> Result<(), String> {
+        use std::collections::HashSet;
+        let selected: HashSet<_> = self.selected.iter().copied().collect();
+        let mut seen = HashSet::new();
+        let mut props = HashSet::new();
+        if !(40..=crate::human_motion::MAX_CLIP_FRAMES).contains(&self.frames)
+            || !self.frames.is_multiple_of(4)
+            || selected.len() > 16
+            || selected.len() != self.selected.len()
+            || self.clearance_fallbacks.len() > 2
+            || self
+                .clearance_fallbacks
+                .windows(2)
+                .any(|pair| pair[0] == pair[1])
+            || self
+                .clearance_fallbacks
+                .iter()
+                .any(|a| !matches!(a, Action::Look | Action::Converse))
+            || selected
+                .iter()
+                .any(|id| !scene.humans.iter().any(|h| h.id == *id))
+        {
+            return Err("invalid procedural motion cast or duration".into());
+        }
+        for take in &self.actors {
+            if !selected.contains(&take.actor_id)
+                || !seen.insert(take.actor_id)
+                || scene
+                    .supported_activities
+                    .iter()
+                    .any(|a| a.actor_id == take.actor_id)
+                || take.lead.abs() != 1.
+                || !(0.0..=1.).contains(&take.amplitude)
+                || !(0.01..=2.).contains(&take.frequency_hz)
+                || !take.phase.is_finite()
+                || !(0.0..=1.).contains(&take.gaze_lead_seconds)
+                || (take.action != Action::Walk && take.gaze_lead_seconds != 0.)
+                || take
+                    .walking_form
+                    .is_some_and(|f| take.action != Action::Walk || !f.valid())
+                || take
+                    .gestures
+                    .as_ref()
+                    .is_some_and(|g| !g.valid(take, self.frames, scene))
+                || take
+                    .floor_motion
+                    .as_ref()
+                    .is_some_and(|m| !m.valid(take.action, self.frames))
+                || !(0.15..=0.85).contains(&take.step_m)
+            {
+                return Err("invalid procedural actor or movement parameters".into());
+            }
+            if (take.action == Action::PickUp) != take.pickup.is_some()
+                || take.pickup.is_some_and(|p| {
+                    !props.insert(p.object_id)
+                        || !scene.objects.get(p.object_id).is_some_and(|o| {
+                            scene
+                                .humans
+                                .iter()
+                                .find(|h| h.id == take.actor_id)
+                                .is_some_and(|h| p.valid(h, o))
+                        })
+                })
+            {
+                return Err("invalid procedural pickup contact".into());
+            }
+            let route = &take.route;
+            if take.action == Action::Walk {
+                if !(2..=self.frames).contains(&route.len())
+                    || route[0].frame != 0
+                    || route[0].distance_m != 0.
+                    || route.last().unwrap().frame != self.frames - 1
+                    || route.last().unwrap().distance_m < 0.1
+                    || route.iter().any(|k| {
+                        !k.position.is_finite() || !k.distance_m.is_finite() || !k.yaw.is_finite()
+                    })
+                    || route.windows(2).any(|w| {
+                        w[1].frame <= w[0].frame
+                            || w[1].distance_m < w[0].distance_m
+                            || ((w[1].distance_m - w[0].distance_m)
+                                - w[0].position.distance(w[1].position))
+                            .abs()
+                                > 0.001
+                    })
+                {
+                    return Err("invalid procedural walking route".into());
+                }
+            } else if !route.is_empty() {
+                return Err("only walking actors have routes".into());
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn acceptance(&self, scene: &IndoorManifest) -> Result<(), String> {
+        if self.strict && self.selected.iter().any(|&id| !super::has_skin(scene, id)) {
+            return Err(
+                "strict procedural human motion could not clear all selected actors".into(),
+            );
+        }
+        Ok(())
+    }
+    pub(crate) fn report(&self, scene: &IndoorManifest) -> HumanMotionReport {
+        let actors: Vec<_> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|&id| super::has_skin(scene, id))
+            .collect();
+        let rejected = self
+            .selected
+            .iter()
+            .filter(|id| !actors.contains(id))
+            .map(|&actor_id| MotionRejection {
+                actor_id,
+                reason:
+                    "no enabled movement cleared this actor's station, route or nearby geometry"
+                        .into(),
+            })
+            .collect();
+        HumanMotionReport {
+            engine: HumanMotionEngine::Procedural,
+            stage: "Ready".into(),
+            scene_seed: scene.seed,
+            procedural_actors: actors,
+            procedural_frames: Some(self.frames),
+            rejected,
+            ..default()
+        }
+    }
+}
+
+fn cast(scene: &IndoorManifest, policy: &HumanMotionConfig) -> Vec<usize> {
+    let mut selected: Vec<_> = if policy.fraction > 0. {
+        scene.humans.iter().map(|h| h.id).collect()
+    } else {
+        Vec::new()
+    };
+    selected.shuffle(&mut stream(scene.seed, u64::from_le_bytes(*b"FastCast")));
+    selected.truncate(
+        ((selected.len() as f32 * policy.fraction).ceil() as usize).min(policy.max_actors),
+    );
+    selected
+}
+fn wants_walk(seed: u64, h: &IndoorHuman, policy: &HumanMotionConfig) -> bool {
+    let mut r = stream(
+        seed ^ h.seed.rotate_left(17),
+        u64::from_le_bytes(*b"FastWalk"),
+    );
+    let travel = policy
+        .prompt_sampling
+        .travel_share(policy.locomotion_fraction);
+    r.random_bool(travel as f64) && h.exercise_support().is_none()
+}
+/// Reuse the existing obstacle-aware staging solver. Seat and worktop occupants
+/// can start in circulation space; the remaining occupants retain their fits.
+pub(crate) fn stage(scene: &mut IndoorManifest, policy: &HumanMotionConfig) -> bool {
+    let ids: Vec<_> = cast(scene, policy)
+        .into_iter()
+        .filter(|&id| {
+            let h = scene.humans.iter().find(|h| h.id == id).unwrap();
+            wants_walk(scene.seed, h, policy)
+        })
+        .collect();
+    let walked = crate::human_motion::planning::stage_people(scene, policy, ids, 24);
+    pickup::stage(scene, policy) || walked
+}
+
+pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
+    let selected = cast(scene, policy);
+    let sample_gesture_timing = scene.generator_version >= 371;
+    // Independently enabled furnishing motion can own additional supported actors.
+    scene.supported_activities.clear();
+    super::select(scene, &selected, None);
+    let mut actors = Vec::new();
+    for &id in &selected {
+        let h = scene.humans.iter().find(|h| h.id == id).unwrap();
+        let mut rng = stream(
+            h.seed ^ scene.seed.rotate_left(17),
+            u64::from_le_bytes(*b"FastTake"),
+        );
+        let seconds = (policy.frames - 1) as f32 / 20.;
+        if let Some(mut support) = SupportedActivity::sample(h, 1.) {
+            let hz = match support.action {
+                SupportedAction::Seated { .. } => rng.random_range(0.15..0.45),
+                SupportedAction::Stretch => rng.random_range(0.08..0.23),
+                SupportedAction::Pedal { .. } => rng.random_range(0.65..1.25),
+                SupportedAction::BeltWalk => rng.random_range(0.63..1.02),
+            };
+            support.cycles = seconds * hz;
+            support.cadence_variation = match support.action {
+                SupportedAction::BeltWalk => rng.random_range(0.015..0.045),
+                SupportedAction::Pedal { .. } => rng.random_range(0.04..0.12),
+                _ => rng.random_range(0.08..0.22),
+            };
+            if support.action == SupportedAction::Stretch {
+                let count = if scene.generator_version >= 372 { 6 } else { 3 };
+                support.mat_flow = Some(
+                    [
+                        MatFlow::OverheadReach,
+                        MatFlow::SideBend,
+                        MatFlow::TrunkTurn,
+                        MatFlow::ChairPose,
+                        MatFlow::HipHinge,
+                        MatFlow::LateralWeightShift,
+                    ][rng.random_range(0..count)],
+                );
+            }
+            if sample_gesture_timing {
+                support.start_cycle = rng.random();
+                if matches!(support.action, SupportedAction::Seated { .. }) {
+                    support.seated_gesture = Some(SeatedGesture::sample(h.pose, &mut rng));
+                }
+            }
+            if scene.generator_version >= 373
+                && matches!(
+                    support.action,
+                    SupportedAction::Pedal { .. } | SupportedAction::BeltWalk
+                )
+            {
+                let mut form_rng = stream(
+                    h.seed ^ scene.seed.rotate_left(31),
+                    u64::from_le_bytes(*b"CardForm"),
+                );
+                let (form, cadence) =
+                    CardioForm::sample(support.action, policy.energetic_fraction, &mut form_rng);
+                support.cardio_form = Some(form);
+                support.cycles = seconds * cadence;
+            }
+            scene.supported_activities.push(support);
+            continue;
+        }
+        let w = &policy.prompt_sampling;
+        let options: &[(Action, f32)] = &[
+            (Action::Look, w.idle),
+            (Action::Converse, 0.42 * w.gesture),
+            (Action::Wave, 0.28 * w.gesture),
+            (Action::Reach, 0.30 * w.gesture),
+            (Action::Stretch, w.exercise),
+            (Action::Sway, w.dance),
+            (Action::Bend, w.floor * 0.38),
+            (Action::FloorReach, w.floor * 0.62),
+        ];
+        let pickup = (w.floor > 0.
+            && policy.locomotion_fraction < 1.
+            && !h.pose.seated()
+            && h.workstation.is_none())
+        .then(|| pickup::nearby(scene, h))
+        .flatten()
+        .filter(|p| {
+            !actors
+                .iter()
+                .any(|a: &Take| a.pickup.is_some_and(|v| v.object_id == p.object_id))
+        });
+        let mut route = Vec::new();
+        if pickup.is_none()
+            && wants_walk(scene.seed, h, policy)
+            && h.position.y.abs() < 0.002
+            && !h.pose.seated()
+            && h.worktop_contact.is_none()
+        {
+            route = crate::human_motion::planning::procedural_route(scene, h, policy, &mut rng);
+        }
+        let action = if pickup.is_some() {
+            Action::PickUp
+        } else if h.worktop_contact.is_some() || h.pose.seated() {
+            if w.idle == 0. {
+                continue;
+            }
+            Action::Look
+        } else if route.is_empty() {
+            let sum: f32 = options.iter().map(|v| v.1).sum();
+            if sum == 0. {
+                continue;
+            }
+            let mut pick = rng.random_range(0.0..sum);
+            options
+                .iter()
+                .find(|v| {
+                    pick -= v.1;
+                    pick < 0.
+                })
+                .map_or(Action::Look, |v| v.0)
+        } else {
+            Action::Walk
+        };
+        let energetic = rng.random_bool(policy.energetic_fraction.into());
+        let mut take = Take {
+            actor_id: id,
+            gestures: None,
+            floor_motion: None,
+            walking_form: (scene.generator_version >= 374 && action == Action::Walk).then(|| {
+                let mut form_rng = stream(
+                    h.seed ^ scene.seed.rotate_left(31),
+                    u64::from_le_bytes(*b"WalkForm"),
+                );
+                WalkingForm::sample(energetic, &mut form_rng)
+            }),
+            pickup,
+            proposed: None,
+            action,
+            route,
+            amplitude: rng.random_range(0.63..1.0),
+            lead: if rng.random_bool(0.5) { 1. } else { -1. },
+            phase: rng.random_range(0.0..TAU),
+            step_m: h.stature
+                * if energetic {
+                    rng.random_range(0.29..0.34)
+                } else {
+                    rng.random_range(0.21..0.30)
+                },
+            frequency_hz: match action {
+                Action::PickUp => rng.random_range(0.16..0.24),
+                Action::FloorReach | Action::Bend | Action::Stretch => rng.random_range(0.10..0.25),
+                Action::Wave | Action::Converse => rng.random_range(0.33..0.70),
+                _ => rng.random_range(0.15..0.41),
+            },
+            gaze_lead_seconds: if sample_gesture_timing && action == Action::Walk {
+                rng.random_range(0.24..0.8)
+            } else {
+                0.
+            },
+        };
+        if scene.generator_version >= 376 {
+            take.sample_gestures(scene.seed, h, policy.frames);
+        }
+        if scene.generator_version >= 377 {
+            take.sample_floor_motion(scene.seed, h, policy.frames);
+        }
+        actors.push(take);
+    }
+    if scene.generator_version >= 376 {
+        gesture::assign_listeners(scene, &mut actors);
+    }
+    scene.fast_human_motion = Some(FastHumanMotion {
+        frames: policy.frames,
+        strict: policy.strict,
+        selected,
+        clearance_fallbacks: [
+            (Action::Converse, policy.prompt_sampling.gesture),
+            (Action::Look, policy.prompt_sampling.idle),
+        ]
+        .into_iter()
+        .filter_map(|(a, w)| (w > 0.).then_some(a))
+        .collect(),
+        actors,
+    });
+}
+
+impl Take {
+    pub(crate) fn sample_floor_motion(&mut self, scene_seed: u64, h: &IndoorHuman, frames: usize) {
+        self.floor_motion = FloorMotion::sample(self, scene_seed ^ h.seed.rotate_left(31), frames);
+    }
+
+    pub(crate) fn sample_gestures(&mut self, scene_seed: u64, h: &IndoorHuman, frames: usize) {
+        self.gestures = GestureSequence::sample(self, scene_seed ^ h.seed.rotate_left(31), frames);
+    }
+
+    pub(crate) fn clip(&self, frames: usize, h: &IndoorHuman, body: &HumanAssembly) -> Clip {
+        let rig = skeleton::Rig::fit(body);
+        if let Some(gestures) = &self.gestures {
+            return rig.gesture_clip(self, gestures, frames, h.stature);
+        }
+        if let Some(motion) = &self.floor_motion {
+            return rig.floor_clip(self, motion, frames, h.stature, body);
+        }
+        // The exported clock is 20 Hz. Evaluate FK/IK once at source instants.
+        // A held camera can then seek directly, independent of prior updates.
+        let walk = self
+            .walking_form
+            .map(|form| gait::Walk::fit(self, form, h, body));
+        let holds = if self.action == Action::Walk && walk.is_none() {
+            gait::hold_ends(&self.route)
+        } else {
+            Vec::new()
+        };
+        Clip(
+            (0..frames)
+                .map(|i| skeleton::frame(self, h, &rig, walk.as_ref(), &holds, i))
+                .collect(),
+        )
+    }
+}

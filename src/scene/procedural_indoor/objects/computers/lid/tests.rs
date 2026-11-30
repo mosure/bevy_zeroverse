@@ -80,7 +80,9 @@ fn active_face_and_optics_tile_one_closed_oriented_lid() {
         let mut a = Assembly::default();
         let lid = Transform::from_xyz(0., p.chassis_m + 0.004, deck.rear)
             .with_rotation(Quat::from_rotation_x(FRAC_PI_2 - p.hinge_radians));
-        build(&mut a, &o, &p, &Housing::for_object(&o), deck, lid);
+        let housing = Housing::for_object(&o);
+        let enclosure = exterior::Enclosure::fit(&o, &p, &housing, deck);
+        build(&mut a, &o, &p, &housing, deck, lid, enclosure.rear_cover);
         audit::check(&o, &a).unwrap();
         let mut edges = BTreeMap::new();
         for g in a.parts.values() {

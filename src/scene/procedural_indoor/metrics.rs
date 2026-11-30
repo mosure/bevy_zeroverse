@@ -545,6 +545,19 @@ fn export_inner(
                 }
             }
             numeric.push("program_partition_count", program.partitions.len() as f64)?;
+            if scene.layout == IndoorLayout::Hallway {
+                numeric.push("hallway_room_sign_count", program.room_signs.len() as f64)?;
+                for sign in &program.room_signs {
+                    *report
+                        .categories
+                        .entry("room_sign_mount".into())
+                        .or_default()
+                        .entry(format!("{:?}", sign.mount))
+                        .or_default() += 1;
+                    numeric.push("room_sign_width_m", f64::from(sign.size.x))?;
+                    numeric.push("room_sign_height_m", f64::from(sign.size.y))?;
+                }
+            }
             numeric.push("fixture_spacing_x_m", program.light_spacing.x as f64)?;
             numeric.push("fixture_spacing_z_m", program.light_spacing.y as f64)?;
             numeric.push("fixture_drop_m", program.light_drop as f64)?;
@@ -1482,7 +1495,7 @@ fn export_inner(
                 ObjectKind::Chair => ("chair_family", object.variant),
                 ObjectKind::Laptop => (
                     "laptop_family",
-                    object.variant & !super::objects::computers::io::FITTED_IO,
+                    object.variant & super::objects::computers::FAMILY_MASK,
                 ),
                 _ => continue,
             };
@@ -1505,6 +1518,20 @@ fn export_inner(
                     numeric.push(name, value as f64)?;
                 }
                 numeric.push("laptop_lid_angle_radians", p.hinge_radians as f64)?;
+                if let Some(e) = p.enclosure(object, scene.generator_version) {
+                    for (key, value) in [
+                        ("laptop_rear_cover", format!("{:?}", e.rear_cover.style)),
+                        ("laptop_hinge", format!("{:?}", e.hinge.style)),
+                    ] {
+                        *report
+                            .categories
+                            .entry(key.into())
+                            .or_default()
+                            .entry(value)
+                            .or_default() += 1;
+                    }
+                    numeric.push("laptop_hinge_radius_m", e.hinge.radius_m as f64)?;
+                }
                 if let Some(face) = p.lid_face(object, scene.generator_version) {
                     for (name, value) in [
                         ("laptop_side_bezel_m", face.side_bezel_m),
@@ -2360,6 +2387,43 @@ mod tests {
             report.numeric["display_case_nominal_roughness"].count,
             installed - timber
         );
+    }
+
+    #[test]
+    fn laptop_construction_metrics_count_products_and_exclude_installation_flags() {
+        let directory = tempfile::tempdir().unwrap();
+        let report = export_metrics_with_humans(
+            159,
+            1,
+            1,
+            0.65,
+            IndoorLayout::Conference,
+            256,
+            256,
+            directory.path(),
+            0.,
+        )
+        .unwrap();
+        let installed: usize = ["main/Laptop", "neighbor/Laptop"]
+            .into_iter()
+            .flat_map(|k| &report.object_counts_per_scene[k])
+            .map(|(n, rooms)| n * rooms)
+            .sum();
+        assert!(installed >= 4);
+        for key in ["laptop_family", "laptop_rear_cover", "laptop_hinge"] {
+            assert_eq!(
+                report.categories[key].values().sum::<usize>(),
+                installed,
+                "{key}"
+            );
+        }
+        assert!(
+            report.categories["laptop_family"]
+                .keys()
+                .all(|v| v.parse::<u32>().unwrap()
+                    < super::super::objects::computers::LAPTOP_FAMILIES)
+        );
+        assert_eq!(report.numeric["laptop_hinge_radius_m"].count, installed);
     }
 
     #[test]

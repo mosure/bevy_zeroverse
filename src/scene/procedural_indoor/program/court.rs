@@ -5,6 +5,28 @@ mod practice;
 pub use practice::FreeThrowMark;
 
 pub const LINE: f32 = 0.05;
+pub(crate) const GYM_USE_VERSION: u32 = 365;
+
+/// The activity set up in the hall at capture time. A basketball practice hall
+/// has at least one installed basket. A multipurpose hall can have stored nets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GymUse {
+    Volleyball,
+    BasketballPractice,
+    MatClass,
+    Multipurpose,
+}
+
+impl GymUse {
+    pub(crate) fn sample(seed: u64) -> Self {
+        match stream(seed, u64::from_le_bytes(*b"HallUse ")).random_range(0..100u32) {
+            0..26 => Self::Volleyball,
+            26..69 => Self::BasketballPractice,
+            69..89 => Self::MatClass,
+            _ => Self::Multipurpose,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VolleyballCourt {

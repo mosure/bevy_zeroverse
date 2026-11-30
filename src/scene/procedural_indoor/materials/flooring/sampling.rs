@@ -50,6 +50,30 @@ pub(in super::super) fn exercise_floor(r: &mut MaterialRecipe) {
     }
 }
 
+/// Resilient sports flooring shares the fine-grain substrate with exercise
+/// rooms. Hall installations use longer, low-contrast rolls and coloured binders.
+pub(in super::super) fn sports_resilient(r: &mut MaterialRecipe) {
+    exercise_floor(r);
+    let mut rng = stream(r.seed, u64::from_le_bytes(*b"HallRoll"));
+    let hue = [191., 207., 152., 22., 354.][rng.random_range(0..5)] + rng.random_range(-7.0..7.);
+    r.color = super::pigment::hsl(
+        hue,
+        rng.random_range(0.13..0.48),
+        rng.random_range(0.31..0.54),
+    );
+    r.roughness = rng.random_range(0.56..0.78);
+    let f = r.flooring.as_mut().unwrap();
+    f.layout = FloorLayout::Straight;
+    f.cells = [6, 2];
+    r.period_m = 6. * rng.random_range(1.24..1.85);
+    f.piece_tone = rng.random_range(0.008..0.035);
+    f.tile_definition = rng.random_range(0.13..0.28);
+    if let Some(stock) = &mut f.stock {
+        stock.joint_color = r.color.map(|v| v * 0.89);
+        stock.joint_roughness = r.roughness;
+    }
+}
+
 /// Washable dry changing-room finishes use the existing filtered floor atlas.
 pub(in super::super) fn changing_floor(r: &mut MaterialRecipe) {
     let mut rng = stream(r.seed, u64::from_le_bytes(*b"LockFlrs"));

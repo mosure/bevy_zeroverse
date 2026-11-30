@@ -3,6 +3,7 @@
 use super::*;
 
 mod exits;
+mod extinguishers;
 mod suspended;
 use crate::scene::procedural_indoor::{architecture, objects::equipment::signals};
 
@@ -12,6 +13,7 @@ pub(crate) fn is_wall_service(o: &IndoorObject) -> bool {
     matches!(
         o.kind,
         ObjectKind::ExitSign
+            | ObjectKind::FireExtinguisher
             | ObjectKind::FireAlarm
             | ObjectKind::FireDetector
             | ObjectKind::FirePullStation
@@ -34,6 +36,7 @@ pub(crate) fn mounted_clear_against(
     }
     let mounted = match o.kind {
         ObjectKind::ExitSign => exits::mounted(scene, o),
+        ObjectKind::FireExtinguisher => extinguishers::mounted(scene, o, structure),
         ObjectKind::FireDetector => suspended::detector_mounted(scene, o),
         ObjectKind::FirePullStation => pull_mounted(scene, o),
         ObjectKind::StringLights if signals::strings::suspended(o) => {

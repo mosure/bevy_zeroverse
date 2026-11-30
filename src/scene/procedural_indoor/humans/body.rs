@@ -21,6 +21,52 @@ fn reference() -> &'static AnnyBody {
         .body
 }
 
+/// The installed reference has one immutable vertex-to-bone map. Fitted
+/// positions, garment transfers and swept bounds remain specific to the actor.
+fn activity_bindings() -> &'static [super::activity::binding::Binding] {
+    use super::activity::binding;
+    static BINDINGS: OnceLock<Box<[binding::Binding]>> = OnceLock::new();
+    BINDINGS.get_or_init(|| {
+        let body = reference();
+        let (labels, parents) = body.bone_hierarchy();
+        let map = binding::bone_map(labels, parents);
+        let (ids, weights) = body.skinning_bindings();
+        let influences = *ids.shape.last().unwrap();
+        ids.data
+            .chunks_exact(influences)
+            .zip(weights.data.chunks_exact(influences))
+            .map(|(ids, weights)| binding::source(ids, weights, &map))
+            .collect()
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn shared_activity_weights_match_every_reference_vertex() {
+    use super::activity::binding;
+    let cached = activity_bindings();
+    assert!(std::ptr::eq(cached, activity_bindings()));
+    let body = reference();
+    let (labels, parents) = body.bone_hierarchy();
+    let map = binding::bone_map(labels, parents);
+    let (indices, weights) = body.skinning_bindings();
+    let n = *indices.shape.last().unwrap();
+    assert_eq!(cached.len() * n, indices.data.len());
+    assert_eq!(indices.data.len(), weights.data.len());
+    for ((cached, ids), ws) in cached
+        .iter()
+        .zip(indices.data.chunks_exact(n))
+        .zip(weights.data.chunks_exact(n))
+    {
+        assert!(*cached == binding::source(ids, ws, &map));
+    }
+    eprintln!(
+        "CACHED_SKIN {} reference vertices, {} bytes for the session",
+        cached.len(),
+        std::mem::size_of_val(cached)
+    );
+}
+
 pub(super) fn build(h: &IndoorHuman) -> HumanAssembly {
     if let Some((_, mesh)) = CACHE.lock().unwrap().iter().find(|(person, _)| person == h) {
         return mesh.clone();
@@ -38,12 +84,44 @@ fn build_uncached(h: &IndoorHuman, body: &AnnyBody) -> HumanAssembly {
     build_impl(h, body, false, false).0
 }
 
+/// The reference topology and its dominant skinning weights are shared. Only
+/// the positions of the hand vertices vary with shape, finger curl and pose.
+fn hand_radii(
+    posed: &[Vec3],
+    dominant: &[usize],
+    labels: &[String],
+    wrists: [Vec3; 2],
+) -> [f32; 2] {
+    static INDICES: OnceLock<[Vec<usize>; 2]> = OnceLock::new();
+    let hands = INDICES.get_or_init(|| {
+        let hand: Vec<_> = labels
+            .iter()
+            .map(|bone| {
+                (bone.starts_with("wrist")
+                    || bone.starts_with("finger")
+                    || bone.starts_with("metacarpal"))
+                .then(|| usize::from(bone.ends_with(".R")))
+            })
+            .collect();
+        let mut ids = [Vec::new(), Vec::new()];
+        for (i, &bone) in dominant.iter().enumerate() {
+            if let Some(side) = hand[bone] {
+                ids[side].push(i);
+            }
+        }
+        ids
+    });
+    std::array::from_fn(|side| {
+        hands[side]
+            .iter()
+            .map(|&i| wrists[side].distance_squared(posed[i]))
+            .fold(0., f32::max)
+            .sqrt()
+    })
+}
+
 pub(crate) fn build_for_scene(scene: &super::IndoorManifest, h: &IndoorHuman) -> HumanAssembly {
-    if scene
-        .supported_activities
-        .iter()
-        .any(|a| a.actor_id == h.id)
-    {
+    if super::activity::has_skin(scene, h.id) {
         build_impl(h, reference(), false, true).0
     } else {
         build(h)
@@ -486,6 +564,12 @@ fn build_impl(
     // rather than remaining at the unrotated program's nominal centre.
     mesh.local_joints[4] =
         p[4] - Vec3::Y * (floor + 0.055 * scale) + head_rotation * Vec3::Y * (0.055 * scale);
+    mesh.hand_radii = hand_radii(
+        &posed,
+        &dominant,
+        labels,
+        [mesh.local_joints[7], mesh.local_joints[11]],
+    );
     let torso_vertices: Vec<_> = vertices
         .iter()
         .enumerate()
@@ -642,8 +726,15 @@ fn build_impl(
     ]
     .map(head);
     let drape = super::garments::drape::Drape::new(h, waist, cut.chest, [front, back], fold_joints);
+    // Cuffs, trouser cuts and the neckline are defined in rest space. All
+    // face corners sharing a vertex use the same cut, including at UV seams.
+    let vertex_cuts: Vec<_> = vertices
+        .iter()
+        .zip(&dominant)
+        .map(|(&v, &bone)| cut.vertex_cut(h, v, &labels[bone]))
+        .collect();
     for (i, offset) in offsets.iter_mut().enumerate() {
-        let surface = cut.surface(h, vertices[i], &labels[dominant[i]]);
+        let surface = vertex_cuts[i].1;
         if matches!(surface, HumanSurface::Skin | HumanSurface::Eye) {
             *offset = 0.0;
             continue;
@@ -656,7 +747,7 @@ fn build_impl(
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let surface = cut.surface(h, vertices[i], &labels[dominant[i]]);
+            let surface = vertex_cuts[i].1;
             let rest_delta = cut.ease(vertices[i], surface);
             let mut delta = Vec3::ZERO;
             let mut total = 0.0;
@@ -713,7 +804,7 @@ fn build_impl(
                     // Cloth can compress against a rigid top. This acts only on
                     // the supported limb; no geometry or semantic parts vanish.
                     let compression = (contact.height + 0.0005 - q.y).max(0.);
-                    if cut.surface(h, vertices[i], name) == HumanSurface::Skin {
+                    if vertex_cuts[i].1 == HumanSurface::Skin {
                         report.skin_compression_metres =
                             report.skin_compression_metres.max(compression);
                     } else {
@@ -801,7 +892,7 @@ fn build_impl(
                 normal: normals[i],
                 // Anny has separate vertex and face-corner UV indices at seams.
                 uv: Vec2::new(uv[t * 2] as f32, uv[t * 2 + 1] as f32),
-                skin_field: cut.skin_field(vertices[i], &labels[dominant[i]]),
+                skin_field: vertex_cuts[i].0,
             }
         });
         if let Some(chart) = eye_charts
@@ -926,10 +1017,11 @@ fn build_impl(
             }
         }
     }
-    super::hair::append(
+    let mut groom_binding = super::hair::append(
         h,
         &vertices,
         &posed,
+        &garment_positions,
         &normals,
         faces,
         &dominant,
@@ -944,7 +1036,7 @@ fn build_impl(
     );
     // The deformed surface contains sharp creases at bent joints. Split their
     // shading normals instead of interpolating a normal through the back face.
-    for g in mesh.parts.values_mut() {
+    for (&surface, g) in &mut mesh.parts {
         for triangle in g.indices.as_chunks_mut::<3>().0 {
             let [a, b, c] = [triangle[0], triangle[1], triangle[2]]
                 .map(|i| Vec3::from_array(g.positions[i as usize]));
@@ -956,6 +1048,11 @@ fn build_impl(
                 for i in triangle {
                     let source = *i as usize;
                     *i = g.positions.len() as u32;
+                    if surface == HumanSurface::Hair && !groom_binding.torso_weights.is_empty() {
+                        groom_binding
+                            .torso_weights
+                            .push(groom_binding.torso_weights[source]);
+                    }
                     g.positions.push(g.positions[source]);
                     g.uvs.push(g.uvs[source]);
                     g.normals.push(n.to_array());
@@ -963,13 +1060,17 @@ fn build_impl(
             }
         }
     }
+    if bind_activity || motion_rest {
+        mesh.groom_binding = groom_binding;
+    }
     if bind_activity {
         use super::activity::binding;
-        let map = binding::bone_map(labels, parents);
-        mesh.activity_skin = Some(binding::bind(h, &mesh, &posed, &garment_positions, |i| {
-            let range = i * influences..(i + 1) * influences;
-            binding::source(&bone_ids.data[range.clone()], &weights.data[range], &map)
-        }));
+        mesh.activity_skin = Some(binding::bind(
+            &mesh,
+            &posed,
+            &garment_positions,
+            activity_bindings(),
+        ));
     }
     let rest = motion_rest.then(|| {
         let basis = Mat4::from_cols(

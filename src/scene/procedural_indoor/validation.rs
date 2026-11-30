@@ -183,6 +183,12 @@ fn validate_layout_integrity(
                 object.kind, object.id
             ));
         }
+        if super::objects::floor::rug::entry::Stock::of(object).is_some()
+            && (!scene.rug_supports.iter().any(|s| s.object == object.id)
+                || !super::layout::floor::entry::installation_clear(scene, object))
+        {
+            return fail("entrance mat lacks clear, level floor at the fitted door");
+        }
         if object.kind == super::layout::ObjectKind::FloorOutlet
             && !super::layout::floor::detail_clear(scene, object)
         {
@@ -214,17 +220,26 @@ fn validate_layout_integrity(
                 });
             }
         }
+        let menu = super::objects::public::signage::menu::MenuStand::tagged(object);
+        if menu && !scene.valid_service_menu(object) {
+            return fail("menu stand has no readable guest approach to its service counter");
+        }
         if object.kind == super::layout::ObjectKind::CoffeeGrinder
             && object.interaction_target.is_none()
         {
             return fail("espresso grinder missing its brewing station");
+        }
+        if object.kind == super::layout::ObjectKind::VideoBar && !scene.video_bar_mounted(object) {
+            return fail("video bar lacks a clear wall mounting beside its paired display");
         }
         if let Some(target) = object.interaction_target {
             let other = scene
                 .objects
                 .get(target)
                 .ok_or_else(|| format!("seed {}: missing interaction target", scene.seed))?;
-            let valid = if object.kind == super::layout::ObjectKind::Chair {
+            let valid = if object.kind == super::layout::ObjectKind::VideoBar {
+                other.kind == super::layout::ObjectKind::Display
+            } else if object.kind == super::layout::ObjectKind::Chair {
                 if scene.generator_version >= super::objects::chairs::METRIC_SEAT_VERSION
                     && !super::objects::chairs::working_floor_fits(
                         object,
@@ -271,6 +286,8 @@ fn validate_layout_integrity(
                     )
                     .next()
                     .is_some()
+            } else if menu {
+                other.kind == super::layout::ObjectKind::ServiceCounter
             } else if object.kind == super::layout::ObjectKind::CoffeeGrinder {
                 other.kind == super::layout::ObjectKind::EspressoMachine
                     && object.support == other.support
@@ -311,10 +328,11 @@ fn validate_layout_integrity(
             ) {
                 other.kind == super::layout::ObjectKind::Monitor && other.support == object.support
             } else if object.kind == super::layout::ObjectKind::TrashCan {
-                use super::objects::containers::bins::{RECYCLING, WASTE_STATION};
+                use super::objects::containers::bins::{RECYCLING, TRAY_SIDE, WASTE_STATION};
+                let station = WASTE_STATION | (object.variant & TRAY_SIDE);
                 other.kind == super::layout::ObjectKind::TrashCan
-                    && object.variant == WASTE_STATION | RECYCLING
-                    && other.variant == WASTE_STATION
+                    && object.variant == station | RECYCLING
+                    && other.variant == station
                     && object.seed == other.seed
                     && object.size == other.size
                     && object.yaw == other.yaw

@@ -3,6 +3,7 @@
 //! failures never pass through this conversion. No diagnostic string matching.
 use super::*;
 use crate::sample::failure::SceneRejectionKind;
+use crate::scene::procedural_indoor::humans;
 
 pub(super) struct Inputs {
     pub clutter: crate::scene::procedural_indoor::items::distribution::ClutterSettings,
@@ -49,22 +50,17 @@ impl Inputs {
             clutter: crate::scene::procedural_indoor::items::distribution::ClutterSettings::parse(
                 request.clutter.as_deref().unwrap_or("{}"),
             )?,
-            appearance: request
-                .appearance
-                .as_deref()
-                .map(appearance::AppearanceSettings::parse)
-                .transpose()?,
+            appearance: crate::app::dynamics::appearance(
+                request.dynamic_scene,
+                request.appearance.as_deref(),
+            )?,
             camera,
-            motion: request
-                .motion
-                .as_deref()
-                .map(crate::human_motion::HumanMotionConfig::parse)
-                .transpose()?,
-            indoor_motion: request
-                .indoor_motion
-                .as_deref()
-                .map(crate::scene::procedural_indoor::motion::IndoorMotionConfig::parse)
-                .transpose()?,
+            motion: crate::app::dynamics::human(request.dynamic_scene, request.motion.as_deref())?,
+            indoor_motion: crate::app::dynamics::objects(
+                request.dynamic_scene,
+                request.indoor_motion.as_deref(),
+                request.motion.as_deref(),
+            )?,
         })
     }
 }
@@ -95,6 +91,7 @@ pub(super) fn validate(scene: &IndoorManifest) -> Result<(), CaptureError> {
 pub(super) struct Plan {
     pub scene: IndoorManifest,
     pub moving_humans: Vec<usize>,
+    pub model_motion: Option<String>,
     pub layout_seconds: f64,
     pub cameras_seconds: f64,
     pub validation_seconds: f64,
@@ -125,7 +122,14 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
     let layout_seconds = started.elapsed().as_secs_f64();
     let staging_seconds = if let Some(policy) = &inputs.motion {
         let started = bevy::platform::time::Instant::now();
-        crate::human_motion::planning::stage_walkers(&mut scene, policy);
+        match policy.engine {
+            crate::human_motion::HumanMotionEngine::Ardy => {
+                crate::human_motion::planning::stage_walkers(&mut scene, policy);
+            }
+            crate::human_motion::HumanMotionEngine::Procedural => {
+                humans::activity::fast::stage(&mut scene, policy);
+            }
+        }
         started.elapsed().as_secs_f64()
     } else {
         0.
@@ -150,7 +154,11 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
     if request.rotation {
         scene.world_yaw = layout::stream(request.seed, 11).random_range(0.0..std::f32::consts::TAU);
     }
-    let moving_humans = if let Some(config) = &inputs.motion {
+    let model_policy = inputs
+        .motion
+        .as_ref()
+        .filter(|p| p.engine == crate::human_motion::HumanMotionEngine::Ardy);
+    let moving_humans = if let Some(config) = model_policy {
         crate::human_motion::planning::plan(&scene, config)
             .map_err(|error| failure(request.seed, "motion planning", error.into()))?
             .0
@@ -164,21 +172,33 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
         scene.indoor_motion =
             Some(crate::scene::procedural_indoor::motion::IndoorMotionReport::new(config));
     }
-    crate::scene::procedural_indoor::humans::activity::select(
-        &mut scene,
-        &moving_humans,
-        inputs.motion.as_ref(),
-    );
+    if let Some(policy) = inputs
+        .motion
+        .as_ref()
+        .filter(|p| p.engine == crate::human_motion::HumanMotionEngine::Procedural)
+    {
+        humans::activity::fast::select(&mut scene, policy);
+    } else {
+        humans::activity::select(&mut scene, &moving_humans, inputs.motion.as_ref());
+    }
     let motion_planning_seconds = staging_seconds + started.elapsed().as_secs_f64();
     Ok(Plan {
         scene,
         moving_humans,
+        model_motion: if request.dynamic_scene {
+            model_policy.map(|p| serde_json::to_string(p).expect("validated human motion policy"))
+        } else {
+            model_policy.and(request.motion.clone())
+        },
         layout_seconds,
         cameras_seconds,
         validation_seconds,
         motion_planning_seconds,
     })
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod performance;
 
 #[cfg(test)]
 mod tests {
@@ -189,6 +209,72 @@ mod tests {
             num_cameras: 3,
             ..default()
         }
+    }
+
+    #[test]
+    fn dynamic_scene_prepares_the_same_room_as_its_explicit_policies() {
+        let dynamic = BevyZeroverseConfig {
+            dynamic_scene: true,
+            indoor_layout: layout::IndoorLayout::OpenOffice,
+            indoor_human_density: 0.85,
+            ..default()
+        };
+        let request =
+            |config: &BevyZeroverseConfig| Request::new(93000, config, &settings(), default());
+        let actual = plan(&request(&dynamic)).unwrap();
+        let explicit = BevyZeroverseConfig {
+            dynamic_scene: false,
+            human_motion: Some(
+                serde_json::to_string(&dynamic.effective_human_motion().unwrap().unwrap()).unwrap(),
+            ),
+            indoor_motion: Some(
+                serde_json::to_string(&dynamic.effective_indoor_motion().unwrap().unwrap())
+                    .unwrap(),
+            ),
+            indoor_appearance: Some(
+                serde_json::to_string(&dynamic.effective_indoor_appearance().unwrap().unwrap())
+                    .unwrap(),
+            ),
+            ..dynamic.clone()
+        };
+        let reference = plan(&request(&explicit)).unwrap();
+        assert_eq!(actual.scene, reference.scene);
+        assert_eq!(actual.moving_humans, reference.moving_humans);
+        assert!(actual.model_motion.is_none());
+        assert!(!actual
+            .scene
+            .fast_human_motion
+            .as_ref()
+            .unwrap()
+            .selected
+            .is_empty());
+
+        let still = plan(&request(&BevyZeroverseConfig {
+            dynamic_scene: false,
+            ..dynamic.clone()
+        }))
+        .unwrap();
+        assert!(still.scene.fast_human_motion.is_none() && still.scene.indoor_motion.is_none());
+        let objects_only = plan(&request(&BevyZeroverseConfig {
+            human_motion: Some("false".into()),
+            indoor_motion: Some(r#"{"supported_person_fraction":1}"#.into()),
+            ..dynamic
+        }))
+        .unwrap();
+        assert!(!objects_only.scene.humans.is_empty());
+        assert!(
+            objects_only.scene.fast_human_motion.is_none()
+                && objects_only.scene.supported_activities.is_empty()
+        );
+        assert_eq!(
+            objects_only
+                .scene
+                .indoor_motion
+                .unwrap()
+                .policy
+                .supported_person_fraction,
+            0.
+        );
     }
 
     #[test]

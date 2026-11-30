@@ -220,6 +220,8 @@ pub(crate) struct Request {
     gi_enabled: bool,
     gi_gpu: bool,
     gpu_materials: bool,
+    #[cfg_attr(any(test, target_arch = "wasm32"), serde(default))]
+    dynamic_scene: bool,
     camera: Option<String>,
     appearance: Option<String>,
     clutter: Option<String>,
@@ -280,6 +282,7 @@ impl Request {
             // Interactive CPU baking leaves the presentation queue responsive.
             gi_gpu: gi.gpu && args.headless,
             gpu_materials: args.indoor_gpu_materials,
+            dynamic_scene: args.dynamic_scene,
             camera: args.indoor_camera.clone(),
             appearance: args.indoor_appearance.clone(),
             clutter: args.indoor_clutter.clone(),
@@ -333,6 +336,7 @@ impl Request {
         let generated::Plan {
             scene,
             moving_humans,
+            model_motion,
             layout_seconds,
             cameras_seconds,
             validation_seconds,
@@ -353,6 +357,11 @@ impl Request {
             request.gpu_materials,
         )
         .await?;
+        if let Some(fast) = &prepared.manifest.fast_human_motion {
+            fast.acceptance(&prepared.manifest)
+                .map_err(|e| generated::failure(request.seed, "procedural motion", e.into()))?;
+        }
+        prepared.model_motion = model_motion;
         prepared.timings.layout_seconds = layout_seconds;
         prepared.timings.cameras_seconds = cameras_seconds;
         let wall = &mut prepared.timings.wall;
@@ -564,6 +573,7 @@ mod tests {
             |a: &mut BevyZeroverseConfig| a.indoor_appearance = Some("{}".into()),
             |a: &mut BevyZeroverseConfig| a.indoor_clutter = Some("{}".into()),
             |a: &mut BevyZeroverseConfig| a.human_motion = Some("{}".into()),
+            |a: &mut BevyZeroverseConfig| a.dynamic_scene = !a.dynamic_scene,
             |a: &mut BevyZeroverseConfig| a.indoor_motion = Some("{}".into()),
             |a: &mut BevyZeroverseConfig| a.indoor_density *= 0.5,
             |a: &mut BevyZeroverseConfig| a.indoor_human_density = 0.9,

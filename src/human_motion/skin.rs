@@ -42,13 +42,17 @@ impl SkinVertices {
         self.indices = vec![[joint; 4]; self.positions.len()];
         self.weights = vec![[1.0, 0.0, 0.0, 0.0]; self.positions.len()];
     }
-    fn attach_groom(&mut self, head: usize, torso: usize, head_y: f32, person: &IndoorHuman) {
+    fn attach_groom(&mut self, head: usize, torso: usize, groom_weights: &[u8]) {
+        if groom_weights.is_empty() {
+            self.attach_to_joint(head);
+            return;
+        }
+        assert_eq!(groom_weights.len(), self.positions.len());
         self.indices = vec![[head as u16, torso as u16, 0, 0]; self.positions.len()];
-        self.weights = self
-            .positions
+        self.weights = groom_weights
             .iter()
-            .map(|p| {
-                let t = humans::hair::torso_weight(person.hairstyle, head_y - p.y, person.stature);
+            .map(|&w| {
+                let t = f32::from(w) / 255.;
                 [1. - t, t, 0., 0.]
             })
             .collect();
@@ -445,8 +449,7 @@ pub fn prepare(
                 skin.attach_groom(
                     joint_indices[4],
                     joint_indices[2],
-                    rest.bones[joint_indices[4]].transform_point3(Vec3::ZERO).y,
-                    person,
+                    &assembly.groom_binding.torso_weights,
                 );
             } else if rigid_head {
                 skin.attach_to_joint(joint_indices[4]);
@@ -682,7 +685,7 @@ mod tests {
             indices: Vec::new(),
             weights: Vec::new(),
         };
-        skin.attach_groom(head, torso, pivot.y, &person);
+        skin.attach_groom(head, torso, &assembly.groom_binding.torso_weights);
         assert!(
             skin.weights.iter().any(|w| w[1] > 0.99),
             "missing shoulder-supported lengths"
@@ -754,7 +757,15 @@ mod tests {
             indices: Vec::new(),
             weights: Vec::new(),
         };
-        vertices.attach_groom(0, 1, 1.62, &person);
+        let weights: Vec<_> = vertices
+            .positions
+            .iter()
+            .map(|p| {
+                (255. * humans::hair::torso_weight(person.hairstyle, 1.62 - p.y, person.stature))
+                    .round() as u8
+            })
+            .collect();
+        vertices.attach_groom(0, 1, &weights);
         assert_eq!(vertices.weights[0], [1., 0., 0., 0.]);
         assert_eq!(vertices.weights[2], [0., 1., 0., 0.]);
         assert!(vertices.weights[1][0] > 0. && vertices.weights[1][1] > 0.);

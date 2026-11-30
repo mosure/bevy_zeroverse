@@ -14,26 +14,34 @@ fn human(state: &EditorState, v: &mut Vec<Item>) {
         section(
             "people.human-motion",
             "Human motion",
-            "Optional ARDY trajectories. Static people remain available.",
+            "Animate people with fast procedural poses or the ARDY motion model.",
         ),
         toggle(
             "@motion",
             "Generate human motion",
-            "Cached models load only after an enabled policy is applied.",
+            "Applies to the next generated room.",
         ),
     ]);
-    if !cfg!(feature = "human_motion") {
-        v.push(Item::Note("Unavailable in this build. Enable --features human_motion to use ARDY. Imported policies remain available in Capture & tools.".into()));
+    if !state.draft["human_motion"].is_object() {
         return;
     }
-    if state.draft["human_motion"].is_null() {
-        return;
-    }
+    let engines: &[(&str, &str)] = if cfg!(feature = "human_motion") {
+        &[("Fast procedural", "procedural"), ("ARDY model", "ardy")]
+    } else {
+        &[("Fast procedural", "procedural")]
+    };
+    v.push(choices(
+        "/human_motion/engine",
+        "Motion source",
+        engines,
+        "Procedural poses use the CPU. ARDY generates text-conditioned clips.",
+    ));
+    let fast = state.draft["human_motion"]["engine"] == "procedural";
     for (name, key, max, step) in [
         ("People selected for motion", "fraction", 1., 0.01),
         ("Walking share of movers", "locomotion_fraction", 1., 0.01),
         ("Walks with action stops", "sequence_fraction", 1., 0.01),
-        ("Energetic travel", "energetic_fraction", 1., 0.01),
+        ("Energetic movement", "energetic_fraction", 1., 0.01),
         ("Maximum moving people", "max_actors", 16., 1.),
     ] {
         v.push(num(
@@ -57,6 +65,47 @@ fn human(state: &EditorState, v: &mut Vec<Item>) {
             0.1,
             "Total distance including turns. The default maximum is 15 m. Longer takes can include time resting at the endpoints.",
         ));
+    }
+    if fast {
+        v.push(num(
+            "/human_motion/frames",
+            "Clip frames (20 Hz)",
+            40.,
+            crate::human_motion::MAX_CLIP_FRAMES as f32,
+            4.,
+            "Controls route time, cadence and action duration.",
+        ));
+        v.push(toggle(
+            "/human_motion/strict",
+            "Require every selected person to move",
+            "Reject the room if clearance prevents all motion for a selected person.",
+        ));
+        v.push(Item::Action(
+            "Play motion at real time",
+            super::super::Action::ModelSpeed,
+        ));
+        v.push(section(
+            "people.procedural-actions",
+            "Standing actions",
+            "Relative sampling weights for people away from seats and exercise stations.",
+        ));
+        for (label, key) in [
+            ("Looking around", "idle"),
+            ("Hand gestures and reaching", "gesture"),
+            ("Stretching", "exercise"),
+            ("Rhythmic movement", "dance"),
+            ("Bending and floor pickups", "floor"),
+        ] {
+            v.push(num(
+                &format!("/human_motion/prompt_sampling/{key}"),
+                label,
+                0.,
+                10.,
+                0.1,
+                "Applies to the next generated room.",
+            ));
+        }
+        return;
     }
     v.push(toggle(
         "/human_motion/dense_trajectory",
@@ -166,7 +215,7 @@ fn furnishings(state: &EditorState, v: &mut Vec<Item>) {
             "Generate furniture motion on Apply. Travel, rotation and selection are adjustable below.",
         ),
     ]);
-    if state.draft["indoor_motion"].is_null() {
+    if !state.draft["indoor_motion"].is_object() {
         return;
     }
     v.push(num(

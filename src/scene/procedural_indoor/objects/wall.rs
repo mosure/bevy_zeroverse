@@ -6,6 +6,7 @@ use super::*;
 pub(crate) fn mount_offset(o: &IndoorObject) -> Option<f32> {
     let fraction = match o.kind {
         ObjectKind::Display
+        | ObjectKind::VideoBar
         | ObjectKind::Whiteboard
         | ObjectKind::WallArt
         | ObjectKind::ProjectionScreen
@@ -15,6 +16,7 @@ pub(crate) fn mount_offset(o: &IndoorObject) -> Option<f32> {
         | ObjectKind::HandwashBasin
         | ObjectKind::DrinkingFountain
         | ObjectKind::BasketballGoal
+        | ObjectKind::FireExtinguisher
         | ObjectKind::FirePullStation
         | ObjectKind::Thermostat => 0.5,
         ObjectKind::ExitSign

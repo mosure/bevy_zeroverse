@@ -150,3 +150,82 @@ fn court_semicircle_has_no_unmatched_raster_edges_in_oblique_camera_fixture() {
     top(&mut bare, court, size, Some(&[]));
     assert_closed_top(&bare, size);
 }
+
+#[test]
+fn hall_markings_cover_the_floor_once_and_do_not_leave_cracks() {
+    use crate::scene::procedural_indoor::{
+        layout::{IndoorLayout, IndoorManifest},
+        program::court::GymUse,
+    };
+    let mut forms = [false; 4];
+    let mut pair = false;
+    for seed in 72100..72164 {
+        let room = IndoorManifest::generate_with_humans(seed, IndoorLayout::Gymnasium, 0.65, 0, 0.)
+            .unwrap();
+        let p = room.program.as_ref().unwrap();
+        let mut a = Assembly::default();
+        let c = p.volleyball.unwrap();
+        let gym_use = p.gym_use.unwrap();
+        super::super::hall::top(
+            &mut a,
+            c,
+            room.room_size,
+            gym_use,
+            seed,
+            &p.free_throw_marks,
+        );
+        let area: f64 = a
+            .parts
+            .values()
+            .flat_map(triangles)
+            .map(|[p, q, r]| {
+                let area =
+                    (r.as_dvec2() - p.as_dvec2()).perp_dot(q.as_dvec2() - p.as_dvec2()) * 0.5;
+                assert!(
+                    area > 0.,
+                    "seed {seed} degenerate or reversed floor triangle {p} {q} {r}"
+                );
+                area
+            })
+            .sum();
+        assert!(
+            (area - room.room_size.x as f64 * room.room_size.z as f64).abs() < 0.00015,
+            "floor area, seed {seed}"
+        );
+        assert_closed_top(&a, room.room_size);
+        let labels = |point| {
+            a.parts
+                .iter()
+                .filter(|(_, g)| triangles(g).any(|t| covers(t, point)))
+                .map(|((_, label), _)| label.as_str())
+                .collect::<Vec<_>>()
+        };
+        let index = match gym_use {
+            GymUse::Volleyball => {
+                assert_eq!(labels(c.world(Vec2::new(0.379, 0.012))), [sport::LINE]);
+                0
+            }
+            GymUse::BasketballPractice => {
+                pair |= p.free_throw_marks.len() == 2;
+                for &m in &p.free_throw_marks {
+                    assert_eq!(labels(m.world(0.159, 0.008)), [sport::PRACTICE]);
+                    if m.line_length_m >= 3.5 {
+                        assert_eq!(
+                            labels(m.world(m.line_length_m * 0.5 - 0.018, -1.213)),
+                            [sport::PRACTICE]
+                        );
+                    }
+                }
+                1
+            }
+            GymUse::MatClass => 2,
+            GymUse::Multipurpose => {
+                assert_eq!(labels(c.world(Vec2::new(0.013, 4.18))), [sport::LINE]);
+                assert_ne!(labels(c.world(Vec2::new(0.013, 0.89))), [sport::LINE]);
+                3
+            }
+        };
+        forms[index] = true;
+    }
+    assert!(forms.into_iter().all(|seen| seen) && pair);
+}

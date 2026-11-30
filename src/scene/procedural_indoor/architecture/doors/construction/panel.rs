@@ -89,7 +89,7 @@ fn blank_face(
     z: f32,
     side: f32,
 ) {
-    // The lock pocket lies within the latch stile, beside every panel opening.
+    // The hardware cut lies on the latch stile, beside the panel opening.
     holes.sort_by(|a, b| {
         a.map_or(f32::INFINITY, |r| r.min.x)
             .total_cmp(&b.map_or(f32::INFINITY, |r| r.min.x))
@@ -130,7 +130,7 @@ pub(super) fn build(
     let bevel = 0.0014;
     let face_rect = inset(outer, bevel);
     let plates = [-1., 1.].map(|side| fit.protective_face(p, leaf, index, side, j));
-    for plate in plates.into_iter().flatten() {
+    for plate in plates.into_iter().flatten().chain(fit.push_plate) {
         protection::sheet(a.part(plate.finish, &labels.hardware), plate);
     }
     let g = a.part(p.finish, &labels.leaf);
@@ -152,7 +152,10 @@ pub(super) fn build(
             side,
             false,
         );
-        let cup = (Fit::handle(p, index, side) == DoorHandle::Recessed).then_some(fit.pocket);
+        let hand_plate = fit.push_plate.filter(|plate| plate.side == side);
+        let hardware_cut = hand_plate.map(|plate| plate.bounds).or_else(|| {
+            (Fit::handle(p, index, side) == DoorHandle::Recessed).then_some(fit.pocket)
+        });
         let first = g.uvs.len();
         if let Some(plate) = plate {
             // The protected footprint replaces the veneer. Partition at its
@@ -162,9 +165,12 @@ pub(super) fn build(
             let upper = Rect::from_corners(Vec2::new(face_rect.min.x, y), face_rect.max);
             blank_face(g, tf, lower, [Some(plate.bounds), None], z, side);
             protection::shoulders(g, plate);
-            blank_face(g, tf, upper, [fit.opening, cup], z, side);
+            blank_face(g, tf, upper, [fit.opening, hardware_cut], z, side);
         } else {
-            blank_face(g, tf, face_rect, [fit.opening, cup], z, side);
+            blank_face(g, tf, face_rect, [fit.opening, hardware_cut], z, side);
+        }
+        if let Some(plate) = hand_plate {
+            protection::shoulders(g, plate);
         }
         fit.face_chart(&mut g.uvs[first..], side);
     }

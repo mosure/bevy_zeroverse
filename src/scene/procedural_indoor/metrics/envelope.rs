@@ -3,7 +3,9 @@ mod mezzanine;
 mod sprinklers;
 use super::{CoverageReport, IndoorManifest};
 use crate::scene::procedural_indoor::{
-    architecture::doors::VisionShape, envelope::polygon, metrics_sort::NumericCollector,
+    architecture::doors::{PullForm, VisionShape},
+    envelope::polygon,
+    metrics_sort::NumericCollector,
 };
 use bevy::math::Vec3Swizzles;
 use std::io::{self, Write};
@@ -294,6 +296,25 @@ pub(super) fn record(
                 "door_veneer_grain_angle_deg",
                 veneer.grain_angle_radians.to_degrees() as f64,
             )?;
+        }
+        let hand_plates = d.push_plates();
+        numeric.push("door_push_plate_count", hand_plates.len() as f64)?;
+        if let Some(set) = d.program.push_pull {
+            let profile = match set.pull {
+                PullForm::Straight => "Straight",
+                PullForm::Offset { .. } => "Offset",
+                PullForm::Bow => "Bow",
+            };
+            for plate in hand_plates {
+                *report
+                    .categories
+                    .entry("door_passage_pull_profile".into())
+                    .or_default()
+                    .entry(profile.into())
+                    .or_default() += 1;
+                numeric.push("door_push_plate_width_m", plate.bounds.width() as f64)?;
+                numeric.push("door_push_plate_height_m", plate.bounds.height() as f64)?;
+            }
         }
         let plates = d.kick_plates();
         numeric.push("door_kick_plate_count", plates.len() as f64)?;

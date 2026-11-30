@@ -10,6 +10,7 @@ pub(crate) use partition::overlight::install_overlights;
 pub use partition::overlight::{DoorOverlight, OverlightDivision};
 pub mod region;
 pub mod relationships;
+pub mod room_signs;
 pub mod topology;
 use super::layout::{stream, IndoorLayout, IndoorManifest};
 use bevy::prelude::*;
@@ -126,8 +127,14 @@ impl Partition {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IndoorProgram {
+    /// Numbered suite entrances, in room-local metres. Their order is the print atlas order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub room_signs: Vec<room_signs::RoomSign>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volleyball: Option<court::VolleyballCourt>,
+    /// Absent on older gym manifests, which retain their volleyball floor paint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gym_use: Option<court::GymUse>,
     /// Floor paint belonging to installed practice baskets, in world metres.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub free_throw_marks: Vec<court::FreeThrowMark>,
@@ -278,11 +285,16 @@ impl IndoorProgram {
                 }
             })
             .collect();
+        let gym_use = (activity == IndoorLayout::Gymnasium).then(|| court::GymUse::sample(seed));
         let mut program = Self {
+            room_signs: Vec::new(),
             free_throw_marks: Vec::new(),
-            volleyball: (activity == IndoorLayout::Gymnasium)
-                .then(|| court::VolleyballCourt::fit(seed, size))
-                .flatten(),
+            gym_use,
+            volleyball: gym_use.and_then(|gym_use| {
+                let mut c = court::VolleyballCourt::fit(seed, size)?;
+                c.net_deployed = gym_use == court::GymUse::Volleyball;
+                Some(c)
+            }),
             executive_boardroom: boardroom,
             primary_zone: None,
             zones,
@@ -343,24 +355,44 @@ pub fn primary_zone(scene: &IndoorManifest) -> Option<(Vec3, Vec2)> {
 
 impl IndoorProgram {
     pub fn validate(&self, scene: &IndoorManifest) -> Result<(), String> {
+        if !self.room_signs.is_empty() {
+            room_signs::validate(self, scene)?;
+        }
         if !self.free_throw_marks.is_empty() {
             court::FreeThrowMark::validate_set(scene, &self.free_throw_marks)?;
         }
         if scene.layout == IndoorLayout::Gymnasium {
+            let planned_use = (scene.generator_version >= court::GYM_USE_VERSION)
+                .then(|| court::GymUse::sample(scene.seed));
+            let has_goal = || {
+                scene
+                    .objects
+                    .iter()
+                    .any(|o| !o.neighbor && o.kind == super::layout::ObjectKind::BasketballGoal)
+            };
+            let realized_use = match planned_use {
+                Some(court::GymUse::BasketballPractice) if !has_goal() => {
+                    Some(court::GymUse::Multipurpose)
+                }
+                other => other,
+            };
             let expected = court::VolleyballCourt::fit(scene.seed, scene.room_size).map(|mut c| {
-                if scene.generator_version < 349 {
+                if let Some(gym_use) = realized_use {
+                    c.net_deployed = gym_use == court::GymUse::Volleyball;
+                } else if scene.generator_version < 349 {
                     c.net_deployed = true;
                 }
                 c
             });
             if self.volleyball.is_none()
                 || self.volleyball != expected
+                || self.gym_use != realized_use
                 || self.zones.len() != 1
                 || !self.partitions.is_empty()
             {
                 return Err("invalid gymnasium court dimensions or spatial program".into());
             }
-        } else if self.volleyball.is_some() {
+        } else if self.volleyball.is_some() || self.gym_use.is_some() {
             return Err("volleyball court outside a gymnasium".into());
         }
         if self.executive_boardroom.is_some_and(|p| {

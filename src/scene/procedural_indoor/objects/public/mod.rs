@@ -1,5 +1,6 @@
 //! Bounded, multipart public-space assemblies. All parameters are sampled before
 //! admission; construction, collision envelopes and catalog receipts share them.
+pub mod balls;
 pub mod banquette;
 pub mod barrier;
 pub mod basketball;
@@ -38,10 +39,11 @@ mod repetition_tests;
 pub(crate) mod retail;
 pub use retail::checkout::{checkout_station, CheckoutForm, CheckoutStation};
 pub use retail::{
-    apparel_rail, folded_apparel, gondola_stock, produce_stand, refrigerated_case, ApparelRail,
-    CaseStock, CrateStyle, DisplayTableStand, FoldedCut, FoldedDisplay, FoldedGarment, FoldedLayer,
-    FoldedPile, GondolaRow, GondolaStock, ProduceBase, ProduceBin, ProducePiece, ProduceStand,
-    RailForm, RefrigeratedCase,
+    apparel_rail, folded_apparel, gondola_stock, produce_stand, refrigerated_case,
+    refrigerated_stock, ApparelRail, CaseStock, ChilledPackage, CrateStyle, DisplayTableStand,
+    FoldedCut, FoldedDisplay, FoldedGarment, FoldedLayer, FoldedPile, GondolaRow, GondolaStock,
+    ProduceBase, ProduceBin, ProducePiece, ProduceStand, RailForm, RefrigeratedCase,
+    RefrigeratedStock,
 };
 pub mod sculpture;
 pub mod service;
@@ -106,6 +108,7 @@ pub fn dimensions(kind: ObjectKind, seed: u64) -> Vec3 {
         BleacherBank => return bleachers::catalog_dimensions(&mut r),
         VolleyballNet => return volleyball::dimensions(seed),
         BasketballGoal => return basketball::dimensions(&mut r),
+        Basketball | Volleyball => return balls::dimensions(kind, &mut r),
         FittingRoom => return fitting::dimensions(&mut r),
         Elevator => (
             (elevator::MIN_FOOTPRINT.x, 2.90),
@@ -175,6 +178,7 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
         ObjectKind::ReceptionDesk => reception::build(a, o),
         ObjectKind::VolleyballNet => volleyball::build(a, o),
         ObjectKind::BasketballGoal => basketball::build(a, o),
+        ObjectKind::Basketball | ObjectKind::Volleyball => balls::build(a, o),
         ObjectKind::BleacherBank => bleachers::build(a, o),
         ObjectKind::PowerRack => strength::build(a, o),
         ObjectKind::HotFoodWell => hot_food::build(a, o),

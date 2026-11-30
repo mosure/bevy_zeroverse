@@ -198,8 +198,8 @@ pub fn value(state: &EditorState, path: &str) -> Value {
         "@multiview" => json!(!state.draft["indoor_camera"]["multiview"].is_null()),
         "@mixture" => json!(!state.draft["indoor_camera"]["overlap_mixture"].is_null()),
         "@handheld" => json!(!state.draft["indoor_camera"]["handheld"].is_null()),
-        "@motion" => json!(!state.draft["human_motion"].is_null()),
-        "@indoor_motion" => json!(!state.draft["indoor_motion"].is_null()),
+        "@motion" => json!(state.draft["human_motion"].is_object()),
+        "@indoor_motion" => json!(state.draft["indoor_motion"].is_object()),
         "@path_preset" => {
             let c = &state.draft["indoor_camera"];
             let min = c["path_length_min"].as_f64().unwrap_or(-1.);
@@ -326,6 +326,38 @@ fn edit(state: &mut EditorState, path: &str, mut v: Value) -> Result<bool, Strin
             values[usize::from(path == "@lens_y")] = v;
             state.draft["indoor_camera"]["principal_point_jitter"] = json!(values);
         }
+        "/dynamic_scene" => {
+            let enabled = v.as_bool().ok_or("Expected true or false")?;
+            if state.draft["dynamic_scene"] != v {
+                // Switching presets changes these groups together. Preserve independent
+                // appearance controls and explicit engines when enabling the dynamic preset.
+                let mut appearance = state.draft["indoor_appearance"].clone();
+                if enabled {
+                    if appearance["sensor"]["probability"].as_f64() == Some(0.) {
+                        appearance["sensor"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("probability");
+                    }
+                } else {
+                    appearance["sensor"]["probability"] = json!(0.);
+                }
+                let config = BevyZeroverseConfig {
+                    dynamic_scene: enabled,
+                    indoor_appearance: Some(appearance.to_string()),
+                    human_motion: (enabled && state.draft["human_motion"].is_object())
+                        .then(|| state.draft["human_motion"].to_string()),
+                    indoor_motion: (enabled && state.draft["indoor_motion"].is_object())
+                        .then(|| state.draft["indoor_motion"].to_string()),
+                    ..default()
+                };
+                state.draft["dynamic_scene"] = v;
+                state.draft["human_motion"] = json!(config.effective_human_motion()?);
+                state.draft["indoor_motion"] = json!(config.effective_indoor_motion()?);
+                state.draft["indoor_appearance"] = json!(config.effective_indoor_appearance()?);
+            }
+            rebuild = true;
+        }
         "@multiview" | "@mixture" | "@handheld" | "@motion" | "@indoor_motion" => {
             let enabled = v.as_bool().ok_or("Expected true or false")?;
             let (key, default) = match path {
@@ -334,19 +366,32 @@ fn edit(state: &mut EditorState, path: &str, mut v: Value) -> Result<bool, Strin
                 "@handheld" => ("handheld", json!(HandheldSettings::default())),
                 "@indoor_motion" => (
                     "indoor_motion",
-                    json!(crate::scene::procedural_indoor::motion::IndoorMotionConfig::default()),
+                    json!(crate::app::dynamics::objects(
+                        state.draft["dynamic_scene"] == true,
+                        Some("{}"),
+                        None
+                    )?),
                 ),
                 _ => (
                     "human_motion",
-                    json!(crate::human_motion::HumanMotionConfig::default()),
+                    json!(crate::app::dynamics::human(
+                        state.draft["dynamic_scene"] == true,
+                        Some(r#"{"engine":"procedural"}"#)
+                    )?),
                 ),
             };
-            let target = if matches!(path, "@motion" | "@indoor_motion") {
+            let motion_group = matches!(path, "@motion" | "@indoor_motion");
+            let off = if motion_group && state.draft["dynamic_scene"] == true {
+                Value::Bool(false)
+            } else {
+                Value::Null
+            };
+            let target = if motion_group {
                 &mut state.draft
             } else {
                 &mut state.draft["indoor_camera"]
             };
-            target[key] = if enabled { default } else { Value::Null };
+            target[key] = if enabled { default } else { off };
             if path == "@multiview" && !enabled {
                 target["overlap_mixture"] = Value::Null;
             }
@@ -451,8 +496,8 @@ fn apply(world: &mut World, state: &mut EditorState, next: bool) -> Result<(), S
             ));
         }
     }
-    if config.human_motion.is_some() && !cfg!(feature = "human_motion") {
-        return Err("Rebuild with the human_motion feature to generate motion".into());
+    if let Some(policy) = config.effective_human_motion()? {
+        policy.check_runtime()?;
     }
     let seed = if config.scene_type == ZeroverseSceneType::ProceduralIndoor {
         let seed = if next {
@@ -694,8 +739,10 @@ pub(super) fn update(world: &mut World) {
                 Action::ModelSpeed => {
                     let frames = world
                         .get_resource::<crate::human_motion::HumanMotionReport>()
-                        .and_then(|r| r.accepted.first())
-                        .map(|p| p.request.frames)
+                        .and_then(|r| {
+                            r.procedural_frames
+                                .or_else(|| r.accepted.first().map(|p| p.request.frames))
+                        })
                         .unwrap_or(160);
                     state.draft["playback_mode"] = json!("Once");
                     state.draft["playback_speed"] =

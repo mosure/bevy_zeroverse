@@ -322,6 +322,7 @@ impl Geometry {
             return distance;
         }
         let angles = primitives::lathe_angles(segments);
+        let mut last_planar = None;
         // Duplicate rings at profile creases: a pot rim must not average its outer
         // normal with the inward-facing inner wall or invert the lighting normal.
         for pair in profile.windows(2) {
@@ -329,6 +330,7 @@ impl Geometry {
             let step = Vec2::new(r1 - r0, y1 - y0);
             let length = step.length();
             if length == 0. || r0.max(r1) <= 0.00001 {
+                last_planar = None;
                 continue;
             }
             let offset = self.positions.len() as u32;
@@ -344,20 +346,35 @@ impl Geometry {
                     .to_array()
             }));
             self.normals.extend_from_within(first_normal..);
-            for (r, y, along) in [(r0, y0, distance), (r1, y1, distance + length)] {
-                for angle in angles.iter() {
-                    let point = Vec3::new(r * angle.cos, y, r * angle.sin);
-                    // A horizontal cap or annular rim is a planar cut through
-                    // the material. Cylindrical UVs pinch at the centre.
-                    let uv = if y0 == y1 {
-                        point.xz()
-                    } else {
-                        Vec2::new(angle.radians * radius, along)
-                    };
-                    self.positions.push(tf.transform_point(point).to_array());
-                    self.uvs.push(uv.to_array());
+            let planar = y0 == y1;
+            for (prev, r, y, along) in [
+                (last_planar, r0, y0, distance),
+                (None, r1, y1, distance + length),
+            ] {
+                // Adjacent strips meet at the same profile knot. Keep their
+                // separate normals and the UV seam between a cap and a side.
+                if let Some(was_planar) = prev {
+                    self.positions
+                        .extend_from_within(self.positions.len() - angles.len()..);
+                    if was_planar == planar {
+                        self.uvs.extend_from_within(self.uvs.len() - angles.len()..);
+                        continue;
+                    }
+                } else {
+                    self.positions.extend(angles.iter().map(|a| {
+                        tf.transform_point(Vec3::new(r * a.cos, y, r * a.sin))
+                            .to_array()
+                    }));
+                }
+                if planar {
+                    self.uvs
+                        .extend(angles.iter().map(|a| [r * a.cos, r * a.sin]));
+                } else {
+                    self.uvs
+                        .extend(angles.iter().map(|a| [a.radians * radius, along]));
                 }
             }
+            last_planar = Some(planar);
             for i in 0..segments {
                 let a = offset + i;
                 let b = a + segments + 1;

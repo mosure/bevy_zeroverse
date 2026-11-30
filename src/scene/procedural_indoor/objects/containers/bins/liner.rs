@@ -58,7 +58,7 @@ impl Liner {
         })
     }
 
-    pub(super) fn build(self, g: &mut Geometry, p: &BinProgram) {
+    pub(super) fn build(self, g: &mut Geometry, p: &BinProgram) -> shell::Ring {
         let outline = housing_outline(p.squareness);
         let top = p.body.y;
         let half = p.body.xz() * 0.5;
@@ -118,5 +118,6 @@ impl Liner {
         shell::band(g, &neck, &middle, false);
         shell::band(g, &middle, &foot, false);
         shell::bag_bottom(g, &foot, p.floor + self.roll_m * 0.36);
+        foot
     }
 }

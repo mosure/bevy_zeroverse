@@ -1,6 +1,45 @@
 # Optional indoor human motion
 
-Motion uses the registry releases of `burn_ardy`, `burn_llama`,
+Enable **Scene → Dynamic scene** or pass `--dynamic-scene` to animate an indoor room. Kiosk enables this preset automatically. It selects the fast CPU engine for 70% of eligible people, up to eight per room, subject to clearance. It also samples moving furnishings, screen changes, light dimming and RGB sensor effects. **People → Human motion** selects the engine and tunes the actor budget. Population density and camera trajectories remain independent.
+
+In Rust, set `BevyZeroverseConfig.dynamic_scene` or `GenConfig.dynamic_scene` to `true`. Omitted policy fields inherit the preset. For example, `--dynamic-scene --human-motion '{"engine":"ardy"}'` selects the optional model, and `--kiosk --human-motion false` keeps people still while furnishings move. Set `--indoor-motion false` to disable furniture, screen and light changes. Standard captures use static room contents by default. Explicit human policies outside the preset retain their existing engine selection.
+
+## Fast procedural motion for JIT capture
+
+```sh
+cargo run --bin bevy_zeroverse -- --scene-type procedural_indoor \
+  --indoor-seed 93000 --indoor-human-density 0.85 --num-cameras 2 \
+  --playback-steps 3 --playback-step 0.25 \
+  --human-motion '{"engine":"procedural","fraction":1,"max_actors":6,"frames":160,"locomotion_fraction":0.65}'
+```
+
+The generator samples the cast, floor routes, gestures, cadence and handedness from the room seed. Standing people can look, converse, wave, reach, stretch, sway or bend. Walkers look into upcoming turns, with a sampled lead of 0.24–0.80 seconds. Their supporting foot stays planted through corners and pauses. In gyms, a person can grasp a loose ball with both hands, lift it and return it to the floor. The ball keeps its instance ID throughout.
+
+Standing conversations combine short emphasis beats, palm presentations and two-handed gestures with pauses between them. Greetings vary between a small wrist wave and a broader forearm wave. A reach can extend forward, sideways, higher or lower, with the head turning toward the hand before it extends. The solver fits each stroke to the person's arm lengths and keeps both feet planted. When a nearby stationary person is in view, a speaker or greeter can maintain their sightline toward that person between gestures. The manifest stores the sequence's optional listener and each stroke's timing, lead hand and extent in `fast_human_motion.actors[].gestures`. An archived take without this field uses its original motion.
+
+Walking actors sample step length variation, track width, heel strike, toe-off, shoe clearance and arm swing. They gather their feet before a pause, settle at a height fitted to their leg lengths and accelerate out of it. Steps widen into turns and respect the fitted shoe width. The sole rolls over its actual outline, so different footwear makes contact at different points. The room manifest stores these parameters in `fast_human_motion.actors[].walking_form`. Earlier recipes without that field replay their original gait.
+
+Standing bends and floor reaches shift weight over the planted shoes. A person can hinge at the hips, lower into a squat or combine the two. The reaching hand aims beside its shoe while the other arm balances the movement. Bends stop higher than floor reaches. Each effort samples a leading hand, target height and offset, descent time, hold and recovery. The fitted arm length and stance determine how far the pelvis lowers. Clearance uses the fitted fingers’ extent beyond the hand landmark. These efforts are recorded in `fast_human_motion.actors[].floor_motion`. The existing `prompt_sampling.floor` weight controls their frequency and also permits two-handed pickups near loose balls.
+
+In fast mode, the fitted skin and clothing follow the pelvis, waist and rib cage through their own bone weights. The collarbones follow the chest as the arms move, and the base of the neck follows the upper spine. For a low reach, a person with a narrow standing pose can plant the shoes farther apart. Both soles stay fixed through the descent and recovery. The solver tests the fitted thighs against the clothed rib cage and shortens the reach when the person cannot get closer to the floor. A clearance retry reduces the extent of the same movement. The elbows bend relative to the shoulders and the head turns within a limited range toward the working hand. Long rear locks are fitted to the dressed back when the body is built. Roots follow the scalp and the nape blends into the torso using the same stored weights in procedural and learned playback.
+
+Seated people can nod, glance down at a desk, explain with their hands or indicate to one side. The probabilities depend on whether the person is working, talking or listening. The fitted elbow constrains the reach, and supported palms stay planted. Enabling chair motion lets a seated person travel with a rolling chair.
+
+Mat users can reach overhead, bend sideways, turn the trunk, lower into a chair pose, hinge at the hips or transfer weight between their feet. The last three movements include a hold and recovery, sized to the fitted leg lengths and stance. Both shoes stay planted. The room records the choice in `supported_activities[].mat_flow`.
+
+Cyclists transfer weight through the shoulders in time with the actual crank stroke. The saddle, both grips and the feet on the pedals stay fitted. A short rocking stroke produces a smaller lean. Treadmill walkers swing the arm opposite the advancing foot and flex the fitted elbow, including on inclined belts. The seeded effort affects cadence and upper-body excursion. A rider or walker can look ahead, down or to one side and hold that sightline across strides. The manifest records effort and attention in `supported_activities[].cardio_form`. When an obstacle blocks the upper body, admission retries the fitted station movement and records the motion that cleared.
+
+Each selected chair, mat, bike or treadmill user starts at a seeded point in their movement cycle. Even a single-instant capture samples people mid-gesture or mid-stride. In the room manifest, `supported_activities[].start_cycle` is a fraction in `[0,1)`, and `seated_gesture` identifies the chosen seated action. Person and equipment use the same clock at the first exposure and after a seek. Earlier recipes with no `start_cycle` begin at the fitted pose.
+
+The standard native and WebAssembly builds include this CPU solver. It prepares the fitted skin and checks motion against the furnished scene once. All cameras share the actor mesh evaluated at a given scene time. For a localized gesture, playback reuses stationary vertices and their bounds. GPU JIT capture uses its ordinary render and tensor transport, including fused WGPU and CUDA IPC workers. Set `GenConfig.human_motion` or `CaptureSpec.scene.human_motion` to the same JSON. Request multiple distinct capture instants with `playback_steps` and `playback_step` to observe motion.
+
+- `fraction` and `max_actors` select the cast. `frames` sets the source length (40–1,200 frames at 20 Hz). The default is 160 frames.
+- `locomotion_fraction` sets how often eligible standing actors try a walk. `travel_distance_m` bounds total travel, `sequence_fraction` controls mid-route pauses, and `energetic_fraction` varies stride length and the share of higher-effort cardio participants. Under `prompt_sampling`, the gesture, exercise, dance, floor and idle weights control standing actions.
+- Clearance can shorten a gesture or replace a walk with a standing action. With `strict: true` the generator rejects rooms where a selected person has no admissible movement. The manifest records realized actions, routes, support IDs and pickups in `fast_human_motion` and `supported_activities`. The human motion report lists admitted actor IDs and rejections. RGB, depth, semantics and the 21-landmark pose export use the same playback instant.
+
+## ARDY text-conditioned motion
+
+The ARDY mode uses the registry releases of `burn_ardy`, `burn_llama`,
 `burn_human_inference` and `burn_human_motion` (0.2.0). ARDY and Llama use
 digest-pinned model loaders. The studio UI in the companion Bevy plugin is optional.
 The [batch-fix upgrade review](human_motion_registry_upgrade.md) records the new
@@ -14,11 +53,7 @@ cargo run --features human_motion --bin bevy_zeroverse -- \
   --human-motion '{"fraction":0.7,"max_actors":4,"frames":120,"batch_size":2}'
 ```
 
-Omitting `human_motion` leaves people static. It creates no motion worker,
-Burn device, model download, text encoding, or motion skin preparation. An
-explicit policy with fraction zero and no trajectories also requests no
-inference. Builds without the optional Cargo feature reject an enabled policy
-instead of silently ignoring it. The `Human motion` inspector section exposes
+Outside the dynamic preset, an explicit policy that omits the engine field selects ARDY. Within the preset, specify `"engine":"ardy"` to select it. Authored text prompts and explicit actor waypoints use this engine. A positive ARDY policy requires the optional `human_motion` Cargo feature. A zero fraction with no trajectories requests no inference. The Studio controls expose
 the moving fraction, navigation fraction, actor limit and **ARDY generation
 parameters** in feature-enabled builds: diffusion steps (1–10), clip frames
 (40–1,200 at 20 Hz), history frames (0–160, multiples of four), text and trajectory
@@ -79,8 +114,7 @@ Pauses for gestures keep their scheduled frames. In tight space the planner
 tries shorter trips within the configured interval. An infeasible walk has a reason
 in the motion report. The maximum supported mean travel speed is 1.25 m/s and
 clips cover up to 1,200 frames (60 seconds) at 20 Hz. Longer clips use more
-inference windows and retain more poses for playback. Only actors with admitted
-model clips move during playback. To observe their movement in a dataset,
+inference windows and retain more poses for playback. Actors with admitted ARDY clips and occupied supports can move during playback. To observe their movement in a dataset,
 capture at least two distinct timesteps.
 
 Routes reserve simultaneous occupancy instead of blocking the AABB of an entire

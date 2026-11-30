@@ -32,7 +32,7 @@ pub fn parameters(o: &IndoorObject) -> UtilityProgram {
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::Printer => printer::build(a, o, version),
-        ObjectKind::StorageBox => boxes::build(a, o),
+        ObjectKind::StorageBox => boxes::build(a, o, version),
         ObjectKind::CoatRack => racks::build(a, o, version),
         ObjectKind::Bag => super::bags::build(a, o, version),
         _ => unreachable!(),

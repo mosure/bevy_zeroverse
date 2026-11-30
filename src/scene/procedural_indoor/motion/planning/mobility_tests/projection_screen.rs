@@ -228,7 +228,7 @@ fn projection_screen_clearance_matches_full_geometry_in_furnished_rooms() {
         }
         let measure = |scoped| {
             let start = std::time::Instant::now();
-            let tree = if scoped {
+            let mut tree = if scoped {
                 Tree::for_admission(&scene, &geometry)
             } else {
                 Tree::new(&scene, &geometry)

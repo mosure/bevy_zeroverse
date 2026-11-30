@@ -91,7 +91,7 @@ fn open_containers_have_real_cavities_and_closed_lids_have_seams() {
     for seed in 0..256 {
         let o = metrics(ObjectKind::StorageBox, seed);
         let p = boxes::parameters(&o);
-        let a = build_object(&o);
+        let a = super::super::build_object_at_version(&o, None, 379);
         let hit = top_at(&a, Vec2::ZERO);
         if p.lid == 0. {
             open += 1;
@@ -113,7 +113,10 @@ fn open_containers_have_real_cavities_and_closed_lids_have_seams() {
         let p = bins::parameters(&o);
         bin_modes.insert(p.lid);
         if p.lid_height == 0. {
-            let a = build_object(&o);
+            let mut a = build_object(&o);
+            // Isolate the basket and its liner to probe their contact even through loose contents.
+            a.parts
+                .retain(|(_, label), _| super::super::part_label(label) == "trash_can");
             let x = p.body.x * if p.divider_x >= 0. { -0.20 } else { 0.20 };
             let hit = top_at(&a, Vec2::new(x, 0.));
             let gap = hit - p.floor;
@@ -266,6 +269,16 @@ fn storage_finish_seeds_preserve_geometry_and_semantic_ownership() {
                 && !racks::dressing::garments(&o, &racks::parameters(&o)).is_empty()
             {
                 expected.insert("clothes");
+            }
+            if kind == ObjectKind::TrashCan {
+                for item in bins::parameters(&o).contents {
+                    expected.insert(match item.kind {
+                        bins::DiscardKind::CrushedCan => "drink_container",
+                        bins::DiscardKind::CrumpledPaper | bins::DiscardKind::FoldedPaper => {
+                            "paper"
+                        }
+                    });
+                }
             }
             for assembly in [&a, &b] {
                 let labels: BTreeSet<_> =

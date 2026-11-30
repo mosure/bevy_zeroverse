@@ -1,6 +1,7 @@
 //! Laptops are hinged assemblies with keyboards, bezels, ports and rubber feet.
 use super::super::materials::input_housing::Housing;
 use super::*;
+pub mod exterior;
 pub mod io;
 pub mod lid;
 mod palmrest;
@@ -9,6 +10,7 @@ pub mod speakers;
 pub const LAPTOP_FAMILIES: u32 = 4;
 pub(crate) const CASE_VERSION: u32 = 346;
 const FITTED_CASE: u32 = 1 << 9;
+pub(crate) const FAMILY_MASK: u32 = !(FITTED_CASE | io::FITTED_IO);
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LaptopProgram {
@@ -144,6 +146,8 @@ pub(super) fn laptop(a: &mut Assembly, o: &IndoorObject, version: u32) {
     // Envelope includes the backward lid sweep; base stays fully on its support.
     let tilt = angle - FRAC_PI_2;
     let deck = Deck::fit(o, &program);
+    let enclosure = (version >= exterior::INTRODUCED)
+        .then(|| exterior::Enclosure::fit(o, &program, &stock, deck));
     let screen_height = deck.height;
     let base_depth = deck.depth;
     let hinge_z = deck.rear;
@@ -159,7 +163,8 @@ pub(super) fn laptop(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let mut leaf = Assembly::default();
     let dest = if moving { &mut leaf } else { &mut *a };
     if version >= lid::INTRODUCED {
-        lid::build(dest, o, &program, &stock, deck, lid);
+        let rear = enclosure.map_or(exterior::RearCover::PLAIN, |e| e.rear_cover);
+        lid::build(dest, o, &program, &stock, deck, lid, rear);
     } else {
         legacy_lid(dest, o, &program, &stock, screen_height, lid);
     }
@@ -177,15 +182,21 @@ pub(super) fn laptop(a: &mut Assembly, o: &IndoorObject, version: u32) {
         joint.attachment = Some("contact_laptop_hinge".into());
         a.articulated(leaf, joint);
     }
-    let hinge_label = moving.then(|| format!("{label}#contact_laptop_hinge"));
-    for side in [-1.0, 1.0] {
-        a.part(Surface::Chrome, hinge_label.as_deref().unwrap_or(label))
-            .cylinder(
+    if let Some(e) = enclosure {
+        e.hinge.build(a, o, &stock, hinge, moving);
+    } else {
+        let hinge_label = moving.then(|| format!("{label}#contact_laptop_hinge"));
+        let mesh = a.part(Surface::Chrome, hinge_label.as_deref().unwrap_or(label));
+        for side in [-1., 1.] {
+            mesh.cylinder(
                 0.006,
                 0.037,
                 Transform::from_translation(hinge + Vec3::X * side * width * 0.33)
                     .with_rotation(Quat::from_rotation_z(FRAC_PI_2)),
             );
+        }
+    }
+    for side in [-1., 1.] {
         for end in [0.08, 0.87] {
             a.part(Surface::Rubber, label).cylinder(
                 0.008,

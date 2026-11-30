@@ -62,6 +62,10 @@ pub(super) fn kiosk_defaults(
         };
     }
     config.kiosk = true;
+    set!(
+        dynamic_scene,
+        config.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor
+    );
     set!(num_cameras, 1);
     set!(camera_grid, true);
     set!(hdr, true);

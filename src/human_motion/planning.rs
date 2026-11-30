@@ -371,11 +371,20 @@ fn travel_count(scene_seed: u64, config: &HumanMotionConfig, selected: usize) ->
 /// preparation, so a rejected clip still leaves a valid static person in place.
 pub fn prepare_scene(scene: &mut IndoorManifest, config: &HumanMotionConfig) -> Result<(), String> {
     config.validate()?;
-    if stage_walkers(scene, config) {
+    let staged = match config.engine {
+        super::HumanMotionEngine::Ardy => stage_walkers(scene, config),
+        super::HumanMotionEngine::Procedural => {
+            crate::scene::procedural_indoor::humans::activity::fast::stage(scene, config)
+        }
+    };
+    if staged {
         let cameras = scene.cameras.len();
         scene.cameras.clear();
         scene.sample_cameras(cameras)?;
         crate::scene::procedural_indoor::humans::validate(scene)?;
+    }
+    if config.engine == super::HumanMotionEngine::Procedural {
+        crate::scene::procedural_indoor::humans::activity::fast::select(scene, config);
     }
     Ok(())
 }
@@ -385,11 +394,17 @@ pub fn prepare_scene(scene: &mut IndoorManifest, config: &HumanMotionConfig) -> 
 pub(crate) fn stage_walkers(scene: &mut IndoorManifest, config: &HumanMotionConfig) -> bool {
     let selected = selected_actors(scene, config);
     let count = travel_count(scene.seed, config, selected.len());
-    if count == 0 {
-        return false;
-    }
+    stage_people(scene, config, selected.into_iter().take(count), 128)
+}
+
+pub(crate) fn stage_people(
+    scene: &mut IndoorManifest,
+    config: &HumanMotionConfig,
+    actors: impl IntoIterator<Item = usize>,
+    attempts: usize,
+) -> bool {
     let mut staged = false;
-    for id in selected.into_iter().take(count) {
+    for id in actors {
         let index = scene.humans.iter().position(|h| h.id == id).unwrap();
         let original = scene.humans[index].clone();
         let mut rng = stream(original.seed, 0x5354414745);
@@ -404,19 +419,20 @@ pub(crate) fn stage_walkers(scene: &mut IndoorManifest, config: &HumanMotionConf
         let half = scene.room_size * 0.5;
         let interior = (half.xz() - Vec2::splat(0.65)).max(Vec2::splat(0.01));
         let mut best = None;
-        for attempt in 0..128 {
+        for attempt in 0..attempts {
             let p = if attempt == 0 && original.chair.is_none() {
                 original.position
             } else {
                 let x = rng.random_range(-interior.x..interior.x);
                 let depth = scene.adjoining_space().depth_over(x - 0.65, x + 0.65);
-                let z =
-                    if depth > 1.4 && (original.neighbor || attempt >= 64) && rng.random_bool(0.22)
-                    {
-                        rng.random_range((half.z + 0.65)..(half.z + depth - 0.65))
-                    } else {
-                        rng.random_range(-interior.y..interior.y)
-                    };
+                let z = if depth > 1.4
+                    && (original.neighbor || attempt >= attempts / 2)
+                    && rng.random_bool(0.22)
+                {
+                    rng.random_range((half.z + 0.65)..(half.z + depth - 0.65))
+                } else {
+                    rng.random_range(-interior.y..interior.y)
+                };
                 Vec3::new(x, 0., z)
             };
             if p.y.abs() > 0.002
@@ -548,6 +564,12 @@ pub fn plan(
     config: &HumanMotionConfig,
 ) -> Result<(Vec<MotionPlan>, Vec<MotionRejection>), String> {
     config.validate()?;
+    if config.engine != super::HumanMotionEngine::Ardy {
+        return Err(
+            "procedural motion uses the fitted room manifest; model plans require the ardy engine"
+                .into(),
+        );
+    }
     let half = scene.room_size * 0.5;
     for explicit in &config.trajectories {
         if explicit.waypoints.iter().any(|w| {
@@ -936,6 +958,101 @@ pub fn plan(
         }
     }
     Ok((plans, rejected))
+}
+
+/// Reuse the swept-floor navigation and paced corners without a text request,
+/// autoregressive windows or doorway A*. Every proposal starts at the placed actor.
+pub(crate) fn procedural_route(
+    scene: &IndoorManifest,
+    person: &IndoorHuman,
+    config: &HumanMotionConfig,
+    rng: &mut impl Rng,
+) -> Vec<crate::scene::procedural_indoor::humans::activity::fast::RouteKey> {
+    use crate::scene::procedural_indoor::humans::activity::fast::RouteKey;
+    let boxes = room_obstacles(scene, person.id, None, true);
+    let travel = Travel::new(config, person, &boxes, rng);
+    let height = person.stature + 0.05;
+    if !segment_clear(
+        person.position,
+        person.position,
+        height,
+        travel::WALK_RADIUS,
+        &boxes,
+    ) {
+        return vec![];
+    }
+    for attempt in 0..6 {
+        let Some((mut path, length)) = travel.fast_path(person, &boxes, attempt, rng) else {
+            continue;
+        };
+        if path.windows(2).any(|w| {
+            let n = (w[0].distance(w[1]) / 0.16).ceil().max(1.) as usize;
+            (0..=n).any(|i| {
+                scene
+                    .floor_height(w[0].lerp(w[1], i as f32 / n as f32).xz())
+                    .abs()
+                    > 0.002
+            })
+        }) {
+            continue;
+        }
+        let spare = config
+            .frames
+            .saturating_sub((length * 20. / 1.12).ceil() as usize + 1);
+        let pause = if spare >= 10 && rng.random_bool(config.sequence_fraction.into()) {
+            rng.random_range(10..=spare.min(38))
+        } else {
+            0
+        };
+        if pause > 0 && path.len() == 2 {
+            path.insert(1, path[0].lerp(path[1], rng.random_range(0.35..0.65)));
+        }
+        let Some((mut keys, start)) =
+            travel.timed_waypoints(&path, length, config.frames - pause, rng)
+        else {
+            continue;
+        };
+        if pause > 0 {
+            // Stop well inside the walk; a corner fillet can have short edges.
+            let k = (1..path.len() - 1)
+                .min_by(|&a, &b| {
+                    let mid = (keys[0].frame + keys.last().unwrap().frame) / 2;
+                    keys[a]
+                        .frame
+                        .abs_diff(mid)
+                        .cmp(&keys[b].frame.abs_diff(mid))
+                })
+                .unwrap();
+            for key in &mut keys[k + 1..] {
+                key.frame += pause;
+            }
+            keys.insert(
+                k + 1,
+                Waypoint {
+                    frame: keys[k].frame + pause,
+                    ..keys[k].clone()
+                },
+            );
+        }
+        travel::place_in_take(&mut keys, &mut [], start, config.frames);
+        let mut previous = keys[0].position;
+        let mut distance = 0.;
+        return keys
+            .into_iter()
+            .map(|w| {
+                distance += previous.xz().distance(w.position.xz());
+                previous = w.position;
+                RouteKey {
+                    frame: w.frame,
+                    position: w.position.xz(),
+                    yaw: w.heading.unwrap_or(person.yaw - std::f32::consts::PI)
+                        + std::f32::consts::PI,
+                    distance_m: distance,
+                }
+            })
+            .collect();
+    }
+    vec![]
 }
 
 #[cfg(test)]

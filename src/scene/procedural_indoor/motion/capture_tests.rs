@@ -91,11 +91,21 @@ pub(in crate::scene::procedural_indoor) fn capture(
     timesteps: Vec<f32>,
     modes: Vec<RenderMode>,
 ) -> Sample {
+    capture_from(app, 0., timesteps, modes)
+}
+
+pub(in crate::scene::procedural_indoor) fn capture_from(
+    app: &mut App,
+    start_progress: f32,
+    timesteps: Vec<f32>,
+    modes: Vec<RenderMode>,
+) -> Sample {
     let started = Instant::now();
     app.insert_resource(SamplerState {
         enabled: true,
         regenerate_scene: false,
         frames: 1,
+        start_progress,
         timesteps,
         warmup_frames: 12,
         render_modes: modes,
@@ -122,6 +132,49 @@ pub(in crate::scene::procedural_indoor) fn capture(
         );
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// Compare the interior of one semantic class to independent world-space
+/// triangle hits at the exact exported pixel centers. Errors are in metres.
+pub(in crate::scene::procedural_indoor) fn labeled_depth_errors(
+    view: &crate::sample::View,
+    triangles: &[[Vec3; 3]],
+    label: [f32; 4],
+) -> Vec<f32> {
+    use super::super::envelope::ray_triangle;
+    let k = view.calibration.as_ref().unwrap();
+    let [w, h] = k.image_size.map(|n| n as usize);
+    let world = Mat4::from_cols_array_2d(&view.world_from_view);
+    let dep = bytemuck::cast_slice::<u8, [f32; 4]>(&view.depth);
+    let sem = bytemuck::cast_slice::<u8, [f32; 4]>(&view.semantic);
+    let rgb = bytemuck::cast_slice::<u8, [f32; 4]>(&view.color);
+    let mut errors = Vec::new();
+    for y in (2..h - 2).step_by(5) {
+        for x in (2..w - 2).step_by(5) {
+            let i = y * w + x;
+            if [i, i - 1, i + 1, i - w, i + w]
+                .iter()
+                .any(|&j| sem[j] != label)
+            {
+                continue;
+            }
+            let pixel = [x as f32 + 0.5, y as f32 + 0.5];
+            let dir = world
+                .transform_vector3(Vec3::from_array(k.unproject(pixel, 1.).unwrap()))
+                .normalize();
+            if let Some(dist) = triangles
+                .iter()
+                .filter_map(|&t| ray_triangle(world.w_axis.truncate(), dir, t))
+                .min_by(f32::total_cmp)
+            {
+                assert!(dep[i][0] > 0. && rgb[i].iter().all(|v| v.is_finite()));
+                let read = Vec3::from_array(k.unproject(pixel, dep[i][0]).unwrap()).length();
+                errors.push((read - dist).abs());
+            }
+        }
+    }
+    errors.sort_by(f32::total_cmp);
+    errors
 }
 
 pub(in crate::scene::procedural_indoor) fn save_color_gallery(

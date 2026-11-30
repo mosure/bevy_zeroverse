@@ -142,47 +142,15 @@ impl Sheet {
         })
     }
 
-    /// The frame terminates at the printed insert. No broad backing face sits behind the ink.
     pub(super) fn panel(self, board: &mut Assembly, finish: Surface, label: &str, size: Vec3) {
-        let half = size.truncate() * 0.5;
-        let paper = self.size_m * 0.5;
-        let front = size.z * 0.5;
-        let bevel = (size.z * 0.14).min(self.size_m.min_element() * 0.012);
-        let ring = |center: Vec2, half: Vec2, z: f32| {
-            [
-                Vec2::new(-1., -1.),
-                Vec2::new(1., -1.),
-                Vec2::ONE,
-                Vec2::new(-1., 1.),
-            ]
-            .map(|corner| (center + half * corner).extend(z))
-        };
-        let back = ring(Vec2::ZERO, half, -front);
-        let edge = ring(Vec2::ZERO, half, front - bevel);
-        let rim = ring(Vec2::ZERO, half - bevel, front);
-        let lip = ring(self.center_m, paper + bevel * 0.6, front);
-        let insert = ring(self.center_m, paper, front - bevel);
-        let g = board.part(finish, label);
-        g.metric_quad(back, Vec3::NEG_Z);
-        for (i, outside) in [Vec3::NEG_Y, Vec3::X, Vec3::Y, Vec3::NEG_X]
-            .into_iter()
-            .enumerate()
-        {
-            let j = (i + 1) % 4;
-            for (a, b, normal) in [
-                (back, edge, outside),
-                (edge, rim, Vec3::Z),
-                (rim, lip, Vec3::Z),
-                (lip, insert, Vec3::Z),
-            ] {
-                g.metric_quad([a[i], a[j], b[j], b[i]], normal);
-            }
-        }
-        let label = format!("{label}#finish{}#uv_local", self.edition.slot());
-        board.part(Surface::PrintedPaper, &label).vertex_quad(
-            insert,
-            [Vec3::Z; 4],
-            [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+        super::insert::inset_panel(
+            board,
+            finish,
+            label,
+            size,
+            self.center_m,
+            self.size_m,
+            self.edition.slot(),
         );
     }
 }

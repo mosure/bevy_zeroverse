@@ -89,12 +89,6 @@ impl Napkin {
     }
 
     pub(crate) fn build(&self, a: &mut Assembly, size: Vec3) {
-        let label = match self.weave {
-            LinenWeave::Plain => "towel#finish880#uv_local",
-            LinenWeave::Herringbone => "towel#finish881#uv_local",
-            LinenWeave::AwningStripe => "towel#finish882#uv_local",
-            LinenWeave::BistroCheck => "towel#finish883#uv_local",
-        };
-        self.cloth(a.part(Surface::Fabric, label), size);
+        self.cloth(a.part(Surface::Fabric, self.weave.towel_label()), size);
     }
 }

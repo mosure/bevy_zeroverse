@@ -174,6 +174,21 @@ pub(super) fn aperture_front(
         }
     }
 }
+pub(super) const PULL_RADIUS: f32 = 0.005;
+const PULL_Z: f32 = 0.036;
+
+pub(super) fn bar_half_span(style: u8) -> f32 {
+    if style == 2 {
+        0.033
+    } else {
+        0.055
+    }
+}
+
+pub(super) fn drawer_pitch(o: &IndoorObject, p: &KitchenProgram) -> f32 {
+    let toe = (o.size.y * 0.08).min(0.11);
+    (o.size.y - toe - 0.06) / p.shelves as f32
+}
 pub(super) fn handle(
     a: &mut Assembly,
     tf: Transform,
@@ -225,9 +240,8 @@ pub(super) fn handle(
             ),
         );
     } else {
-        let delta =
-            if horizontal { Vec3::X } else { Vec3::Y } * if style == 2 { 0.033 } else { 0.055 };
-        let c = Vec3::new(x, y, 0.036);
+        let delta = if horizontal { Vec3::X } else { Vec3::Y } * bar_half_span(style);
+        let c = Vec3::new(x, y, PULL_Z);
         pipe(
             a,
             s,
@@ -238,7 +252,7 @@ pub(super) fn handle(
                 tf.transform_point(c + delta),
                 tf.transform_point(c + delta - Vec3::Z * 0.018),
             ],
-            0.005,
+            PULL_RADIUS,
         );
     }
 }
@@ -494,7 +508,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
         }
         let rows = p.shelves;
         for row in 0..rows {
-            let rh = (h - toe - 0.06) / rows as f32;
+            let rh = drawer_pitch(o, p);
             let tf = Transform::from_xyz(0., toe + rh * (row as f32 + 0.5), front + 0.014);
             use super::super::super::motion::{construction as motion, MotionKind};
             let seed = o.seed ^ row as u64 ^ 0x44524157;
@@ -517,14 +531,14 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
                     drawer_tray(a, w - 0.014, rh - 0.006, d, tf, "cabinet");
                     let pull = fronts::top_pull(Vec2::new(w - 0.014, rh - 0.006), p);
                     handle(a, tf, pull.x, pull.y, p, true, "cabinet");
-                    if row + 1 == rows && matches!(p.handles, 0 | 2) && o.seed.is_multiple_of(3) {
-                        let width = if p.handles == 2 { 0.058 } else { 0.095 };
-                        props::hanging_towel(
-                            a,
-                            tf.translation + Vec3::Z * 0.036 + Vec3::Y * pull.y,
-                            width,
-                            rh * 0.80,
-                        );
+                    if row + 1 == rows && supplies::towels::has_drying_towel(o, p) {
+                        let bar = tf.transform_point(Vec3::new(pull.x, pull.y, PULL_Z));
+                        if version >= supplies::towels::VERSION {
+                            supplies::towels::Drape::sample(o, p, rh).build(a, bar, o.size.z * 0.5);
+                        } else {
+                            let width = if p.handles == 2 { 0.058 } else { 0.095 };
+                            props::legacy_hanging_towel(a, bar, width, rh * 0.80);
+                        }
                     }
                 },
             );

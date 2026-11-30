@@ -32,6 +32,7 @@ pub mod display_finish;
 pub(crate) mod drinkware;
 pub(crate) mod drum_stock;
 pub(crate) mod emitters;
+pub(crate) mod entry_mat;
 mod environment;
 pub(crate) mod exterior;
 mod field;

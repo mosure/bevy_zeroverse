@@ -7,16 +7,36 @@ pub(crate) struct Frame {
     pub head: Quat,
 }
 
-fn around(q: Quat, from: Vec3, to: Vec3) -> Mat4 {
+pub(super) fn around(q: Quat, from: Vec3, to: Vec3) -> Mat4 {
     Mat4::from_rotation_translation(q, to - q * from)
 }
 
+#[derive(Clone)]
 pub(crate) struct Clip(pub Vec<Frame>);
 impl Clip {
     pub fn new(a: &SupportedActivity, h: &IndoorHuman, rest: &[Vec3], head: Quat) -> Self {
         let rest: &[Vec3; 21] = rest.try_into().expect("fitted Anny skeleton");
+        let seated = a.seated_gesture.map(|gesture| {
+            (
+                gesture,
+                [5, 9].map(|k| seated::ElbowHinge::fitted(rest[k], rest[k + 1], rest[k + 2])),
+            )
+        });
+        let cardio = a
+            .cardio_form
+            .map(|form| cardio_form::FittedForm::new(form, a.lead, rest));
         let mut frames: Vec<_> = (0..STEPS)
-            .map(|i| frame(a, h, rest, head, TAU * i as f32 / STEPS as f32))
+            .map(|i| {
+                frame(
+                    a,
+                    h,
+                    rest,
+                    head,
+                    TAU * i as f32 / STEPS as f32,
+                    seated.as_ref(),
+                    cardio.as_ref(),
+                )
+            })
             .collect();
         frames.push(frames[0].clone());
         Self(frames)
@@ -25,8 +45,12 @@ impl Clip {
         std::array::from_fn(|i| self.0.iter().any(|f| f.bones[i] != Mat4::IDENTITY))
     }
     pub fn at(&self, phase: f32) -> Frame {
-        let t = (phase / TAU * STEPS as f32).clamp(0., STEPS as f32);
-        let i = (t as usize).min(STEPS - 1);
+        self.normalized(phase / TAU)
+    }
+    pub fn normalized(&self, progress: f32) -> Frame {
+        let last = self.0.len() - 1;
+        let t = progress.clamp(0., 1.) * last as f32;
+        let i = (t as usize).min(last - 1);
         let (a, b) = (&self.0[i], &self.0[i + 1]);
         let f = t - i as f32;
         Frame {
@@ -100,32 +124,50 @@ pub(crate) fn fit_pedals(a: &mut SupportedActivity, h: &IndoorHuman, j: &[Vec3])
     true
 }
 
-fn frame(a: &SupportedActivity, h: &IndoorHuman, j: &[Vec3; 21], head: Quat, p: f32) -> Frame {
+fn frame(
+    a: &SupportedActivity,
+    h: &IndoorHuman,
+    j: &[Vec3; 21],
+    head: Quat,
+    p: f32,
+    seated: Option<&(SeatedGesture, [seated::ElbowHinge; 2])>,
+    cardio: Option<&cardio_form::FittedForm>,
+) -> Frame {
     let mut f = Frame {
         joints: *j,
         bones: [Mat4::IDENTITY; 21],
         head,
     };
+    let pivot = j[4] - head * Vec3::Y * (0.055 * h.stature / 1.75);
     if p == 0. {
+        if let Some(form) = cardio {
+            form.orient_head(&mut f, pivot, Quat::IDENTITY);
+        }
         return f;
     }
     let (s, c) = p.sin_cos();
     let amp = a.amplitude;
-    let gaze = match a.action {
-        SupportedAction::Seated { .. } => 0.31,
-        SupportedAction::Stretch => 0.12,
-        _ => 0.045,
-    };
-    let q = Quat::from_euler(
-        EulerRot::YXZ,
-        a.lead * gaze * s * amp,
-        0.19 * gaze * (2. * p).sin(),
-        0.,
-    );
-    let pivot = j[4] - head * Vec3::Y * (0.055 * h.stature / 1.75);
-    f.bones[4] = around(q, pivot, pivot);
-    f.joints[4] = f.bones[4].transform_point3(j[4]);
-    f.head = q * head;
+    if cardio.is_none() {
+        let gaze = match a.action {
+            SupportedAction::Seated { .. } => 0.31,
+            SupportedAction::Stretch => 0.12,
+            _ => 0.045,
+        };
+        let q = a.seated_gesture.map_or_else(
+            || {
+                Quat::from_euler(
+                    EulerRot::YXZ,
+                    a.lead * gaze * s * amp,
+                    0.19 * gaze * (2. * p).sin(),
+                    0.,
+                )
+            },
+            |gesture| gesture.gaze(s, c, a.lead, amp),
+        );
+        f.bones[4] = around(q, pivot, pivot);
+        f.joints[4] = f.bones[4].transform_point3(j[4]);
+        f.head = q * head;
+    }
     for i in 0..2 {
         let k = 5 + i * 4;
         let side = if i == 0 { -1. } else { 1. };
@@ -133,9 +175,17 @@ fn frame(a: &SupportedActivity, h: &IndoorHuman, j: &[Vec3; 21], head: Quat, p: 
             SupportedAction::Seated { hands } if hands[i] == SeatedHandMotion::Arm => {
                 let strength = if side == a.lead { 1. } else { 0.55 };
                 // Lift a free forearm away from its rest. A supported palm stays planted.
-                (
-                    Quat::from_rotation_z(side * 0.075 * (1. - c) * amp * strength),
-                    Quat::from_rotation_x(0.22 * (1. - c) * amp * strength),
+                seated.map_or_else(
+                    || {
+                        (
+                            Quat::from_rotation_z(side * 0.075 * (1. - c) * amp * strength),
+                            Quat::from_rotation_x(0.22 * (1. - c) * amp * strength),
+                        )
+                    },
+                    |(gesture, hinges)| {
+                        let (shoulder, bend) = gesture.arm(s, c, side, a.lead, amp);
+                        (shoulder, hinges[i].rotation(bend))
+                    },
                 )
             }
             SupportedAction::Stretch => (
@@ -147,7 +197,7 @@ fn frame(a: &SupportedActivity, h: &IndoorHuman, j: &[Vec3; 21], head: Quat, p: 
                 ),
                 Quat::from_rotation_x(-0.10 * (1. - c) * amp),
             ),
-            SupportedAction::BeltWalk => (
+            SupportedAction::BeltWalk if cardio.is_none() => (
                 Quat::from_rotation_x(-side * 0.30 * (1. - c) * amp),
                 Quat::IDENTITY,
             ),
@@ -162,13 +212,20 @@ fn frame(a: &SupportedActivity, h: &IndoorHuman, j: &[Vec3; 21], head: Quat, p: 
                 f.joints[n] = f.bones[k + 1].transform_point3(j[n]);
             }
         }
-        if matches!(a.action,SupportedAction::Seated {hands} if hands[i]==SeatedHandMotion::Wrist) {
+        if matches!(a.action,SupportedAction::Seated {hands} if hands[i] == SeatedHandMotion::Wrist
+            || a.seated_gesture.is_some() && hands[i] == SeatedHandMotion::Arm)
+        {
             // An arm can rest on an armrest while the wrist lifts and waves.
             let tip = (j[k + 3] - j[k + 2]).normalize_or(Vec3::NEG_Z);
             let lift = tip.cross(Vec3::Y).normalize_or(Vec3::X);
-            let q = Quat::from_rotation_y(side * 0.16 * s * amp)
-                * Quat::from_axis_angle(lift, 0.28 * (1. - c) * amp);
-            f.bones[k + 2] = around(q, j[k + 2], j[k + 2]);
+            let q = a.seated_gesture.map_or_else(
+                || {
+                    Quat::from_rotation_y(side * 0.16 * s * amp)
+                        * Quat::from_axis_angle(lift, 0.28 * (1. - c) * amp)
+                },
+                |gesture| gesture.wrist(s, c, side, a.lead, amp, lift),
+            );
+            f.bones[k + 2] = f.bones[k + 1] * around(q, j[k + 2], j[k + 2]);
             f.joints[k + 3] = f.bones[k + 2].transform_point3(j[k + 3]);
         }
         let k = 13 + 4 * i;
@@ -219,14 +276,24 @@ fn frame(a: &SupportedActivity, h: &IndoorHuman, j: &[Vec3; 21], head: Quat, p: 
         f.joints[k + 1] = knee;
         f.joints[k + 2] = foot;
         f.joints[k + 3] = j[k + 3] + (foot - ankle);
-        for n in k..k + 2 {
-            let q = Quat::from_rotation_arc(
-                (j[n + 1] - j[n]).normalize(),
-                (f.joints[n + 1] - f.joints[n]).normalize(),
-            );
-            f.bones[n] = around(q, j[n], f.joints[n]);
-        }
+        align_segments(&mut f, j, k);
         f.bones[k + 2] = Mat4::from_translation(foot - ankle);
     }
+    if let Some(form) = cardio {
+        form.apply(&mut f, j, a, pivot);
+    }
+    if let Some(flow) = a.mat_flow {
+        flow.apply(&mut f, j, a, p, s, c);
+    }
     f
+}
+
+pub(super) fn align_segments(f: &mut Frame, j: &[Vec3; 21], root: usize) {
+    for n in root..root + 2 {
+        let q = Quat::from_rotation_arc(
+            (j[n + 1] - j[n]).normalize(),
+            (f.joints[n + 1] - f.joints[n]).normalize(),
+        );
+        f.bones[n] = around(q, j[n], f.joints[n]);
+    }
 }

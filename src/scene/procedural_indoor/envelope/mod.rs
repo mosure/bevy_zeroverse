@@ -245,12 +245,10 @@ impl IndoorManifest {
                 .map_or(lo.y.abs() < 0.002, |e| e.support_clear(lo, hi))
         };
         (base(lo)
-            && !self.rug_supports.iter().any(|r| {
-                lo.y < r.top - 0.001
-                    && hi.y > r.top + 0.001
-                    && lo.xz().cmplt(r.max).all()
-                    && hi.xz().cmpgt(r.min).all()
-            }))
+            && !self
+                .rug_supports
+                .iter()
+                .any(|r| r.crosses_support_plane(lo, hi)))
             || self.rug_supports.iter().any(|r| {
                 (lo.y - r.top).abs() < 0.001 && r.supports(lo, hi) && base(lo.with_y(r.bottom))
             })

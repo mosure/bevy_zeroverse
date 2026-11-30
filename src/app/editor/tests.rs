@@ -842,6 +842,7 @@ fn first_pointer_frame_over_controls_cannot_start_orbit() {
 fn human_motion_walking_distance_survives_studio_sharing() {
     let mut state = EditorState::new(&BevyZeroverseConfig::default());
     edit(&mut state, "@motion", json!(true)).unwrap();
+    edit(&mut state, "/human_motion/engine", json!("procedural")).unwrap();
     edit(&mut state, "/human_motion/frames", json!(480)).unwrap();
     edit(&mut state, "/human_motion/travel_distance_m/0", json!(12.)).unwrap();
     edit(&mut state, "/human_motion/travel_distance_m/1", json!(18.)).unwrap();
@@ -854,6 +855,11 @@ fn human_motion_walking_distance_survives_studio_sharing() {
     let policy =
         crate::human_motion::HumanMotionConfig::parse(parsed.human_motion.as_deref().unwrap())
             .unwrap();
+    assert_eq!(
+        policy.engine,
+        crate::human_motion::HumanMotionEngine::Procedural
+    );
+    assert!(query.contains("human_motion.engine=procedural"));
     assert_eq!(policy.travel_distance_m, [12., 18.]);
     assert_eq!(policy.frames, 480);
 }
@@ -1502,4 +1508,64 @@ fn preview_aa_status_shows_each_grid_lens_and_its_actual_supersampling() {
         app.world().get::<Text>(label).unwrap().0,
         "Active · SMAA Ultra + lens resolve / TAA + FXAA + 2× SSAA"
     );
+}
+
+#[test]
+fn dynamic_scene_preset_applies_on_regeneration_and_preserves_camera_and_material_controls() {
+    let config = super::super::web_viewer_defaults();
+    let mut state = EditorState::new(&config);
+    let camera = state.draft["indoor_camera"].clone();
+    edit(&mut state, "/indoor_appearance/material_detail", json!(0.7)).unwrap();
+    assert!(edit(&mut state, "/dynamic_scene", json!(true)).unwrap());
+    assert!(state.pending());
+    assert_eq!(state.applied["dynamic_scene"], false);
+    assert_eq!(state.draft["human_motion"]["engine"], "procedural");
+    assert!(
+        state.draft["indoor_motion"]["light_change_fraction"]
+            .as_f64()
+            .unwrap()
+            > 0.
+    );
+    assert_eq!(
+        state.draft["indoor_appearance"]["sensor"]["probability"],
+        0.25
+    );
+    edit(&mut state, "@motion", json!(false)).unwrap();
+    edit(&mut state, "@indoor_motion", json!(false)).unwrap();
+    let partial = state.config().unwrap();
+    assert!(partial.dynamic_scene && partial.effective_human_motion().unwrap().is_none());
+    assert!(partial.effective_indoor_motion().unwrap().is_none());
+    let share = super::super::query::encode(&partial, &state.view);
+    assert!(share.contains("human_motion=false") && share.contains("object_motion=false"));
+    let restored = super::super::query::parse(config, decode_query(&share)).unwrap();
+    assert!(restored.effective_human_motion().unwrap().is_none());
+    assert!(restored.effective_indoor_motion().unwrap().is_none());
+    edit(&mut state, "@motion", json!(true)).unwrap();
+    assert_eq!(state.draft["human_motion"]["engine"], "procedural");
+    edit(&mut state, "/dynamic_scene", json!(false)).unwrap();
+    assert!(state
+        .config()
+        .unwrap()
+        .effective_human_motion()
+        .unwrap()
+        .is_none());
+    assert!(state
+        .config()
+        .unwrap()
+        .effective_indoor_motion()
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        state.draft["indoor_appearance"]["sensor"]["probability"],
+        0.
+    );
+    assert!(
+        (state.draft["indoor_appearance"]["material_detail"]
+            .as_f64()
+            .unwrap()
+            - 0.7)
+            .abs()
+            < 1e-6
+    );
+    assert_eq!(state.draft["indoor_camera"], camera);
 }

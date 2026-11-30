@@ -10,12 +10,38 @@ use bevy::prelude::*;
 
 /// Clearance cut on both side spans around the installed jambs.
 pub(super) const JAMB_CUT: f32 = 0.022;
+pub(super) const PANE_THICKNESS_M: f32 = 0.010;
 
 impl Partition {
+    /// Branches stop at the receiving wall's face. Apply the same cuts to
+    /// plaster, glazing and the fittings mounted on their finished surfaces.
+    pub(crate) fn fitted_to_junctions(&self, partitions: &[Self]) -> Self {
+        let mut fitted = self.clone();
+        for other in partitions {
+            if other.axis == self.axis
+                || self.coordinate < other.start
+                || self.coordinate > other.end
+            {
+                continue;
+            }
+            if (self.start - other.coordinate).abs() < 0.001 {
+                fitted.start += other.thickness * 0.5;
+            }
+            if (self.end - other.coordinate).abs() < 0.001 {
+                fitted.end -= other.thickness * 0.5;
+            }
+        }
+        fitted
+    }
     /// Side walls stop at the construction reveals around the installed jambs.
     pub(crate) fn spans_beside_jambs(&self) -> [(f32, f32); 2] {
         let [(start, left), (right, end)] = self.spans();
         [(start, left - JAMB_CUT), (right + JAMB_CUT, end)]
+    }
+    /// Finished panels run from the jamb reveals to the 6 mm end gaskets.
+    pub(crate) fn panel_spans(&self) -> [(f32, f32); 2] {
+        let [(start, left), (right, end)] = self.spans_beside_jambs();
+        [(start + 0.006, left), (right, end - 0.006)]
     }
 
     pub fn build(&self, height: f32, a: &mut Assembly) {
@@ -50,14 +76,9 @@ impl Partition {
                 0.0,
             );
         }
-        for (index, (mut lo, mut hi)) in self.spans_beside_jambs().into_iter().enumerate() {
+        for (lo, hi) in self.panel_spans() {
             // Window posts must terminate beside the door jamb, not occupy the
             // same volume. A 4.5 mm construction reveal separates their side faces.
-            if index == 0 {
-                lo += 0.006;
-            } else {
-                hi -= 0.006;
-            }
             let length = hi - lo;
             let center = (lo + hi) * 0.5;
             let glazed = self.glazing_height(height);
@@ -84,7 +105,7 @@ impl Partition {
                     self.size(
                         (length - 2. * fw - 0.004).max(0.001),
                         (glazed - fw - 0.004).max(0.001),
-                        0.010,
+                        PANE_THICKNESS_M,
                     ),
                     0.001,
                 );

@@ -298,6 +298,7 @@ fn glyph(ch: u8) -> (u8, &'static [Point]) {
         b'X' => (8, &[(0, 0), (8, 10), LIFT, (8, 0), (0, 10)]),
         b'Y' => (8, &[(0, 0), (4, 5), (8, 0), LIFT, (4, 5), (4, 10)]),
         b'Z' => (7, &[(0, 0), (7, 0), (0, 10), (7, 10)]),
+        b'.' => (4, &[(1, 9), (2, 9), (2, 10), (1, 10), (1, 9)]),
         _ => (4, &[]),
     }
 }
@@ -342,19 +343,53 @@ impl Type {
         };
         let mut pen = origin;
         for ch in line.bytes() {
-            let (width, points) = glyph(ch);
-            for segment in points.windows(2) {
-                if segment.contains(&LIFT) {
-                    continue;
-                }
-                let point = |(x, y): Point| {
-                    (pen + along * (f32::from(x) * self.advance)
-                        + down * (f32::from(y) * self.height))
-                        .to_array()
-                };
-                c.ink_stroke(point(segment[0]), point(segment[1]), self.stroke, ink);
-            }
+            let width = self.stroke_glyph(c, ch, ink, |(x, y)| {
+                pen + along * (f32::from(x) * self.advance) + down * (f32::from(y) * self.height)
+            });
             pen += along * ((f32::from(width) + self.tracking) * self.advance);
+        }
+    }
+
+    fn stroke_glyph(
+        &self,
+        c: &mut Canvas,
+        ch: u8,
+        ink: [u8; 3],
+        point: impl Fn(Point) -> Vec2,
+    ) -> u8 {
+        let (width, points) = glyph(ch);
+        for segment in points.windows(2).filter(|s| !s.contains(&LIFT)) {
+            c.ink_stroke(
+                point(segment[0]).to_array(),
+                point(segment[1]).to_array(),
+                self.stroke,
+                ink,
+            );
+        }
+        width
+    }
+
+    pub(super) fn handwritten(
+        &self,
+        c: &mut Canvas,
+        text: &str,
+        mut pen: Vec2,
+        ink: [u8; 3],
+        r: &mut impl Rng,
+    ) {
+        let lean = r.random_range(0.06..0.29);
+        let slope = r.random_range(-0.038..0.045);
+        for ch in text.bytes() {
+            let baseline = self.height * r.random_range(-0.85..0.85);
+            let cap = self.height * r.random_range(0.89..1.06);
+            let width = self.stroke_glyph(c, ch, ink, |(x, y)| {
+                pen + Vec2::new(
+                    (f32::from(x) + lean * f32::from(10 - y)) * self.advance,
+                    f32::from(y) * cap + baseline,
+                )
+            });
+            let step = (f32::from(width) + self.tracking) * self.advance;
+            pen += Vec2::new(step, step * slope);
         }
     }
 }

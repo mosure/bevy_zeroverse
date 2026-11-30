@@ -343,8 +343,8 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
 }
 
 impl ProgramAssembly {
-    /// The installed net occupies the centreline of its own reserved court.
-    /// Every other object, and every other kind of reservation, uses ordinary clearance.
+    /// The installed net occupies its own playing area. A low mat at the fitted
+    /// hallway entrance can be walked on; equipment and side-door passages stay clear.
     pub(super) fn space_clear_for(
         &self,
         scene: &IndoorManifest,
@@ -354,14 +354,22 @@ impl ProgramAssembly {
     ) -> bool {
         self.reservations.iter().all(|r| {
             !r.overlaps(lo, hi)
+                || (self.activity == IndoorLayout::Hallway
+                    && matches!(
+                        r.role,
+                        ReservationRole::Circulation | ReservationRole::DoorApproach
+                    )
+                    && floor::entry::walkable_at_entry(scene, o, lo, hi))
                 || (r.role == ReservationRole::PlayingArea
                     && self.activity == IndoorLayout::Gymnasium
-                    && self.members.contains(&o.id)
-                    && scene
-                        .program
-                        .as_ref()
-                        .and_then(|p| p.volleyball)
-                        .is_some_and(|c| furnishing::gymnasium::matches_net(o, c)))
+                    && scene.program.as_ref().is_some_and(|p| {
+                        p.volleyball.is_some_and(|c| {
+                            (self.members.contains(&o.id)
+                                && furnishing::gymnasium::matches_net(o, c))
+                                || ((o.id == scene.objects.len() || self.members.contains(&o.id))
+                                    && furnishing::gymnasium::class_mat(p.gym_use, c, o))
+                        })
+                    }))
         })
     }
 }
