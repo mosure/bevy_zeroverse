@@ -122,7 +122,7 @@ and supports Vulkan-to-CUDA transfers on Linux. [GPU tensor API](docs/gpu_jit.md
 | Indoor geometry | Depth in metres, view-space normals and world positions encoded relative to the primary-room bounds |
 | Labels | Semantic classes and their color palette, oriented object boxes and human joints |
 | Correspondence | Optical flow with validity masks and per-pixel co-visibility for rigs of up to 16 cameras |
-| Room schematic | Metric top-down JSON, SVG and PNG with cameras, skeletons and optional prediction overlays |
+| [Room schematic](docs/schematic.md) | Top-down GPU textures for live exposures, with calibrated cameras, moving footprints, skeletons and prediction overlays. JSON, SVG and PNG exports are also available. |
 | O-voxel | Primary-room surfaces and semantics for a single timestep with human and furnishing motion disabled |
 
 Glass is a surface in geometric annotations by default. Use

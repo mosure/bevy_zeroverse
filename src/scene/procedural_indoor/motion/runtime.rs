@@ -128,6 +128,7 @@ impl MorphVertices {
 
 #[derive(Component)]
 pub(crate) struct AnimatedPart {
+    pub(crate) schematic_leaf: Option<(usize, usize)>,
     joint: PlaybackJoint,
     morph: Option<Box<MorphVertices>>,
     last: Option<f32>,
@@ -146,6 +147,9 @@ impl AnimatedPart {
             })
         });
         Self {
+            schematic_leaf: joint
+                .schematic_leaf
+                .filter(|_| joint.parts.first() == Some(key)),
             joint: PlaybackJoint::new(joint),
             morph,
             last: Some(0.),

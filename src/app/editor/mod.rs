@@ -90,9 +90,7 @@ impl Plugin for EditorPlugin {
             .add_systems(
                 PostUpdate,
                 schematic::update
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .after(crate::annotation::pose::compute_human_poses)
-                    .after(crate::scene::procedural_indoor::humans::update_human_poses),
+                    .in_set(crate::annotation::schematic::gpu::SchematicCaptureSystems),
             );
     }
 }

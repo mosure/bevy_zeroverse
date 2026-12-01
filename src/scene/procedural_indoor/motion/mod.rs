@@ -372,6 +372,8 @@ pub(crate) struct Joint {
     pub pivot: Vec3,
     /// Construction-aligned frame used only for tight swept collision bounds.
     pub frame: Transform,
+    /// Installation and leaf represented by the floor-plan polygon.
+    pub schematic_leaf: Option<(usize, usize)>,
     pub cloth_motion: Option<ClothMotion>,
     pub hinged_panel: Option<Box<HingedPanel>>,
     /// Rest bounds of a rigid tray on one straight track, including its load and pull.
@@ -404,6 +406,7 @@ impl Joint {
             interval: [start, r.random_range(0.7..1.0)],
             pivot: Vec3::ZERO,
             frame: Transform::IDENTITY,
+            schematic_leaf: None,
             cloth_motion: None,
             hinged_panel: None,
             slide_bounds: None,
@@ -429,6 +432,7 @@ impl Joint {
             operation_cycle: self.operation_cycle,
             pivot: self.pivot,
             frame: self.frame,
+            schematic_leaf: self.schematic_leaf,
             cloth_motion: self.cloth_motion,
             hinged_panel: self.hinged_panel.clone(),
             slide_bounds: self.slide_bounds.clone(),

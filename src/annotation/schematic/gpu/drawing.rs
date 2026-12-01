@@ -1,13 +1,9 @@
 //! Retained 2D triangle batches; only moving overlays are rebuilt during playback.
 use crate::annotation::schematic::{
-    self as plan, Footprint, FootprintKind, Overlay, RenderOptions, Schematic,
+    self as plan, Footprint, FootprintKind, Overlay, RenderOptions,
 };
 use crate::scene::procedural_indoor::envelope::polygon;
-use bevy::{
-    asset::RenderAssetUsages,
-    mesh::{Indices, PrimitiveTopology},
-    prelude::*,
-};
+use bevy::prelude::*;
 
 pub(super) struct Label {
     pub position: Vec2,
@@ -16,8 +12,8 @@ pub(super) struct Label {
     pub color: Color,
 }
 pub(super) struct Drawing {
-    points: Vec<[f32; 3]>,
-    colors: Vec<[f32; 4]>,
+    pub(super) points: Vec<[f32; 3]>,
+    pub(super) colors: Vec<[f32; 4]>,
     pub labels: Vec<Label>,
     size: Vec2,
 }
@@ -25,7 +21,7 @@ fn color(hex: &str) -> Color {
     Color::Srgba(Srgba::hex(hex).expect("constant schematic color"))
 }
 impl Drawing {
-    fn new(options: &RenderOptions) -> Self {
+    pub(super) fn new(options: &RenderOptions) -> Self {
         Self {
             points: vec![],
             colors: vec![],
@@ -103,7 +99,7 @@ impl Drawing {
             self.label(p, text, size, color);
         }
     }
-    fn footprint(
+    pub(super) fn footprint(
         &mut self,
         f: &Footprint,
         projection: &plan::Projection,
@@ -164,33 +160,18 @@ impl Drawing {
         }
         Ok(())
     }
-    pub fn into_mesh(self) -> Mesh {
-        let n = self.points.len() as u32;
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.points);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors);
-        mesh.insert_indices(Indices::U32((0..n).collect()));
-        mesh
-    }
 }
-pub(super) fn background(
-    plan: &Schematic,
+
+pub(super) fn legend(
+    seed: u64,
     options: &RenderOptions,
+    projection: &plan::Projection,
     predictions: &Overlay,
-) -> Result<Drawing, String> {
-    let projection = plan.projection(options)?;
+) -> Drawing {
     let mut d = Drawing::new(options);
-    for (pred, shapes) in [(false, &plan.footprints), (true, &predictions.footprints)] {
-        for f in shapes {
-            d.footprint(f, &projection, pred, options.labels)?;
-        }
-    }
     d.label(
         Vec2::new(24., 27.),
-        &format!("ROOM {}  /  TOP-DOWN", plan.seed),
+        &format!("ROOM {}  /  TOP-DOWN", seed),
         16.,
         color("203337"),
     );
@@ -219,17 +200,18 @@ pub(super) fn background(
             color("bb297c"),
         );
     }
-    Ok(d)
+    d
 }
 pub(super) fn moving(
-    plan: &Schematic,
+    cameras: &[plan::Camera],
+    poses: &[plan::Pose],
+    projection: &plan::Projection,
     options: &RenderOptions,
     predictions: &Overlay,
 ) -> Result<Drawing, String> {
-    let projection = plan.projection(options)?;
     let project = |p| Vec2::from_array(projection.project(p));
     let mut d = Drawing::new(options);
-    for (pred, poses) in [(false, &plan.poses), (true, &predictions.poses)] {
+    for (pred, poses) in [(false, poses), (true, predictions.poses.as_slice())] {
         for pose in poses {
             if pose.joints.len() != pose.parents.len()
                 || pose.joints.iter().flatten().any(|v| !v.is_finite())
@@ -257,9 +239,9 @@ pub(super) fn moving(
             }
         }
     }
-    for (pred, cameras) in [(false, &plan.cameras), (true, &predictions.cameras)] {
+    for (pred, cameras) in [(false, cameras), (true, predictions.cameras.as_slice())] {
         for (i, camera) in cameras.iter().enumerate() {
-            let gizmo = plan::camera_presentation(camera, &projection, options)?;
+            let gizmo = plan::camera_presentation(camera, projection, options)?;
             let index = crate::camera::gizmo::color_index(&camera.label, i);
             let c = crate::camera::gizmo::color(index);
             let origin = project(gizmo.origin);
@@ -320,7 +302,25 @@ pub(super) fn moving(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::annotation::schematic::Schematic;
     use crate::scene::procedural_indoor::layout::{IndoorLayout, IndoorManifest};
+    fn background(
+        plan: &Schematic,
+        o: &RenderOptions,
+        overlay: &Overlay,
+    ) -> Result<Drawing, String> {
+        let p = plan.projection(o)?;
+        let mut d = legend(plan.seed, o, &p, overlay);
+        for (pred, shapes) in [(false, &plan.footprints), (true, &overlay.footprints)] {
+            for f in shapes {
+                d.footprint(f, &p, pred, o.labels)?;
+            }
+        }
+        Ok(d)
+    }
+    fn moving(plan: &Schematic, o: &RenderOptions, overlay: &Overlay) -> Result<Drawing, String> {
+        super::moving(&plan.cameras, &plan.poses, &plan.projection(o)?, o, overlay)
+    }
     #[test]
     fn live_gizmos_use_the_exported_lens_types_and_prediction_styles() {
         let mut scene =
@@ -443,11 +443,7 @@ mod tests {
                     .unwrap();
             let mut plan = Schematic::from_manifest(&scene, 0.).unwrap();
             let now = std::time::Instant::now();
-            std::hint::black_box(
-                background(&plan, &options, &Overlay::default())
-                    .unwrap()
-                    .into_mesh(),
-            );
+            std::hint::black_box(background(&plan, &options, &Overlay::default()).unwrap());
             let static_ms = now.elapsed().as_secs_f64() * 1000.;
             let mut cpu_ms = 0.;
             let mut mesh_ms = 0.;
@@ -461,11 +457,7 @@ mod tests {
                 std::hint::black_box(plan.rgba(&options, &Overlay::default()).unwrap());
                 cpu_ms += now.elapsed().as_secs_f64() * 1000.;
                 let now = std::time::Instant::now();
-                std::hint::black_box(
-                    moving(&plan, &options, &Overlay::default())
-                        .unwrap()
-                        .into_mesh(),
-                );
+                std::hint::black_box(moving(&plan, &options, &Overlay::default()).unwrap());
                 mesh_ms += now.elapsed().as_secs_f64() * 1000.;
             }
             rows.push(serde_json::json!({"seed":seed,"frames":12,"static_mesh_ms":static_ms,"cpu_svg_frame_ms":cpu_ms/12.,"dynamic_mesh_frame_ms":mesh_ms/12.}));

@@ -232,6 +232,7 @@ pub(super) fn build(d: &DoorInstallation, a: &mut Assembly, frame: bool) {
         build_leaf(&mut part, d, leaf, index, &stock, &labels);
         let mut joint = motion::rigid(MotionKind::Door, seed, pivot, axis, angle, translation);
         joint.frame = leaf.transform;
+        joint.schematic_leaf = Some((d.id, index));
         joint.coupled = matches!(
             p.mechanism,
             DoorMechanism::Revolving | DoorMechanism::Telescoping

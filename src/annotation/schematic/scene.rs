@@ -25,6 +25,13 @@ impl Schematic {
     /// Planned cameras are convenient for CPU-only audits; `Sample::schematic`
     /// replaces them with recorded capture matrices and skeletons.
     pub fn from_manifest(scene: &IndoorManifest, progress: f32) -> Result<Self, String> {
+        Self::with_door_leaves(scene, progress, |_, _, _| {})
+    }
+    pub(super) fn with_door_leaves(
+        scene: &IndoorManifest,
+        progress: f32,
+        mut door_leaf: impl FnMut(usize, usize, usize),
+    ) -> Result<Self, String> {
         if !progress.is_finite() || !(0. ..=1.).contains(&progress) {
             return Err("schematic progress must be in 0..=1".into());
         }
@@ -51,6 +58,7 @@ impl Schematic {
                     .map(|p| (rotation * p).to_array())
                     .collect(),
             });
+            footprints.len() - 1
         };
         let half = scene.room_size * 0.5;
         let floor = scene.envelope.as_ref().map_or_else(
@@ -184,17 +192,18 @@ impl Schematic {
             );
         }
         for door in scene.door_installations() {
-            for leaf in door.leaves() {
+            for (leaf_index, leaf) in door.leaves().into_iter().enumerate() {
                 let points = rectangle(-leaf.size * 0.5, leaf.size * 0.5)
                     .into_iter()
                     .map(|p| leaf.transform.transform_point(p).with_y(0.))
                     .collect();
-                add(
+                let footprint = add(
                     format!("Door {} {:?}", door.id, door.program.mechanism),
                     None,
                     FootprintKind::Door,
                     points,
                 );
+                door_leaf(footprint, door.id, leaf_index);
             }
         }
         // This is a floor plan, not a reflected ceiling plan. Bounding boxes of

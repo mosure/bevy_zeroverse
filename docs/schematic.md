@@ -6,12 +6,37 @@ Choose **View & playback → Viewport → Room schematic** in the native or WebG
 viewer. Editor camera and Capture grid remain available in that selector.
 `?room_schematic=true&scene_type=procedural-indoor` selects it in a shared link;
 the viewer updates the URL when the selection changes. Use the timeline to inspect
-camera and human poses at another trajectory position. The live schematic uses Bevy's GPU 2D renderer on native and WebGPU. Room
-geometry and labels are retained; playback updates a small camera/pose mesh at
-viewer frame rate. It does not rasterize SVGs or upload full images each frame.
-Paused diagrams reuse their meshes. Switching away releases the schematic's
-camera, image, meshes, materials and labels. Dataset SVG/PNG exports keep their
-deterministic CPU renderer and require no GPU initialization.
+camera and human poses at another trajectory position. Studio draws the diagram on its existing
+WGPU device. It retains static room triangles and labels, and updates the moving furniture,
+articulated door leaves, cameras and skeletons when they change. Pausing reuses the last
+drawing. Closing the panel releases its GPU resources. Dataset SVG and PNG exports use
+the deterministic CPU renderer.
+
+## Offscreen GPU consumers
+
+Studio installs `annotation::schematic::gpu::SchematicCapturePlugin` automatically. Add it to a standalone optical Bevy app.
+At an accepted exposure, run a system in `SchematicCaptureSystems` in `PostUpdate`.
+Call `SchematicSource::capture_for(&ready, exposure_id, trajectory_progress)` with
+the current `SceneReadyForCapture` receipt and the progress used by the optical exposure.
+This checks the live room and clock and freezes the pose, calibration and footprint state.
+The readiness receipt qualifies the room's first optical draw. The capture client
+identifies subsequent accepted exposures. For a live preview, `capture(exposure_id)`
+takes a snapshot directly. A closed panel can skip both calls.
+
+Keep one `SchematicRenderer` on the same device and queue as the display. `render` returns
+a persistent RGBA8 sRGB texture and view, its world-to-pixel projection, the root, seed,
+optical generation (when qualified), exposure ID, progress and a submission receipt.
+Sample `frame.view` in a later submission on the same queue. `frame.is_complete()`
+observes completion without blocking. `render_to` accepts a caller-owned texture.
+The next draw to a destination overwrites it. Use different destinations for concurrent
+display and capture, or retain a snapshot and redraw it later. Filter `exposure.cameras`
+to select a camera. Supply an `Overlay` for dashed camera, pose and footprint predictions.
+
+The plan follows rigid furniture, its carried items, hand-carried pickup props and each
+represented architectural door leaf. Operations inside an appliance or cabinet share its
+outer footprint. The room projection stays fixed as objects move. Examples use the public API
+for [headless capture](../examples/offscreen_schematic.rs) and a
+[two-exposure native/WebGPU check](../examples/qualify_schematic.rs).
 
 The diagram shows the primary-room envelope, windows, partitions and openings,
 floor levels, mezzanine/stairs, columns, oriented furniture and prop bounds,
@@ -22,9 +47,9 @@ not indicate measured co-visibility or occlusion. Use the co-visibility annotati
 for that purpose. Plans generated from a manifest alone show person positions;
 captured samples and the viewer show actual skeletons.
 
-Camera labels identify **pinhole** or **fisheye** in both the live schematic and
-SVG/PNG exports. Fisheye markers use a lens ring with a central dot; their label
-also gives the calibrated angular-domain diameter (for example, `fisheye 200°`).
+Compact camera markers show the capture ID. A lens ring with a central dot identifies
+a fisheye. Set `RenderOptions::camera_frustums` to draw the full calibrated outlines
+and lens captions, including the fisheye angular-domain diameter (for example, `fisheye 200°`).
 This is not a pinhole horizontal/vertical FOV. Circular, full-frame and elliptical
 sensors use their actual calibration and valid rays for the curved display hull,
 including rays behind the camera for domains above 180°. Ceiling-facing optical
