@@ -53,13 +53,95 @@ fn viewer_launch_defaults_and_kiosk_share_the_same_policy_on_both_platforms() {
         assert_eq!(config.num_cameras, 1);
         assert_eq!(config.regenerate_ms, 30_000);
         assert_eq!(config.playback_mode, PlaybackMode::Smoothstep);
-        assert_eq!(config.playback_speed, 1. / 30.);
+        assert_eq!(config.playback_speed, 0.125);
         let camera = policy(&config);
         assert_eq!(camera.motion_fraction, 1.);
         assert_eq!(camera.path_length_min, 2.);
         assert_eq!(camera.roll.support_degrees(), 10.);
         assert_eq!(camera.roll.wide_probability, 0.);
         assert_eq!(camera.lenses.unwrap().circular_probability, 0.);
+    }
+}
+
+#[test]
+fn dynamic_kiosk_clock_retraces_in_sixteen_seconds_at_the_same_room_interval() {
+    use crate::app::{
+        settings, Playback, RenderMode, ZeroverseSceneSettings, ZeroverseSemanticRoomSettings,
+    };
+    use crate::scene::{RegenerateSceneEvent, SceneLoadedEvent};
+    use bevy::prelude::*;
+    use std::time::Duration;
+
+    let config = url(&[("kiosk", "")]).unwrap();
+    assert_eq!(config.regenerate_ms, 30_000);
+    let mut app = App::new();
+    app.insert_resource(config)
+        .init_resource::<Playback>()
+        .init_resource::<Time>()
+        .init_resource::<RenderMode>()
+        .init_resource::<ZeroverseSceneSettings>()
+        .init_resource::<ZeroverseSemanticRoomSettings>()
+        .add_message::<RegenerateSceneEvent>()
+        .add_message::<SceneLoadedEvent>()
+        .add_systems(First, settings::synchronize)
+        .add_systems(Update, crate::camera::update_camera_trajectory);
+    for position in [0.15625, 0.5, 0.84375, 1., 0.84375, 0.5, 0.15625, 0.] {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs(2));
+        app.update();
+        assert_eq!(
+            app.world().resource::<Playback>().trajectory_progress(),
+            position
+        );
+    }
+}
+
+#[test]
+fn kiosk_timeline_uses_the_selected_preset_and_round_trips_speed_overrides() {
+    fn pairs(query: &str) -> Vec<(&str, &str)> {
+        query
+            .split('&')
+            .map(|p| p.split_once('=').unwrap_or((p, "")))
+            .collect()
+    }
+
+    for (input, expected) in [
+        ("kiosk&dynamic_scene=false", 1. / 30.),
+        ("kiosk&scene_type=object", 1. / 30.),
+        ("dynamic_scene=true", 0.2),
+        ("regenerate_ms=45000&kiosk", 0.125),
+        ("playback_speed=0&kiosk", 0.),
+        ("kiosk&playback_speed=0.033333335", 1. / 30.),
+        ("kiosk&dynamic_scene=false&playback_speed=0.125", 0.125),
+    ] {
+        let config = url(&pairs(input)).unwrap();
+        assert_eq!(config.playback_speed, expected, "{input}");
+        let encoded = query::encode(&config, &view(&config));
+        assert_eq!(
+            encoded.contains("playback_speed="),
+            input.contains("playback_speed="),
+            "{encoded}"
+        );
+        let restored = url(&pairs(&encoded)).unwrap();
+        assert_eq!(restored.playback_speed, config.playback_speed);
+        assert_eq!(restored.dynamic_scene, config.dynamic_scene);
+        assert_eq!(restored.regenerate_ms, config.regenerate_ms);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut args = vec!["bevy_zeroverse".to_owned()];
+            for (name, value) in pairs(input) {
+                let flag = format!("--{}", name.replace('_', "-"));
+                args.push(if value.is_empty() {
+                    flag
+                } else {
+                    format!("{flag}={value}")
+                });
+            }
+            let native = parse_cli(args).unwrap();
+            assert_eq!(native.playback_speed, expected);
+            assert_eq!(native.dynamic_scene, config.dynamic_scene);
+        }
     }
 }
 

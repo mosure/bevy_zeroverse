@@ -81,6 +81,9 @@ pub fn parse(
         Some("false") | None => defaults,
         Some(_) => return Err("kiosk must be true or false".into()),
     };
+    let uses_kiosk_speed = defaults.kiosk
+        && defaults.playback_speed
+            == super::presentation::kiosk_playback_speed(defaults.dynamic_scene);
     if let Some(flag) = old.remove("dynamic_scene") {
         defaults.dynamic_scene = match flag.as_str() {
             "" | "true" => true,
@@ -92,10 +95,14 @@ pub fn parse(
             ZeroverseSceneType::from_str(v, true)
                 .ok()
                 .or_else(|| serde_json::from_value(json!(v)).ok())
+                .or_else(|| serde_json::from_str(v).ok())
                 .is_some_and(|scene| scene != ZeroverseSceneType::ProceduralIndoor)
         })
     {
         defaults.dynamic_scene = false;
+    }
+    if uses_kiosk_speed {
+        defaults.playback_speed = super::presentation::kiosk_playback_speed(defaults.dynamic_scene);
     }
     for name in ["human_motion", "indoor_motion"] {
         if let Some(value) = old
@@ -220,14 +227,12 @@ fn set(value: &mut Value, keys: &[&str], path: &str, replacement: Value) -> Resu
 /// arrays/objects need two-character markers, never an encoded JSON document.
 pub fn encode(config: &BevyZeroverseConfig, view: &super::view_state::ViewState) -> String {
     let mut current = expand(config);
-    let base = super::web_viewer_defaults();
-    let mut base = if config.kiosk {
-        super::presentation::kiosk_defaults(base, |_| true)
-    } else {
-        base
-    };
-    let default_dynamic = base.dynamic_scene;
+    let mut base = super::web_viewer_defaults();
+    let default_dynamic = config.kiosk && config.scene_type == ZeroverseSceneType::ProceduralIndoor;
     base.dynamic_scene = config.dynamic_scene;
+    if config.kiosk {
+        base = super::presentation::kiosk_defaults(base, |key| key != "dynamic_scene");
+    }
     let mut defaults = expand(&base);
     defaults["dynamic_scene"] = json!(default_dynamic);
     // Keep the preset in the URL and encode only edits relative to it.

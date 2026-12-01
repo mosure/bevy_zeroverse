@@ -1511,6 +1511,24 @@ fn preview_aa_status_shows_each_grid_lens_and_its_actual_supersampling() {
 }
 
 #[test]
+fn toggling_kiosk_dynamics_updates_only_the_preset_timeline_speed() {
+    let config = super::super::query::parse(
+        super::super::web_viewer_defaults(),
+        [("kiosk".into(), "".into())],
+    )
+    .unwrap();
+    let mut state = EditorState::new(&config);
+    edit(&mut state, "/dynamic_scene", json!(false)).unwrap();
+    assert_eq!(state.applied["playback_speed"], json!(0.125));
+    assert_eq!(state.config().unwrap().playback_speed, 1. / 30.);
+    edit(&mut state, "/dynamic_scene", json!(true)).unwrap();
+    assert_eq!(state.config().unwrap().playback_speed, 0.125);
+    edit(&mut state, "/playback_speed", json!(0.4)).unwrap();
+    edit(&mut state, "/dynamic_scene", json!(false)).unwrap();
+    assert_eq!(state.config().unwrap().playback_speed, 0.4);
+}
+
+#[test]
 fn dynamic_scene_preset_applies_on_regeneration_and_preserves_camera_and_material_controls() {
     let config = super::super::web_viewer_defaults();
     let mut state = EditorState::new(&config);

@@ -26,6 +26,16 @@ pub fn run_native_viewer() -> bevy::app::AppExit {
 
 const SCENE_SECONDS: u32 = 30;
 
+pub(super) fn kiosk_playback_speed(dynamic_scene: bool) -> f32 {
+    // The default human clip has 160 frames at 20 Hz. Furniture and cameras
+    // follow the same eased leg, independently of the room transition timer.
+    if dynamic_scene {
+        1. / 8.
+    } else {
+        1. / SCENE_SECONDS as f32
+    }
+}
+
 pub(super) fn default_view(kiosk: bool) -> ViewState {
     ViewState {
         viewport_only: kiosk,
@@ -73,7 +83,7 @@ pub(super) fn kiosk_defaults(
     set!(fullscreen, true);
     set!(regenerate_ms, SCENE_SECONDS * 1000);
     set!(playback_mode, PlaybackMode::Smoothstep);
-    set!(playback_speed, 1. / SCENE_SECONDS as f32);
+    set!(playback_speed, kiosk_playback_speed(config.dynamic_scene));
     set!(
         viewer_state,
         Some(serde_json::to_string(&default_view(true)).expect("serializable kiosk view"))

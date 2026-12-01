@@ -11,6 +11,7 @@ pub(super) mod shell;
 #[cfg(test)]
 mod tests;
 mod widgets;
+use super::presentation::kiosk_playback_speed;
 use super::*;
 use bevy::{
     feathers::{dark_theme::create_dark_theme, theme::UiTheme, FeathersPlugins},
@@ -329,6 +330,11 @@ fn edit(state: &mut EditorState, path: &str, mut v: Value) -> Result<bool, Strin
         "/dynamic_scene" => {
             let enabled = v.as_bool().ok_or("Expected true or false")?;
             if state.draft["dynamic_scene"] != v {
+                if state.draft["kiosk"] == true
+                    && state.draft["playback_speed"] == json!(kiosk_playback_speed(!enabled))
+                {
+                    state.draft["playback_speed"] = json!(kiosk_playback_speed(enabled));
+                }
                 // Switching presets changes these groups together. Preserve independent
                 // appearance controls and explicit engines when enabling the dynamic preset.
                 let mut appearance = state.draft["indoor_appearance"].clone();
