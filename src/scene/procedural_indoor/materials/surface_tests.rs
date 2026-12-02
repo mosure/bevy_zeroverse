@@ -623,6 +623,82 @@ fn wardrobe_reuses_bounded_structure_maps_with_independent_tint() {
 }
 
 #[test]
+fn garments_keep_opaque_geometry_and_resolvable_maps_for_every_outfit() {
+    use super::super::{
+        humans::{self, HumanOutfit::*, HumanSurface},
+        layout::IndoorLayout,
+        preparation::SceneGeometry,
+    };
+    let mut scene =
+        IndoorManifest::generate_with_humans(44, IndoorLayout::Coworking, 0.65, 0, 1.).unwrap();
+    let template = scene.humans.first().expect("populated office").clone();
+    scene.humans = [Shirt, Knitwear, Blazer, Tee, Polo, Cardigan]
+        .into_iter()
+        .enumerate()
+        .map(|(i, outfit)| {
+            let mut h = template.clone();
+            h.id = i;
+            h.seed = h.seed.wrapping_add(i as u64);
+            h.outfit = outfit;
+            h
+        })
+        .collect();
+    let selection = SceneGeometry {
+        architecture: default(),
+        objects: vec![],
+        humans: vec![],
+    }
+    .material_selection(&scene);
+    let actors: Vec<_> = scene.humans.iter().map(humans::build_human).collect();
+    for gpu in [false, true] {
+        let (mut images, mut materials) = (Assets::default(), Assets::default());
+        let bank = IndoorMaterials::build_with_selection(
+            &scene,
+            super::super::IndoorQuality::Auto,
+            &mut images,
+            &mut materials,
+            Some(&selection),
+            gpu,
+        );
+        for (person, body) in scene.humans.iter().zip(&actors) {
+            for surface in [
+                HumanSurface::Top,
+                HumanSurface::Trousers,
+                HumanSurface::Shirt,
+                HumanSurface::Seam,
+            ] {
+                let Some(g) = body.parts.get(&surface) else {
+                    assert!(!matches!(
+                        surface,
+                        HumanSurface::Top | HumanSurface::Trousers
+                    ));
+                    continue;
+                };
+                assert!(!g.indices.is_empty());
+                assert!(g.positions.iter().flatten().all(|x| x.is_finite()));
+                let m = humans::person_material(person, surface, &bank, &materials);
+                assert_eq!(
+                    (m.alpha_mode, m.base_color.alpha(), m.specular_transmission),
+                    (AlphaMode::Opaque, 1., 0.)
+                );
+                for handle in [
+                    m.base_color_texture,
+                    m.normal_map_texture,
+                    m.metallic_roughness_texture,
+                    m.occlusion_texture,
+                ] {
+                    assert!(
+                        images.contains(handle.unwrap().id()),
+                        "{:?} {surface:?}, gpu={gpu}",
+                        person.outfit
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn hard_surface_maps_vary_normals_and_roughness_without_losing_metalness() {
     let recipes = program::sample(81);
     for surface in [

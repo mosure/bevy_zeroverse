@@ -6,7 +6,7 @@ Scene Studio uses the same validated policies as native generation and the brows
 | --- | --- |
 | Scene | Room program, furnishing density, table belongings, seed, regeneration |
 | Cameras | Multi-view placement, baseline, lens distributions, ceiling rigs, trajectories |
-| Materials & light | Surface and lighting seeds, exposure, PBR detail, render quality |
+| Appearance | Materials, lighting, camera augmentation distributions and render quality |
 | People & motion | People population, human trajectories, articulated furniture and portable-item motion |
 | View & playback | Editor/grid/schematic, annotations, overlays, timeline |
 | Capture & tools | Image dimensions and timesteps, O-voxel, complete policy import, qualification evidence |
@@ -25,7 +25,9 @@ Use `--hdr --tonemapping auto` or `?hdr=true&tonemapping=agx`. The Studio report
 
 **Next scene interval** is the minimum time each room stays on screen. Studio prepares one successor during playback. A rejected seed or a room that spends 60 seconds in preparation, uploads and material baking is skipped. A ready room can wait for any configured display interval. The console records the attempted seed and the phase of a timeout. The browser URL follows the displayed room. Setting the interval to zero cancels the pending automatic transition.
 
-The kiosk preset (`--kiosk` or `?kiosk`) presents one RGB camera fullscreen, requests HDR and TAA, and keeps each room on screen for at least 30 seconds. Its camera follows a smoothstep trajectory with a 2 m minimum path length and up to 10° of roll in either direction. It samples pinhole and full-frame fisheye lenses. Kiosk also enables **Scene → Dynamic scene**. The preset animates people with the procedural CPU solver and enables moving furniture, screen changes and changing lights. Each eligible RGB camera has a 25% chance of sensor effects. Tune motion under **People** and sensor effects under **Appearance**. The capture request still controls which cameras may receive artifacts at each instant.
+The kiosk preset (`--kiosk` or `?kiosk`) presents one RGB camera fullscreen, requests HDR and TAA, and keeps each room on screen for at least 30 seconds. Its camera follows a smoothstep trajectory with a 2 m minimum path length and up to 10° of roll in either direction. It samples pinhole and full-frame fisheye lenses. Kiosk also enables **Scene → Dynamic scene**. The preset animates people with the procedural CPU solver and enables moving furniture, screen changes and changing lights. On average, 5% of cameras use depth-of-field blur, 20% use frame-wide blur and 75% capture clean RGB. Adjust **Affected cameras** and **Depth-of-field share** under **Appearance → Capture-camera optics**. Tune motion under **People** and sensor effects under **Appearance**. The capture request still controls which cameras may receive artifacts at each instant.
+
+**Appearance → Capture-camera optics** previews the expected camera mix as you edit. Open **Frame-wide blur**, **Lens smudges**, **Highlight flare** or **Sensor noise** to change that effect’s probability and strength distribution. **Depth of field & bokeh** has separate focus and aperture distributions, plus an optional physical sensor-size range. The histograms follow the draft. **Apply** uses it for the room, and shared URLs carry the edited values.
 
 In a dynamic kiosk room, people, furnishings and the camera share an eight-second Smoothstep leg (16 seconds out and back). A static kiosk takes 30 seconds per leg. Set **View & playback → Timeline & playback → Playback speed** to change the pace. For example, `--kiosk --playback-speed 0.1` or `?kiosk&playback_speed=0.1` gives a ten-second leg.
 
@@ -68,7 +70,7 @@ The GPU averages RGB samples. Geometry and class labels use the final pixel-cent
 Each page starts with its primary controls open. Click a group header to expand or collapse it, use **Jump to group…** to open and scroll directly to a topic, or use **Expand all / Collapse all** to browse the whole page. Headers show the number of controls inside. Switching pages remembers each page's scroll position. Group visibility is retained in shared URLs; opening, closing or navigating groups does not apply pending settings or regenerate the scene.
 
 - **Cameras:** placement and baseline; perspective lenses; fisheye FOV; fisheye sensor shape and distortion; optical-center variation; trajectories and timing; advanced visibility, spacing and overlap sampling. Ceiling mounting exposes its own clearance controls and hides inapplicable travel controls.
-- **Materials & light:** surfaces, lighting and exposure, and rendering quality are separate groups.
+- **Appearance** groups materials, lighting, RGB augmentation, optical distributions and rendering quality.
 - **People & motion:** population, human trajectories, model quality, behavior sampling and custom trajectories are separate from furnishing selection, travel limits and fan speed. Model controls appear only when supported and enabled.
 - **View & playback:** viewport and annotation selection, depth and glass, overlays, playback, editor navigation, optical flow and the co-visibility legend. Schematic mode hides controls that cannot affect its drawing.
 - **Capture & tools:** capture resolution and timesteps come first; voxel export, full configuration, detailed policy JSON and qualification evidence are collapsed until needed.

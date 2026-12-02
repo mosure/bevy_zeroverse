@@ -38,6 +38,9 @@ pub struct LensCamera {
     pub(super) completed: Arc<AtomicU64>,
 }
 impl LensCamera {
+    pub(crate) fn face_scale(&self) -> f32 {
+        self.face_scale
+    }
     /// Source rectangles in the original guarded square face raster. Useful
     /// for diagnostics; these are not dataset intrinsics or camera indices.
     pub fn face_regions(&self) -> &[URect; 6] {
@@ -124,6 +127,7 @@ fn setup(
             &RenderTarget,
             Option<&crate::render::ssaa::SsaaCamera>,
             Has<bevy::render::view::NoIndirectDrawing>,
+            Option<&crate::render::sensor::CameraSensorProfile>,
         ),
         (
             With<Camera>,
@@ -134,7 +138,7 @@ fn setup(
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
     policy: Option<Res<super::super::CaptureDrawPolicy>>,
 ) {
-    for (entity, camera, projection, target, ssaa, direct) in &cameras {
+    for (entity, camera, projection, target, ssaa, direct, optics) in &cameras {
         let Some(sensor) = camera.fisheye else {
             continue;
         };
@@ -254,7 +258,7 @@ fn setup(
                 (
                     LensFace { owner: entity },
                     ChildOf(entity),
-                    Camera3d::default(),
+                    crate::render::sensor::CameraSensorProfile::optical_camera(optics),
                 ),
                 Camera::default(),
                 RenderTarget::Image(ImageRenderTarget::from(faces[i].clone())),

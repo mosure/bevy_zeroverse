@@ -417,3 +417,5 @@ fn occupied_caster_carries_one_fitted_rider_and_reserves_their_headroom() {
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
 mod sampling;
+#[cfg(not(target_arch = "wasm32"))]
+mod visibility;

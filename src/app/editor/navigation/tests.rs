@@ -146,6 +146,7 @@ fn control_catalog_has_unique_groups_and_task_specific_ownership() {
     }
     if cfg!(feature = "human_motion") {
         state.view.page = Page::People;
+        edit(&mut state, "/human_motion/engine", json!("ardy")).unwrap();
         assert_eq!(
             group_for(&groups(&state), "/human_motion/diffusion_steps"),
             "people.model"

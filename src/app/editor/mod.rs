@@ -156,6 +156,9 @@ fn scene_loaded(
 }
 pub fn value(state: &EditorState, path: &str) -> Value {
     match path {
+        "@custom_sensor_size" => json!(state.draft["indoor_appearance"]["sensor"]
+            ["depth_of_field"]["sensor_short_edge_mm"]
+            .is_array()),
         "@ceiling_mount" => json!(!state.draft["indoor_camera"]["ceiling_mount"].is_null()),
         "@capacity_receipt" => json!(state.capacity_receipt),
         "@config" => state.draft.clone(),
@@ -239,6 +242,19 @@ fn edit(state: &mut EditorState, path: &str, mut v: Value) -> Result<bool, Strin
     let mut rebuild = false;
     state.error = None;
     match path {
+        "@custom_sensor_size" => {
+            let enabled = v.as_bool().ok_or("Expected a checkbox value")?;
+            let size = &mut state.draft["indoor_appearance"]["sensor"]["depth_of_field"]
+                ["sensor_short_edge_mm"];
+            if enabled != size.is_array() {
+                *size = if enabled {
+                    json!([24., 24.])
+                } else {
+                    Value::Null
+                };
+                rebuild = true;
+            }
+        }
         "@capacity_receipt" => {
             let receipt: Option<bevy_zeroverse_capture::capacity::CapacityReceipt> =
                 serde_json::from_value(v).map_err(|e| e.to_string())?;
@@ -776,7 +792,6 @@ pub(super) fn update(world: &mut World) {
     if !world.contains_resource::<shell::Shell>() || rebuild {
         rebuild = true;
         shell::build(world, &state);
-        distribution_preview::synchronize(world, &state);
         state.revision += 1;
     }
     if dirty || rebuild {

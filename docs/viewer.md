@@ -8,7 +8,7 @@ View → Capture grid reserves the same viewport for dataset cameras.
 - **Cameras:** view count, spatial baseline, proxy overlap constraints, continuous
   lens bias/spread with a live PDF preview, moving-camera percentage, handheld /
   room-exploration presets, metric increments and duration.
-- **Materials & light:** independent material / lighting seeds, relief, dimming,
+- **Appearance:** RGB augmentation distributions, independent material / lighting seeds, relief, dimming,
   exposure and platform quality. Auto retains all platform-supported effects.
 - **People & motion:** population, ARDY sampling, diffusion, guidance, batching,
   prompt-family weights and exact custom actor trajectories.
@@ -59,7 +59,7 @@ intrinsic proposal PDF continuously, independently of baseline. Neither guarante
 particular measured pixel overlap. Collision checks and placement constraints
 remain active for all presets.
 
-**Materials & light → Capture supersampling (SSAA)** controls the dataset camera
+**Capture & tools → Capture & export → Capture supersampling (SSAA)** controls the dataset camera
 grid. Apply rebuilds its targets; the editor camera is unaffected. Factor 2 uses
 four samples per final RGB pixel, factor 3 uses nine, and factor 4 uses sixteen.
 **Auto** (`ssaa_factor=0`) selects 2× below 1280×720 pixels and 1× at larger sizes.

@@ -7,11 +7,9 @@ use super::{
 use crate::{
     app::{BevyZeroverseConfig, OvoxelMode},
     camera::Playback,
-    ovoxel::OvoxelTracked,
-    render::semantic::SemanticLabel,
     scene::{
         procedural_indoor::{
-            humans::{IndoorHumanInstance, IndoorHumanSurface},
+            humans::{HumanSurface, IndoorHumanInstance, IndoorHumanSurface},
             layout::IndoorManifest,
         },
         ZeroverseSceneRoot,
@@ -96,6 +94,7 @@ struct Shared {
 struct Outcome {
     actors: Vec<PreparedActor>,
     rejected: Vec<MotionRejection>,
+    strict: bool,
 }
 struct Job {
     scene: IndoorManifest,
@@ -251,17 +250,27 @@ fn manage(world: &mut World) {
     if let Some((epoch, result)) = result {
         if epoch == world.resource::<Runtime>().epoch.load(Ordering::Relaxed) && key.is_some() {
             match result {
-                Ok(outcome) => {
+                Ok(mut outcome) => {
                     for actor in outcome.actors {
-                        world
-                            .resource_mut::<HumanMotionReport>()
-                            .accepted
-                            .push(actor.plan.clone());
-                        world
-                            .resource_mut::<HumanMotionClips>()
-                            .0
-                            .push((actor.plan.actor_id, actor.clip.clone()));
-                        install_actor(world, actor);
+                        let actor_id = actor.plan.actor_id;
+                        match install_actor(world, actor) {
+                            Ok((plan, clip)) => {
+                                world
+                                    .resource_mut::<HumanMotionReport>()
+                                    .accepted
+                                    .push(plan);
+                                world
+                                    .resource_mut::<HumanMotionClips>()
+                                    .0
+                                    .push((actor_id, clip));
+                            }
+                            Err(reason) => {
+                                if outcome.strict {
+                                    fail(world, format!("actor {actor_id} rejected: {reason}"));
+                                }
+                                outcome.rejected.push(MotionRejection { actor_id, reason });
+                            }
+                        }
                     }
                     world
                         .resource_mut::<HumanMotionReport>()
@@ -274,9 +283,10 @@ fn manage(world: &mut World) {
                 }
             }
             let state = shared.lock().unwrap();
+            let failed = world.resource::<Runtime>().own_failure.is_some();
             let mut report = world.resource_mut::<HumanMotionReport>();
             report.pending = false;
-            report.stage = "Ready".into();
+            report.stage = if failed { "Rejected" } else { "Ready" }.into();
             report.model_loads = state.loads;
             report.generated_batches = state.batches;
             report.embedding_hits = state.hits;
@@ -404,6 +414,7 @@ async fn run_job(
     let mut outcome = Outcome {
         actors: Vec::new(),
         rejected: Vec::new(),
+        strict: job.config.strict,
     };
     let mut remaining = job.plans.clone();
     for attempt in 0..job.config.max_attempts {
@@ -525,30 +536,48 @@ pub(crate) struct MotionPart {
     skinned: SkinnedMesh,
 }
 
-fn install_actor(world: &mut World, actor: PreparedActor) {
+fn install_actor(
+    world: &mut World,
+    actor: PreparedActor,
+) -> Result<(MotionPlan, MotionClip), String> {
     let Some(root) = world
         .query::<(Entity, &IndoorHumanInstance)>()
         .iter(world)
         .find(|(_, h)| h.id == actor.plan.actor_id)
         .map(|(e, _)| e)
     else {
-        return;
+        return Err("actor is no longer in the room".into());
     };
-    let children: Vec<_> = world
+    // Annotation views park the RGB material and temporarily bind a different
+    // material type. Swap geometry on the existing surface so both bindings,
+    // draw order, visibility and any consumer components survive the handoff.
+    let mut surfaces: std::collections::BTreeMap<_, _> = world
         .get::<Children>(root)
-        .map(|c| c.iter().collect())
-        .unwrap_or_default();
-    let mut materials = std::collections::BTreeMap::new();
-    for &child in &children {
-        if let (Some(surface), Some(material)) = (
-            world.get::<IndoorHumanSurface>(child),
-            world.get::<MeshMaterial3d<StandardMaterial>>(child),
+        .into_iter()
+        .flat_map(|c| c.iter())
+        .filter_map(|id| world.get::<IndoorHumanSurface>(id).map(|s| (s.0, id)))
+        .collect();
+    // Keep the intact static actor if the handoff would leave a hole in the
+    // body. Optional pose-specific details can differ between the two meshes.
+    for surface in [
+        HumanSurface::Skin,
+        HumanSurface::Top,
+        HumanSurface::Shirt,
+        HumanSurface::Trousers,
+    ] {
+        match (
+            surfaces.contains_key(&surface),
+            actor.parts.contains_key(&surface),
         ) {
-            materials.insert(surface.0, material.0.clone());
+            (false, true) => return Err(format!("fitted person has no {surface:?} surface")),
+            (true, false) => return Err(format!("motion clip has no fitted {surface:?} surface")),
+            _ => {}
         }
     }
-    for child in children {
-        world.despawn(child);
+    if let Some(previous) = world.entity_mut(root).take::<Actor>() {
+        for joint in previous.bones {
+            world.despawn(joint);
+        }
     }
     let inverse_bind = world
         .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
@@ -562,7 +591,7 @@ fn install_actor(world: &mut World, actor: PreparedActor) {
         .collect();
     let mut parts = Vec::new();
     for (surface, (geometry, mut skin)) in actor.parts {
-        let Some(material) = materials.get(&surface) else {
+        let Some(entity) = surfaces.remove(&surface) else {
             continue;
         };
         let mut mesh = geometry.into_mesh();
@@ -577,21 +606,15 @@ fn install_actor(world: &mut World, actor: PreparedActor) {
             inverse_bindposes: inverse_bind.clone(),
             joints: bones.clone(),
         };
-        let mut part = world.spawn((
-            Name::new(format!("person/{surface:?}")),
+        world.entity_mut(entity).insert((
             Mesh3d(handle),
-            MeshMaterial3d(material.clone()),
-            SemanticLabel::Person,
-            IndoorHumanSurface(surface),
-            OvoxelTracked,
-            ChildOf(root),
             MotionPart { skin, skinned },
             bevy::camera::visibility::NoFrustumCulling,
         ));
-        if surface == crate::scene::procedural_indoor::humans::HumanSurface::Lens {
-            part.insert(bevy::light::NotShadowCaster);
-        }
-        parts.push(part.id());
+        parts.push(entity);
+    }
+    for (_, static_only) in surfaces {
+        world.despawn(static_only);
     }
     world.entity_mut(root).insert((
         Transform::IDENTITY,
@@ -604,6 +627,7 @@ fn install_actor(world: &mut World, actor: PreparedActor) {
             last: None,
         },
     ));
+    Ok((actor.plan, actor.clip))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -698,6 +722,8 @@ fn playback(
 mod tests {
     use super::*;
     use crate::scene::ZeroverseSceneType;
+
+    mod wardrobe;
 
     #[test]
     fn regeneration_queues_fresh_noise_for_an_unchanged_prompt_and_person() {

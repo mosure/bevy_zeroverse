@@ -37,6 +37,7 @@ fn optional(path: &str) -> Option<Value> {
         "indoor_camera.multiview" => json!(cameras::multiview::MultiViewSettings::default()),
         "indoor_camera.handheld" => json!(cameras::handheld::HandheldSettings::default()),
         "indoor_camera.overlap_mixture" => json!(cameras::mixture::OverlapMixture::default()),
+        "indoor_appearance.sensor.depth_of_field.sensor_short_edge_mm" => json!([24., 24.]),
         "human_motion" => json!(crate::human_motion::HumanMotionConfig::default()),
         "indoor_motion" => json!(motion::IndoorMotionConfig::default()),
         "viewer_state" => json!(super::view_state::ViewState::default()),
@@ -296,7 +297,8 @@ fn flatten(value: &Value, base: &Value, path: &str, pairs: &mut Vec<(String, Val
         }
         Value::Array(array) => {
             let reset = base.as_array().is_none_or(|a| a.len() != array.len());
-            if reset {
+            // A numbered child enables a nullable array on its own.
+            if reset && (!base.is_null() || array.is_empty()) {
                 pairs.push((path.into(), json!([])));
             }
             for (i, v) in array.iter().enumerate() {
@@ -348,11 +350,12 @@ pub fn expand(config: &BevyZeroverseConfig) -> Value {
             .entry(key)
             .or_insert(Value::Null);
     }
-    v["indoor_appearance"] = json!(config
+    let appearance = config
         .effective_indoor_appearance()
         .ok()
         .flatten()
-        .unwrap_or_default());
+        .unwrap_or_default();
+    v["indoor_appearance"] = json!(appearance);
     v["indoor_clutter"] = json!(
         crate::scene::procedural_indoor::items::distribution::ClutterSettings::parse(
             config.indoor_clutter.as_deref().unwrap_or("{}")
@@ -626,11 +629,59 @@ mod tests {
             .collect()
     }
     #[test]
+    fn kiosk_depth_of_field_uses_sparse_defaults_and_preserves_explicit_zero() {
+        let base = web_viewer_defaults();
+        let kiosk = ("kiosk".to_string(), "true".to_string());
+        let preset = parse(base.clone(), [kiosk.clone()]).unwrap();
+        let view = super::super::presentation::default_view(true);
+        let field = "appearance.sensor.depth_of_field.probability";
+        assert_eq!(
+            preset
+                .effective_indoor_appearance()
+                .unwrap()
+                .unwrap()
+                .sensor
+                .depth_of_field
+                .probability,
+            0.20
+        );
+        assert!(!encode(&preset, &view).contains("depth_of_field"));
+        let uniform = parse(base.clone(), [kiosk, (field.into(), "0".into())]).unwrap();
+        let query = encode(&uniform, &view);
+        assert!(query.contains(&format!("{field}=0")), "{query}");
+        let sensor = parse(base, decode(&query))
+            .unwrap()
+            .effective_indoor_appearance()
+            .unwrap()
+            .unwrap()
+            .sensor;
+        assert_eq!(sensor.probability, 0.25);
+        assert_eq!(sensor.depth_of_field.probability, 0.);
+    }
+
+    #[test]
     fn dotted_policies_are_sparse_order_independent_and_reject_malformed_paths() {
         let base = web_viewer_defaults();
         let pairs = [
             ("appearance.sensor.probability", "0.6"),
             ("appearance.sensor.flare", "0.25"),
+            ("appearance.sensor.depth_of_field.probability", "0.45"),
+            (
+                "appearance.sensor.depth_of_field.combine_with_uniform_blur",
+                "true",
+            ),
+            (
+                "appearance.sensor.depth_of_field.focus_distance_m.0",
+                "1.25",
+            ),
+            (
+                "appearance.sensor.depth_of_field.sensor_short_edge_mm.0",
+                "12",
+            ),
+            (
+                "appearance.sensor.depth_of_field.sensor_short_edge_mm.1",
+                "16",
+            ),
             ("clutter.probability", "0.35"),
             ("clutter.bias", "0.7"),
             ("camera.lenses.fov_degrees.1", "210"),
@@ -642,6 +693,8 @@ mod tests {
         let view = super::super::view_state::ViewState::default();
         let query = encode(&config, &view);
         assert!(query.contains("appearance.sensor.probability=0.6"));
+        assert!(query.contains("appearance.sensor.depth_of_field.probability=0.45"));
+        assert!(query.contains("appearance.sensor.depth_of_field.focus_distance_m.0=1.25"));
         assert!(!query.contains("appearance.sensor.smudge"));
         assert!(query.contains("clutter.probability="));
         assert!(query.contains("clutter.probability=0.35"), "{query}");

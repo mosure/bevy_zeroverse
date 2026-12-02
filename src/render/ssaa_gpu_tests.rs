@@ -1,13 +1,29 @@
 use super::*;
-use crate::{app::BevyZeroverseConfig, headless::create_app, io::image_copy::ImageCopier};
+use crate::render::sensor::{DepthOfFieldSettings, SensorArtifactSettings};
+use crate::{app::BevyZeroverseConfig, io::image_copy::ImageCopier};
 use std::time::{Duration, Instant};
+
+// The flat color-chart fixtures have no optical depth attachment.
+fn flat_chart_sensor() -> SensorArtifactSettings {
+    SensorArtifactSettings {
+        probability: 1.,
+        depth_of_field: DepthOfFieldSettings {
+            probability: 0.,
+            ..default()
+        },
+        ..default()
+    }
+}
 
 fn test_app() -> App {
     test_app_with(|_| {})
 }
 
 fn test_app_with(configure: impl FnOnce(&mut App)) -> App {
-    let mut app = create_app(
+    // These synthetic color charts have no room or optical rig to admit.
+    // Drive the same resolve and readback plugins independently of dataset
+    // scene scheduling. The real-room tests exercise the production gate.
+    let mut app = crate::app::viewer_app(
         None,
         Some(BevyZeroverseConfig {
             headless: true,
@@ -18,8 +34,8 @@ fn test_app_with(configure: impl FnOnce(&mut App)) -> App {
             gizmos: false,
             ..default()
         }),
-        false,
     );
+    app.init_resource::<crate::sample::SamplerState>();
     configure(&mut app);
     app.finish();
     app.cleanup();
@@ -93,9 +109,142 @@ fn wait_for(app: &mut App, copiers: &[&ImageCopier], request: u64) {
 }
 
 #[test]
+#[ignore = "requires a native adapter; exercises optical depth at an occlusion edge"]
+fn defocus_softens_both_sides_of_a_blurred_edge_and_preserves_a_sharp_occluder() {
+    use bevy::camera::{Hdr, RenderTarget};
+    use bevy::core_pipeline::tonemapping::Tonemapping;
+
+    const SIDE: u32 = 256;
+    let mut app = test_app();
+    let size = UVec2::splat(SIDE);
+    let focus_at = |distance| {
+        SensorArtifactSettings {
+            probability: 1.,
+            blur: 0.,
+            smudge: 0.,
+            flare: 0.,
+            noise: 0.,
+            depth_of_field: DepthOfFieldSettings {
+                probability: 1.,
+                focus_distance_m: [distance; 2],
+                f_number: [1.; 2],
+                sensor_short_edge_mm: Some([36.; 2]),
+                ..default()
+            },
+            ..default()
+        }
+        .profile(42, 0)
+        .unwrap()
+    };
+    let world = app.world_mut();
+    let mut images = world.resource_mut::<Assets<Image>>();
+    let mut target = || {
+        let mut image = Image::new_target_texture(SIDE, SIDE, TextureFormat::Rgba32Float, None);
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        images.add(image)
+    };
+    let source = target();
+    let output = target();
+    let copy = ImageCopier::for_targets(
+        vec![output.clone()],
+        Extent3d {
+            width: SIDE,
+            height: SIDE,
+            depth_or_array_layers: 1,
+        },
+        TextureFormat::Rgba32Float,
+        world.resource::<RenderDevice>(),
+    );
+    let camera = world
+        .spawn((
+            CameraSensorProfile::optical_camera(Some(&focus_at(2.))),
+            Projection::Perspective(PerspectiveProjection {
+                fov: 45_f32.to_radians(),
+                ..default()
+            }),
+            Hdr,
+            Msaa::Off,
+            Tonemapping::None,
+            RenderTarget::Image(source.clone().into()),
+            SsaaCamera::new(source, output, size, 1),
+            copy.clone(),
+        ))
+        .id();
+    // The red slab ends at the optical axis. Its front surface is exactly two
+    // metres away. A blue slab fills the field of view six metres away.
+    for (x, z, width, color) in [
+        (-1., -2.01, 2., Color::linear_rgb(1., 0., 0.)),
+        (0., -6.01, 16., Color::linear_rgb(0., 0., 1.)),
+    ] {
+        let mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Cuboid::new(width, 10., 0.02));
+        let material = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: color,
+                unlit: true,
+                ..default()
+            });
+        world.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
+            Transform::from_xyz(x, 0., z),
+        ));
+    }
+    let mut request = 0;
+    for distance in [None, Some(0.4), Some(2.)] {
+        if let Some(s) = distance {
+            app.world_mut().entity_mut(camera).insert(focus_at(s));
+        }
+        let start = Instant::now();
+        let (left, right) = loop {
+            request += 1;
+            copy.request(request);
+            wait_for(&mut app, &[&copy], request);
+            let packet = copy.take(request).unwrap();
+            let rgba: &[f32] = bytemuck::cast_slice(&packet.planes[0]);
+            let blue_fraction = |x: usize| {
+                let i = 4 * ((SIDE * SIDE / 2) as usize + x);
+                rgba[i + 2] / (rgba[i] + rgba[i + 2])
+            };
+            if blue_fraction(64) < 0.01 && blue_fraction(192) > 0.99 {
+                break (blue_fraction(127), blue_fraction(128));
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "slabs did not draw"
+            );
+        };
+        if distance == Some(0.4) {
+            assert!(
+                left > 0.05 && right < 0.95,
+                "both defocused: {left}, {right}"
+            );
+        } else {
+            assert!(
+                left < 0.01 && right > 0.98,
+                "sharp foreground: {left}, {right}"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires native GPU; exact integer-area filter oracle"]
 fn gpu_box_matches_cpu_linear_area_average_at_all_factors() {
-    let mut app = test_app();
+    let checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = checked.clone();
+    let mut app = test_app_with(|app| {
+        app.sub_app_mut(RenderApp).add_systems(
+            Render,
+            (move |focus: Res<focus::State>| {
+                assert!(!focus.allocated());
+                observed.store(true, Ordering::Release);
+            })
+            .in_set(RenderSystems::Cleanup),
+        );
+    });
     let device = app.world().resource::<RenderDevice>().clone();
     let mut checks = Vec::new();
     for factor in 2..=4 {
@@ -116,6 +265,7 @@ fn gpu_box_matches_cpu_linear_area_average_at_all_factors() {
         checks.push((factor, size, high, values, copier));
     }
     wait(&mut app, &checks.iter().map(|c| &c.4).collect::<Vec<_>>());
+    assert!(checked.load(Ordering::Acquire));
     for (factor, size, high, input, copier) in checks {
         let packet = copier.take(1).unwrap();
         let actual: &[f32] = bytemuck::cast_slice(&packet.planes[0]);
@@ -148,11 +298,7 @@ fn gpu_sensor_preserves_masks_and_obeys_image_formation() {
     let mut app = test_app();
     let device = app.world().resource::<RenderDevice>().clone();
     let size = UVec2::splat(128);
-    let policy = super::super::sensor::SensorArtifactSettings {
-        probability: 1.,
-        ..default()
-    };
-    let mut clean = policy.profile(99, 2).unwrap();
+    let mut clean = flat_chart_sensor().profile(99, 2).unwrap();
     clean.blur_axes_px512 = [0., 0.];
     clean.smudge_mix = 0.;
     clean.flare_gain = 0.;
@@ -272,12 +418,7 @@ fn alternating_sensor_roles_reuse_one_binding_and_keep_clean_pixels_exact() {
     let chart = [0.25, 0.50, 0.75, 1.].repeat((size.x * size.y * 4) as usize);
     let expected = [0.25_f32, 0.50, 0.75, 1.].repeat((size.x * size.y) as usize);
     let device = app.world().resource::<RenderDevice>().clone();
-    let mut sensor = super::super::sensor::SensorArtifactSettings {
-        probability: 1.,
-        ..default()
-    }
-    .profile(99, 2)
-    .unwrap();
+    let mut sensor = flat_chart_sensor().profile(99, 2).unwrap();
     sensor.ghost_scale = 1.12;
     assert!(sensor.uniform(2, [0.5; 2], 0.).flare_grid(size).is_some());
     let copier = fixture(&mut app, &device, size, 2, &chart, Some(sensor));
@@ -363,10 +504,9 @@ fn cached_flares_reuse_scratch_without_cross_camera_or_fisheye_contamination() {
                 values.extend([bright * a, uv.x * a, uv.y * a, a]);
             }
         }
-        let mut profile = super::super::sensor::SensorArtifactSettings {
-            probability: 1.,
+        let mut profile = SensorArtifactSettings {
             noise: 0.,
-            ..default()
+            ..flat_chart_sensor()
         }
         .profile(97, index)
         .unwrap();

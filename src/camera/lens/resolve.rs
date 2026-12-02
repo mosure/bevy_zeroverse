@@ -252,9 +252,7 @@ fn prepare(
         }
         let projection = Projection {
             lens: calibration.shader_parameters(),
-            views: *FACE_VIEWS.get_or_init(|| {
-                orientations().map(|r| Mat4::from_quat(r.inverse()).to_cols_array_2d())
-            }),
+            views: *face_views(),
             regions: job.lens.regions.map(|r| {
                 [
                     r.min.x as f32,
@@ -334,6 +332,11 @@ fn prepare(
 }
 
 static FACE_VIEWS: std::sync::OnceLock<[[[f32; 4]; 4]; 6]> = std::sync::OnceLock::new();
+
+pub(crate) fn face_views() -> &'static [[[f32; 4]; 4]; 6] {
+    FACE_VIEWS
+        .get_or_init(|| orientations().map(|r| Mat4::from_quat(r.inverse()).to_cols_array_2d()))
+}
 
 fn preview_parameters(mode: u32, preview: [f32; 4]) -> [f32; 4] {
     match mode {

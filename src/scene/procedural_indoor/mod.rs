@@ -689,7 +689,7 @@ fn regenerate(
             .appearance
             .as_ref()
             .filter(|_| !args.headless || crate::render::sensor::captures_rgb(&args))
-            .and_then(|a| a.sensor.profile(seed, index))
+            .and_then(|a| a.sensor.profile_for_camera(seed, index, camera))
         {
             entity.insert(profile);
         }

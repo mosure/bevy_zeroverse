@@ -44,7 +44,14 @@ fn capture_person(show_tie: bool) {
                 && p.outfit != super::super::super::HumanOutfit::Blazer
         }
     };
-    let seed = if show_tie { 90100 } else { 90101 };
+    // Choose an actual specimen for this portrait. Population changes can move
+    // a style to another room while preserving the underlying appearance.
+    let seed = (90100..90228)
+        .find(|&seed| {
+            super::super::super::IndoorManifest::generate_with_humans(seed, layout, 0.52, 0, 1.)
+                .is_ok_and(|room| room.humans.iter().any(has_details))
+        })
+        .expect("portrait cohort contains the requested wardrobe and groom");
     let modes = vec![
         RenderMode::Color,
         RenderMode::Depth,

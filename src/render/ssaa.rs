@@ -30,6 +30,7 @@ const SHADER: Handle<Shader> = uuid_handle!("e377b6c2-74c4-4306-a069-5c74d6f25aa
 
 #[path = "ssaa_flare.rs"]
 mod flare;
+mod focus;
 
 const SENSOR_SHADER: Handle<Shader> = uuid_handle!("89a2d957-69a1-4828-b722-c1136262ccef");
 
@@ -182,6 +183,7 @@ impl Plugin for SsaaPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "ssaa.wgsl", resolve_shader);
         load_internal_asset!(app, SENSOR_SHADER, "sensor/optics.wgsl", resolve_shader);
+        focus::install(app);
         app.add_systems(
             PostUpdate,
             viewport.before(bevy::camera::CameraUpdateSystems),
@@ -212,6 +214,16 @@ struct Job {
     params: Uniform,
     active: bool,
     request: u64,
+    focus: focus::Plan,
+    focus_capable: bool,
+}
+impl Job {
+    /// The aperture pass writes the destination itself when no other sensor
+    /// effects follow it.
+    fn focus_only(&self) -> bool {
+        self.focus.requested()
+            && matches!(self.params, Uniform::Sensor(p) if !p.has_sensor_effects())
+    }
 }
 #[derive(Resource, Default)]
 struct Jobs(Vec<Job>);
@@ -234,6 +246,7 @@ fn extract(
             Option<&crate::camera::ZeroverseCamera>,
             Option<&CameraSensorProfile>,
             Option<&crate::camera::CaptureCameraIndex>,
+            Option<&Projection>,
         )>,
     >,
 ) {
@@ -244,7 +257,7 @@ fn extract(
             &config,
             display.as_deref(),
         ));
-    for (ssaa, camera, copier, gt, lens, logical, sensor, index) in &cameras {
+    for (ssaa, camera, copier, gt, lens, logical, sensor, index, projection) in &cameras {
         let source = if **mode == RenderMode::CoVisibility {
             gt.and_then(|g| g.co_visibility.as_ref())
                 .and_then(|v| v.preview.clone())
@@ -257,33 +270,44 @@ fn extract(
         let eligible = sampler
             .as_ref()
             .is_none_or(|s| s.rgb_artifact_eligible(index.map(|i| i.0)));
-        let params =
-            if let Some(profile) = sensor.filter(|_| **mode == RenderMode::Color && eligible) {
-                let center = lens.map_or_else(
-                    || Vec2::splat(0.5) + logical.map_or(Vec2::ZERO, |c| c.principal_point_offset),
-                    |lens| {
-                        let k = &lens.calibration;
-                        Vec2::new(
-                            k.k[0][2] / k.image_size[0] as f32,
-                            k.k[1][2] / k.image_size[1] as f32,
-                        )
-                    },
-                );
-                let mut params = profile.uniform(factor, center.to_array(), playback.progress);
-                params.header[2] = u32::from(preserve_hdr);
+        let selected = sensor.filter(|_| **mode == RenderMode::Color && eligible);
+        let active =
+            crate::sample::camera_activity::render_active(&config, camera.is_active, copier);
+        let aperture = selected.and_then(|s| s.depth_of_field);
+        let focus = focus::Plan::for_view(aperture.filter(|_| active), ssaa, projection, lens);
+        let params = if let Some(profile) = selected {
+            let center = lens.map_or_else(
+                || Vec2::splat(0.5) + logical.map_or(Vec2::ZERO, |c| c.principal_point_offset),
+                |lens| {
+                    let k = &lens.calibration;
+                    Vec2::new(
+                        k.k[0][2] / k.image_size[0] as f32,
+                        k.k[1][2] / k.image_size[1] as f32,
+                    )
+                },
+            );
+            // The focus pass integrates SSAA into an output-resolution image.
+            let mut params = profile.uniform(
+                if focus.requested() { 1 } else { factor },
+                center.to_array(),
+                playback.progress,
+            );
+            params.header[2] = u32::from(preserve_hdr);
+            if focus.requested() || aperture.is_none() || params.has_sensor_effects() {
                 Uniform::Sensor(params)
             } else {
-                Uniform::Box([factor, u32::from(normal), 0, 0])
-            };
+                Uniform::Box([factor, 0, 0, 0])
+            }
+        } else {
+            Uniform::Box([factor, u32::from(normal), 0, 0])
+        };
         jobs.0.push(Job {
             camera: ssaa.clone(),
             source,
             params,
-            active: crate::sample::camera_activity::render_active(
-                &config,
-                camera.is_active,
-                copier,
-            ),
+            focus,
+            focus_capable: sensor.is_some_and(|s| s.depth_of_field.is_some()),
+            active,
             request: copier.map_or(0, |c| c.requested_id()),
         });
     }
@@ -396,6 +420,12 @@ fn prepare(
         else {
             continue;
         };
+        if job.focus_only() {
+            // A later masked exposure can reuse an existing box binding.
+            // A defocus-only camera needs no legacy RGB shader or uniform.
+            live.insert(output.texture.id());
+            continue;
+        }
         let sensor = matches!(job.params, Uniform::Sensor(_));
         let (id, layout) = pipeline.slot(&job.params).get_or_insert_with(|| {
             let layout = source_layout();
@@ -411,7 +441,7 @@ fn prepare(
             Uniform::Sensor(params) => {
                 let size = UVec2::new(output.texture.width(), output.texture.height());
                 let high = UVec2::new(source.texture.width(), source.texture.height());
-                (size * params.header[0] == high)
+                (size * job.camera.factor == high)
                     .then(|| params.flare_grid(size))
                     .flatten()
             }
@@ -474,6 +504,7 @@ fn resolve(world: &World, mut context: RenderContext) {
     let images = world.resource::<RenderAssets<GpuImage>>();
     let bindings = world.resource::<Bindings>();
     let flare = &world.resource::<Pipeline>().flare;
+    let focus = world.resource::<focus::State>();
     let diagnostics = context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let mut span = None;
@@ -484,18 +515,40 @@ fn resolve(world: &World, mut context: RenderContext) {
         let Some(image) = images.get(&job.camera.output) else {
             continue;
         };
-        let Some(binding) = bindings.0.get(&image.texture.id()) else {
+        let regular = bindings
+            .0
+            .get(&image.texture.id())
+            .and_then(|binding| cache.get_render_pipeline(binding.id).map(|p| (binding, p)));
+        if regular.is_none() && !job.focus_only() {
+            continue;
+        }
+        let mut focused = None;
+        if job.focus.requested() {
+            let Some(next) = focus.encode(
+                context.command_encoder(),
+                cache,
+                &image.texture_view,
+                image.texture.id(),
+            ) else {
+                continue;
+            };
+            if let Some(group) = next {
+                focused = Some(group);
+            } else {
+                complete(world, job);
+                continue;
+            }
+        }
+        let Some((binding, pipeline)) = regular else {
             continue;
         };
-        let Some(pipeline) = cache.get_render_pipeline(binding.id) else {
-            continue;
-        };
+        let source = focused.unwrap_or(&binding.group);
         if span.is_none() {
             span = Some(diagnostics.time_span(context.command_encoder(), "ssaa_box_resolve"));
         }
         let cached = binding
             .flare_grid
-            .and_then(|grid| flare.encode(context.command_encoder(), cache, &binding.group, grid));
+            .and_then(|grid| flare.encode(context.command_encoder(), cache, source, grid));
         let (pipeline, highlights) = cached.map_or((pipeline, None), |(pipeline, group)| {
             (pipeline, Some(group))
         });
@@ -504,19 +557,23 @@ fn resolve(world: &World, mut context: RenderContext) {
             "ssaa_box_resolve",
             &image.texture_view,
             pipeline,
-            &binding.group,
+            source,
             highlights,
             None,
         );
-        // Copies run later in this same render graph/queue. No host fence.
-        if let Some(frame) = world.get_resource::<crate::scene::capture_ready::render::Frame>() {
-            frame.resolve(job.camera.output.id());
-        }
-        job.camera.completed.store(job.request, Ordering::Release);
+        complete(world, job);
     }
     if let Some(span) = span {
         span.end(context.command_encoder());
     }
+}
+
+fn complete(world: &World, job: &Job) {
+    // Copies run later in this same render graph/queue. No host fence.
+    if let Some(frame) = world.get_resource::<crate::scene::capture_ready::render::Frame>() {
+        frame.resolve(job.camera.output.id());
+    }
+    job.camera.completed.store(job.request, Ordering::Release);
 }
 
 fn draw(

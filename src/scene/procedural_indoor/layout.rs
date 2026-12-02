@@ -440,7 +440,11 @@ pub struct IndoorManifest {
     pub camera_diagnostics: super::cameras::diagnostics::CameraSamplingDiagnostics,
     #[serde(default)]
     pub assembly_diagnostics: assemblies::AssemblyDiagnostics,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::appearance::deserialize_recorded"
+    )]
     pub appearance: Option<super::appearance::AppearanceSettings>,
     pub generator_version: u32,
     #[serde(default)]

@@ -1269,6 +1269,98 @@ fn clutter_controls_cover_the_typed_distribution_without_applying_drafts() {
 }
 
 #[test]
+fn augmentation_controls_preview_apply_and_share_the_same_sampler() {
+    let base = super::super::web_viewer_defaults();
+    let mut app = studio_app(Page::Appearance);
+    let world = app.world_mut();
+    let mut state = world.remove_resource::<EditorState>().unwrap();
+    let sensor = "/indoor_appearance/sensor";
+    for effect in crate::render::sensor::SensorEffect::ALL {
+        let key = effect.key();
+        for field in ["probability", "strength/bias", "strength/spread"] {
+            let path = format!("{sensor}/sampling/{key}/{field}");
+            assert!(fields::items(&state)
+                .iter()
+                .any(|item| matches!(item, fields::Item::Field(f) if f.path == path)));
+        }
+    }
+    world.init_resource::<Messages<RegenerateSceneEvent>>();
+    for id in ["appearance.sensor", "appearance.focus", "appearance.blur"] {
+        assert!(navigation::open(&mut state, id));
+    }
+    let count = world.entities().len();
+    let initial = state.applied.clone();
+    for (path, v) in [
+        ("probability", 0.5),
+        ("depth_of_field/probability", 0.4),
+        ("sampling/blur/probability", 0.5),
+        ("sampling/blur/strength/bias", 0.75),
+        ("sampling/blur/strength/spread", 0.),
+        ("depth_of_field/focus_curve/spread", 0.),
+        ("depth_of_field/aperture_curve/bias", -0.75),
+    ] {
+        assert!(
+            !edit(&mut state, &format!("{sensor}/{path}"), json!(v)).unwrap(),
+            "numeric drag rebuilt panel"
+        );
+    }
+    distribution_preview::synchronize(world, &state);
+    let summaries: Vec<_> = world
+        .query::<&Text>()
+        .iter(&world)
+        .map(|t| t.0.clone())
+        .collect();
+    assert!(summaries.iter().any(|t| t.contains("50.0% clean")
+        && t.contains("15.0% frame blur")
+        && t.contains("20.0% depth of field")
+        && t.contains("15.0% other effects")));
+    assert!(summaries.iter().any(|t| t.contains("Room pinhole focus")));
+    assert!(summaries.iter().any(|t| t.contains("Selected blur radius")));
+    assert_eq!(world.entities().len(), count);
+    assert_eq!(initial, state.applied);
+    assert!(edit(&mut state, "@custom_sensor_size", json!(true)).unwrap());
+    let range = format!("{sensor}/depth_of_field/sensor_short_edge_mm/0");
+    assert!(fields::items(&state)
+        .iter()
+        .any(|item| matches!(item, fields::Item::Field(f) if f.path == range)));
+    edit(&mut state, &range, json!(12.)).unwrap();
+    apply(world, &mut state, false).unwrap();
+    let config = world.resource::<BevyZeroverseConfig>();
+    let policy = config
+        .effective_indoor_appearance()
+        .unwrap()
+        .unwrap()
+        .sensor;
+    assert_eq!(policy.depth_of_field.sensor_short_edge_mm, Some([12., 24.]));
+    assert_eq!(policy.sampling.blur.strength.spread, 0.);
+    let url = super::super::query::encode(config, &state.view);
+    assert!(url.contains("appearance.sensor.sampling.blur.strength.bias=0.75"));
+    assert!(!url.contains("sampling.smudge") && !url.contains("%7B"));
+    let restored = super::super::query::parse(base, decode_query(&url)).unwrap();
+    assert_eq!(
+        restored
+            .effective_indoor_appearance()
+            .unwrap()
+            .unwrap()
+            .sensor,
+        policy
+    );
+    assert!(edit(&mut state, "@custom_sensor_size", json!(false)).unwrap());
+    assert_eq!(
+        state
+            .config()
+            .unwrap()
+            .effective_indoor_appearance()
+            .unwrap()
+            .unwrap()
+            .sensor
+            .depth_of_field
+            .sensor_short_edge_mm,
+        None
+    );
+}
+
+#[test]
 fn studio_group_navigation_shares_compactly_without_pending_generation() {
     let mut state = EditorState::new(&BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
@@ -1548,6 +1640,9 @@ fn dynamic_scene_preset_applies_on_regeneration_and_preserves_camera_and_materia
         state.draft["indoor_appearance"]["sensor"]["probability"],
         0.25
     );
+    let share_path = "/indoor_appearance/sensor/depth_of_field/probability";
+    assert_eq!(state.draft.pointer(share_path), Some(&json!(0.20_f32)));
+    edit(&mut state, share_path, json!(0.)).unwrap();
     edit(&mut state, "@motion", json!(false)).unwrap();
     edit(&mut state, "@indoor_motion", json!(false)).unwrap();
     let partial = state.config().unwrap();
@@ -1558,6 +1653,16 @@ fn dynamic_scene_preset_applies_on_regeneration_and_preserves_camera_and_materia
     let restored = super::super::query::parse(config, decode_query(&share)).unwrap();
     assert!(restored.effective_human_motion().unwrap().is_none());
     assert!(restored.effective_indoor_motion().unwrap().is_none());
+    assert_eq!(
+        restored
+            .effective_indoor_appearance()
+            .unwrap()
+            .unwrap()
+            .sensor
+            .depth_of_field
+            .probability,
+        0.
+    );
     edit(&mut state, "@motion", json!(true)).unwrap();
     assert_eq!(state.draft["human_motion"]["engine"], "procedural");
     edit(&mut state, "/dynamic_scene", json!(false)).unwrap();

@@ -6,6 +6,7 @@ mod ceiling;
 mod furnishing;
 mod motion;
 mod pages;
+mod sensor;
 mod view;
 
 #[derive(Clone)]
@@ -35,6 +36,7 @@ pub enum Item {
     Field(Field),
     Note(String),
     Distribution(super::distribution_preview::DistributionKind),
+    SensorDistribution(super::distribution_preview::SensorPlot),
     CapacityEvidence,
     Action(&'static str, super::Action),
     CoVisibilityLegend,
@@ -82,7 +84,7 @@ pub fn items(state: &EditorState) -> Vec<Item> {
 pub(super) fn items_for(state: &EditorState, page: Page) -> Vec<Item> {
     let d = &state.draft;
     let indoor = d["scene_type"] == "ProceduralIndoor";
-    let mut v = pages::base(page);
+    let mut v = pages::base(page, state);
     let rgb = d["render_mode"] == "Color"
         || (d["render_mode"] == "CoVisibility" && d["camera_grid"] != true);
     if !rgb {

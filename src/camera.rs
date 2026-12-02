@@ -271,7 +271,7 @@ fn insert_cameras(
             Entity,
             &mut ZeroverseCamera,
             Option<&CaptureCameraIndex>,
-            Has<crate::render::sensor::CameraSensorProfile>,
+            Option<&crate::render::sensor::CameraSensorProfile>,
         ),
         (Without<Camera>, Without<InvalidCaptureTarget>),
     >,
@@ -317,7 +317,7 @@ fn insert_cameras(
         let targets = capture_targets.acquire(
             entity,
             capture_index,
-            sensor,
+            sensor.is_some(),
             resolution,
             factor,
             &args,
@@ -330,7 +330,7 @@ fn insert_cameras(
         // TODO: modulate fov
         let mut camera = commands.entity(entity);
         camera.insert((
-            Camera3d::default(),
+            crate::render::sensor::CameraSensorProfile::optical_camera(sensor),
             ScreenSpaceTransmission {
                 quality: ScreenSpaceTransmissionQuality::High,
                 ..default()

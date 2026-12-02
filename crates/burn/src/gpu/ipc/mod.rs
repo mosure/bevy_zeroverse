@@ -347,7 +347,8 @@ impl CudaCaptureReceiver {
                                     eligible,
                                     spec.scene().num_cameras,
                                     spec.scene().playback_steps as usize,
-                                    |i| rgb && manifest.appearance.as_ref().is_some_and(|a| a.sensor.profile(request.seed, i).is_some()),
+                                    |i| rgb && manifest.cameras.get(i).is_some_and(|camera| manifest.appearance.as_ref().is_some_and(|a|
+                                        a.sensor.profile_for_camera(request.seed, i, camera).is_some())),
                                 );
                                 let receipt = metadata.indoor_render_metadata.as_ref().and_then(|m| m.get("rgb_artifacts"));
                                 ensure!(receipt == Some(&serde_json::to_value(expected)?), "CUDA worker RGB artifact receipt differs from admitted request");
