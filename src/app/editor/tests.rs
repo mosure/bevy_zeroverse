@@ -1307,7 +1307,7 @@ fn augmentation_controls_preview_apply_and_share_the_same_sampler() {
     distribution_preview::synchronize(world, &state);
     let summaries: Vec<_> = world
         .query::<&Text>()
-        .iter(&world)
+        .iter(world)
         .map(|t| t.0.clone())
         .collect();
     assert!(summaries.iter().any(|t| t.contains("50.0% clean")
