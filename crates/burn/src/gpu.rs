@@ -352,15 +352,16 @@ impl Renderer {
     }
     #[cfg(test)]
     fn sample_seed(&mut self, seed: u64) -> Result<GpuSample> {
-        self.capture(seed, None, None)
+        self.capture(0, seed, None, None)
     }
     fn capture(
         &mut self,
+        sequence: u64,
         seed: u64,
         rows: Option<bevy_zeroverse_capture::request::CameraRows>,
         extents: Option<Vec<CameraExtent>>,
     ) -> Result<GpuSample> {
-        let (metadata, images) = self.render(seed, rows, extents)?;
+        let (metadata, images) = self.render(sequence, seed, rows, extents)?;
         let start = Instant::now();
         let tensors = images
             .into_iter()
@@ -386,6 +387,7 @@ impl Renderer {
     }
     fn render(
         &mut self,
+        sequence: u64,
         seed: u64,
         rows: Option<bevy_zeroverse_capture::request::CameraRows>,
         extents: Option<Vec<CameraExtent>>,
@@ -394,7 +396,8 @@ impl Renderer {
         Vec<(usize, bevy_zeroverse::io::image_copy::GpuCapturedImages)>,
     )> {
         let mut sampler =
-            SamplerState::for_request(&self.config, rows).map_err(anyhow::Error::msg)?;
+            SamplerState::for_sample(&self.config, rows, self.spec.clip_key(sequence))
+                .map_err(anyhow::Error::msg)?;
         self.last_capture_timings = None;
         let producer_started = Instant::now();
         let geometry_before = self
@@ -795,6 +798,7 @@ mod tests {
     mod formats;
     mod packing;
     mod people;
+    mod temporal;
     use super::*;
     use bevy_zeroverse::{
         headless::update_capture,
@@ -811,11 +815,19 @@ mod tests {
     }
 
     fn cpu_capture(dataset: &mut Renderer, seed: u64) -> bevy_zeroverse::sample::Sample {
+        let sampler = SamplerState::from_config(&dataset.config);
+        cpu_capture_with(dataset, seed, sampler)
+    }
+
+    fn cpu_capture_with(
+        dataset: &mut Renderer,
+        seed: u64,
+        mut sampler: SamplerState,
+    ) -> bevy_zeroverse::sample::Sample {
         dataset.app.world_mut().remove_resource::<GpuSampleSink>();
         procedural_indoor::reset_indoor_sequence(dataset.app.world_mut(), seed);
         dataset.app.world_mut().write_message(RegenerateSceneEvent);
         dataset.app.update();
-        let mut sampler = SamplerState::from_config(&dataset.config);
         sampler.regenerate_scene = false;
         dataset.app.insert_resource(sampler);
         let start = Instant::now();

@@ -103,35 +103,36 @@ impl GpuCaptureServer {
                 .resource_mut::<procedural_indoor::preparation::IndoorPrefetch>();
             prefetch.explicit_seeds = Some(lookahead);
             prefetch.planned_camera_extents = planned_camera_extents;
-            let (mut metadata, images) = match renderer.render(request.seed, rows, exact) {
-                Ok(output) => output,
-                Err(error) => {
-                    if let Some(bevy_zeroverse::sample::failure::CaptureError::Rejected {
-                        rejection,
-                        retired: true,
-                    }) = error.downcast_ref()
-                    {
-                        socket.send(
-                            &Message::Rejected {
-                                lease,
-                                rejection: rejection.clone(),
+            let (mut metadata, images) =
+                match renderer.render(request.sequence, request.seed, rows, exact) {
+                    Ok(output) => output,
+                    Err(error) => {
+                        if let Some(bevy_zeroverse::sample::failure::CaptureError::Rejected {
+                            rejection,
+                            retired: true,
+                        }) = error.downcast_ref()
+                        {
+                            socket.send(
+                                &Message::Rejected {
+                                    lease,
+                                    rejection: rejection.clone(),
+                                },
+                                &[],
+                            )?;
+                            state.retire(lease).map_err(anyhow::Error::msg)?;
+                            continue;
+                        }
+                        state.poison();
+                        let _ = socket.send(
+                            &Message::Failed {
+                                request,
+                                error: error.to_string(),
                             },
                             &[],
-                        )?;
-                        state.retire(lease).map_err(anyhow::Error::msg)?;
-                        continue;
+                        );
+                        return Err(error);
                     }
-                    state.poison();
-                    let _ = socket.send(
-                        &Message::Failed {
-                            request,
-                            error: error.to_string(),
-                        },
-                        &[],
-                    );
-                    return Err(error);
-                }
-            };
+                };
             let ranges = images
                 .iter()
                 .enumerate()

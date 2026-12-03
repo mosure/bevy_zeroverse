@@ -119,10 +119,11 @@ impl Back {
             let Some(z) = self.surface(x, y, f) else {
                 continue;
             };
-            // The head can tilt about the neck while the lower lock rests on
-            // the coat. Allow some room through the short transition only.
+            // The sampled back can round away from the grid between nodes.
+            // Keep a sub-cell gap for folded cloth; the head/torso blend
+            // needs additional clearance when the neck tilts.
             let support = f32::from(w) / 255.;
-            let margin = 0.008 + (1. - support) * 0.028;
+            let margin = 0.75 * STEP + (1. - support) * 0.028;
             let delta = (z + margin - p.z).max(0.);
             offsets[y] = offsets[y].max(delta);
             offsets[y + 1] = offsets[y + 1].max(delta);

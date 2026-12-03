@@ -29,6 +29,16 @@ enum Subject {
     Gesture,
     FloorReach,
 }
+impl Subject {
+    fn matches(self, take: &Take) -> bool {
+        match self {
+            Self::Walk => take.action == Action::Walk,
+            Self::Pickup => take.action == Action::PickUp,
+            Self::Gesture => take.gestures.is_some(),
+            Self::FloorReach => take.action == Action::FloorReach && take.floor_motion.is_some(),
+        }
+    }
+}
 
 fn optical(subject: Subject) {
     use crate::scene::procedural_indoor::motion::capture_tests::{
@@ -43,10 +53,6 @@ fn optical(subject: Subject) {
     let gestures = subject == Subject::Gesture;
     let floor = subject == Subject::FloorReach;
     let ball = subject == Subject::Pickup;
-    let seed = std::env::var("ZEROVERSE_FAST_SEED")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(if gestures || floor { 93000 } else { 93002 });
     let gallery_file = if floor {
         "ZEROVERSE_FAST_FLOOR_PNG"
     } else if gestures {
@@ -77,16 +83,27 @@ fn optical(subject: Subject) {
         RenderMode::Semantic,
         RenderMode::OpticalFlow,
     ];
+    let layout = if gestures || floor {
+        IndoorLayout::OpenOffice
+    } else if ball {
+        IndoorLayout::Gymnasium
+    } else {
+        IndoorLayout::Hallway
+    };
+    // The floor prompt also samples bends. These fixtures retain the named
+    // action after the production body, camera and furniture clearance checks.
+    let seed = std::env::var("ZEROVERSE_FAST_SEED")
+        .ok()
+        .map(|s| s.parse().expect("ZEROVERSE_FAST_SEED is a room seed"))
+        .unwrap_or(match subject {
+            Subject::FloorReach => 93007,
+            Subject::Gesture => 93003,
+            Subject::Pickup | Subject::Walk => 93002,
+        });
     let (mut app, scene) = load(BevyZeroverseConfig {
-        scene_type: ZeroverseSceneType::ProceduralIndoor,
         indoor_seed: Some(seed),
-        indoor_layout: if gestures || floor {
-            IndoorLayout::OpenOffice
-        } else if ball {
-            IndoorLayout::Gymnasium
-        } else {
-            IndoorLayout::Hallway
-        },
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_layout: layout,
         indoor_density: 0.65,
         indoor_human_density: 0.85,
         human_motion: Some(policy.to_string()),
@@ -126,15 +143,7 @@ fn optical(subject: Subject) {
     let a = fast
         .actors
         .iter()
-        .find(|a| {
-            if floor {
-                a.action == Action::FloorReach && a.floor_motion.is_some()
-            } else if gestures {
-                a.gestures.is_some()
-            } else {
-                a.action == if ball { Action::PickUp } else { Action::Walk }
-            }
-        })
+        .find(|a| subject.matches(a))
         .unwrap_or_else(|| panic!("seed {seed}: {:?}", fast.actors));
     assert_eq!(a.walking_form.is_some(), subject == Subject::Walk);
     let h = scene.humans.iter().find(|h| h.id == a.actor_id).unwrap();

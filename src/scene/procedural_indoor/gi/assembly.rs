@@ -356,6 +356,8 @@ impl GeometryTransport {
                     if (surface == HumanSurface::Eye && person.eye_optics().is_some())
                         || (surface == HumanSurface::FacialHair
                             && set.stubble.contains_key(&person.id))
+                        || (matches!(surface, HumanSurface::Skin | HumanSurface::Brow)
+                            && set.complexions.contains_key(&person.id))
                     {
                         let pigment = humans::person_material(person, surface, set, materials);
                         self.scene.materials.push(DiffuseMaterial::from_standard(
@@ -372,9 +374,7 @@ impl GeometryTransport {
                             | HumanSurface::Shirt
                             | HumanSurface::Seam
                     );
-                    let mut material = if person.outfit.knitted()
-                        && matches!(surface, HumanSurface::Top | HumanSurface::Seam)
-                    {
+                    let mut material = if person.uses_knit(surface) {
                         knit.as_ref().expect("static knit proxy exists").clone()
                     } else if cloth {
                         let key = humans::cloth_finish(person, surface);
@@ -393,6 +393,9 @@ impl GeometryTransport {
                     };
                     if let Some(appearance) = person.appearance.as_ref().filter(|_| cloth) {
                         material.uv_transform *= appearance.weave_uv_transform(surface);
+                    }
+                    if person.plain_underlayer(surface) {
+                        material.base_map = None;
                     }
                     material.albedo = linear(person.material_color(surface));
                     self.scene.materials.push(material);

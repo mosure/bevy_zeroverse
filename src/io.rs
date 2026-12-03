@@ -15,6 +15,8 @@ pub mod channels {
     #[derive(Clone, Debug, Default)]
     pub struct AppFrameRequest {
         pub indoor_seed: Option<u64>,
+        /// Global address independent of the renderer's startup seed and prefetch cursor.
+        pub clip_key: Option<bevy_zeroverse_capture::temporal::ClipKey>,
         pub camera_extents: Option<Vec<bevy_zeroverse_capture::formats::CameraExtent>>,
         pub rgb_artifact_eligible_cameras_by_timestep:
             Option<bevy_zeroverse_capture::request::CameraRows>,

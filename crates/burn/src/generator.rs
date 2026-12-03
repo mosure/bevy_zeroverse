@@ -31,6 +31,8 @@ pub enum WriteMode {
     Fs,
 }
 
+pub use bevy_zeroverse_capture::temporal::{ClipKey, ClipStart, IntervalMs, TemporalClip};
+
 #[derive(Clone, Debug)]
 pub struct GenConfig {
     pub output: PathBuf,
@@ -43,6 +45,10 @@ pub struct GenConfig {
     pub chunk_offset: usize,
     pub playback_step: f32,
     pub playback_steps: u32,
+    /// Optional metric cadence and start distribution, keyed by seed and global sample index.
+    pub temporal_clip: Option<TemporalClip>,
+    /// Trajectory easing on the metric clip clock. Still maps normalized time linearly.
+    pub playback_mode: bevy_zeroverse::camera::PlaybackMode,
     pub scene_type: ZeroverseSceneType,
     pub asset_root: Option<PathBuf>,
     pub compression: Compression,
@@ -107,6 +113,8 @@ impl Default for GenConfig {
             chunk_offset: 0,
             playback_step: 0.05,
             playback_steps: 5,
+            temporal_clip: None,
+            playback_mode: bevy_zeroverse::camera::PlaybackMode::Still,
             scene_type: ZeroverseSceneType::SemanticRoom,
             asset_root: None,
             compression: Compression::default(),
@@ -177,6 +185,11 @@ impl GenConfig {
             .and_then(|r| r.get(self.sample_offset))
             .map(|r| r.seed)
             .or_else(|| self.seed.map(|s| s.wrapping_add(self.sample_offset as u64)));
+        scene.temporal_clip = self.temporal_clip;
+        if self.temporal_clip.is_some() {
+            scene.playback_mode = self.playback_mode;
+            scene.playback_step = 0.;
+        }
         scene.ssaa_factor = self.ssaa_factor;
         scene.rgb_gizmos = self.rgb_gizmos;
         scene.hdr = self.hdr;
@@ -273,6 +286,7 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
         "export_ovoxel requires an enabled ov_mode"
     );
     let scene = config.scene_config();
+    scene.temporal_clip_duration().map_err(anyhow::Error::msg)?;
     scene.validate_ovoxel().map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         !(config.dynamic_scene || config.indoor_motion.is_some())
@@ -349,7 +363,9 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
         "image dimensions, cameras, and playback_steps must be positive"
     );
     anyhow::ensure!(
-        config.timeout_secs > 0 && config.playback_step.is_finite() && config.playback_step >= 0.0,
+        config.timeout_secs > 0
+            && (config.temporal_clip.is_some()
+                || (config.playback_step.is_finite() && config.playback_step >= 0.0)),
         "timeout must be positive and playback_step finite and nonnegative"
     );
     if config.scene_type == ZeroverseSceneType::ProceduralIndoor {
@@ -367,7 +383,8 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
             "indoor cameras must be 1..=256 and furniture/human densities finite in [0, 1], GI rays in 64..=16384"
         );
         anyhow::ensure!(
-            config.playback_step * config.playback_steps.saturating_sub(1) as f32 <= 1.0,
+            config.temporal_clip.is_some()
+                || config.playback_step * config.playback_steps.saturating_sub(1) as f32 <= 1.0,
             "indoor trajectory progress must stay in [0, 1]: playback_step * (playback_steps - 1) <= 1"
         );
     }
@@ -708,7 +725,9 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
         capture_requests,
         chunk_offset,
         playback_step: _,
+        playback_mode: _,
         playback_steps,
+        temporal_clip,
         asset_root,
         compression,
         color_codec,
@@ -894,7 +913,15 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
                     let lookahead = capture_requests.as_ref().map_or(lookahead, |requests|
                         requests[idx+1..].iter().take(lookahead).enumerate().take_while(|(i, next)| next.seed == expected_seed.unwrap().wrapping_add(*i as u64+1)).count());
                     let future = capture_requests.as_deref().map_or(&[][..], |requests| &requests[idx+1..idx+1+lookahead]);
-                    let result = dataset.capture_next(explicit,(lookahead, future), if control.is_some() { bevy_zeroverse::io::channels::IdleWork::CpuOnly } else { bevy_zeroverse::io::channels::IdleWork::Preflight }, control.as_ref().is_some_and(|c| c.recovers_rejections()));
+                    let clip_key = temporal_clip.map(|_| ClipKey {
+                        dataset_seed: seed.unwrap_or_default(),
+                        sequence: idx as u64,
+                    });
+                    let result = dataset.capture_next(
+                        explicit, clip_key, (lookahead, future),
+                        if control.is_some() { bevy_zeroverse::io::channels::IdleWork::CpuOnly } else { bevy_zeroverse::io::channels::IdleWork::Preflight },
+                        control.as_ref().is_some_and(|c| c.recovers_rejections()),
+                    );
                     let (sample, telemetry) = match result {
                         Ok(result) => result,
                         Err(error) => {

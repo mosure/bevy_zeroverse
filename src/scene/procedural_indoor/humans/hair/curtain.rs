@@ -67,11 +67,19 @@ pub(super) fn append(
     // Only build a backing inside each section, never across the ear opening.
     let (rear_l, temple_l, fringe_l) = ear_edges(groom, -1.);
     let (rear_r, temple_r, fringe_r) = ear_edges(groom, 1.);
+    let front_sections = groom
+        .program
+        .front_sections
+        .unwrap_or([4, 4])
+        .map(usize::from);
+    // Combed-back sections join the rear curtain. Keep the existing ear
+    // openings and scalp roots; no guide has to cross the face or shoulder.
+    let count = count + front_sections.iter().filter(|&&n| n == 0).count() * 2;
     let mut rear_end = g.positions.len();
     for (a_lo, a_hi, locks, front) in [
         (-rear_l, rear_r, count, false),
-        (-fringe_l, -temple_l, 4, true),
-        (temple_r, fringe_r, 4, true),
+        (-fringe_l, -temple_l, front_sections[0], true),
+        (temple_r, fringe_r, front_sections[1], true),
     ] {
         let mut backing = Vec::with_capacity(locks);
         for i in 0..locks {
@@ -90,12 +98,29 @@ pub(super) fn append(
                 } else {
                     0.
                 };
+            // Graduate from the longer hair beside the ear towards the cheek.
+            // Preserve the rear curtain's support and each lock's scalp root.
+            let tip = if front {
+                let fringe = if angle < 0. { fringe_l } else { fringe_r };
+                let temple = if angle < 0. { temple_l } else { temple_r };
+                let graduation = 0.22 + 0.78 * smooth(temple, fringe, angle.abs());
+                let lift = (lo + groom.size.y * 0.20 - tip).max(0.);
+                tip + lift * groom.program.face_frame[usize::from(angle > 0.)] * graduation
+            } else {
+                tip
+            };
             // Neighbouring locks share a wave envelope. Independent phases
             // produced rope lattices with large holes instead of dense hair.
-            let phase = angle * 0.15 + groom.part * 2. + cluster * 0.10;
+            let loc = if style == HairStyle::Locs {
+                groom.program.loc_relief
+            } else {
+                0.
+            };
+            let phase = angle * 0.15 + groom.part * 2. + cluster * (0.10 + 2.1 * loc);
             let curl = match style {
                 HairStyle::WavyLong => groom.program.curl_radius_m * 0.8,
                 HairStyle::CurlyLong => groom.program.curl_radius_m * 1.5,
+                HairStyle::Locs => 0.001 + loc * (0.0025 + 0.0025 * cluster),
                 _ => 0.001,
             };
             let centre = |t: f32| {
@@ -129,7 +154,12 @@ pub(super) fn append(
             let across = Vec3::new(groom.size.x * angle.cos(), 0., -groom.size.z * angle.sin());
             let pitch = 0.5 * across.length() * (a_hi - a_lo) / locks as f32;
             let section = if style == HairStyle::Locs {
-                Vec2::splat(groom.program.clump_width_m * 0.48)
+                groom.program.clump_width_m
+                    * 0.48
+                    * Vec2::new(
+                        1. + loc * cluster * 0.30,
+                        1. - loc * (0.16 + cluster * 0.14),
+                    )
             } else {
                 Vec2::new(pitch * 0.66, 0.0030 + groom.volume * 0.0015)
             };
@@ -190,6 +220,24 @@ pub(super) fn append(
 mod tests {
     use super::*;
     use crate::scene::procedural_indoor::humans::{sample_person, HumanPoseKind};
+
+    #[test]
+    fn loose_cuts_can_wear_either_both_or_neither_section_forward() {
+        use super::super::HairProgram;
+        let mut combinations = [0; 4];
+        let mut counts = [0; 7];
+        for seed in 0..1024 {
+            let hair = HairProgram::sample(seed);
+            assert!(hair.validate().is_ok());
+            let [l, r] = hair.front_sections.unwrap();
+            combinations[usize::from(l > 0) + 2 * usize::from(r > 0)] += 1;
+            counts[l as usize] += 1;
+            counts[r as usize] += 1;
+        }
+        assert!(combinations.iter().all(|&n| n > 110), "{combinations:?}");
+        assert!(counts[3..].iter().all(|&n| n > 195), "{counts:?}");
+        println!("loose-hair front sections, neither/left/right/both {combinations:?} per 1024");
+    }
 
     #[test]
     fn loose_cuts_cover_or_reveal_both_either_or_neither_ear() {

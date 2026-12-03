@@ -2,6 +2,7 @@
 use super::*;
 use crate::scene::procedural_indoor::preparation::AssetStore;
 mod coiled;
+pub(super) mod complexion;
 pub(super) mod eyes;
 pub(super) mod stubble;
 pub(super) use coiled::material as coiled_hair;

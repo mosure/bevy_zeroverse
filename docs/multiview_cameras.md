@@ -455,6 +455,78 @@ separate `trajectory_progress` (after playback easing) from `time_seconds`. Set
 normalized camera/human trajectories; it does not claim the native timing of a
 generated human-motion clip. Direction reversal reverses poses, not this timeline.
 
+### Seeded temporal clips
+
+Set `temporal_clip` on the dataset and give `indoor_camera.duration_seconds` a
+metric duration. These fields select eight synchronized exposures on a
+four-second room timeline.
+
+```toml
+playback_steps = 8
+
+[indoor_camera]
+duration_seconds = 4.0
+
+[temporal_clip]
+interval_ms = { uniform = [33.0, 125.0] }
+start = "uniform_valid"
+```
+
+One sample draws one uniform interval in milliseconds, then a start uniformly
+from the part of the timeline that fits all exposures. Equal interval bounds set
+a fixed cadence. An exact fit starts at zero. A one-exposure clip samples a
+single instant anywhere on the timeline. The entire interval range must fit
+and produce distinct exposure times on the normalized float32 clock.
+Omitting `temporal_clip` selects the original sequence starting at zero with
+`playback_step` spacing.
+
+The archive CLI accepts the same policy as JSON.
+
+```sh
+zeroverse_gen --scene-type procedural-indoor --output clips --samples 10 --seed 42 \
+  --playback-steps 8 --indoor-camera '{"duration_seconds":4}' \
+  --temporal-clip '{"interval_ms":{"uniform":[33,125]},"start":"uniform_valid"}' \
+  --color-codec raw
+```
+
+Rust callers set the policy once and pass the configuration to archive generation
+or `CaptureSpec::from_gen` for WGPU and CUDA IPC.
+
+```rust
+use bevy_zeroverse_burn::generator::{ClipStart, GenConfig, IntervalMs, TemporalClip};
+
+let mut dataset = GenConfig::indoor("clips", 10);
+dataset.seed = Some(42);
+dataset.playback_steps = 8;
+dataset.indoor_camera = Some(r#"{"duration_seconds":4}"#.into());
+dataset.temporal_clip = Some(TemporalClip {
+    interval_ms: IntervalMs { uniform: [33., 125.] },
+    start: ClipStart::UniformValid,
+});
+```
+
+The serialized worker specification accepts the same structured
+`temporal_clip` field under `CaptureSpec.scene`.
+
+The start and cadence depend on the dataset seed and the absolute sample index.
+For a supervised lane, send the dataset-wide `CaptureRequest.sequence`. The
+same room at two different indices can yield different clips. Moving a request
+between lanes, resuming at its global offset or changing lookahead reproduces
+its clip. The temporal sampler has its own random stream. A Rust configuration
+with an unspecified dataset seed uses zero for that stream; specify a seed to
+replay the generated rooms as well.
+
+Views are timestep-major with logical camera ID as the inner index. Each
+camera in a row observes the same clock and keeps its native extent,
+calibration, and its eligibility for RGB artifacts in that row. `time`,
+`time_seconds`, and `trajectory_progress` come from the clock used to render
+the exposure. In a clip, `GenConfig::playback_mode` (CLI `--playback-mode`)
+selects the easing curve. For example, `smoothstep` eases motion through the
+room while exposures stay equally spaced in seconds.
+The first exposure seeks straight to the sampled start. The room's
+`indoor_render_metadata.temporal_clip` records the seed, global index, ordered camera IDs,
+policy and sampled interval in milliseconds.
+
 Pinhole remains the default. Optional [calibrated fisheye cameras](fisheye_cameras.md)
 use a versioned angular polynomial, lens-aware RGB and numeric targets, mixed-lens
 flow/co-visibility, and per-view tensor model metadata. Enable them with

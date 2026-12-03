@@ -11,6 +11,7 @@ pub struct IndoorMaterials {
     pub cloth: Handle<StandardMaterial>,
     pub skin: Handle<StandardMaterial>,
     pub(crate) stubble: std::collections::BTreeMap<usize, Handle<Image>>,
+    pub(crate) complexions: std::collections::BTreeMap<usize, Handle<Image>>,
     pub(crate) eyes: std::collections::BTreeMap<usize, Handle<Image>>,
     pub hair: Handle<StandardMaterial>,
     pub coiled_hair: Handle<StandardMaterial>,
@@ -643,11 +644,14 @@ impl IndoorMaterials {
             .get(&handles[Surface::Fabric as usize])
             .unwrap()
             .clone();
-        let needs_coils = scene.humans.iter().any(|h| h.has_coiled_hair());
+        let needs_coils = scene
+            .humans
+            .iter()
+            .any(|h| h.coiled_fibre_style().is_some());
         let only_coils = selection.is_some()
             && needs_coils
             && scene.humans.iter().all(|h| {
-                h.has_coiled_hair()
+                h.coiled_fibre_style().is_some()
                     || h.hairstyle == super::super::humans::hair::HairStyle::Bald as u8
             });
         let [cloth, skin, straight_hair] = if selection.is_none() || !scene.humans.is_empty() {
@@ -721,6 +725,7 @@ impl IndoorMaterials {
             cloth,
             skin,
             stubble: human::stubble::install(scene, images),
+            complexions: human::complexion::install(scene, images),
             eyes: human::eyes::install(scene, images),
             hair,
             coiled_hair,

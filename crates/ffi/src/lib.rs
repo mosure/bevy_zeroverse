@@ -423,6 +423,7 @@ pub fn next(
         channels::app_frame_sender()
             .send(channels::AppFrameRequest {
                 indoor_seed,
+                clip_key: None,
                 planned_camera_extents: Vec::new(),
                 camera_extents: camera_extents.map(|bank| {
                     bank.into_iter()

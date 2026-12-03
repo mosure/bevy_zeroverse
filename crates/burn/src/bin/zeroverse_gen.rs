@@ -114,9 +114,17 @@ struct Cli {
     #[arg(long, default_value_t = 0.05)]
     playback_step: f32,
 
-    /// Captured timesteps per room. One captures t=0 only; motion/path duration adds no frames.
+    /// Number of synchronized exposures per room.
     #[arg(long, default_value_t = 1)]
     playback_steps: u32,
+
+    /// Seeded metric clip schedule as JSON, e.g. '{"interval_ms":{"uniform":[33,125]},"start":"uniform_valid"}'.
+    #[arg(long, value_parser = bevy_zeroverse::app::parse_temporal_clip)]
+    temporal_clip: Option<bevy_zeroverse_burn::generator::TemporalClip>,
+
+    /// Trajectory easing for seeded metric clips. Still uses linear progress.
+    #[arg(long, value_enum, default_value_t = bevy_zeroverse::camera::PlaybackMode::Still)]
+    playback_mode: bevy_zeroverse::camera::PlaybackMode,
 
     /// Resume from existing outputs in the target directory (continue indices)
     #[arg(long, default_value_t = false)]
@@ -135,7 +143,7 @@ struct Cli {
     #[arg(long, default_value_t = 0.65)]
     indoor_density: f32,
 
-    /// Indoor chair occupancy and standing person density in [0, 1] (0 disables people)
+    /// Indoor attendance in [0, 1]. In gathering rooms this sets mean demand across seeds. Zero disables people.
     #[arg(long, default_value_t = 0.25)]
     indoor_human_density: f32,
 
@@ -283,7 +291,9 @@ struct Cli {
     worker_id: usize,
 
     /// Export O-Voxel tensors (requires playback-steps=1 and human motion disabled).
-    #[arg(long, value_enum, default_value_t = bevy_zeroverse::app::OvoxelMode::CpuAsync, default_value_if("dynamic_scene", "true", "disabled"))]
+    #[arg(long, value_enum, default_value_t = bevy_zeroverse::app::OvoxelMode::CpuAsync,
+        default_value_if("dynamic_scene", "true", "disabled"),
+        default_value_if("temporal_clip", clap::builder::ArgPredicate::IsPresent, "disabled"))]
     ov_mode: bevy_zeroverse::app::OvoxelMode,
 
     /// Override O-Voxel resolution (0 = default)
@@ -559,6 +569,12 @@ fn main() -> Result<()> {
                     .arg("--worker-job-id")
                     .arg(job.job_id.to_string());
 
+                if let Some(clip) = cli.temporal_clip {
+                    cmd.arg("--temporal-clip")
+                        .arg(serde_json::to_string(&clip)?)
+                        .arg("--playback-mode")
+                        .arg(cli.playback_mode.to_possible_value().unwrap().get_name());
+                }
                 if let Some(path) = &cli.capture_requests {
                     cmd.arg("--capture-requests").arg(path);
                 }
@@ -690,6 +706,8 @@ fn main() -> Result<()> {
         chunk_offset: base_chunk_offset,
         playback_step: cli.playback_step,
         playback_steps: cli.playback_steps,
+        temporal_clip: cli.temporal_clip,
+        playback_mode: cli.playback_mode,
         scene_type: cli.scene_type.clone(),
         asset_root: cli.asset_root.clone(),
         compression,
@@ -921,6 +939,10 @@ fn append_rgb_gizmo_args(
 
 fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
     anyhow::ensure!(
+        cli.temporal_clip.is_none() || cli.scene_type == ZeroverseSceneType::ProceduralIndoor,
+        "--temporal-clip requires --scene-type procedural-indoor"
+    );
+    anyhow::ensure!(
         !cli.dynamic_scene || cli.scene_type == ZeroverseSceneType::ProceduralIndoor,
         "--dynamic-scene requires --scene-type procedural-indoor"
     );
@@ -993,6 +1015,8 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
         playback_step: cli.playback_step,
         ssaa_factor: cli.ssaa_factor,
         playback_steps: cli.playback_steps,
+        temporal_clip: cli.temporal_clip,
+        playback_mode: cli.playback_mode,
         timeout_secs: cli.timeout_secs,
         render_modes: cli.render_modes.clone(),
         scene_type: cli.scene_type.clone(),
@@ -1101,6 +1125,13 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
         "ovoxel_resolution": cli.ov_resolution,
         "ovoxel_max_output_voxels": cli.ov_max_output_voxels,
     });
+    if let Some(clip) = cli.temporal_clip {
+        spec.as_object_mut().unwrap().remove("playback_step");
+        spec["temporal_clip"] = serde_json::to_value(clip)?;
+        spec["playback_mode"] = serde_json::to_value(cli.playback_mode)?;
+        spec["time_units"] =
+            "normalized exposure time; time_seconds = time * duration_seconds".into();
+    }
     if let Some(digest) = request_digest {
         spec["capture_requests_sha256"] = digest.into();
         spec["seed_rule"] = "capture_requests[global_sample_index].seed".into();
@@ -1287,6 +1318,46 @@ mod process_limit_tests {
             write(sequence, rows);
             assert!(prepare_generation_metadata(&mut cli).is_err());
         }
+    }
+
+    #[test]
+    fn temporal_clip_policy_is_checked_and_locked_before_capture() {
+        let out = tempfile::tempdir().unwrap();
+        let flags = [
+            "--temporal-clip",
+            r#"{"interval_ms":{"uniform":[33,125]}}"#,
+            "--indoor-camera",
+            r#"{"duration_seconds":4}"#,
+            "--playback-steps",
+            "8",
+            "--seed",
+            "42",
+        ];
+        let mut cli = indoor(&flags);
+        assert_eq!(cli.ov_mode, bevy_zeroverse::app::OvoxelMode::Disabled);
+        cli.output = out.path().to_owned();
+        prepare_generation_metadata(&mut cli).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(out.path().join("generation_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved["temporal_clip"]["interval_ms"]["uniform"],
+            serde_json::json!([33., 125.])
+        );
+        let mut resumed = indoor(&flags);
+        resumed.output = out.path().to_owned();
+        resumed.resume = true;
+        prepare_generation_metadata(&mut resumed).unwrap();
+        resumed.temporal_clip.as_mut().unwrap().interval_ms.uniform[1] = 200.;
+        assert!(prepare_generation_metadata(&mut resumed).is_err());
+        resumed.temporal_clip.as_mut().unwrap().interval_ms.uniform[1] = 600.;
+        assert!(
+            prepare_generation_metadata(&mut resumed)
+                .unwrap_err()
+                .to_string()
+                .contains("longest temporal_clip")
+        );
     }
 
     #[test]

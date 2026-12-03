@@ -8,10 +8,11 @@ use bevy::prelude::*;
 pub(super) fn finish(material: &mut StandardMaterial, style: HairStyle, radius_m: f32) {
     let radius = ((radius_m - 0.006) / 0.021).clamp(0., 1.);
     let tight = 1. - radius;
-    let (roughness, sheen) = if style == HairStyle::Afro {
-        (0.86, 0.06)
-    } else {
-        (0.77, 0.12)
+    let (roughness, sheen) = match style {
+        HairStyle::Afro => (0.86, 0.06),
+        // Matted fibres have short curved highlights along a longer lock.
+        HairStyle::Locs => (0.81, 0.16),
+        _ => (0.77, 0.12),
     };
     material.perceptual_roughness = roughness + 0.065 * tight;
     material.anisotropy_strength = sheen + 0.09 * radius;
@@ -41,11 +42,27 @@ pub(super) fn sample(
 
     let crown = local.y.clamp(0., 1.);
     let fullness = if afro {
-        (0.045 + 0.037 * groom.volume) * (0.42 + 0.58 * crown)
+        groom
+            .program
+            .coil_loft_m
+            .unwrap_or(0.045 + 0.037 * groom.volume)
+            * (0.42 + 0.58 * crown)
     } else {
         (0.004 + groom.length * groom.volume * (0.19 + 0.18 * groom.curl)) * (0.56 + 0.44 * crown)
     };
     let relief = (0.009 + 0.28 * pitch) * (0.57 * lock + 0.43 * crest);
+    let (fullness, relief) = if let Some(cut) = groom.program.coil_profile {
+        // A cut can keep the top full and graduate the sides back toward
+        // the temple. The relief follows the same locks as the fibre chart.
+        let temple = local.x.abs().min(1.) * (1. - crown).powi(2);
+        let length = fullness * (1. - cut.temple_taper * temple);
+        let turn = (0.25 + 0.75 * lock) * (0.30 + 0.70 * crest);
+        let contour =
+            relief * (0.66 + 0.75 * cut.definition) + pitch * 0.43 * cut.definition * turn;
+        (length, contour)
+    } else {
+        (fullness, relief)
+    };
     let hairline = field + pitch * (0.46 * (lock - 0.5) + 0.20 * flow);
     let taper = (hairline / if afro { 0.043 } else { 0.018 }).clamp(0., 1.);
     let height = 0.0012 + taper * taper * (3. - 2. * taper) * (fullness + relief);
@@ -65,7 +82,7 @@ mod tests {
     fn coiled_finishes_keep_the_shared_pbr_maps_and_broaden_the_smallest_coils() {
         let mut images = Assets::<Image>::default();
         let map = images.add(Image::default());
-        for style in [HairStyle::TightCurls, HairStyle::Afro] {
+        for style in [HairStyle::TightCurls, HairStyle::Afro, HairStyle::Locs] {
             let mut small = StandardMaterial {
                 base_color_texture: Some(map.clone()),
                 metallic_roughness_texture: Some(map.clone()),
@@ -87,6 +104,38 @@ mod tests {
                 assert_eq!(mat.metallic, 0.);
             }
         }
+    }
+
+    #[test]
+    fn taper_removes_temple_bulk_while_retaining_crown_and_fibre_alignment() {
+        use super::super::program::CoilProfile;
+        let mut h = sample_person(
+            43,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        h.hairstyle = HairStyle::Afro as u8;
+        let size = Vec3::new(0.15, 0.24, 0.19);
+        let mut groom = Groom::new(&h, -size * 0.5, size * 0.5);
+        groom.program.coil_loft_m = Some(0.070);
+        let samples = |g: &Groom| {
+            [Vec3::X, Vec3::Y]
+                .map(|n| sample(g, HairStyle::Afro, n * size * 0.5, n, 0.08, Vec2::ZERO))
+        };
+        groom.program.coil_profile = Some(CoilProfile {
+            temple_taper: 0.22,
+            definition: 0.7,
+        });
+        let round = samples(&groom);
+        groom.program.coil_profile.as_mut().unwrap().temple_taper = 0.90;
+        let tapered = samples(&groom);
+        assert!(round[0].0 - tapered[0].0 > 0.018);
+        assert_eq!(round[1], tapered[1]);
+        assert_eq!(round[0].2, tapered[0].2);
     }
 
     #[test]

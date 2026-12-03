@@ -2,6 +2,7 @@
 //! in the fitted actor frame, in metres, with local -Z forward and Y up.
 use super::super::pose::{around, Frame};
 use super::*;
+use crate::scene::procedural_indoor::humans::rig::cranial_rotation;
 mod gesture;
 mod lowering;
 
@@ -176,11 +177,12 @@ pub(super) fn frame(
         });
     if take.action == Action::PickUp {
         // Start a two-handed squat with planted feet on either side of the
-        // load. A long stagger inherited from a still walking pose puts one
-        // knee directly over the ball during the first part of the lift.
+        // load. Fit the stance to the shoulder span so the knees can pass
+        // beside the clothed torso as the hips fold over the ball.
+        let half_span = (0.90 * h.shoulder_width).clamp(0.25 * s, 0.33 * s);
         for (i, (foot, _)) in feet.iter_mut().enumerate() {
             let side = if i == 0 { -1. } else { 1. };
-            foot.x = side * foot.x.abs().max(0.245 * s);
+            foot.x = side * foot.x.abs().max(half_span);
             foot.z = foot.z.clamp(-0.09 * s, 0.09 * s);
         }
     }
@@ -249,6 +251,7 @@ pub(super) fn frame(
         f.bones[3].transform_point3(neck),
     );
     f.joints[4] = f.bones[4].transform_point3(j[4]);
+    let pickup = take.pickup.map(|p| (p, cranial_rotation(&f.joints, 0.)));
     for (i, (foot, rot)) in feet.into_iter().enumerate() {
         let k = 13 + i * 4;
         let sign = if i == 0 { -1. } else { 1. };
@@ -260,7 +263,7 @@ pub(super) fn frame(
             Limb {
                 root: hip,
                 target: foot,
-                pole: yaw * Vec3::new(sign * 1.46 * stoop, 0., -1.),
+                pole: yaw * Vec3::new(sign * 2.0 * stoop, 0., -1.),
                 basis: yaw,
                 end: rot,
             },
@@ -321,10 +324,17 @@ pub(super) fn frame(
             ),
         };
         let mut wrist_goal = shoulder + yaw * offset * s;
+        let mut elbow_pole = yaw * Vec3::new(sign * 0.8, -0.28, 0.45);
         // Hands approach the two sides. During the lift the wrist is one
         // fitted hand length outside the contact, with the fingers aimed in.
         let hand_dir = grasp_direction(sign);
-        if let Some(prop) = take.pickup {
+        if let Some((prop, chest)) = pickup {
+            // Let both elbows open around the bent torso. A pole in the
+            // room frame can pull a forearm through the ribs as a twisted
+            // actor starts to fold over the ball.
+            let outward = chest * (sign * Vec3::X);
+            wrist_goal += (0.048 * s - (wrist_goal - shoulder).dot(outward)).max(0.) * outward;
+            elbow_pole = chest * Vec3::new(sign, -0.18, -0.24);
             let target = prop.center + Vec3::Y * lift + Vec3::X * (sign * prop.radius);
             wrist_goal = wrist_goal.lerp(target - hand_dir * rig.lengths[k + 2], grip);
         }
@@ -350,7 +360,7 @@ pub(super) fn frame(
             Limb {
                 root: shoulder,
                 target: wrist_goal,
-                pole: yaw * Vec3::new(sign * 0.8, -0.28, 0.45),
+                pole: elbow_pole,
                 basis: yaw,
                 end,
             },

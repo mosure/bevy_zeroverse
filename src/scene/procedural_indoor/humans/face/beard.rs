@@ -25,13 +25,7 @@ impl BeardRegion {
     ) -> Self {
         let eye = (eyes[0] + eyes[1]) * 0.5;
         let scale = (eyes[0].distance(eyes[1]) / 0.064).clamp(0.65, 1.55);
-        let (lo, hi) = anatomy::lip_quads(faces)
-            .flatten()
-            .map(|&i| vertices[i as usize])
-            .fold(
-                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                |(lo, hi), p| (lo.min(p), hi.max(p)),
-            );
+        let (lo, hi) = anatomy::lip_bounds(vertices, faces);
         let centre = (lo.x + hi.x) * 0.5;
         let half_width = ((hi.x - lo.x) * 0.5 / scale).clamp(0.013, 0.040);
         // The anterior midline below the mouth measures the actual chin. Excluding

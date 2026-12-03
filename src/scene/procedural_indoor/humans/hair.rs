@@ -12,12 +12,11 @@ use super::{super::geometry::Geometry, IndoorHuman};
 use bevy::prelude::*;
 pub use cut::ScalpCut;
 pub(crate) use program::torso_weight;
-pub use program::{HairProgram, HairStyle, HairTie};
+pub use program::{CoilProfile, HairProgram, HairStyle, HairTie};
 
 pub(super) fn finish_material(material: &mut StandardMaterial, h: &IndoorHuman) {
     material.reflectance = 0.28;
-    if let Some(style @ (HairStyle::TightCurls | HairStyle::Afro)) = HairStyle::from_id(h.hairstyle)
-    {
+    if let Some(style) = h.coiled_fibre_style() {
         let radius = h
             .appearance
             .as_ref()
@@ -99,16 +98,7 @@ pub(super) fn append(
         strands::tied(h, &groom, &roots, g);
         rear_end = g.positions.len();
     }
-    if (groom.program.bangs > 0. || matches!(style, HairStyle::Pixie | HairStyle::Swept))
-        && !matches!(
-            style,
-            HairStyle::Buzz
-                | HairStyle::Bald
-                | HairStyle::TightCurls
-                | HairStyle::Afro
-                | HairStyle::Locs
-        )
-    {
+    if groom.program.wears_fringe(style) {
         let triangles: Vec<_> = faces
             .as_chunks::<4>()
             .0

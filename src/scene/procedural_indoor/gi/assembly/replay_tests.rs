@@ -133,13 +133,13 @@ fn original_from_geometry(
                     | HumanSurface::Seam
             );
             let mapped_pigment = (surface == HumanSurface::Eye && person.eye_optics().is_some())
-                || (surface == HumanSurface::FacialHair && set.stubble.contains_key(&person.id));
+                || (surface == HumanSurface::FacialHair && set.stubble.contains_key(&person.id))
+                || (matches!(surface, HumanSurface::Skin | HumanSurface::Brow)
+                    && set.complexions.contains_key(&person.id));
             let mut material = if mapped_pigment {
                 let pigment = humans::person_material(person, surface, set, materials);
                 DiffuseMaterial::from_standard(&pigment, images, &set.gpu_bakes)
-            } else if person.outfit.knitted()
-                && matches!(surface, HumanSurface::Top | HumanSurface::Seam)
-            {
+            } else if person.uses_knit(surface) {
                 knit.as_ref().expect("static knit proxy exists").clone()
             } else if cloth {
                 let key = humans::cloth_finish(person, surface);
@@ -157,6 +157,9 @@ fn original_from_geometry(
             if cloth {
                 material.uv_transform =
                     humans::person_material(person, surface, set, materials).uv_transform;
+            }
+            if person.plain_underlayer(surface) {
+                material.base_map = None;
             }
             if !mapped_pigment {
                 material.albedo = linear(person.material_color(surface));

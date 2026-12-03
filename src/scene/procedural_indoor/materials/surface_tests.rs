@@ -569,7 +569,14 @@ fn wardrobe_reuses_bounded_structure_maps_with_independent_tint() {
         let skin = person_material(person, HumanSurface::Skin, &indoor, &materials);
         let lip = person_material(person, HumanSurface::Lip, &indoor, &materials);
         assert_eq!(lip.normal_map_texture, skin.normal_map_texture);
-        assert_eq!(lip.uv_transform, skin.uv_transform);
+        assert_eq!(skin.uv_transform, bevy::math::Affine2::IDENTITY);
+        assert_ne!(lip.uv_transform, skin.uv_transform);
+        let brow = person_material(person, HumanSurface::Brow, &indoor, &materials);
+        assert_eq!(brow.base_color_texture, skin.base_color_texture);
+        assert_eq!(
+            skin.base_color_texture.as_ref(),
+            indoor.complexions.get(&person.id)
+        );
         assert!(lip.perceptual_roughness < skin.perceptual_roughness);
         let cord = person_material(person, HumanSurface::ShoeDetail, &indoor, &materials);
         assert_eq!(

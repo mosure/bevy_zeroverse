@@ -34,6 +34,12 @@ Occupied rooms load the embedded AnnyBody reference on first use. Existing nativ
 installations may point `BEVY_ASSET_ROOT` at a project containing a custom
 `assets/burn_human/fullbody_default` metadata and tensor pair.
 
+Set `GenConfig::temporal_clip` before `CaptureSpec::from_gen` to capture a
+seeded chronological clip at each `next_sample()`. The same schedule applies
+to explicit WGPU and CUDA IPC requests and archive generation. See
+[seeded temporal clips](multiview_cameras.md#seeded-temporal-clips) for the
+config and the exposure metadata contract.
+
 One persistent capture worker automatically prepares one future GPU sample
 while the consumer trains. Requests and results are bounded; retained samples
 belong to the consumer. `sample_seed(seed)` drains any queued lookahead before

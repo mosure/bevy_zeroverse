@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub use bevy_zeroverse_capture::gpu::{ColorOutput, Plane};
+use bevy_zeroverse_capture::temporal::ClipKey;
 
 /// Raw planes needed internally and copied to the consumer are distinct.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,12 +71,17 @@ pub struct CaptureSpec {
     pub scene: BevyZeroverseConfig,
     /// Explicit output transfer function/channel layout. Rendering is always linear.
     pub color_output: ColorOutput,
+    /// Dataset seed and first global index when resuming or sharding a seeded clip stream.
+    /// Explicit requests always use their own absolute sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_origin: Option<ClipKey>,
 }
 impl CaptureSpec {
     pub fn from_scene(scene: BevyZeroverseConfig) -> Self {
         Self {
             scene,
             color_output: ColorOutput::TonemappedLinearRgbaF32,
+            clip_origin: None,
         }
     }
     pub fn color_output(mut self, output: ColorOutput) -> Self {
@@ -92,7 +98,15 @@ impl CaptureSpec {
             config.rgb_sensor.is_none(),
             "rgb_sensor is an archive postprocess. Use indoor_appearance.sensor for GPU RGB artifacts"
         );
-        Ok(Self::from_scene(config.scene_config()).color_output(ColorOutput::SrgbRgbF32))
+        let mut spec =
+            Self::from_scene(config.scene_config()).color_output(ColorOutput::SrgbRgbF32);
+        if config.temporal_clip.is_some() {
+            spec.clip_origin = Some(ClipKey {
+                dataset_seed: config.seed.unwrap_or_default(),
+                sequence: config.sample_offset as u64,
+            });
+        }
+        Ok(spec)
     }
     pub fn resolve(mut self) -> Result<ResolvedCaptureSpec> {
         let config = &mut self.scene;
@@ -115,10 +129,14 @@ impl CaptureSpec {
             "capture requires 1..={MAX_INDOOR_CAMERAS} indoor cameras and at least one timestep"
         );
         ensure!(config.ssaa_factor <= 4, "SSAA factor must be 0..=4");
+        let clip_duration = config
+            .temporal_clip_duration()
+            .map_err(anyhow::Error::msg)?;
         ensure!(
-            config.playback_step.is_finite()
-                && config.playback_step >= 0.
-                && config.playback_step * config.playback_steps.saturating_sub(1) as f32 <= 1.,
+            clip_duration.is_some()
+                || (config.playback_step.is_finite()
+                    && config.playback_step >= 0.
+                    && config.playback_step * config.playback_steps.saturating_sub(1) as f32 <= 1.),
             "capture trajectory progress must remain in [0,1]"
         );
         ensure!(
@@ -131,6 +149,9 @@ impl CaptureSpec {
             .map_err(anyhow::Error::msg)?
         {
             policy.check_runtime().map_err(anyhow::Error::msg)?;
+        }
+        if clip_duration.is_some() {
+            config.playback_step = 0.;
         }
         // Reuse field validators (camera, motion, appearance, GI), including when
         // Rust callers assembled the config directly rather than deserializing.
@@ -187,12 +208,27 @@ impl CaptureSpec {
             .checked_mul(config.playback_steps as u64)
             .and_then(|v| v.checked_mul(plan.copied.len() as u64))
             .context("capture byte count overflow")?;
-        // Seed belongs to a request, not the immutable session policy.
+        ensure!(
+            self.clip_origin.is_none() || config.temporal_clip.is_some(),
+            "clip_origin requires temporal_clip"
+        );
+        // Canonicalize the dataset seed before stripping the renderer's room cursor.
+        if config.temporal_clip.is_some() {
+            self.clip_origin.get_or_insert(ClipKey {
+                dataset_seed: config.indoor_seed.unwrap_or_default(),
+                sequence: 0,
+            });
+        }
         let mut identity = self.clone();
         identity.scene.indoor_seed = None;
+        if let Some(origin) = &mut identity.clip_origin {
+            origin.sequence = 0;
+        }
         let fingerprint = bevy_zeroverse_capture::provenance::sha(&serde_json::to_vec(&identity)?);
         Ok(ResolvedCaptureSpec {
             spec: self,
+            #[cfg(all(feature = "cuda_ipc", target_os = "linux"))]
+            clip_duration,
             plan,
             views,
             formats,
@@ -206,6 +242,8 @@ impl CaptureSpec {
 #[derive(Clone, Debug)]
 pub struct ResolvedCaptureSpec {
     pub(crate) spec: CaptureSpec,
+    #[cfg(all(feature = "cuda_ipc", target_os = "linux"))]
+    clip_duration: Option<f64>,
     pub(crate) plan: AttachmentPlan,
     pub(crate) views: usize,
     pub(crate) formats: Option<CameraFormatPolicy>,
@@ -216,6 +254,58 @@ impl ResolvedCaptureSpec {
     pub fn scene(&self) -> &BevyZeroverseConfig {
         &self.spec.scene
     }
+    pub(super) fn clip_key(&self, sequence: u64) -> ClipKey {
+        ClipKey {
+            sequence,
+            ..self.spec.clip_origin.unwrap_or_default()
+        }
+    }
+
+    /// Verify the producer's actual optical clock before importing any external storage.
+    #[cfg(all(feature = "cuda_ipc", target_os = "linux"))]
+    pub(super) fn verify_clip_clock(
+        &self,
+        sequence: u64,
+        sample: &bevy_zeroverse::sample::Sample,
+    ) -> Result<()> {
+        let Some(duration) = self.clip_duration else {
+            return Ok(());
+        };
+        let scene = self.scene();
+        let key = self.clip_key(sequence);
+        let schedule = scene
+            .temporal_clip
+            .expect("validated clip")
+            .sample(key, scene.playback_steps, duration)
+            .map_err(anyhow::Error::msg)?;
+        let receipt = sample
+            .indoor_render_metadata
+            .as_ref()
+            .and_then(|m| m.get("temporal_clip"))
+            .context("missing CUDA temporal_clip receipt")?;
+        ensure!(
+            receipt["sequence"].as_u64() == Some(sequence)
+                && receipt["dataset_seed"].as_u64() == Some(key.dataset_seed),
+            "CUDA temporal_clip sample identity mismatch"
+        );
+        ensure!(
+            sample.views.len() == self.views && sample.view_dim as usize == scene.num_cameras,
+            "CUDA temporal_clip view count mismatch"
+        );
+        for (t, cameras) in schedule
+            .positions()
+            .zip(sample.views.chunks_exact(scene.num_cameras))
+        {
+            ensure!(
+                cameras.iter().all(|v| v.time == t
+                    && v.time_seconds == Some(t * duration as f32)
+                    && v.trajectory_progress == Some(scene.playback_mode.map_progress(t))),
+                "CUDA temporal_clip exposure clock mismatch"
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn check_extent_budget(&self, extents: &[CameraExtent]) -> Result<()> {
         let bytes = extents.iter().map(|e| e.plane_bytes()).sum::<u64>()
             * self.scene().playback_steps as u64
@@ -377,6 +467,127 @@ mod tests {
             ..Default::default()
         }
     }
+    #[cfg(all(feature = "cuda_ipc", target_os = "linux"))]
+    #[test]
+    fn temporal_clip_ipc_rejects_stale_clocks_and_foreign_sample_indices() -> Result<()> {
+        use bevy_zeroverse::sample::{Sample, View};
+        let clip =
+            bevy_zeroverse::app::parse_temporal_clip(r#"{"interval_ms":{"uniform":[100,200]}}"#)
+                .unwrap();
+        let config = BevyZeroverseConfig {
+            scene_type: ZeroverseSceneType::ProceduralIndoor,
+            num_cameras: 2,
+            playback_steps: 3,
+            indoor_seed: Some(42),
+            indoor_camera: Some(r#"{"duration_seconds":4}"#.into()),
+            temporal_clip: Some(clip),
+            ..Default::default()
+        };
+        let spec = CaptureSpec::from_scene(config).resolve()?;
+        let key = spec.clip_key(8);
+        let views = clip
+            .sample(key, 3, 4.)
+            .unwrap()
+            .positions()
+            .flat_map(|t| {
+                std::iter::repeat_n(
+                    View {
+                        time: t,
+                        time_seconds: Some(t * 4.),
+                        trajectory_progress: Some(spec.scene().playback_mode.map_progress(t)),
+                        ..Default::default()
+                    },
+                    2,
+                )
+            })
+            .collect();
+        let mut sample = Sample {
+            view_dim: 2,
+            views,
+            indoor_render_metadata: Some(serde_json::json!({"temporal_clip":key})),
+            ..Default::default()
+        };
+        spec.verify_clip_clock(8, &sample)?;
+        assert!(spec.verify_clip_clock(9, &sample).is_err());
+        sample.views[1].time_seconds = Some(0.);
+        assert!(spec.verify_clip_clock(8, &sample).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn temporal_clip_uses_dataset_seed_and_global_index_across_shards() -> Result<()> {
+        use crate::generator::GenConfig;
+        let mut job = GenConfig::indoor("", 1);
+        job.seed = Some(42);
+        job.playback_steps = 8;
+        // The legacy cadence cannot fit this clip and must be ignored.
+        job.playback_step = 1.;
+        job.temporal_clip = Some(
+            bevy_zeroverse::app::parse_temporal_clip(r#"{"interval_ms":{"uniform":[33,125]}}"#)
+                .unwrap(),
+        );
+        assert!(CaptureSpec::from_gen(&job).is_err());
+        job.indoor_camera = Some(r#"{"duration_seconds":4}"#.into());
+        job.export_schematic = false;
+        let single = CaptureSpec::from_gen(&job)?.resolve()?;
+        for offset in [3, 19] {
+            job.sample_offset = offset;
+            job.indoor_prefetch = !job.indoor_prefetch;
+            let from_disk = serde_json::from_slice::<CaptureSpec>(&serde_json::to_vec(
+                &CaptureSpec::from_gen(&job)?,
+            )?)?
+            .resolve()?;
+            assert_eq!(single.fingerprint(), from_disk.fingerprint());
+            assert_eq!(from_disk.scene().indoor_seed, Some(42 + offset as u64));
+            let key = from_disk.spec.clip_origin.unwrap();
+            assert_eq!(
+                key,
+                ClipKey {
+                    dataset_seed: 42,
+                    sequence: offset as u64
+                }
+            );
+            let archive = SamplerState::for_sample(&job.scene_config(), None, key).unwrap();
+            let gpu = SamplerState::for_sample(
+                single.scene(),
+                None,
+                ClipKey {
+                    sequence: offset as u64,
+                    ..single.spec.clip_origin.unwrap()
+                },
+            )
+            .unwrap();
+            assert!(archive.start_progress > 0.);
+            assert_eq!(
+                (archive.start_progress, archive.timesteps),
+                (gpu.start_progress, gpu.timesteps)
+            );
+        }
+        job.seed = Some(43);
+        assert_ne!(
+            CaptureSpec::from_gen(&job)?.resolve()?.fingerprint(),
+            single.fingerprint()
+        );
+        job.indoor_camera = Some(r#"{"duration_seconds":0.5}"#.into());
+        assert!(CaptureSpec::from_gen(&job).is_err());
+        assert!(
+            CaptureSpec::from_scene(job.scene_config())
+                .resolve()
+                .is_err()
+        );
+        job.temporal_clip = None;
+        job.playback_step = 0.125;
+        let scene = job.scene_config();
+        let state = SamplerState::for_request(&scene, None).unwrap();
+        assert_eq!(state.start_progress, 0.);
+        assert_eq!(
+            state.timesteps,
+            vec![0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]
+        );
+        assert!(serde_json::to_value(scene)?.get("temporal_clip").is_none());
+        Ok(())
+    }
+
     #[test]
     fn dynamic_scene_archive_and_gpu_share_presets_overrides_and_identity() {
         use bevy_zeroverse::human_motion::HumanMotionEngine::Procedural;

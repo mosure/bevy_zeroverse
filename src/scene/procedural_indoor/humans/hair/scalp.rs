@@ -31,6 +31,8 @@ pub(super) fn append(
     // removes the polygonal silhouette without altering the underlying Anny mesh.
     const MAX_STEPS: usize = 3;
     let steps = if style.coiled() { MAX_STEPS } else { 2 };
+    let axis = groom.periodic_axis();
+    let period = groom.uv_period();
     let mut samples =
         bevy::platform::collections::HashMap::<(usize, usize, usize), Vertex>::default();
     let mut grid = Vec::with_capacity((steps + 1) * (steps + 1));
@@ -116,17 +118,19 @@ pub(super) fn append(
                 let i = y * (steps + 1) + x;
                 let cells = [i, i + 1, i + steps + 2, i + steps + 1];
                 let mut quad = cells.map(|i| grid[i]);
-                let period = groom.uv_period();
-                let min = quad.iter().map(|v| v.uv.y).fold(f32::INFINITY, f32::min);
+                let min = quad
+                    .iter()
+                    .map(|v| v.uv[axis])
+                    .fold(f32::INFINITY, f32::min);
                 let max = quad
                     .iter()
-                    .map(|v| v.uv.y)
+                    .map(|v| v.uv[axis])
                     .fold(f32::NEG_INFINITY, f32::max);
                 let seam = max - min > period * 0.5;
                 if seam {
                     for vertex in &mut quad {
-                        if vertex.uv.y < 0.0 {
-                            vertex.uv.y += period;
+                        if vertex.uv[axis] < 0.0 {
+                            vertex.uv[axis] += period;
                         }
                     }
                 }
@@ -134,7 +138,7 @@ pub(super) fn append(
                 if quad.iter().all(|v| v.field >= 0.) && !touches_part {
                     let indices: [u32; 4] = std::array::from_fn(|k| {
                         let cell = cells[k];
-                        let wrap = usize::from(seam && grid[cell].uv.y < 0.);
+                        let wrap = usize::from(seam && grid[cell].uv[axis] < 0.);
                         let id = &mut emitted[cell][wrap];
                         if *id == u32::MAX {
                             *id = emit_vertex(quad[k], g);

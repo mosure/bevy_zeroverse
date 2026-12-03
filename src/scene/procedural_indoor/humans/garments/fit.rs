@@ -11,6 +11,7 @@ pub(crate) struct TorsoFit {
     // Half width, front, back and distance from the centreline to the front support.
     sections: [Vec4; SECTIONS],
     suspended_front: bool,
+    suspension: f32,
     roundness: f32,
     drape: f32,
     ease: f32,
@@ -69,6 +70,7 @@ impl TorsoFit {
             top,
             sections,
             suspended_front: false,
+            suspension: 0.,
             roundness: 2.05,
             drape: 0.55,
             ease: 0.008,
@@ -92,6 +94,7 @@ impl TorsoFit {
         self.ease = program.torso_ease_m;
         self.taper = program.waist_taper;
         self.suspended_front = suspended_front;
+        self.suspension = program.front_suspension.unwrap_or(0.);
         self
     }
 
@@ -152,9 +155,17 @@ impl TorsoFit {
         };
         let bridge = -(p.z - front).max(0.0);
         let front_mask = 1. - smooth(center - 0.025, center + 0.025, p.z);
-        correction.y = correction
-            .y
-            .min(bridge * (compliance / (compliance + bridge.abs())) * front_mask);
+        let stretch = compliance / (compliance - bridge);
+        // Loose woven panels hang from the forward support well below the
+        // chest. Retain some curvature in jersey and ease back into the
+        // anatomical surface at the side, shoulder and hem. Both mappings
+        // are monotone in depth, including the underside of the support.
+        let follow = if self.suspension > 0. {
+            stretch.lerp(0.85 / (0.85 - bridge), self.suspension)
+        } else {
+            stretch
+        };
+        correction.y = correction.y.min(bridge * follow * front_mask);
         let mask = smooth(waist, waist + 0.08, p.y)
             * (1.0 - smooth(shoulder - 0.045, neck - 0.005, p.y))
             * (1.0 - smooth(radii.x * 0.84, radii.x * 1.16, p.x.abs()));
@@ -191,6 +202,20 @@ mod tests {
         assert!(
             new.z < old.z - 0.003 && new.z > -0.075,
             "old {old:?}, new {new:?}"
+        );
+        let mut loose = program.clone();
+        loose.front_suspension = Some(0.94);
+        let loose_fit = TorsoFit::new(&refs, 1., 1.4).with_program(&loose, true);
+        let relaxed = loose_fit.delta(p, 1., 1.4, 1.50);
+        assert!(
+            relaxed.z < new.z - 0.005 && relaxed.z > -0.075,
+            "{new:?} {relaxed:?}"
+        );
+        let support = Vec3::new(0.075, p.y, -0.145);
+        assert!(
+            (loose_fit.delta(support, 1., 1.4, 1.50) - panel.delta(support, 1., 1.4, 1.50))
+                .length()
+                < 0.002
         );
         assert_eq!(panel.delta(p.with_y(1.51), 1., 1.4, 1.50), Vec3::ZERO);
         let side = p.with_x(0.30);

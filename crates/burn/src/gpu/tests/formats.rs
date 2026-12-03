@@ -242,7 +242,7 @@ fn native_camera_formats_archive_and_device_replay() -> Result<()> {
     assert_eq!(maximum, 0., "lossless linear RGB differs");
     let previous_targets = depth_targets(&mut renderer);
     let next = vec![bank[1], bank[2], bank[0]];
-    let changed = renderer.capture(seed + 1, None, Some(next.clone()))?;
+    let changed = renderer.capture(0, seed + 1, None, Some(next.clone()))?;
     assert!(
         changed
             .metadata
@@ -282,7 +282,7 @@ fn native_camera_formats_archive_and_device_replay() -> Result<()> {
     let mut uniform_seconds = Vec::new();
     for uniform in [true, false, false, true] {
         let start = Instant::now();
-        let sampled = renderer.capture(seed, None, uniform.then(|| full.clone()))?;
+        let sampled = renderer.capture(0, seed, None, uniform.then(|| full.clone()))?;
         fence()?;
         let seconds = start.elapsed().as_secs_f64();
         assert_eq!(sampled.views.len(), 6);

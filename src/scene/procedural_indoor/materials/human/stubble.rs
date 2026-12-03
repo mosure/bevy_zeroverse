@@ -59,10 +59,11 @@ fn chart(seed: u64, groom: FacialGroom, skin: Color, pigment: Color) -> Image {
     let roots = follicles();
     let mut rng = stream(seed, 0x464f4c4c49434c45);
     let phase = IVec2::new(rng.random_range(0..SIZE), rng.random_range(0..SIZE));
-    let (fade, density) = if groom.style == FacialHairStyle::Stubble {
-        (0.010, 0.38)
-    } else {
-        (0.0045, 0.78)
+    let (fade, density) = match (groom.feather, groom.style) {
+        (Some(f), FacialHairStyle::Stubble) => (0.005 + 0.004 * f, 0.17 + 0.09 * (1. - f)),
+        (Some(f), _) => (0.0012 + 0.0017 * f, 0.34 + 0.18 * (1. - f)),
+        (None, FacialHairStyle::Stubble) => (0.010, 0.38),
+        (None, _) => (0.0045, 0.78),
     };
     let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for y in 0..SIZE {

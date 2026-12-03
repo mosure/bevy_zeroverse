@@ -4,7 +4,7 @@ fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use bevy_zeroverse_burn::{
         generator::{
-            GenConfig,
+            ClipKey, GenConfig,
             admission::{CaptureControl, CaptureRequest},
         },
         gpu::{
@@ -35,6 +35,9 @@ fn main() -> anyhow::Result<()> {
         rooms: usize,
         #[arg(long, default_value_t = 400)]
         seed: u64,
+        /// Exercise seeded nonzero exposure times and RGB-only CUDA import.
+        #[arg(long)]
+        temporal_clip: bool,
         /// Kill a drained producer, reject an incomplete replacement handshake,
         /// then attach a new incarnation while retaining an earlier tensor.
         #[arg(long)]
@@ -66,6 +69,18 @@ fn main() -> anyhow::Result<()> {
     config.playback_step = 0.05;
     config.ssaa_factor = 2;
     config.render_modes = vec![bevy_zeroverse::render::RenderMode::Color];
+    let clip = args.temporal_clip.then(|| {
+        bevy_zeroverse::app::parse_temporal_clip(r#"{"interval_ms":{"uniform":[100,500]}}"#)
+            .unwrap()
+    });
+    if let Some(clip) = clip {
+        config.indoor_seed = Some(args.seed);
+        config.indoor_human_density = 0.;
+        config.indoor_quality = bevy_zeroverse::scene::procedural_indoor::IndoorQuality::Portable;
+        config.temporal_clip = Some(clip);
+        config.indoor_camera = Some(r#"{"duration_seconds":4,"motion_fraction":1}"#.into());
+        config.indoor_motion = Some("{}".into());
+    }
     let policy = CaptureSpec::from_scene(config).color_output(ColorOutput::SrgbRgbF32);
     let spec = policy.clone().resolve()?;
     let runtime = CaptureRuntimeOptions {
@@ -214,6 +229,32 @@ fn main() -> anyhow::Result<()> {
                     && sample.metadata.views.len() == args.cameras * args.steps as usize,
                 "actual camera/time sampling mismatch"
             );
+            if let Some(clip) = clip {
+                let key = ClipKey {
+                    dataset_seed: args.seed,
+                    sequence: completion.request.sequence as u64,
+                };
+                let schedule = clip
+                    .sample(key, args.steps, 4.)
+                    .map_err(anyhow::Error::msg)?;
+                ensure!(
+                    sample.views.len() == args.steps as usize * args.cameras,
+                    "device exposure count mismatch"
+                );
+                for (t, row) in schedule
+                    .positions()
+                    .zip(sample.metadata.views.chunks_exact(args.cameras))
+                {
+                    ensure!(
+                        t > 0.
+                            && row.iter().all(|v| v.time == t
+                                && v.time_seconds == Some(4. * t)
+                                && v.trajectory_progress == Some(t)
+                                && v.color.is_empty()),
+                        "incorrect CUDA exposure clock or unexpected host RGB"
+                    );
+                }
+            }
             sampling_receipts.push(serde_json::json!({
                 "lane": completion.lane, "sequence": completion.request.sequence, "seed": completion.request.seed,
                 "sampling": sample.metadata.sampling, "view_dim": sample.metadata.view_dim,

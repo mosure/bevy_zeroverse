@@ -379,7 +379,7 @@ fn prepare(
         enabled: state.enabled,
         ready: readiness.scene_ready(),
         failed: failure.0.is_some(),
-        pinned_time: playback.mode == PlaybackMode::Still
+        pinned_time: (playback.mode == PlaybackMode::Still || args.temporal_clip.is_some())
             && playback.speed == 0.0
             && playback.progress.is_finite(),
         stable_shading: supported_glass_filter(glass_filter.as_deref()),

@@ -110,6 +110,39 @@ fn places(bank: &IndoorObject) -> Vec<Place> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Bay {
+    zone: usize,
+    pub(super) bank: usize,
+    place: Place,
+}
+
+pub(super) fn dining_places(scene: &IndoorManifest) -> impl Iterator<Item = Bay> + '_ {
+    scene
+        .functional_programs()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| dining(p))
+        .flat_map(move |(zone, p)| {
+            p.members
+                .iter()
+                .copied()
+                .filter(move |&id| scene.objects[id].kind == ObjectKind::Banquette)
+                .flat_map(move |bank| {
+                    places(&scene.objects[bank])
+                        .into_iter()
+                        .map(move |place| Bay { zone, bank, place })
+                })
+        })
+}
+
+fn dining(zone: &ProgramAssembly) -> bool {
+    matches!(
+        zone.activity,
+        IndoorLayout::Cafe | IndoorLayout::Cafeteria | IndoorLayout::Restaurant
+    )
+}
+
 impl Place {
     fn fits(&self, bank: &IndoorObject, zone: &ProgramAssembly, h: &IndoorHuman) -> bool {
         let local = bank.transform().compute_affine().inverse() * h.transform().compute_affine();
@@ -202,7 +235,12 @@ pub(in super::super) fn valid(
         && scene
             .functional_programs()
             .iter()
-            .filter(|p| offers_seats(p))
+            .filter(|p| {
+                offers_seats(p)
+                    || (scene.generator_version >= super::attendance::VERSION
+                        && dining(p)
+                        && bank.kind == ObjectKind::Banquette)
+            })
             .any(|p| {
                 (p.activity == IndoorLayout::Courtyard) == (bank.kind == ObjectKind::Bench)
                     && p.members.contains(&bank.id)
@@ -223,11 +261,42 @@ fn bench_access_clear(bank: &IndoorObject, zone: &ProgramAssembly, human: &Indoo
     zone.reservations.iter().all(|r| !r.overlaps(lo, hi))
 }
 
+/// Fit one person to an actual cushion bay, including its arms, back, floor and neighbouring furniture.
+pub(super) fn fit(
+    scene: &IndoorManifest,
+    bay: Bay,
+    h: &mut IndoorHuman,
+    base: &poses::PoseProgram,
+    rng: &mut ChaCha8Rng,
+    columns: &PlacementStructure,
+) -> bool {
+    let place = bay.place;
+    let zone = &scene.functional_programs()[bay.zone];
+    let bank = &scene.objects[bay.bank];
+    h.chair = Some(bank.id);
+    h.yaw = bank.yaw + PI + rng.random_range(-0.17..0.17);
+    h.position = bank.transform().transform_point(Vec3::new(
+        place.x + rng.random_range(-0.028..0.028),
+        0.,
+        place.front - rng.random_range(0.187..0.260) * h.stature / 1.75,
+    ));
+    let mut pose = base.clone();
+    pose.waiting_seat = Some(place.seat);
+    pose.stride *= 0.40;
+    super::fit_lap(h, pose, rng);
+    if !place.fits(bank, zone, h) {
+        return false;
+    }
+    update_bounds(h);
+    bench_access_clear(bank, zone, h) && placement_clear_with_columns(scene, h, columns)
+}
+
 pub(super) fn stage(scene: &mut IndoorManifest, first: usize) {
     if !scene.functional_programs().iter().any(offers_seats) {
         return;
     }
     let mut rng = stream(scene.seed, u64::from_le_bytes(*b"WaitPax1"));
+    let columns = PlacementStructure::new();
     let objects = &scene.objects;
     let mut candidates: Vec<_> = scene
         .functional_programs()
@@ -236,9 +305,11 @@ pub(super) fn stage(scene: &mut IndoorManifest, first: usize) {
         .filter(|(_, p)| offers_seats(p))
         .flat_map(|(zone, p)| {
             p.members.iter().flat_map(move |&id| {
-                places(&objects[id])
-                    .into_iter()
-                    .map(move |place| (zone, id, place))
+                places(&objects[id]).into_iter().map(move |place| Bay {
+                    zone,
+                    bank: id,
+                    place,
+                })
             })
         })
         .collect();
@@ -259,50 +330,15 @@ pub(super) fn stage(scene: &mut IndoorManifest, first: usize) {
         let base = poses::PoseProgram::sample(h.seed, h.pose);
         for attempt in 0..8 {
             let which = attempt % candidates.len();
-            let (zone, id, place) = candidates[which];
-            let p = &scene.functional_programs()[zone];
+            let bay = candidates[which];
+            let p = &scene.functional_programs()[bay.zone];
             if scene.layout == IndoorLayout::PublicSuite
                 && !(original.position.xz().cmpge(p.min).all()
                     && original.position.xz().cmple(p.max).all())
             {
                 continue;
             }
-            let bank = &scene.objects[id];
-            h.chair = Some(id);
-            h.yaw = bank.yaw + PI + rng.random_range(-0.17..0.17);
-            h.position = bank.transform().transform_point(Vec3::new(
-                place.x + rng.random_range(-0.028..0.028),
-                0.,
-                place.front - rng.random_range(0.187..0.260) * h.stature / 1.75,
-            ));
-            let mut pose = base.clone();
-            pose.waiting_seat = Some(place.seat);
-            pose.stride *= 0.40;
-            let neutral = pose.solve(h.stature, h.build, h.shoulder_width, true);
-            let gesture = (h.pose == HumanPoseKind::SeatedTalking).then(|| rng.random_range(0..2));
-            for (arm, shoulder) in [5, 9].into_iter().enumerate() {
-                if Some(arm) == gesture {
-                    continue;
-                }
-                let side = if arm == 0 { -1. } else { 1. };
-                let wrist = Vec3::new(
-                    side * rng.random_range(0.06..0.20),
-                    neutral[0].y + rng.random_range(0.055..0.155),
-                    -rng.random_range(0.15..0.32),
-                );
-                pose.aim_wrist(
-                    arm,
-                    pose.torso_rotation().inverse() * (wrist - neutral[shoulder]),
-                    h.stature,
-                );
-            }
-            h.joints = pose.solve(h.stature, h.build, h.shoulder_width, true);
-            h.pose_program = Some(pose);
-            if !place.fits(bank, p, &h) {
-                continue;
-            }
-            update_bounds(&mut h);
-            if bench_access_clear(bank, p, &h) && placement_clear(scene, &h) {
+            if fit(scene, bay, &mut h, &base, &mut rng, &columns) {
                 scene.humans[i] = h;
                 candidates.swap_remove(which);
                 break;

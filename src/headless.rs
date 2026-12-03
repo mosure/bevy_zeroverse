@@ -36,6 +36,7 @@ fn signaled_runner(mut app: App) -> AppExit {
 
     #[cfg(not(target_arch = "wasm32"))]
     let mut preflight = preflight::Preflight::default();
+    let mut sequence = 0u64;
 
     loop {
         if EXIT_REQUESTED.load(Ordering::Acquire) {
@@ -56,9 +57,17 @@ fn signaled_runner(mut app: App) -> AppExit {
 
         match recv_result {
             Ok(mut request) => {
-                let mut state = match SamplerState::for_request(
-                    app.world().resource(),
+                let config = app.world().resource::<BevyZeroverseConfig>();
+                let key = request
+                    .clip_key
+                    .unwrap_or(bevy_zeroverse_capture::temporal::ClipKey {
+                        dataset_seed: config.indoor_seed.unwrap_or_default(),
+                        sequence,
+                    });
+                let mut state = match SamplerState::for_sample(
+                    config,
                     request.rgb_artifact_eligible_cameras_by_timestep.take(),
+                    key,
                 ) {
                     Ok(s) => s,
                     Err(error) => {
@@ -116,6 +125,7 @@ fn signaled_runner(mut app: App) -> AppExit {
                 }
                 state.regenerate_scene = request.indoor_seed.is_none();
                 app.insert_resource(state);
+                sequence = sequence.wrapping_add(1);
 
                 let mut capture_failed = false;
                 loop {

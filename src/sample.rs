@@ -173,6 +173,9 @@ pub struct Sample {
 #[derive(Debug, Resource, Reflect)]
 #[reflect(Resource)]
 pub struct SamplerState {
+    /// Seeded clip address and its single metric cadence for capture provenance.
+    #[reflect(ignore)]
+    pub temporal_clip: Option<(bevy_zeroverse_capture::temporal::ClipKey, f64)>,
     /// Canonical, request-scoped eligibility indexed by captured timestep and logical camera.
     pub rgb_artifact_eligible_cameras_by_timestep:
         Option<bevy_zeroverse_capture::request::CameraRows>,
@@ -394,6 +397,7 @@ fn camera_metadata_matches(
 // Sampling owns trajectory time until the entire multimodal sequence is complete.
 // Legacy animated human poses read this same Playback during PreUpdate.
 fn prepare_sampling_motion(
+    config: Option<Res<BevyZeroverseConfig>>,
     mut state: ResMut<SamplerState>,
     mut capture: ResMut<CaptureProgress>,
     mut playback: ResMut<Playback>,
@@ -415,7 +419,10 @@ fn prepare_sampling_motion(
         capture.ovoxel_wait_started = None;
         *sample = Sample::default();
     }
-    playback.mode = PlaybackMode::Still;
+    playback.mode = config
+        .as_deref()
+        .filter(|c| c.temporal_clip.is_some())
+        .map_or(PlaybackMode::Still, |c| c.playback_mode);
     playback.speed = 0.0;
     playback.progress = capture.progress;
 }
@@ -546,7 +553,23 @@ impl SamplerState {
 
     pub fn for_request(
         config: &BevyZeroverseConfig,
+        rows: Option<bevy_zeroverse_capture::request::CameraRows>,
+    ) -> Result<Self, String> {
+        Self::for_sample(
+            config,
+            rows,
+            bevy_zeroverse_capture::temporal::ClipKey {
+                dataset_seed: config.indoor_seed.unwrap_or_default(),
+                sequence: 0,
+            },
+        )
+    }
+
+    /// Bind an immutable dataset address to the exposure schedule before the first draw.
+    pub fn for_sample(
+        config: &BevyZeroverseConfig,
         mut rows: Option<bevy_zeroverse_capture::request::CameraRows>,
+        key: bevy_zeroverse_capture::temporal::ClipKey,
     ) -> Result<Self, String> {
         if rows.is_some() && config.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor
         {
@@ -562,9 +585,41 @@ impl SamplerState {
                 row.sort_unstable();
             }
         }
+        let (start_progress, timesteps, temporal_clip) = if let (Some(clip), Some(duration)) =
+            (config.temporal_clip, config.temporal_clip_duration()?)
+        {
+            let schedule = clip.sample(key, config.playback_steps, duration)?;
+            let mut times = schedule.positions();
+            (
+                times.next().expect("validated exposure count"),
+                times.collect(),
+                Some((key, schedule.interval_ms())),
+            )
+        } else {
+            (
+                0.,
+                (1..config.playback_steps)
+                    .map(|i| i as f32 * config.playback_step)
+                    .collect(),
+                None,
+            )
+        };
         Ok(Self {
+            temporal_clip,
+            enabled: true,
+            regenerate_scene: true,
             rgb_artifact_eligible_cameras_by_timestep: rows,
-            ..Self::from_config(config)
+            frames: Self::FRAME_DELAY,
+            render_modes: if config.render_modes.is_empty() {
+                vec![config.render_mode.clone()]
+            } else {
+                config.render_modes.clone()
+            },
+            step: 0,
+            start_progress,
+            timesteps,
+            warmup_frames: Self::WARMUP_FRAME_DELAY,
+            ovoxel_wait_frames: 0,
         })
     }
 
@@ -579,24 +634,7 @@ impl SamplerState {
 
     /// Construct a complete timestep schedule for a concrete dataset configuration.
     pub fn from_config(config: &BevyZeroverseConfig) -> Self {
-        Self {
-            enabled: true,
-            regenerate_scene: true,
-            rgb_artifact_eligible_cameras_by_timestep: None,
-            frames: Self::FRAME_DELAY,
-            render_modes: if config.render_modes.is_empty() {
-                vec![config.render_mode.clone()]
-            } else {
-                config.render_modes.clone()
-            },
-            step: 0,
-            start_progress: 0.,
-            timesteps: (1..config.playback_steps)
-                .map(|i| i as f32 * config.playback_step)
-                .collect(),
-            warmup_frames: Self::WARMUP_FRAME_DELAY,
-            ovoxel_wait_frames: 0,
-        }
+        Self::for_request(config, None).expect("invalid dataset schedule")
     }
 
     pub fn inference_only() -> Self {
@@ -909,6 +947,17 @@ pub fn sample_stream(
         ordered_cameras.sort_by_key(|(entity, index, ..)| {
             (index.map_or(usize::MAX, |i| i.0), entity.to_bits())
         });
+        if state.temporal_clip.is_some()
+            && ordered_cameras
+                .iter()
+                .enumerate()
+                .any(|(id, (_, index, ..))| index.map(|index| index.0) != Some(id))
+        {
+            failure.0 =
+                Some("temporal_clip requires one stable logical ID for every camera".into());
+            state.enabled = false;
+            return;
+        }
         for (i, (_, _, transform, projection, _, lens, _)) in ordered_cameras.iter().enumerate() {
             let view_idx = i + camera_count * state.step as usize;
             if let Some(view) = buffered_sample.views.get(view_idx) {
@@ -1496,6 +1545,13 @@ pub fn sample_stream(
     }
 
     if let Some(metadata) = sample.indoor_render_metadata.as_mut() {
+        if let Some((key, interval)) = state.temporal_clip {
+            metadata["temporal_clip"] = serde_json::json!({
+                "schema_version": 1, "dataset_seed": key.dataset_seed, "sequence": key.sequence,
+                "policy": args.temporal_clip, "interval_ms": interval,
+                "logical_camera_ids": (0..camera_count).collect::<Vec<_>>()
+            });
+        }
         let rows = state.rgb_artifact_eligible_cameras_by_timestep.as_deref();
         if let Some(rows) = rows {
             metadata["rgb_artifact_eligibility_sha256"] = bevy_zeroverse_capture::provenance::sha(

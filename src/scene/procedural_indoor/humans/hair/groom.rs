@@ -14,6 +14,8 @@ pub(super) struct Groom {
     pub(super) volume: f32,
     pub(super) program: HairProgram,
     pub(super) parting: Option<super::cut::Part>,
+    // sin and cos of the comb heading, shared by all samples on this scalp.
+    comb: Option<(f32, f32)>,
     hairline: f32,
     clusters: noise::OpenSimplex,
 }
@@ -35,6 +37,7 @@ impl Groom {
             })
         });
         Self {
+            comb: program.comb_heading(style).map(f32::sin_cos),
             centre: (lo + hi) * 0.5,
             size: hi - lo,
             length: h.appearance.as_ref().map_or(0.015, |a| a.hair_length),
@@ -50,6 +53,9 @@ impl Groom {
     }
     pub fn uv_period(&self) -> f32 {
         TAU * self.size.x * 0.5
+    }
+    pub(super) fn periodic_axis(&self) -> usize {
+        usize::from(self.comb.is_none())
     }
     pub(super) fn part_coordinates(&self, p: Vec3) -> Vec2 {
         self.parting.map_or(Vec2::ZERO, |cut| {
@@ -91,10 +97,21 @@ impl Groom {
         let side = local.x.abs().clamp(0.0, 1.0);
         let field = p.y - self.hairline_height(local, front, side);
         // This chart is regular at the crown and periodic across the nape.
-        let mut uv = Vec2::new(
-            (local.z + local.x * self.program.sweep * 0.08) * self.size.z * 0.5,
-            (local.x - self.part * 0.4).atan2(local.y + 0.05) * self.size.x * 0.5,
-        );
+        let mut uv = if let Some((s, c)) = self.comb {
+            // U crosses the fibres, V follows them, as on the attached tresses.
+            // Displace the comb line towards the part without cutting the crown.
+            let across = local.x * c - local.z * s - self.part * 0.22 * local.z;
+            let along = local.z * c + local.x * s;
+            Vec2::new(
+                across.atan2(local.y + 0.05) * self.size.x * 0.5,
+                along * self.size.z * 0.5,
+            )
+        } else {
+            Vec2::new(
+                (local.z + local.x * self.program.sweep * 0.08) * self.size.z * 0.5,
+                (local.x - self.part * 0.4).atan2(local.y + 0.05) * self.size.x * 0.5,
+            )
+        };
         if self.style.coiled() {
             return super::coils::sample(self, self.style, p, local, field, uv);
         }
@@ -107,7 +124,8 @@ impl Groom {
                 let nap = (0.36 + 0.53 * crown + 0.08 * grain) * cut.clip_length_m;
                 // A clipper leaves short nap at the temples and nape. Preserve
                 // the scalp silhouette and comb around the crown.
-                uv.x += self.size.x * 0.12 * local.x * (0.40 + crown * self.program.crown_whorl);
+                uv[1 - self.periodic_axis()] +=
+                    self.size.x * 0.12 * local.x * (0.40 + crown * self.program.crown_whorl);
                 return (0.0008 + taper * nap, field, uv);
             }
         }
@@ -159,7 +177,14 @@ impl Groom {
             (flow * 19.0 + theta.sin() * self.curl * 5.0 + self.noise(local, 3.7) * 1.3).cos();
         let relief =
             (0.00010 + self.curl * 0.00045) * clipped * clumps * (theta / 0.24).clamp(0.0, 1.0);
-        let combed = if matches!(
+        let combed = if style == HairStyle::Locs {
+            // Group the roots into rounded sections before the individual
+            // locks leave the scalp. Reuse the same continuous comb field.
+            self.program.loc_relief
+                * (0.003 + 0.003 * cluster)
+                * (0.5 + 0.5 * clumps).powi(2)
+                * (theta / 0.36).min(1.)
+        } else if matches!(
             style,
             HairStyle::SidePart | HairStyle::Swept | HairStyle::Pixie
         ) {
@@ -193,7 +218,7 @@ impl Groom {
             // The combed fibres turn away from the part on each side. Smooth
             // the bend across its centre so finite mip footprints stay bounded.
             let span = (bank.x * bank.x + 0.000025).sqrt() - 0.005;
-            uv.x += span * (0.40 + self.program.sweep * 0.21) * active;
+            uv[1 - self.periodic_axis()] += span * (0.40 + self.program.sweep * 0.21) * active;
         }
         (height, field, uv)
     }
@@ -222,5 +247,79 @@ impl Groom {
             p.y as f64 * frequency,
             p.z as f64 * frequency,
         ]) as f32
+    }
+}
+
+#[cfg(test)]
+mod fibre_tests {
+    use super::*;
+    use crate::scene::procedural_indoor::humans::{sample_person, HumanPoseKind};
+
+    #[test]
+    fn scalp_fibre_axis_follows_the_cut_and_legacy_and_coiled_charts_replay() {
+        let mut h = sample_person(
+            127,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        let half = Vec3::new(0.082, 0.110, 0.095);
+        h.hairstyle = HairStyle::Swept as u8;
+        for angle in [-0.46_f32, 0., 0.46] {
+            let a = h.appearance.as_mut().unwrap();
+            a.hair_part = 0.;
+            a.hair_program.scalp_cut = None;
+            a.hair_program.comb_angle_rad = Some(angle);
+            let g = Groom::new(&h, -half, half);
+            let (sin, cos) = angle.sin_cos();
+            let step = |x: f32, z: f32| {
+                g.sample(Vec3::new(x, (1_f32 - x * x - z * z).sqrt(), z) * half)
+                    .2
+                    - g.sample(Vec3::Y * half).2
+            };
+            let across = step(0.08 * cos, -0.08 * sin);
+            let along = step(0.08 * sin, 0.08 * cos);
+            assert_eq!(g.periodic_axis(), 0);
+            assert!(across.x > 0.005 && across.y.abs() < 1e-6);
+            assert!(along.x.abs() < 1e-6 && along.y > 0.006);
+        }
+        let sampled = h.appearance.as_ref().unwrap().hair_program.clone();
+        let mut value = serde_json::to_value(&sampled).unwrap();
+        value.as_object_mut().unwrap().remove("comb_angle_rad");
+        let old: HairProgram = serde_json::from_value(value).unwrap();
+        assert_eq!(old.comb_angle_rad, None);
+        for style in [HairStyle::Locs, HairStyle::Afro, HairStyle::TightCurls] {
+            h.hairstyle = style as u8;
+            h.appearance.as_mut().unwrap().hair_program = old.clone();
+            let p = Vec3::new(0.43, 0.66, -0.61) * half;
+            let control = Groom::new(&h, -half, half).sample(p);
+            h.appearance.as_mut().unwrap().hair_program = sampled.clone();
+            let new = Groom::new(&h, -half, half);
+            assert_eq!(new.periodic_axis(), 1);
+            assert_eq!(new.sample(p), control);
+        }
+        for style in [
+            HairStyle::Swept,
+            HairStyle::Pixie,
+            HairStyle::Bob,
+            HairStyle::Buzz,
+        ] {
+            let count = (0..1024)
+                .filter(|&seed| {
+                    let mut p = HairProgram::sample(seed);
+                    p.fit_style(seed, style);
+                    p.wears_fringe(style)
+                })
+                .count();
+            match style {
+                HairStyle::Swept | HairStyle::Pixie => assert!((530..675).contains(&count)),
+                HairStyle::Bob => assert!((230..350).contains(&count)),
+                _ => assert_eq!(count, 0),
+            }
+            println!("worn fringe {style:?} {count}/1024");
+        }
     }
 }

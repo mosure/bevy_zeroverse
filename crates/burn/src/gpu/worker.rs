@@ -73,16 +73,24 @@ impl GpuCaptureBuilder {
         self
     }
     pub fn build_session(self) -> Result<GpuCaptureSession> {
-        GpuCaptureSession::build(self)
+        GpuCaptureSession::build(self, None)
     }
     pub fn build(self) -> Result<GpuLiveDataset> {
         let next_seed = self.spec.scene().indoor_seed.unwrap_or_else(rand::random);
         let receive_timeout = self.runtime.capture_timeout;
+        let sequence = usize::try_from(self.spec.spec.clip_origin.unwrap_or_default().sequence)?;
+        // Indexed room replay must not consume the consecutive stream's next clip.
+        // In a consecutive ledger the room seed itself locates the global sample.
+        let seed_at_index_zero = self
+            .spec
+            .spec
+            .clip_origin
+            .map(|o| next_seed.wrapping_sub(o.sequence));
         Ok(GpuLiveDataset {
-            session: self.build_session()?,
+            session: GpuCaptureSession::build(self, seed_at_index_zero)?,
             next_seed,
             pending: None,
-            sequence: 0,
+            sequence,
             last_capture_timings: None,
             receive_timeout,
         })
@@ -90,7 +98,7 @@ impl GpuCaptureBuilder {
 }
 
 impl GpuCaptureSession {
-    fn build(builder: GpuCaptureBuilder) -> Result<Self> {
+    fn build(builder: GpuCaptureBuilder, seed_at_index_zero: Option<u64>) -> Result<Self> {
         builder.runtime.validate(&builder.spec)?;
         let spec = builder.spec.clone();
         let capacity = builder.runtime.queue_capacity;
@@ -163,6 +171,9 @@ impl GpuCaptureSession {
                             // reset changes only the requested sequence cursor. The
                             // configuration-keyed lookahead retains matching jobs.
                             match renderer.capture(
+                                seed_at_index_zero.map_or(request.sequence as u64, |base| {
+                                    request.seed.wrapping_sub(base)
+                                }),
                                 request.seed,
                                 request.rgb_artifact_eligible_cameras_by_timestep.clone(),
                                 request.camera_extents.clone(),

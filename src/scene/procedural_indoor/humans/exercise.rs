@@ -199,6 +199,8 @@ fn exercise_wear(person: &mut IndoorHuman) {
     a.footwear.leather = r.random_range(0.04..0.36);
     a.footwear.collar_raise = r.random_range(0.001..0.018);
     a.footwear.laces = r.random_range(3..=6);
+    a.garment.fit_top(person.seed, person.outfit);
+    a.garment_ease = r.random_range(0.004..0.019);
     if let Some(c) = &mut a.footwear.construction {
         c.apron = false;
     }
@@ -210,14 +212,14 @@ fn fit_person(
     family: usize,
     r: &mut rand_chacha::ChaCha8Rng,
 ) {
-    exercise_wear(person);
-    let p = person.pose_program.as_mut().expect("sampled pose");
-    p.exercise = Some(support);
     person.outfit = if r.random_bool(0.85) {
         HumanOutfit::Tee
     } else {
         HumanOutfit::Polo
     };
+    exercise_wear(person);
+    let p = person.pose_program.as_mut().expect("sampled pose");
+    p.exercise = Some(support);
     person.head_yaw = r.random_range(-0.26..0.26);
     p.torso_twist = r.random_range(-0.09..0.09);
     p.foot_splay = [0.04; 2];

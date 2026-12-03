@@ -44,6 +44,7 @@ pub(super) fn iris(seed: u64, eye: Vec3, rotation: Quat, scale: f32, mesh: &mut 
                 normal: Vec3::from_array(sclera.normals[i]),
                 uv: Vec2::from_array(sclera.uvs[i]),
                 skin_field: 0.,
+                binding: None,
             }
         });
         // The other eye and triangles outside the iris bounds need no cutting.
@@ -81,7 +82,8 @@ pub(super) fn append(
     let mut rng = super::stream(h.seed, 0xface);
     let brow_width = program.brow_width * scale;
     let brow_thickness = program.brow_thickness * scale;
-    let brow_rise = rng.random_range(0.022..0.028) * scale;
+    let legacy_rise = rng.random_range(0.022..0.028);
+    let brow_rise = program.brow_rise_m.unwrap_or(legacy_rise) * scale;
     // Bound the forehead probes first. Only fitted spectacles need the wider
     // cheek and temple surfaces.
     let extent = (program.brow_arch.abs() + 0.008) * scale + brow_thickness.abs();
@@ -113,6 +115,7 @@ pub(super) fn append(
             .unwrap_or((-0.014 * scale, Vec3::NEG_Z))
     };
     let world = |p: Vec3| origin + rotation * p;
+    let pigmented = h.face_pigment().is_some();
     for &eye in eyes {
         let eye = inverse * (eye - origin);
         let g = mesh.part(HumanSurface::Brow);
@@ -145,12 +148,13 @@ pub(super) fn append(
             for &side in sides {
                 let y = eye.y + brow_rise + rise + side * brow_thickness * width * 0.5;
                 let (z, n) = front(x, y);
-                let lift = 0.0015 * scale
-                    + if rounded {
-                        (1. - side.abs()) * width * 0.0012 * scale
-                    } else {
-                        0.
-                    };
+                let lift = if pigmented {
+                    0.00045 * scale + (1. - side.abs()) * width * 0.00050 * scale
+                } else if rounded {
+                    (0.0015 + (1. - side.abs()) * width * 0.0012) * scale
+                } else {
+                    0.0015 * scale
+                };
                 let p = Vec3::new(x, y, z - lift);
                 g.positions.push(world(p).to_array());
                 let normal = if rounded {
@@ -159,7 +163,13 @@ pub(super) fn append(
                     Vec3::NEG_Z
                 };
                 g.normals.push((rotation * normal).to_array());
-                g.uvs.push([t, (side + 1.0) * 0.5]);
+                let across = (side + 1.) * 0.5;
+                let uv = if pigmented {
+                    super::complexion::brow_uv(outward, across)
+                } else {
+                    Vec2::new(t, across)
+                };
+                g.uvs.push(uv.to_array());
             }
         }
         let cols = if program.complexion.is_some() { 3 } else { 2 };
@@ -280,7 +290,7 @@ mod tests {
             for p in patch {
                 let q = rot.inverse() * (Vec3::from_array(*p) - origin);
                 let gap = forehead(q.x, q.y) - q.z;
-                assert!((0.0013..0.0029).contains(&gap), "forehead gap {gap}");
+                assert!((0.00043..0.0010).contains(&gap), "fitted brow gap {gap}");
             }
         }
     }

@@ -48,7 +48,7 @@ pub const NEIGHBOR_DEPTH: f32 = 3.2;
 
 /// Architecture is immutable while admitting a group of fixtures. Furniture
 /// and walkway occupancy still come from the current manifest on every trial.
-type PlacementStructure = std::cell::OnceCell<Vec<(Vec3, Vec3)>>;
+pub(super) type PlacementStructure = std::cell::OnceCell<Vec<(Vec3, Vec3)>>;
 
 #[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int))]
 #[derive(
@@ -499,6 +499,9 @@ pub struct IndoorManifest {
     pub objects: Vec<IndoorObject>,
     #[serde(default)]
     pub human_density: f32,
+    /// Initial attendance demand in gathering spaces. The admitted actors are in `humans`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attendance: Option<super::humans::RoomAttendance>,
     #[serde(default)]
     pub humans: Vec<super::humans::IndoorHuman>,
     #[serde(default)]
@@ -725,6 +728,7 @@ impl IndoorManifest {
             density,
             objects: Vec::new(),
             human_density,
+            attendance: None,
             humans: Vec::new(),
             rejected_human_placements: 0,
             camera_settings: default(),
@@ -1065,7 +1069,7 @@ impl IndoorManifest {
         )
     }
 
-    fn placement_clear_with_structure(
+    pub(super) fn placement_clear_with_structure(
         &self,
         object: &IndoorObject,
         margin: f32,

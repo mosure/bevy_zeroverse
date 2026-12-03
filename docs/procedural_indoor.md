@@ -20,6 +20,22 @@ qualification and aligned rendered views. The current
 object bounds, wall mounting and prop support across 512 rooms, with native RGB
 and geometric annotation evidence.
 
+## Room attendance
+
+Studio’s **People density** control and `--indoor-human-density` set the mean requested attendance across gathering rooms. At the default of 0.25, a lecture hall, conference room or cafeteria can be empty, between sessions or nearly full. A density of 0 disables people. At 1 the generator tries every offered place. Open offices, coworking spaces, libraries, training rooms, classrooms, cafés, restaurants and public suites containing these activities use the same policy.
+
+Attendance is drawn once per room seed. Twenty percent of draws select an empty or full gathering, with the chance of full equal to the configured density. The other draws cover intermediate attendance continuously with the same mean. At the default density, about 12% of gathering seeds request at least three quarters of the places before rounding and clearance checks. Seated places come from installed upright chairs and individual dining-booth cushion bays. Standing places come from separate patches of supported floor, including queue space. Door approaches, circulation aisles and staff access stay clear of standing groups. Each person's final pose must fit the furniture, architecture and other occupants.
+
+Generated room manifests expose the offered and requested seated and standing counts in `attendance`. The `humans` list contains the people actually placed and their seat IDs. The human-motion fraction and actor budget separately control how many of these people enter the motion sampler.
+
+## Avatar appearance and pose
+
+The adult body sampler varies stature, build and limb proportions. Nose width, lip span and chin projection vary independently of jaw breadth, cheek prominence, waist and abdomen. The upper and lower lids turn around the fitted eyeballs. A fraction of readers, desk workers and food-preparation workers aim both eyes toward their posed hands. The upper lids follow downward gaze. This initial gaze follows the head during playback. Walkers usually swing each arm opposite the advancing foot. Relaxed standing poses can leave either or both arms hanging near the hips. Resting fingers curl progressively from index to little finger. Supported palms and equipment grips use contact-specific poses.
+
+Cheek, nose and under-eye tones, freckles and brow density vary by person. Skin and brows share one opaque mipmapped texture that stays attached through motion. Closed-mouth expressions vary with activity and hold throughout a take. Straight cuts follow a sampled comb direction across the scalp. Swept and pixie cuts can expose the forehead or wear a graduated fringe with unevenly spaced locks. Loose hair can graduate from long rear locks to shorter sections worn over either shoulder, both or neither. Coiled cuts vary temple fullness and curl definition independently of crown height.
+
+Tops vary how closely the front hangs from the chest toward the waist, with outfit-specific ease, crew, scoop or V necklines, straight or curved hems and optional contrast binding at the collar and cuffs. Some tees, polos and knit tops use raglan sleeves, a shoulder yoke or a chest band. Woven shirts can have a contrasting yoke. These pieces share the main cloth weave. During procedural motion, cut edges, stitches, pockets and fastenings inherit the animation weights of the body triangles on which they were fitted. A hand resting against a jacket can move away without pulling its hem. Blazers and cardigans vary their opening at the collar, fastening point and hem. Blazers add a folded notched lapel, and the shirt underneath can have its own solid dye. The room manifest records each person's appearance and pose for replay. Room metrics summarize the controls on the people, cuts and outfits that use them.
+
 ## Run and inspect
 
 ```sh

@@ -174,6 +174,7 @@ fn dressed_shoulders_follow_seated_mat_cardio_walk_and_pickup_clips() {
     let mut worst = [0.0_f32; 2];
     let mut frames = 0;
     let mut hair_depths = [0.0_f32; 6];
+    let mut pickups = 0;
     for (kind, layout) in [
         IndoorLayout::Coworking,
         IndoorLayout::YogaStudio,
@@ -185,7 +186,7 @@ fn dressed_shoulders_follow_seated_mat_cardio_walk_and_pickup_clips() {
     .into_iter()
     .enumerate()
     {
-        'fixtures: for seed in 93000..93032 {
+        'fixtures: for seed in 93000..93100 {
             let mut room =
                 IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.85).unwrap();
             let mut cfg = policy();
@@ -245,9 +246,12 @@ fn dressed_shoulders_follow_seated_mat_cardio_walk_and_pickup_clips() {
                 let probes = Probes::new(&body);
                 let ribs = contact::RibCage::fitted(&body);
                 let back = contact::RibCage::hair(&body);
-                for f in clip.0.iter().step_by(6) {
+                for (index, f) in clip.0.iter().enumerate().step_by(6) {
                     hair_depths[kind] = hair_depths[kind].max(back.depth(&body, f)[3]);
-                    for (w, d) in contacts[kind].iter_mut().zip(ribs.depth(&body, f)) {
+                    let depths = ribs.depth(&body, f);
+                    assert!(depths[..3].iter().all(|&d| d < 0.012),
+                        "room {seed}, actor {}, frame {index}, dressed face/forearm/thigh depths {depths:?}", h.seed);
+                    for (w, d) in contacts[kind].iter_mut().zip(depths) {
                         *w = w.max(d);
                     }
                 }
@@ -258,6 +262,12 @@ fn dressed_shoulders_follow_seated_mat_cardio_walk_and_pickup_clips() {
                     frames += 1;
                 }
                 seen[kind] = true;
+                if kind == 5 {
+                    pickups += 1;
+                    if pickups < 6 {
+                        continue 'fixtures;
+                    }
+                }
                 break 'fixtures;
             }
         }
@@ -267,8 +277,64 @@ fn dressed_shoulders_follow_seated_mat_cardio_walk_and_pickup_clips() {
     eprintln!("HAIR_ACTIVITY seated_mat_bike_treadmill_walk_pickup_m={hair_depths:?}");
     assert!(hair_depths.iter().all(|&d| d < 0.003), "{hair_depths:?}");
     assert!(seen.iter().all(|v| *v) && worst[0] < 0.025 && worst[1] < 0.025);
+    assert_eq!(pickups, 6);
     assert!(
         contacts.iter().flatten().all(|&d| d < 0.012),
         "{contacts:?}"
     );
+}
+
+#[test]
+fn raised_wrist_does_not_pull_triangles_out_of_the_jacket_hem() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(93003, IndoorLayout::OpenOffice, 0.65, 0, 0.85)
+            .unwrap();
+    let policy=HumanMotionConfig::parse(r#"{"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":0,"prompt_sampling":{"gesture":1,"exercise":0,"dance":0,"idle":0,"floor":0}}"#).unwrap();
+    select(&mut scene, &policy);
+    let fast = scene.fast_human_motion.as_ref().unwrap();
+    let a = fast.actors.iter().find(|a| a.actor_id == 126).unwrap();
+    let h = scene.humans.iter().find(|h| h.id == a.actor_id).unwrap();
+    let body = crate::scene::procedural_indoor::humans::body::build_for_scene(&scene, h);
+    let clip = a.clip(fast.frames, h, &body);
+    let skin = body.activity_skin.as_ref().unwrap();
+    let s = a
+        .gestures
+        .as_ref()
+        .unwrap()
+        .strokes
+        .iter()
+        .find(|s| s.start_s >= 0. && (s.start_s + s.duration_s) * 20. < fast.frames as f32)
+        .unwrap();
+    assert!(body.fitted_surfaces.is_none());
+    let mut worst = 0_f32;
+    for t in [0., 0.22, 0.40, 0.52, 0.70, 0.85, 1.] {
+        let phase = (s.start_s + s.duration_s * t) * 20. / (fast.frames - 1) as f32;
+        let frame = clip.normalized(phase);
+        let matrices: Vec<_> = skin
+            .palette
+            .iter()
+            .map(|b| b.matrix(&frame.bones))
+            .collect();
+        for (&surface, g) in &body.parts {
+            let points: Vec<_> = g.positions.iter().map(|&p| Vec3::from(p)).collect();
+            let moved: Vec<_> = points
+                .iter()
+                .zip(&skin.parts[&surface])
+                .map(|(&p, &i)| matrices[i as usize].transform_point3(p))
+                .collect();
+            let mut peak = 0_f32;
+            for tri in g.indices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|i| i as usize);
+                for (v, w) in [(a, b), (b, c), (c, a)] {
+                    peak = peak.max(moved[v].distance(moved[w]) - points[v].distance(points[w]));
+                }
+            }
+            assert!(
+                peak < 0.04,
+                "room 93003 actor 126 {surface:?} stretch {peak:.4} m at stroke {t}"
+            );
+            worst = worst.max(peak);
+        }
+    }
+    eprintln!("DRESSED_GESTURE room=93003 actor=126 samples=7 max_edge_elongation_m={worst:.6}");
 }

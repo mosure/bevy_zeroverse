@@ -1,3 +1,4 @@
+use bevy_zeroverse_capture::temporal::ClipKey;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -195,6 +196,7 @@ impl LiveDataset {
     fn request_next(
         &self,
         request: Option<&CaptureRequest>,
+        clip_key: Option<ClipKey>,
         lookahead: (usize, &[CaptureRequest]),
         idle_work: bevy_zeroverse::io::channels::IdleWork,
         recover_scene_rejections: bool,
@@ -213,6 +215,7 @@ impl LiveDataset {
         sender
             .send(bevy_zeroverse::io::channels::AppFrameRequest {
                 indoor_seed: request.map(|r| r.seed),
+                clip_key,
                 camera_extents: request.and_then(|r| r.camera_extents.clone()),
                 rgb_artifact_eligible_cameras_by_timestep: request
                     .and_then(|r| r.rgb_artifact_eligible_cameras_by_timestep.clone()),
@@ -281,6 +284,7 @@ impl LiveDataset {
         self.capture(
             None,
             None,
+            None,
             bevy_zeroverse::io::channels::IdleWork::Preflight,
             false,
         )
@@ -290,6 +294,7 @@ impl LiveDataset {
     pub fn capture_request(&self, request: &CaptureRequest) -> Result<ZeroverseSample> {
         self.capture(
             Some(request),
+            None,
             Some((0, &[])),
             bevy_zeroverse::io::channels::IdleWork::CpuOnly,
             false,
@@ -302,6 +307,7 @@ impl LiveDataset {
     pub(crate) fn capture_next(
         &self,
         request: Option<&CaptureRequest>,
+        clip_key: Option<ClipKey>,
         lookahead: (usize, &[CaptureRequest]),
         idle_work: bevy_zeroverse::io::channels::IdleWork,
         recover_scene_rejections: bool,
@@ -311,6 +317,7 @@ impl LiveDataset {
     )> {
         self.capture(
             request,
+            clip_key,
             Some(lookahead),
             idle_work,
             recover_scene_rejections,
@@ -320,6 +327,7 @@ impl LiveDataset {
     fn capture(
         &self,
         request: Option<&CaptureRequest>,
+        clip_key: Option<ClipKey>,
         lookahead_override: Option<(usize, &[CaptureRequest])>,
         idle_work: bevy_zeroverse::io::channels::IdleWork,
         recover_scene_rejections: bool,
@@ -337,6 +345,10 @@ impl LiveDataset {
                 .validate(scene.num_cameras, scene.playback_steps as usize)
                 .map_err(anyhow::Error::msg)?;
         }
+        self.config
+            .zeroverse_config
+            .temporal_clip_duration()
+            .map_err(anyhow::Error::msg)?;
         let _transaction = CAPTURE_TRANSACTION
             .lock()
             .map_err(|_| anyhow::anyhow!("capture transaction lock poisoned"))?;
@@ -355,7 +367,19 @@ impl LiveDataset {
             };
             (depth, &[][..])
         });
-        self.request_next(request, lookahead, idle_work, recover_scene_rejections)?;
+        let clip_key = clip_key.or_else(|| {
+            self.config.zeroverse_config.temporal_clip.map(|_| ClipKey {
+                dataset_seed: self.config.zeroverse_config.indoor_seed.unwrap_or_default(),
+                sequence: request.map_or(*completed, |r| r.sequence) as u64,
+            })
+        });
+        self.request_next(
+            request,
+            clip_key,
+            lookahead,
+            idle_work,
+            recover_scene_rejections,
+        )?;
         let result = self.receive_sample();
         if result
             .as_ref()
@@ -481,6 +505,14 @@ mod live_tests {
             num_samples: 5,
             zeroverse_config: bevy_zeroverse::app::BevyZeroverseConfig {
                 scene_type: bevy_zeroverse::scene::ZeroverseSceneType::ProceduralIndoor,
+                indoor_seed: Some(900),
+                indoor_camera: Some(r#"{"duration_seconds":4}"#.into()),
+                temporal_clip: Some(
+                    bevy_zeroverse::app::parse_temporal_clip(
+                        r#"{"interval_ms":{"uniform":[33,125]}}"#,
+                    )
+                    .unwrap(),
+                ),
                 ..Default::default()
             },
             ..Default::default()
@@ -491,6 +523,13 @@ mod live_tests {
             for (index, depth) in [3, 3, 2, 1, 0, 3].into_iter().enumerate() {
                 let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
                 assert_eq!(request.prefetch_indoor, depth);
+                assert_eq!(
+                    request.clip_key,
+                    Some(ClipKey {
+                        dataset_seed: 900,
+                        sequence: index as u64
+                    })
+                );
                 channels::sample_sender()
                     .send(ZeroverseSample {
                         view_dim: index as u32,

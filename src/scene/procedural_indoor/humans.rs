@@ -4,6 +4,8 @@ mod anatomy;
 pub mod appearance;
 pub(crate) mod body;
 mod clearance;
+pub mod complexion;
+pub mod expression;
 pub(super) use clearance::drawn_feet_clear_chair;
 pub(crate) use clearance::supported_prop_clear;
 pub mod contact;
@@ -15,6 +17,7 @@ pub mod finishes;
 #[cfg(test)]
 mod floor_clearance_tests;
 pub mod footwear;
+pub mod form;
 pub mod garments;
 pub mod grooming;
 pub mod hair;
@@ -22,7 +25,7 @@ pub mod morphology;
 mod population;
 pub mod poses;
 mod rig;
-pub use population::populate;
+pub use population::{populate, RoomAttendance};
 use std::{
     collections::BTreeMap,
     f32::consts::{PI, TAU},
@@ -34,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     geometry::Geometry,
-    layout::{stream, IndoorManifest, ObjectKind},
+    layout::{stream, IndoorManifest, ObjectKind, PlacementStructure},
     materials::IndoorMaterials,
 };
 use crate::{
@@ -199,11 +202,25 @@ impl IndoorHuman {
             .unwrap_or_default()
             .arm_lengths(self.stature / 1.75)
     }
-    pub(crate) fn has_coiled_hair(&self) -> bool {
-        matches!(
-            hair::HairStyle::from_id(self.hairstyle),
-            Some(hair::HairStyle::TightCurls | hair::HairStyle::Afro)
-        )
+    pub(crate) fn coiled_fibre_style(&self) -> Option<hair::HairStyle> {
+        let style = hair::HairStyle::from_id(self.hairstyle)?;
+        match style {
+            hair::HairStyle::TightCurls | hair::HairStyle::Afro => Some(style),
+            hair::HairStyle::Locs if self.appearance.as_ref()?.hair_program.loc_relief > 0. => {
+                Some(style)
+            }
+            _ => None,
+        }
+    }
+    pub(crate) fn uses_knit(&self, surface: HumanSurface) -> bool {
+        self.outfit.knitted()
+            && (matches!(surface, HumanSurface::Top | HumanSurface::Seam)
+                || surface == HumanSurface::Shirt
+                    && self
+                        .appearance
+                        .as_ref()
+                        .is_some_and(|a| a.garment.upper_panels.is_some())
+                    && !self.outfit.open_front())
     }
     pub(crate) fn eye_optics(&self) -> Option<eyes::EyeOptics> {
         self.appearance.as_ref()?.face.optics
@@ -316,11 +333,25 @@ impl IndoorHuman {
         };
         Color::srgb(rgb[0], rgb[1], rgb[2])
     }
+    pub(crate) fn plain_underlayer(&self, surface: HumanSurface) -> bool {
+        surface == HumanSurface::Shirt
+            && self.outfit.open_front()
+            && self
+                .appearance
+                .as_ref()
+                .and_then(|a| a.garment.outer_front)
+                .is_some_and(|f| f.plain_underlayer)
+    }
+    pub(crate) fn face_pigment(&self) -> Option<complexion::FacePigment> {
+        self.appearance.as_ref()?.face.complexion.as_ref()?.pigment
+    }
     fn material_key(&self, surface: HumanSurface) -> (u64, Option<usize>) {
         // A caller can dress two instances of one actor seed differently.
         // Eye and facial pigment charts are installed by instance ID.
-        let chart_owner =
-            matches!(surface, HumanSurface::Eye | HumanSurface::FacialHair).then_some(self.id);
+        let owns_chart = matches!(surface, HumanSurface::Eye | HumanSurface::FacialHair)
+            || (matches!(surface, HumanSurface::Skin | HumanSurface::Brow)
+                && self.face_pigment().is_some());
+        let chart_owner = owns_chart.then_some(self.id);
         if self.appearance.is_some() {
             return (self.seed, chart_owner);
         }
@@ -359,6 +390,9 @@ pub enum HumanSurface {
 
 #[derive(Default, Clone)]
 pub struct HumanAssembly {
+    skin_mapping: Option<complexion::SkinMapping>,
+    /// Temporary source-triangle influences while fitting a moving actor.
+    fitted_surfaces: Option<Box<activity::binding::FittedSurfaces>>,
     /// Optional playback binding for a fitted participant, constructed during motion preparation.
     #[doc(hidden)]
     pub activity_skin: Option<activity::SupportedSkin>,
@@ -374,6 +408,19 @@ pub struct HumanAssembly {
     pub contacts: Vec<contact::ContactReport>,
 }
 impl HumanAssembly {
+    fn record_bindings(
+        &mut self,
+        surface: HumanSurface,
+        start: usize,
+        bindings: impl IntoIterator<Item = Option<activity::binding::Binding>>,
+    ) {
+        if let Some(fitted) = &mut self.fitted_surfaces {
+            let part = fitted.entry(surface).or_default();
+            debug_assert!(part.len() <= start);
+            part.resize(start, None);
+            part.extend(bindings);
+        }
+    }
     fn part(&mut self, surface: HumanSurface) -> &mut Geometry {
         self.parts.entry(surface).or_default()
     }
@@ -437,9 +484,7 @@ pub(crate) fn person_material(
         HumanSurface::Top | HumanSurface::Trousers | HumanSurface::Shirt | HumanSurface::Seam
     );
     let mut material = if cloth {
-        let mut mat = if person.outfit.knitted()
-            && matches!(surface, HumanSurface::Top | HumanSurface::Seam)
-        {
+        let mut mat = if person.uses_knit(surface) {
             materials.get(&indoor_materials.knit).unwrap().clone()
         } else if let Some(handle) = indoor_materials
             .variants
@@ -454,7 +499,7 @@ pub(crate) fn person_material(
         mat.perceptual_roughness = 1.;
         mat
     } else if surface == HumanSurface::Hair {
-        let hair = if person.has_coiled_hair() {
+        let hair = if person.coiled_fibre_style().is_some() {
             &indoor_materials.coiled_hair
         } else {
             &indoor_materials.hair
@@ -500,6 +545,10 @@ pub(crate) fn person_material(
         StandardMaterial::default()
     };
     material.base_color = person.material_color(surface);
+    if person.plain_underlayer(surface) {
+        // A solid-dyed inner shirt still inherits the yarn relief and roughness.
+        material.base_color_texture = None;
+    }
     if surface == HumanSurface::Lens {
         material.base_color = person
             .appearance
@@ -517,6 +566,10 @@ pub(crate) fn person_material(
         return material;
     }
     if surface == HumanSurface::Brow {
+        if let Some(image) = indoor_materials.complexions.get(&person.id) {
+            material.base_color = Color::WHITE;
+            material.base_color_texture = Some(image.clone());
+        }
         material.perceptual_roughness = 0.90;
         material.reflectance = 0.15;
         return material;
@@ -546,11 +599,17 @@ pub(crate) fn person_material(
         }
         if matches!(surface, HumanSurface::Skin | HumanSurface::Lip) {
             material.perceptual_roughness = appearance.skin_roughness;
-            material.reflectance = 0.42;
+            material.reflectance = appearance
+                .face
+                .complexion
+                .as_ref()
+                .and_then(|c| c.reflectance)
+                .unwrap_or(0.42);
             if surface == HumanSurface::Lip {
                 if let Some(c) = &appearance.face.complexion {
+                    let moisture = if c.reflectance.is_some() { 0.31 } else { 0.44 };
                     material.perceptual_roughness =
-                        appearance.skin_roughness * (0.98 - 0.44 * c.lip_moisture);
+                        appearance.skin_roughness * (0.98 - moisture * c.lip_moisture);
                 }
             }
         }
@@ -596,6 +655,13 @@ pub(crate) fn person_material(
                 0.,
                 Vec2::from_array(c.pore_phase),
             );
+        }
+    }
+    if surface == HumanSurface::Skin {
+        if let Some(image) = indoor_materials.complexions.get(&person.id) {
+            material.base_color = Color::WHITE;
+            material.base_color_texture = Some(image.clone());
+            material.uv_transform = bevy::math::Affine2::IDENTITY;
         }
     }
     if surface == HumanSurface::FacialHair {
@@ -730,6 +796,20 @@ fn sample_person(
     let shoulder_width = morphology::shoulder_span(stature, build, rng.random_range(0.34..0.40));
     let program = poses::PoseProgram::sample(seed, pose);
     let joints = program.solve(stature, build, shoulder_width, pose.seated());
+    let head_yaw = rng.random_range(-1_f32..1.)
+        * if pose == HumanPoseKind::SeatedWorking {
+            0.35
+        } else {
+            0.85
+        };
+    let outfit = [
+        HumanOutfit::Shirt,
+        HumanOutfit::Knitwear,
+        HumanOutfit::Blazer,
+        HumanOutfit::Tee,
+        HumanOutfit::Polo,
+        HumanOutfit::Cardigan,
+    ][rng.random_range(0..6)];
     let mut human = IndoorHuman {
         worktop_contact: None,
         workstation: None,
@@ -740,25 +820,13 @@ fn sample_person(
         stature,
         build,
         shoulder_width,
-        head_yaw: rng.random_range(-1_f32..1.)
-            * if pose == HumanPoseKind::SeatedWorking {
-                0.35
-            } else {
-                0.85
-            },
+        head_yaw,
         pose,
         pose_program: Some(program),
-        appearance: Some(appearance::Appearance::sample(seed)),
+        appearance: Some(appearance::Appearance::sample_dressed(seed, outfit)),
         chair,
         neighbor,
-        outfit: [
-            HumanOutfit::Shirt,
-            HumanOutfit::Knitwear,
-            HumanOutfit::Blazer,
-            HumanOutfit::Tee,
-            HumanOutfit::Polo,
-            HumanOutfit::Cardigan,
-        ][rng.random_range(0..6)],
+        outfit,
         skin_tone: rng.random_range(0..8),
         top_color: rng.random_range(0..12),
         trouser_color: rng.random_range(0..8),
@@ -774,7 +842,7 @@ fn sample_person(
         &mut human.appearance,
         hair::HairStyle::from_id(human.hairstyle),
     ) {
-        a.hair_program.tie = hair::HairTie::sample(seed, style);
+        a.hair_program.fit_style(seed, style);
     }
     update_bounds(&mut human);
     human
@@ -1064,7 +1132,25 @@ fn box_hit(a: Vec3, b: Vec3, r: f32, lo: Vec3, hi: Vec3) -> bool {
     super::layout::segment_hits_box(a, b, lo - Vec3::splat(r), hi + Vec3::splat(r))
 }
 
+/// The original padded, mesh-containing envelope in the chair's own axes.
+fn seated_footprint(h: &IndoorHuman) -> super::footprint::Footprint {
+    let center = (h.bounds_min + h.bounds_max) * 0.5;
+    super::footprint::Footprint::oriented(
+        h.transform().transform_point(center).xz(),
+        (h.bounds_max - h.bounds_min).xz(),
+        h.yaw,
+    )
+}
+
 pub fn placement_clear(scene: &IndoorManifest, person: &IndoorHuman) -> bool {
+    placement_clear_with_columns(scene, person, &PlacementStructure::new())
+}
+
+pub(super) fn placement_clear_with_columns(
+    scene: &IndoorManifest,
+    person: &IndoorHuman,
+    columns: &PlacementStructure,
+) -> bool {
     let (lo, hi) = person.bounds();
     if !person.neighbor
         && scene.envelope.as_ref().is_some_and(|e| {
@@ -1108,13 +1194,21 @@ pub fn placement_clear(scene: &IndoorManifest, person: &IndoorHuman) -> bool {
     if scene.entry_approach_overlaps(lo, hi) {
         return false;
     }
+    let person_footprint = std::cell::OnceCell::new();
     if scene
         .humans
         .iter()
         .filter(|other| other.id != person.id)
         .any(|other| {
             let (a, b) = other.bounds();
-            lo.cmplt(b).all() && hi.cmpgt(a).all()
+            lo.cmplt(b).all()
+                && hi.cmpgt(a).all()
+                && (scene.generator_version < population::ATTENDANCE_VERSION
+                    || person.chair.is_none()
+                    || other.chair.is_none()
+                    || person_footprint
+                        .get_or_init(|| seated_footprint(person))
+                        .overlaps(seated_footprint(other), 0.002))
         })
     {
         return false;
@@ -1130,7 +1224,7 @@ pub fn placement_clear(scene: &IndoorManifest, person: &IndoorHuman) -> bool {
     let table_capsules = std::cell::OnceCell::new();
     let s = person.stature / 1.75;
     let ground = Vec3::Y * (0.025 * s);
-    let columns = scene.columns();
+    let columns = columns.get_or_init(|| scene.columns());
     if capsules
         .iter()
         .any(|&(a, b, r)| columns.iter().any(|&(lo, hi)| box_hit(a, b, r, lo, hi)))
@@ -1281,8 +1375,14 @@ pub fn placement_clear(scene: &IndoorManifest, person: &IndoorHuman) -> bool {
 }
 
 pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
+    let columns = PlacementStructure::new();
     if !scene.human_density.is_finite() || !(0.0..=1.0).contains(&scene.human_density) {
         return Err("invalid human density".into());
+    }
+    if scene.attendance.is_some_and(|a| {
+        a.requested_seated > a.seated_positions || a.requested_standing > a.standing_positions
+    }) {
+        return Err("room attendance exceeds offered places".into());
     }
     for (index, human) in scene.humans.iter().enumerate() {
         if let Some(program) = &human.pose_program {
@@ -1343,6 +1443,12 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
                     return Err("seated pose and stool support dimensions disagree".into());
                 }
             }
+            if program.expression.is_some_and(|e| !e.valid()) {
+                return Err("invalid resting facial expression".into());
+            }
+            if program.hand_fixation.is_some_and(|f| !f.valid()) {
+                return Err("invalid hand fixation".into());
+            }
             if !program.limb_proportions.valid() {
                 return Err("invalid skeletal limb proportions".into());
             }
@@ -1358,6 +1464,9 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
                     .index_extension
                     .iter()
                     .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+                || program
+                    .finger_cascade
+                    .is_some_and(|v| v.iter().any(|x| !(0.0..=0.4).contains(x)))
             {
                 return Err(format!(
                     "invalid head/hand pose program for human {}",
@@ -1380,7 +1489,7 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
             || !human.bounds_min.cmplt(human.bounds_max).all()
             || human.joints.len() != HUMAN_BONE_NAMES.len()
             || human.joints.iter().any(|joint| !joint.is_finite())
-            || !placement_clear(scene, human)
+            || !placement_clear_with_columns(scene, human, &columns)
         {
             return Err(format!("invalid human {} placement or skeleton", human.id));
         }
@@ -1439,15 +1548,29 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
             return Err("invalid human morphology or material palette".into());
         }
         if let Some(appearance) = &human.appearance {
-            if !(0.0..=0.035).contains(&appearance.garment.torso_ease_m)
+            if appearance.form.is_some_and(|form| !form.valid()) {
+                return Err("invalid fitted face or torso dimensions".into());
+            }
+            if appearance
+                .garment
+                .front_suspension
+                .is_some_and(|v| !(0.0..=1.).contains(&v))
+                || !(0.0..=0.035).contains(&appearance.garment.torso_ease_m)
                 || !(0.75..=1.15).contains(&appearance.garment.waist_taper)
             {
                 return Err("invalid sewn torso ease or taper".into());
             }
-            if appearance.face.groom.is_some_and(|g| !g.valid())
+            if appearance.garment.outer_front.is_some_and(|f| !f.valid())
+                || appearance.garment.upper_panels.is_some_and(|p| !p.valid())
+                || appearance.face.groom.is_some_and(|g| !g.valid())
                 || appearance.garment.pocket_cut.is_some_and(|p| !p.valid())
+                || appearance.garment.hem.is_some_and(|h| !h.valid())
+                || appearance
+                    .garment
+                    .binding_width_m
+                    .is_some_and(|w| !(0.002..=0.030).contains(&w))
             {
-                return Err("invalid facial groom or patch pocket dimensions".into());
+                return Err("invalid facial groom or garment cut dimensions".into());
             }
             appearance.footwear.validate()?;
             if appearance
@@ -1465,6 +1588,19 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
             appearance.hair_program.validate()?;
             if let Some(program) = &appearance.body_program {
                 program.validate()?;
+            }
+            if appearance
+                .brow_value
+                .is_some_and(|v| !(0.0..=1.).contains(&v))
+            {
+                return Err("invalid eyebrow pigmentation".into());
+            }
+            if appearance
+                .face
+                .brow_rise_m
+                .is_some_and(|v| !(0.009..=0.030).contains(&v))
+            {
+                return Err("invalid eyebrow height".into());
             }
             if appearance
                 .body_gender

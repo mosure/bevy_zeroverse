@@ -498,7 +498,7 @@ pub struct BevyZeroverseConfig {
     #[serde(default = "default_indoor_density")]
     pub indoor_density: f32,
 
-    /// Fraction of chairs occupied, with sparse standing adults (0 disables people).
+    /// Mean attendance in gathering rooms. Seeds range from empty to busy. 0 disables people. 1 requests every offered place in a gathering.
     #[pyo3(get, set)]
     #[arg(long, default_value = "0.25")]
     #[serde(default = "default_indoor_human_density")]
@@ -584,6 +584,12 @@ pub struct BevyZeroverseConfig {
     #[pyo3(get, set)]
     #[arg(long, default_value = "5")]
     pub playback_steps: u32,
+
+    /// Seeded metric clip schedule for dataset captures (JSON).
+    #[arg(long, value_parser = parse_temporal_clip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(ignore)]
+    pub temporal_clip: Option<bevy_zeroverse_capture::temporal::TemporalClip>,
 
     /// enable animation for animated scene elements (e.g. base room humans)
     #[pyo3(get, set)]
@@ -829,7 +835,7 @@ pub struct BevyZeroverseConfig {
     #[serde(default = "default_indoor_density")]
     pub indoor_density: f32,
 
-    /// Fraction of chairs occupied, with sparse standing adults (0 disables people).
+    /// Mean attendance in gathering rooms. Seeds range from empty to busy. 0 disables people. 1 requests every offered place in a gathering.
     #[arg(long, default_value = "0.25")]
     #[serde(default = "default_indoor_human_density")]
     pub indoor_human_density: f32,
@@ -900,6 +906,12 @@ pub struct BevyZeroverseConfig {
     #[arg(long, default_value = "5")]
     pub playback_steps: u32,
 
+    /// Seeded metric clip schedule for dataset captures (JSON).
+    #[arg(long, value_parser = parse_temporal_clip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(ignore)]
+    pub temporal_clip: Option<bevy_zeroverse_capture::temporal::TemporalClip>,
+
     /// enable animation for animated scene elements (e.g. base room humans)
     #[arg(long, default_value = "false")]
     pub animated: bool,
@@ -941,6 +953,39 @@ pub struct BevyZeroverseConfig {
     /// O-Voxel generation mode
     #[arg(long, value_enum, default_value_t = OvoxelMode::Disabled)]
     pub ovoxel_mode: OvoxelMode,
+}
+
+pub fn parse_temporal_clip(
+    json: &str,
+) -> Result<bevy_zeroverse_capture::temporal::TemporalClip, String> {
+    serde_json::from_str(json).map_err(|error| format!("temporal_clip: {error}"))
+}
+
+impl BevyZeroverseConfig {
+    /// Resolve the metric clock used by the indoor manifest before admitting capture work.
+    pub fn temporal_clip_duration(&self) -> Result<Option<f64>, String> {
+        let Some(clip) = self.temporal_clip else {
+            return Ok(None);
+        };
+        if self.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor {
+            return Err("temporal_clip requires procedural_indoor".into());
+        }
+        // Range-check the configured metric duration before rounding to the f32 exposure clock.
+        #[derive(Deserialize)]
+        struct Timeline {
+            duration_seconds: Option<f64>,
+        }
+        let duration = self
+            .indoor_camera
+            .as_deref()
+            .map(serde_json::from_str::<Timeline>)
+            .transpose()
+            .map_err(|err| format!("indoor_camera: {err}"))?
+            .and_then(|timeline| timeline.duration_seconds)
+            .ok_or("temporal_clip requires indoor_camera.duration_seconds")?;
+        clip.validate(self.playback_steps, duration)?;
+        Ok(Some(duration))
+    }
 }
 
 impl Default for BevyZeroverseConfig {
@@ -1000,6 +1045,7 @@ impl Default for BevyZeroverseConfig {
             playback_speed: 0.2,
             playback_step: 0.05,
             playback_steps: 5,
+            temporal_clip: None,
             animated: false,
             keybinds: true,
             initialize_scene: true,

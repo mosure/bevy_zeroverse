@@ -4,6 +4,9 @@ use super::*;
 use crate::scene::procedural_indoor::{layout::IndoorLayout, objects::public::furnishing::lectern};
 use rand::seq::{IteratorRandom, SliceRandom};
 use rand_chacha::ChaCha8Rng;
+mod attendance;
+pub use attendance::RoomAttendance;
+pub(super) use attendance::VERSION as ATTENDANCE_VERSION;
 pub(super) mod waiting;
 pub(super) mod workstation;
 
@@ -37,7 +40,18 @@ fn seated_pose(
     }
 }
 
-fn contextual_gaze(scene: &IndoorManifest, h: &mut IndoorHuman, rng: &mut ChaCha8Rng) {
+#[derive(Default)]
+struct RoomGeometry {
+    columns: PlacementStructure,
+    gaze_obstacles: std::cell::OnceCell<Vec<(Vec3, Vec3)>>,
+}
+
+fn contextual_gaze(
+    scene: &IndoorManifest,
+    h: &mut IndoorHuman,
+    rng: &mut ChaCha8Rng,
+    room: &RoomGeometry,
+) {
     if !matches!(
         h.pose,
         HumanPoseKind::SeatedTalking
@@ -63,8 +77,9 @@ fn contextual_gaze(scene: &IndoorManifest, h: &mut IndoorHuman, rng: &mut ChaCha
         .min_by(|a, b| a.0.total_cmp(&b.0));
     if let Some((_, angle, target)) = target {
         let eye = h.transform().transform_point(h.joints[4]);
-        if scene
-            .camera_obstacles()
+        if room
+            .gaze_obstacles
+            .get_or_init(|| scene.camera_obstacles())
             .iter()
             .any(|&(lo, hi)| super::super::layout::segment_hits_box(eye, target, lo, hi))
         {
@@ -186,79 +201,90 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
         .filter(|o| matches!(o.kind, ObjectKind::Laptop | ObjectKind::Monitor))
         .filter_map(|o| o.support)
         .collect();
-    let mut chairs: Vec<_> = scene
+    let room = RoomGeometry::default();
+    let gathering = attendance::gathering(scene);
+    let mut seats: Vec<_> = scene
         .objects
         .iter()
         .filter(|o| {
             o.kind == ObjectKind::Chair
                 && super::super::objects::chairs::supports_upright_occupant(o)
         })
-        .map(|o| o.id)
+        .map(|o| Seat::Chair(o.id))
         .collect();
-    chairs.shuffle(&mut rng);
-    for chair_id in chairs {
-        if scene.humans.len() >= 16 || !rng.random_bool(density as f64) {
+    if gathering {
+        seats.extend(waiting::dining_places(scene).map(Seat::Booth));
+    }
+    seats.shuffle(&mut rng);
+    let (attendance, standing_sites) = if gathering {
+        let (demand, sites) = RoomAttendance::sample(scene, seats.len(), density, &room);
+        (Some(demand), sites)
+    } else {
+        (None, Vec::new())
+    };
+    scene.attendance = attendance;
+    let mut pullbacks = Vec::new();
+    for seat in seats {
+        if let Some(demand) = attendance {
+            if scene.humans.len() >= demand.requested_seated {
+                break;
+            }
+        } else if (scene.generator_version < attendance::VERSION && scene.humans.len() >= 16)
+            || !rng.random_bool(density.into())
+        {
             continue;
         }
-        let chair = &scene.objects[chair_id];
-        let surface = chair
-            .interaction_target
-            .and_then(|i| scene.objects.get(i))
-            .filter(|o| o.kind.is_surface());
-        let working_surface = surface.is_some();
-        let pose = seated_pose(
-            working_surface,
-            surface.is_some_and(|s| computer_surfaces.contains(&s.id)),
-            engagement,
-            &mut rng,
-        );
-        let mut person = sample_person(
-            rng.random(),
-            scene.objects.len() + scene.humans.len(),
-            chair.position,
-            chair.yaw,
-            pose,
-            Some(chair_id),
-            chair.neighbor,
-        );
-        use super::super::objects::chairs;
-        let seat = chairs::installed_seat_height(chair, scene.generator_version);
-        let stool =
-            matches!(chair.variant, 6 | 7) && scene.generator_version >= chairs::stool::FIT_VERSION;
-        if seat.is_some() || stool {
-            let program = person
-                .pose_program
-                .as_mut()
-                .expect("sampled person has a pose program");
-            program.chair_seat_height_m = seat;
-            program.stool_support = stool.then(|| {
-                chairs::stool::parameters_at(chair, scene.generator_version).support(chair)
-            });
-            person.joints =
-                program.solve(person.stature, person.build, person.shoulder_width, true);
-            update_bounds(&mut person);
-        }
-        contextual_gaze(scene, &mut person, &mut rng);
-        let attempts = match (working_surface, pose) {
-            (true, HumanPoseKind::SeatedListening) if seat.is_some() => FITTED_LISTENER_POSES,
-            (true, HumanPoseKind::SeatedTalking | HumanPoseKind::SeatedWorking) => {
-                WORKTOP_POSE_ATTEMPTS
-            }
-            _ => 1,
-        };
-        let fitted = (0..attempts).find_map(|proposal| {
-            let mut h = person.clone();
-            if pose == HumanPoseKind::SeatedWorking || proposal > 0 {
-                if let Some(table) = surface {
-                    fit_worktop(&mut h, table, proposal);
+        let occupant = match seat {
+            Seat::Chair(id) => {
+                let saved = attendance.map(|_| rng.clone());
+                let person =
+                    chair_occupant(scene, id, engagement, &computer_surfaces, &mut rng, &room);
+                if person.is_none() {
+                    if let Some(saved) = saved {
+                        pullbacks.push((id, saved));
+                    }
                 }
+                person
             }
-            placement_clear(scene, &h).then_some(h)
-        });
-        if let Some(person) = fitted {
+            Seat::Booth(bay) => {
+                let pose = seated_pose(true, false, engagement, &mut rng);
+                let bank = &scene.objects[bay.bank];
+                let mut person = sample_person(
+                    rng.random(),
+                    scene.objects.len() + scene.humans.len(),
+                    bank.position,
+                    bank.yaw,
+                    pose,
+                    Some(bank.id),
+                    bank.neighbor,
+                );
+                let base = person.pose_program.clone().unwrap();
+                (0..3)
+                    .any(|_| waiting::fit(scene, bay, &mut person, &base, &mut rng, &room.columns))
+                    .then_some(person)
+            }
+        };
+        if let Some(person) = occupant {
             scene.humans.push(person);
         } else {
             scene.rejected_human_placements += 1;
+        }
+    }
+    if let Some(demand) = attendance {
+        for (id, saved) in pullbacks {
+            if scene.humans.len() >= demand.requested_seated {
+                break;
+            }
+            if let Some(person) = attendance::pull_back_chair(
+                scene,
+                id,
+                engagement,
+                &computer_surfaces,
+                &saved,
+                &room,
+            ) {
+                scene.humans.push(person);
+            }
         }
     }
     let mat_class = scene.program.as_ref().and_then(|p| p.gym_use)
@@ -268,34 +294,28 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
     } else if scene.layout == IndoorLayout::Gymnasium && scene.generator_version >= 349 {
         exercise::populate_court(scene, density);
     }
-    let standing = (density * 2.0).floor() as usize
-        + usize::from(rng.random_bool((density * 2.0).fract() as f64));
     let first_standing = scene.humans.len();
-    for _ in 0..standing {
-        for _ in 0..96 {
-            let pose = [
-                HumanPoseKind::StandingRelaxed,
-                HumanPoseKind::StandingPresenting,
-                HumanPoseKind::StandingConversation,
-                HumanPoseKind::StandingReading,
-                HumanPoseKind::StandingWalking,
-            ][rng.random_range(0..5)];
-            let (p, yaw) = standing_candidate(scene, pose, &mut rng);
-            let mut person = sample_person(
-                rng.random(),
-                scene.objects.len() + scene.humans.len(),
-                p,
-                yaw,
-                pose,
-                None,
-                false,
-            );
-            contextual_gaze(scene, &mut person, &mut rng);
-            if placement_clear(scene, &person) {
-                scene.humans.push(person);
+    if let Some(demand) = attendance {
+        for (p, yaw, pose) in standing_sites {
+            if scene.humans.len() - first_standing == demand.requested_standing {
                 break;
-            } else {
-                scene.rejected_human_placements += 1;
+            }
+            // Two body/pose proposals per floor patch bound the cost of an obstructed audience.
+            for _ in 0..2 {
+                if place_standing(scene, p, yaw, pose, true, &mut rng, &room) {
+                    break;
+                }
+            }
+        }
+    } else {
+        let standing = attendance::count(2, density, &mut rng);
+        for _ in 0..standing {
+            for _ in 0..96 {
+                let pose = standing_pose(&mut rng);
+                let (p, yaw) = standing_candidate(scene, pose, &mut rng);
+                if place_standing(scene, p, yaw, pose, false, &mut rng, &room) {
+                    break;
+                }
             }
         }
     }
@@ -305,6 +325,161 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
     first_standing
 }
 
+enum Seat {
+    Chair(usize),
+    Booth(waiting::Bay),
+}
+
+fn chair_occupant(
+    scene: &IndoorManifest,
+    chair_id: usize,
+    engagement: f32,
+    computer_surfaces: &std::collections::BTreeSet<usize>,
+    rng: &mut ChaCha8Rng,
+    room: &RoomGeometry,
+) -> Option<IndoorHuman> {
+    let chair = &scene.objects[chair_id];
+    let surface = chair
+        .interaction_target
+        .and_then(|i| scene.objects.get(i))
+        .filter(|o| o.kind.is_surface());
+    let working_surface = surface.is_some();
+    let pose = seated_pose(
+        working_surface,
+        surface.is_some_and(|s| computer_surfaces.contains(&s.id)),
+        engagement,
+        rng,
+    );
+    let mut person = sample_person(
+        rng.random(),
+        scene.objects.len() + scene.humans.len(),
+        chair.position,
+        chair.yaw,
+        pose,
+        Some(chair_id),
+        chair.neighbor,
+    );
+    use super::super::objects::chairs;
+    let seat = chairs::installed_seat_height(chair, scene.generator_version);
+    let stool =
+        matches!(chair.variant, 6 | 7) && scene.generator_version >= chairs::stool::FIT_VERSION;
+    if seat.is_some() || stool {
+        let program = person
+            .pose_program
+            .as_mut()
+            .expect("sampled person has a pose program");
+        program.chair_seat_height_m = seat;
+        program.stool_support = stool
+            .then(|| chairs::stool::parameters_at(chair, scene.generator_version).support(chair));
+        person.joints = program.solve(person.stature, person.build, person.shoulder_width, true);
+        update_bounds(&mut person);
+    }
+    contextual_gaze(scene, &mut person, rng, room);
+    let attempts = match (working_surface, pose) {
+        (true, HumanPoseKind::SeatedListening) if seat.is_some() => FITTED_LISTENER_POSES,
+        (true, HumanPoseKind::SeatedTalking | HumanPoseKind::SeatedWorking) => {
+            WORKTOP_POSE_ATTEMPTS
+        }
+        _ => 1,
+    };
+    let first = if pose == HumanPoseKind::SeatedWorking {
+        0
+    } else if placement_clear_with_columns(scene, &person, &room.columns) {
+        return Some(person);
+    } else {
+        1
+    };
+    if let Some(table) = surface {
+        for proposal in first..attempts {
+            let mut h = person.clone();
+            fit_worktop(&mut h, table, proposal);
+            if placement_clear_with_columns(scene, &h, &room.columns) {
+                return Some(h);
+            }
+        }
+    }
+    if scene.attendance.is_some() {
+        // Keep this person's morphology and clothes. In a crowded row a quiet,
+        // compact lap pose can fit where the original gesture or knees cannot.
+        person.pose = HumanPoseKind::SeatedListening;
+        let base = person.pose_program.as_ref()?;
+        let mut lap = poses::PoseProgram::sample(person.seed, person.pose);
+        lap.chair_seat_height_m = base.chair_seat_height_m;
+        lap.stool_support = base.stool_support;
+        lap.stride *= 0.35;
+        let mut fit_rng = stream(person.seed, u64::from_le_bytes(*b"ChairLap"));
+        fit_lap(&mut person, lap, &mut fit_rng);
+        update_bounds(&mut person);
+        if placement_clear_with_columns(scene, &person, &room.columns) {
+            return Some(person);
+        }
+    }
+    None
+}
+
+fn fit_lap(h: &mut IndoorHuman, mut pose: poses::PoseProgram, rng: &mut ChaCha8Rng) {
+    let neutral = pose.solve(h.stature, h.build, h.shoulder_width, true);
+    let gesture = (h.pose == HumanPoseKind::SeatedTalking).then(|| rng.random_range(0..2));
+    for (arm, shoulder) in [5, 9].into_iter().enumerate() {
+        if Some(arm) == gesture {
+            continue;
+        }
+        let side = if arm == 0 { -1. } else { 1. };
+        let wrist = Vec3::new(
+            side * rng.random_range(0.06..0.20),
+            neutral[0].y + rng.random_range(0.055..0.155),
+            -rng.random_range(0.15..0.32),
+        );
+        pose.aim_wrist(
+            arm,
+            pose.torso_rotation().inverse() * (wrist - neutral[shoulder]),
+            h.stature,
+        );
+    }
+    h.joints = pose.solve(h.stature, h.build, h.shoulder_width, true);
+    h.pose_program = Some(pose);
+}
+
+fn standing_pose(rng: &mut ChaCha8Rng) -> HumanPoseKind {
+    [
+        HumanPoseKind::StandingRelaxed,
+        HumanPoseKind::StandingPresenting,
+        HumanPoseKind::StandingConversation,
+        HumanPoseKind::StandingReading,
+        HumanPoseKind::StandingWalking,
+    ][rng.random_range(0..5)]
+}
+
+fn place_standing(
+    scene: &mut IndoorManifest,
+    p: Vec3,
+    yaw: f32,
+    pose: HumanPoseKind,
+    reserve_routes: bool,
+    rng: &mut ChaCha8Rng,
+    room: &RoomGeometry,
+) -> bool {
+    let mut person = sample_person(
+        rng.random(),
+        scene.objects.len() + scene.humans.len(),
+        p,
+        yaw,
+        pose,
+        None,
+        false,
+    );
+    contextual_gaze(scene, &mut person, rng, room);
+    let (lo, hi) = person.bounds();
+    if (!reserve_routes || attendance::standing_access(scene, lo, hi))
+        && placement_clear_with_columns(scene, &person, &room.columns)
+    {
+        scene.humans.push(person);
+        true
+    } else {
+        scene.rejected_human_placements += 1;
+        false
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

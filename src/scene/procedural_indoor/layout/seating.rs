@@ -101,6 +101,7 @@ fn insertion_placements(
 
 impl IndoorManifest {
     pub(super) fn settle_seating(&mut self) {
+        let structure = PlacementStructure::new();
         let chairs: Vec<_> = self
             .objects
             .iter()
@@ -204,7 +205,7 @@ impl IndoorManifest {
                 let mut moved = chair.clone();
                 moved.position += offset;
                 moved.yaw += turn + pivot;
-                if !self.placement_clear(&moved, 0.014) {
+                if !self.placement_clear_with_structure(&moved, 0.014, false, &structure) {
                     continue;
                 }
                 self.objects[id] = moved.clone();
@@ -234,7 +235,7 @@ impl IndoorManifest {
                                 let (a, b) = o.bounds();
                                 lo.cmplt(b).all() && hi.cmpgt(a).all()
                             });
-                        !affected || humans::placement_clear(self, h)
+                        !affected || humans::placement_clear_with_columns(self, h, &structure)
                     });
                 let moved_person = occupant.and_then(|i| {
                     if !clear_screens || !others_clear {
@@ -263,13 +264,14 @@ impl IndoorManifest {
                             let h = &mut free_gestures[proposal as usize];
                             h.position = moved.position;
                             h.yaw = moved.yaw;
-                            return humans::placement_clear(self, h).then(|| h.clone());
+                            return humans::placement_clear_with_columns(self, h, &structure)
+                                .then(|| h.clone());
                         }
                         let mut h = self.humans[i].clone();
                         h.position = moved.position;
                         h.yaw = moved.yaw;
                         humans::fit_worktop(&mut h, &table, proposal);
-                        humans::placement_clear(self, &h).then_some(h)
+                        humans::placement_clear_with_columns(self, &h, &structure).then_some(h)
                     });
                     ordinary.or_else(|| {
                         // Only a chair at the edge of the worktop needs this
@@ -283,7 +285,7 @@ impl IndoorManifest {
                             .clone()?;
                         h.position = moved.position;
                         h.yaw = moved.yaw;
-                        (humans::placement_clear(self, &h)
+                        (humans::placement_clear_with_columns(self, &h, &structure)
                             && *clear_frame.get_or_init(|| {
                                 humans::drawn_feet_clear_chair(&h, &chair, self.generator_version)
                             }))

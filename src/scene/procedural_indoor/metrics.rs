@@ -1851,6 +1851,22 @@ fn export_inner(
                 numeric.push(name, value)?;
             }
             if let Some(p) = &human.pose_program {
+                numeric.push(
+                    "human_hand_fixation_selected",
+                    f64::from(u8::from(p.hand_fixation.is_some())),
+                )?;
+                if let Some(f) = p.hand_fixation {
+                    numeric.push("human_hand_fixation_engagement", f.engagement.into())?;
+                    numeric.push(
+                        "human_hand_fixation_right_weight",
+                        f.right_hand_weight.into(),
+                    )?;
+                }
+                if let Some(e) = p.expression {
+                    numeric.push("human_expression_smile", e.smile.into())?;
+                    numeric.push("human_expression_asymmetry", e.asymmetry.into())?;
+                    numeric.push("human_expression_lip_press", e.lip_press.into())?;
+                }
                 let scale = human.stature / 1.75;
                 let [upper, forearm] = p.limb_proportions.arm_lengths(scale);
                 let [thigh, shin] = p.limb_proportions.leg_lengths(scale);
@@ -1880,6 +1896,77 @@ fn export_inner(
             }
             if let Some(a) = &human.appearance {
                 use super::humans::hair::HairStyle;
+                if let Some(style) = HairStyle::from_id(human.hairstyle) {
+                    numeric.push(
+                        "human_worn_fringe",
+                        f64::from(u8::from(a.hair_program.wears_fringe(style))),
+                    )?;
+                    if let Some(angle) = a.hair_program.comb_heading(style) {
+                        numeric.push("human_scalp_comb_heading_rad", angle.into())?;
+                    }
+                }
+                if let Some(suspension) = a.garment.front_suspension {
+                    numeric.push("human_top_front_suspension", suspension.into())?;
+                }
+                use super::humans::garments::PanelCut;
+                let panels = if let Some(panel) = a.garment.upper_panels {
+                    numeric.push("human_panel_dye_contrast", panel.dye_contrast.into())?;
+                    match panel.cut {
+                        PanelCut::Raglan {
+                            underarm_fraction,
+                            neck_fraction,
+                        } => {
+                            numeric
+                                .push("human_raglan_underarm_fraction", underarm_fraction.into())?;
+                            numeric.push("human_raglan_neck_fraction", neck_fraction.into())?;
+                            "raglan"
+                        }
+                        PanelCut::Yoke {
+                            height_fraction,
+                            pitch,
+                        } => {
+                            numeric.push("human_yoke_height_fraction", height_fraction.into())?;
+                            numeric.push("human_yoke_pitch", pitch.into())?;
+                            "yoke"
+                        }
+                        PanelCut::ChestBand {
+                            height_fraction,
+                            width_m,
+                            pitch,
+                        } => {
+                            numeric
+                                .push("human_chest_band_height_fraction", height_fraction.into())?;
+                            numeric.push("human_chest_band_width_rest_m", width_m.into())?;
+                            numeric.push("human_chest_band_pitch", pitch.into())?;
+                            "chest_band"
+                        }
+                    }
+                } else {
+                    "none"
+                };
+                *report
+                    .categories
+                    .entry("human_upper_panels".into())
+                    .or_default()
+                    .entry(panels.into())
+                    .or_default() += 1;
+                if let Some(cut) = a.hair_program.coil_profile.filter(|_| {
+                    matches!(
+                        HairStyle::from_id(human.hairstyle),
+                        Some(HairStyle::Afro | HairStyle::TightCurls)
+                    )
+                }) {
+                    numeric.push("human_coil_temple_taper", cut.temple_taper.into())?;
+                    numeric.push("human_coil_definition", cut.definition.into())?;
+                }
+                if let Some(sections) = a
+                    .hair_program
+                    .front_sections
+                    .filter(|_| HairStyle::from_id(human.hairstyle).is_some_and(HairStyle::loose))
+                {
+                    numeric.push("human_hair_front_sections_left", sections[0].into())?;
+                    numeric.push("human_hair_front_sections_right", sections[1].into())?;
+                }
                 if let (Some(cut), Some(style)) = (
                     a.hair_program.scalp_cut,
                     HairStyle::from_id(human.hairstyle),
@@ -1948,6 +2035,79 @@ fn export_inner(
                     ] {
                         numeric.push(name, f64::from(v))?;
                     }
+                    if let Some(p) = c.pigment {
+                        for (name, value) in [
+                            ("human_cheek_flush", p.cheek_flush),
+                            ("human_nose_flush", p.nose_flush),
+                            ("human_under_eye_pigment", p.under_eye),
+                            ("human_freckle_density", p.freckles),
+                            ("human_brow_density", p.brow_density),
+                            ("human_cheek_pigment_height_rest_m", p.cheek_height_m),
+                        ] {
+                            numeric.push(name, value.into())?;
+                        }
+                    }
+                }
+                if let Some(front) = a.garment.outer_front {
+                    for (name, value) in [
+                        ("human_coat_break_fraction", front.break_fraction),
+                        ("human_coat_break_half_gap_m", front.break_half_gap_m),
+                        ("human_coat_hem_half_gap_m", front.hem_half_gap_m),
+                        ("human_coat_collar_half_gap_m", front.collar_half_gap_m),
+                    ] {
+                        numeric.push(name, value.into())?;
+                    }
+                    if human.outfit == super::humans::HumanOutfit::Blazer {
+                        numeric.push("human_lapel_width_m", front.lapel_width_m.into())?;
+                        numeric.push("human_lapel_notch_m", front.notch_m.into())?;
+                    }
+                    numeric.push(
+                        "human_plain_underlayer",
+                        f64::from(u8::from(front.plain_underlayer)),
+                    )?;
+                }
+                if let Some(f) = a.form {
+                    if let Some(lower) = f.lower_face {
+                        numeric.push(
+                            "human_nose_half_width_offset_rest_m",
+                            lower.nose_half_width_m.into(),
+                        )?;
+                        numeric.push(
+                            "human_mouth_half_width_offset_rest_m",
+                            lower.mouth_half_width_m.into(),
+                        )?;
+                        numeric.push(
+                            "human_chin_projection_offset_rest_m",
+                            lower.chin_projection_m.into(),
+                        )?;
+                    }
+                    for (name, value) in [
+                        ("human_jaw_width_offset_m", f.jaw_width),
+                        ("human_cheek_projection_m", f.cheek_projection),
+                        ("human_nose_projection_m", f.nose_projection),
+                        ("human_mouth_corner_lift_m", f.mouth_corner_lift),
+                        ("human_waist_width_offset_m", f.waist_width),
+                        ("human_abdomen_projection_m", f.abdomen_projection),
+                        ("human_upper_lid_angle_rad", f.lid_angles[0]),
+                        ("human_lower_lid_angle_rad", f.lid_angles[1]),
+                    ] {
+                        numeric.push(name, value.into())?;
+                    }
+                }
+                if let Some(hem) = a.garment.hem {
+                    numeric.push("human_top_front_drop_m", hem.front_drop_m.into())?;
+                    numeric.push("human_top_back_drop_m", hem.back_drop_m.into())?;
+                }
+                if let Some(shape) = a.garment.neckline_shape {
+                    *report
+                        .categories
+                        .entry("human_neckline_shape".into())
+                        .or_default()
+                        .entry(format!("{shape:?}").to_lowercase())
+                        .or_default() += 1;
+                }
+                if let Some(width) = a.garment.binding_width_m {
+                    numeric.push("human_cuff_neck_binding_m", width.into())?;
                 }
                 if let Some(c) = &a.footwear.construction {
                     numeric.push("human_shoe_toe_spring_rest_m", f64::from(c.toe_spring))?;

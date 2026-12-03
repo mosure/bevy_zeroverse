@@ -1,8 +1,15 @@
 //! Small sewn features fitted to the actual dressed surface, not box-shaped
 //! torso attachments. Their vertices use the same Anny weight transfer as cloth.
-use super::super::HumanOutfit;
+use super::super::{activity::binding::Binding, HumanOutfit};
 use super::{GarmentCut, HumanAssembly, HumanSurface, IndoorHuman};
 use bevy::prelude::*;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ClothPoint {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub binding: Option<Binding>,
+}
 
 pub(in crate::scene::procedural_indoor::humans) fn append(
     h: &IndoorHuman,
@@ -17,6 +24,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
         return;
     }
     let layers = h.appearance.as_ref().and_then(|a| a.layers.as_ref());
+    let front_hem = cut.front_hem();
     let band_center = |y: f32, side: f32| {
         if layers.is_some() {
             super::fastenings::band_center(cut, h.outfit, y, side)
@@ -37,7 +45,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             }
             let lo = a.min(b).min(c);
             let hi = a.max(b).max(c);
-            if hi.y < cut.waist || lo.y > cut.neck || lo.x > 0.22 || hi.x < -0.22 {
+            if hi.y < front_hem || lo.y > cut.neck || lo.x > 0.22 || hi.x < -0.22 {
                 continue;
             }
             let (lx, ly) = cell(lo.truncate());
@@ -49,7 +57,11 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             }
         }
     }
-    let project = |xy: Vec2, max_distance_sq: f32| -> Option<(Vec3, Vec3)> {
+    let sources = mesh
+        .fitted_surfaces
+        .as_ref()
+        .map(|_| super::super::body::activity_bindings());
+    let project = |xy: Vec2, max_distance_sq: f32| -> Option<ClothPoint> {
         let (x, y) = cell(xy);
         let mut best = None;
         let mut score = f32::INFINITY;
@@ -91,15 +103,25 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
                             n += normals[i] * w;
                         }
                         let n = n.normalize_or(Vec3::NEG_Z);
-                        best = Some((p + n * 0.004, n));
+                        best = Some((p + n * 0.004, n, ids, weights));
                     }
                 }
             }
             if best_distance < 1e-10 {
-                return best;
+                break;
             }
         }
-        best
+        best.map(|(position, normal, ids, weights)| ClothPoint {
+            position,
+            normal,
+            binding: sources.map(|s| {
+                Binding::blend([
+                    (s[ids[0]], weights.x),
+                    (s[ids[1]], weights.y),
+                    (s[ids[2]], weights.z),
+                ])
+            }),
+        })
     };
     let sample = |xy| project(xy, 0.0036);
     let mut panel = |surface, outline: &[Vec2], lift: f32| {
@@ -119,16 +141,17 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
                 let xy = outline[0]
                     .lerp(outline[1], u)
                     .lerp(outline[3].lerp(outline[2], u), v);
-                let Some((p, normal)) = sample(xy) else {
+                let Some(mut point) = sample(xy) else {
                     return;
                 };
-                points.push((p + normal * lift * u * (1.0 - 0.4 * v), normal, xy));
+                point.position += point.normal * lift * u * (1.0 - 0.4 * v);
+                points.push((point, xy));
             }
         }
         let g = mesh.part(surface);
         let base = g.positions.len() as u32;
-        for &(p, _, xy) in &points {
-            g.positions.push(p.to_array());
+        for &(p, xy) in &points {
+            g.positions.push(p.position.to_array());
             g.normals.push([0.0; 3]);
             g.uvs.push((xy * 0.4).to_array());
         }
@@ -139,9 +162,9 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
                     [i, i + 1, i + n as u32 + 2],
                     [i, i + n as u32 + 2, i + n as u32 + 1],
                 ] {
-                    let [a, b, c] = ids.map(|j| points[j as usize].0);
+                    let [a, b, c] = ids.map(|j| points[j as usize].0.position);
                     let mut normal = (b - a).cross(c - a);
-                    if normal.dot(points[i as usize].1) < 0.0 {
+                    if normal.dot(points[i as usize].0.normal) < 0.0 {
                         ids.swap(1, 2);
                         normal = -normal;
                     }
@@ -153,16 +176,31 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
                 }
             }
         }
-        for (i, &(_, normal, _)) in points.iter().enumerate() {
+        for (i, &(point, _)) in points.iter().enumerate() {
             g.normals[base as usize + i] = Vec3::from_array(g.normals[base as usize + i])
-                .normalize_or(normal)
+                .normalize_or(point.normal)
                 .to_array();
         }
+        mesh.record_bindings(
+            surface,
+            base as usize,
+            points.iter().map(|(p, _)| p.binding),
+        );
     };
     if h.outfit.collared() {
         for side in [-1.0, 1.0] {
+            if let Some(front) = cut
+                .program
+                .outer_front
+                .filter(|_| h.outfit == HumanOutfit::Blazer)
+            {
+                for piece in front.lapel(cut.waist, cut.neck, side) {
+                    panel(HumanSurface::Top, &piece, 0.009);
+                }
+                continue;
+            }
             panel(
-                if h.outfit == HumanOutfit::Blazer {
+                if h.outfit == HumanOutfit::Blazer || cut.program.binding_width_m.is_some() {
                     HumanSurface::Shirt
                 } else {
                     HumanSurface::Top
@@ -200,7 +238,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             let bottom = if h.outfit == HumanOutfit::Polo {
                 cut.neck - 0.135
             } else {
-                cut.waist + 0.008
+                front_hem + 0.008
             };
             let y0 = bottom + (cut.neck - bottom - 0.04) * i as f32 / 12.0;
             let y1 = bottom + (cut.neck - bottom - 0.04) * (i + 1) as f32 / 12.0;
@@ -264,11 +302,19 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
     }
     if let Some(f) = layers.filter(|_| h.outfit.buttoned()) {
         for (centre, r) in super::fastenings::buttons(cut, h.outfit, f) {
-            if let Some((p, n)) = sample(centre) {
-                mesh.part(HumanSurface::Detail).ellipsoid(
+            if let Some(p) = sample(centre) {
+                let detail = mesh.part(HumanSurface::Detail);
+                let start = detail.positions.len();
+                detail.ellipsoid(
                     Vec3::new(r, r, r * 0.29),
-                    Transform::from_translation(p + n * 0.0016)
-                        .with_rotation(Quat::from_rotation_arc(Vec3::Z, n)),
+                    Transform::from_translation(p.position + p.normal * 0.0016)
+                        .with_rotation(Quat::from_rotation_arc(Vec3::Z, p.normal)),
+                );
+                let count = detail.positions.len() - start;
+                mesh.record_bindings(
+                    HumanSurface::Detail,
+                    start,
+                    std::iter::repeat_n(p.binding, count),
                 );
             }
         }

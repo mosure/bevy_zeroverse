@@ -1,6 +1,7 @@
 //! Closed elliptical tresses, plaits, fringe and silhouette wisps. No alpha cards.
 use super::{groom::Groom, Geometry, HairStyle, IndoorHuman};
 use bevy::prelude::*;
+use rand::Rng;
 use std::f32::consts::{PI, TAU};
 
 pub(super) fn tube(
@@ -378,13 +379,40 @@ fn front_surface(xy: Vec2, triangles: &[[Vec3; 3]]) -> Option<Vec3> {
 
 pub(super) fn fringe(h: &IndoorHuman, groom: &Groom, triangles: &[[Vec3; 3]], g: &mut Geometry) {
     let style = HairStyle::from_id(h.hairstyle).unwrap();
-    let coverage = if style == HairStyle::Pixie {
+    let heading = groom.program.comb_angle_rad;
+    let coverage = if style == HairStyle::Pixie && heading.is_some() {
+        0.16 + 0.58 * groom.program.bangs
+    } else if style == HairStyle::Pixie {
         0.36
     } else {
         groom.program.bangs.max(0.2)
     };
-    for k in 0..9 {
-        let f = (k as f32 - 4.) / 4.;
+    let count = groom.program.fringe_groups.unwrap_or(9).clamp(5, 12);
+    let cut = groom.program.fringe_groups.is_some();
+    let mut layout = super::super::stream(h.seed, u64::from_le_bytes(*b"FringeXY"));
+    let part_bias: f32 = layout.random_range(-0.35..0.35);
+    for k in 0..count {
+        let cell = if heading.is_some() {
+            layout.random_range(-0.23..0.23)
+        } else {
+            0.
+        };
+        let f = 2. * (k as f32 + cell) / (count - 1) as f32 - 1.;
+        let turn = if cut {
+            groom.noise(Vec3::new(f * 2., 0.24, 1.7), 2.6)
+        } else {
+            0.
+        };
+        let graduation = if cut {
+            0.12 * groom.program.sweep * f + 0.075 * turn
+        } else {
+            0.
+        };
+        let variation: f32 = if heading.is_some() {
+            layout.random_range(-1.0..1.0)
+        } else {
+            0.
+        };
         let root = groom.centre.truncate()
             + Vec2::new(
                 f * groom.size.x * 0.29 + groom.part * 0.012,
@@ -392,24 +420,63 @@ pub(super) fn fringe(h: &IndoorHuman, groom: &Groom, triangles: &[[Vec3; 3]], g:
             );
         let end = groom.centre.truncate()
             + Vec2::new(
-                f * groom.size.x * 0.39 + groom.program.sweep * 0.02,
-                groom.size.y * (0.35 - coverage * 0.15) + f.abs() * 0.008,
+                f * groom.size.x * 0.39
+                    + groom.program.sweep * 0.02
+                    + turn * 0.009
+                    + heading.unwrap_or(0.) * 0.020,
+                groom.size.y * (0.35 - coverage * 0.15 + graduation)
+                    + f.abs() * 0.008
+                    + variation * 0.005,
             );
         // Project the combed path onto the actual upper forehead. Bounding-box
         // corners left horizontal free-floating spikes on smaller Anny heads.
+        let bow = groom.program.sweep * 0.006 + heading.map_or(0., |a| (a + part_bias * f) * 0.011);
+        // Every point on this curved guide is inside this rectangle. Keep all
+        // intersecting forehead triangles, including those crossing a boundary.
+        let margin = Vec2::new(bow.abs() + 0.0001, 0.0001);
+        let lo = root.min(end) - margin;
+        let hi = root.max(end) + margin;
+        let candidates: Vec<_> = triangles
+            .iter()
+            .copied()
+            .filter(|&[a, b, c]| {
+                a.min(b).min(c).truncate().cmple(hi).all()
+                    && a.max(b).max(c).truncate().cmpge(lo).all()
+            })
+            .collect();
         const STEPS: usize = 18;
         let points: Vec<_> = (0..=STEPS)
             .filter_map(|i| {
                 let t = i as f32 / STEPS as f32;
                 let mut xy = root.lerp(end, t);
-                xy.x += groom.program.sweep * 0.006 * (PI * t).sin();
-                front_surface(xy, triangles).map(|p| {
+                xy.x += bow * (PI * t).sin();
+                front_surface(xy, &candidates).map(|p| {
                     let n = ((p - groom.centre) / groom.size.powf(2.)).normalize_or(Vec3::NEG_Z);
-                    p + n * (groom.sample(p).0 + 0.0028)
+                    let lift = if cut {
+                        // Bury the root in the scalp hair, bringing the end
+                        // flush with the forehead as the section tapers.
+                        -0.0008 + 0.0024 * (PI * t).sin() + t * 0.0014
+                    } else {
+                        0.0028
+                    };
+                    p + n * (groom.sample(p).0 + lift)
                 })
             })
             .collect();
         if points.len() != STEPS + 1 {
+            continue;
+        }
+        if cut {
+            let width =
+                groom.size.x * (0.29 + 0.036 * turn + variation * 0.052) / (count - 1) as f32;
+            loose_lock(
+                g,
+                &points,
+                Vec2::new(width, 0.0009),
+                Vec3::X,
+                |t| (0.96 - 0.89 * t.powf(1.5 + 0.40 * turn + 0.36 * variation)).max(0.07),
+                k as f32 * 0.013,
+            );
             continue;
         }
         tress(

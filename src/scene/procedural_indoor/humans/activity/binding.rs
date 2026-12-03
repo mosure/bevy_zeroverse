@@ -16,6 +16,22 @@ pub(crate) struct Binding {
     weights: [u8; 4],
 }
 impl Binding {
+    /// Interpolate the influences of a cut edge or a projected cloth feature
+    /// in its source triangle, before nearby limbs can become ambiguous.
+    pub(in crate::scene::procedural_indoor::humans) fn blend<const N: usize>(
+        corners: [(Self, f32); N],
+    ) -> Self {
+        let first = corners.iter().find(|(_, w)| *w > 0.).unwrap().0;
+        if corners.iter().all(|&(b, w)| w <= 0. || b == first) {
+            return first;
+        }
+        Self::from_weights(corners.into_iter().flat_map(|(b, t)| {
+            b.bones
+                .into_iter()
+                .zip(b.weights)
+                .map(move |(i, w)| (i, w as f32 * t))
+        }))
+    }
     /// The grooming pipeline emits one byte per vertex for the torso influence.
     fn hair(weight: u8) -> Self {
         static GROOM: OnceLock<[Binding; 256]> = OnceLock::new();
@@ -161,15 +177,25 @@ pub fn bone_map(names: &[String], parents: &[i64]) -> Vec<u8> {
     }
     ids
 }
-pub fn bind(mesh: &HumanAssembly, posed: &[Vec3], clothed: &[Vec3], sources: &[Binding]) -> Skin {
+pub(in crate::scene::procedural_indoor::humans) type FittedSurfaces =
+    BTreeMap<HumanSurface, Vec<Option<Binding>>>;
+
+pub fn bind(
+    mesh: &HumanAssembly,
+    posed: &[Vec3],
+    clothed: &[Vec3],
+    sources: &[Binding],
+    fitted: &FittedSurfaces,
+) -> Skin {
     debug_assert_eq!(sources.len(), posed.len());
     #[cfg(test)]
     nearest::tests::check_fixture_if_requested(mesh, posed, clothed);
-    let mut vertices = nearest::Vertices::new(posed, clothed);
+    let mut vertices = None;
     let feet = [mesh.local_joints[15], mesh.local_joints[19]];
     let mut skin = Skin::default();
     let mut palette = HashMap::new();
     for (&surface, g) in &mesh.parts {
+        let attached = fitted.get(&surface).map(Vec::as_slice).unwrap_or_default();
         let mut ids = Vec::with_capacity(g.positions.len());
         for (vertex, &p) in g.positions.iter().enumerate() {
             let p = Vec3::from_array(p);
@@ -191,7 +217,11 @@ pub fn bind(mesh: &HumanAssembly, posed: &[Vec3], clothed: &[Vec3], sources: &[B
                 | HumanSurface::Eyewear
                 | HumanSurface::Lens
                 | HumanSurface::FacialHair => Binding::rigid(4),
-                _ => sources[vertices.index(p)],
+                _ => attached.get(vertex).copied().flatten().unwrap_or_else(|| {
+                    let vertices =
+                        vertices.get_or_insert_with(|| nearest::Vertices::new(posed, clothed));
+                    sources[vertices.index(p)]
+                }),
             };
             let id = *palette.entry(b).or_insert_with(|| {
                 let id =

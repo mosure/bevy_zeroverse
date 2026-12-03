@@ -35,7 +35,7 @@ pub(super) fn base(page: Page, state: &EditorState) -> Vec<Item> {
             num("/indoor_gi_rays","Indirect-light rays / probe",64.,16384.,64.,"Native Auto only. More rays reduce bake noise and take longer."),
             Item::Note(if cfg!(target_arch="wasm32") {"WebGPU Auto retains shadows, bloom and glass refraction. GI and SSAO are native-only."} else {"Lighting is baked during generation. Apply to see changes."}.into()),
         ]); items },
-        Page::People=>vec![section("people.population", "Population", "Body shape, skin, hair and clothing are seeded with the room."),num("/indoor_human_density","People density",0.,1.,0.01,"Static people do not load motion models.")],
+        Page::People=>vec![section("people.population", "Population", "Body shape, skin, hair and clothing are seeded with the room."),num("/indoor_human_density","People density",0.,1.,0.01,"Mean attendance across rooms. Meeting, teaching and dining rooms can be empty or busy. At 100% every offered seat and standing place is tried.")],
         Page::View => super::view::controls(),
         Page::Advanced=>vec![
             section("advanced.capture", "Capture & export","Capture options are preserved in shared links; the viewer previews their effects."),

@@ -13,6 +13,19 @@ pub(super) fn lip_quads(faces: &[i64]) -> impl Iterator<Item = &[i64; 4]> {
     let quads = faces.as_chunks::<4>().0;
     LIP_FACES.iter().filter_map(move |&i| quads.get(i))
 }
+pub(super) fn lip_bounds(
+    vertices: &[bevy::math::Vec3],
+    faces: &[i64],
+) -> (bevy::math::Vec3, bevy::math::Vec3) {
+    use bevy::math::Vec3;
+    lip_quads(faces)
+        .flatten()
+        .map(|&i| vertices[i as usize])
+        .fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), p| (lo.min(p), hi.max(p)),
+        )
+}
 const LIP_FACES: &[usize] = &[
     260, 262, 263, 264, 265, 267, 268, 269, 271, 273, 274, 275, 276, 278, 279, 280, 283, 284, 287,
     288, 289, 290, 291, 292, 293, 295, 296, 297, 298, 299, 305, 306, 307, 311, 312, 313, 314, 318,

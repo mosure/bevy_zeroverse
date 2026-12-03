@@ -339,6 +339,7 @@ impl CudaCaptureReceiver {
                                     && request.seed == lease.request.seed,
                                 "unknown CUDA request"
                             );
+                            spec.verify_clip_clock(lease.request.sequence, &metadata)?;
                             let rgb = bevy_zeroverse::render::sensor::captures_rgb(spec.scene());
                             let eligible = request.rgb_artifact_eligible_cameras_by_timestep.as_deref();
                             if rgb_artifact_eligibility && (rgb || eligible.is_some()) {

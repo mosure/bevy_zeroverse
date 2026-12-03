@@ -23,6 +23,10 @@ impl WaitingSeat {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PoseProgram {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_fixation: Option<super::eyes::HandFixation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<super::expression::Expression>,
     #[serde(default)]
     pub limb_proportions: morphology::LimbProportions,
     /// Fitted chair pan above the local floor. Older poses retain their original datum.
@@ -61,6 +65,9 @@ pub struct PoseProgram {
     /// Flexion per finger joint (radians), overridden for supported palms.
     #[serde(default)]
     pub finger_curl: [f32; 2],
+    /// Additional flexion from index to little finger on each free hand, radians.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finger_cascade: Option<[f32; 2]>,
     /// Continuous index extension: zero follows the fingers, one points straight.
     #[serde(default)]
     pub index_extension: [f32; 2],
@@ -122,7 +129,7 @@ impl PoseProgram {
                 rest + (gesture - rest) * active[i].sqrt().max(pointing[i])
             }
         });
-        Self {
+        let mut program = Self {
             limb_proportions: morphology::LimbProportions::sample(seed),
             chair_seat_height_m: None,
             seated_ankle_setback_m: None,
@@ -171,9 +178,67 @@ impl PoseProgram {
             } else {
                 rng.random_range(-0.22..0.26)
             },
+            expression: Some(super::expression::Expression::sample(seed, pose)),
+            hand_fixation: super::eyes::HandFixation::sample(seed, pose),
             head_roll: rng.random_range(-0.10..0.10),
-            finger_curl: std::array::from_fn(|i| rng.random_range(0.02..0.12) + pointing[i] * 0.72),
+            finger_curl: std::array::from_fn(|i| {
+                let open = rng.random_range(0.08..0.32);
+                let relaxed = open * (1. - 0.56 * active[i]);
+                relaxed + (0.76 - relaxed) * pointing[i]
+            }),
+            finger_cascade: {
+                let mut hands = stream(seed, 0x48414e44504f5345);
+                Some(std::array::from_fn(|_| hands.random_range(0.08..0.32)))
+            },
             index_extension: pointing,
+        };
+        program.fit_free_arms(seed, pose);
+        program
+    }
+
+    /// Ordinary walking counter-swings the arm opposite the advancing foot.
+    /// The neutral arm hangs beside the hip with a slightly flexed elbow.
+    /// Expressive and supported arms keep their own purpose-specific targets.
+    fn fit_free_arms(&mut self, seed: u64, pose: HumanPoseKind) {
+        let walking = pose == HumanPoseKind::StandingWalking;
+        if !walking && pose != HumanPoseKind::StandingRelaxed {
+            return;
+        }
+        let mut r = stream(seed, u64::from_le_bytes(*b"FreeArms"));
+        if !walking && !r.random_bool(0.76) {
+            return;
+        }
+        let one_gesture = r.random_bool(if walking { 0.14 } else { 0.28 });
+        let gesture_side = r.random_range(0..2);
+        let swing = r.random_range(0.50..0.86) * self.phase.sin() * self.stride;
+        let lead = if walking {
+            r.random_range(0.012..0.055)
+        } else {
+            r.random_range(-0.018..0.072)
+        };
+        let arm = self.limb_proportions.reference_arm_length_m();
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            if one_gesture && i == gesture_side {
+                continue;
+            }
+            let forward =
+                lead + r.random_range(-0.012..0.012) + if walking { side * swing } else { 0. };
+            let outward: f32 = r.random_range(0.016..0.057);
+            let reach = arm * r.random_range(0.88..0.97);
+            let drop = (reach * reach - forward * forward - outward * outward)
+                .max(0.)
+                .sqrt();
+            self.aim_wrist(i, Vec3::new(side * outward, -drop, -forward), 1.75);
+        }
+    }
+    pub(super) fn digit_flexion(&self, arm: usize, finger: usize, joint: usize) -> f32 {
+        let curl = self.finger_curl[arm];
+        if let Some(cascade) = self.finger_cascade.filter(|_| self.exercise.is_none()) {
+            let across = (finger - 2) as f32 / 3.;
+            // Interphalangeal joints couple, with less rotation at the fingertip.
+            ((curl + across * cascade[arm]) * [0.85, 1.0, 0.54][joint - 1]).min(1.05)
+        } else {
+            curl
         }
     }
     pub(super) fn torso_rotation(&self) -> Quat {
@@ -331,6 +396,50 @@ pub(super) fn two_bone(
 mod tests {
     use super::*;
     #[test]
+    fn free_arms_counter_swing_during_strides_and_can_hang_at_rest() {
+        let mut strides = 0;
+        let mut opposed = 0;
+        let mut behind = [0; 2];
+        let mut both_hanging = 0;
+        let mut expressive = 0;
+        for seed in 0..1024 {
+            for walking in [false, true] {
+                let pose = if walking {
+                    HumanPoseKind::StandingWalking
+                } else {
+                    HumanPoseKind::StandingRelaxed
+                };
+                let p = PoseProgram::sample(seed, pose);
+                let j = p.solve(1.75, 1., 0.39, false);
+                let wrists =
+                    [5, 9].map(|start| p.torso_rotation().inverse() * (j[start + 2] - j[start]));
+                let lengths = p.limb_proportions.arm_lengths(1.);
+                for (side, arm) in [5, 9].into_iter().enumerate() {
+                    assert!((j[arm].distance(j[arm + 1]) - lengths[0]).abs() < 1e-5);
+                    assert!((j[arm + 1].distance(j[arm + 2]) - lengths[1]).abs() < 1e-5);
+                    if walking && wrists[side].z > 0.025 {
+                        behind[side] += 1;
+                    }
+                }
+                if walking {
+                    let feet = j[15].z - j[19].z;
+                    if feet.abs() > 0.10 {
+                        strides += 1;
+                        opposed += usize::from(feet * (wrists[0].z - wrists[1].z) < 0.);
+                    }
+                } else {
+                    both_hanging +=
+                        usize::from(wrists.iter().all(|w| w.y < -0.38 && w.xz().length() < 0.13));
+                    expressive += usize::from(wrists.iter().any(|w| w.xz().length() > 0.20));
+                }
+            }
+        }
+        println!("opposed arm swing on {opposed}/{strides} walking poses with separated feet; wrists behind the shoulder {behind:?}/1024; relaxed standing with both arms low {both_hanging}/1024, with a forward or outward gesture {expressive}/1024");
+        assert!(strides > 450 && opposed * 100 > strides * 88 && behind.iter().all(|&n| n > 120));
+        assert!((430..850).contains(&both_hanging) && expressive > 95);
+    }
+
+    #[test]
     fn gesture_distribution_is_balanced_continuous_and_anatomical() {
         let mut high = [0; 2];
         let mut pointing = [0; 2];
@@ -382,15 +491,20 @@ mod tests {
             "head_pitch",
             "head_roll",
             "finger_curl",
+            "finger_cascade",
+            "expression",
+            "hand_fixation",
             "index_extension",
             "limb_proportions",
         ] {
             json.as_object_mut().unwrap().remove(key);
         }
         let decoded: PoseProgram = serde_json::from_value(json).unwrap();
+        assert!(decoded.hand_fixation.is_none());
         assert_eq!(decoded.head_pitch, 0.);
         assert_eq!(decoded.head_roll, 0.);
         assert_eq!(decoded.finger_curl, [0.; 2]);
+        assert_eq!(decoded.digit_flexion(1, 5, 2), 0.);
         assert_eq!(decoded.index_extension, [0.; 2]);
         assert_eq!(decoded.limb_proportions.arm_lengths(1.), [0.29, 0.26]);
     }

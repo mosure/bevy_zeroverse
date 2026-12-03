@@ -1,6 +1,6 @@
 //! Sewn patch pockets in the rest-space chart of the fitted upper garment.
 use super::super::{stream, HumanOutfit};
-use super::{GarmentCut, HumanAssembly, HumanSurface};
+use super::{details::ClothPoint, GarmentCut, HumanAssembly, HumanSurface};
 use bevy::prelude::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -130,18 +130,19 @@ impl FittedPocket {
     }
     pub(super) fn append(
         self,
-        project: impl Fn(Vec2) -> Option<(Vec3, Vec3)>,
+        project: impl Fn(Vec2) -> Option<ClothPoint>,
         mesh: &mut HumanAssembly,
     ) {
         // Stage the whole patch first. A missing support must never leave half a pocket.
-        let mut verts = [[(Vec3::ZERO, Vec3::ZERO, Vec2::ZERO); COLS + 1]; BODY_ROWS + 2];
+        let mut verts = [[(ClothPoint::default(), Vec2::ZERO); COLS + 1]; BODY_ROWS + 2];
         for (j, row) in verts.iter_mut().enumerate() {
             for (i, v) in row.iter_mut().enumerate() {
                 let u = 2. * i as f32 / COLS as f32 - 1.;
                 let xy = self.point(u, j);
-                let Some((pos, n)) = project(xy) else { return };
+                let Some(mut point) = project(xy) else { return };
                 let ease = 0.0009 * (1. - u * u) * (j as f32 / BODY_ROWS as f32).min(1.);
-                *v = (pos + n * ease, n, xy);
+                point.position += point.normal * ease;
+                *v = (point, xy);
             }
         }
         // The turned hem meets the body at the same sampled row. Each triangle
@@ -152,9 +153,9 @@ impl FittedPocket {
         ] {
             let g = mesh.part(surface);
             let base = g.positions.len() as u32;
-            for &(p, n, xy) in rows.iter().flatten() {
-                g.positions.push(p.to_array());
-                g.normals.push(n.to_array());
+            for &(p, xy) in rows.iter().flatten() {
+                g.positions.push(p.position.to_array());
+                g.normals.push(p.normal.to_array());
                 g.uvs.push((xy * 0.4).to_array());
             }
             for (j, pair) in rows.windows(2).enumerate() {
@@ -175,14 +176,20 @@ impl FittedPocket {
                             pair[1][i],
                         ),
                     ] {
-                        let normal = (b.0 - a.0).cross(c.0 - a.0);
-                        if normal.dot(a.1 + b.1 + c.1) < 0. {
+                        let normal =
+                            (b.0.position - a.0.position).cross(c.0.position - a.0.position);
+                        if normal.dot(a.0.normal + b.0.normal + c.0.normal) < 0. {
                             ids.swap(1, 2);
                         }
                         g.indices.extend(ids);
                     }
                 }
             }
+            mesh.record_bindings(
+                surface,
+                base as usize,
+                rows.iter().flatten().map(|(p, _)| p.binding),
+            );
         }
     }
 }
@@ -261,7 +268,13 @@ mod tests {
                 height: 0.09,
             };
             let mut mesh = HumanAssembly::default();
-            let project = |v: Vec2| Some((v.extend(-0.1), Vec3::NEG_Z));
+            let project = |v: Vec2| {
+                Some(ClothPoint {
+                    position: v.extend(-0.1),
+                    normal: Vec3::NEG_Z,
+                    binding: None,
+                })
+            };
             pocket.append(project, &mut mesh);
             let body = &mesh.parts[&HumanSurface::Top];
             let hem = &mesh.parts[&HumanSurface::Seam];

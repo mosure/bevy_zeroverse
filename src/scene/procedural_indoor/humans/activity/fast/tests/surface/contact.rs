@@ -178,7 +178,20 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
     let mut room =
         IndoorManifest::generate_with_humans(93000, IndoorLayout::OpenOffice, 0.65, 0, 0.85)
             .unwrap();
-    let source = room.humans.iter().find(|h| h.id == 63).unwrap().clone();
+    // Keep the original long ponytail even when room attendance changes.
+    let source = sample_person(
+        17_680_755_473_817_749_980,
+        63,
+        Vec3::ZERO,
+        0.,
+        HumanPoseKind::StandingRelaxed,
+        None,
+        false,
+    );
+    assert_eq!(
+        HairStyle::from_id(source.hairstyle),
+        Some(HairStyle::Ponytail)
+    );
     let mut fixtures = vec![source];
     for (i, style) in [
         HairStyle::Ponytail,
@@ -263,7 +276,13 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
             eprintln!("HAIR_CONTROL injected_depth_m={injected:.5}");
             back.points = original;
         }
-        assert!(back.points.len() > 10);
+        assert!(
+            back.points.len() > 10,
+            "rear hair probes: seed {} style {} count {}",
+            h.seed,
+            h.hairstyle,
+            back.points.len()
+        );
         let mut deepest = 0.0_f32;
         for action in [
             Action::FloorReach,
