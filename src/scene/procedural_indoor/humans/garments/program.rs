@@ -17,6 +17,49 @@ pub enum NecklineShape {
 pub struct ShirtHem {
     pub front_drop_m: f32,
     pub back_drop_m: f32,
+    /// Cloth taken up over a horizontal thigh. Earlier cuts stay at hip height.
+    #[serde(default)]
+    pub lap_allowance_m: f32,
+}
+
+/// A shirt worn at the trouser waist. The loose cut remains visible wherever
+/// a front tuck fades towards the side seams. Distances are in rest-body metres.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ShirtTuck {
+    pub rise_m: f32,
+    /// None for a full tuck. A front tuck may sit slightly to either side.
+    pub front_offset_m: Option<f32>,
+}
+
+impl ShirtTuck {
+    fn sample(seed: u64, outfit: HumanOutfit) -> Option<Self> {
+        let (full, front) = match outfit {
+            HumanOutfit::Shirt => (0.49, 0.16),
+            HumanOutfit::Polo => (0.39, 0.14),
+            HumanOutfit::Tee => (0.22, 0.18),
+            HumanOutfit::Knitwear => (0.12, 0.20),
+            HumanOutfit::Cardigan | HumanOutfit::Blazer => return None,
+        };
+        let mut rng = super::super::stream(seed, u64::from_le_bytes(*b"WaistFit"));
+        let draw: f32 = rng.random();
+        (draw < full + front).then(|| Self {
+            rise_m: rng.random_range(0.038..0.085),
+            front_offset_m: (draw >= full).then(|| rng.random_range(-0.037..0.037)),
+        })
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        (0.025..=0.095).contains(&self.rise_m)
+            && self.front_offset_m.is_none_or(|v| v.abs() <= 0.045)
+    }
+
+    pub(super) fn coverage(self, x: f32, z: f32) -> f32 {
+        self.front_offset_m.map_or(1., |offset| {
+            // Signed azimuth fades over the flanks. The rear retains its shirt tail.
+            let forward = -z / ((x - offset).powi(2) + z * z).max(1e-6).sqrt();
+            super::fit::smooth(-0.08, 0.91, forward)
+        })
+    }
 }
 
 impl ShirtHem {
@@ -37,12 +80,26 @@ impl ShirtHem {
         Self {
             front_drop_m,
             back_drop_m: drop * rng.random_range(0.52..1.0),
+            lap_allowance_m: rng.random_range(0.043..0.090),
         }
+    }
+    pub(in crate::scene::procedural_indoor::humans) fn seated_rise(
+        self,
+        person: &super::IndoorHuman,
+    ) -> [f32; 2] {
+        if !person.pose.seated() || self.lap_allowance_m == 0. {
+            return [0.; 2];
+        }
+        [13, 17].map(|hip| {
+            let thigh = (person.joints[hip + 1] - person.joints[hip]).normalize_or_zero();
+            self.lap_allowance_m * super::fit::smooth(0.18, 0.96, -thigh.z)
+        })
     }
     pub(crate) fn valid(self) -> bool {
         [self.front_drop_m, self.back_drop_m]
             .into_iter()
             .all(|v| (0.0..=0.075).contains(&v))
+            && (0.0..=0.095).contains(&self.lap_allowance_m)
     }
 }
 
@@ -50,10 +107,17 @@ impl ShirtHem {
 #[serde(default)]
 pub struct GarmentProgram {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub collar: Option<super::ShirtCollar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tuck: Option<ShirtTuck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub upper_panels: Option<super::UpperPanels>,
     /// Fraction of the front transferred onto the suspended cloth envelope.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub front_suspension: Option<f32>,
+    /// Downward fall of front cloth per metre of recess below its chest support.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub front_fall: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outer_front: Option<super::OuterFront>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -70,7 +134,9 @@ pub struct GarmentProgram {
     pub neckline_roundness: f32,
     pub drape: f32,
     pub section_roundness: f32,
-    /// Knee-to-ankle coverage; zero is a knee-length cut, one a full trouser.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legwear: Option<super::Legwear>,
+    /// Knee-to-ankle fraction. Negative values reach up the fitted thigh on new cuts.
     pub trouser_coverage: f32,
     pub trouser_ease: f32,
     /// Zero follows the calf; one hangs straighter from the knee.
@@ -88,8 +154,11 @@ pub struct GarmentProgram {
 impl Default for GarmentProgram {
     fn default() -> Self {
         Self {
+            collar: None,
+            tuck: None,
             upper_panels: None,
             front_suspension: None,
+            front_fall: None,
             outer_front: None,
             neckline_shape: None,
             hem: None,
@@ -101,6 +170,7 @@ impl Default for GarmentProgram {
             neckline_roundness: 2.0,
             drape: 0.55,
             section_roundness: 2.05,
+            legwear: None,
             trouser_coverage: 0.96,
             trouser_ease: 0.009,
             leg_straightness: 0.5,
@@ -119,14 +189,19 @@ impl GarmentProgram {
         Self::sample_for(seed, HumanOutfit::Shirt)
     }
     pub(crate) fn fit_top(&mut self, seed: u64, outfit: HumanOutfit) {
+        self.collar = super::ShirtCollar::sample(seed, outfit);
+        self.tuck = ShirtTuck::sample(seed, outfit);
         self.upper_panels = super::UpperPanels::sample(seed, outfit);
         let range = match outfit {
             HumanOutfit::Tee | HumanOutfit::Knitwear => 0.24..0.94,
             HumanOutfit::Polo | HumanOutfit::Cardigan => 0.38..0.96,
             HumanOutfit::Shirt | HumanOutfit::Blazer => 0.55..0.99,
         };
-        self.front_suspension =
-            Some(super::super::stream(seed, u64::from_le_bytes(*b"TopDrape")).random_range(range));
+        let suspension =
+            super::super::stream(seed, u64::from_le_bytes(*b"TopDrape")).random_range(range);
+        self.front_suspension = Some(suspension);
+        let mut fabric = super::super::stream(seed, u64::from_le_bytes(*b"FrontLay"));
+        self.front_fall = Some(fabric.random_range(0.42..0.94) + 0.56 * suspension);
         self.hem = Some(ShirtHem::sample(seed, outfit));
         self.outer_front = super::OuterFront::sample(seed, outfit);
         let mut neck = super::super::stream(seed, 0x4e45434b43555256);
@@ -146,6 +221,14 @@ impl GarmentProgram {
         };
         self.neckline_width = neck.random_range(width);
         self.neckline_depth = neck.random_range(depth);
+        match self.collar {
+            Some(super::ShirtCollar::Band { .. }) => self.neckline_depth *= 0.40,
+            Some(super::ShirtCollar::TurnDown {
+                style: super::CollarStyle::Camp,
+                ..
+            }) => self.neckline_depth = 0.065 + 0.45 * self.neckline_depth,
+            _ => {}
+        }
         let mut binding = super::super::stream(seed, 0x4355464642494e44);
         let frequency = match outfit {
             HumanOutfit::Polo => 0.42,
@@ -158,11 +241,23 @@ impl GarmentProgram {
             .then(|| binding.random_range(0.005..0.023));
     }
     pub(crate) fn sample_for(seed: u64, outfit: HumanOutfit) -> Self {
+        let mut program = Self::sewn_base(seed, outfit);
+        program.fit_legwear(seed, outfit, None);
+        program
+    }
+
+    pub(in crate::scene::procedural_indoor::humans) fn sewn_base(
+        seed: u64,
+        outfit: HumanOutfit,
+    ) -> Self {
         let mut rng = super::super::stream(seed, 0x5345574e435554);
         let mut fit = super::super::stream(seed, 0x5345574e464954);
         let mut program = Self {
+            collar: None,
+            tuck: None,
             upper_panels: None,
             front_suspension: None,
+            front_fall: None,
             outer_front: None,
             neckline_shape: None,
             hem: None,
@@ -174,6 +269,7 @@ impl GarmentProgram {
             neckline_roundness: rng.random_range(1.05..3.4),
             drape: rng.random_range(0.18..0.92),
             section_roundness: rng.random_range(1.9..2.2),
+            legwear: None,
             trouser_coverage: if rng.random_bool(0.88) {
                 rng.random_range(0.82..0.99)
             } else {
@@ -202,6 +298,10 @@ impl GarmentProgram {
             None => (1. - x).powf(self.neckline_roundness),
         };
         let front = 1.0 - super::fit::smooth(depth_center - 0.045, depth_center + 0.025, p.z);
-        p.y - neck + self.neckline_depth * curve * front
+        let stand = match self.collar {
+            Some(super::ShirtCollar::Band { height_m }) => height_m * 0.55 * (1. - curve * front),
+            _ => 0.,
+        };
+        p.y - neck + self.neckline_depth * curve * front - stand
     }
 }

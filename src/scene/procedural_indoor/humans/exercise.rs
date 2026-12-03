@@ -199,7 +199,10 @@ fn exercise_wear(person: &mut IndoorHuman) {
     a.footwear.leather = r.random_range(0.04..0.36);
     a.footwear.collar_raise = r.random_range(0.001..0.018);
     a.footwear.laces = r.random_range(3..=6);
+    a.footwear.dye_trainers(person.seed);
     a.garment.fit_top(person.seed, person.outfit);
+    a.garment
+        .fit_legwear(person.seed, person.outfit, Some(person.pose));
     a.garment_ease = r.random_range(0.004..0.019);
     if let Some(c) = &mut a.footwear.construction {
         c.apron = false;

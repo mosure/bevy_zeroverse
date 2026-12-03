@@ -3,6 +3,39 @@
 use super::*;
 use rand::seq::IndexedRandom;
 
+/// A gesture can extend a lowered arm into the thigh. Raise the whole arm at
+/// the shoulder, retaining the gesture's elbow bend and wrist articulation.
+/// This runs while forming clip keys and uses the fitted resting hand as datum.
+pub(super) fn lift_from_lap(f: &mut pose::Frame, rest: &[Vec3; 21], k: usize, scale: f32) {
+    let wrist = k + 2;
+    let m = f.bones[wrist];
+    let vertical_change = Vec3::new(m.x_axis.y, m.y_axis.y, m.z_axis.y) - Vec3::Y;
+    let forward = (rest[k + 3] - rest[wrist]).normalize_or(Vec3::NEG_Z);
+    let displacement = f.joints[wrist] - rest[wrist];
+    // Bound the downward change at the palm and the far fingers. Moving
+    // laterally across a rounded thigh also requires a little clearance.
+    let drop = -displacement.y - (vertical_change.dot(forward) * 0.165 * scale).min(0.)
+        + 0.058 * scale * vertical_change.length()
+        + 0.32 * displacement.xz().length();
+    if drop <= 0.0001 {
+        return;
+    }
+    let shoulder = f.joints[k];
+    let d = f.joints[wrist] - shoulder;
+    let reach = d.length().max(0.001);
+    let elevation = (d.y / reach).clamp(-1., 1.).asin();
+    let goal = ((d.y + drop) / reach).clamp(-1., 1.).asin();
+    let axis = d.cross(Vec3::Y).normalize_or(Vec3::X);
+    let q = Quat::from_axis_angle(axis, (goal - elevation).clamp(0., 0.45));
+    let lift = pose::around(q, shoulder, shoulder);
+    for b in &mut f.bones[k..=wrist] {
+        *b = lift * *b;
+    }
+    for p in &mut f.joints[k + 1..=k + 3] {
+        *p = lift.transform_point3(*p);
+    }
+}
+
 pub(super) struct ElbowHinge {
     axis: Vec3,
     extend: f32,

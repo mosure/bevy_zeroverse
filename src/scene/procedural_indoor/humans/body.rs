@@ -6,6 +6,8 @@ use bevy::prelude::*;
 use burn_human::{AnnyBody, AnnyInput};
 use std::sync::{Mutex, OnceLock};
 mod eyelids;
+mod hands;
+mod lap;
 mod saddle;
 mod seat_fit;
 
@@ -110,14 +112,9 @@ fn dominant_bones(body: &AnnyBody) -> &'static [usize] {
 
 /// The reference topology and its dominant skinning weights are shared. Only
 /// the positions of the hand vertices vary with shape, finger curl and pose.
-fn hand_radii(
-    posed: &[Vec3],
-    dominant: &[usize],
-    labels: &[String],
-    wrists: [Vec3; 2],
-) -> [f32; 2] {
+fn hand_vertices(dominant: &[usize], labels: &[String]) -> &'static [Vec<usize>; 2] {
     static INDICES: OnceLock<[Vec<usize>; 2]> = OnceLock::new();
-    let hands = INDICES.get_or_init(|| {
+    INDICES.get_or_init(|| {
         let hand: Vec<_> = labels
             .iter()
             .map(|bone| {
@@ -134,7 +131,16 @@ fn hand_radii(
             }
         }
         ids
-    });
+    })
+}
+
+fn hand_radii(
+    posed: &[Vec3],
+    dominant: &[usize],
+    labels: &[String],
+    wrists: [Vec3; 2],
+) -> [f32; 2] {
+    let hands = hand_vertices(dominant, labels);
     std::array::from_fn(|side| {
         hands[side]
             .iter()
@@ -239,23 +245,39 @@ fn build_impl(
         )
     });
     if let Some(form) = h.appearance.as_ref().and_then(|a| a.form) {
+        let expression = h
+            .pose_program
+            .as_ref()
+            .and_then(|p| p.expression)
+            .unwrap_or_default();
         form.fit(
             &mut vertices,
             &body.faces_quads().data,
             eyes,
             rest_pelvis,
             rest_chest,
-            h.pose_program
-                .as_ref()
-                .and_then(|p| p.expression)
-                .unwrap_or_default(),
+            expression,
         );
-        let mut aperture = form.lid_angles;
-        if let Some((_, (_, follow))) = gaze {
-            aperture[0] += follow;
-        }
+        let aperture =
+            expression.lid_angles(form.lid_angles, gaze.map_or(0., |(_, (_, follow))| follow));
         eyelids::fit(body, &mut vertices, eyes, aperture);
     }
+    let dominant = dominant_bones(body);
+    let groom_bounds = super::hair::groom_bounds(h, &vertices, dominant, index("head"));
+    let nasal_lining = h
+        .appearance
+        .as_ref()
+        .and_then(|a| a.form?.profile)
+        .map(|profile| profile.fit(body, &mut vertices, eyes));
+    let fitted_eyes = h
+        .appearance
+        .as_ref()
+        .and_then(|a| a.form?.orbits)
+        .map_or(eyes, |orbits| {
+            orbits.fit(body, &mut vertices, eyes, dominant)
+        });
+    let hand_bones = (!motion_rest && (h.worktop_contact.is_some() || h.pose_program.is_some()))
+        .then(|| ["L", "R"].map(|side| hands::HandBones::new(index, side)));
     let make_transforms = |p: &[Vec3]| {
         // The program's chest is the shoulder girdle, not the spine01 bone head.
         // Mapping spine01 here elongated the torso above it and bunched the shoulders.
@@ -306,9 +328,11 @@ fn build_impl(
                     );
                 } else if name.starts_with("wrist") {
                     transforms[i] = if !motion_rest
-                        && h.worktop_contact
+                        && (h
+                            .worktop_contact
                             .as_ref()
                             .is_some_and(|c| c.palms[(arm - 5) / 4])
+                            || super::poses::lap::palm_down(h, p, (arm - 5) / 4))
                     {
                         super::rig::palm_segment(
                             bone("wrist"),
@@ -350,71 +374,9 @@ fn build_impl(
                 }
             }
         }
-        if !motion_rest {
-            if let Some(contact) = &h.worktop_contact {
-                for (arm, side) in ["L", "R"].into_iter().enumerate() {
-                    if !contact.palms[arm] {
-                        continue;
-                    }
-                    let wrist = transforms[index(&format!("wrist.{side}"))];
-                    for finger in 1..=5 {
-                        for joint in 1..=3 {
-                            let i = index(&format!("finger{finger}-{joint}.{side}"));
-                            let a = heads[i];
-                            let b = if joint < 3 {
-                                head(&format!("finger{finger}-{}.{side}", joint + 1))
-                            } else {
-                                a + (a - head(&format!("finger{finger}-2.{side}"))) * 0.65
-                            };
-                            let origin = transforms[parents[i] as usize].transform_point3(a);
-                            transforms[i] = super::rig::supported_finger(wrist, a, b, origin);
-                        }
-                    }
-                }
-            }
-        }
-        if !motion_rest {
-            if let Some(program) = &h.pose_program {
-                for (arm, side) in ["L", "R"].into_iter().enumerate() {
-                    if h.worktop_contact.as_ref().is_some_and(|c| c.palms[arm]) {
-                        continue;
-                    }
-                    let direction =
-                        head(&format!("finger3-1.{side}")) - head(&format!("wrist.{side}"));
-                    let across = (head(&format!("finger5-1.{side}"))
-                        - head(&format!("finger2-1.{side}")))
-                        * if side == "L" { 1. } else { -1. };
-                    let normal = direction.cross(across).normalize_or(Vec3::Y);
-                    // Leave the opposable thumb in its anatomical rest pose.
-                    for finger in 2..=5 {
-                        for joint in 1..=3 {
-                            let i = index(&format!("finger{finger}-{joint}.{side}"));
-                            let parent = transforms[parents[i] as usize];
-                            let bone_direction = if joint < 3 {
-                                head(&format!("finger{finger}-{}.{side}", joint + 1)) - heads[i]
-                            } else {
-                                heads[i] - head(&format!("finger{finger}-2.{side}"))
-                            };
-                            transforms[i] = if finger == 2 && program.index_extension[arm] > 0. {
-                                super::rig::point_finger(
-                                    parent,
-                                    heads[i],
-                                    bone_direction,
-                                    p[8 + arm * 4] - p[7 + arm * 4],
-                                    program.index_extension[arm],
-                                )
-                            } else {
-                                super::rig::curl_finger(
-                                    parent,
-                                    heads[i],
-                                    bone_direction,
-                                    normal,
-                                    program.digit_flexion(arm, finger, joint),
-                                )
-                            };
-                        }
-                    }
-                }
+        if let Some(hands) = &hand_bones {
+            for (arm, hand) in hands.iter().enumerate() {
+                hand.pose(arm, h, p, &heads, parents, &mut transforms);
             }
         }
         if motion_rest {
@@ -468,10 +430,20 @@ fn build_impl(
             }
         }
     }
-    let dominant = dominant_bones(body);
     let mut posed: Vec<_> = (0..vertices.len())
         .map(|i| skin_vertex(i, &transforms))
         .collect();
+    if !motion_rest && h.pose.seated() {
+        let changed = lap::settle(h, &mut resolved_joints, &posed, body, dominant);
+        if changed.iter().any(|&v| v) {
+            transforms = make_transforms(&resolved_joints);
+            for (arm, _) in changed.iter().enumerate().filter(|(_, v)| **v) {
+                for &i in &lap::arm_vertices(body)[arm] {
+                    posed[i] = skin_vertex(i, &transforms);
+                }
+            }
+        }
+    }
     let bearing = h
         .exercise_support()
         .and_then(|s| s.cycle())
@@ -670,11 +642,14 @@ fn build_impl(
         .appearance
         .as_ref()
         .map_or_else(Default::default, |a| a.garment.clone());
-    if h.outfit.collared() {
+    // A fitted shirt collar carries the cut depth of its actual opening.
+    // Earlier outfits used one shallow neckline underneath decorative wings.
+    if h.outfit.collared() && garment.collar.is_none() {
         garment.neckline_depth *= 0.18;
     }
     let cut = super::garments::GarmentCut {
         waist,
+        lap_rise: garment.hem.map_or([0.; 2], |hem| hem.seated_rise(h)),
         neck: head("neck01").y,
         chest: rest_chest.y - 0.03,
         depth_center: (front + back) * 0.5,
@@ -719,10 +694,17 @@ fn build_impl(
         leg_cuffs: ["L", "R"].map(|side| {
             let knee = head(&format!("lowerleg01.{side}"));
             let ankle = head(&format!("foot.{side}"));
-            (
-                knee.lerp(ankle, garment.trouser_coverage),
-                (ankle - knee).normalize(),
-            )
+            garment.leg_cuff(head(&format!("upperleg01.{side}")), knee, ankle)
+        }),
+        sock_tops: garment.legwear.and_then(|w| w.socks).map(|s| {
+            ["L", "R"].map(|side| {
+                let ankle = head(&format!("foot.{side}"));
+                let knee = head(&format!("lowerleg01.{side}"));
+                (
+                    ankle.lerp(knee, s.shin_fraction),
+                    (knee - ankle).normalize(),
+                )
+            })
         }),
         program: garment,
     };
@@ -784,7 +766,10 @@ fn build_impl(
         .collect();
     for (i, offset) in offsets.iter_mut().enumerate() {
         let surface = vertex_cuts[i].1;
-        if matches!(surface, HumanSurface::Skin | HumanSurface::Eye) {
+        if matches!(
+            surface,
+            HumanSurface::Skin | HumanSurface::Eye | HumanSurface::Socks
+        ) {
             *offset = 0.0;
             continue;
         }
@@ -797,8 +782,18 @@ fn build_impl(
         .enumerate()
         .map(|(i, p)| {
             let surface = vertex_cuts[i].1;
-            let rest_delta = cut.ease(vertices[i], surface);
-            let shell = *p + normals[i] * offsets[i];
+            let mut rest_delta = cut.ease(vertices[i], surface);
+            let mut thickness = offsets[i];
+            if matches!(surface, HumanSurface::Top | HumanSurface::Shirt) && rest_delta.y < 0. {
+                // A suspended front has its own outside direction. Applying
+                // the skin's returning normal to the full fabric thickness
+                // prints the underside of the anatomical fold back onto it.
+                let t = (-rest_delta.y / 0.025).min(1.);
+                let supported = thickness * t * t * (3. - 2. * t);
+                thickness -= supported;
+                rest_delta.z -= supported / scale;
+            }
+            let shell = *p + normals[i] * thickness;
             if rest_delta == Vec3::ZERO {
                 return shell.with_y(shell.y.max(0.));
             }
@@ -919,15 +914,40 @@ fn build_impl(
         .face_texture_coordinate_indices
         .data;
     let eye_charts = gaze.map(|(optics, (target, _))| {
-        super::eyes::EyeCharts::new(optics, target, eye_bones, eyes, scale)
+        super::eyes::EyeCharts::new(optics, target, eye_bones, fitted_eyes, scale)
     });
-    for ((q, texture_indices), lip) in faces
+    static LIP_UVS: OnceLock<Vec<[Vec2; 4]>> = OnceLock::new();
+    let lip_uvs = h.face_pigment().and_then(|p| p.lips).map(|_| {
+        LIP_UVS.get_or_init(|| {
+            super::anatomy::lip_uvs(faces, &body.metadata().static_data.template_vertices.data)
+        })
+    });
+    let mut nasal_faces = nasal_lining
+        .filter(|_| mesh.skin_mapping.is_some())
+        .into_iter()
+        .flat_map(|lining| lining.faces());
+    let mut next_nasal = nasal_faces.next();
+    let mut margins = h
+        .face_pigment()
+        .and_then(|p| p.lid_margins)
+        .into_iter()
+        .flat_map(|[upper, lower]| {
+            eyelids::margins(body)
+                .iter()
+                .map(move |&(i, w)| (i, w.map(|t| if t >= 0. { upper * t } else { -lower * t })))
+        });
+    let mut next_margin = margins.next();
+    for (i, (q, texture_indices)) in faces
         .as_chunks::<4>()
         .0
         .iter()
         .zip(uv_faces.as_chunks::<4>().0)
-        .zip(super::anatomy::lip_flags())
+        .enumerate()
     {
+        use super::anatomy::MouthRegion;
+        let region = super::anatomy::mouth_region(i);
+        let lip = matches!(region, MouthRegion::Lip(_))
+            || (region == MouthRegion::Lining && lip_uvs.is_some());
         let mut corners: [_; 4] = std::array::from_fn(|k| {
             let i = q[k] as usize;
             let t = texture_indices[k] as usize;
@@ -941,6 +961,43 @@ fn build_impl(
                 binding: activity_sources.map(|sources| sources[i]),
             }
         });
+        let skin_uv = if let Some((_, weights)) = next_nasal.filter(|(face, _)| i == *face) {
+            next_nasal = nasal_faces.next();
+            Some((
+                weights,
+                super::complexion::nasal_uv as fn(Vec2, f32) -> Vec2,
+            ))
+        } else if let Some((_, weights)) = next_margin.filter(|(face, _)| i == *face) {
+            next_margin = margins.next();
+            Some((
+                weights,
+                super::complexion::lid_margin_uv as fn(Vec2, f32) -> Vec2,
+            ))
+        } else {
+            None
+        };
+        if let Some((weights, chart)) = skin_uv {
+            for (v, w) in corners.iter_mut().zip(weights) {
+                v.uv = chart(v.uv, w);
+            }
+            for tri in [[0, 1, 2], [0, 2, 3]] {
+                super::garments::emit_with_uv(
+                    &tri.map(|k| corners[k]),
+                    HumanSurface::Skin,
+                    &mut mesh,
+                    |v| v.uv,
+                );
+            }
+            continue;
+        }
+        if let Some(uvs) = lip_uvs.filter(|_| lip) {
+            for (k, corner) in corners.iter_mut().enumerate() {
+                corner.uv = match region {
+                    MouthRegion::Lip(slot) => uvs[slot as usize][k],
+                    _ => Vec2::new(0.025 + 0.034 * corner.uv.x, 0.1 + 0.8 * corner.uv.y),
+                };
+            }
+        }
         if let Some(chart) = eye_charts
             .as_ref()
             .and_then(|c| c.for_bone(dominant[q[0] as usize]))
@@ -952,7 +1009,9 @@ fn build_impl(
             if lip {
                 super::garments::emit(&triangle, HumanSurface::Lip, &mut mesh);
             } else if beard.is_some()
-                && triangle.iter().all(|v| v.rest.y > cut.neck)
+                && triangle
+                    .iter()
+                    .all(|v| v.rest.y > cut.neck && v.skin_field > 0.)
                 && !labels[dominant[q[0] as usize]].starts_with("eye.")
             {
                 beard.as_ref().unwrap().append(triangle, &mut mesh);
@@ -1019,8 +1078,8 @@ fn build_impl(
     // Eye and eyewear details attach to Anny's facial rig, following head turns.
     let face_rotation = head_rotation;
     let mut eyes = Vec::new();
-    for i in eye_bones {
-        let eye = transforms[i].transform_point3(heads[i]) - Vec3::Y * floor;
+    for (i, centre) in eye_bones.into_iter().zip(fitted_eyes) {
+        let eye = transforms[i].transform_point3(centre) - Vec3::Y * floor;
         eyes.push(eye);
         if eye_charts.is_none() {
             super::face::iris(h.seed, eye, face_rotation, scale, &mut mesh);
@@ -1085,6 +1144,7 @@ fn build_impl(
         labels,
         head_rotation,
         super::hair::HairFrame {
+            groom_bounds,
             head: Mat4::from_translation(-Vec3::Y * floor) * neck,
             torso: Mat4::from_translation(-Vec3::Y * floor) * torso,
             head_origin: head("head"),
@@ -1288,9 +1348,11 @@ mod tests {
             .collect();
         assert!(!scene.humans.is_empty());
         for mut human in scene.humans {
-            // Fitted facial hair has its own UV chart.
+            // Inspect the underlying source UVs with facial hair removed.
+            // Both fitted grooms and the legacy stubble field partition skin.
             if let Some(appearance) = &mut human.appearance {
                 appearance.face.groom = None;
+                appearance.face.stubble = 0.;
             }
             let fitted = build(&human);
             let pigment = human
@@ -1299,10 +1361,12 @@ mod tests {
                 .and_then(|a| a.face.complexion.as_mut())
                 .and_then(|tone| tone.pigment.take());
             let mesh = build(&human);
-            // The complexion chart replaces skin UVs. Material splitting must
-            // preserve the body's source atlas on every piece of clothing.
+            // Fitted facial pigments have their own charts. Garments and
+            // other original surfaces must still retain the source atlas.
             for (surface, part) in &mesh.parts {
-                if !matches!(surface, HumanSurface::Skin | HumanSurface::Brow) {
+                if *surface == HumanSurface::Lip && pigment.is_some_and(|p| p.lips.is_some()) {
+                    assert!(part.uvs != fitted.parts[surface].uvs);
+                } else if !matches!(surface, HumanSurface::Skin | HumanSurface::Brow) {
                     assert_eq!(part.uvs, fitted.parts[surface].uvs, "{surface:?}");
                 }
             }
@@ -1325,7 +1389,8 @@ mod tests {
             let uvs: HashSet<_> = mesh
                 .parts
                 .iter()
-                .filter(|(s, _)| !matches!(s, HumanSurface::Hair | HumanSurface::Seam))
+                // Stand collars partition the original body into the seam material.
+                .filter(|(s, _)| !matches!(s, HumanSurface::Hair))
                 .flat_map(|(_, g)| &g.uvs)
                 .map(|uv| uv.map(f32::to_bits))
                 .collect();

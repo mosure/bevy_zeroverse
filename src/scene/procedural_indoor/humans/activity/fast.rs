@@ -114,6 +114,16 @@ impl FastHumanMotion {
             return Err("invalid procedural motion cast or duration".into());
         }
         for take in &self.actors {
+            if matches!(
+                take.action,
+                Action::FloorReach | Action::Bend | Action::PickUp | Action::Walk
+            ) && scene
+                .humans
+                .iter()
+                .any(|h| h.id == take.actor_id && h.pose.seated())
+            {
+                return Err("a standing leg trajectory needs a standing actor".into());
+            }
             if !selected.contains(&take.actor_id)
                 || !seen.insert(take.actor_id)
                 || scene
@@ -452,7 +462,7 @@ impl Take {
             return rig.gesture_clip(self, gestures, frames, h.stature);
         }
         if let Some(motion) = &self.floor_motion {
-            return rig.floor_clip(self, motion, frames, h.stature, body);
+            return rig.floor_clip(self, motion, frames, h, body);
         }
         // The exported clock is 20 Hz. Evaluate FK/IK once at source instants.
         // A held camera can then seek directly, independent of prior updates.

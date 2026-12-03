@@ -1,5 +1,8 @@
 //! Native lossless furnished-room portrait through the ordinary capture pipeline.
 use super::*;
+mod orbits;
+mod raster;
+mod scalp;
 use crate::{
     app::BevyZeroverseConfig,
     render::{depth::DepthFormat, semantic::SemanticLabel, RenderMode},
@@ -31,6 +34,24 @@ fn four_sampled_coworkers_render_their_own_faces_and_clothing() {
 }
 
 #[test]
+#[ignore = "native two-person, four-view orbital depth and visibility"]
+fn fitted_eyes_and_visible_lid_margins_match_the_optical_depth() {
+    capture_coworkers(CoworkerPortrait::Orbits);
+}
+
+#[test]
+#[ignore = "native multi-angle portraits with calibrated person depth"]
+fn facial_profiles_render_from_the_front_and_side() {
+    capture_coworkers(CoworkerPortrait::Profile);
+}
+
+#[test]
+#[ignore = "native close-up RGB and geometry replay under matched lighting"]
+fn nasal_occlusion_changes_the_visible_lining_in_calibrated_portraits() {
+    capture_coworkers(CoworkerPortrait::Nasal);
+}
+
+#[test]
 #[ignore = "native four-person wardrobe, body proportions and semantic coverage"]
 fn four_sampled_coworkers_render_at_conversation_distance() {
     capture_coworkers(CoworkerPortrait::Wardrobe);
@@ -42,11 +63,78 @@ fn naturally_sampled_top_panels_render_in_an_occupied_room() {
     capture_coworkers(CoworkerPortrait::Panels);
 }
 
+#[test]
+#[ignore = "native four-view fitted collar and upper-body coverage"]
+fn naturally_sampled_collars_render_in_an_occupied_room() {
+    capture_coworkers(CoworkerPortrait::Collars);
+}
+
+#[test]
+#[ignore = "native furnished-room free and supported hand portraits"]
+fn seated_hands_render_at_gesture_distance() {
+    capture_coworkers(CoworkerPortrait::Hands);
+}
+
+#[test]
+#[ignore = "native crown and rear optics on two naturally gathered styles"]
+fn gathered_crowns_render_from_above_and_behind() {
+    capture_coworkers(CoworkerPortrait::Gathered);
+}
+
+#[test]
+#[ignore = "native four-view fitted groom and person depth"]
+fn coiled_groom_renders_from_multiple_directions() {
+    capture_coworkers(CoworkerPortrait::Groom);
+}
+
+#[test]
+#[ignore = "native RGB, person semantics and metric depth on naturally thinning scalps"]
+fn receding_hair_and_exposed_crowns_render_from_multiple_directions() {
+    capture_coworkers(CoworkerPortrait::Coverage);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CoworkerPortrait {
     Face,
+    Orbits,
+    Profile,
+    Nasal,
     Wardrobe,
     Panels,
+    Collars,
+    Hands,
+    Gathered,
+    Groom,
+    Coverage,
+}
+
+fn coverage_subjects(people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
+    let crown = people.iter().find(|p| {
+        p.worn_scalp_coverage()
+            .is_some_and(|c| c.crown_radius > 0.25)
+    })?;
+    let front = people.iter().find(|p| {
+        p.id != crown.id
+            && p.worn_scalp_coverage()
+                .is_some_and(|c| c.front_depth > 0.67)
+    })?;
+    Some([front, front, crown, crown])
+}
+
+fn collar_subjects(people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
+    let mut slots = [None; 4];
+    for h in people {
+        if let Some(c) = h.appearance.as_ref().and_then(|a| a.garment.collar) {
+            let i = ["point", "spread", "camp", "band"]
+                .iter()
+                .position(|&s| s == c.name())?;
+            slots[i].get_or_insert(h);
+        }
+    }
+    let [Some(a), Some(b), Some(c), Some(d)] = slots else {
+        return None;
+    };
+    Some([a, b, c, d])
 }
 
 fn panel_subjects(people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
@@ -72,12 +160,18 @@ fn panel_subjects(people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
 }
 
 fn capture_coworkers(kind: CoworkerPortrait) {
-    let wardrobe = kind != CoworkerPortrait::Face;
+    let wardrobe = matches!(
+        kind,
+        CoworkerPortrait::Wardrobe | CoworkerPortrait::Panels | CoworkerPortrait::Collars
+    );
     let _guard = SAMPLER.lock().unwrap();
     let layout = IndoorLayout::Coworking;
     // These two furnished rooms contain the subjects and accept the four-view
     // rig. Keep the actual rendered identities stable across comparisons.
-    let seed = if kind == CoworkerPortrait::Panels {
+    let seed = if matches!(
+        kind,
+        CoworkerPortrait::Coverage | CoworkerPortrait::Panels | CoworkerPortrait::Collars
+    ) {
         550
     } else {
         543
@@ -110,8 +204,42 @@ fn capture_coworkers(kind: CoworkerPortrait) {
     // These are targeted portraits. Occupants of a furnished subroom may be
     // outside the region the ordinary reconstruction rig is allowed to use.
     scene.camera_settings.primary_room = false;
-    let people = if kind == CoworkerPortrait::Panels {
+    let people = if kind == CoworkerPortrait::Coverage {
+        coverage_subjects(&scene.humans).unwrap()
+    } else if kind == CoworkerPortrait::Panels {
         panel_subjects(&scene.humans).expect("regenerated room has the same panel samples")
+    } else if kind == CoworkerPortrait::Collars {
+        collar_subjects(&scene.humans).expect("regenerated room has all four collar cuts")
+    } else if kind == CoworkerPortrait::Gathered {
+        use crate::scene::procedural_indoor::humans::hair::HairStyle;
+        [
+            HairStyle::TwinBraids,
+            HairStyle::Braid,
+            HairStyle::TwinBraids,
+            HairStyle::Braid,
+        ]
+        .map(|style| {
+            scene
+                .humans
+                .iter()
+                .find(|h| h.hairstyle == style as u8)
+                .unwrap()
+        })
+    } else if kind == CoworkerPortrait::Groom {
+        let h = scene
+            .humans
+            .iter()
+            .find(|h| {
+                h.hairstyle == crate::scene::procedural_indoor::humans::hair::HairStyle::Afro as u8
+            })
+            .expect("reference room includes a naturally sampled coiled cut");
+        [h; 4]
+    } else if kind == CoworkerPortrait::Orbits {
+        // Two unobstructed pairs of eyes, each viewed frontally and obliquely.
+        [0, 0, 3, 3].map(|i| &scene.humans[i])
+    } else if matches!(kind, CoworkerPortrait::Profile | CoworkerPortrait::Nasal) {
+        // Unobstructed hairlines on these two actual coworkers expose the pinna.
+        [0, 0, 2, 2].map(|i| &scene.humans[i])
     } else {
         std::array::from_fn(|i| &scene.humans[i])
     };
@@ -125,7 +253,25 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                 eyes.iter().map(|p| Vec3::from_array(*p)).sum::<Vec3>() / eyes.len() as f32,
             );
             let head = h.transform().rotation * mesh.local_head_rotation;
-            let target = eye - Vec3::Y * if wardrobe { 0.28 } else { 0.052 };
+            let palm = [8, 12, 8, 12][i];
+            let hand = |j| h.transform().transform_point(mesh.local_joints[j]);
+            let target = if kind == CoworkerPortrait::Hands {
+                hand(palm) + (hand(palm) - hand(palm - 1)).normalize_or_zero() * 0.022
+            } else if kind == CoworkerPortrait::Coverage {
+                eye + head * Vec3::new(0., 0.062, 0.055)
+            } else if matches!(kind, CoworkerPortrait::Gathered | CoworkerPortrait::Groom) {
+                eye + head * Vec3::new(0., 0.035, 0.02)
+            } else if kind == CoworkerPortrait::Orbits {
+                eye
+            } else if kind == CoworkerPortrait::Nasal {
+                eye + head * Vec3::new(0., -0.035, -0.025)
+            } else if kind == CoworkerPortrait::Profile {
+                eye + head * Vec3::new(0., -0.018, 0.018)
+            } else if kind == CoworkerPortrait::Collars {
+                eye - Vec3::Y * 0.24
+            } else {
+                eye - Vec3::Y * if wardrobe { 0.28 } else { 0.052 }
+            };
             println!(
                 "portrait {i}: room {seed}, actor {}, {:?}, {:?}, hair {}, panel {:?}",
                 h.id,
@@ -135,7 +281,47 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                 h.appearance.as_ref().unwrap().garment.upper_panels
             );
             let near = Vec3::new(if i % 2 == 0 { 0.090 } else { -0.082 }, 0.010, -0.49);
-            let position = if wardrobe {
+            let position = if kind == CoworkerPortrait::Hands {
+                let side = if palm == 8 { -1. } else { 1. };
+                let angle = if i == 1 {
+                    Vec3::new(side * 0.08, 0.29, -0.15)
+                } else if i == 3 {
+                    // This listener sits under a table edge. Sight along the
+                    // underside toward the hand resting on the thigh.
+                    Vec3::new(0.17, 0.035, -0.22)
+                } else {
+                    Vec3::new(side * 0.13, 0.19, -0.24)
+                };
+                target + h.transform().rotation * angle
+            } else if kind == CoworkerPortrait::Coverage {
+                target
+                    + head
+                        * [
+                            Vec3::new(0.06, 0.16, -0.47),
+                            Vec3::new(-0.27, 0.36, -0.26),
+                            Vec3::new(0.20, 0.42, 0.16),
+                            Vec3::new(0.29, 0.17, -0.29),
+                        ][i]
+            } else if kind == CoworkerPortrait::Orbits {
+                let yaw = [0.04, -0.48, -0.05, 0.50][i];
+                target + head * (Quat::from_rotation_y(yaw) * Vec3::new(0., 0.008, -0.245))
+            } else if kind == CoworkerPortrait::Gathered {
+                target
+                    + head
+                        * if i < 2 {
+                            Vec3::new(0.12, 0.30, -0.38)
+                        } else {
+                            Vec3::new(-0.11, 0.26, 0.39)
+                        }
+            } else if kind == CoworkerPortrait::Groom {
+                let orbit = Quat::from_rotation_y([0., 0.9, -1.35, 2.80][i]);
+                target + head * (orbit * Vec3::new(0., 0.045, -0.57))
+            } else if kind == CoworkerPortrait::Profile {
+                let orbit = Quat::from_rotation_y([0.42, 1.42, -0.42, -1.42][i]);
+                target + head * (orbit * Vec3::new(0., -0.020, -0.34))
+            } else if kind == CoworkerPortrait::Nasal {
+                target + head * Vec3::new([0.035, -0.058, 0.035, -0.058][i], -0.11, -0.21)
+            } else if wardrobe {
                 let horizontal = (head * Vec3::NEG_Z).with_y(0.).normalize_or(Vec3::NEG_Z);
                 let mut clear = None;
                 let mut clear_position = None;
@@ -155,8 +341,18 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                     std::f32::consts::PI,
                 ] {
                     let direction = Quat::from_rotation_y(angle) * horizontal;
-                    for distance in [1.50, 1.22, 1.75, 1.0, 2.05] {
-                        for rise in [0.44, 0.65, 0.26, 0.84] {
+                    let distances = if kind == CoworkerPortrait::Collars {
+                        [0.79, 0.68, 0.90, 1.07, 1.22]
+                    } else {
+                        [1.50, 1.22, 1.75, 1.0, 2.05]
+                    };
+                    for distance in distances {
+                        let rises = if kind == CoworkerPortrait::Collars {
+                            [0.19, 0.08, 0.28, 0.40]
+                        } else {
+                            [0.44, 0.65, 0.26, 0.84]
+                        };
+                        for rise in rises {
                             let p = target + distance * direction + rise * Vec3::Y;
                             if scene.camera_clear(p) {
                                 clear_position.get_or_insert(p);
@@ -181,8 +377,14 @@ fn capture_coworkers(kind: CoworkerPortrait) {
         })
         .collect();
     aim(&mut app, &shots, 43.);
-    let sample = capture(&mut app, vec![], modes);
+    let sample = capture(&mut app, vec![], modes.clone());
     assert_eq!(sample.views.len(), 4);
+    if kind == CoworkerPortrait::Coverage {
+        scalp::verify(&sample, people);
+    } else if kind == CoworkerPortrait::Orbits {
+        orbits::verify(&sample, people);
+        orbits::verify_pigment(&mut app, &sample, modes.clone());
+    }
     let label = SemanticLabel::Person.color().to_linear().to_f32_array();
     let depths = if wardrobe { 0.65..2.55 } else { 0.20..0.85 };
     let mut sheet = image::RgbImage::new(640, 640);
@@ -208,14 +410,77 @@ fn capture_coworkers(kind: CoworkerPortrait) {
             );
         }
         coverage[i] = visible;
+        if matches!(kind, CoworkerPortrait::Profile | CoworkerPortrait::Nasal) {
+            let centre = 160 * 320 + 160;
+            let range = shots[i].0.distance(shots[i].1);
+            assert_eq!(rgba(&view.semantic)[centre], label);
+            assert!((rgba(&view.depth)[centre][0] - range).abs() < 0.12);
+        }
+        if kind == CoworkerPortrait::Hands {
+            let centre = 160 * 320 + 160;
+            let depth = rgba(&view.depth)[centre][0];
+            let range = shots[i].0.distance(shots[i].1);
+            println!("hand view {i} centre depth {depth:.4} m, joint range {range:.4} m");
+            assert!(
+                (depth - range).abs() < 0.065 && rgba(&view.semantic)[centre] == label,
+                "hand view {i} occluded: centre {depth}, expected {range}"
+            );
+        }
     }
     let output = match kind {
         CoworkerPortrait::Wardrobe => "ZEROVERSE_WARDROBE_PNG",
         CoworkerPortrait::Face => "ZEROVERSE_POPULATION_PNG",
+        CoworkerPortrait::Orbits => "ZEROVERSE_ORBITS_PNG",
+        CoworkerPortrait::Profile => "ZEROVERSE_PROFILE_PNG",
+        CoworkerPortrait::Nasal => "ZEROVERSE_NASAL_PNG",
         CoworkerPortrait::Panels => "ZEROVERSE_PANELS_PNG",
+        CoworkerPortrait::Collars => "ZEROVERSE_COLLARS_PNG",
+        CoworkerPortrait::Hands => "ZEROVERSE_HANDS_PNG",
+        CoworkerPortrait::Gathered => "ZEROVERSE_GATHERED_PNG",
+        CoworkerPortrait::Groom => "ZEROVERSE_GROOM_PNG",
+        CoworkerPortrait::Coverage => "ZEROVERSE_SCALP_PNG",
     };
     if let Some(path) = std::env::var_os(output) {
         sheet.save(path).unwrap();
+    }
+    if kind == CoworkerPortrait::Nasal {
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        let ids: Vec<_> = images
+            .iter()
+            .filter(|(_, im)| {
+                im.texture_descriptor.label == Some("Indoor nasal lining ambient occlusion")
+            })
+            .map(|(id, _)| id)
+            .collect();
+        assert!(!ids.is_empty());
+        for id in ids {
+            images.get_mut(id).unwrap().data.as_mut().unwrap().fill(255);
+        }
+        let control = capture(&mut app, vec![], modes);
+        let mut changed = [0; 4];
+        for (i, (actual, flat)) in sample.views.iter().zip(&control.views).enumerate() {
+            assert_eq!(actual.world_from_view, flat.world_from_view);
+            assert_eq!(actual.calibration, flat.calibration);
+            assert!(
+                actual.semantic == flat.semantic && actual.depth == flat.depth,
+                "view {i} geometry"
+            );
+            let rgba = bytemuck::cast_slice::<u8, [f32; 4]>;
+            for ((a, b), s) in rgba(&actual.color)
+                .iter()
+                .zip(rgba(&flat.color))
+                .zip(rgba(&actual.semantic))
+            {
+                if *s == label && b[0] - a[0] > 1e-4 {
+                    changed[i] += 1;
+                }
+            }
+        }
+        assert!(
+            changed.iter().all(|&n| n >= 3),
+            "darkened person pixels {changed:?}"
+        );
+        println!("matched ambient visibility on/off, darkened person pixels {changed:?}");
     }
     println!(
         "room {seed} target-camera ranges {:?} m, near person pixels {coverage:?}",

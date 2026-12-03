@@ -128,6 +128,40 @@ impl FootwearProgram {
             sole_color,
         }
     }
+
+    /// Dye an athletic textile upper, molded sole and cord on the existing last.
+    pub(super) fn dye_trainers(&mut self, seed: u64) {
+        let mut r = stream(seed, u64::from_le_bytes(*b"ShoeDyes"));
+        let upper = match r.random_range(0..100) {
+            0..32 => Vec3::new(0.20, 0.21, 0.23),
+            32..56 => Vec3::new(0.83, 0.82, 0.79),
+            _ => {
+                let swatches = [
+                    Vec3::new(0.16, 0.26, 0.42),
+                    Vec3::new(0.31, 0.44, 0.39),
+                    Vec3::new(0.49, 0.23, 0.27),
+                    Vec3::new(0.38, 0.33, 0.53),
+                    Vec3::new(0.61, 0.34, 0.21),
+                ];
+                swatches[r.random_range(0..swatches.len())]
+            }
+        } * r.random_range(0.65..1.12);
+        let sole = match r.random_range(0..100) {
+            0..55 => Vec3::new(0.87, 0.86, 0.83),
+            55..84 => Vec3::new(0.21, 0.22, 0.23),
+            _ => Vec3::new(0.68, 0.48, 0.29),
+        } * r.random_range(0.70..1.12);
+        self.upper_color = upper.to_array();
+        self.sole_color = sole.to_array();
+        if let Some(c) = &mut self.construction {
+            let cord = match r.random_range(0..10) {
+                0..5 => upper,
+                5..8 => Vec3::splat(0.87),
+                _ => Vec3::splat(0.16),
+            };
+            c.fastening_color = (cord * r.random_range(0.82..1.06)).to_array();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -464,6 +498,39 @@ fn cap(g: &mut Geometry, section: Section, roundness: f32, top: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn textile_trainer_dyes_replay_and_vary_independently_of_the_last() {
+        let mut mix = [[0; 3]; 3];
+        for seed in 0..2048 {
+            let base = FootwearProgram::sample(seed);
+            let mut shoe = base.clone();
+            shoe.dye_trainers(seed);
+            shoe.validate().unwrap();
+            let mut replay = shoe.clone();
+            replay.dye_trainers(seed);
+            assert_eq!(replay, shoe);
+            let upper = Vec3::from_array(shoe.upper_color);
+            let sole = Vec3::from_array(shoe.sole_color);
+            let upper_group = if upper.max_element() - upper.min_element() > 0.08 {
+                2 // coloured textile
+            } else {
+                usize::from(upper.min_element() > 0.5)
+            };
+            let sole_group = if sole.x - sole.z > 0.15 {
+                2 // gum rubber
+            } else {
+                usize::from(sole.min_element() > 0.5)
+            };
+            mix[upper_group][sole_group] += 1;
+            shoe.upper_color = base.upper_color;
+            shoe.sole_color = base.sole_color;
+            shoe.construction.as_mut().unwrap().fastening_color =
+                base.construction.as_ref().unwrap().fastening_color;
+            assert_eq!(shoe, base);
+        }
+        println!("trainer dark, light and coloured uppers by dark, light and gum soles: {mix:?}");
+        assert!(mix.iter().flatten().all(|&n| n > 35));
+    }
     #[test]
     fn toe_boxes_are_handed_and_grain_continues_across_the_uv_wrap() {
         let p = FootwearProgram::sample(17);

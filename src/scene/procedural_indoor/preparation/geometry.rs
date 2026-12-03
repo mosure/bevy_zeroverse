@@ -54,17 +54,15 @@ impl SceneGeometry {
                 .direct_surfaces
                 .extend([Surface::Fabric, Surface::Leather, Surface::Rubber]);
         }
-        for person in &manifest.humans {
-            for surface in [humans::HumanSurface::Top, humans::HumanSurface::Trousers] {
-                if surface == humans::HumanSurface::Top
-                    && person.outfit.knitted()
-                    && !person.outfit.open_front()
-                {
-                    continue;
+        // A knitted outer top can still expose a woven shirt. Use the same
+        // classification as rendering and GI for every worn cloth panel.
+        for (person, body) in manifest.humans.iter().zip(&self.humans) {
+            for &surface in body.parts.keys() {
+                if surface.is_cloth() && !person.uses_knit(surface) {
+                    let finish = humans::cloth_finish(person, surface);
+                    selection.surfaces.insert(finish.0);
+                    selection.finishes.insert(finish);
                 }
-                let finish = humans::cloth_finish(person, surface);
-                selection.surfaces.insert(finish.0);
-                selection.finishes.insert(finish);
             }
         }
         selection

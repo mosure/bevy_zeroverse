@@ -96,11 +96,24 @@ pub struct HairTie {
     pub twin_rise: f32,
     /// Longitudinal distance for a strand to travel to the opposite side.
     pub braid_pitch_m: f32,
+    /// Crown combing dimensions. Unrecorded grooms retain the earlier relief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combing: Option<TieCombing>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TieCombing {
+    pub sections: u8,
+    pub relief_m: f32,
+    /// Extent behind the crown in head-depth radii. Zero is an unparted gather.
+    pub part_end: f32,
+}
+
 impl HairTie {
     pub fn sample(seed: u64, style: HairStyle) -> Option<Self> {
         style.tied().then(|| {
             let mut rng = stream(seed, 0x4841495254494553);
+            let mut crown = stream(seed, u64::from_le_bytes(*b"TiedComb"));
             let offset = if style == HairStyle::TwinBraids {
                 rng.random_range(-0.025..0.025)
             } else {
@@ -112,6 +125,17 @@ impl HairTie {
                 twin_half_span: rng.random_range(0.235..0.36),
                 twin_rise: rng.random_range(-0.025..0.025),
                 braid_pitch_m: rng.random_range(0.048..0.104),
+                combing: Some(TieCombing {
+                    sections: crown.random_range(17..=32),
+                    relief_m: crown.random_range(0.0013..0.0048),
+                    part_end: if style == HairStyle::TwinBraids {
+                        crown.random_range(0.72..0.98)
+                    } else if crown.random_bool(0.34) {
+                        crown.random_range(0.13..0.60)
+                    } else {
+                        0.
+                    },
+                }),
             }
         })
     }
@@ -120,6 +144,11 @@ impl HairTie {
             && (0.22..=0.38).contains(&self.twin_half_span)
             && (-0.04..=0.04).contains(&self.twin_rise)
             && (0.042..=0.115).contains(&self.braid_pitch_m)
+            && self.combing.is_none_or(|c| {
+                (16..=34).contains(&c.sections)
+                    && (0.001..=0.006).contains(&c.relief_m)
+                    && (0.0..=1.).contains(&c.part_end)
+            })
     }
 }
 
@@ -132,9 +161,82 @@ pub struct CoilProfile {
     pub definition: f32,
 }
 
+/// Curl groups that break the silhouette of a coiled cut. Lengths and density
+/// refer to the rest head, so changing the pose or stature retains the groom.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CoilGroups {
+    /// Nominal radius setting from which group length, width and relief vary.
+    pub turn_radius_m: f32,
+    pub groups_per_m2: f32,
+    /// Redistribute the cut between the crown (positive) and sides (negative).
+    pub crown_bias: f32,
+    pub side_bias: f32,
+}
+
+impl CoilGroups {
+    fn sample(seed: u64) -> Self {
+        let mut rng = stream(seed, u64::from_le_bytes(*b"CoilForm"));
+        Self {
+            turn_radius_m: rng.random_range(0.0045..0.0115),
+            groups_per_m2: rng.random_range(2200.0..4100.0),
+            crown_bias: rng.random_range(-0.34..0.21),
+            side_bias: (rng.random::<f32>() - rng.random::<f32>()) * 0.16,
+        }
+    }
+
+    fn valid(self) -> bool {
+        (0.004..=0.012).contains(&self.turn_radius_m)
+            && (2000.0..=4200.0).contains(&self.groups_per_m2)
+            && (-0.35..=0.22).contains(&self.crown_bias)
+            && (-0.16..=0.16).contains(&self.side_bias)
+    }
+}
+
+/// Lateral travel of the tips as a fraction of head width. A shared sweep
+/// combs the whole fringe to one side. An opening separates the two banks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FringeLay {
+    pub sweep: f32,
+    pub opening: f32,
+}
+
+impl FringeLay {
+    fn sample(seed: u64) -> Self {
+        let mut r = stream(seed, u64::from_le_bytes(*b"FringePt"));
+        let sign = if r.random() { 1. } else { -1. };
+        match r.random_range(0..10) {
+            0..=3 => Self {
+                sweep: sign * r.random_range(0.0..0.065),
+                opening: 0.,
+            },
+            4..=7 => Self {
+                sweep: sign * r.random_range(0.13..0.27),
+                opening: 0.,
+            },
+            _ => Self {
+                sweep: sign * r.random_range(0.0..0.07),
+                opening: r.random_range(0.12..0.21),
+            },
+        }
+    }
+
+    pub(super) fn travel(self, lateral: f32, part: f32) -> f32 {
+        let bank = ((lateral - part) * 3.6).clamp(-1., 1.);
+        (self.sweep + self.opening * bank) * (1. - 0.76 * lateral.abs().min(1.).powi(2))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HairProgram {
+    /// Scale the fitted scalp shell in the same frame as the attached locks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scale_with_head: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fringe_lay: Option<FringeLay>,
+    /// How far the shorter tip of each combed section can finish above its neighbour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fringe_graduation: Option<f32>,
     /// Direction of the straight fibre nap across the crown (radians).
     /// Saved cuts without this field retain their original texture coordinates.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,6 +245,9 @@ pub struct HairProgram {
     pub tie: Option<HairTie>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scalp_cut: Option<super::ScalpCut>,
+    /// Receded frontal hair, a thinning vertex, or both on a short cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<super::ScalpCoverage>,
     /// Curved part and crown whorl guide scalp combing; neither adds flyaways.
     pub part_curve: f32,
     pub crown_whorl: f32,
@@ -164,6 +269,8 @@ pub struct HairProgram {
     pub coil_loft_m: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coil_profile: Option<CoilProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coil_groups: Option<CoilGroups>,
     pub spread: f32,
     pub sweep: f32,
     pub wave_length_m: f32,
@@ -176,9 +283,13 @@ pub struct HairProgram {
 impl Default for HairProgram {
     fn default() -> Self {
         Self {
+            scale_with_head: false,
+            fringe_lay: None,
+            fringe_graduation: None,
             comb_angle_rad: None,
             tie: None,
             scalp_cut: None,
+            coverage: None,
             part_curve: 0.15,
             crown_whorl: 0.25,
             drop_m: 0.32,
@@ -189,6 +300,7 @@ impl Default for HairProgram {
             fringe_groups: None,
             coil_loft_m: None,
             coil_profile: None,
+            coil_groups: None,
             spread: 1.,
             sweep: 0.1,
             wave_length_m: 0.19,
@@ -218,11 +330,15 @@ impl HairProgram {
         let length = framing.random_range(0.04..0.85);
         let part = framing.random_range(-0.24..0.24);
         Self {
+            scale_with_head: true,
+            fringe_lay: Some(FringeLay::sample(seed)),
+            fringe_graduation: None,
             comb_angle_rad: Some(
                 stream(seed, u64::from_le_bytes(*b"ScalpNap")).random_range(-0.48..0.48),
             ),
             tie: None,
             scalp_cut: Some(super::ScalpCut::sample(seed)),
+            coverage: None,
             part_curve: guides.random_range(-0.65..0.65),
             crown_whorl: guides.random_range(-0.8..0.8),
             drop_m: rng.random_range(0.16..0.56),
@@ -236,6 +352,7 @@ impl HairProgram {
                 temple_taper: coils.random_range(0.22..0.90),
                 definition: coils.random_range(0.14..0.96),
             }),
+            coil_groups: None,
             spread: rng.random_range(0.85..1.28),
             sweep: rng.random_range(-0.65..0.65),
             wave_length_m: rng.random_range(0.11..0.29),
@@ -271,15 +388,43 @@ impl HairProgram {
 
     pub(crate) fn fit_style(&mut self, seed: u64, style: HairStyle) {
         self.tie = HairTie::sample(seed, style);
+        self.coil_groups = style.coiled().then(|| CoilGroups::sample(seed));
         if matches!(style, HairStyle::Pixie | HairStyle::Swept) && self.bangs == 0. {
             let mut cut = stream(seed, u64::from_le_bytes(*b"FringeOn"));
             if cut.random_bool(0.43) {
                 self.bangs = cut.random_range(0.20..0.74);
             }
         }
+        self.fringe_graduation = self
+            .wears_fringe(style)
+            .then(|| stream(seed, u64::from_le_bytes(*b"TipsGrad")).random_range(0.09..0.39));
+        self.coverage = if self.wears_fringe(style) {
+            None
+        } else {
+            super::ScalpCoverage::sample(seed, style)
+        };
+    }
+
+    pub(crate) fn worn_coverage(&self, style: HairStyle) -> Option<super::ScalpCoverage> {
+        self.coverage
+            .filter(|_| super::ScalpCoverage::frequency(style) > 0. && !self.wears_fringe(style))
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self
+            .fringe_graduation
+            .is_some_and(|v| !(0.0..=0.42).contains(&v))
+        {
+            return Err("invalid combed fringe graduation".into());
+        }
+        if self.coil_groups.is_some_and(|c| !c.valid()) {
+            return Err("invalid coiled cut shape or curl group size/density".into());
+        }
+        if self.fringe_lay.is_some_and(|f| {
+            f.sweep.abs() > 0.28 || !f.sweep.is_finite() || !(0.0..=0.22).contains(&f.opening)
+        }) {
+            return Err("invalid fringe sweep or part opening".into());
+        }
         if self
             .comb_angle_rad
             .is_some_and(|v| !(-0.50..=0.50).contains(&v))
@@ -291,6 +436,9 @@ impl HairProgram {
         }
         if self.scalp_cut.is_some_and(|cut| !cut.valid()) {
             return Err("invalid fitted scalp cut".into());
+        }
+        if self.coverage.is_some_and(|c| !c.valid()) {
+            return Err("invalid frontal or crown hair coverage".into());
         }
         if self
             .front_sections

@@ -228,6 +228,12 @@ fn frame(
             f.bones[k + 2] = f.bones[k + 1] * around(q, j[k + 2], j[k + 2]);
             f.joints[k + 3] = f.bones[k + 2].transform_point3(j[k + 3]);
         }
+        if matches!(a.action, SupportedAction::Seated { hands } if hands[i] == SeatedHandMotion::Arm)
+            && !h.worktop_contact.as_ref().is_some_and(|c| c.palms[i])
+            && poses::lap::palm_down(h, j, i)
+        {
+            seated::lift_from_lap(&mut f, j, k, h.stature / 1.75);
+        }
         let k = 13 + 4 * i;
         let ankle = j[k + 2];
         let delta = match (a.action, h.exercise_support()) {

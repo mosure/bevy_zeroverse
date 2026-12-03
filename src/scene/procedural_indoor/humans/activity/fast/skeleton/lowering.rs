@@ -49,7 +49,8 @@ struct FittedReach {
 }
 
 impl Stance {
-    fn fit(rig: &Rig, stature: f32, body: &HumanAssembly, floor: bool) -> Self {
+    fn fit(rig: &Rig, person: &IndoorHuman, body: &HumanAssembly, floor: bool) -> Self {
+        let stature = person.stature;
         let j = rig.joints;
         let right = (j[9] - j[5]).with_y(0.).normalize_or(Vec3::X);
         let forward = Vec3::Y.cross(right);
@@ -82,7 +83,7 @@ impl Stance {
             knee_poles,
             feet,
             stature,
-            clearance: clearance::Clearance::fit(body, j, chest),
+            clearance: clearance::Clearance::fit(body, j, chest, person),
         }
     }
 
@@ -148,23 +149,38 @@ impl Stance {
         // Start with the sampled posture. A short-armed actor can shift the
         // hips back and hinge farther to reach around the knees without
         // compressing the thighs into the rib cage.
-        for (extra_pitch, extra_back, side_bend) in [
-            (0., 0., 0.),
-            (0.20, 0.07, 0.),
-            (0.32, 0.02, 0.20),
-            (0.34, -0.09, 0.30),
-            (0.05, -0.08, 0.42),
-            (-0.42, 0.09, 0.12),
-            (-0.78, 0.07, 0.18),
-            (-1.05, 0.10, 0.05),
-            (0.20, 0.24, 0.32),
+        for (extra_pitch, extra_back, side_bend, counter_shift) in [
+            (0., 0., 0., 0.),
+            (0.20, 0.07, 0., 0.),
+            (0.32, 0.02, 0.20, 0.),
+            (0.34, -0.09, 0.30, 0.),
+            (0.05, -0.08, 0.42, 0.),
+            (-0.42, 0.09, 0.12, 0.),
+            (-0.78, 0.07, 0.18, 0.),
+            (-1.05, 0.10, 0.05, 0.),
+            (0.20, 0.24, 0.32, 0.),
+            // For a low target, transfer weight onto the opposite planted
+            // foot so the lead shoulder can pass beside the bent thigh.
+            (0.08, 0.04, 0.38, 0.13),
+            (0.22, 0.11, 0.48, 0.22),
+            (-0.22, 0.10, 0.53, 0.17),
+            (0.05, 0.22, 0.58, 0.24),
         ] {
+            if counter_shift > 0. && !floor {
+                continue;
+            }
             let mut turn = angles;
             turn.x = (turn.x - extra_pitch).clamp(-1.48, -0.14);
             turn.z -= side * side_bend;
-            let mut shift = transfer + 0.18 * side_bend * leg_height * outward
+            let mut shift = transfer + (0.18 * side_bend - counter_shift) * leg_height * outward
                 - (0.095 + 0.12 * (1. - e.knee_share) + extra_back) * leg_height * self.forward;
             let shoulder_offset = self.rotation(turn, 1.) * (j[shoulder] - j[0]);
+            if counter_shift > 0. {
+                // Keep the shoulder over the leading foot as the hips transfer
+                // onto the opposite foot. Bound the shift by the wearer's leg length.
+                let to_hand = (wrist - (j[0] + shift + shoulder_offset)).with_y(0.);
+                shift += to_hand.clamp_length_max(0.26 * leg_height) * 0.78;
+            }
             let peak = j[0] + shift + shoulder_offset;
             let rise = (span * span - wrist.xz().distance_squared(peak.xz()))
                 .max(0.)
@@ -464,10 +480,10 @@ impl Rig<'_> {
         take: &Take,
         motion: &FloorMotion,
         frames: usize,
-        stature: f32,
+        person: &IndoorHuman,
         body: &HumanAssembly,
     ) -> Clip {
-        let stance = Stance::fit(self, stature, body, take.action == Action::FloorReach);
+        let stance = Stance::fit(self, person, body, take.action == Action::FloorReach);
         let mut fitted = motion
             .efforts
             .iter()

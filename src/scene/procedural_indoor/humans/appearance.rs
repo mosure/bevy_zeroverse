@@ -57,6 +57,90 @@ pub struct Appearance {
 mod tests {
     use super::*;
     #[test]
+    fn worn_fringe_waist_and_lip_profiles_replay_and_cover_their_ranges() {
+        use super::super::{hair::HairStyle, sample_person, HumanPoseKind};
+        let mut waist = [0; 3];
+        let mut fringe = [0; 3];
+        let mut lips = [const { Vec::new() }; 3];
+        for seed in 0..2048 {
+            let h = sample_person(
+                seed,
+                0,
+                Vec3::ZERO,
+                0.,
+                HumanPoseKind::StandingRelaxed,
+                None,
+                false,
+            );
+            let a = h.appearance.unwrap();
+            let tuck = a.garment.tuck;
+            if h.outfit.open_front() {
+                assert!(tuck.is_none());
+            }
+            waist[match tuck {
+                None => 0,
+                Some(t) if t.front_offset_m.is_none() => 1,
+                _ => 2,
+            }] += 1;
+            if a.hair_program
+                .wears_fringe(HairStyle::from_id(h.hairstyle).unwrap())
+            {
+                let f = a.hair_program.fringe_lay.unwrap();
+                fringe[if f.opening > 0. {
+                    2
+                } else {
+                    usize::from(f.sweep.abs() > 0.1)
+                }] += 1;
+            }
+            let f = a.form.unwrap().lips.unwrap();
+            for (out, x) in lips
+                .iter_mut()
+                .zip([f.upper_scale, f.lower_scale, f.projection_m])
+            {
+                out.push(x);
+            }
+            if seed == 7 {
+                let mut json = serde_json::to_value(&a).unwrap();
+                let decoded: Appearance = serde_json::from_value(json.clone()).unwrap();
+                assert_eq!(decoded, a);
+                for (parent, key) in [
+                    ("form", "lips"),
+                    ("garment", "tuck"),
+                    ("hair_program", "fringe_lay"),
+                    ("hair_program", "scale_with_head"),
+                ] {
+                    json[parent].as_object_mut().unwrap().remove(key);
+                }
+                json["garment"]["hem"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("lap_allowance_m");
+                let old: Appearance = serde_json::from_value(json).unwrap();
+                assert!(
+                    old.form.unwrap().lips.is_none()
+                        && old.garment.tuck.is_none()
+                        && old.hair_program.fringe_lay.is_none()
+                        && !old.hair_program.scale_with_head
+                        && old.garment.hem.unwrap().lap_allowance_m == 0.
+                );
+            }
+        }
+        assert!(
+            waist[0] > 900 && waist[1] > 300 && waist[2] > 135,
+            "{waist:?}"
+        );
+        assert!(fringe.iter().all(|&count| count > 60), "{fringe:?}");
+        let quantiles = lips.map(|mut v| {
+            v.sort_by(f32::total_cmp);
+            [v[102], v[1024], v[1945]]
+        });
+        for (q, min) in quantiles.iter().zip([0.60, 0.50, 0.0044]) {
+            assert!(q[2] - q[0] > min, "{q:?}");
+        }
+        println!("2048 sampled people: untucked/full/front {waist:?}, worn forward/swept/parted fringes {fringe:?}, lip upper/lower height scales and projection (m) P05/50/95 {quantiles:?}");
+    }
+
+    #[test]
     fn face_body_groom_and_clothing_vary_independently() {
         let mut ranges = [const { Vec::<f32>::new() }; 7];
         let mut shirt_hems = [0_usize; 3];
@@ -125,7 +209,7 @@ mod tests {
             necks.insert(a.garment.neckline_depth.to_bits());
             irises.insert(a.face.iris.map(f32::to_bits));
             assert!(a.garment.section_roundness <= 2.2);
-            assert!((0.0..=1.0).contains(&a.garment.trouser_coverage));
+            assert!((-0.58..=1.0).contains(&a.garment.trouser_coverage));
             let mut old = serde_json::to_value(&a).unwrap();
             for key in [
                 "layers",
@@ -441,6 +525,7 @@ impl Appearance {
             HumanSurface::Eye if self.face.optics.is_some() => [1.; 3],
             HumanSurface::Iris => self.face.iris,
             HumanSurface::Trousers => self.trousers,
+            HumanSurface::Socks => self.garment.legwear?.socks?.dye,
             HumanSurface::Brow if self.brow_value.is_some() => {
                 let grey = self.hair_grey * 0.62;
                 self.hair

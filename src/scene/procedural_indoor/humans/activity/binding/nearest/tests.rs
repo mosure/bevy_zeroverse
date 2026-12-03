@@ -94,6 +94,7 @@ pub(in crate::scene::procedural_indoor::humans::activity::binding) fn check_fixt
                 HumanSurface::Skin
                     | HumanSurface::Top
                     | HumanSurface::Trousers
+                    | HumanSurface::Socks
                     | HumanSurface::Shirt
                     | HumanSurface::Detail
                     | HumanSurface::Seam

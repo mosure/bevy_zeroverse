@@ -123,7 +123,9 @@ pub(super) fn palm_segment(
     let normal = source_axis.cross(across).normalize_or(Vec3::Y);
     let target_axis = target.normalize_or(Vec3::NEG_Z);
     let source_frame = Mat3::from_cols(source_axis, normal.cross(source_axis), normal);
-    let target_normal = Vec3::Y;
+    let target_normal = Vec3::Y
+        .reject_from_normalized(target_axis)
+        .normalize_or(Vec3::Z);
     let target_frame =
         Mat3::from_cols(target_axis, target_normal.cross(target_axis), target_normal);
     let rotation = Quat::from_mat3(&(target_frame * source_frame.transpose()));

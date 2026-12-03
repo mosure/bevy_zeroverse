@@ -102,7 +102,7 @@ fn original_from_geometry(
     let knit = scene
         .humans
         .iter()
-        .any(|person| person.outfit.knitted() && !moving_humans.contains(&person.id))
+        .any(|person| person.wears_knit() && !moving_humans.contains(&person.id))
         .then(|| {
             DiffuseMaterial::from_standard(
                 materials
@@ -129,13 +129,17 @@ fn original_from_geometry(
                 surface,
                 HumanSurface::Top
                     | HumanSurface::Trousers
+                    | HumanSurface::Socks
                     | HumanSurface::Shirt
                     | HumanSurface::Seam
             );
             let mapped_pigment = (surface == HumanSurface::Eye && person.eye_optics().is_some())
-                || (surface == HumanSurface::FacialHair && set.stubble.contains_key(&person.id))
+                || (surface == HumanSurface::Hair && set.portraits.scalps.contains_key(&person.id))
+                || (surface == HumanSurface::Lip && set.portraits.mouths.contains_key(&person.id))
+                || (surface == HumanSurface::FacialHair
+                    && set.portraits.stubble.contains_key(&person.id))
                 || (matches!(surface, HumanSurface::Skin | HumanSurface::Brow)
-                    && set.complexions.contains_key(&person.id));
+                    && set.portraits.complexions.contains_key(&person.id));
             let mut material = if mapped_pigment {
                 let pigment = humans::person_material(person, surface, set, materials);
                 DiffuseMaterial::from_standard(&pigment, images, &set.gpu_bakes)
@@ -602,6 +606,7 @@ fn fixture(seed: u64, occupied: bool) -> (IndoorManifest, SceneGeometry) {
             HumanSurface::Lens,
             HumanSurface::Eyewear,
             HumanSurface::FacialHair,
+            HumanSurface::Lip,
         ]
         .into_iter()
         .enumerate()

@@ -2,6 +2,80 @@ use super::*;
 use crate::scene::procedural_indoor::humans::activity::pose::Frame;
 mod contact;
 
+#[test]
+fn coiled_crowns_and_expressive_brows_stay_on_the_head_during_a_turn() {
+    use crate::scene::procedural_indoor::humans::{body::build_for_scene, hair::HairStyle};
+    let mut room = IndoorManifest::generate(543, IndoorLayout::Coworking, 0.52, 0).unwrap();
+    for style in [HairStyle::TightCurls, HairStyle::Afro] {
+        let h = (0..2048)
+            .map(|seed| {
+                sample_person(
+                    seed,
+                    0,
+                    Vec3::ZERO,
+                    0.,
+                    HumanPoseKind::StandingRelaxed,
+                    None,
+                    false,
+                )
+            })
+            .find(|h| h.hairstyle == style as u8)
+            .unwrap();
+        let mut look = take(Action::Look);
+        look.actor_id = h.id;
+        room.humans = vec![h.clone()];
+        room.fast_human_motion = Some(FastHumanMotion {
+            frames: 160,
+            strict: false,
+            selected: vec![h.id],
+            clearance_fallbacks: vec![],
+            actors: vec![look.clone()],
+        });
+        let body = build_for_scene(&room, &h);
+        let skin = body.activity_skin.as_ref().unwrap();
+        let mut old = h.clone();
+        old.appearance.as_mut().unwrap().hair_program.coil_groups = None;
+        old.pose_program
+            .as_mut()
+            .unwrap()
+            .expression
+            .as_mut()
+            .unwrap()
+            .eyes = None;
+        let control = build_for_scene(&room, &old);
+        assert_eq!(body.local_joints, control.local_joints);
+        assert_eq!(
+            body.parts[&HumanSurface::Eye].positions,
+            control.parts[&HumanSurface::Eye].positions
+        );
+        let extra = body.parts[&HumanSurface::Hair].indices.len() as isize
+            - control.parts[&HumanSurface::Hair].indices.len() as isize;
+        assert!(
+            (80 * 3..=160 * 80 * 3).contains(&extra),
+            "{style:?} extra indices {extra}"
+        );
+        let clip = look.clip(160, &h, &body);
+        assert!(clip
+            .0
+            .iter()
+            .any(|f| clip.0[0].head.angle_between(f.head) > 0.15));
+        for surface in [HumanSurface::Hair, HumanSurface::Brow, HumanSurface::Eye] {
+            let part = &body.parts[&surface];
+            let bindings = &skin.parts[&surface];
+            assert_eq!(part.positions.len(), bindings.len());
+            for f in clip.0.iter().step_by(23) {
+                for (&p, &i) in part.positions.iter().zip(bindings).step_by(5) {
+                    let p = Vec3::from_array(p);
+                    let at = skin.palette[i as usize]
+                        .matrix(&f.bones)
+                        .transform_point3(p);
+                    assert!(at.distance(f.bones[4].transform_point3(p)) < 0.00001);
+                }
+            }
+        }
+    }
+}
+
 /// Check the dressed surface in the coordinate frame of the exported chest.
 /// A perfect joint trajectory can still leave the shirt behind the shoulders.
 struct Probes {
@@ -83,7 +157,46 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
         IndoorManifest::generate_with_humans(93000, IndoorLayout::OpenOffice, 0.65, 0, 0.85)
             .unwrap();
     let reported = room.humans.iter().find(|h| h.id == 63).unwrap().clone();
-    let mut actors = vec![reported];
+    // Use the same dressed worker both at the desk and after rising. The
+    // standing squat solver assumes a standing pelvis and two planted feet.
+    room.humans = vec![reported.clone()];
+    assert!(reported.pose.seated());
+    select(&mut room, &policy());
+    let seat = room
+        .supported_activities
+        .iter()
+        .find(|a| a.actor_id == reported.id)
+        .unwrap();
+    assert!(matches!(seat.action, SupportedAction::Seated { .. }));
+    let seated_body =
+        crate::scene::procedural_indoor::humans::body::build_for_scene(&room, &reported);
+    let seat_clip = Clip::new(
+        seat,
+        &reported,
+        &seated_body.local_joints,
+        seated_body.local_head_rotation,
+    );
+    let seated_ribs = contact::RibCage::fitted(&seated_body);
+    for f in seat_clip.0.iter().step_by(4) {
+        assert!(seated_ribs.depth(&seated_body, f)[..3]
+            .iter()
+            .all(|&d| d < 0.012));
+    }
+    let mut incompatible = room.fast_human_motion.clone().unwrap();
+    let mut squat = take(Action::FloorReach);
+    squat.actor_id = reported.id;
+    incompatible.actors = vec![squat];
+    room.supported_activities.clear();
+    assert!(incompatible
+        .validate(&room)
+        .unwrap_err()
+        .contains("standing actor"));
+    let mut actors = vec![crate::scene::procedural_indoor::humans::standing_at(
+        &reported,
+        reported.position,
+        reported.yaw,
+        reported.neighbor,
+    )];
     for (seed, pose) in [
         (7, HumanPoseKind::StandingRelaxed),
         (104, HumanPoseKind::StandingPresenting),
@@ -98,9 +211,27 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
     ] {
         actors.push(sample_person(seed, 0, Vec3::ZERO, 0., pose, None, false));
     }
+    // Keep a partly bare thigh in this fixture if the wardrobe weights change.
+    // A proxy built solely from the trouser leg misses the knee during a deep reach.
+    let mut shorts = sample_person(
+        51,
+        0,
+        Vec3::ZERO,
+        0.,
+        HumanPoseKind::StandingWalking,
+        None,
+        false,
+    );
+    let garment = &mut shorts.appearance.as_mut().unwrap().garment;
+    garment.trouser_coverage = -0.45;
+    let wear = garment.legwear.as_mut().unwrap();
+    wear.cut = crate::scene::procedural_indoor::humans::garments::LegCut::WalkingShorts;
+    wear.turnup_m = 0.;
+    actors.push(shorts);
     let mut worst = [0.0_f32; 2];
     let mut penetration = [0.0_f32; 3];
     let mut samples = 0;
+    let mut contact_samples = 0;
     for h in actors {
         room.humans = vec![h.clone()];
         let mut t = take(Action::FloorReach);
@@ -150,7 +281,15 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
                 }
                 samples += 1;
             }
-            for (n, f) in clip.0.iter().enumerate().step_by(9) {
+            // A thigh can cross the shirt between stride samples on the way
+            // down or back up. Check every frame of both lowering actions.
+            let contact_stride = if matches!(action, Action::Bend | Action::FloorReach) {
+                1
+            } else {
+                9
+            };
+            for (n, f) in clip.0.iter().enumerate().step_by(contact_stride) {
+                contact_samples += 1;
                 for (group, (w, d)) in penetration.iter_mut().zip(ribs.depth(&body, f)).enumerate()
                 {
                     if d > 0.012 && d > *w {
@@ -162,7 +301,9 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
         }
     }
     eprintln!("DRESSED_UPPER frames={samples} max_chest_displacement_m={:.5} max_shoulder_separation_m={:.5}", worst[0], worst[1]);
-    eprintln!("DRESSED_CONTACT max_face_forearm_thigh_depth_m={penetration:?}");
+    eprintln!(
+        "DRESSED_CONTACT frames={contact_samples} max_face_forearm_thigh_depth_m={penetration:?}"
+    );
     assert!(worst[0] < 0.025 && worst[1] < 0.025, "{worst:?}");
     assert!(penetration.iter().all(|&d| d < 0.012), "{penetration:?}");
 }

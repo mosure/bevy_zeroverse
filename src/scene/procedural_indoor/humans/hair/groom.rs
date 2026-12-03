@@ -5,6 +5,7 @@ use noise::NoiseFn;
 use std::f32::consts::TAU;
 
 pub(super) struct Groom {
+    pub(super) seed: u64,
     pub centre: Vec3,
     pub size: Vec3,
     pub(super) length: f32,
@@ -14,6 +15,8 @@ pub(super) struct Groom {
     pub(super) volume: f32,
     pub(super) program: HairProgram,
     pub(super) parting: Option<super::cut::Part>,
+    pub(super) coverage: Option<super::ScalpCoverage>,
+    gathered: Option<super::tied::CombedCrown>,
     // sin and cos of the comb heading, shared by all samples on this scalp.
     comb: Option<(f32, f32)>,
     hairline: f32,
@@ -28,6 +31,15 @@ impl Groom {
             .map_or_else(HairProgram::default, |a| a.hair_program.clone());
         let part = h.appearance.as_ref().map_or(0.2, |a| a.hair_part);
         let parting = program.scalp_cut.and_then(|cut| {
+            if let Some(c) = program.tie.and_then(|t| t.combing).filter(|_| style.tied()) {
+                let twin = style == HairStyle::TwinBraids;
+                return (c.part_end > 0.).then_some(super::cut::Part {
+                    width: cut.part_width_m,
+                    crown: c.part_end,
+                    start_x: part * if twin { 0.12 } else { 0.67 },
+                    curve: program.part_curve * if twin { 0.22 } else { 0.82 },
+                });
+            }
             let width = cut.part_width(style);
             (width > 0.).then_some(super::cut::Part {
                 width,
@@ -37,6 +49,10 @@ impl Groom {
             })
         });
         Self {
+            seed: h.seed,
+            gathered: program.tie.and_then(|t| {
+                super::tied::CombedCrown::new(style, t, program.tie_height, program.sweep)
+            }),
             comb: program.comb_heading(style).map(f32::sin_cos),
             centre: (lo + hi) * 0.5,
             size: hi - lo,
@@ -45,6 +61,7 @@ impl Groom {
             curl: h.appearance.as_ref().map_or(0.0, |a| a.hair_curl / 0.06),
             style,
             volume: h.appearance.as_ref().map_or(1.0, |a| a.hair_volume),
+            coverage: program.worn_coverage(style),
             program,
             parting,
             hairline: h.appearance.as_ref().map_or(0.0, |a| a.hairline_raise),
@@ -54,17 +71,35 @@ impl Groom {
     pub fn uv_period(&self) -> f32 {
         TAU * self.size.x * 0.5
     }
+    pub(super) fn gathered(&self) -> bool {
+        self.gathered.is_some()
+    }
     pub(super) fn periodic_axis(&self) -> usize {
-        usize::from(self.comb.is_none())
+        usize::from(self.comb.is_none() && self.gathered.is_none())
     }
     pub(super) fn part_coordinates(&self, p: Vec3) -> Vec2 {
         self.parting.map_or(Vec2::ZERO, |cut| {
-            cut.coordinates((p - self.centre) / (self.size * 0.5), self.size.x * 0.5)
+            let local = (p - self.centre) / (self.size * 0.5);
+            let mut bank = cut.coordinates(local, self.size.x * 0.5);
+            if let Some(c) = self.coverage.filter(|_| bank.y > 0.) {
+                let d = c.distance(super::ScalpCoverage::project(local));
+                bank.y *= super::cut::smooth(d / c.feather);
+            }
+            bank
         })
     }
     pub fn hairline_field(&self, p: Vec3) -> f32 {
         let local = (p - self.centre) / (self.size * 0.5);
-        p.y - self.hairline_height(local, (-local.z).clamp(0., 1.), local.x.abs().min(1.))
+        let base =
+            p.y - self.hairline_height(local, (-local.z).clamp(0., 1.), local.x.abs().min(1.));
+        self.coverage.map_or(base, |c| {
+            let distance = c.distance(super::ScalpCoverage::project(local));
+            base.min(self.coverage_edge(c, distance))
+        })
+    }
+
+    fn coverage_edge(&self, c: super::ScalpCoverage, distance: f32) -> f32 {
+        (distance + c.feather) * (self.size.x * 0.65)
     }
 
     fn hairline_height(&self, local: Vec3, front: f32, side: f32) -> f32 {
@@ -96,8 +131,64 @@ impl Groom {
         let front = (-local.z).clamp(0.0, 1.0);
         let side = local.x.abs().clamp(0.0, 1.0);
         let field = p.y - self.hairline_height(local, front, side);
+        let (height, field, uv) = self.sample_cut(p, local, front, field);
+        if let Some(c) = self.coverage {
+            let chart = super::ScalpCoverage::project(local);
+            let distance = c.distance(chart);
+            let density = c.density(distance);
+            return (
+                0.00055 + (height - 0.00055) * density,
+                field.min(self.coverage_edge(c, distance)),
+                super::ScalpCoverage::uv(chart),
+            );
+        }
+        (height, field, uv)
+    }
+
+    fn sample_cut(&self, p: Vec3, local: Vec3, front: f32, field: f32) -> (f32, f32, Vec2) {
+        if let Some(gather) = &self.gathered {
+            let (uv, sections) = gather.sample(local, self.size.x * 0.5, self.parting);
+            let crown = local.y.clamp(0., 1.);
+            let cut = if self.style == HairStyle::Bun {
+                1.
+            } else {
+                0.30
+            };
+            let bulk = 0.0015
+                + self.length
+                    * self.volume
+                    * cut
+                    * (0.10 + 0.23 * crown)
+                    * (0.65 + 0.30 * (local.x * self.part).clamp(-1., 1.));
+            let mut taper = super::cut::smooth(field / 0.014);
+            if let Some(part) = self.parting {
+                let bank = part.coordinates(local, self.size.x * 0.5);
+                let active = 2. * bank.y / part.width;
+                let roots = super::cut::smooth((bank.x.abs() - bank.y) / (0.007 + part.width));
+                taper *= 1. - active * (1. - roots);
+            }
+            return (0.0012 + taper * (bulk + sections), field, uv);
+        }
         // This chart is regular at the crown and periodic across the nape.
-        let mut uv = if let Some((s, c)) = self.comb {
+        let mut uv = if self.style.coiled() && self.program.coil_groups.is_some() {
+            // A continuous chart with its only pole below the chin, outside
+            // the worn cut. The old longitudinal chart compressed the fibres
+            // into radial streaks near the front of high-volume cuts.
+            let dir = local.normalize_or(Vec3::Y);
+            let (up, back) = (
+                Vec3::new(0., 0.92388, 0.38268),
+                Vec3::new(0., -0.38268, 0.92388),
+            );
+            let loft = if self.style == HairStyle::Afro {
+                self.program.coil_loft_m.unwrap_or(0.)
+            } else {
+                self.length * 0.22
+            };
+            Vec2::new(
+                dir.x * (self.size.x + loft),
+                dir.dot(back) * (self.size.z + loft),
+            ) / (1. + dir.dot(up)).max(0.30)
+        } else if let Some((s, c)) = self.comb {
             // U crosses the fibres, V follows them, as on the attached tresses.
             // Displace the comb line towards the part without cutting the crown.
             let across = local.x * c - local.z * s - self.part * 0.22 * local.z;
@@ -254,6 +345,52 @@ impl Groom {
 mod fibre_tests {
     use super::*;
     use crate::scene::procedural_indoor::humans::{sample_person, HumanPoseKind};
+
+    #[test]
+    fn the_individual_curl_hairline_survives_wearing_a_partial_cut() {
+        let mut person = sample_person(
+            39,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        let style = HairStyle::TightCurls;
+        person.hairstyle = style as u8;
+        let half = Vec3::new(0.082, 0.110, 0.095);
+        let cut = (0..64)
+            .find_map(|s| super::super::ScalpCoverage::sample(s, style))
+            .unwrap();
+        for mask in [None, Some(cut)] {
+            let program = &mut person.appearance.as_mut().unwrap().hair_program;
+            program.fit_style(person.seed, style);
+            program.coverage = mask;
+            let groom = Groom::new(&person, -half, half);
+            assert_eq!(groom.coverage, mask);
+            let mut wavy = 0;
+            for i in 0..36 {
+                let t = TAU * i as f32 / 36.;
+                let p = Vec3::new(t.sin(), 0.10, t.cos()).normalize() * half;
+                let local = (p - groom.centre) / (groom.size * 0.5);
+                let flat = p.y
+                    - groom.hairline_height(local, (-local.z).clamp(0., 1.), local.x.abs().min(1.));
+                let (_, individual, _) =
+                    super::super::coils::sample(&groom, style, p, local, flat, Vec2::ZERO);
+                let wanted =
+                    mask.map_or(individual, |c| {
+                        individual.min(groom.coverage_edge(
+                            c,
+                            c.distance(super::super::ScalpCoverage::project(local)),
+                        ))
+                    });
+                assert_eq!(wanted, groom.sample(p).1);
+                wavy += usize::from((individual - flat).abs() > 0.0001 && wanted == individual);
+            }
+            assert!(wavy >= 10);
+        }
+    }
 
     #[test]
     fn scalp_fibre_axis_follows_the_cut_and_legacy_and_coiled_charts_replay() {

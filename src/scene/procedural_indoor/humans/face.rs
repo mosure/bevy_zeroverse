@@ -84,13 +84,17 @@ pub(super) fn append(
     let brow_thickness = program.brow_thickness * scale;
     let legacy_rise = rng.random_range(0.022..0.028);
     let brow_rise = program.brow_rise_m.unwrap_or(legacy_rise) * scale;
+    let action = h.pose_program.as_ref().and_then(|p| p.expression?.eyes);
     // Bound the forehead probes first. Only fitted spectacles need the wider
     // cheek and temple surfaces.
     let extent = (program.brow_arch.abs() + 0.008) * scale + brow_thickness.abs();
     let (mut low, mut high) = (Vec2::Y * 0.006 * scale, Vec2::Y * 0.006 * scale);
-    for eye in eyes {
+    for (side, eye) in eyes.iter().enumerate() {
         let centre = (inverse * (*eye - origin)).truncate() + Vec2::Y * brow_rise;
-        let half = Vec2::new(brow_width.abs() * 0.5, extent) + Vec2::splat(1e-5);
+        let travel = action.map_or(0., |a| {
+            a.brow_lift(side, 0.).abs().max(a.brow_lift(side, 1.).abs())
+        });
+        let half = Vec2::new(brow_width.abs() * 0.5, extent + travel * scale) + Vec2::splat(1e-5);
         low = low.min(centre - half);
         high = high.max(centre + half);
     }
@@ -116,7 +120,7 @@ pub(super) fn append(
     };
     let world = |p: Vec3| origin + rotation * p;
     let pigmented = h.face_pigment().is_some();
-    for &eye in eyes {
+    for (eye_index, &eye) in eyes.iter().enumerate() {
         let eye = inverse * (eye - origin);
         let g = mesh.part(HumanSurface::Brow);
         let base = g.positions.len() as u32;
@@ -126,6 +130,7 @@ pub(super) fn append(
             let t = i as f32 / 16.0;
             let x = eye.x + (t - 0.5) * brow_width;
             let outward = if eye.x < 0. { 1. - t } else { t };
+            let expression_rise = action.map_or(0., |a| a.brow_lift(eye_index, outward)) * scale;
             let (rise, width) = if let Some(c) = &program.complexion {
                 let t_peak = if outward < c.brow_peak {
                     outward / c.brow_peak
@@ -146,7 +151,11 @@ pub(super) fn append(
             let rounded = program.complexion.is_some();
             let sides: &[f32] = if rounded { &[-1., 0., 1.] } else { &[-1., 1.] };
             for &side in sides {
-                let y = eye.y + brow_rise + rise + side * brow_thickness * width * 0.5;
+                let y = eye.y
+                    + brow_rise
+                    + expression_rise
+                    + rise
+                    + side * brow_thickness * width * 0.5;
                 let (z, n) = front(x, y);
                 let lift = if pigmented {
                     0.00045 * scale + (1. - side.abs()) * width * 0.00050 * scale
@@ -164,7 +173,9 @@ pub(super) fn append(
                 };
                 g.normals.push((rotation * normal).to_array());
                 let across = (side + 1.) * 0.5;
-                let uv = if pigmented {
+                let uv = if h.face_pigment().is_some_and(|p| p.finish.is_some()) {
+                    super::complexion::paired_brow_uv(eye_index, outward, across)
+                } else if pigmented {
                     super::complexion::brow_uv(outward, across)
                 } else {
                     Vec2::new(t, across)

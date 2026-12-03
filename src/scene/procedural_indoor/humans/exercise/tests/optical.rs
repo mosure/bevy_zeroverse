@@ -11,6 +11,16 @@ use crate::{
 #[test]
 #[ignore = "native headless optical capture, including software Vulkan"]
 fn occupied_exercise_station_has_rgb_semantics_and_fitted_pose() {
+    capture_station(false);
+}
+
+#[test]
+#[ignore = "native calibrated lower-body views at a furnished exercise station"]
+fn exercise_legwear_is_visible_from_two_views_of_the_same_person() {
+    capture_station(true);
+}
+
+fn capture_station(legwear: bool) {
     let _guard = SAMPLER.lock().unwrap();
     let layout = if std::env::var_os("ZEROVERSE_REVIEW_MAT").is_some() {
         IndoorLayout::YogaStudio
@@ -64,6 +74,11 @@ fn occupied_exercise_station_has_rgb_semantics_and_fitted_pose() {
             r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
                 .into(),
         ),
+        depth_format: if legwear {
+            crate::render::depth::DepthFormat::Linear
+        } else {
+            Default::default()
+        },
         render_modes: modes.clone(),
         ..default()
     });
@@ -114,14 +129,39 @@ fn occupied_exercise_station_has_rgb_semantics_and_fitted_pose() {
     } else {
         route.min.y + 0.68
     };
-    let shots = [
+    let mut shots = [
         (close, target),
         (
             Vec3::new(centre.x, 2.22, end),
             Vec3::new(wide_target.x, 0.82, wide_target.y),
         ),
     ];
-    aim(&mut app, &shots, 61.);
+    if legwear {
+        let along = (close - target).with_y(0.).normalize();
+        let leg = [13, 17]
+            .into_iter()
+            .max_by(|&a, &b| {
+                tf.transform_point(h.joints[a + 1])
+                    .dot(along)
+                    .total_cmp(&tf.transform_point(h.joints[b + 1]).dot(along))
+            })
+            .unwrap();
+        let [hip, knee, ankle] = [leg, leg + 1, leg + 2].map(|i| tf.transform_point(h.joints[i]));
+        shots = [
+            (hip.lerp(knee, 0.66), 0.65, 0.27),
+            (knee.lerp(ankle, 0.51), 0.82, -0.26),
+        ]
+        .map(|(look, distance, angle)| {
+            let position = look + Quat::from_rotation_y(angle) * along * distance + Vec3::Y * 0.12;
+            (position, look)
+        });
+        let g = &h.appearance.as_ref().unwrap().garment;
+        println!(
+            "actor {} {:?} at hem {:.3}, program {:?}",
+            h.id, h.pose, g.trouser_coverage, g.legwear
+        );
+    }
+    aim(&mut app, &shots, if legwear { 47. } else { 61. });
     let sample = capture(&mut app, vec![], modes);
     let actor = sample
         .human_instance_ids
@@ -168,11 +208,22 @@ fn occupied_exercise_station_has_rgb_semantics_and_fitted_pose() {
                 })),
             );
         }
+        if legwear {
+            let centre = 192 * 384 + 192;
+            let expected = shots[camera].0.distance(shots[camera].1);
+            assert!(
+                labels[centre] == person && (depth[centre][0] - expected).abs() < 0.20,
+                "camera {camera} misses its leg, expected {expected:.3}, depth {:.3}, label {:?}",
+                depth[centre][0],
+                labels[centre]
+            );
+            assert!(hits[0] > 4800);
+        }
         views += usize::from(hits[0] > 1000 && hits[1] > 200);
         println!("{layout:?} seed {seed}, actor {}, camera {camera}: person and equipment pixels {hits:?}", h.id);
     }
     assert_eq!(sample.views.len(), 2);
-    assert!(views > 0);
+    assert!(legwear || views > 0);
     if let Some(path) = std::env::var_os("ZEROVERSE_EXERCISE_PNG") {
         image.save(path).unwrap();
     }

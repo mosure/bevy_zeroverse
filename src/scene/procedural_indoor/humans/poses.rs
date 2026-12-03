@@ -1,6 +1,7 @@
 //! Continuous end-effector programs, solved with fixed-length two-bone IK.
 //! Activity labels describe the support context; they are not pose lookup tables.
 use super::*;
+pub(super) mod lap;
 /// A zero-based place in an installed waiting bank. The height is measured
 /// from its supporting floor to the top of the seat, in metres.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -10,6 +11,7 @@ pub struct WaitingSeat {
 }
 
 pub(super) const SEAT_FIT_TRAVEL_M: f32 = 0.045;
+pub(super) const LAP_FIT_TRAVEL_M: f32 = 0.036;
 pub(super) const SADDLE_FIT_TRAVEL_M: f32 = 0.065;
 pub(super) const SADDLE_JOINT_SWEEP_M: f32 = 0.095;
 
@@ -71,6 +73,43 @@ pub struct PoseProgram {
     /// Continuous index extension: zero follows the fingers, one points straight.
     #[serde(default)]
     pub index_extension: [f32; 2],
+    /// Thumb opposition and knuckle spread of each unsupported hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_hands: Option<[HandPosture; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandPosture {
+    /// Zero retains the open thumb. One brings its pad around the palm.
+    pub opposition: f32,
+    /// Signed change to the natural finger fan at the outer knuckles, radians.
+    pub spread_rad: f32,
+}
+
+impl HandPosture {
+    fn sample(seed: u64, pose: HumanPoseKind, pointing: [f32; 2]) -> [Self; 2] {
+        let mut rng = stream(seed, u64::from_le_bytes(*b"PalmPose"));
+        std::array::from_fn(|i| {
+            let closure = match pose {
+                HumanPoseKind::SeatedWorking | HumanPoseKind::StandingPreparing => {
+                    rng.random_range(0.24..0.88)
+                }
+                HumanPoseKind::StandingPresenting
+                | HumanPoseKind::SeatedTalking
+                | HumanPoseKind::StandingConversation => rng.random_range(0.0..0.94),
+                _ => rng.random_range(0.10..0.63),
+            };
+            let opposition = closure + (0.84 - closure) * pointing[i];
+            Self {
+                opposition,
+                spread_rad: rng.random_range(-0.06..0.15) - 0.14 * opposition,
+            }
+        })
+    }
+
+    pub(super) fn valid(self) -> bool {
+        (0.0..=1.0).contains(&self.opposition) && (-0.22..=0.16).contains(&self.spread_rad)
+    }
 }
 impl PoseProgram {
     pub fn sample(seed: u64, pose: HumanPoseKind) -> Self {
@@ -191,6 +230,7 @@ impl PoseProgram {
                 Some(std::array::from_fn(|_| hands.random_range(0.08..0.32)))
             },
             index_extension: pointing,
+            free_hands: Some(HandPosture::sample(seed, pose, pointing)),
         };
         program.fit_free_arms(seed, pose);
         program
@@ -368,6 +408,9 @@ impl PoseProgram {
                     * Vec3::new(0.0, -0.06, -0.17 * s);
             joints.extend([hip, knee, ankle, toe]);
         }
+        if seated && self.free_hands.is_some() && self.exercise.is_none() {
+            lap::fit(&mut joints, s, build);
+        }
         joints
     }
 }
@@ -492,6 +535,7 @@ mod tests {
             "head_roll",
             "finger_curl",
             "finger_cascade",
+            "free_hands",
             "expression",
             "hand_fixation",
             "index_extension",
@@ -504,6 +548,7 @@ mod tests {
         assert_eq!(decoded.head_pitch, 0.);
         assert_eq!(decoded.head_roll, 0.);
         assert_eq!(decoded.finger_curl, [0.; 2]);
+        assert!(decoded.free_hands.is_none());
         assert_eq!(decoded.digit_flexion(1, 5, 2), 0.);
         assert_eq!(decoded.index_extension, [0.; 2]);
         assert_eq!(decoded.limb_proportions.arm_lengths(1.), [0.29, 0.26]);

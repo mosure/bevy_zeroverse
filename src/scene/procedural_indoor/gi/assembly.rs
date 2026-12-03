@@ -331,7 +331,7 @@ impl GeometryTransport {
         let knit = scene
             .humans
             .iter()
-            .any(|person| person.outfit.knitted() && !moving_humans.contains(&person.id))
+            .any(|person| person.wears_knit() && !moving_humans.contains(&person.id))
             .then(|| {
                 DiffuseMaterial::from_standard(
                     materials
@@ -354,10 +354,14 @@ impl GeometryTransport {
                     let person = &scene.humans[person_index];
                     let index = self.scene.materials.len();
                     if (surface == HumanSurface::Eye && person.eye_optics().is_some())
+                        || (surface == HumanSurface::Hair
+                            && set.portraits.scalps.contains_key(&person.id))
+                        || (surface == HumanSurface::Lip
+                            && set.portraits.mouths.contains_key(&person.id))
                         || (surface == HumanSurface::FacialHair
-                            && set.stubble.contains_key(&person.id))
+                            && set.portraits.stubble.contains_key(&person.id))
                         || (matches!(surface, HumanSurface::Skin | HumanSurface::Brow)
-                            && set.complexions.contains_key(&person.id))
+                            && set.portraits.complexions.contains_key(&person.id))
                     {
                         let pigment = humans::person_material(person, surface, set, materials);
                         self.scene.materials.push(DiffuseMaterial::from_standard(
@@ -367,13 +371,7 @@ impl GeometryTransport {
                         ));
                         return index;
                     }
-                    let cloth = matches!(
-                        surface,
-                        HumanSurface::Top
-                            | HumanSurface::Trousers
-                            | HumanSurface::Shirt
-                            | HumanSurface::Seam
-                    );
+                    let cloth = surface.is_cloth();
                     let mut material = if person.uses_knit(surface) {
                         knit.as_ref().expect("static knit proxy exists").clone()
                     } else if cloth {

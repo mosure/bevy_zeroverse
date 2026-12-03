@@ -1851,6 +1851,14 @@ fn export_inner(
                 numeric.push(name, value)?;
             }
             if let Some(p) = &human.pose_program {
+                if let Some(hands) = p.free_hands.filter(|_| p.exercise.is_none()) {
+                    for (i, hand) in hands.into_iter().enumerate() {
+                        if !human.worktop_contact.as_ref().is_some_and(|c| c.palms[i]) {
+                            numeric.push("human_free_thumb_opposition", hand.opposition.into())?;
+                            numeric.push("human_free_finger_spread_rad", hand.spread_rad.into())?;
+                        }
+                    }
+                }
                 numeric.push(
                     "human_hand_fixation_selected",
                     f64::from(u8::from(p.hand_fixation.is_some())),
@@ -1866,6 +1874,12 @@ fn export_inner(
                     numeric.push("human_expression_smile", e.smile.into())?;
                     numeric.push("human_expression_asymmetry", e.asymmetry.into())?;
                     numeric.push("human_expression_lip_press", e.lip_press.into())?;
+                    if let Some(action) = e.eyes {
+                        numeric.push("human_eye_opening", action.opening.into())?;
+                        numeric.push("human_brow_inner_lift_rest_m", action.inner_lift_m.into())?;
+                        numeric.push("human_brow_outer_lift_rest_m", action.outer_lift_m.into())?;
+                        numeric.push("human_eye_side_emphasis", action.emphasis.into())?;
+                    }
                 }
                 let scale = human.stature / 1.75;
                 let [upper, forearm] = p.limb_proportions.arm_lengths(scale);
@@ -1897,16 +1911,78 @@ fn export_inner(
             if let Some(a) = &human.appearance {
                 use super::humans::hair::HairStyle;
                 if let Some(style) = HairStyle::from_id(human.hairstyle) {
+                    if let Some(lay) = a
+                        .hair_program
+                        .fringe_lay
+                        .filter(|_| a.hair_program.wears_fringe(style))
+                    {
+                        numeric.push("human_fringe_sweep_head_widths", lay.sweep.into())?;
+                        numeric.push("human_fringe_opening_head_widths", lay.opening.into())?;
+                        if let Some(graduation) = a.hair_program.fringe_graduation {
+                            numeric.push("human_fringe_tip_graduation", graduation.into())?;
+                        }
+                    }
                     numeric.push(
                         "human_worn_fringe",
                         f64::from(u8::from(a.hair_program.wears_fringe(style))),
                     )?;
-                    if let Some(angle) = a.hair_program.comb_heading(style) {
+                    if let Some(comb) = a.hair_program.tie.and_then(|t| t.combing) {
+                        numeric.push("human_gather_sections", comb.sections.into())?;
+                        numeric.push("human_gather_relief_m", comb.relief_m.into())?;
+                        numeric.push("human_gather_part_end", comb.part_end.into())?;
+                    } else if let Some(angle) = a.hair_program.comb_heading(style) {
                         numeric.push("human_scalp_comb_heading_rad", angle.into())?;
                     }
                 }
                 if let Some(suspension) = a.garment.front_suspension {
                     numeric.push("human_top_front_suspension", suspension.into())?;
+                }
+                if let Some(collar) = a.garment.collar {
+                    use super::humans::garments::ShirtCollar;
+                    *report
+                        .categories
+                        .entry("human_shirt_collar".into())
+                        .or_default()
+                        .entry(collar.name().into())
+                        .or_default() += 1;
+                    match collar {
+                        ShirtCollar::TurnDown { fall_m, roll_m, .. } => {
+                            numeric.push("human_collar_fall_rest_m", fall_m.into())?;
+                            numeric.push("human_collar_roll_rest_m", roll_m.into())?;
+                        }
+                        ShirtCollar::Band { height_m } => {
+                            numeric.push("human_collar_band_rest_m", height_m.into())?
+                        }
+                    }
+                }
+                let waist = match a.garment.tuck {
+                    None => "untucked",
+                    Some(tuck) => {
+                        numeric.push("human_tuck_rise_rest_m", tuck.rise_m.into())?;
+                        if tuck.front_offset_m.is_some() {
+                            "front_tuck"
+                        } else {
+                            "full_tuck"
+                        }
+                    }
+                };
+                *report
+                    .categories
+                    .entry("human_shirt_waist".into())
+                    .or_default()
+                    .entry(waist.into())
+                    .or_default() += 1;
+                if let Some(wear) = a.garment.legwear {
+                    *report
+                        .categories
+                        .entry("human_lower_garment".into())
+                        .or_default()
+                        .entry(wear.cut.label().into())
+                        .or_default() += 1;
+                    numeric.push("human_turnup_width_rest_m", wear.turnup_m.into())?;
+                    if let Some(socks) = wear.socks {
+                        numeric.push("human_sock_shin_fraction", socks.shin_fraction.into())?;
+                    }
                 }
                 use super::humans::garments::PanelCut;
                 let panels = if let Some(panel) = a.garment.upper_panels {
@@ -1958,6 +2034,14 @@ fn export_inner(
                 }) {
                     numeric.push("human_coil_temple_taper", cut.temple_taper.into())?;
                     numeric.push("human_coil_definition", cut.definition.into())?;
+                    if let Some(groups) = a.hair_program.coil_groups {
+                        numeric
+                            .push("human_coil_turn_radius_rest_m", groups.turn_radius_m.into())?;
+                        numeric
+                            .push("human_coil_groups_per_rest_m2", groups.groups_per_m2.into())?;
+                        numeric.push("human_coil_crown_bias", groups.crown_bias.into())?;
+                        numeric.push("human_coil_side_bias", groups.side_bias.into())?;
+                    }
                 }
                 if let Some(sections) = a
                     .hair_program
@@ -2036,6 +2120,26 @@ fn export_inner(
                         numeric.push(name, f64::from(v))?;
                     }
                     if let Some(p) = c.pigment {
+                        if let Some([upper, lower]) = p.lid_margins {
+                            numeric.push("human_upper_lid_root_coverage", upper.into())?;
+                            numeric.push("human_lower_lid_root_coverage", lower.into())?;
+                        }
+                        if let Some(lips) = p.lips {
+                            numeric
+                                .push("human_lip_border_softness", lips.border_softness.into())?;
+                            numeric.push("human_lip_upper_shade", lips.upper_shade.into())?;
+                            numeric.push("human_lip_lower_flush", lips.lower_flush.into())?;
+                        }
+                        if let Some(f) = p.finish {
+                            for (name, value) in [
+                                ("human_skin_mottling", f.mottling),
+                                ("human_skin_spot_density", f.spot_density),
+                                ("human_facial_film_strength", f.film_strength),
+                                ("human_facial_film_roughness", f.film_roughness),
+                            ] {
+                                numeric.push(name, value.into())?;
+                            }
+                        }
                         for (name, value) in [
                             ("human_cheek_flush", p.cheek_flush),
                             ("human_nose_flush", p.nose_flush),
@@ -2047,6 +2151,9 @@ fn export_inner(
                             numeric.push(name, value.into())?;
                         }
                     }
+                }
+                if let Some(fall) = a.garment.front_fall {
+                    numeric.push("human_cloth_front_fall", fall.into())?;
                 }
                 if let Some(front) = a.garment.outer_front {
                     for (name, value) in [
@@ -2067,6 +2174,34 @@ fn export_inner(
                     )?;
                 }
                 if let Some(f) = a.form {
+                    if let Some(o) = f.orbits {
+                        for (name, value) in [
+                            ("human_eye_spacing_offset_rest_m", o.spacing_offset_m),
+                            ("human_outer_corner_tilt_rad", o.outer_corner_tilt_rad),
+                            ("human_lid_tilt_asymmetry_rad", o.tilt_asymmetry_rad),
+                            ("human_upper_lid_fullness_rest_m", o.upper_fullness_m),
+                            ("human_lower_lid_fullness_rest_m", o.lower_fullness_m),
+                        ] {
+                            numeric.push(name, value.into())?;
+                        }
+                    }
+                    if let Some(p) = f.profile {
+                        for (name, value) in [
+                            ("human_nose_bridge_relief_rest_m", p.bridge_relief_m),
+                            ("human_nose_tip_lift_rest_m", p.tip_lift_m),
+                            ("human_nostril_depth_offset_rest_m", p.nostril_depth_m),
+                            ("human_ear_flare_rest_m", p.ear_flare_m),
+                            ("human_earlobe_drop_rest_m", p.earlobe_drop_m),
+                            ("human_ear_asymmetry_rest_m", p.ear_asymmetry_m),
+                        ] {
+                            numeric.push(name, value.into())?;
+                        }
+                    }
+                    if let Some(lips) = f.lips {
+                        numeric.push("human_upper_lip_height_scale", lips.upper_scale.into())?;
+                        numeric.push("human_lower_lip_height_scale", lips.lower_scale.into())?;
+                        numeric.push("human_lip_projection_rest_m", lips.projection_m.into())?;
+                    }
                     if let Some(lower) = f.lower_face {
                         numeric.push(
                             "human_nose_half_width_offset_rest_m",
@@ -2097,6 +2232,10 @@ fn export_inner(
                 if let Some(hem) = a.garment.hem {
                     numeric.push("human_top_front_drop_m", hem.front_drop_m.into())?;
                     numeric.push("human_top_back_drop_m", hem.back_drop_m.into())?;
+                    numeric.push(
+                        "human_shirt_lap_allowance_rest_m",
+                        hem.lap_allowance_m.into(),
+                    )?;
                 }
                 if let Some(shape) = a.garment.neckline_shape {
                     *report
@@ -2173,7 +2312,31 @@ fn export_inner(
             ] {
                 numeric.push(name, value as f64)?;
             }
+            let scalp = if let Some(c) = human.worn_scalp_coverage() {
+                numeric.push("human_scalp_feather_chart_units", c.feather.into())?;
+                if c.front_depth > 0. {
+                    numeric.push("human_scalp_front_depth_chart_units", c.front_depth.into())?;
+                }
+                if c.crown_radius > 0. {
+                    numeric.push(
+                        "human_scalp_crown_radius_chart_units",
+                        c.crown_radius.into(),
+                    )?;
+                }
+                if c.front_depth == 0. {
+                    "crown"
+                } else if c.crown_radius == 0. {
+                    "frontal"
+                } else {
+                    "frontal_and_crown"
+                }
+            } else if human.hairstyle == super::humans::hair::HairStyle::Bald as u8 {
+                "bare"
+            } else {
+                "full_cut"
+            };
             for (name, value) in [
+                ("human_scalp_coverage", scalp.to_string()),
                 ("human_pose", format!("{:?}", human.pose)),
                 ("human_outfit", format!("{:?}", human.outfit)),
                 ("human_skin_tone", human.skin_tone.to_string()),
@@ -2494,6 +2657,94 @@ fn joint_histogram(report: &mut CoverageReport, name: &str, x: f32, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avatar_metrics_count_people_and_only_worn_features() {
+        let directory = tempfile::tempdir().unwrap();
+        let report = export_metrics_with_humans(
+            543,
+            3,
+            1,
+            0.65,
+            IndoorLayout::Coworking,
+            256,
+            256,
+            directory.path(),
+            0.85,
+        )
+        .unwrap();
+        let people: usize = ["main/Person", "neighbor/Person"]
+            .into_iter()
+            .flat_map(|region| &report.object_counts_per_scene[region])
+            .map(|(cast, rooms)| cast * rooms)
+            .sum();
+        let waist = &report.categories["human_shirt_waist"];
+        assert!(people >= 4);
+        assert_eq!(waist.values().sum::<usize>(), people);
+        assert_eq!(
+            report.numeric["human_shirt_lap_allowance_rest_m"].count,
+            people
+        );
+        assert_eq!(report.numeric["human_lip_projection_rest_m"].count, people);
+        let count = |key: &str| report.numeric.get(key).map_or(0, |d| d.count);
+        let scalp = &report.categories["human_scalp_coverage"];
+        let people_in = |key: &str| scalp.get(key).copied().unwrap_or(0);
+        assert_eq!(scalp.values().sum::<usize>(), people);
+        let both = people_in("frontal_and_crown");
+        assert_eq!(
+            count("human_scalp_front_depth_chart_units"),
+            both + people_in("frontal")
+        );
+        assert_eq!(
+            count("human_scalp_crown_radius_chart_units"),
+            both + people_in("crown")
+        );
+        assert_eq!(
+            count("human_scalp_feather_chart_units"),
+            people - people_in("bare") - people_in("full_cut")
+        );
+        assert_eq!(
+            count("human_tuck_rise_rest_m"),
+            people - waist.get("untucked").copied().unwrap_or(0)
+        );
+        for name in [
+            "human_lip_border_softness",
+            "human_upper_lid_root_coverage",
+            "human_lower_lid_root_coverage",
+            "human_lip_upper_shade",
+            "human_lip_lower_flush",
+            "human_eye_spacing_offset_rest_m",
+            "human_outer_corner_tilt_rad",
+            "human_lid_tilt_asymmetry_rad",
+            "human_upper_lid_fullness_rest_m",
+            "human_lower_lid_fullness_rest_m",
+            "human_nose_bridge_relief_rest_m",
+            "human_nose_tip_lift_rest_m",
+            "human_nostril_depth_offset_rest_m",
+            "human_ear_flare_rest_m",
+            "human_earlobe_drop_rest_m",
+            "human_ear_asymmetry_rest_m",
+        ] {
+            assert_eq!(count(name), people);
+        }
+        let collars = &report.categories["human_shirt_collar"];
+        let worn_collars = collars.values().sum::<usize>();
+        assert!(worn_collars > 0 && worn_collars < people);
+        assert_eq!(
+            count("human_collar_band_rest_m"),
+            collars.get("band").copied().unwrap_or(0)
+        );
+        assert_eq!(
+            count("human_collar_roll_rest_m") + count("human_collar_band_rest_m"),
+            worn_collars
+        );
+        let worn = &report.numeric["human_worn_fringe"];
+        assert_eq!(worn.count, people);
+        let fringes = (worn.mean * people as f64).round() as usize;
+        assert!(fringes > 0 && fringes < people);
+        assert_eq!(count("human_fringe_sweep_head_widths"), fringes);
+        assert_eq!(count("human_fringe_opening_head_widths"), fringes);
+    }
     #[test]
     fn display_dimensions_and_glass_fits_count_each_installed_unit_once() {
         let directory = tempfile::tempdir().unwrap();

@@ -212,7 +212,31 @@ impl IndoorHuman {
             _ => None,
         }
     }
+    pub(crate) fn worn_curl_groups(&self) -> Option<hair::CoilGroups> {
+        let cut = self.appearance.as_ref()?.hair_program.coil_groups?;
+        matches!(
+            self.coiled_fibre_style()?,
+            hair::HairStyle::Afro | hair::HairStyle::TightCurls
+        )
+        .then_some(cut)
+    }
+    pub(crate) fn worn_scalp_coverage(&self) -> Option<hair::ScalpCoverage> {
+        self.appearance
+            .as_ref()?
+            .hair_program
+            .worn_coverage(hair::HairStyle::from_id(self.hairstyle)?)
+    }
     pub(crate) fn uses_knit(&self, surface: HumanSurface) -> bool {
+        if surface == HumanSurface::Socks {
+            return true;
+        }
+        if surface == HumanSurface::Trousers {
+            return self
+                .appearance
+                .as_ref()
+                .and_then(|a| a.garment.legwear)
+                .is_some_and(|w| w.cut.knitted());
+        }
         self.outfit.knitted()
             && (matches!(surface, HumanSurface::Top | HumanSurface::Seam)
                 || surface == HumanSurface::Shirt
@@ -221,6 +245,14 @@ impl IndoorHuman {
                         .as_ref()
                         .is_some_and(|a| a.garment.upper_panels.is_some())
                     && !self.outfit.open_front())
+    }
+    pub(crate) fn wears_knit(&self) -> bool {
+        self.outfit.knitted()
+            || self
+                .appearance
+                .as_ref()
+                .and_then(|a| a.garment.legwear)
+                .is_some_and(|w| w.cut.knitted() || w.socks.is_some())
     }
     pub(crate) fn eye_optics(&self) -> Option<eyes::EyeOptics> {
         self.appearance.as_ref()?.face.optics
@@ -325,6 +357,7 @@ impl IndoorHuman {
             HumanSurface::Eye => [0.79, 0.77, 0.71],
             HumanSurface::Detail => [0.042, 0.037, 0.032],
             HumanSurface::Seam => [0.14, 0.14, 0.14],
+            HumanSurface::Socks => [0.26, 0.27, 0.28],
             HumanSurface::Iris => [0.18, 0.12, 0.07],
             HumanSurface::Eyewear => [0.10, 0.075, 0.055],
             HumanSurface::Lens => [0.94, 0.98, 1.0],
@@ -347,13 +380,27 @@ impl IndoorHuman {
     }
     fn material_key(&self, surface: HumanSurface) -> (u64, Option<usize>) {
         // A caller can dress two instances of one actor seed differently.
-        // Eye and facial pigment charts are installed by instance ID.
-        let owns_chart = matches!(surface, HumanSurface::Eye | HumanSurface::FacialHair)
+        // Eye and facial pigment charts are installed by instance ID. A worn
+        // cut also selects its own fibre template and texture scale.
+        let instance_specific = matches!(surface, HumanSurface::Eye | HumanSurface::FacialHair)
+            || surface == HumanSurface::Lip
+                && self.face_pigment().is_some_and(|p| p.lips.is_some())
+            || surface == HumanSurface::Hair && self.appearance.is_some()
             || (matches!(surface, HumanSurface::Skin | HumanSurface::Brow)
                 && self.face_pigment().is_some());
-        let chart_owner = owns_chart.then_some(self.id);
+        let owner = (instance_specific
+            || matches!(
+                surface,
+                HumanSurface::Shoes | HumanSurface::Sole | HumanSurface::ShoeDetail
+            ) && self.exercise_support().is_some()
+            || matches!(surface, HumanSurface::Trousers | HumanSurface::Socks)
+                && self
+                    .appearance
+                    .as_ref()
+                    .is_some_and(|a| a.garment.legwear.is_some()))
+        .then_some(self.id);
         if self.appearance.is_some() {
-            return (self.seed, chart_owner);
+            return (self.seed, owner);
         }
         let key = match surface {
             HumanSurface::Skin | HumanSurface::Lip => self.skin_tone,
@@ -363,7 +410,7 @@ impl IndoorHuman {
             HumanSurface::Shoes => self.shoe_color,
             _ => 0,
         };
-        (key as u64, chart_owner)
+        (key as u64, owner)
     }
 }
 
@@ -386,6 +433,16 @@ pub enum HumanSurface {
     FacialHair,
     Sole,
     ShoeDetail,
+    Socks,
+}
+
+impl HumanSurface {
+    pub(crate) fn is_cloth(self) -> bool {
+        matches!(
+            self,
+            Self::Top | Self::Trousers | Self::Shirt | Self::Seam | Self::Socks
+        )
+    }
 }
 
 #[derive(Default, Clone)]
@@ -468,9 +525,10 @@ pub(crate) fn person_material(
     materials: &impl super::preparation::AssetStore<StandardMaterial>,
 ) -> StandardMaterial {
     if surface == HumanSurface::Eye {
-        if let (Some(optics), Some(image)) =
-            (person.eye_optics(), indoor_materials.eyes.get(&person.id))
-        {
+        if let (Some(optics), Some(image)) = (
+            person.eye_optics(),
+            indoor_materials.portraits.eyes.get(&person.id),
+        ) {
             return StandardMaterial {
                 base_color_texture: Some(image.clone()),
                 perceptual_roughness: optics.tear_roughness.clamp(0.10, 0.28),
@@ -479,10 +537,7 @@ pub(crate) fn person_material(
             };
         }
     }
-    let cloth = matches!(
-        surface,
-        HumanSurface::Top | HumanSurface::Trousers | HumanSurface::Shirt | HumanSurface::Seam
-    );
+    let cloth = surface.is_cloth();
     let mut material = if cloth {
         let mut mat = if person.uses_knit(surface) {
             materials.get(&indoor_materials.knit).unwrap().clone()
@@ -499,7 +554,9 @@ pub(crate) fn person_material(
         mat.perceptual_roughness = 1.;
         mat
     } else if surface == HumanSurface::Hair {
-        let hair = if person.coiled_fibre_style().is_some() {
+        let hair = if person.worn_curl_groups().is_some() {
+            &indoor_materials.curl_groups
+        } else if person.coiled_fibre_style().is_some() {
             &indoor_materials.coiled_hair
         } else {
             &indoor_materials.hair
@@ -566,9 +623,9 @@ pub(crate) fn person_material(
         return material;
     }
     if surface == HumanSurface::Brow {
-        if let Some(image) = indoor_materials.complexions.get(&person.id) {
+        if let Some(maps) = indoor_materials.portraits.complexions.get(&person.id) {
             material.base_color = Color::WHITE;
-            material.base_color_texture = Some(image.clone());
+            material.base_color_texture = Some(maps.color.clone());
         }
         material.perceptual_roughness = 0.90;
         material.reflectance = 0.15;
@@ -596,6 +653,22 @@ pub(crate) fn person_material(
             material.perceptual_roughness = 0.72 + roughness * 0.25;
             material.uv_transform *= appearance.weave_uv_transform(surface);
             material.anisotropy_rotation -= angle;
+            if let Some(wear) = appearance.garment.legwear {
+                if matches!(surface, HumanSurface::Trousers | HumanSurface::Socks) {
+                    // Opaque dyed yarn. Keep the weave's roughness and normals;
+                    // a close stretch knit can carry a softer, broader highlight.
+                    let base = if surface == HumanSurface::Socks {
+                        0.21
+                    } else if wear.cut.knitted() {
+                        0.30
+                    } else {
+                        0.25
+                    };
+                    material.reflectance = base + (1. - roughness) * 0.12;
+                    material.clearcoat = 0.;
+                    material.metallic = 0.;
+                }
+            }
         }
         if matches!(surface, HumanSurface::Skin | HumanSurface::Lip) {
             material.perceptual_roughness = appearance.skin_roughness;
@@ -628,6 +701,14 @@ pub(crate) fn person_material(
     }
     if surface == HumanSurface::Hair {
         hair::finish_material(&mut material, person);
+        if let Some(chart) = indoor_materials.portraits.scalps.get(&person.id) {
+            material.base_color = Color::WHITE;
+            material.base_color_texture = Some(chart.clone());
+            material.uv_transform = bevy::math::Affine2::IDENTITY;
+            // Short fibres over visible scalp have a broader, less directional highlight.
+            material.perceptual_roughness = material.perceptual_roughness.max(0.83);
+            material.anisotropy_strength *= 0.30;
+        }
     }
     if surface == HumanSurface::Eyewear {
         material.perceptual_roughness = person
@@ -657,15 +738,47 @@ pub(crate) fn person_material(
             );
         }
     }
-    if surface == HumanSurface::Skin {
-        if let Some(image) = indoor_materials.complexions.get(&person.id) {
+    if surface == HumanSurface::Lip {
+        if let (Some(maps), Some(appearance)) = (
+            indoor_materials.portraits.mouths.get(&person.id),
+            &person.appearance,
+        ) {
             material.base_color = Color::WHITE;
-            material.base_color_texture = Some(image.clone());
+            material.base_color_texture = Some(maps.color.clone());
+            material.metallic_roughness_texture = Some(maps.roughness.clone());
+            material.perceptual_roughness = appearance.skin_roughness;
             material.uv_transform = bevy::math::Affine2::IDENTITY;
         }
     }
+    if surface == HumanSurface::Skin {
+        if let Some(maps) = indoor_materials.portraits.complexions.get(&person.id) {
+            material.base_color = Color::WHITE;
+            material.base_color_texture = Some(maps.color.clone());
+            material.uv_transform = bevy::math::Affine2::IDENTITY;
+            if person
+                .appearance
+                .as_ref()
+                .and_then(|a| a.form?.profile)
+                .is_some()
+            {
+                material.occlusion_texture = maps.occlusion.clone();
+            }
+            if let (Some(mask), Some(finish)) = (
+                &indoor_materials.portraits.skin_film,
+                person
+                    .face_pigment()
+                    .and_then(|p| p.finish)
+                    .filter(|f| f.film_strength > 0.),
+            ) {
+                material.clearcoat = finish.film_strength;
+                material.clearcoat_perceptual_roughness = finish.film_roughness;
+                material.clearcoat_texture = Some(mask.clone());
+                material.clearcoat_normal_texture = material.normal_map_texture.clone();
+            }
+        }
+    }
     if surface == HumanSurface::FacialHair {
-        if let Some(image) = indoor_materials.stubble.get(&person.id) {
+        if let Some(image) = indoor_materials.portraits.stubble.get(&person.id) {
             material.base_color = Color::WHITE;
             material.base_color_texture = Some(image.clone());
             material.uv_transform = bevy::math::Affine2::IDENTITY;
@@ -1072,13 +1185,21 @@ fn collision_capsules_inner(human: &IndoorHuman, support: bool) -> Vec<(Vec3, Ve
         {
             continue;
         }
+        let arm = (base - 5) / 4;
+        let lap = if poses::lap::palm_down(human, p, arm)
+            || poses::lap::palm_down(human, &human.joints, arm)
+        {
+            poses::LAP_FIT_TRAVEL_M
+        } else {
+            0.
+        };
         result.extend([
-            (p[base], p[base + 1], 0.095 * human.build),
-            (p[base + 1], p[base + 2], 0.065 * human.build),
+            (p[base], p[base + 1], 0.095 * human.build + lap),
+            (p[base + 1], p[base + 2], 0.065 * human.build + lap),
             (
                 p[base + 3],
                 p[base + 3] + (p[base + 3] - p[base + 2]).normalize() * 0.075 * s,
-                0.055 * s,
+                0.055 * s + lap,
             ),
         ]);
     }
@@ -1467,6 +1588,9 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
                 || program
                     .finger_cascade
                     .is_some_and(|v| v.iter().any(|x| !(0.0..=0.4).contains(x)))
+                || program
+                    .free_hands
+                    .is_some_and(|v| v.iter().any(|h| !h.valid()))
             {
                 return Err(format!(
                     "invalid head/hand pose program for human {}",
@@ -1555,12 +1679,20 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
                 .garment
                 .front_suspension
                 .is_some_and(|v| !(0.0..=1.).contains(&v))
+                || appearance
+                    .garment
+                    .front_fall
+                    .is_some_and(|v| !(0.0..=1.55).contains(&v))
                 || !(0.0..=0.035).contains(&appearance.garment.torso_ease_m)
                 || !(0.75..=1.15).contains(&appearance.garment.waist_taper)
             {
                 return Err("invalid sewn torso ease or taper".into());
             }
             if appearance.garment.outer_front.is_some_and(|f| !f.valid())
+                || appearance.garment.collar.is_some_and(|c| {
+                    !c.valid() || !matches!(human.outfit, HumanOutfit::Shirt | HumanOutfit::Polo)
+                })
+                || appearance.garment.tuck.is_some_and(|t| !t.valid())
                 || appearance.garment.upper_panels.is_some_and(|p| !p.valid())
                 || appearance.face.groom.is_some_and(|g| !g.valid())
                 || appearance.garment.pocket_cut.is_some_and(|p| !p.valid())
@@ -1608,7 +1740,11 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
             {
                 return Err("invalid Anny gender anchor".into());
             }
-            if !appearance.garment.leg_straightness.is_finite()
+            if appearance.garment.legwear.is_some_and(|w| !w.valid())
+                || !(-0.60..=1.0).contains(&appearance.garment.trouser_coverage)
+                || (appearance.garment.trouser_coverage < 0.
+                    && appearance.garment.legwear.is_none())
+                || !appearance.garment.leg_straightness.is_finite()
                 || !(0.0..=1.).contains(&appearance.garment.leg_straightness)
                 || !appearance.garment.hem_width.is_finite()
                 || !(0.6..=1.7).contains(&appearance.garment.hem_width)

@@ -10,11 +10,10 @@ pub struct IndoorMaterials {
     pub(super) handles: Vec<Handle<StandardMaterial>>,
     pub cloth: Handle<StandardMaterial>,
     pub skin: Handle<StandardMaterial>,
-    pub(crate) stubble: std::collections::BTreeMap<usize, Handle<Image>>,
-    pub(crate) complexions: std::collections::BTreeMap<usize, Handle<Image>>,
-    pub(crate) eyes: std::collections::BTreeMap<usize, Handle<Image>>,
+    pub(crate) portraits: Box<human::PortraitMaps>,
     pub hair: Handle<StandardMaterial>,
     pub coiled_hair: Handle<StandardMaterial>,
+    pub(crate) curl_groups: Handle<StandardMaterial>,
     pub knit: Handle<StandardMaterial>,
     pub(super) light_variants: Vec<Handle<StandardMaterial>>,
     pub(super) object_emitters:
@@ -644,10 +643,12 @@ impl IndoorMaterials {
             .get(&handles[Surface::Fabric as usize])
             .unwrap()
             .clone();
-        let needs_coils = scene
+        let needs_groups = scene.humans.iter().any(|h| h.worn_curl_groups().is_some());
+        let legacy_coils = scene
             .humans
             .iter()
-            .any(|h| h.coiled_fibre_style().is_some());
+            .any(|h| h.coiled_fibre_style().is_some() && h.worn_curl_groups().is_none());
+        let needs_coils = needs_groups || legacy_coils;
         let only_coils = selection.is_some()
             && needs_coils
             && scene.humans.iter().all(|h| {
@@ -667,11 +668,14 @@ impl IndoorMaterials {
             // contract without paying for skin and hair atlases in empty rooms.
             std::array::from_fn(|_| handles[Surface::Fabric as usize].clone())
         };
-        let coiled_hair = if needs_coils {
-            human::coiled_hair(scene.material_seed(), images, materials)
-        } else {
-            straight_hair.clone()
-        };
+        let [coiled_hair, curl_groups] = human::coiled_templates(
+            scene.material_seed(),
+            legacy_coils,
+            needs_groups,
+            &straight_hair,
+            images,
+            materials,
+        );
         let hair = if only_coils {
             coiled_hair.clone()
         } else {
@@ -680,7 +684,7 @@ impl IndoorMaterials {
         if cooperative {
             super::super::preparation::cooperate().await;
         }
-        let knit = if scene.humans.iter().any(|h| h.outfit.knitted()) {
+        let knit = if scene.humans.iter().any(|h| h.wears_knit()) {
             human::knit(
                 scene.material_seed(),
                 images,
@@ -724,11 +728,10 @@ impl IndoorMaterials {
             environment,
             cloth,
             skin,
-            stubble: human::stubble::install(scene, images),
-            complexions: human::complexion::install(scene, images),
-            eyes: human::eyes::install(scene, images),
+            portraits: human::PortraitMaps::install(scene, images),
             hair,
             coiled_hair,
+            curl_groups,
             knit,
             variants,
         };

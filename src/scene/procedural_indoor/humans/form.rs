@@ -4,10 +4,21 @@ use bevy::prelude::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+mod orbits;
+mod profile;
+pub use orbits::OrbitForm;
+pub use profile::HeadProfile;
+
 /// Signed offsets in metres at reference adult scale. Positive values widen the
 /// jaw/waist, project the cheek/nose/abdomen forward, or raise the mouth corners.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceForm {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orbits: Option<OrbitForm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<HeadProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lips: Option<LipForm>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lower_face: Option<LowerFace>,
     /// Rotations in radians towards closure for upper and lower lids.
@@ -28,6 +39,32 @@ pub struct LowerFace {
     pub chin_projection_m: f32,
 }
 
+/// Central vermilion height relative to the shaped reference, and eversion in
+/// reference adult metres. The mouth corners and the line of closure stay together.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LipForm {
+    pub upper_scale: f32,
+    pub lower_scale: f32,
+    pub projection_m: f32,
+}
+
+impl LipForm {
+    fn sample(seed: u64) -> Self {
+        let mut r = stream(seed, u64::from_le_bytes(*b"LipShape"));
+        let mut centered = || r.random::<f32>() - r.random::<f32>();
+        Self {
+            upper_scale: 1. + 0.53 * centered(),
+            lower_scale: 1. + 0.44 * centered(),
+            projection_m: 0.0038 * centered(),
+        }
+    }
+    fn valid(self) -> bool {
+        (0.47..=1.53).contains(&self.upper_scale)
+            && (0.56..=1.44).contains(&self.lower_scale)
+            && self.projection_m.abs() <= 0.0038
+    }
+}
+
 impl SurfaceForm {
     pub(super) fn sample(seed: u64) -> Self {
         let mut rng = stream(seed, 0x46414345464f524d);
@@ -38,6 +75,9 @@ impl SurfaceForm {
         let mut lower = stream(seed, u64::from_le_bytes(*b"FaceSpan"));
         let mut offset = |m| (lower.random::<f32>() - lower.random::<f32>()) * m;
         Self {
+            orbits: Some(OrbitForm::sample(seed)),
+            profile: Some(HeadProfile::sample(seed)),
+            lips: Some(LipForm::sample(seed)),
             lower_face: Some(LowerFace {
                 nose_half_width_m: offset(0.0045),
                 mouth_half_width_m: offset(0.0065),
@@ -60,7 +100,10 @@ impl SurfaceForm {
             f.nose_half_width_m.abs() <= 0.0045
                 && f.mouth_half_width_m.abs() <= 0.0065
                 && f.chin_projection_m.abs() <= 0.010
-        }) && (-0.02..=0.16).contains(&self.lid_angles[0])
+        }) && self.lips.is_none_or(LipForm::valid)
+            && self.orbits.is_none_or(OrbitForm::valid)
+            && self.profile.is_none_or(HeadProfile::valid)
+            && (-0.02..=0.16).contains(&self.lid_angles[0])
             && (0.0..=0.055).contains(&self.lid_angles[1])
             && [
                 (self.jaw_width, 0.010),
@@ -88,6 +131,7 @@ impl SurfaceForm {
         let (lo, hi) = anatomy::lip_bounds(points, faces);
         let mouth = ((lo + hi) * 0.5 - eye) / scale;
         let corner_x = (hi.x - lo.x) * 0.5 / scale;
+        let lip_half_height = (hi.y - lo.y) * 0.5 / scale;
         let trunk = shoulders.y - pelvis.y;
         for p in points {
             // All masks fade to zero at their edges. Upper and lower lip loops
@@ -111,6 +155,21 @@ impl SurfaceForm {
                 let available = 0.0074 - 0.5 * (self.mouth_corner_lift * lift.signum()).max(0.);
                 let lip = lobe(q.y, mouth.y, 0.021) * lobe(x, 0., corner_x.max(0.012));
                 let below_eye = smooth((-q.y - 0.021) / 0.012);
+                if let Some(lips) = self.lips {
+                    let dy = q.y - mouth.y;
+                    // Use one smooth deformation on both lip loops and their
+                    // adjoining skin. It fades before the nose, chin and corners.
+                    let area = lobe(x, 0., corner_x.max(0.012))
+                        * lobe(dy, 0., lip_half_height + 0.018)
+                        * front
+                        * below_eye;
+                    let fullness = lips.lower_scale.lerp(
+                        lips.upper_scale,
+                        smooth(0.5 + dy / (lip_half_height * 0.55).max(0.003)),
+                    );
+                    p.y += scale * area * dy * (fullness - 1.);
+                    p.z -= scale * area * lips.projection_m;
+                }
                 if let Some(f) = self.lower_face {
                     // Both vermilion loops receive the same continuous lateral stretch.
                     // The nasal wings move independently of bridge projection and the
@@ -169,6 +228,56 @@ fn lobe(value: f32, center: f32, radius: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn facial_profile_controls_replay_and_vary_independently() {
+        const N: usize = 2048;
+        let mut axes: [Vec<f64>; 8] = Default::default();
+        for seed in 0..N as u64 {
+            let form = SurfaceForm::sample(seed);
+            let p = form.profile.unwrap();
+            assert_eq!(Some(p), SurfaceForm::sample(seed).profile);
+            assert!(form.valid());
+            for (axis, value) in axes.iter_mut().zip([
+                p.bridge_relief_m,
+                p.tip_lift_m,
+                p.nostril_depth_m,
+                p.ear_flare_m,
+                p.earlobe_drop_m,
+                p.ear_asymmetry_m,
+                form.nose_projection,
+                form.cheek_projection,
+            ]) {
+                axis.push(value.into());
+            }
+        }
+        let mut largest = 0.0_f64;
+        for (i, a) in axes.iter().enumerate() {
+            let mean = |v: &[f64]| v.iter().sum::<f64>() / N as f64;
+            let ma = mean(a);
+            let va = a.iter().map(|x| (x - ma).powi(2)).sum::<f64>();
+            assert!((va / N as f64).sqrt() > 0.0005);
+            for b in &axes[..i] {
+                let mb = mean(b);
+                let vb = b.iter().map(|x| (x - mb).powi(2)).sum::<f64>();
+                let cov = a
+                    .iter()
+                    .zip(b)
+                    .map(|(x, y)| (x - ma) * (y - mb))
+                    .sum::<f64>();
+                largest = largest.max((cov / (va * vb).sqrt()).abs());
+            }
+        }
+        assert!(largest < 0.10, "{largest}");
+        let mut p = SurfaceForm::sample(7);
+        p.profile.as_mut().unwrap().nostril_depth_m = f32::NAN;
+        assert!(!p.valid());
+        p.profile = None;
+        let old = serde_json::to_value(p).unwrap();
+        assert!(old.get("profile").is_none());
+        assert_eq!(serde_json::from_value::<SurfaceForm>(old).unwrap(), p);
+        println!("{N} identities, maximum absolute correlation across profile controls and existing nose/cheek projection {largest:.4}");
+    }
 
     #[test]
     fn lower_face_dimensions_vary_independently_and_old_shapes_decode() {

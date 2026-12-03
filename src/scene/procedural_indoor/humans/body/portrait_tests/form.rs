@@ -1,6 +1,60 @@
 use super::*;
 use crate::scene::procedural_indoor::humans::{form::SurfaceForm, morphology};
 
+// Orthographic depth at the centre of one iris. Only the foremost surface
+// counts: measuring distances between lid bones misses occluded eyeball area.
+pub(super) fn visible_eye_section(
+    points: &[Vec3],
+    faces: &[i64],
+    globe: &[bool],
+    eye: Vec3,
+) -> (f32, f32) {
+    const STEP: f32 = 0.0002;
+    let mut depth = [(f32::INFINITY, false); 121];
+    for (quad, &is_globe) in faces.as_chunks::<4>().0.iter().zip(globe) {
+        let corners = quad.map(|j| points[j as usize] - eye);
+        if corners.iter().all(|v| v.x < 0.)
+            || corners.iter().all(|v| v.x > 0.)
+            || corners
+                .iter()
+                .all(|v| v.y.abs() > 0.03 && v.y.signum() == corners[0].y.signum())
+        {
+            continue;
+        }
+        for [a, b, c] in [
+            [corners[0], corners[1], corners[2]],
+            [corners[0], corners[2], corners[3]],
+        ] {
+            let (u, v) = (b - a, c - a);
+            let area = u.x * v.y - u.y * v.x;
+            if area.abs() < 1e-12 {
+                continue;
+            }
+            for (i, nearest) in depth.iter_mut().enumerate() {
+                let y = (i as f32 - 60.) * STEP - a.y;
+                let t = (-a.x * v.y - y * v.x) / area;
+                let s = (u.x * y + u.y * a.x) / area;
+                if t >= 0. && s >= 0. && s + t <= 1. {
+                    let z = a.z + t * u.z + s * v.z;
+                    if z < nearest.0 {
+                        *nearest = (z, is_globe);
+                    }
+                }
+            }
+        }
+    }
+    let (mut count, mut sum) = (0, 0.);
+    for (i, _) in depth
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, visible))| *visible)
+    {
+        count += 1;
+        sum += (i as f32 - 60.) * STEP;
+    }
+    (STEP * count as f32, sum / count.max(1) as f32)
+}
+
 #[test]
 fn free_fingers_curl_progressively_while_supported_palms_keep_their_fit() {
     use crate::scene::procedural_indoor::humans::{contact::WorktopContact, poses::PoseProgram};
@@ -9,6 +63,9 @@ fn free_fingers_curl_progressively_while_supported_palms_keep_their_fit() {
     let mut program = PoseProgram::sample(person.seed, person.pose);
     program.index_extension = [0.; 2];
     program.finger_curl = [0.18; 2];
+    // Isolate digit articulation on free wrists above the lap. The separate
+    // lap fixture checks the contact-driven change of wrist position.
+    program.arm_elevation = [0.12, 0.16];
     let curl = program.digit_flexion(0, 5, 2);
     assert!(curl > program.digit_flexion(0, 2, 2));
     assert!(curl > program.digit_flexion(0, 5, 3));
@@ -29,6 +86,7 @@ fn free_fingers_curl_progressively_while_supported_palms_keep_their_fit() {
         let posed = build_uncached(&person, reference());
         let mut same = person.clone();
         same.pose_program.as_mut().unwrap().finger_cascade = None;
+        same.pose_program.as_mut().unwrap().free_hands = None;
         let control = build_uncached(&same, reference());
         assert_eq!(posed.local_joints, control.local_joints);
         assert_eq!(
@@ -40,6 +98,14 @@ fn free_fingers_curl_progressively_while_supported_palms_keep_their_fit() {
                 == control.parts[&HumanSurface::Skin].positions,
             contact
         );
+        if !contact {
+            let rest = build_impl(&person, reference(), true, false).0;
+            let neutral = build_impl(&same, reference(), true, false).0;
+            assert_eq!(
+                rest.parts[&HumanSurface::Skin].positions,
+                neutral.parts[&HumanSurface::Skin].positions
+            );
+        }
     }
 }
 
@@ -51,14 +117,24 @@ fn extreme_surface_forms_preserve_globes_landmarks_and_triangle_orientation() {
     let rotate = |p: &[f64]| Vec3::new(-p[0] as f32, p[2] as f32, p[1] as f32);
     let faces = &body.faces_quads().data;
     let dominant = dominant_bones(body);
+    let globe: Vec<_> = faces
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|q| ["eye.L", "eye.R"].contains(&names[dominant[q[0] as usize]].as_str()))
+        .collect();
     let mut changed = [0; 3];
     let mut peak = [0.0_f32; 3];
     let mut tested = 0;
     let mut min_feature = Vec3::splat(f32::INFINITY);
+    let mut min_lip_change = Vec2::splat(f32::INFINITY);
+    let mut eye_span = Vec2::new(f32::INFINITY, 0.);
+    let mut world_eye_span = eye_span;
     for seed in [
         3, 67, 101, 742, 7, 29, 56, 139, 218, 331, 562, 711, 808, 883, 972, 1007,
     ] {
-        let shape = morphology::phenotype(&actor(seed));
+        let person = actor(seed);
+        let shape = morphology::phenotype(&person);
         let params: Vec<_> = body
             .metadata()
             .metadata
@@ -88,6 +164,43 @@ fn extreme_surface_forms_preserve_globes_landmarks_and_triangle_orientation() {
         let eye = (eyes[0] + eyes[1]) * 0.5;
         let pelvis = (head("upperleg01.L") + head("upperleg01.R")) * 0.5;
         let shoulders = (head("upperarm01.L") + head("upperarm01.R")) * 0.5;
+        let (bottom, top) = rest
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p.y), hi.max(p.y))
+            });
+        let scale = person.stature / (top - bottom);
+        let openings = [-1., 1.].map(|opening| {
+            let action = super::super::super::expression::EyeAction {
+                opening,
+                inner_lift_m: 0.,
+                outer_lift_m: 0.,
+                emphasis: 0.,
+            };
+            let expression = super::super::super::expression::Expression {
+                eyes: Some(action),
+                ..default()
+            };
+            let mut fitted = rest.clone();
+            eyelids::fit(
+                body,
+                &mut fitted,
+                eyes,
+                expression.lid_angles([0.07, 0.025], 0.),
+            );
+            eyes.map(|eye| visible_eye_section(&fitted, faces, &globe, eye).0)
+        });
+        for (narrow, wide) in openings[0].into_iter().zip(openings[1]) {
+            let change = wide - narrow;
+            assert!(
+                narrow > 0.001 && wide < 0.020 && change > 0.001,
+                "seed {seed} visible narrow/wide {narrow}/{wide} m"
+            );
+            eye_span.x = eye_span.x.min(change);
+            eye_span.y = eye_span.y.max(change);
+            world_eye_span.x = world_eye_span.x.min(scale * change);
+            world_eye_span.y = world_eye_span.y.max(scale * change);
+        }
         // Exercise one identity axis at a time, directly on this shaped rest
         // mesh. A sampled parameter only counts if the surface actually moves.
         let mut peak_axis = Vec3::ZERO;
@@ -106,6 +219,28 @@ fn extreme_surface_forms_preserve_globes_landmarks_and_triangle_orientation() {
             let (lo, hi) = crate::scene::procedural_indoor::humans::anatomy::lip_bounds(v, faces);
             hi.x - lo.x
         };
+        let mut lip_bounds = Vec::new();
+        for sign in [-1., 1.] {
+            let mut form = baseline;
+            form.lips = Some(crate::scene::procedural_indoor::humans::form::LipForm {
+                upper_scale: 1. + sign * 0.53,
+                lower_scale: 1. + sign * 0.44,
+                projection_m: sign * 0.0038,
+            });
+            let mut shaped = rest.clone();
+            form.fit(
+                &mut shaped,
+                faces,
+                eyes,
+                pelvis,
+                shoulders,
+                Default::default(),
+            );
+            let (lo, hi) =
+                crate::scene::procedural_indoor::humans::anatomy::lip_bounds(&shaped, faces);
+            lip_bounds.push(Vec2::new(hi.y - lo.y, -lo.z));
+        }
+        min_lip_change = min_lip_change.min(lip_bounds[1] - lip_bounds[0]);
         for axis in 0..3 {
             let mut form = baseline;
             form.lower_face = Some(crate::scene::procedural_indoor::humans::form::LowerFace {
@@ -141,6 +276,13 @@ fn extreme_surface_forms_preserve_globes_landmarks_and_triangle_orientation() {
         min_feature = min_feature.min(peak_axis);
         for s in [-1., 1.] {
             let form = SurfaceForm {
+                orbits: None,
+                profile: None,
+                lips: Some(super::super::super::form::LipForm {
+                    upper_scale: 1. + s * 0.53,
+                    lower_scale: 1. - s * 0.44,
+                    projection_m: s * 0.0038,
+                }),
                 lower_face: Some(crate::scene::procedural_indoor::humans::form::LowerFace {
                     nose_half_width_m: -s * 0.0045,
                     mouth_half_width_m: s * 0.0065,
@@ -160,15 +302,23 @@ fn extreme_surface_forms_preserve_globes_landmarks_and_triangle_orientation() {
                 smile: if s > 0. { 1. } else { -0.35 },
                 asymmetry: s * 0.23,
                 lip_press: 0.85,
+                eyes: Some(super::super::super::expression::EyeAction {
+                    opening: -s,
+                    emphasis: s,
+                    inner_lift_m: 0.006,
+                    outer_lift_m: -0.003,
+                }),
             };
             form.fit(&mut fitted, faces, eyes, pelvis, shoulders, expression);
             let lids_before = fitted.clone();
-            // Combine the most closed resting lid with maximum task-gaze follow.
             eyelids::fit(
                 body,
                 &mut fitted,
                 eyes,
-                [form.lid_angles[0] + 0.104, form.lid_angles[1]],
+                expression.lid_angles(
+                    if s > 0. { form.lid_angles } else { [-0.02, 0.] },
+                    s * 0.104,
+                ),
             );
             for (i, (&p, &q)) in rest.iter().zip(&fitted).enumerate() {
                 let d = q.distance(p);
@@ -211,7 +361,14 @@ fn extreme_surface_forms_preserve_globes_landmarks_and_triangle_orientation() {
             }
         }
     }
+    println!("range of change in visible iris-centre aperture across 32 eyes {eye_span:?} m");
+    println!("range after fitting the sampled adult statures {world_eye_span:?} m");
     println!("minimum realized alar half-width / lip span / chin projection across 16 adults {min_feature:?} m");
+    assert!(
+        min_lip_change.cmpgt(Vec2::new(0.0015, 0.0030)).all(),
+        "{min_lip_change:?}"
+    );
+    println!("minimum realized change in central lip height and anterior projection across 16 adults {min_lip_change:?} m");
     assert!(
         min_feature.cmpgt(Vec3::new(0.0020, 0.004, 0.005)).all(),
         "{min_feature:?}"

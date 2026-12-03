@@ -4,6 +4,8 @@ use super::super::{activity::binding::Binding, HumanOutfit};
 use super::{GarmentCut, HumanAssembly, HumanSurface, IndoorHuman};
 use bevy::prelude::*;
 
+mod panel;
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct ClothPoint {
     pub position: Vec3,
@@ -124,70 +126,30 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
         })
     };
     let sample = |xy| project(xy, 0.0036);
-    let mut panel = |surface, outline: &[Vec2], lift: f32| {
-        let n = (outline
-            .iter()
-            .enumerate()
-            .map(|(i, p)| p.distance(outline[(i + 1) % 4]))
-            .fold(0.0, f32::max)
-            / 0.022)
-            .ceil()
-            .clamp(2.0, 16.0) as usize;
-        let mut points = Vec::with_capacity((n + 1) * (n + 1));
-        for y in 0..=n {
-            for x in 0..=n {
-                let u = x as f32 / n as f32;
-                let v = y as f32 / n as f32;
-                let xy = outline[0]
-                    .lerp(outline[1], u)
-                    .lerp(outline[3].lerp(outline[2], u), v);
-                let Some(mut point) = sample(xy) else {
-                    return;
-                };
-                point.position += point.normal * lift * u * (1.0 - 0.4 * v);
-                points.push((point, xy));
+    if let Some(collar) = cut.program.collar {
+        let facing = if cut.program.binding_width_m.is_some() {
+            HumanSurface::Shirt
+        } else if h.outfit == HumanOutfit::Polo {
+            HumanSurface::Seam
+        } else {
+            HumanSurface::Top
+        };
+        for side in [-1., 1.] {
+            if let Some((wing, roll)) = collar.wing(cut, side) {
+                panel::append(mesh, facing, &wing, panel::Profile::Turned(roll), &sample);
             }
         }
-        let g = mesh.part(surface);
-        let base = g.positions.len() as u32;
-        for &(p, xy) in &points {
-            g.positions.push(p.position.to_array());
-            g.normals.push([0.0; 3]);
-            g.uvs.push((xy * 0.4).to_array());
-        }
-        for y in 0..n {
-            for x in 0..n {
-                let i = (y * (n + 1) + x) as u32;
-                for mut ids in [
-                    [i, i + 1, i + n as u32 + 2],
-                    [i, i + n as u32 + 2, i + n as u32 + 1],
-                ] {
-                    let [a, b, c] = ids.map(|j| points[j as usize].0.position);
-                    let mut normal = (b - a).cross(c - a);
-                    if normal.dot(points[i as usize].0.normal) < 0.0 {
-                        ids.swap(1, 2);
-                        normal = -normal;
-                    }
-                    for j in ids {
-                        let index = (base + j) as usize;
-                        g.normals[index] = (Vec3::from_array(g.normals[index]) + normal).to_array();
-                        g.indices.push(base + j);
-                    }
-                }
-            }
-        }
-        for (i, &(point, _)) in points.iter().enumerate() {
-            g.normals[base as usize + i] = Vec3::from_array(g.normals[base as usize + i])
-                .normalize_or(point.normal)
-                .to_array();
-        }
-        mesh.record_bindings(
+    }
+    let mut panel = |surface, outline: &[Vec2; 4], lift| {
+        panel::append(
+            mesh,
             surface,
-            base as usize,
-            points.iter().map(|(p, _)| p.binding),
-        );
+            outline,
+            panel::Profile::Applied(lift),
+            &sample,
+        )
     };
-    if h.outfit.collared() {
+    if h.outfit.collared() && cut.program.collar.is_none() {
         for side in [-1.0, 1.0] {
             if let Some(front) = cut
                 .program
@@ -234,20 +196,21 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
         h.outfit,
         HumanOutfit::Shirt | HumanOutfit::Polo | HumanOutfit::Cardigan
     ) {
+        let (end, _) = super::fastenings::placket_top(cut);
+        let bottom = if h.outfit == HumanOutfit::Polo {
+            (cut.neck - 0.135).min(end - 0.078)
+        } else {
+            front_hem + 0.008
+        };
+        let half = cut.program.placket_width * 0.5;
+        let sides: &[f32] = if h.outfit.open_front() && layers.is_some() {
+            &[-1., 1.]
+        } else {
+            &[1.]
+        };
         for i in 0..12 {
-            let bottom = if h.outfit == HumanOutfit::Polo {
-                cut.neck - 0.135
-            } else {
-                front_hem + 0.008
-            };
-            let y0 = bottom + (cut.neck - bottom - 0.04) * i as f32 / 12.0;
-            let y1 = bottom + (cut.neck - bottom - 0.04) * (i + 1) as f32 / 12.0;
-            let half = cut.program.placket_width * 0.5;
-            let sides: &[f32] = if h.outfit.open_front() && layers.is_some() {
-                &[-1., 1.]
-            } else {
-                &[1.]
-            };
+            let y0 = bottom + (end - bottom) * i as f32 / 12.0;
+            let y1 = bottom + (end - bottom) * (i + 1) as f32 / 12.0;
             for &side in sides {
                 let x0 = band_center(y0, side);
                 let x1 = band_center(y1, side);
