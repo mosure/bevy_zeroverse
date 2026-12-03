@@ -173,7 +173,11 @@ fn dynamic_preset_increases_visible_motion_with_stationary_cameras() {
 
 fn rgba(bytes: &[u8]) -> impl ExactSizeIterator<Item = [f32; 4]> + '_ {
     assert_eq!(bytes.len(), 128 * 96 * 16);
-    bytes.chunks_exact(16).map(bytemuck::pod_read_unaligned)
+    bytes
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|p| bytemuck::pod_read_unaligned(p))
 }
 
 fn save_motion_review(sample: &Sample, seed: u64, arm: usize, cameras: usize) {
