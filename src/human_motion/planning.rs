@@ -12,6 +12,9 @@ use std::{
     collections::{BinaryHeap, HashMap},
 };
 
+mod space;
+pub(crate) use space::reserve_model_routes;
+pub use space::ModelMotionSpace;
 mod travel;
 use travel::Travel;
 
@@ -371,21 +374,35 @@ fn travel_count(scene_seed: u64, config: &HumanMotionConfig, selected: usize) ->
 /// preparation, so a rejected clip still leaves a valid static person in place.
 pub fn prepare_scene(scene: &mut IndoorManifest, config: &HumanMotionConfig) -> Result<(), String> {
     config.validate()?;
+    let mut staged_scene = scene.clone();
+    staged_scene.model_motion_space = None;
+    staged_scene.fast_human_motion = None;
     let staged = match config.engine {
-        super::HumanMotionEngine::Ardy => stage_walkers(scene, config),
+        super::HumanMotionEngine::Ardy => stage_walkers(&mut staged_scene, config),
         super::HumanMotionEngine::Procedural => {
-            crate::scene::procedural_indoor::humans::activity::fast::stage(scene, config)
+            crate::scene::procedural_indoor::humans::activity::fast::stage(
+                &mut staged_scene,
+                config,
+            )
         }
     };
-    if staged {
-        let cameras = scene.cameras.len();
-        scene.cameras.clear();
-        scene.sample_cameras(cameras)?;
-        crate::scene::procedural_indoor::humans::validate(scene)?;
+    let reserve =
+        config.engine == super::HumanMotionEngine::Ardy && staged_scene.fits_world_before_rig();
+    if reserve {
+        reserve_model_routes(&mut staged_scene, config)?;
     }
     if config.engine == super::HumanMotionEngine::Procedural {
-        crate::scene::procedural_indoor::humans::activity::fast::select(scene, config);
+        crate::scene::procedural_indoor::humans::activity::fast::select(&mut staged_scene, config);
     }
+    if staged || reserve {
+        staged_scene.resample_cameras(
+            scene.cameras.len(),
+            scene.camera_settings.clone(),
+            scene.camera_aspect_ratio,
+        )?;
+        crate::scene::procedural_indoor::humans::validate(&staged_scene)?;
+    }
+    *scene = staged_scene;
     Ok(())
 }
 
@@ -593,7 +610,13 @@ pub fn plan(
     let cameras = std::cell::OnceCell::new();
     let cameras = || {
         cameras
-            .get_or_init(|| CameraClearance::sample(scene, config.frames))
+            .get_or_init(|| {
+                if !scene.fits_world_before_rig() {
+                    CameraClearance::sample(scene, config.frames)
+                } else {
+                    Vec::new()
+                }
+            })
             .as_slice()
     };
     let mut plans = Vec::new();

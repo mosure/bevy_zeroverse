@@ -5,6 +5,26 @@ A reference camera anchors shared visible surfaces; every camera remains inside
 the primary furnished room, with swept checks against obstacles. Other scene
 modes retain their samplers.
 
+## Reusing a room with different cameras
+
+For generator 397 and later, keep the room seed, world settings and timeline duration
+fixed to capture the same furnished room and animation with different rigs. Camera
+count, native extents, lens and roll distributions, mounting, baseline and camera
+travel can all change. Studio **Apply** reuses the displayed seed. **Next** selects
+another room. Archive, live Burn and CUDA IPC capture use the same preparation path.
+
+The generator fits moving furniture, carried items and procedural people before
+placing cameras around their swept space. For model-driven people it reserves the
+requested routes, then checks each camera against the actual dressed animation
+before capture. A camera conflict never triggers a new actor take.
+A rig that cannot meet clearance and overlap requirements can reject that seed.
+A different number of cameras can therefore change which rooms a dataset accepts.
+
+Compare world states at the same timeline progress. Changing
+`indoor_camera.duration_seconds` changes the shared metric clock and can change
+the length of an automatically fitted human take. Rig-dependent outputs include
+projection, co-visibility, sensor artifacts and the automatic RGB supersampling budget.
+
 ## Lens and field-of-view diversity
 
 The **Cameras → Lenses** controls define a continuous proposal distribution.

@@ -4,7 +4,24 @@ use super::*;
 pub(crate) struct Frame {
     pub joints: [Vec3; 21],
     pub bones: [Mat4; 21],
+    pub fingers: [Option<Box<digits::HandMatrices>>; 2],
     pub head: Quat,
+}
+
+impl Frame {
+    #[inline]
+    pub(crate) fn skin_bone(&self, i: usize) -> Mat4 {
+        if i < digits::BODY_BONES {
+            return self.bones[i];
+        }
+        let digit = i - digits::BODY_BONES;
+        let side = digit / digits::HAND_BONES;
+        self.fingers[side]
+            .as_ref()
+            .map_or(self.bones[7 + 4 * side], |hand| {
+                hand[digit % digits::HAND_BONES]
+            })
+    }
 }
 
 pub(super) fn around(q: Quat, from: Vec3, to: Vec3) -> Mat4 {
@@ -14,8 +31,16 @@ pub(super) fn around(q: Quat, from: Vec3, to: Vec3) -> Mat4 {
 #[derive(Clone)]
 pub(crate) struct Clip(pub Vec<Frame>);
 impl Clip {
-    pub fn new(a: &SupportedActivity, h: &IndoorHuman, rest: &[Vec3], head: Quat) -> Self {
-        let rest: &[Vec3; 21] = rest.try_into().expect("fitted Anny skeleton");
+    pub fn new(a: &SupportedActivity, h: &IndoorHuman, body: &HumanAssembly) -> Self {
+        if let (Some(phrases), SupportedAction::Seated { hands }) = (&a.seated_phrases, a.action) {
+            return phrases.clip(hands, a.amplitude, h, body);
+        }
+        let rest: &[Vec3; 21] = body
+            .local_joints
+            .as_slice()
+            .try_into()
+            .expect("fitted Anny skeleton");
+        let head = body.local_head_rotation;
         let seated = a.seated_gesture.map(|gesture| {
             (
                 gesture,
@@ -41,8 +66,17 @@ impl Clip {
         frames.push(frames[0].clone());
         Self(frames)
     }
-    pub fn moving_bones(&self) -> [bool; 21] {
-        std::array::from_fn(|i| self.0.iter().any(|f| f.bones[i] != Mat4::IDENTITY))
+    pub fn moving_bones(&self) -> [bool; digits::SKIN_BONES] {
+        let mut moving = [false; digits::SKIN_BONES];
+        for (i, v) in moving.iter_mut().take(digits::BODY_BONES).enumerate() {
+            *v = self.0.iter().any(|f| f.bones[i] != Mat4::IDENTITY);
+        }
+        for side in 0..2 {
+            let active = moving[7 + side * 4] || self.0.iter().any(|f| f.fingers[side].is_some());
+            let start = digits::BODY_BONES + side * digits::HAND_BONES;
+            moving[start..start + digits::HAND_BONES].fill(active);
+        }
+        moving
     }
     pub fn at(&self, phase: f32) -> Frame {
         self.normalized(phase / TAU)
@@ -56,6 +90,15 @@ impl Clip {
         Frame {
             joints: std::array::from_fn(|j| a.joints[j] + (b.joints[j] - a.joints[j]) * f),
             bones: std::array::from_fn(|j| a.bones[j] + (b.bones[j] - a.bones[j]) * f),
+            fingers: std::array::from_fn(|side| {
+                (a.fingers[side].is_some() || b.fingers[side].is_some()).then(|| {
+                    Box::new(std::array::from_fn(|j| {
+                        let i = digits::BODY_BONES + side * digits::HAND_BONES + j;
+                        let m = a.skin_bone(i);
+                        m + (b.skin_bone(i) - m) * f
+                    }))
+                })
+            }),
             head: a.head.slerp(b.head, f),
         }
     }
@@ -135,6 +178,7 @@ fn frame(
 ) -> Frame {
     let mut f = Frame {
         joints: *j,
+        fingers: Default::default(),
         bones: [Mat4::IDENTITY; 21],
         head,
     };

@@ -23,8 +23,8 @@ fn scalp_openings_are_present_on_the_fitted_mesh_and_follow_the_head() {
         samples[slot] += 1;
         let mut control = person.clone();
         control.appearance.as_mut().unwrap().hair_program.coverage = None;
-        let old = build_impl(&control, reference(), true, true).0;
-        let current = build_impl(&person, reference(), true, true).0;
+        let old = build_impl(&control, reference(), true, Some(ActivityRig::Body)).0;
+        let current = build_impl(&person, reference(), true, Some(ActivityRig::Body)).0;
         assert_eq!(old.local_joints, current.local_joints);
         assert_eq!(old.local_head_rotation, current.local_head_rotation);
         assert_eq!(

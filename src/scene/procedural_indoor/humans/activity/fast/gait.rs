@@ -1,23 +1,32 @@
 //! Foot plants are positions along the room route. The supporting foot holds
 //! its point and yaw through a turn; the swinging foot lands on the next plant.
 use super::*;
+mod balance;
+mod footwork;
+mod pace;
 mod sole;
 mod steps;
+pub use balance::WalkingBalance;
+pub use footwork::Footwork;
+pub(super) use pace::FittedSwing;
+pub use pace::PaceResponse;
 pub(super) use steps::Walk;
-pub use steps::WalkingForm;
+pub use steps::{StrideResponse, WalkingCarriage, WalkingForm};
 pub(super) struct Gait {
     pub root: Vec3,
     pub yaw: Quat,
     pub gaze_yaw: f32,
     pub feet: [(Vec3, Quat); 2],
     pub phase: f32,
+    pub engagement: f32,
     pub arm_swing: f32,
     pub pause_gesture: f32,
+    pub transfer: Vec2,
 }
 fn yaw_lerp(a: f32, b: f32, t: f32) -> f32 {
     a + ((b - a + PI).rem_euclid(TAU) - PI) * t
 }
-fn at(route: &[RouteKey], x: f32, axis: impl Fn(&RouteKey) -> f32) -> (Vec2, f32, f32) {
+pub(super) fn at(route: &[RouteKey], x: f32, axis: impl Fn(&RouteKey) -> f32) -> (Vec2, f32, f32) {
     let i = route
         .partition_point(|k| axis(k) < x)
         .clamp(1, route.len() - 1);
@@ -130,7 +139,9 @@ pub(super) fn sample(
             gaze_yaw,
             feet: std::array::from_fn(|i| plant(p, yaw, i)),
             phase: 0.,
+            engagement: 0.,
             arm_swing: 0.,
+            transfer: Vec2::ZERO,
             pause_gesture: {
                 let a = all[segment - 1].frame;
                 let b = all[segment].frame;
@@ -176,9 +187,11 @@ pub(super) fn sample(
         gaze_yaw,
         feet,
         phase,
+        engagement: 0.,
         // During heel strike the opposite arm leads. Ease from and to the
         // neutral double-support pose at each end of the walking bout.
         arm_swing: phase.cos() * u.min(count - u).clamp(0., 1.),
+        transfer: Vec2::ZERO,
         pause_gesture: 0.,
     }
 }

@@ -113,7 +113,7 @@ impl RibCage {
             .unwrap()
             .palette
             .iter()
-            .map(|b| inverse * b.matrix(&f.bones))
+            .map(|b| inverse * b.matrix(f))
             .collect();
         let at = |v: Vertex| m[v.1].transform_point3(v.0);
         // Restrict to the ribs. Adjacent upper arms and upper thighs normally
@@ -264,6 +264,7 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
             let v = Vertex(center(triangle) - behind, triangle[0].1);
             let original = std::mem::replace(&mut back.points, vec![(3, v)]);
             let bind = Frame {
+                fingers: Default::default(),
                 bones: [Mat4::IDENTITY; 21],
                 joints: body.local_joints.as_slice().try_into().unwrap(),
                 head: body.local_head_rotation,
@@ -295,7 +296,7 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
             }
             t.action = action;
             t.sample_floor_motion(93000, &h, 160);
-            t.sample_gestures(93000, &h, 160);
+            t.sample_gestures(93000, &h, 160, 399);
             for f in t.clip(160, &h, &body).0.iter().step_by(8) {
                 deepest = deepest.max(back.depth(&body, f)[3]);
                 samples += 1;

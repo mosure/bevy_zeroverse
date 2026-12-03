@@ -178,7 +178,7 @@ impl IndoorCamera {
     }
 }
 
-pub(super) use placement::clear as mount_clear;
+pub(super) use placement::{clear as mount_clear, near_bounds};
 pub(super) use planner::sample;
 
 pub(crate) use trajectory::bodies_overlap;

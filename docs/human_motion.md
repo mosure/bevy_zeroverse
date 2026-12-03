@@ -29,11 +29,40 @@ cargo run --bin bevy_zeroverse -- --scene-type procedural_indoor \
   --human-motion '{"engine":"procedural","fraction":1,"max_actors":6,"frames":160,"locomotion_fraction":0.65}'
 ```
 
-The generator samples the cast, floor routes, gestures, cadence and handedness from the room seed. Standing people can look, converse, wave, reach, stretch, sway or bend. Walkers look into upcoming turns, with a sampled lead of 0.24–0.80 seconds. Their supporting foot stays planted through corners and pauses. In gyms, a person can grasp a loose ball with both hands, lift it and return it to the floor. The ball keeps its instance ID throughout.
+The room seed determines the cast, routes, cadence, gestures and handedness. The pose solver evaluates each person on a 20 Hz timeline. Cameras sampling the same instant share that pose.
 
-Standing conversations combine short emphasis beats, palm presentations and two-handed gestures with pauses between them. Greetings vary between a small wrist wave and a broader forearm wave. A reach can extend forward, sideways, higher or lower, with the head turning toward the hand before it extends. The solver fits each stroke to the person's arm lengths and keeps both feet planted. When a nearby stationary person is in view, a speaker or greeter can maintain their sightline toward that person between gestures. The manifest stores the sequence's optional listener and each stroke's timing, lead hand and extent in `fast_human_motion.actors[].gestures`. An archived take without this field uses its original motion.
+### Walking, stopping and turning
 
-Walking actors sample step length variation, track width, heel strike, toe-off, shoe clearance and arm swing. They gather their feet before a pause, settle at a height fitted to their leg lengths and accelerate out of it. Steps widen into turns and respect the fitted shoe width. The sole rolls over its actual outline, so different footwear makes contact at different points. The room manifest stores these parameters in `fast_human_motion.actors[].walking_form`. Earlier recipes without that field replay their original gait.
+Walkers look into turns 0.24–0.80 seconds ahead, widen their steps at corners and keep the supporting shoe planted as its knee takes weight. A slow pace gives shorter steps and a smaller arm swing. At a stop the walker gathers their feet and lets their arms settle. They can shift stance during a longer pause before setting off again.
+
+Each actor's `walking_form.carriage` contains the sampled gait parameters. Older manifests can omit the fields introduced in later generators.
+
+| Field | First generator | Motion |
+| --- | ---: | --- |
+| Base carriage | 398 | The pelvis turns with the leading foot and shifts toward the supporting leg. The shoulders rotate the other way. Arm swing can be asymmetric. |
+| `response` | 399 | Knee loading, delayed arm reversal and lean through turns. One or both forearms can stay near the waist. |
+| `footwork` | 400 | Cadence, step length, individual shoe angles and heel lift. The airborne sole reaches peak clearance in the first half of its swing. |
+| `balance` | 401 | Weight transfer before a foot lifts, settling and restarting, chest anticipation and wrist follow-through. |
+| `pace_response` | 402 | Measured route speed drives shoulder swing, elbow bend and torso pitch. A free arm opens on the backswing and flexes on the return. |
+
+### Gestures and passing greetings
+
+At default prompt weights, about half of proposed walkers gesture. They can wave while the other arm swings, point, present a palm or briefly use both hands to describe a width. Gesture timing follows distance travelled. When an outstretched arm meets an obstacle, admission tries the walk with an ordinary arm swing. Set `prompt_sampling.gesture` to zero for ordinary walking throughout.
+
+A walker can look toward a stationary person along the route, greet them with the nearer hand and return their gaze to the path. The generator checks the sightline through the furnished room and rules out recipients who can walk away or roll with a chair. Standing speakers and greeters can also hold a listener's gaze.
+
+The actor's `gestures` record contains the stroke times, lead hand and reach. Its other fields describe how to replay the movement.
+
+- `passing_greeting` identifies the stroke and its recipient. `listener` identifies a standing speaker's or greeter's gaze target.
+- `strokes[].wave_arc` sets the starting direction, inclination and cadence of a wrist, forearm or raised-hand wave. Its `rhythm` varies the speed and amplitude during the stroke. A positive `finger_roll` curls and reopens the fingers index-first, a negative value starts at the little finger, and zero or omission keeps an open palm. The thumb stays open.
+- `finger_expression` sets the strength of the fitted hand shape. Each digit has two skinning pivots. Speakers and walkers can count two or three fingers, trace an oval or beckon. A point extends the index while the other fingers curl. A measuring gesture opens both hands.
+- `strokes[].carry_into_next` lets a speaker keep one hand ready between nearby conversational strokes or pass the emphasis to the other hand. Longer pauses let both arms settle.
+
+Visible skin and clearance use the same transforms. Capture exports 21 body landmarks. Earlier takes replay with the gait and hand behavior recorded in their manifests.
+
+### Standing, seated and exercise activities
+
+Standing people can look, converse, wave, reach, stretch, sway or bend. In gyms, a person can lift a loose ball with both hands and return it to the floor. The ball keeps its instance ID throughout.
 
 Standing bends and floor reaches shift weight over the planted shoes. A person can hinge at the hips, lower into a squat or combine the two. The reaching hand aims beside its shoe while the other arm balances the movement. Bends stop higher than floor reaches. Each effort samples a leading hand, target height and offset, descent time, hold and recovery. The fitted arm length and stance determine how far the pelvis lowers. Clearance uses the fitted fingers’ extent beyond the hand landmark. These efforts are recorded in `fast_human_motion.actors[].floor_motion`. The existing `prompt_sampling.floor` weight controls their frequency and also permits two-handed pickups near loose balls.
 
@@ -45,7 +74,21 @@ Mat users can reach overhead, bend sideways, turn the trunk, lower into a chair 
 
 Cyclists transfer weight through the shoulders in time with the actual crank stroke. The saddle, both grips and the feet on the pedals stay fitted. A short rocking stroke produces a smaller lean. Treadmill walkers swing the arm opposite the advancing foot and flex the fitted elbow, including on inclined belts. The seeded effort affects cadence and upper-body excursion. A rider or walker can look ahead, down or to one side and hold that sightline across strides. The manifest records effort and attention in `supported_activities[].cardio_form`. When an obstacle blocks the upper body, admission retries the fitted station movement and records the motion that cleared.
 
-Each selected chair, mat, bike or treadmill user starts at a seeded point in their movement cycle. Even a single-instant capture samples people mid-gesture or mid-stride. In the room manifest, `supported_activities[].start_cycle` is a fraction in `[0,1)`, and `seated_gesture` identifies the chosen seated action. Person and equipment use the same clock at the first exposure and after a seek. Earlier recipes with no `start_cycle` begin at the fitted pose.
+Each selected chair, mat, bike or treadmill user starts at a seeded point in their movement cycle. Even a single-instant capture can sample a person mid-gesture or mid-stride. In the room manifest, `supported_activities[].start_cycle` is a fraction in `[0,1)`. Person and equipment use the same clock at the first exposure and after a seek. Earlier recipes with no `start_cycle` begin at the fitted pose.
+
+Fast-mode chair occupants can use either one seated action (`seated_gesture`) or a pair of gestures with a pause between them (`seated_phrases`). Speakers might beckon with curling fingers and then count or indicate a width. A listener can raise a hand to ask a question. The second gesture can pass to the other hand when it is free. A small, separately sampled head turn and nod continue through the pause while the hands rest. A palm fitted to a desk keeps its contact, and a tight space can limit movement to a wrist and fingers. The paired gestures have a seeded period of 4.5–7.2 seconds. They are more frequent for speakers than for people working at a desk, and their selection responds to `prompt_sampling.gesture`. Standing people can also raise a hand, and both standing people and walkers can beckon.
+
+### Replaying motion in a furnished room
+
+Run `cargo test --lib <test_name> -- --ignored --nocapture` on a native Vulkan adapter. Set the corresponding environment variable to an output PNG path to save a chronological strip of RGB exposures. The tests also check the rendered and annotated pose after seeking.
+
+| Room | Test name | RGB output variable |
+| --- | --- | --- |
+| Hallway 93002, stop and restart | `walking_restart_rewinds_rgb_depth_flow_and_projected_pose` | `ZEROVERSE_FAST_STRIDE_PNG` |
+| Cafeteria 93013, passing wrist wave | `passing_greeting_rewinds_rgb_depth_flow_pose_and_social_sightline` | `ZEROVERSE_FAST_GESTURE_PNG` |
+| Conference room 93006, seated exchange | `seated_exchange_skin_and_pose_seek_together` | `ZEROVERSE_SEATED_STRIP` |
+
+### Configuring capture and clearance
 
 The standard native and WebAssembly builds include this CPU solver. It prepares the fitted skin and checks motion against the furnished scene once. All cameras share the actor mesh evaluated at a given scene time. For a localized gesture, playback reuses stationary vertices and their bounds. GPU JIT capture uses its ordinary render and tensor transport, including fused WGPU and CUDA IPC workers. Set `GenConfig.human_motion` or `CaptureSpec.scene.human_motion` to the same JSON. Request multiple distinct capture instants with `playback_steps` and `playback_step` to observe motion.
 

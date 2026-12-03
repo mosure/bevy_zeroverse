@@ -2,6 +2,7 @@
 use super::*;
 pub(crate) mod binding;
 mod cardio_form;
+pub(crate) mod digits;
 pub use cardio_form::{CardioAttention, CardioForm};
 pub(crate) mod equipment;
 pub mod fast;
@@ -74,6 +75,9 @@ pub struct SupportedActivity {
     pub mat_flow: Option<MatFlow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seated_gesture: Option<SeatedGesture>,
+    /// Alternating seated strokes, fitted to this chair occupant's available hands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seated_phrases: Option<fast::SeatedPhrases>,
     /// Sampled upper-body effort and attention for a fitted cardio station.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cardio_form: Option<CardioForm>,
@@ -136,6 +140,7 @@ impl SupportedActivity {
             lead: if r.random_bool(0.5) { 1. } else { -1. },
             mat_flow: None,
             seated_gesture: None,
+            seated_phrases: None,
             cardio_form: None,
             start_cycle: 0.,
             cadence_variation: 0.,
@@ -146,6 +151,11 @@ impl SupportedActivity {
         if (self.mat_flow.is_some() && self.action != SupportedAction::Stretch)
             || (self.seated_gesture.is_some()
                 && !matches!(self.action, SupportedAction::Seated { .. }))
+            || self.seated_phrases.as_ref().is_some_and(|p| {
+                !matches!(self.action, SupportedAction::Seated { .. })
+                    || self.seated_gesture.is_some()
+                    || !p.valid()
+            })
             || self.cardio_form.is_some_and(|form| {
                 !matches!(
                     self.action,

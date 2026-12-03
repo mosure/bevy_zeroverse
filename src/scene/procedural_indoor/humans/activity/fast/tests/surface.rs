@@ -3,6 +3,48 @@ use crate::scene::procedural_indoor::humans::activity::pose::Frame;
 mod contact;
 
 #[test]
+fn paced_walking_arms_clear_the_dressed_chest_through_swing_and_greeting() {
+    let mut deepest = [0_f32; 2];
+    let mut baseline = deepest;
+    let mut keys = 0;
+    for seed in [5, 22, 81, 106, 241, 422, 773, 1950] {
+        let h = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingWalking,
+            None,
+            false,
+        );
+        let body = crate::scene::procedural_indoor::humans::body::build_gesturing(&h);
+        let ribs = contact::RibCage::fitted(&body);
+        for gestures in [false, true] {
+            let mut old = walking::walk_version(&h, seed, 401);
+            let mut new = walking::walk_version(&h, seed, 402);
+            if gestures {
+                old.sample_gestures(seed, &h, 180, 401);
+                new.sample_gestures(seed, &h, 180, 402);
+            }
+            for (t, peak) in [(&old, &mut baseline), (&new, &mut deepest)] {
+                for f in t.clip(180, &h, &body).0.iter().step_by(5) {
+                    let d = ribs.depth(&body, f);
+                    for i in 0..2 {
+                        peak[i] = peak[i].max(d[i]);
+                    }
+                    keys += 1;
+                }
+            }
+        }
+    }
+    eprintln!("WALK_SURFACE old_new_source_keys={keys} control_face_forearm_m={baseline:?} current_face_forearm_m={deepest:?}");
+    assert!(
+        deepest[0] < 0.003 && deepest[1] <= baseline[1] + 0.003,
+        "{deepest:?} control {baseline:?}"
+    );
+}
+
+#[test]
 fn coiled_crowns_and_expressive_brows_stay_on_the_head_during_a_turn() {
     use crate::scene::procedural_indoor::humans::{body::build_for_scene, hair::HairStyle};
     let mut room = IndoorManifest::generate(543, IndoorLayout::Coworking, 0.52, 0).unwrap();
@@ -66,9 +108,7 @@ fn coiled_crowns_and_expressive_brows_stay_on_the_head_during_a_turn() {
             for f in clip.0.iter().step_by(23) {
                 for (&p, &i) in part.positions.iter().zip(bindings).step_by(5) {
                     let p = Vec3::from_array(p);
-                    let at = skin.palette[i as usize]
-                        .matrix(&f.bones)
-                        .transform_point3(p);
+                    let at = skin.palette[i as usize].matrix(f).transform_point3(p);
                     assert!(at.distance(f.bones[4].transform_point3(p)) < 0.00001);
                 }
             }
@@ -92,7 +132,7 @@ impl Probes {
         let width = j[9].distance(j[5]);
         let mut chest = Vec::new();
         let mut shoulders = [vec![], vec![]];
-        let limb_or_head = std::array::from_fn(|i| i >= 4);
+        let limb_or_head: [bool; digits::SKIN_BONES] = std::array::from_fn(|i| i >= 4);
         for (&surface, part) in &body.parts {
             if !matches!(
                 surface,
@@ -135,7 +175,7 @@ impl Probes {
 
     fn errors(&self, body: &HumanAssembly, f: &Frame) -> [f32; 2] {
         let skin = body.activity_skin.as_ref().unwrap();
-        let m: Vec<_> = skin.palette.iter().map(|b| b.matrix(&f.bones)).collect();
+        let m: Vec<_> = skin.palette.iter().map(|b| b.matrix(f)).collect();
         let mut errors = [0.0_f32; 2];
         for &(p, b) in &self.chest {
             let at = m[b].transform_point3(p);
@@ -170,12 +210,7 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
     assert!(matches!(seat.action, SupportedAction::Seated { .. }));
     let seated_body =
         crate::scene::procedural_indoor::humans::body::build_for_scene(&room, &reported);
-    let seat_clip = Clip::new(
-        seat,
-        &reported,
-        &seated_body.local_joints,
-        seated_body.local_head_rotation,
-    );
+    let seat_clip = Clip::new(seat, &reported, &seated_body);
     let seated_ribs = contact::RibCage::fitted(&seated_body);
     for f in seat_clip.0.iter().step_by(4) {
         assert!(seated_ribs.depth(&seated_body, f)[..3]
@@ -253,6 +288,7 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
             let center = lip.iter().map(|&p| Vec3::from(p)).sum::<Vec3>() / lip.len() as f32;
             let mut bad = Frame {
                 joints: body.local_joints.as_slice().try_into().unwrap(),
+                fingers: Default::default(),
                 bones: [Mat4::IDENTITY; 21],
                 head: body.local_head_rotation,
             };
@@ -273,7 +309,7 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
         ] {
             t.action = action;
             t.sample_floor_motion(93000, &h, 160);
-            t.sample_gestures(93000, &h, 160);
+            t.sample_gestures(93000, &h, 160, 399);
             let clip = t.clip(160, &h, &body);
             for f in clip.0.iter().step_by(4) {
                 for (w, e) in worst.iter_mut().zip(probes.errors(&body, f)) {
@@ -380,7 +416,7 @@ fn dressed_shoulders_follow_seated_mat_cardio_walk_and_pickup_clips() {
                     if !fit_pedals(&mut a, h, &body.local_joints) {
                         continue;
                     }
-                    Clip::new(&a, h, &body.local_joints, body.local_head_rotation)
+                    Clip::new(&a, h, &body)
                 } else {
                     free.unwrap().clip(cfg.frames, h, &body)
                 };
@@ -451,11 +487,7 @@ fn raised_wrist_does_not_pull_triangles_out_of_the_jacket_hem() {
     for t in [0., 0.22, 0.40, 0.52, 0.70, 0.85, 1.] {
         let phase = (s.start_s + s.duration_s * t) * 20. / (fast.frames - 1) as f32;
         let frame = clip.normalized(phase);
-        let matrices: Vec<_> = skin
-            .palette
-            .iter()
-            .map(|b| b.matrix(&frame.bones))
-            .collect();
+        let matrices: Vec<_> = skin.palette.iter().map(|b| b.matrix(&frame)).collect();
         for (&surface, g) in &body.parts {
             let points: Vec<_> = g.positions.iter().map(|&p| Vec3::from(p)).collect();
             let moved: Vec<_> = points
@@ -478,4 +510,53 @@ fn raised_wrist_does_not_pull_triangles_out_of_the_jacket_hem() {
         }
     }
     eprintln!("DRESSED_GESTURE room=93003 actor=126 samples=7 max_edge_elongation_m={worst:.6}");
+}
+
+#[test]
+fn seated_gestures_do_not_deepen_forearm_or_face_contact_with_the_dressed_chest() {
+    let mut peak = [0_f32; 2];
+    let mut added = [0_f32; 2];
+    let mut keys = 0;
+    for seed in [13, 115, 241, 422, 773, 1949] {
+        let h = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::SeatedTalking,
+            Some(0),
+            false,
+        );
+        let body = crate::scene::procedural_indoor::humans::body::build_gesturing(&h);
+        let ribs = contact::RibCage::fitted(&body);
+        let mut a = SupportedActivity::sample(&h, 1.).unwrap();
+        let mut phrases = (0..64)
+            .find_map(|i| SeatedPhrases::sample(&h, &a, 0.32, 1., &mut stream(seed, i)))
+            .unwrap();
+        for kind in [
+            StrokeKind::Greeting,
+            StrokeKind::RaiseHand,
+            StrokeKind::Beckon,
+            StrokeKind::Count,
+        ] {
+            phrases.strokes[0].kind = kind;
+            phrases.strokes[0].wave_arc = None;
+            a.seated_phrases = Some(phrases.clone());
+            let clip = Clip::new(&a, &h, &body);
+            let base = ribs.depth(&body, &clip.0[0]);
+            for (i, f) in clip.0.iter().enumerate().step_by(5) {
+                let depth = ribs.depth(&body, f);
+                for j in 0..2 {
+                    peak[j] = peak[j].max(depth[j]);
+                    added[j] = added[j].max(depth[j] - base[j]);
+                    assert!(
+                        depth[j] <= base[j] + 0.003,
+                        "body {seed} {kind:?} key {i} face/forearm {depth:?} bind {base:?}"
+                    );
+                }
+                keys += 1;
+            }
+        }
+    }
+    eprintln!("SEATED_SURFACE sampled_keys={keys} deepest_face_forearm_m={peak:?} increase_over_rest_m={added:?}");
 }

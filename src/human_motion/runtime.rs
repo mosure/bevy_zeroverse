@@ -7,6 +7,7 @@ use super::{
 use crate::{
     app::{BevyZeroverseConfig, OvoxelMode},
     camera::Playback,
+    sample::failure::{CaptureError, SceneCaptureError, SceneRejectionKind},
     scene::{
         procedural_indoor::{
             humans::{HumanSurface, IndoorHumanInstance, IndoorHumanSurface},
@@ -86,12 +87,13 @@ struct Shared {
     models: Option<Models>,
     busy: bool,
     stage: String,
-    result: Option<(u64, Result<Outcome, String>)>,
+    result: Option<(u64, Result<Outcome, CaptureError>)>,
     loads: usize,
     batches: usize,
     hits: usize,
 }
 struct Outcome {
+    model_space: Option<Vec<planning::ModelMotionSpace>>,
     actors: Vec<PreparedActor>,
     rejected: Vec<MotionRejection>,
     strict: bool,
@@ -251,6 +253,9 @@ fn manage(world: &mut World) {
         if epoch == world.resource::<Runtime>().epoch.load(Ordering::Relaxed) && key.is_some() {
             match result {
                 Ok(mut outcome) => {
+                    if let Some(space) = outcome.model_space {
+                        world.resource_mut::<IndoorManifest>().model_motion_space = Some(space);
+                    }
                     for actor in outcome.actors {
                         let actor_id = actor.plan.actor_id;
                         match install_actor(world, actor) {
@@ -279,7 +284,8 @@ fn manage(world: &mut World) {
                 }
                 Err(error) => {
                     error!("human motion: {error}");
-                    fail(world, error);
+                    fail(world, error.to_string());
+                    world.insert_resource(SceneCaptureError(Some(error)));
                 }
             }
             let state = shared.lock().unwrap();
@@ -299,7 +305,7 @@ fn manage(world: &mut World) {
     }
     if !shared.lock().unwrap().busy {
         let mut runtime = world.resource_mut::<Runtime>();
-        if let Some(job) = runtime.pending.take() {
+        if let Some(mut job) = runtime.pending.take() {
             if let Some(setup) = runtime.setup.clone() {
                 shared.lock().unwrap().busy = true;
                 let epoch = runtime.epoch.clone();
@@ -310,7 +316,21 @@ fn manage(world: &mut World) {
                 let panic_epoch = epoch.clone();
                 let task = move || async move {
                     let mut models = shared_job.lock().unwrap().models.take();
-                    let result = run_job(&job, setup, &mut models, &shared_job, &epoch).await;
+                    let result = run_job(&job, setup, &mut models, &shared_job, &epoch)
+                        .await
+                        .map_err(CaptureError::from)
+                        .and_then(|mut outcome| {
+                            if job.scene.fits_world_before_rig() {
+                                let spaces = outcome
+                                    .actors
+                                    .iter_mut()
+                                    .filter_map(|actor| actor.motion_space.take())
+                                    .collect();
+                                qualify_fitted_rig(&mut job.scene, spaces)?;
+                                outcome.model_space = job.scene.model_motion_space.take();
+                            }
+                            Ok(outcome)
+                        });
                     let mut state = shared_job.lock().unwrap();
                     state.models = models;
                     state.busy = false;
@@ -366,6 +386,24 @@ fn manage(world: &mut World) {
     }
 }
 
+/// The actor admission loop has finished. A conflicting camera rejects the rig
+/// before any actor is installed or any exposure becomes ready.
+pub(super) fn qualify_fitted_rig(
+    room: &mut IndoorManifest,
+    spaces: Vec<planning::ModelMotionSpace>,
+) -> Result<(), CaptureError> {
+    let guides = room.model_motion_space.replace(spaces);
+    if let Err(reason) = room.validate_fitted_camera_clearance() {
+        room.model_motion_space = guides;
+        return Err(CaptureError::rejected(
+            room.seed,
+            SceneRejectionKind::CameraPlacement,
+            reason,
+        ));
+    }
+    Ok(())
+}
+
 async fn run_job(
     job: &Job,
     setup: WgpuSetup,
@@ -412,6 +450,7 @@ async fn run_job(
     }
     let models = models.as_mut().unwrap();
     let mut outcome = Outcome {
+        model_space: None,
         actors: Vec::new(),
         rejected: Vec::new(),
         strict: job.config.strict,
@@ -724,6 +763,34 @@ mod tests {
     use crate::scene::ZeroverseSceneType;
 
     mod wardrobe;
+
+    #[test]
+    fn a_fitted_skin_conflict_rejects_only_the_camera_rig() {
+        use crate::scene::procedural_indoor::layout::IndoorLayout;
+        let mut room =
+            IndoorManifest::generate_with_humans(93003, IndoorLayout::OpenOffice, 0.65, 1, 0.4)
+                .unwrap();
+        room.model_motion_space = Some(Vec::new());
+        let original = room.clone();
+        let center = room.cameras[0].start;
+        let fitted = planning::ModelMotionSpace {
+            actor_id: room.humans[0].id,
+            bounds: vec![(center - Vec3::splat(0.1), center + Vec3::splat(0.1))],
+        };
+        let error = qualify_fitted_rig(&mut room, vec![fitted.clone()]).unwrap_err();
+        assert!(
+            matches!(error, CaptureError::Rejected { rejection, retired: false }
+            if rejection.seed == room.seed && rejection.kind == SceneRejectionKind::CameraPlacement)
+        );
+        assert_eq!(room, original);
+        room.cameras.clear();
+        qualify_fitted_rig(&mut room, vec![fitted.clone()]).unwrap();
+        assert_eq!(room.model_motion_space, Some(vec![fitted]));
+        room.resample_cameras(1, original.camera_settings, original.camera_aspect_ratio)
+            .unwrap();
+        assert!(room.camera_curve_clear(&room.cameras[0]));
+        assert_ne!(room.cameras, original.cameras);
+    }
 
     #[test]
     fn regeneration_queues_fresh_noise_for_an_unchanged_prompt_and_person() {

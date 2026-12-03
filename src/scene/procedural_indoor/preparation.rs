@@ -206,8 +206,8 @@ impl PreparedIndoor {
         .expect("valid indoor preparation settings and volume")
     }
 
-    /// Prepare a supplied manifest, returning irradiance configuration and
-    /// volume errors before submitting a bake or publishing any room assets.
+    /// Prepare a supplied manifest. Check the irradiance budget and explicit
+    /// camera paths against fitted motion before submitting a bake or publishing assets.
     pub async fn try_build(
         manifest: IndoorManifest,
         quality: IndoorQuality,
@@ -238,42 +238,58 @@ impl PreparedIndoor {
         mut manifest: IndoorManifest,
         quality: IndoorQuality,
         settings: gi::IndoorGiSettings,
-        mut moving_humans: Vec<usize>,
-        mut images: StagedAssets<Image>,
-        mut materials: StagedAssets<StandardMaterial>,
-        mut meshes: StagedAssets<Mesh>,
+        moving_humans: Vec<usize>,
+        images: StagedAssets<Image>,
+        materials: StagedAssets<StandardMaterial>,
+        meshes: StagedAssets<Mesh>,
         gpu_materials: bool,
     ) -> Result<Self, String> {
         if quality.diffuse_gi() && settings.enabled {
             settings.bake.validate_capture()?;
             settings.bake.validate_room(&manifest)?;
         }
-        if let Some(fast) = &manifest.fast_human_motion {
-            fast.validate(&manifest)?;
-        }
-        let build_started = bevy::platform::time::Instant::now();
-        let started = bevy::platform::time::Instant::now();
-        if manifest.fast_human_motion.is_none()
-            && manifest.supported_activities.is_empty()
-            && manifest.indoor_motion.is_some()
+        let fitted = geometry::FittedRoom::build(&mut manifest, &moving_humans).await?;
+        // A supplied manifest owns its explicit rig. Report an incompatible rig
+        // before publishing assets; changing an actor or furnishing would change the room.
+        if manifest.fits_world_before_rig()
+            && !manifest.cameras.is_empty()
+            && manifest.motion_reservations().next().is_some()
         {
-            humans::activity::select(&mut manifest, &moving_humans, None);
+            manifest.validate_fitted_camera_clearance()?;
         }
-        let (mut geometry, geometry_jobs) = SceneGeometry::build(&manifest).await;
-        let mut geometry_seconds = started.elapsed().as_secs_f64();
-        let motion_seconds = if manifest.indoor_motion.is_some()
-            || !manifest.supported_activities.is_empty()
-            || manifest
-                .fast_human_motion
-                .as_ref()
-                .is_some_and(|f| !f.actors.is_empty())
-        {
-            let started = bevy::platform::time::Instant::now();
-            super::motion::prepare(&mut manifest, &mut geometry);
-            started.elapsed().as_secs_f64()
-        } else {
-            0.
-        };
+        Self::from_fitted(
+            manifest,
+            fitted,
+            quality,
+            settings,
+            moving_humans,
+            images,
+            materials,
+            meshes,
+            gpu_materials,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn from_fitted(
+        manifest: IndoorManifest,
+        fitted: geometry::FittedRoom,
+        quality: IndoorQuality,
+        settings: gi::IndoorGiSettings,
+        mut moving_humans: Vec<usize>,
+        mut images: StagedAssets<Image>,
+        mut materials: StagedAssets<StandardMaterial>,
+        mut meshes: StagedAssets<Mesh>,
+        gpu_materials: bool,
+    ) -> Result<Self, String> {
+        let geometry::FittedRoom {
+            started: build_started,
+            mut geometry,
+            geometry_jobs,
+            mut geometry_seconds,
+            motion_seconds,
+        } = fitted;
         let mut participants: std::collections::BTreeMap<_, _> = manifest
             .supported_activities
             .iter()

@@ -18,6 +18,27 @@ impl HandBones {
         }
     }
 
+    pub(super) fn fit_gesture(
+        &self,
+        side: usize,
+        heads: &[Vec3],
+        pose: &[Mat4],
+        floor: f32,
+    ) -> super::super::activity::digits::FittedHand {
+        let wrist = pose[self.wrist];
+        let forward = heads[self.digits[2][0]] - heads[self.wrist];
+        let across = heads[self.digits[4][0]] - heads[self.digits[1][0]];
+        let dorsal = forward.cross(across) * if side == 0 { 1. } else { -1. };
+        let axis = |v| wrist.transform_vector3(v).normalize_or_zero();
+        let points = self
+            .digits
+            .map(|digit| digit.map(|i| pose[i].transform_point3(heads[i]) - floor * Vec3::Y));
+        let neutral = self
+            .digits
+            .map(|digit| axis(heads[digit[1]] - heads[digit[0]]));
+        super::super::activity::digits::FittedHand::new(points, neutral, axis(dorsal), axis(across))
+    }
+
     pub(super) fn pose(
         &self,
         arm: usize,

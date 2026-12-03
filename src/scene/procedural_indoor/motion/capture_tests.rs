@@ -14,6 +14,7 @@ use crate::{
 use bevy::prelude::*;
 use std::time::{Duration, Instant};
 
+mod camera_independence;
 mod chairs;
 mod checkout;
 mod desk_fan;

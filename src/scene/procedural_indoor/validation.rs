@@ -520,6 +520,12 @@ fn validate_layout_integrity(
     {
         return fail("insufficient main room furniture");
     }
+    validate_camera_rig(scene)?;
+    Ok(placement_rejection)
+}
+
+pub(super) fn validate_camera_rig(scene: &IndoorManifest) -> Result<(), String> {
+    let fail = |message: &str| Err(format!("seed {}: {message}", scene.seed));
     let clearance = super::cameras::clearance::Clearance::default();
     let extents = scene
         .camera_settings
@@ -615,7 +621,7 @@ fn validate_layout_integrity(
             ));
         }
     }
-    Ok(placement_rejection)
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]

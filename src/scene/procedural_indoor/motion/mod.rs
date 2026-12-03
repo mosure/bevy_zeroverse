@@ -22,13 +22,46 @@ mod tests;
 
 use super::{geometry::Geometry, layout::stream, materials::Surface, objects::Assembly};
 use bevy::prelude::*;
-pub(crate) use planning::prepare;
+pub(crate) use planning::{prepare, prepare_world};
 use rand::Rng;
 pub use runtime::IndoorMotionPlugin;
 pub(crate) use runtime::{AnimatedBounds, AnimatedPart, CarriedTransform};
 use serde::{Deserialize, Serialize};
 
 type Bounds = (Vec3, Vec3);
+const WORLD_FIRST_RIG: u32 = 397;
+
+impl super::layout::IndoorManifest {
+    /// Older archives fitted the world around their recorded camera trajectories.
+    pub(crate) fn fits_world_before_rig(&self) -> bool {
+        self.generator_version >= WORLD_FIRST_RIG
+    }
+
+    /// Only admitted motion occupies space. The room solver and the ceiling
+    /// mount solver consume the same sweeps, in scene coordinates.
+    pub(crate) fn motion_reservations(&self) -> impl Iterator<Item = Bounds> + '_ {
+        self.indoor_motion
+            .iter()
+            .flat_map(IndoorMotionReport::reservations)
+            .chain(
+                self.supported_activities
+                    .iter()
+                    .filter_map(|a| a.swept_bounds),
+            )
+            .chain(
+                self.fast_human_motion
+                    .iter()
+                    .flat_map(|motion| &motion.actors)
+                    .flat_map(|take| take.swept_bounds.iter().copied()),
+            )
+            .chain(
+                self.model_motion_space
+                    .iter()
+                    .flatten()
+                    .flat_map(|a| a.bounds.iter().copied()),
+            )
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

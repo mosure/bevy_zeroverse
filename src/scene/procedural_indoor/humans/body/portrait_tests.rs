@@ -420,7 +420,7 @@ fn both_fabrics_on_a_seam_have_identical_animation_weights() {
             cut,
             dye_contrast: 0.7,
         });
-        let mesh = build_impl(&h, reference(), false, true).0;
+        let mesh = build_impl(&h, reference(), false, Some(ActivityRig::Body)).0;
         let skin = mesh.activity_skin.as_ref().unwrap();
         let vertices = |s| mesh.parts[&s].positions.iter().zip(&skin.parts[&s]);
         let body: std::collections::HashMap<_, _> = vertices(HumanSurface::Top)
@@ -458,7 +458,7 @@ fn vermilion_chart_preserves_the_shaped_static_and_motion_rest_surface() {
             .unwrap()
             .lips = None;
         for rest in [false, true] {
-            let build = |p| build_impl(p, reference(), rest, false).0;
+            let build = |p| build_impl(p, reference(), rest, None).0;
             let (old, new) = (build(&archived), build(&h));
             assert_eq!(old.local_joints, new.local_joints);
             let base = &old.parts[&HumanSurface::Lip];

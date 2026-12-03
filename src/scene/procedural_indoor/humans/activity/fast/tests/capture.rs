@@ -17,6 +17,26 @@ fn standing_gestures_rewind_rgb_depth_flow_and_projected_pose() {
 }
 
 #[test]
+#[ignore = "native optical replay of an admitted greeting during travel"]
+fn walking_greeting_rewinds_rgb_depth_flow_and_projected_pose() {
+    optical(Subject::WalkingGreeting);
+}
+
+#[test]
+#[ignore = "native optical replay of a walker greeting an actual nearby person"]
+fn passing_greeting_rewinds_rgb_depth_flow_pose_and_social_sightline() {
+    optical(Subject::PassingGreeting);
+}
+#[test]
+#[ignore = "native optical capture of a furnished route before, during and after a stop"]
+fn walking_restart_rewinds_rgb_depth_flow_and_projected_pose() {
+    optical(Subject::WalkingRestart);
+}
+
+mod hand;
+mod seated;
+
+#[test]
 #[ignore = "native optical replay of a furnished floor reach"]
 fn floor_reach_rewinds_rgb_depth_flow_and_projected_pose() {
     optical(Subject::FloorReach);
@@ -25,6 +45,9 @@ fn floor_reach_rewinds_rgb_depth_flow_and_projected_pose() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Subject {
     Walk,
+    WalkingGreeting,
+    PassingGreeting,
+    WalkingRestart,
     Pickup,
     Gesture,
     FloorReach,
@@ -33,11 +56,50 @@ impl Subject {
     fn matches(self, take: &Take) -> bool {
         match self {
             Self::Walk => take.action == Action::Walk,
+            Self::WalkingGreeting => take.action == Action::Walk && greeting(take).is_some(),
+            Self::PassingGreeting => take.action == Action::Walk && passing(take).is_some(),
+            Self::WalkingRestart => take.action == Action::Walk && pause(take).is_some(),
             Self::Pickup => take.action == Action::PickUp,
             Self::Gesture => take.gestures.is_some(),
             Self::FloorReach => take.action == Action::FloorReach && take.floor_motion.is_some(),
         }
     }
+}
+
+fn passing(take: &Take) -> Option<(PassingGreeting, &Stroke)> {
+    let program = take.gestures.as_ref()?;
+    let cue = program.passing_greeting?;
+    Some((cue, &program.strokes[cue.stroke]))
+}
+fn pause(take: &Take) -> Option<(usize, usize)> {
+    let last = take.route.last()?.frame;
+    take.route.windows(2).find_map(|keys| {
+        let (a, b) = (&keys[0], &keys[1]);
+        (a.distance_m == b.distance_m
+            && a.distance_m > 0.
+            && a.frame >= 15
+            && b.frame + 15 <= last
+            && b.frame - a.frame >= 10)
+            .then_some((a.frame, b.frame))
+    })
+}
+
+fn greeting(take: &Take) -> Option<&Stroke> {
+    let last = take.route.last()?.frame as f32;
+    take.gestures.as_ref()?.strokes.iter().find(|s| {
+        s.kind == StrokeKind::Greeting
+            && s.start_s >= 0.
+            && (s.start_s + s.duration_s) * 20. < last
+            && gait::at(&take.route, s.start_s * 20., |k| k.frame as f32)
+                .0
+                .distance(
+                    gait::at(&take.route, (s.start_s + s.duration_s) * 20., |k| {
+                        k.frame as f32
+                    })
+                    .0,
+                )
+                > 0.4
+    })
 }
 
 fn optical(subject: Subject) {
@@ -51,11 +113,14 @@ fn optical(subject: Subject) {
     };
     let _guard = SAMPLER.lock().unwrap();
     let gestures = subject == Subject::Gesture;
+    let encounter = subject == Subject::PassingGreeting;
+    let greeting_walk = subject == Subject::WalkingGreeting || encounter;
+    let restart = subject == Subject::WalkingRestart;
     let floor = subject == Subject::FloorReach;
     let ball = subject == Subject::Pickup;
     let gallery_file = if floor {
         "ZEROVERSE_FAST_FLOOR_PNG"
-    } else if gestures {
+    } else if gestures || greeting_walk {
         "ZEROVERSE_FAST_GESTURE_PNG"
     } else {
         "ZEROVERSE_FAST_STRIDE_PNG"
@@ -67,11 +132,18 @@ fn optical(subject: Subject) {
     } else if gestures {
         serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":0,
             "prompt_sampling":{"gesture":1,"exercise":0,"dance":0,"idle":0,"floor":0}})
+    } else if encounter {
+        serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":0.66})
+    } else if restart {
+        serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":1,
+            "sequence_fraction":1,"prompt_sampling":{"gesture":0}})
     } else {
         serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":if ball{0}else{1},"prompt_sampling":{"floor":if ball{12.}else{0.35}}})
     };
     let gallery_frames = if floor {
         0..32
+    } else if restart || greeting_walk {
+        0..48
     } else if gestures {
         0..20
     } else {
@@ -83,7 +155,9 @@ fn optical(subject: Subject) {
         RenderMode::Semantic,
         RenderMode::OpticalFlow,
     ];
-    let layout = if gestures || floor {
+    let layout = if encounter {
+        IndoorLayout::Cafeteria
+    } else if gestures || floor {
         IndoorLayout::OpenOffice
     } else if ball {
         IndoorLayout::Gymnasium
@@ -98,6 +172,9 @@ fn optical(subject: Subject) {
         .unwrap_or(match subject {
             Subject::FloorReach => 93007,
             Subject::Gesture => 93003,
+            Subject::WalkingGreeting => 93009,
+            Subject::PassingGreeting => 93013,
+            Subject::WalkingRestart => 93002,
             Subject::Pickup | Subject::Walk => 93002,
         });
     let (mut app, scene) = load(BevyZeroverseConfig {
@@ -145,13 +222,12 @@ fn optical(subject: Subject) {
         .iter()
         .find(|a| subject.matches(a))
         .unwrap_or_else(|| panic!("seed {seed}: {:?}", fast.actors));
-    assert_eq!(a.walking_form.is_some(), subject == Subject::Walk);
+    assert_eq!(
+        a.walking_form.is_some(),
+        subject == Subject::Walk || greeting_walk || restart
+    );
     let h = scene.humans.iter().find(|h| h.id == a.actor_id).unwrap();
-    let body = if floor {
-        crate::scene::procedural_indoor::humans::body::build_for_scene(&scene, h)
-    } else {
-        build_human(h)
-    };
+    let body = crate::scene::procedural_indoor::humans::body::build_for_scene(&scene, h);
     let clip = a.clip(fast.frames, h, &body);
     if floor {
         let skin = body.activity_skin.as_ref().unwrap();
@@ -169,11 +245,7 @@ fn optical(subject: Subject) {
         let mut lowest = f32::INFINITY;
         let mut highest = f32::NEG_INFINITY;
         for frame in &clip.0 {
-            let matrices: Vec<_> = skin
-                .palette
-                .iter()
-                .map(|b| b.matrix(&frame.bones))
-                .collect();
+            let matrices: Vec<_> = skin.palette.iter().map(|b| b.matrix(frame)).collect();
             let floor = hands
                 .iter()
                 .map(|&(point, i)| matrices[i].transform_point3(point).y)
@@ -195,24 +267,95 @@ fn optical(subject: Subject) {
             .expect("one complete lowering and recovery")
     });
     let rear_view = floor && std::env::var_os("ZEROVERSE_FAST_REAR_VIEW").is_some();
-    let camtarget = h.transform().transform_point(if rear_view {
-        let (lo, hi) = clip
-            .0
-            .iter()
-            .map(|f| f.joints[2].lerp(f.joints[4], 0.40))
-            .fold(
-                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                |(a, b), p| (a.min(p), b.max(p)),
-            );
-        lo.midpoint(hi)
-    } else if gestures {
-        clip.0[0].joints[2].lerp(clip.0[0].joints[4], 0.22)
-    } else if ball || floor {
-        Vec3::Y * (0.48 * h.stature)
+    let stop = restart.then(|| pause(a).unwrap());
+    let encounter = encounter.then(|| passing(a).unwrap());
+    let walk_stroke = if greeting_walk {
+        Some(
+            encounter
+                .map(|(_, s)| s)
+                .unwrap_or_else(|| greeting(a).unwrap()),
+        )
     } else {
-        clip.normalized(0.105).joints[0]
+        None
+    };
+    let mut faces = Vec::new();
+    let mut framing = Vec::new();
+    if let Some((cue, s)) = encounter {
+        let at =
+            |f| clip.normalized((s.start_s + f * s.duration_s) * 20. / (fast.frames - 1) as f32);
+        let mid = at(0.48);
+        let target = cue.listener.head_local_m;
+        let error = (mid.head * Vec3::NEG_Z)
+            .angle_between(target - mid.joints[4])
+            .to_degrees();
+        eprintln!(
+            "PASS_OPTICAL seed={seed} actor={} peer={} kind={:?} actual_head_error_deg={error:.2}",
+            a.actor_id, cue.listener.actor_id, s.kind
+        );
+        assert!(error < 16.);
+        faces.push(h.transform().transform_point(target));
+        let peer = scene
+            .humans
+            .iter()
+            .find(|p| p.id == cue.listener.actor_id)
+            .unwrap();
+        framing.extend(
+            peer.joints
+                .iter()
+                .map(|&p| peer.transform().transform_point(p)),
+        );
+        for f in [0., 0.48, 1.] {
+            let key = at(f);
+            framing.extend(key.joints.iter().map(|&p| h.transform().transform_point(p)));
+            faces.push(h.transform().transform_point(key.joints[4]));
+            faces.push(h.transform().transform_point(key.joints[0]));
+        }
+    }
+    let camtarget = h
+        .transform()
+        .transform_point(if let Some((arrival, _)) = stop {
+            clip.0[arrival].joints[0]
+        } else if rear_view {
+            let (lo, hi) = clip
+                .0
+                .iter()
+                .map(|f| f.joints[2].lerp(f.joints[4], 0.40))
+                .fold(
+                    (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                    |(a, b), p| (a.min(p), b.max(p)),
+                );
+            lo.midpoint(hi)
+        } else if greeting_walk {
+            let s = walk_stroke.unwrap();
+            let mid = (s.start_s + 0.5 * s.duration_s) * 20. / (fast.frames - 1) as f32;
+            clip.normalized(mid).joints[0] + Vec3::Y * 0.12
+        } else if gestures {
+            clip.0[0].joints[2].lerp(clip.0[0].joints[4], 0.22)
+        } else if ball || floor {
+            Vec3::Y * (0.48 * h.stature)
+        } else {
+            clip.normalized(0.105).joints[0]
+        });
+    let camtarget = if framing.is_empty() {
+        camtarget
+    } else {
+        let (lo, hi) = framing.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(a, b), &p| (a.min(p), b.max(p)),
+        );
+        lo.midpoint(hi)
+    };
+    let axis = Quat::from_rotation_y(if let Some((arrival, _)) = stop {
+        gait::at(&a.route, arrival as f32, |k| k.frame as f32).1
+    } else if greeting_walk {
+        let s = walk_stroke.unwrap();
+        gait::at(&a.route, (s.start_s + 0.5 * s.duration_s) * 20., |k| {
+            k.frame as f32
+        })
+        .1
+    } else {
+        a.route.first().map_or(h.yaw, |k| k.yaw)
     });
-    let axis = Quat::from_rotation_y(a.route.first().map_or(h.yaw, |k| k.yaw));
     let obstacles = scene.camera_obstacles();
     let side_view = floor && std::env::var_os("ZEROVERSE_FAST_PROFILE_VIEW").is_some();
     let clear = |p| {
@@ -224,7 +367,89 @@ fn optical(subject: Subject) {
                     crate::scene::procedural_indoor::layout::segment_hits_box(p, camtarget, lo, hi)
                 })
     };
-    let eye = if rear_view {
+    let eye = if let Some((cue, _)) = encounter {
+        let across = (faces[0] - faces[3]).with_y(0.).normalize_or(Vec3::X);
+        let normal = across.cross(Vec3::Y);
+        let mut blockers = obstacles.clone();
+        blockers.extend(scene.objects.iter().flat_map(|o| o.obstacle_bounds()));
+        blockers.extend(
+            scene
+                .humans
+                .iter()
+                .filter(|v| v.id != h.id && v.id != cue.listener.actor_id)
+                .map(|v| v.bounds()),
+        );
+        [0.20_f32, -0.20, 0.62, -0.62, 1.03, -1.03]
+            .into_iter()
+            .find_map(|angle| {
+                let heading = Quat::from_rotation_y(angle) * normal;
+                [1., -1.].into_iter().find_map(|side| {
+                    [4., 3.3, 2.8, 2.25, 1.75].into_iter().find_map(|r| {
+                        [0.32, 0.65, 1.]
+                            .into_iter()
+                            .map(|up| camtarget + side * r * heading + Vec3::Y * up)
+                            .find(|&p| {
+                                clear(p)
+                                    && faces.iter().all(|&f| {
+                                        !blockers.iter().any(|&(lo, hi)| {
+                                        crate::scene::procedural_indoor::layout::segment_hits_box(
+                                            p, f, lo, hi,
+                                        )
+                                    })
+                                    })
+                            })
+                    })
+                })
+            })
+    } else if let Some((arrival, departure)) = stop {
+        // Keep the feet and shoulders visible throughout the restart, including
+        // when a second walker crosses the inspection camera's sightline.
+        let mut blockers = obstacles.clone();
+        blockers.extend(scene.objects.iter().flat_map(|o| o.obstacle_bounds()));
+        for other in scene.humans.iter().filter(|o| o.id != h.id) {
+            let motion = fast
+                .actors
+                .iter()
+                .find(|t| t.actor_id == other.id && !t.swept_bounds.is_empty());
+            if let Some(t) = motion {
+                blockers.extend_from_slice(&t.swept_bounds);
+            } else {
+                blockers.push(other.bounds());
+            }
+        }
+        let mut points = Vec::new();
+        for key in [arrival - 15, arrival, departure, departure + 15] {
+            for joint in [0, 4, 5, 9, 15, 19] {
+                points.push(h.transform().transform_point(clip.0[key].joints[joint]));
+            }
+        }
+        let mut best = None;
+        for angle in [
+            0.70_f32, -0.70, 1.05, -1.05, 0.38, -0.38, 1.40, -1.40, 0., 1.8, -1.8, PI,
+        ] {
+            let (s, c) = angle.sin_cos();
+            for distance in [3., 2.5, 3.5, 2.1, 1.8] {
+                let eye = camtarget + axis * Vec3::new(s * distance, 0.22, -c * distance);
+                if !clear(eye) {
+                    continue;
+                }
+                let visible = points
+                    .iter()
+                    .filter(|&&p| {
+                        !blockers.iter().any(|&(lo, hi)| {
+                            crate::scene::procedural_indoor::layout::segment_hits_box(
+                                eye, p, lo, hi,
+                            )
+                        })
+                    })
+                    .count();
+                if best.is_none_or(|(n, _)| visible > n) {
+                    best = Some((visible, eye));
+                }
+            }
+        }
+        best.map(|(_, eye)| eye)
+    } else if rear_view {
         // A rear wall or a desk can obstruct a hip-height shot. Find a clear
         // view of the upper back within the room, allowing a higher eye.
         let mut candidates = (0..13).flat_map(|step| {
@@ -239,6 +464,23 @@ fn optical(subject: Subject) {
             })
         });
         candidates.find(|&p| clear(p))
+    } else if greeting_walk {
+        let side = if walk_stroke.unwrap().right_lead {
+            1.
+        } else {
+            -1.
+        };
+        // Leave room for the approach and sight the raised hand beside
+        // the face even when it swings forward from the shoulder.
+        [-0.36, 0., -0.78, 0.36, 0.78, -1.18, 1.18, -1.55, 1.55, PI]
+            .into_iter()
+            .find_map(|angle| {
+                let (sin, cos) = (side * angle).sin_cos();
+                [4.2, 3.7, 3.2, 2.7, 2.2, 1.8]
+                    .into_iter()
+                    .map(|d| camtarget + axis * Vec3::new(d * sin, 0.24, -d * cos))
+                    .find(|&p| clear(p))
+            })
     } else if side_view {
         [0.0_f32, -0.13, 0.13, -0.28, 0.28, -0.48, 0.48]
             .into_iter()
@@ -280,7 +522,22 @@ fn optical(subject: Subject) {
             axis.inverse() * (eye - camtarget).normalize()
         );
     }
-    let fov = if rear_view {
+    let fov = if encounter.is_some() {
+        let view = Transform::from_translation(eye)
+            .looking_at(camtarget, Vec3::Y)
+            .rotation
+            .inverse();
+        let tangent = framing
+            .iter()
+            .map(|&p| {
+                let v = view * (p - eye);
+                (v.x.abs().max(v.y.abs()) + 0.16) / (-v.z).max(0.1)
+            })
+            .fold(0_f32, f32::max);
+        (2. * tangent.atan().to_degrees()).clamp(27., 116.)
+    } else if restart {
+        2. * (1.22 / eye.distance(camtarget)).atan().to_degrees()
+    } else if rear_view {
         (2. * (0.62 / eye.distance(camtarget)).atan().to_degrees()).clamp(40., 85.)
     } else if side_view {
         62.
@@ -289,7 +546,15 @@ fn optical(subject: Subject) {
     };
     aim(&mut app, &[(eye, camtarget)], fov);
     let cycle = 20. / (a.frequency_hz * (fast.frames - 1) as f32);
-    let mut times = if let Some(e) = effort {
+    let mut times = if let Some((arrival, departure)) = stop {
+        let at = |i| i as f32 / (fast.frames - 1) as f32;
+        vec![
+            at(arrival - 15),
+            at(arrival),
+            at(departure + 15),
+            at(arrival - 15),
+        ]
+    } else if let Some(e) = effort {
         let at = |fraction| (e.start_s + e.duration_s * fraction) * 20. / (fast.frames - 1) as f32;
         vec![
             at(0.),
@@ -297,15 +562,18 @@ fn optical(subject: Subject) {
             at(0.84),
             at(0.),
         ]
-    } else if gestures {
-        let s = a
-            .gestures
-            .as_ref()
-            .unwrap()
-            .strokes
-            .iter()
-            .find(|s| s.start_s >= 0. && (s.start_s + s.duration_s) * 20. < fast.frames as f32)
-            .expect("one complete stroke");
+    } else if gestures || greeting_walk {
+        let s = if greeting_walk {
+            walk_stroke.unwrap()
+        } else {
+            a.gestures
+                .as_ref()
+                .unwrap()
+                .strokes
+                .iter()
+                .find(|s| s.start_s >= 0. && (s.start_s + s.duration_s) * 20. < fast.frames as f32)
+                .expect("one complete stroke")
+        };
         let at = |fraction| (s.start_s + s.duration_s * fraction) * 20. / (fast.frames - 1) as f32;
         vec![at(0.), at(0.52), at(0.81), at(0.)]
     } else if ball {
@@ -314,7 +582,15 @@ fn optical(subject: Subject) {
         vec![0., 0.125, 0.26, 0.]
     };
     if gallery {
-        if let Some(e) = effort {
+        if let Some((arrival, departure)) = stop {
+            let seconds = (departure - arrival + 30) as f32 / crate::human_motion::POSE_HZ;
+            eprintln!(
+                "WALK_RESTART duration_s={seconds:.4} arrival={arrival} departure={departure}"
+            );
+            let last = (gallery_frames.len() - 1) as f32;
+            let (from, to) = (times[0], times[2]);
+            times.extend(gallery_frames.map(|i| from + (to - from) * i as f32 / last));
+        } else if let Some(e) = effort {
             eprintln!(
                 "FLOOR_VIEW duration_s={:.4} frames={} knee_share={:.3} right_hand={}",
                 e.duration_s,
@@ -325,7 +601,7 @@ fn optical(subject: Subject) {
             times.extend(gallery_frames.map(|i| {
                 (e.start_s + e.duration_s * i as f32 / 31.) * 20. / (fast.frames - 1) as f32
             }));
-        } else if gestures {
+        } else if gestures || greeting_walk {
             let start = times[0];
             let duration = (times[1] - start) / 0.52;
             eprintln!(
@@ -333,7 +609,8 @@ fn optical(subject: Subject) {
                 duration * (fast.frames - 1) as f32 / 20.,
                 gallery_frames.len()
             );
-            times.extend(gallery_frames.map(|i| start + duration * i as f32 / 19.));
+            let intervals = (gallery_frames.len() - 1) as f32;
+            times.extend(gallery_frames.map(|i| start + duration * i as f32 / intervals));
         } else {
             times.extend(gallery_frames.map(|i| i as f32 / (fast.frames - 1) as f32));
         }
@@ -347,6 +624,27 @@ fn optical(subject: Subject) {
         .unwrap();
     let tf = Transform::from_rotation(Quat::from_rotation_y(scene.world_yaw))
         .mul_transform(h.transform());
+    assert_eq!(sample.human_pose_steps.len(), times.len());
+    if let Some((cue, _)) = encounter {
+        let peer = sample
+            .human_instance_ids
+            .iter()
+            .position(|&i| i == cue.listener.actor_id as i64)
+            .unwrap();
+        let mid = &sample.human_pose_steps[1];
+        let actual =
+            Vec3::from(mid[peer].bone_positions[4]) - Vec3::from(mid[id].bone_positions[4]);
+        let gaze = Quat::from_array(mid[id].bone_rotations[4]) * Vec3::NEG_Z;
+        let angle = gaze.angle_between(actual).to_degrees();
+        assert!(
+            angle < 16.,
+            "exported gaze is {angle} degrees from recipient"
+        );
+        eprintln!(
+            "PASS_EXPORT mid_gaze_error_deg={angle:.2} distance_m={:.2}",
+            actual.length()
+        );
+    }
     for (&t, poses) in times.iter().zip(&sample.human_pose_steps) {
         let frame = clip.normalized(t);
         for (&point, &j) in poses[id].bone_positions.iter().zip(&frame.joints) {

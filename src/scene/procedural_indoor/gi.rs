@@ -687,24 +687,42 @@ impl BakeScene {
     }
 
     pub(crate) fn reflection_origin(&self, scene: &IndoorManifest) -> Vec3 {
-        let mut candidates = Vec::new();
+        let clear = |p: Vec3| {
+            scene
+                .envelope
+                .as_ref()
+                .is_none_or(|e| e.volume_clear(scene.room_size, p, 0.03))
+                && !self.inside_solid(p)
+        };
         for x in [0., -0.22, 0.22] {
             for z in [0., -0.22, 0.22] {
                 let p = Vec2::new(x * scene.room_size.x, z * scene.room_size.z);
-                candidates.push(Vec3::new(p.x, scene.ceiling_height(p) * 0.60, p.y));
+                let origin = Vec3::new(p.x, scene.ceiling_height(p) * 0.60, p.y);
+                if clear(origin) {
+                    return origin;
+                }
             }
         }
-        candidates.extend(scene.cameras.iter().map(|c| c.start));
-        candidates
-            .into_iter()
-            .find(|&p| {
-                scene
-                    .envelope
-                    .as_ref()
-                    .is_none_or(|e| e.volume_clear(scene.room_size, p, 0.03))
-                    && !self.inside_solid(p)
-            })
-            .unwrap_or(Vec3::Y * scene.room_size.y * 0.5)
+        if scene.fits_world_before_rig() {
+            // A global reflection probe belongs to the room, including when
+            // all nine central samples lie inside furniture.
+            for x in [-0.38, -0.14, 0.14, 0.38] {
+                for z in [-0.38, -0.14, 0.14, 0.38] {
+                    let p = Vec2::new(x * scene.room_size.x, z * scene.room_size.z);
+                    let floor = scene.floor_height(p);
+                    let height = scene.ceiling_height(p) - floor;
+                    for fraction in [0.62, 0.37] {
+                        let origin = Vec3::new(p.x, floor + height * fraction, p.y);
+                        if clear(origin) {
+                            return origin;
+                        }
+                    }
+                }
+            }
+        } else if let Some(origin) = scene.cameras.iter().map(|c| c.start).find(|&p| clear(p)) {
+            return origin;
+        }
+        Vec3::Y * scene.room_size.y * 0.5
     }
 
     pub fn from_manifest(
@@ -1443,6 +1461,38 @@ mod tests {
 
     /// A colored Lambertian floor under an unobstructed uniform sky. Give it
     /// enough extent that all but grazing horizontal rays hit the floor.
+    #[test]
+    fn crowded_room_reflection_origin_stays_fixed_when_rig_changes() {
+        let mut room = IndoorManifest::generate_with_humans(
+            93003,
+            super::super::layout::IndoorLayout::OpenOffice,
+            0.65,
+            1,
+            0.,
+        )
+        .unwrap();
+        let mut transport = empty();
+        let mut blocks = Assembly::default();
+        let mut centers = Vec::new();
+        for x in [0., -0.22, 0.22] {
+            for z in [0., -0.22, 0.22] {
+                let p = Vec2::new(x * room.room_size.x, z * room.room_size.z);
+                let center = Vec3::new(p.x, room.ceiling_height(p) * 0.60, p.y);
+                centers.push(center);
+                blocks.box_part(Surface::Paint, "solid", center, Vec3::splat(0.16), 0.);
+            }
+        }
+        transport.add_assembly(&blocks, Transform::IDENTITY, &default());
+        transport.nodes = bvh::build(&mut transport.triangles);
+        assert!(centers.iter().all(|&p| transport.inside_solid(p)));
+        let origin = transport.reflection_origin(&room);
+        assert!(!transport.inside_solid(origin));
+        let eye = room.cameras[0].start;
+        assert_ne!(origin, eye);
+        room.cameras.clear();
+        assert_eq!(transport.reflection_origin(&room), origin);
+    }
+
     pub(super) fn daylight_floor() -> BakeScene {
         let mut scene = empty();
         scene.sky = Vec3::new(1.8, 2.0, 2.4);

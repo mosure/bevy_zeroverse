@@ -49,7 +49,7 @@ pub(super) fn admit(
         // movement. Seated retries shorten at least one gesture from arm to wrist to still.
         // Recheck all remaining weighted skin, including shoulder seams.
         for _ in 0..5 {
-            let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
+            let clip = Clip::new(&a, h, body);
             let (full, moved) = skin.envelopes(&clip);
             let ignore = if h.exercise_support().is_some() {
                 std::slice::from_ref(&a.support_id)

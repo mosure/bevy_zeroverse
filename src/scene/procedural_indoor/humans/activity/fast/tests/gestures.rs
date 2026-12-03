@@ -5,7 +5,7 @@ fn standing_phrases_vary_through_time_and_replay_from_the_manifest() {
     let mut room =
         IndoorManifest::generate_with_humans(93000, IndoorLayout::OpenOffice, 0.65, 0, 1.).unwrap();
     let h = &room.humans[0];
-    let mut counts = [0_u32; 6];
+    let mut counts = [0_u32; 10];
     let mut hands = [0_u32; 2];
     for action in [Action::Converse, Action::Wave, Action::Reach] {
         for seed in 0..256 {
@@ -13,12 +13,12 @@ fn standing_phrases_vary_through_time_and_replay_from_the_manifest() {
             let mut a = take(action);
             a.actor_id = h.id;
             a.lead = if seed % 2 == 0 { 1. } else { -1. };
-            a.sample_gestures(seed, h, frames);
+            a.sample_gestures(seed, h, frames, 399);
             let g = a.gestures.as_ref().unwrap();
             assert!(g.valid(&a, frames, &room));
             assert_eq!(
                 g,
-                &GestureSequence::sample(&a, seed ^ h.seed.rotate_left(31), frames).unwrap()
+                &GestureSequence::sample(&a, seed ^ h.seed.rotate_left(31), frames, 399).unwrap()
             );
             let json = serde_json::to_string(&a).unwrap();
             assert_eq!(a, serde_json::from_str(&json).unwrap());
@@ -44,7 +44,15 @@ fn standing_phrases_vary_through_time_and_replay_from_the_manifest() {
         }
     }
     eprintln!("GESTURE_SAMPLE stroke_counts={counts:?} lead_hands={hands:?}");
-    assert!(counts.iter().all(|&n| n > 200) && hands.iter().all(|&n| n > 1500));
+    assert!(
+        counts.iter().enumerate().all(|(i, &n)| {
+            n > if i == StrokeKind::Sweep as usize {
+                100
+            } else {
+                200
+            }
+        }) && hands.iter().all(|&n| n > 1500)
+    );
     let mut cfg = policy();
     cfg.locomotion_fraction = 0.;
     cfg.prompt_sampling.gesture = 20.;
@@ -102,7 +110,7 @@ fn listener_selection_respects_sightlines_sections_heading_and_moving_people() {
     ];
     let listener = |scene: &IndoorManifest, action: Option<Action>| {
         let mut a = take(Action::Converse);
-        a.sample_gestures(97, &scene.humans[0], 160);
+        a.sample_gestures(97, &scene.humans[0], 160, 399);
         let mut takes = vec![a];
         if let Some(action) = action {
             let mut peer = take(action);
@@ -218,11 +226,15 @@ fn fitted_gestures_keep_both_soles_planted_and_lead_the_hand_with_the_head() {
             (Action::Converse, StrokeKind::Beat),
             (Action::Converse, StrokeKind::OfferPalm),
             (Action::Converse, StrokeKind::OpenHands),
+            (Action::Converse, StrokeKind::Sweep),
+            (Action::Converse, StrokeKind::Point),
+            (Action::Converse, StrokeKind::Measure),
+            (Action::Wave, StrokeKind::Greeting),
             (Action::Reach, StrokeKind::Reach),
         ] {
             let mut a = take(action);
             let target = j[4] + Vec3::new(-0.55, -0.14, -2.3);
-            let mut g = GestureSequence::sample(&a, seed, 160).unwrap();
+            let mut g = GestureSequence::sample(&a, seed, 160, 399).unwrap();
             g.listener = (action != Action::Reach).then_some(Listener {
                 actor_id: 3,
                 head_local_m: target,
@@ -236,7 +248,9 @@ fn fitted_gestures_keep_both_soles_planted_and_lead_the_hand_with_the_head() {
                 right_lead: true,
                 width: 0.62,
                 height: 0.62,
-                other_hand: if kind == StrokeKind::OpenHands {
+                wave_arc: None,
+                carry_into_next: 0.,
+                other_hand: if matches!(kind, StrokeKind::OpenHands | StrokeKind::Measure) {
                     0.88
                 } else {
                     0.15
@@ -244,6 +258,15 @@ fn fitted_gestures_keep_both_soles_planted_and_lead_the_hand_with_the_head() {
             }];
             a.gestures = Some(g);
             let clip = a.clip(120, &h, &body);
+            if kind == StrokeKind::Greeting {
+                let mut held = a.clone();
+                held.gestures.as_mut().unwrap().strokes[0].hold_fraction = 0.34;
+                let longer = held.clip(120, &h, &body);
+                // Same lift, later release of the right wrist, same rest.
+                assert_eq!(clip.0[40].joints, longer.0[40].joints);
+                assert!(longer.0[52].joints[11].y > clip.0[52].joints[11].y + 0.05);
+                assert_eq!(clip.0[60].joints, longer.0[60].joints);
+            }
             let rest = &clip.0[0];
             assert_eq!(rest.joints, clip.0.last().unwrap().joints);
             assert_eq!(rest.head, clip.0.last().unwrap().head);
@@ -278,8 +301,12 @@ fn fitted_gestures_keep_both_soles_planted_and_lead_the_hand_with_the_head() {
                     (peak.head * Vec3::NEG_Z).dot((target - peak.joints[4]).normalize()) > 0.985
                 );
             }
-            if kind == StrokeKind::OpenHands {
+            if matches!(kind, StrokeKind::OpenHands | StrokeKind::Measure) {
                 assert!(peak.joints[7].distance(rest.joints[7]) > 0.15);
+            }
+            if kind == StrokeKind::Measure {
+                let width = |i: usize| clip.0[i].joints[7].distance(clip.0[i].joints[11]);
+                assert!(width(46) > width(37) + 0.075);
             }
         }
     }
@@ -309,16 +336,18 @@ fn sampled_strokes_keep_hands_outside_the_face_and_avoid_joint_flips() {
             let mut a = take(action);
             a.lead = if seed % 2 == 0 { -1. } else { 1. };
             a.frequency_hz = if action == Action::Reach { 0.38 } else { 0.69 };
-            a.sample_gestures(339, &h, 160);
+            a.sample_gestures(339, &h, 160, 399);
             let clip = a.clip(160, &h, &body);
-            for pair in clip.0.windows(2) {
+            for (index, pair) in clip.0.windows(2).enumerate() {
                 let (older, f) = (&pair[0], &pair[1]);
                 max_head_step = max_head_step.max(older.head.angle_between(f.head));
                 for k in [5, 9] {
                     for joint in k..k + 3 {
                         let previous = older.bones[joint].to_scale_rotation_translation().1;
                         let next = f.bones[joint].to_scale_rotation_translation().1;
-                        max_arm_step = max_arm_step.max(previous.angle_between(next));
+                        let delta = previous.angle_between(next);
+                        assert!(delta < 0.90, "seed {seed} {action:?} frame {index} bone {joint} delta {delta}, stroke {:?}", a.gestures.as_ref().unwrap().at(index as f32/20.));
+                        max_arm_step = max_arm_step.max(delta);
                     }
                     let wrist = f.joints[k + 2];
                     let fingers = f.joints[k + 3] - wrist;
@@ -354,7 +383,7 @@ fn paired_standing_gesture_clip_cost() {
         for round in 0..40 {
             let old = take([Action::Converse, Action::Wave, Action::Reach][round % 3]);
             let mut current = old.clone();
-            current.sample_gestures(round as u64, &h, frames);
+            current.sample_gestures(round as u64, &h, frames, 399);
             let arms = [old, current];
             for index in [round % 2, 1 - round % 2] {
                 let start = Instant::now();

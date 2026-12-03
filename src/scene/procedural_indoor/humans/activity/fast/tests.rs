@@ -3,11 +3,15 @@ use crate::scene::procedural_indoor::layout::IndoorLayout;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
 mod cardio;
+mod encounters;
 mod gestures;
+mod hands;
 mod lowering;
+mod phrasing;
 mod qualification;
 mod stations;
 mod surface;
+mod transitions;
 mod walking;
 
 fn policy() -> HumanMotionConfig {
@@ -34,6 +38,7 @@ fn take(action: Action) -> Take {
         route: vec![],
         pickup: None,
         proposed: None,
+        swept_bounds: Vec::new(),
     }
 }
 
@@ -345,7 +350,7 @@ fn all_three_mat_flows_move_the_upper_body_over_fixed_foot_contacts() {
         MatFlow::TrunkTurn,
     ] {
         a.mat_flow = Some(flow);
-        let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
+        let clip = Clip::new(&a, h, &body);
         let rest = &clip.0[0];
         let middle = clip.at(0.5 * PI);
         for f in &clip.0 {
@@ -415,9 +420,11 @@ fn seeded_cast_covers_actions_and_stations_and_replays_without_rng_coupling() {
             for a in &room.supported_activities {
                 let role = match a.action {
                     SupportedAction::Seated { .. } => {
-                        *seated
-                            .entry(format!("{:?}", a.seated_gesture.unwrap()))
-                            .or_insert(0_u32) += 1;
+                        if let Some(gesture) = a.seated_gesture {
+                            *seated.entry(format!("{gesture:?}")).or_insert(0_u32) += 1;
+                        } else {
+                            assert!(a.seated_phrases.as_ref().is_some_and(SeatedPhrases::valid));
+                        }
                         "Seated"
                     }
                     SupportedAction::Pedal { .. } => "Cycle",

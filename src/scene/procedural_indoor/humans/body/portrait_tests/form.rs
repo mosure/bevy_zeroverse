@@ -99,8 +99,8 @@ fn free_fingers_curl_progressively_while_supported_palms_keep_their_fit() {
             contact
         );
         if !contact {
-            let rest = build_impl(&person, reference(), true, false).0;
-            let neutral = build_impl(&same, reference(), true, false).0;
+            let rest = build_impl(&person, reference(), true, None).0;
+            let neutral = build_impl(&same, reference(), true, None).0;
             assert_eq!(
                 rest.parts[&HumanSurface::Skin].positions,
                 neutral.parts[&HumanSurface::Skin].positions

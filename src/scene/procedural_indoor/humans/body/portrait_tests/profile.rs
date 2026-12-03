@@ -17,8 +17,8 @@ fn dressed_people_keep_their_poses_and_skin_bindings_through_profile_fitting() {
             .as_mut()
             .unwrap()
             .profile = None;
-        let a = build_impl(&legacy, reference(), true, true).0;
-        let b = build_impl(person, reference(), true, true).0;
+        let a = build_impl(&legacy, reference(), true, Some(ActivityRig::Body)).0;
+        let b = build_impl(person, reference(), true, Some(ActivityRig::Body)).0;
         assert_eq!(a.local_joints, b.local_joints);
         assert_eq!(a.local_head_rotation, b.local_head_rotation);
         for s in [

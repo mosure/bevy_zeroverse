@@ -14,9 +14,48 @@ pub struct WalkingForm {
     pub arm_swing_scale: f32,
     /// Centre-to-centre walking track as a fraction of stature.
     pub track_fraction: f32,
+    /// Pelvis, chest and arm carriage while following these foot plants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carriage: Option<WalkingCarriage>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WalkingCarriage {
+    pub hip_turn_rad: f32,
+    pub shoulder_turn_rad: f32,
+    /// Lateral weight transfer as a fraction of stature.
+    pub weight_shift: f32,
+    /// Relaxed through bent-elbow carriage, independent of step length.
+    pub elbow_flexion: f32,
+    /// Small signed difference between the left and right arm excursions.
+    pub arm_asymmetry: f32,
+    /// Response to landing, reversing an arm swing and rounding a corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<StrideResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footwork: Option<Footwork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<WalkingBalance>,
+    /// Shoulder excursion and elbow carriage of the unoccupied arms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_response: Option<PaceResponse>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StrideResponse {
+    /// Hip lowering during weight acceptance, as a fraction of stature.
+    pub loading_drop: f32,
+    /// Time constant of the passive arm swing.
+    pub arm_lag_seconds: f32,
+    /// Inward trunk tilt at one radian per second of turning.
+    pub turn_lean: f32,
+    /// Left and right tendency to carry a flexed arm near the waist between gestures.
+    #[serde(default)]
+    pub arm_hold: [f32; 2],
+}
+
 impl WalkingForm {
-    pub(in super::super) fn sample(brisk: bool, rng: &mut impl Rng) -> Self {
+    pub(in super::super) fn sample(brisk: bool, version: u32, rng: &mut impl Rng) -> Self {
         let drive = if brisk {
             rng.random_range(0.45..1.)
         } else {
@@ -30,6 +69,32 @@ impl WalkingForm {
             clearance_fraction: 0.025 + 0.019 * drive + rng.random_range(-0.005..0.005),
             track_fraction: rng.random_range(0.057..0.089),
             arm_swing_scale: 0.64 + 0.48 * drive + rng.random_range(-0.12..0.12),
+            carriage: (version >= 398).then(|| WalkingCarriage {
+                hip_turn_rad: rng.random_range(0.045..0.11) + 0.04 * drive,
+                shoulder_turn_rad: rng.random_range(0.05..0.13) + 0.045 * drive,
+                weight_shift: rng.random_range(0.009..0.021),
+                elbow_flexion: rng.random_range(0.04..0.83) + 0.16 * drive,
+                arm_asymmetry: rng.random_range(-0.21..0.21),
+                response: (version >= 399).then(|| StrideResponse {
+                    loading_drop: rng.random_range(0.005..0.023),
+                    arm_lag_seconds: rng.random_range(0.045..0.135),
+                    turn_lean: rng.random_range(0.035..0.105),
+                    arm_hold: {
+                        let mut hold = [0.; 2];
+                        if rng.random_bool(0.30) {
+                            let side = usize::from(rng.random_bool(0.50));
+                            hold[side] = rng.random_range(0.48..0.96);
+                            if rng.random_bool(0.16) {
+                                hold[1 - side] = rng.random_range(0.24..0.65);
+                            }
+                        }
+                        hold
+                    },
+                }),
+                footwork: (version >= 400).then(|| Footwork::sample(drive, rng)),
+                balance: (version >= 401).then(|| WalkingBalance::sample(rng)),
+                pace_response: (version >= 402).then(|| PaceResponse::sample(drive, rng)),
+            }),
         }
     }
     pub(in super::super) fn valid(self) -> bool {
@@ -40,6 +105,22 @@ impl WalkingForm {
             && (0.01..=0.06).contains(&self.clearance_fraction)
             && (0.04..=0.12).contains(&self.track_fraction)
             && (0.3..=1.4).contains(&self.arm_swing_scale)
+            && self.carriage.is_none_or(|c| {
+                (0.0..=0.18).contains(&c.hip_turn_rad)
+                    && (0.0..=0.20).contains(&c.shoulder_turn_rad)
+                    && (0.0..=0.028).contains(&c.weight_shift)
+                    && (0.0..=1.).contains(&c.elbow_flexion)
+                    && c.arm_asymmetry.abs() <= 0.25
+                    && c.footwork.is_none_or(Footwork::valid)
+                    && c.balance.is_none_or(WalkingBalance::valid)
+                    && c.pace_response.is_none_or(PaceResponse::valid)
+                    && c.response.is_none_or(|r| {
+                        (0.0..=0.026).contains(&r.loading_drop)
+                            && (0.035..=0.16).contains(&r.arm_lag_seconds)
+                            && (0.0..=0.12).contains(&r.turn_lean)
+                            && r.arm_hold.iter().all(|v| (0.0..=1.).contains(v))
+                    })
+            })
     }
 }
 #[derive(Clone, Copy)]
@@ -70,10 +151,13 @@ struct Bout {
     keys: std::ops::RangeInclusive<usize>,
     ramps: [f32; 2],
     plants: [Plant; 2],
+    transfer: balance::Transfer,
     steps: Vec<Step>,
 }
 pub(in super::super) struct Walk {
     form: WalkingForm,
+    // Amount of phase warp needed to reach the sampled lift apex.
+    lift_skew: f32,
     soles: [Sole; 2],
     bouts: Vec<Bout>,
     inverse: Quat,
@@ -137,7 +221,10 @@ impl Walk {
         body: &HumanAssembly,
     ) -> Self {
         let inverse = Quat::from_rotation_y(-h.yaw);
-        let soles = Sole::fit_pair(body);
+        let footwork = form.carriage.and_then(|c| c.footwork);
+        let shoe_yaws = footwork.map(|f| f.shoe_yaws(&body.local_joints));
+        let soles = Sole::fit_pair(body, shoe_yaws);
+        let shoe_turn = shoe_yaws.map(|v| v.map(Quat::from_rotation_y));
         let rest_width = |side: usize| body.local_joints[15 + 4 * side].x.abs().clamp(0.075, 0.155);
         let plant = |p: Vec2, y: f32, side: usize, width: f32| {
             let rotation = Quat::from_rotation_y(y - h.yaw);
@@ -145,7 +232,7 @@ impl Walk {
             Plant {
                 position: inverse * (Vec3::new(p.x, 0., p.y) - h.position.with_y(0.))
                     + rotation * (Vec3::X * lateral),
-                rotation,
+                rotation: shoe_turn.map_or(rotation, |q| rotation * q[side]),
             }
         };
         let all = &take.route;
@@ -175,6 +262,7 @@ impl Walk {
                 keys: first..=last,
                 ramps: [0.; 2],
                 plants: feet,
+                transfer: balance::Transfer::default(),
                 steps: Vec::new(),
             };
             if moving {
@@ -185,7 +273,14 @@ impl Walk {
                     ramp.min(all[first + 1].distance_m - origin),
                     ramp.min(all[last].distance_m - all[last - 1].distance_m),
                 ];
-                let count = ((total / take.step_m).ceil() as usize)
+                let count = (footwork.map_or_else(
+                    || (total / take.step_m).ceil(),
+                    |f| {
+                        let speed =
+                            total * crate::human_motion::POSE_HZ / (end_frame - start_frame) as f32;
+                        (total / f.step_length(speed, take.step_m, h.stature)).round()
+                    },
+                ) as usize)
                     .clamp(2, (end_frame - start_frame).max(2));
                 // Normalize after sampling so every bout lands precisely at
                 // its authored stop, including the final gathering step.
@@ -214,9 +309,10 @@ impl Walk {
                     let width = if k + 2 >= count {
                         rest_width(side)
                     } else {
+                        let heading = Quat::from_rotation_y(y - h.yaw);
                         let turn = feet[side]
                             .rotation
-                            .angle_between(Quat::from_rotation_y(y - h.yaw));
+                            .angle_between(shoe_turn.map_or(heading, |q| heading * q[side]));
                         0.5 * h.stature * form.track_fraction + 0.028 * turn.min(1.)
                     };
                     let landing = plant(p, y, side, width);
@@ -238,8 +334,28 @@ impl Walk {
             bouts.push(bout);
             first = last;
         }
-        // The original still pose may have staggered feet and bent knees.
-        // Fit a relaxed double-support height to these feet and leg lengths.
+        // Match the supporting shoe on both sides of a stop or departure.
+        if form.carriage.is_some_and(|c| c.balance.is_some()) {
+            for i in 0..bouts.len() {
+                if !bouts[i].steps.is_empty() {
+                    continue;
+                }
+                let strength =
+                    balance::Transfer::strength(bouts[i].end_frame - bouts[i].start_frame);
+                let stance = |s: &Step| if s.side == 0 { strength } else { -strength };
+                if i > 0 {
+                    let weight = bouts[i - 1].steps.last().map_or(0., stance);
+                    bouts[i].transfer.arrival = weight;
+                    bouts[i - 1].transfer.departure = weight;
+                }
+                if i + 1 < bouts.len() {
+                    let weight = bouts[i + 1].steps.first().map_or(0., stance);
+                    bouts[i].transfer.departure = weight;
+                    bouts[i + 1].transfer.arrival = weight;
+                }
+            }
+        }
+        // Fit a relaxed double-support height to this person's stagger and leg lengths.
         let j = &body.local_joints;
         let rest_pelvis_y = (0..2)
             .map(|i| {
@@ -264,6 +380,9 @@ impl Walk {
             chest_bind,
             rest_pelvis_y,
             form,
+            lift_skew: footwork.map_or(0., |f| {
+                (0.5 - f.lift_peak) / (f.lift_peak * (1. - f.lift_peak))
+            }),
             soles,
             bouts,
             inverse,
@@ -278,8 +397,23 @@ impl Walk {
             gaze_yaw: sightline(take, frame, yaw),
             feet: [(Vec3::ZERO, Quat::IDENTITY); 2],
             phase: 0.,
+            engagement: 0.,
             arm_swing: 0.,
             pause_gesture: 0.,
+            transfer: self
+                .form
+                .carriage
+                .and_then(|c| c.balance)
+                .map_or(Vec2::ZERO, |b| {
+                    let hz = crate::human_motion::POSE_HZ;
+                    bout.transfer.sample(
+                        b,
+                        bout.steps.is_empty(),
+                        (frame - bout.start_frame) as f32 / hz,
+                        (bout.end_frame - frame) as f32 / hz,
+                        take.phase,
+                    )
+                }),
         };
         if bout.steps.is_empty() {
             g.feet = std::array::from_fn(|i| bout.plants[i].foot(&self.soles[i], 0., 0.));
@@ -297,7 +431,15 @@ impl Walk {
         g.feet[1 - i] = step.feet[1 - i].foot(&self.soles[1 - i], 0., 0.);
         let support = self.form.contact_fraction;
         let swing = ((f - support) / (1. - 2. * support)).clamp(0., 1.);
-        let blend = smooth(swing);
+        let mut blend = smooth(swing);
+        let mut lift_phase = swing;
+        if let Some(f) = self.form.carriage.and_then(|c| c.footwork) {
+            // Fold the heel behind the knee before sending the foot forward.
+            // Both position and velocity still meet the planted contacts.
+            let lobe = swing * (1. - swing);
+            blend -= f.heel_recovery * 16. * lobe * lobe;
+            lift_phase += self.lift_skew * lobe;
+        }
         let plant = Plant {
             position: step.feet[i].position.lerp(step.landing.position, blend),
             rotation: step.feet[i].rotation.slerp(step.landing.rotation, blend),
@@ -311,14 +453,23 @@ impl Walk {
         } else {
             -toe + (toe + heel) * smooth(swing / 0.83)
         };
-        let lift =
-            (PI * swing).sin().powi(2) * h.stature * self.form.clearance_fraction * step.excursion;
+        let lift = (PI * lift_phase).sin().powi(2)
+            * h.stature
+            * self.form.clearance_fraction
+            * step.excursion;
         g.feet[i] = plant.foot(&self.soles[i], pitch, lift);
+        if let Some(carriage) = self.form.carriage {
+            // Pass around the stance ankle on the airborne part of the
+            // stride. The offset and its derivative vanish at both contacts.
+            let outward = [-1., 1.][i] * lift * (0.12 + 4. * carriage.weight_shift);
+            g.feet[i].0 += plant.rotation * (Vec3::X * outward);
+        }
         g.phase = (i as f32 + f) * PI;
         let envelope = (k as f32 + f).min((count - k) as f32 - f).clamp(0., 1.);
         let foot_lead = (g.yaw.inverse() * (g.feet[0].0 - g.feet[1].0)).z / take.step_m;
+        g.engagement = smooth(envelope);
         g.arm_swing = (0.72 * foot_lead.clamp(-1.15, 1.15) + 0.28 * g.phase.cos())
-            * smooth(envelope)
+            * g.engagement
             * self.form.arm_swing_scale;
         g
     }

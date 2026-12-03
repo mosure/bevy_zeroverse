@@ -73,8 +73,20 @@ fn glasses_and_irises_follow_fitted_eye_centres_in_static_and_motion_meshes() {
             .unwrap()
             .orbits = None;
         for moving in [false, true] {
-            let before = build_impl(&legacy, reference(), moving, moving).0;
-            let after = build_impl(&person, reference(), moving, moving).0;
+            let before = build_impl(
+                &legacy,
+                reference(),
+                moving,
+                moving.then_some(ActivityRig::Body),
+            )
+            .0;
+            let after = build_impl(
+                &person,
+                reference(),
+                moving,
+                moving.then_some(ActivityRig::Body),
+            )
+            .0;
             assert_eq!(after.local_joints, before.local_joints);
             assert_eq!(after.local_head_rotation, before.local_head_rotation);
             let lateral = after.local_head_rotation * Vec3::X;

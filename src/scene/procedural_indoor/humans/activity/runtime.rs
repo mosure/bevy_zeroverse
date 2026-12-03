@@ -39,6 +39,19 @@ impl SkinTransform {
     }
 }
 impl Participant {
+    #[cfg(test)]
+    pub(crate) fn fitted_clip(&self) -> &Clip {
+        &self.clip
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn hold_fingers_at_rest(&mut self) {
+        for frame in &mut self.clip.0 {
+            frame.fingers = [None, None];
+        }
+        self.last = f32::NAN;
+    }
+
     pub fn new(
         action: SupportedActivity,
         body: &mut HumanAssembly,
@@ -47,7 +60,7 @@ impl Participant {
         let clip = body
             .fast_clip
             .take()
-            .unwrap_or_else(|| Clip::new(&action, h, &body.local_joints, body.local_head_rotation));
+            .unwrap_or_else(|| Clip::new(&action, h, body));
         Self::from_clip(Some(action), body, clip)
     }
     pub(crate) fn from_clip(
@@ -140,8 +153,7 @@ fn apply(
             actor.clip.normalized(phase)
         };
         for &i in &actor.moving_palette {
-            actor.matrices[i] =
-                SkinTransform::from_matrix(actor.skin.palette[i].matrix(&frame.bones));
+            actor.matrices[i] = SkinTransform::from_matrix(actor.skin.palette[i].matrix(&frame));
         }
         let matrices = &actor.matrices;
         let mut whole = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));

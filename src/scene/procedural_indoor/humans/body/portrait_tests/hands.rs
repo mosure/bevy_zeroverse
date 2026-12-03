@@ -69,7 +69,7 @@ impl LapSurface {
 }
 
 fn minimum_gap(h: &IndoorHuman, moving: bool) -> (f32, usize) {
-    let body = build_impl(h, reference(), false, true).0;
+    let body = build_impl(h, reference(), false, Some(ActivityRig::Body)).0;
     let binding = body.activity_skin.as_ref().unwrap();
     let skin = &body.parts[&HumanSurface::Skin];
     let mut points: Vec<_> = skin
@@ -106,7 +106,7 @@ fn minimum_gap(h: &IndoorHuman, moving: bool) -> (f32, usize) {
     let count = if moving { 16 } else { 1 };
     for &gesture in gestures {
         a.seated_gesture = gesture;
-        let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
+        let clip = Clip::new(&a, h, &body);
         for i in 0..count {
             let f = clip.normalized(i as f32 / count as f32);
             assert_eq!(&f.joints[13..], &body.local_joints[13..]);
@@ -114,7 +114,7 @@ fn minimum_gap(h: &IndoorHuman, moving: bool) -> (f32, usize) {
                 travel = travel.max(f.joints[k].distance(body.local_joints[k]));
             }
             for &(p, b) in &points {
-                let q = b.matrix(&f.bones).transform_point3(p);
+                let q = b.matrix(&f).transform_point3(p);
                 if let Some(d) = lap.gap(q) {
                     low = low.min(d);
                     overlaps += 1;
@@ -314,7 +314,7 @@ fn parted_gathers_and_both_crown_banks_follow_the_moving_head() {
             .unwrap()
             .hair_program
             .fit_style(seed, style);
-        let body = build_impl(&h, reference(), false, true).0;
+        let body = build_impl(&h, reference(), false, Some(ActivityRig::Body)).0;
         let mut old = h.clone();
         old.appearance
             .as_mut()
@@ -340,7 +340,7 @@ fn parted_gathers_and_both_crown_banks_follow_the_moving_head() {
         assert_ne!(g.uvs, control.parts[&HumanSurface::Hair].uvs);
         let binding = body.activity_skin.as_ref().unwrap();
         let look = SupportedActivity::sample(&h, 1.).unwrap();
-        let clip = Clip::new(&look, &h, &body.local_joints, body.local_head_rotation);
+        let clip = Clip::new(&look, &h, &body);
         assert!(clip
             .0
             .iter()
@@ -349,7 +349,7 @@ fn parted_gathers_and_both_crown_banks_follow_the_moving_head() {
             for (i, &p) in g.positions[..crown].iter().enumerate().step_by(5) {
                 let p = Vec3::from_array(p);
                 let b = binding.palette[binding.parts[&HumanSurface::Hair][i] as usize];
-                let world = b.matrix(&f.bones).transform_point3(p);
+                let world = b.matrix(f).transform_point3(p);
                 assert!(world.distance(f.bones[4].transform_point3(p)) < 1e-5);
             }
         }

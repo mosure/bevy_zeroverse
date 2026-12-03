@@ -17,10 +17,11 @@ pub(super) struct Sole {
     pub(super) medial_width: f32,
 }
 impl Sole {
-    pub(super) fn fit_pair(body: &HumanAssembly) -> [Self; 2] {
+    pub(super) fn fit_pair(body: &HumanAssembly, shoe_yaws: Option<[f32; 2]>) -> [Self; 2] {
         let ankles = [body.local_joints[15], body.local_joints[19]];
         let mut points = [Vec::new(), Vec::new()];
         let mut medial = [0.0_f32; 2];
+        let yaw = shoe_yaws.map(|q| q.map(f32::sin_cos));
         if let Some(mesh) = body
             .parts
             .get(&HumanSurface::Sole)
@@ -30,7 +31,8 @@ impl Sole {
                 let p = Vec3::from_array(p);
                 let side = shoe_side(p, ankles);
                 let d = p - ankles[side];
-                medial[side] = medial[side].max(if side == 0 { d.x } else { -d.x });
+                let lateral = yaw.map_or(d.x, |a| a[side].1 * d.x + a[side].0 * d.z);
+                medial[side] = medial[side].max(if side == 0 { lateral } else { -lateral });
                 points[side].push(Vec2::new(d.z, d.y));
             }
         }

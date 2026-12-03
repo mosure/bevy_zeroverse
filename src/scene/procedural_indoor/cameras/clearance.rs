@@ -8,6 +8,81 @@ use std::sync::OnceLock;
 
 type Bounds = (Vec3, Vec3);
 
+/// The real near-clipping surface sets the minimum clearance around the eye.
+fn camera_radius(scene: &IndoorManifest, camera: &IndoorCamera) -> f32 {
+    CAMERA_CLEARANCE.max(if camera.fisheye.is_some() {
+        0.101
+    } else {
+        intrinsics::near_clearance(
+            camera.fov_degrees,
+            camera.aspect(scene.camera_aspect_ratio),
+            camera
+                .principal_point_offset
+                .unwrap_or(scene.camera_settings.principal_point_jitter),
+        )
+    })
+}
+
+const CURVE_STEPS: usize = 64;
+
+fn cubic_chord_error(p: &[Vec3; 4]) -> f32 {
+    // The linear approximation error on a subinterval is at most max|P''| h²/8.
+    let second = 6.0
+        * (p[0] - 2.0 * p[1] + p[2])
+            .length()
+            .max((p[1] - 2.0 * p[2] + p[3]).length());
+    second / (8.0 * CURVE_STEPS as f32 * CURVE_STEPS as f32)
+}
+
+/// An explicit or already-admitted rig only needs to clear newly fitted travel.
+/// Its authored aim, principal room and minimum subject distance are independent.
+pub(super) fn clears_fitted_motion(
+    scene: &IndoorManifest,
+    camera: &IndoorCamera,
+    moving: &[Bounds],
+) -> bool {
+    let delta = camera.end - camera.start;
+    if let Some(mount) = &camera.ceiling_mount {
+        // The calibrated near surface and rigid mounting body translate along the rail.
+        return [mount.bounds(), super::ceiling::near_bounds(scene, camera)]
+            .into_iter()
+            .all(|(lo, hi)| {
+                moving
+                    .iter()
+                    .all(|&(a, b)| !segment_hits_box(Vec3::ZERO, delta, a - hi, b - lo))
+            });
+    }
+    let mut path = camera.runtime_trajectory();
+    let radius = camera_radius(scene, camera);
+    let error = match &path {
+        TrajectorySampler::CubicBezier { positions, .. } => cubic_chord_error(positions),
+        _ => 0.,
+    };
+    let pad = Vec3::splat(radius + error);
+    let mut nearby = CurveObstacles::default();
+    let mut clear = |a: Vec3, b: Vec3| {
+        nearby
+            .near(moving, a, b, b, pad)
+            .iter()
+            .all(|&(lo, hi)| !segment_hits_box(a, b, lo - pad, hi + pad))
+    };
+    match &path {
+        TrajectorySampler::WaypointPath { positions, .. } => {
+            positions.windows(2).all(|p| clear(p[0], p[1]))
+        }
+        TrajectorySampler::CubicBezier { .. } => {
+            let mut previous = camera.start;
+            (1..=CURVE_STEPS).all(|i| {
+                let next = path.sample(i as f32 / CURVE_STEPS as f32).translation;
+                let ok = clear(previous, next);
+                previous = next;
+                ok
+            })
+        }
+        _ => clear(camera.start, camera.end),
+    }
+}
+
 /// Reuse nearby reservations for consecutive chords. The actual forward ray
 /// and previous/current poses determine each query, including on a banked or
 /// reversed path. The final collision test is identical for every candidate.
@@ -64,6 +139,7 @@ fn fixture_drop(scene: &IndoorManifest) -> f32 {
 #[derive(Default)]
 pub(in crate::scene::procedural_indoor) struct Clearance {
     obstacles: OnceLock<Vec<Bounds>>,
+    motion: OnceLock<Vec<Bounds>>,
 }
 
 impl Clearance {
@@ -74,6 +150,14 @@ impl Clearance {
             obstacles.extend(scene.humans.iter().map(|h| h.bounds()));
             obstacles
         })
+    }
+
+    fn moving_bounds(&self, scene: &IndoorManifest) -> &[Bounds] {
+        if !scene.fits_world_before_rig() {
+            return &[];
+        }
+        self.motion
+            .get_or_init(|| scene.motion_reservations().collect())
     }
 
     pub(in crate::scene::procedural_indoor) fn point_clear(
@@ -99,6 +183,7 @@ impl Clearance {
         !self
             .bounds(scene)
             .iter()
+            .chain(self.moving_bounds(scene))
             .any(|&(lo, hi)| p.cmpge(lo - pad).all() && p.cmple(hi + pad).all())
     }
 
@@ -118,6 +203,7 @@ impl Clearance {
             && !self
                 .bounds(scene)
                 .iter()
+                .chain(self.moving_bounds(scene))
                 .any(|&(lo, hi)| segment_hits_box(start, end, lo - pad, hi + pad))
     }
 
@@ -147,19 +233,7 @@ impl Clearance {
         if camera.ceiling_mount.is_some() {
             return super::ceiling::mount_clear(scene, camera);
         }
-        // Fisheye clips radially at 10 cm. Its independent pinhole FOV draw is
-        // not its projection, and must not inflate the swept lens volume.
-        let clearance = CAMERA_CLEARANCE.max(if camera.fisheye.is_some() {
-            0.101
-        } else {
-            intrinsics::near_clearance(
-                camera.fov_degrees,
-                camera.aspect(scene.camera_aspect_ratio),
-                camera
-                    .principal_point_offset
-                    .unwrap_or(scene.camera_settings.principal_point_jitter),
-            )
-        });
+        let clearance = camera_radius(scene, camera);
         if !clearance.is_finite() {
             return false;
         }
@@ -167,13 +241,7 @@ impl Clearance {
         let endpoints = [camera.start, camera.end];
         let (control, error): (&[Vec3], f32) =
             if let TrajectorySampler::CubicBezier { positions, .. } = &runtime {
-                // The linear interpolation error on a subinterval is <= max|P''| h²/8.
-                // Inflate each swept chord by that bound, not just sampled positions.
-                let second = 6.0
-                    * (positions[0] - 2.0 * positions[1] + positions[2])
-                        .length()
-                        .max((positions[1] - 2.0 * positions[2] + positions[3]).length());
-                (positions, second / (8.0 * 64.0 * 64.0))
+                (positions, cubic_chord_error(positions))
             } else if let TrajectorySampler::WaypointPath { positions, .. } = &runtime {
                 if positions.len() < 2 {
                     return false;
@@ -195,6 +263,7 @@ impl Clearance {
             return false;
         }
         let obstacles = self.bounds(scene);
+        let moving = self.moving_bounds(scene);
         let pad = Vec3::splat(clearance + error);
         // Check every routed segment at the actual lens clearance; a temporal
         // sample grid can straddle a short corner and miss the original route.
@@ -206,6 +275,7 @@ impl Clearance {
                     .is_some_and(|e| !e.segment_clear(scene.room_size, p[0], p[1], clearance))
                     || obstacles
                         .iter()
+                        .chain(moving)
                         .any(|(lo, hi)| segment_hits_box(p[0], p[1], *lo - pad, *hi + pad))
             })
         {
@@ -234,18 +304,19 @@ impl Clearance {
         {
             return false;
         }
+        let mut moving_nearby = CurveObstacles::default();
         let mut nearby = CurveObstacles::default();
         // The static sampler returns its cached pose at every time.
         let last = if matches!(runtime, TrajectorySampler::Static { .. }) {
             0
         } else {
-            64
+            CURVE_STEPS
         };
         for i in 0..=last {
             let pose = if i == 0 {
                 first
             } else {
-                runtime.sample(i as f32 / 64.0)
+                runtime.sample(i as f32 / CURVE_STEPS as f32)
             };
             let ahead = pose.translation + pose.rotation * Vec3::NEG_Z;
             if pose.translation.y
@@ -266,6 +337,13 @@ impl Clearance {
                     gravity_up.x.abs() > max_slope * gravity_up.y + 1e-5
                 })
                 || pose.translation.distance(camera.target) < 1.5
+                || (!moving.is_empty()
+                    && moving_nearby
+                        .near(moving, previous, pose.translation, pose.translation, pad)
+                        .iter()
+                        .any(|&(lo, hi)| {
+                            segment_hits_box(previous, pose.translation, lo - pad, hi + pad)
+                        }))
                 || (if last == 0 {
                     obstacles
                 } else {

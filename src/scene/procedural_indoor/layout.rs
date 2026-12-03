@@ -436,6 +436,9 @@ pub struct IndoorManifest {
     /// Seeded procedural takes and their realized routes. Absent for static and ARDY scenes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_human_motion: Option<super::humans::activity::fast::FastHumanMotion>,
+    /// World-space bounds of model-driven actors. Route guides are replaced by fitted skin sweeps after inference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_motion_space: Option<Vec<crate::human_motion::planning::ModelMotionSpace>>,
     #[serde(default)]
     pub camera_diagnostics: super::cameras::diagnostics::CameraSamplingDiagnostics,
     #[serde(default)]
@@ -670,6 +673,7 @@ impl IndoorManifest {
             indoor_motion: None,
             supported_activities: vec![],
             fast_human_motion: None,
+            model_motion_space: None,
             camera_diagnostics: default(),
             assembly_diagnostics: default(),
             appearance: None,

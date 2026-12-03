@@ -62,7 +62,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
     let sources = mesh
         .fitted_surfaces
         .as_ref()
-        .map(|_| super::super::body::activity_bindings());
+        .map(|_| super::super::body::activity_bindings(mesh.hand_rig.is_some()));
     let project = |xy: Vec2, max_distance_sq: f32| -> Option<ClothPoint> {
         let (x, y) = cell(xy);
         let mut best = None;

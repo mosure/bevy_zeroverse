@@ -51,7 +51,7 @@ fn shared_ring(
         for &(p, i, j) in &pairs {
             let map = |i: u16| {
                 binding.palette[i as usize]
-                    .matrix(&frame.bones)
+                    .matrix(&frame)
                     .transform_point3(p)
             };
             let q = map(i);
@@ -97,7 +97,7 @@ fn worn_shorts_and_socks_share_skin_and_motion_across_their_actual_cuts() {
                 let Some(activity) = SupportedActivity::sample(h, 1.) else {
                     continue;
                 };
-                let body = build_impl(h, reference(), false, true).0;
+                let body = build_impl(h, reference(), false, Some(ActivityRig::Body)).0;
                 let mut bare = h.clone();
                 bare.appearance
                     .as_mut()
@@ -107,7 +107,7 @@ fn worn_shorts_and_socks_share_skin_and_motion_across_their_actual_cuts() {
                     .as_mut()
                     .unwrap()
                     .socks = None;
-                let bare = build_impl(&bare, reference(), false, true).0;
+                let bare = build_impl(&bare, reference(), false, Some(ActivityRig::Body)).0;
                 assert!(!bare.parts.contains_key(&HumanSurface::Socks));
                 assert_eq!(bare.local_joints, body.local_joints);
                 for s in [HumanSurface::Shoes, HumanSurface::Sole, HumanSurface::Eye] {
@@ -122,7 +122,7 @@ fn worn_shorts_and_socks_share_skin_and_motion_across_their_actual_cuts() {
                     "overlapping or missing skin, relative area {relative}"
                 );
                 max_area_error = max_area_error.max(relative);
-                let clip = Clip::new(&activity, h, &body.local_joints, body.local_head_rotation);
+                let clip = Clip::new(&activity, h, &body);
                 let (sock, movement) =
                     shared_ring(&body, HumanSurface::Socks, HumanSurface::Skin, &clip);
                 let (hem, _) =

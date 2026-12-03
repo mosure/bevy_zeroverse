@@ -123,19 +123,24 @@ fn supported_people_move_in_rgb_and_registered_pose_steps() {
         .iter()
         .position(|&i| i == h.id as i64)
         .unwrap();
-    let body = build_human(h);
-    let clip = Clip::new(a, h, &body.local_joints, body.local_head_rotation);
+    let body = crate::scene::procedural_indoor::humans::body::build_for_scene(&scene, h);
+    let clip = Clip::new(a, h, &body);
     if scene.fast_human_motion.is_some() {
-        let first = clip.at(a.phase(0.));
         assert!(a.start_cycle > 0.);
-        assert!(
-            first.head.angle_between(body.local_head_rotation) > 0.005
-                || first
+        let active = |frame: &pose::Frame| {
+            frame.head.angle_between(body.local_head_rotation) > 0.005
+                || frame
                     .joints
                     .iter()
                     .zip(&body.local_joints)
                     .any(|(p, rest)| p.distance(*rest) > 0.001)
-        );
+        };
+        if a.seated_phrases.is_some() {
+            // The first exposure can land in a genuine conversational pause.
+            assert!(clip.0.iter().any(active));
+        } else {
+            assert!(active(&clip.at(a.phase(0.))));
+        }
     }
     let root = Transform::from_rotation(Quat::from_rotation_y(scene.world_yaw));
     assert_eq!(sample.human_pose_steps.len(), 4);

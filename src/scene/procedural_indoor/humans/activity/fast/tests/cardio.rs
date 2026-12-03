@@ -101,7 +101,7 @@ fn cardio_preserves_installed_contacts_and_couples_arms_to_the_fitted_stride() {
                 if let SupportedAction::Pedal { rocking_angle } = a.action {
                     strokes[usize::from(rocking_angle != 0.)] += 1;
                 }
-                let control = Clip::new(&a, h, rest, body.local_head_rotation);
+                let control = Clip::new(&a, h, &body);
                 let mut max_shoulder = 0.0_f32;
                 let mut max_hand = 0.0_f32;
                 for (effort, attention) in [
@@ -110,7 +110,7 @@ fn cardio_preserves_installed_contacts_and_couples_arms_to_the_fitted_stride() {
                     (0.95, CardioAttention::LookDown),
                 ] {
                     a.cardio_form = Some(CardioForm { effort, attention });
-                    let clip = Clip::new(&a, h, rest, body.local_head_rotation);
+                    let clip = Clip::new(&a, h, &body);
                     assert_eq!(clip.0[0].joints, clip.0.last().unwrap().joints);
                     assert_eq!(clip.0[0].bones, clip.0.last().unwrap().bones);
                     let initial = clip.0[0].head * body.local_head_rotation.inverse();

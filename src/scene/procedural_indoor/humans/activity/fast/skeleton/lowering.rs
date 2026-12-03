@@ -326,6 +326,7 @@ impl Stance {
         let torso = around(turn, j[0], root);
         let mut f = Frame {
             joints: *j,
+            fingers: Default::default(),
             bones: [Mat4::IDENTITY; 21],
             head: turn * self.rest_head,
         };

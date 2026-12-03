@@ -27,6 +27,7 @@ fn prepared() -> PreparedActor {
     .into_iter()
     .collect();
     PreparedActor {
+        motion_space: None,
         plan: MotionPlan {
             actor_id: 1,
             behavior: "stand".into(),

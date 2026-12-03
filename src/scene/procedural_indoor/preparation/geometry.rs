@@ -162,3 +162,55 @@ impl SceneGeometry {
         }
     }
 }
+
+/// Geometry and fitted motion are shared by camera clearance, transport and rendering.
+pub(super) struct FittedRoom {
+    pub started: bevy::platform::time::Instant,
+    pub geometry: SceneGeometry,
+    pub geometry_jobs: timings::GeometryJobs,
+    pub geometry_seconds: f64,
+    pub motion_seconds: f64,
+}
+impl FittedRoom {
+    pub async fn build(
+        manifest: &mut IndoorManifest,
+        moving_humans: &[usize],
+    ) -> Result<Self, String> {
+        let started = bevy::platform::time::Instant::now();
+        if let Some(fast) = &manifest.fast_human_motion {
+            fast.validate(manifest)?;
+        }
+        if manifest.fast_human_motion.is_none()
+            && manifest.supported_activities.is_empty()
+            && manifest.indoor_motion.is_some()
+        {
+            humans::activity::select(manifest, moving_humans, None);
+        }
+        let (mut geometry, geometry_jobs) = SceneGeometry::build(manifest).await;
+        let geometry_seconds = started.elapsed().as_secs_f64();
+        let motion_seconds = if manifest.indoor_motion.is_some()
+            || !manifest.supported_activities.is_empty()
+            || manifest
+                .fast_human_motion
+                .as_ref()
+                .is_some_and(|f| !f.actors.is_empty())
+        {
+            let started = bevy::platform::time::Instant::now();
+            if manifest.fits_world_before_rig() {
+                super::super::motion::prepare_world(manifest, &mut geometry);
+            } else {
+                super::super::motion::prepare(manifest, &mut geometry);
+            }
+            started.elapsed().as_secs_f64()
+        } else {
+            0.
+        };
+        Ok(Self {
+            started,
+            geometry,
+            geometry_jobs,
+            geometry_seconds,
+            motion_seconds,
+        })
+    }
+}

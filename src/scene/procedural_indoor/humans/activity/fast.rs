@@ -7,15 +7,21 @@ use crate::human_motion::{
 use rand::seq::SliceRandom;
 
 mod gait;
-pub use gait::WalkingForm;
+pub use gait::{
+    Footwork, PaceResponse, StrideResponse, WalkingBalance, WalkingCarriage, WalkingForm,
+};
 mod gesture;
 pub(crate) use gesture::Audience;
-pub use gesture::{GestureSequence, Listener, Stroke, StrokeKind};
+pub use gesture::{
+    GestureSequence, Listener, PassingGreeting, Stroke, StrokeKind, WaveArc, WaveRhythm,
+};
 mod lowering;
 pub use lowering::{FloorMotion, Lowering};
 pub(crate) mod pickup;
 pub use pickup::Pickup;
+mod seated;
 mod skeleton;
+pub use seated::SeatedPhrases;
 #[cfg(test)]
 mod tests;
 
@@ -57,7 +63,7 @@ pub struct Take {
     /// Fitted heel/toe contact and stride timing for a routed walker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walking_form: Option<WalkingForm>,
-    /// Independently timed standing gestures, optionally directed at a nearby person.
+    /// Timed upper-body gestures. A stationary actor may have a nearby listener.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gestures: Option<GestureSequence>,
     /// Ground-referenced bends and one-handed reaches on a fixed stance.
@@ -70,6 +76,10 @@ pub struct Take {
     /// First proposed behavior when clearance required a different action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed: Option<Action>,
+    /// Continuous scene-local skin and carried-prop bounds from admission. Walking
+    /// uses short sections so a bend in the route leaves the inside corner free.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swept_bounds: Vec<(Vec3, Vec3)>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FastHumanMotion {
@@ -312,6 +322,31 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
                     support.seated_gesture = Some(SeatedGesture::sample(h.pose, &mut rng));
                 }
             }
+            if scene.generator_version >= 401
+                && matches!(support.action, SupportedAction::Seated { .. })
+            {
+                let mut speech_rng = stream(
+                    h.seed ^ scene.seed.rotate_left(31),
+                    u64::from_le_bytes(*b"SeatTalk"),
+                );
+                if let Some(mut speech) = SeatedPhrases::sample(
+                    h,
+                    &support,
+                    hz,
+                    policy.prompt_sampling.gesture,
+                    &mut speech_rng,
+                ) {
+                    if scene.generator_version >= 402 {
+                        gesture::vary_waves(
+                            &mut speech.strokes,
+                            h.seed ^ scene.seed.rotate_left(31),
+                        );
+                    }
+                    support.cycles = seconds / speech.period_s;
+                    support.seated_gesture = None;
+                    support.seated_phrases = Some(speech);
+                }
+            }
             if scene.generator_version >= 373
                 && matches!(
                     support.action,
@@ -394,10 +429,11 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
                     h.seed ^ scene.seed.rotate_left(31),
                     u64::from_le_bytes(*b"WalkForm"),
                 );
-                WalkingForm::sample(energetic, &mut form_rng)
+                WalkingForm::sample(energetic, scene.generator_version, &mut form_rng)
             }),
             pickup,
             proposed: None,
+            swept_bounds: Vec::new(),
             action,
             route,
             amplitude: rng.random_range(0.63..1.0),
@@ -422,7 +458,13 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
             },
         };
         if scene.generator_version >= 376 {
-            take.sample_gestures(scene.seed, h, policy.frames);
+            let expressive = scene.generator_version >= 398;
+            let walk_gesture = action == Action::Walk
+                && expressive
+                && gesture::walking_gestures(scene.seed, h, w.gesture, w.locomotion);
+            if action != Action::Walk || walk_gesture {
+                take.sample_gestures(scene.seed, h, policy.frames, scene.generator_version);
+            }
         }
         if scene.generator_version >= 377 {
             take.sample_floor_motion(scene.seed, h, policy.frames);
@@ -452,13 +494,24 @@ impl Take {
         self.floor_motion = FloorMotion::sample(self, scene_seed ^ h.seed.rotate_left(31), frames);
     }
 
-    pub(crate) fn sample_gestures(&mut self, scene_seed: u64, h: &IndoorHuman, frames: usize) {
-        self.gestures = GestureSequence::sample(self, scene_seed ^ h.seed.rotate_left(31), frames);
+    pub(crate) fn sample_gestures(
+        &mut self,
+        scene_seed: u64,
+        h: &IndoorHuman,
+        frames: usize,
+        version: u32,
+    ) {
+        self.gestures =
+            GestureSequence::sample(self, scene_seed ^ h.seed.rotate_left(31), frames, version);
     }
 
     pub(crate) fn clip(&self, frames: usize, h: &IndoorHuman, body: &HumanAssembly) -> Clip {
         let rig = skeleton::Rig::fit(body);
-        if let Some(gestures) = &self.gestures {
+        if let Some(gestures) = self
+            .gestures
+            .as_ref()
+            .filter(|_| self.action != Action::Walk)
+        {
             return rig.gesture_clip(self, gestures, frames, h.stature);
         }
         if let Some(motion) = &self.floor_motion {
@@ -469,6 +522,9 @@ impl Take {
         let walk = self
             .walking_form
             .map(|form| gait::Walk::fit(self, form, h, body));
+        if let (Some(walk), Some(carriage)) = (&walk, self.walking_form.and_then(|f| f.carriage)) {
+            return rig.walk_clip(self, walk, carriage, h, frames);
+        }
         let holds = if self.action == Action::Walk && walk.is_none() {
             gait::hold_ends(&self.route)
         } else {

@@ -187,6 +187,7 @@ pub struct PreparedActor {
     pub inverse_bind: Vec<Mat4>,
     pub frames: Vec<MotionFrame>,
     pub clip: MotionClip,
+    pub(super) motion_space: Option<planning::ModelMotionSpace>,
 }
 
 pub fn prepare(
@@ -269,9 +270,11 @@ pub fn prepare(
             .map(|(i, &p)| blend(&matrices, rest.indices[i], rest.weights[i]).transform_point3(p))
             .collect()
     };
+    let world_first = scene.fits_world_before_rig();
     let mut cameras: Vec<_> = scene
         .cameras
         .iter()
+        .filter(|_| !world_first)
         .map(|c| c.runtime_trajectory())
         .collect();
     let mut posture = validation::WalkingPosture::default();
@@ -483,9 +486,17 @@ pub fn prepare(
             .bounds(&frame.bones)
             .ok_or("motion actor has no render vertices")?;
     }
-    if let Some(motion) = &scene.indoor_motion {
-        super::temporal::validate(&frames, &rig, &motion.reservations().collect::<Vec<_>>())?;
-    }
+    let reservations: Vec<_> = scene
+        .indoor_motion
+        .iter()
+        .flat_map(|m| m.reservations())
+        .collect();
+    let motion_space = super::temporal::validate(
+        &frames,
+        &rig,
+        &reservations,
+        world_first.then_some(person.id),
+    )?;
     // RestSkin is the dressed Anny surface, not its collars, hair, eyewear and
     // seam additions. Test the actual render vertices whenever their expanded
     // bounds could touch an obstacle, support or envelope. This runs only during
@@ -563,6 +574,7 @@ pub fn prepare(
         }
     }
     Ok(PreparedActor {
+        motion_space,
         rig: Arc::new(rig),
         plan,
         parts,

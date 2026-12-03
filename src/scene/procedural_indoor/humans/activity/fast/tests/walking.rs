@@ -2,10 +2,14 @@ use super::*;
 use crate::scene::procedural_indoor::humans::activity::binding::shoe_side;
 
 pub(super) fn walk(h: &IndoorHuman, seed: u64) -> Take {
+    walk_version(h, seed, 399)
+}
+
+pub(super) fn walk_version(h: &IndoorHuman, seed: u64, version: u32) -> Take {
     let mut t = take(Action::Walk);
     let mut r = stream(seed, 23);
     t.phase = r.random_range(0.0..TAU);
-    t.walking_form = Some(WalkingForm::sample(seed.is_multiple_of(2), &mut r));
+    t.walking_form = Some(WalkingForm::sample(seed.is_multiple_of(2), version, &mut r));
     t.lead = if seed.is_multiple_of(2) { -1. } else { 1. };
     // Two walking bouts, including a turn, with initial, intermediate and final holds.
     let mut previous = Vec2::ZERO;
@@ -39,6 +43,20 @@ pub(super) fn walk(h: &IndoorHuman, seed: u64) -> Take {
 
 #[test]
 fn fitted_shoes_roll_without_slipping_or_sinking_through_turns_and_holds() {
+    check_fitted_contacts(399);
+}
+
+#[test]
+fn personalized_steps_keep_fitted_shoes_planted_through_turns_and_holds() {
+    check_fitted_contacts(400);
+}
+
+#[test]
+fn current_gait_keeps_fitted_shoes_planted_through_turns_and_holds() {
+    check_fitted_contacts(crate::scene::procedural_indoor::layout::GENERATOR_VERSION);
+}
+
+fn check_fitted_contacts(version: u32) {
     let mut penetration = 0.0_f32;
     let mut highest_support = 0.0_f32;
     let mut slip = 0.0_f32;
@@ -58,7 +76,7 @@ fn fitted_shoes_roll_without_slipping_or_sinking_through_turns_and_holds() {
             false,
         );
         let body = build_human(&h);
-        let a = walk(&h, seed);
+        let a = walk_version(&h, seed, version);
         let clip = a.clip(180, &h, &body);
         let mut previous_recipe = a.clone();
         previous_recipe.walking_form = None;
@@ -156,7 +174,7 @@ fn fitted_shoes_roll_without_slipping_or_sinking_through_turns_and_holds() {
             at.bones
         );
     }
-    eprintln!("SHOES bodies=8 samples=2872 worst_penetration_m={penetration:.7} highest_support_m={highest_support:.7} contact_slip_m={slip:.7} contact_pairs={contacts} min_knee_deg={min_knee_deg:.2} min_peak_toe_heel_deg={:?} peak_clearance_m={clearance:?}",pitch_range.map(f32::to_degrees));
+    eprintln!("SHOES version={version} bodies=8 samples=2872 worst_penetration_m={penetration:.7} highest_support_m={highest_support:.7} contact_slip_m={slip:.7} contact_pairs={contacts} min_knee_deg={min_knee_deg:.2} min_peak_toe_heel_deg={:?} peak_clearance_m={clearance:?}",pitch_range.map(f32::to_degrees));
     assert!(penetration < 0.0002 && highest_support < 0.0007);
     assert!(slip < 0.001 && contacts > 1800);
     assert!(pitch_range[0] > 0.14 && pitch_range[1] > 0.055);
@@ -173,19 +191,100 @@ fn fitted_shoes_roll_without_slipping_or_sinking_through_turns_and_holds() {
 }
 
 #[test]
+fn accepting_weight_delays_arm_reversal_without_changing_shoe_contacts() {
+    let mut dips = Vec::new();
+    let mut lags = Vec::new();
+    let mut sole_error = 0.0_f32;
+    for seed in [5, 22, 81, 106, 241, 422, 773, 1950] {
+        let h = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingWalking,
+            None,
+            false,
+        );
+        let body = build_human(&h);
+        let a = walk(&h, seed);
+        let mut old = a.clone();
+        let carriage = old
+            .walking_form
+            .as_mut()
+            .unwrap()
+            .carriage
+            .as_mut()
+            .unwrap();
+        carriage.response = None;
+        let baseline = old.clip(180, &h, &body);
+        let current = a.clip(180, &h, &body);
+        let mut dip = 0.0_f32;
+        for (f, orig) in current.0.iter().zip(&baseline.0) {
+            dip = dip.max(orig.joints[0].y - f.joints[0].y);
+            for foot in [15, 16, 19, 20] {
+                sole_error = sole_error.max(f.joints[foot].distance(orig.joints[foot]));
+            }
+        }
+        assert!((0.004..0.055).contains(&dip), "dip {dip}");
+        dips.push(dip);
+        // On the first straight, measure time shift independently of amplitude
+        // using normalized cross-correlation of the shoulder-relative hand.
+        let swing = |clip: &Clip, i: usize| clip.0[i].joints[11].z - clip.0[i].joints[9].z;
+        let similarity = |lag: usize| {
+            let samples = 18..60;
+            let n = samples.len() as f32;
+            let mx = samples.clone().map(|i| swing(&baseline, i)).sum::<f32>() / n;
+            let my = samples
+                .clone()
+                .map(|i| swing(&current, i + lag))
+                .sum::<f32>()
+                / n;
+            let (mut xx, mut xy, mut yy) = (0., 0., 0.);
+            for i in samples {
+                let x = swing(&baseline, i) - mx;
+                let y = swing(&current, i + lag) - my;
+                xx += x * x;
+                xy += x * y;
+                yy += y * y;
+            }
+            xy / (xx * yy).sqrt()
+        };
+        let lag = (0..=4)
+            .max_by(|a, b| similarity(*a).total_cmp(&similarity(*b)))
+            .unwrap();
+        lags.push(lag);
+        for frame in [0, 8, 179] {
+            assert!(current.0[frame].joints[0].distance(baseline.0[frame].joints[0]) < 1e-5);
+        }
+    }
+    assert!(sole_error < 0.00025, "shoe displacement {sole_error}");
+    assert!(
+        lags.iter().filter(|&&v| (1..=3).contains(&v)).count() >= 6,
+        "lags {lags:?}"
+    );
+    eprintln!("GAIT matched_walkers=8 peak_loading_m={dips:?} measured_arm_delay_20hz_frames={lags:?} max_shoe_delta_m={sole_error:.7}");
+}
+
+#[test]
 fn gait_distribution_replays_and_responds_to_effort() {
     let mut calm = [0.; 3];
     let mut brisk = [0.; 3];
+    let mut holds = [0; 4];
     let mut widths = std::collections::HashSet::new();
     for seed in 0..256 {
         for (energetic, sum) in [(false, &mut calm), (true, &mut brisk)] {
-            let a = WalkingForm::sample(energetic, &mut stream(seed, 11));
+            let a = WalkingForm::sample(energetic, 399, &mut stream(seed, 11));
             assert!(a.valid());
-            assert_eq!(a, WalkingForm::sample(energetic, &mut stream(seed, 11)));
+            assert_eq!(
+                a,
+                WalkingForm::sample(energetic, 399, &mut stream(seed, 11))
+            );
             sum[0] += a.toe_off_rad;
             sum[1] += a.clearance_fraction;
             sum[2] += a.contact_fraction;
             widths.insert((a.track_fraction * 1000.).round() as i32);
+            let hold = a.carriage.unwrap().response.unwrap().arm_hold;
+            holds[usize::from(hold[0] > 0.) + 2 * usize::from(hold[1] > 0.)] += 1;
         }
     }
     assert!(
@@ -194,6 +293,8 @@ fn gait_distribution_replays_and_responds_to_effort() {
             && brisk[1] > 1.13 * calm[1]
             && brisk[2] < 0.92 * calm[2]
     );
+    assert!(holds[0] > 300 && holds[1] > 40 && holds[2] > 40 && holds[3] > 10);
+    eprintln!("ARM_CARRIAGE none_left_right_both={holds:?}");
     eprintln!(
         "FORM mean calm/brisk toe-off rad, clearance/stature and contact fraction: {:?} {:?}",
         calm.map(|x| x / 256.),
@@ -226,6 +327,9 @@ fn current_and_archived_walks_share_the_room_route_and_use_their_own_recipes() {
             .contains_key("walking_form"));
         let mut stripped = now.clone();
         stripped.walking_form = None;
+        if stripped.action == Action::Walk {
+            stripped.gestures = None;
+        }
         assert_eq!(&stripped, previous);
     }
     let i = current
@@ -271,6 +375,9 @@ fn steps_vary_at_a_steady_route_speed_and_gather_smoothly_at_stops() {
     let mut previous_phase = 0.;
     let mut extreme = 0;
     let clip = take.clip(360, &h, &body);
+    // A carried forearm can rest ahead of the opposite one. Measure swing
+    // around this walker's resting carriage at each stride reversal.
+    let rest_separation = clip.0[0].joints[7].z - clip.0[0].joints[11].z;
     for (i, f) in clip.0.iter().enumerate() {
         let g = program.sample(&take, &h, i);
         if i == 21 || i == 339 {
@@ -282,7 +389,7 @@ fn steps_vary_at_a_steady_route_speed_and_gather_smoothly_at_stops() {
             }
             let feet = f.joints[15].z - f.joints[19].z;
             if feet.abs() > 0.36 {
-                let wrists = f.joints[7].z - f.joints[11].z;
+                let wrists = f.joints[7].z - f.joints[11].z - rest_separation;
                 assert!(
                     feet * wrists < 0.,
                     "frame {i} foot separation {feet}, wrist separation {wrists}"
@@ -303,4 +410,202 @@ fn steps_vary_at_a_steady_route_speed_and_gather_smoothly_at_stops() {
         "STRIDE at steady 0.75 m/s: {} complete step intervals, {min}..{max} frames at 20 Hz",
         intervals.len()
     );
+}
+
+#[test]
+fn travelling_gestures_leave_the_route_and_support_foot_intact() {
+    let mut hand_clearance = f32::INFINITY;
+    let mut maximum_hand_speed = 0.0_f32;
+    let mut smallest_twist = f32::INFINITY;
+    let mut smallest_wave = f32::INFINITY;
+    let mut min_elbow = f32::INFINITY;
+    let mut max_passing_arc = 0.0_f32;
+    let mut max_arm_step = 0.0_f32;
+    for seed in [5, 22, 81, 106, 241, 422, 773, 1950] {
+        let h = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingWalking,
+            None,
+            false,
+        );
+        let body = build_human(&h);
+        let mut a = walk(&h, seed);
+        let ordinary = a.clip(180, &h, &body);
+        let mut previous = a.clone();
+        previous.walking_form.as_mut().unwrap().carriage = None;
+        let archived = previous.clip(180, &h, &body);
+        let right = seed.is_multiple_of(2);
+        let k = if right { 9 } else { 5 };
+        a.sample_gestures(seed, &h, 180, 399);
+        let g = a.gestures.as_mut().unwrap();
+        g.strokes = vec![Stroke {
+            kind: StrokeKind::Greeting,
+            start_s: 0.65,
+            duration_s: 2.45,
+            peak_fraction: 0.40,
+            hold_fraction: 0.24,
+            right_lead: right,
+            width: 0.68,
+            height: 0.65,
+            wave_arc: None,
+            carry_into_next: 0.,
+            other_hand: 0.,
+        }];
+        let replay: Take = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+        let clip = a.clip(180, &h, &body);
+        let recovered = replay.clip(180, &h, &body);
+        let mut twist = [f32::INFINITY, f32::NEG_INFINITY];
+        let mut wave = [f32::INFINITY, f32::NEG_INFINITY];
+        let mut last_wrist_x = None;
+        let mut last_direction = 0.0_f32;
+        let mut reversals = 0;
+        for (i, f) in clip.0.iter().enumerate() {
+            let plain = &ordinary.0[i];
+            assert_eq!(f.bones, recovered.0[i].bones);
+            for b in [0, 13, 14, 15, 16, 17, 18, 19, 20] {
+                assert_eq!(f.joints[b], plain.joints[b]);
+            }
+            let mut support_delta = f32::INFINITY;
+            for ankle in [15, 19] {
+                let delta = f.joints[ankle] - archived.0[i].joints[ankle];
+                support_delta = support_delta.min(delta.length());
+                max_passing_arc = max_passing_arc.max(delta.xz().length());
+                assert!(delta.y.abs() < 0.0002);
+                assert_eq!(
+                    f.bones[ankle].to_scale_rotation_translation().1,
+                    archived.0[i].bones[ankle].to_scale_rotation_translation().1
+                );
+            }
+            assert!(support_delta < 0.0002);
+            for side in [5, 9] {
+                let [shoulder, elbow, wrist, hand] = std::array::from_fn(|n| f.joints[side + n]);
+                min_elbow =
+                    min_elbow.min((shoulder - elbow).angle_between(wrist - elbow).to_degrees());
+                for b in side..side + 3 {
+                    if i > 0 {
+                        let previous = clip.0[i - 1].bones[b].to_scale_rotation_translation().1;
+                        let next = f.bones[b].to_scale_rotation_translation().1;
+                        let delta = previous.angle_between(next);
+                        assert!(
+                            delta < 0.90,
+                            "walker {seed}, bone {b}, frame {i}, {delta} rad"
+                        );
+                        max_arm_step = max_arm_step.max(delta);
+                    }
+                    assert!(
+                        (f.joints[b].distance(f.joints[b + 1])
+                            - body.local_joints[b].distance(body.local_joints[b + 1]))
+                        .abs()
+                            < 0.0003
+                    );
+                }
+                let direction = hand - wrist;
+                let u = ((f.joints[4] - wrist).dot(direction) / direction.length_squared())
+                    .clamp(0., 1.);
+                hand_clearance = hand_clearance.min(f.joints[4].distance(wrist + u * direction));
+                if i > 0 {
+                    maximum_hand_speed = maximum_hand_speed
+                        .max(20. * wrist.distance(clip.0[i - 1].joints[side + 2]));
+                }
+            }
+            // Straight section of the route. Shoulder and hip rotations are
+            // measured relative to each other, independent of the starting pose.
+            if (20..59).contains(&i) {
+                let hip = f.bones[0].transform_vector3(Vec3::X);
+                let shoulders = f.joints[9] - f.joints[5];
+                let yaw = (-shoulders.z).atan2(shoulders.x) - (-hip.z).atan2(hip.x);
+                twist = [twist[0].min(yaw), twist[1].max(yaw)];
+            }
+            if (30..=48).contains(&i) {
+                let wrist = f.joints[k + 2] - f.joints[k];
+                assert!(wrist.y > 0.02 && f.joints[k + 2].distance(plain.joints[k + 2]) > 0.28);
+                wave = [wave[0].min(wrist.x), wave[1].max(wrist.x)];
+                if let Some(last) = last_wrist_x {
+                    let dx: f32 = wrist.x - last;
+                    if dx.abs() > 0.002 {
+                        reversals += usize::from(last_direction * dx < 0.);
+                        last_direction = dx;
+                    }
+                }
+                last_wrist_x = Some(wrist.x);
+                let other = if right { 7 } else { 11 };
+                assert_eq!(f.joints[other], plain.joints[other]);
+            }
+            if !(13..=62).contains(&i) {
+                assert_eq!(f.bones, plain.bones);
+            }
+        }
+        smallest_twist = smallest_twist.min((twist[1] - twist[0]).to_degrees());
+        smallest_wave = smallest_wave.min(wave[1] - wave[0]);
+        assert!(
+            reversals >= 2,
+            "walker {seed} has only {reversals} lateral hand reversals"
+        );
+    }
+    eprintln!("TRAVELLING bodies=8 frames=1440 least_shoulder_hip_excursion_deg={smallest_twist:.2} least_wave_width_m={smallest_wave:.3} hand_to_head_m={hand_clearance:.3} min_elbow_deg={min_elbow:.2} max_wrist_mps={maximum_hand_speed:.2} max_arm_step_rad={max_arm_step:.3} max_passing_arc_m={max_passing_arc:.4}");
+    assert!(smallest_twist > 6. && smallest_wave > 0.07 && hand_clearance > 0.16);
+    assert!(min_elbow > 28. && maximum_hand_speed < 4.);
+    assert!((0.007..0.032).contains(&max_passing_arc));
+}
+
+#[test]
+fn walking_phrase_distribution_respects_policy_and_replays_archived_gaits() {
+    let mut room =
+        IndoorManifest::generate_with_humans(93002, IndoorLayout::Hallway, 0.65, 0, 0.85).unwrap();
+    let h = &room.humans[0];
+    let mut expressive = 0;
+    let mut strokes = [0; 10];
+    let mut sides = [0; 2];
+    for seed in 0..512 {
+        assert!(!gesture::walking_gestures(seed, h, 0., 4.));
+        if !gesture::walking_gestures(seed, h, 1., 4.) {
+            continue;
+        }
+        expressive += 1;
+        let mut a = walk(h, seed);
+        a.sample_gestures(seed, h, 180, 399);
+        let g = a.gestures.as_ref().unwrap();
+        assert!(g.valid(&a, 180, &room));
+        for s in &g.strokes {
+            strokes[s.kind as usize] += 1;
+            sides[usize::from(s.right_lead)] += 1;
+            assert_eq!(s.other_hand, 0.);
+        }
+    }
+    eprintln!("WALK_PHRASES expressive={expressive}/512 strokes={strokes:?} leads={sides:?}");
+    assert!((180..285).contains(&expressive) && sides.iter().all(|&n| n > 80));
+    for k in [
+        StrokeKind::Beat,
+        StrokeKind::OfferPalm,
+        StrokeKind::Sweep,
+        StrokeKind::Greeting,
+        StrokeKind::Point,
+    ] {
+        assert!(strokes[k as usize] > 24);
+    }
+    let mut cfg = HumanMotionConfig {
+        locomotion_fraction: 1.,
+        ..policy()
+    };
+    cfg.prompt_sampling.gesture = 0.;
+    stage(&mut room, &cfg);
+    select(&mut room, &cfg);
+    let new = room.fast_human_motion.take().unwrap();
+    room.generator_version = 397;
+    select(&mut room, &cfg);
+    let archived = room.fast_human_motion.take().unwrap();
+    assert!(new.actors.iter().any(|a| a.action == Action::Walk));
+    for (a, b) in new.actors.iter().zip(&archived.actors) {
+        if let Some(mut form) = a.walking_form {
+            assert!(a.gestures.is_none() && form.carriage.take().is_some());
+            assert_eq!(b.walking_form, Some(form));
+            assert_eq!(a.route, b.route);
+            let json = serde_json::to_string(b).unwrap();
+            assert!(!json.contains("carriage"));
+            assert_eq!(*b, serde_json::from_str(&json).unwrap());
+        }
+    }
 }

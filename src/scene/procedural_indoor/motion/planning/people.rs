@@ -34,8 +34,28 @@ pub(super) fn admit(
         // A blocked walk or arm extension can still leave room for a smaller
         // stationary gesture. Record the realized action and clear the route.
         let proposed = take.action;
-        for attempt in 0..3 {
-            if attempt == 1 {
+        // A raised hand may meet a shelf even when the gait itself clears.
+        // Preserve travel before trying the stationary fallbacks.
+        enum Attempt {
+            Full,
+            FreeSwing,
+            Smaller,
+            Look,
+        }
+        let free_swing =
+            (proposed == Action::Walk && take.gestures.is_some()).then_some(Attempt::FreeSwing);
+        for attempt in [
+            Some(Attempt::Full),
+            free_swing,
+            Some(Attempt::Smaller),
+            Some(Attempt::Look),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if matches!(attempt, Attempt::FreeSwing) {
+                take.gestures = None;
+            } else if matches!(attempt, Attempt::Smaller) {
                 if take.action == Action::Walk {
                     if !allow_gesture {
                         continue;
@@ -45,7 +65,7 @@ pub(super) fn admit(
                     take.gaze_lead_seconds = 0.;
                     take.walking_form = None;
                     if scene.generator_version >= 376 {
-                        take.sample_gestures(scene.seed, h, frames);
+                        take.sample_gestures(scene.seed, h, frames, scene.generator_version);
                         if let (Some(g), Some(audience)) =
                             (&mut take.gestures, &mut fallback_audience)
                         {
@@ -59,7 +79,7 @@ pub(super) fn admit(
                     }
                 }
                 take.amplitude *= 0.6;
-            } else if attempt == 2 {
+            } else if matches!(attempt, Attempt::Look) {
                 if !allow_look {
                     break;
                 }
@@ -80,6 +100,9 @@ pub(super) fn admit(
             }
             let carried = take.pickup.map(|p| p.object_id);
             let mut all = EMPTY_BOUNDS;
+            let mut sections = Vec::new();
+            let record = scene.fits_world_before_rig();
+            let walking = take.action == Action::Walk;
             let mut clear = |local| {
                 let sweep = Sweep {
                     frame: tf,
@@ -104,10 +127,17 @@ pub(super) fn admit(
                     );
                 if clear {
                     all = union(all, b);
+                    if record && walking {
+                        sections.push(b);
+                    }
                 }
                 clear
             };
-            let refine = scene.generator_version >= 378 && take.floor_motion.is_some();
+            // Independently bounding the influences of a twisted sleeve can
+            // reach well beyond the dressed arm. Check the blended skin only
+            // when the cheap bound actually hits an obstacle.
+            let refine = (scene.generator_version >= 378 && take.floor_motion.is_some())
+                || take.walking_form.is_some_and(|f| f.carriage.is_some());
             if skin
                 .pose_sweeps(&clip)
                 .enumerate()
@@ -117,6 +147,12 @@ pub(super) fn admit(
                 take.proposed = take
                     .proposed
                     .or((proposed != take.action).then_some(proposed));
+                if record {
+                    if !walking && all.0.is_finite() {
+                        sections.push(all);
+                    }
+                    take.swept_bounds = sections;
+                }
                 people[i] = union(people[i], all);
                 body.fast_clip = Some(clip);
                 return true;

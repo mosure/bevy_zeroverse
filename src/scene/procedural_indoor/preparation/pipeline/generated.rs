@@ -92,6 +92,7 @@ pub(super) fn validate(scene: &IndoorManifest) -> Result<(), CaptureError> {
 )]
 pub(super) struct Plan {
     pub scene: IndoorManifest,
+    pub late_rig: Option<rig::RigRequest>,
     pub moving_humans: Vec<usize>,
     pub model_motion: Option<String>,
     pub layout_seconds: f64,
@@ -137,22 +138,6 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
         0.
     };
     let started = bevy::platform::time::Instant::now();
-    let policy = inputs.camera;
-    if let Err(error) =
-        scene.resample_cameras_typed(request.cameras, policy, f32::from_bits(request.aspect))
-    {
-        if matches!(error, CaptureError::Rejected { .. }) {
-            // Prefer the generated layout's diagnostic over a downstream
-            // failed search. Only rejection incurs this additional check.
-            validate(&scene)?;
-        }
-        return Err(failure(request.seed, "camera placement", error));
-    }
-    let cameras_seconds = started.elapsed().as_secs_f64();
-    let started = bevy::platform::time::Instant::now();
-    validate(&scene)?;
-    let validation_seconds = started.elapsed().as_secs_f64();
-    let started = bevy::platform::time::Instant::now();
     if request.rotation {
         scene.world_yaw = layout::stream(request.seed, 11).random_range(0.0..std::f32::consts::TAU);
     }
@@ -161,12 +146,17 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
         .as_ref()
         .filter(|p| p.engine == crate::human_motion::HumanMotionEngine::Ardy);
     let moving_humans = if let Some(config) = model_policy {
-        crate::human_motion::planning::plan(&scene, config)
-            .map_err(|error| failure(request.seed, "motion planning", error.into()))?
-            .0
-            .into_iter()
-            .map(|p| p.actor_id)
-            .collect()
+        if inputs.indoor_motion.is_none() {
+            crate::human_motion::planning::reserve_model_routes(&mut scene, config)
+                .map_err(|e| failure(request.seed, "motion planning", e.into()))?
+        } else {
+            crate::human_motion::planning::plan(&scene, config)
+                .map_err(|error| failure(request.seed, "motion planning", error.into()))?
+                .0
+                .into_iter()
+                .map(|p| p.actor_id)
+                .collect()
+        }
     } else {
         Vec::new()
     };
@@ -184,14 +174,42 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
         humans::activity::select(&mut scene, &moving_humans, inputs.motion.as_ref());
     }
     let motion_planning_seconds = staging_seconds + started.elapsed().as_secs_f64();
+    let rig = rig::RigRequest {
+        count: request.cameras,
+        settings: inputs.camera,
+        aspect: f32::from_bits(request.aspect),
+    };
+    // Static rooms already have their final physical occupancy and can reject a
+    // rig before mesh construction. Dynamic rooms need the fitted skin and joints.
+    let needs_fitting = scene.indoor_motion.is_some()
+        || !scene.supported_activities.is_empty()
+        || scene
+            .fast_human_motion
+            .as_ref()
+            .is_some_and(|f| !f.actors.is_empty());
+    let started = bevy::platform::time::Instant::now();
+    let late_rig = if needs_fitting {
+        scene.model_motion_space = None; // Refit model corridors to admitted world motion.
+        Some(rig)
+    } else {
+        if let Err(error) = rig.sample(&mut scene) {
+            if matches!(error, CaptureError::Rejected { .. }) {
+                validate(&scene)?;
+            }
+            return Err(error);
+        }
+        None
+    };
+    let cameras_seconds = started.elapsed().as_secs_f64();
+    let started = bevy::platform::time::Instant::now();
+    validate(&scene)?;
+    let validation_seconds = started.elapsed().as_secs_f64();
     Ok(Plan {
         scene,
         moving_humans,
-        model_motion: if request.dynamic_scene {
-            model_policy.map(|p| serde_json::to_string(p).expect("validated human motion policy"))
-        } else {
-            model_policy.and(request.motion.clone())
-        },
+        late_rig,
+        model_motion: model_policy
+            .map(|p| serde_json::to_string(p).expect("validated human motion policy")),
         layout_seconds,
         cameras_seconds,
         validation_seconds,
@@ -375,6 +393,19 @@ mod tests {
         let restored = restored.unwrap();
         assert_eq!(original.scene, restored.scene);
         assert_eq!(original.moving_humans, restored.moving_humans);
+        // A dynamic plan has no cameras until the second worker request.
+        let mut local = original.scene;
+        let remote_rig = restored.late_rig.unwrap();
+        let payload = rmp_serde::to_vec_named(&(remote_rig, restored.scene)).unwrap();
+        let (rig, mut remote): (rig::RigRequest, IndoorManifest) =
+            rmp_serde::from_slice(&payload).unwrap();
+        assert!(remote.cameras.is_empty());
+        original.late_rig.unwrap().sample(&mut local).unwrap();
+        rig.solve(&mut remote).unwrap();
+        let payload = rmp_serde::to_vec_named(&remote.cameras).unwrap();
+        let cameras: Vec<layout::IndoorCamera> = rmp_serde::from_slice(&payload).unwrap();
+        assert_eq!(cameras.len(), key.cameras);
+        assert_eq!(cameras, local.cameras);
         let error = CaptureError::rejected(
             key.seed,
             SceneRejectionKind::CameraPlacement,

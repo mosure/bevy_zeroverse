@@ -28,7 +28,7 @@ fn fitted_participants_keep_contacts_lengths_and_repeatable_phases() {
         let body = build_human(h);
         let mut a = SupportedActivity::sample(h, 1.).unwrap();
         assert!(fit_pedals(&mut a, h, &body.local_joints));
-        let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
+        let clip = Clip::new(&a, h, &body);
         let j = &body.local_joints;
         let mut joint_error = 0.0_f32;
         let mut excursion = [0.0_f32; 21];
@@ -129,7 +129,7 @@ fn full_and_partial_crank_strokes_keep_each_shoe_on_its_moving_pedal() {
                 panic!("bike")
             };
             let (_, pedals, _) = fit.contacts(o.size);
-            let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
+            let clip = Clip::new(&a, h, &body);
             for start_cycle in [0., 0.37, 0.72] {
                 a.start_cycle = start_cycle;
                 a.cadence_variation = if start_cycle == 0. { 0. } else { 0.10 };
@@ -183,7 +183,7 @@ fn stance_shoe_travels_with_the_treadmill_belt_and_a_supported_palm_stays_plante
     room.supported_activities = vec![a.clone()];
     let drive = equipment::DrivePart::new(&room, o, "fitness_equipment#drive_belt").unwrap();
     let body = build_human(h);
-    let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
+    let clip = Clip::new(&a, h, &body);
     let mid = clip.at(PI * 0.5);
     let ankle = [15, 19]
         .into_iter()
@@ -219,7 +219,7 @@ fn stance_shoe_travels_with_the_treadmill_belt_and_a_supported_palm_stays_plante
         hands: [SeatedHandMotion::Still, SeatedHandMotion::Arm],
     };
     let b = build_human(h);
-    let clip = Clip::new(&a, h, &b.local_joints, b.local_head_rotation);
+    let clip = Clip::new(&a, h, &b);
     let f = clip.at(PI * 0.5);
     for k in 5..9 {
         assert_eq!(f.joints[k], b.local_joints[k]);
@@ -229,7 +229,7 @@ fn stance_shoe_travels_with_the_treadmill_belt_and_a_supported_palm_stays_plante
     a.action = SupportedAction::Seated {
         hands: [SeatedHandMotion::Still, SeatedHandMotion::Wrist],
     };
-    let wave = Clip::new(&a, h, &b.local_joints, b.local_head_rotation).at(PI);
+    let wave = Clip::new(&a, h, &b).at(PI);
     assert_eq!(&wave.joints[9..12], &b.local_joints[9..12]);
     assert!(wave.joints[12].distance(b.local_joints[12]) > 0.012);
 }
@@ -250,7 +250,7 @@ fn offset_treadmill_clock_keeps_each_stance_shoe_at_the_speed_of_the_inclined_be
     room.supported_activities = vec![a.clone()];
     let drive = equipment::DrivePart::new(&room, o, "fitness_equipment#drive_belt").unwrap();
     let body = build_human(h);
-    let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
+    let clip = Clip::new(&a, h, &body);
     let (l, r) = (body.local_joints[15], body.local_joints[19]);
     let mut checked = [0; 2];
     for i in 1..360 {

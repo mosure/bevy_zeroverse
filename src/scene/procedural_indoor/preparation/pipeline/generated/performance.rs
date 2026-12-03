@@ -76,7 +76,11 @@ fn room_motion_preparation_panel() {
                 if let Some(clip) = &actor.fast_clip {
                     frames += clip.0.len();
                     for frame in &clip.0 {
-                        for bone in &frame.bones {
+                        for bone in frame
+                            .bones
+                            .iter()
+                            .chain(frame.fingers.iter().flatten().flat_map(|h| h.iter()))
+                        {
                             poses.write(bytemuck::bytes_of(&bone.to_cols_array()));
                         }
                         for joint in &frame.joints {

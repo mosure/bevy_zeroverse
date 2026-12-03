@@ -29,7 +29,7 @@ fn compare(layout: IndoorLayout, measure: bool) {
     }
     room.supported_activities.push(a.clone());
     let body = crate::scene::procedural_indoor::humans::body::build_for_scene(&room, h);
-    let clip = Clip::new(&a, h, &body.local_joints, body.local_head_rotation);
+    let clip = Clip::new(&a, h, &body);
     let skin = body.activity_skin.as_ref().unwrap();
     let bones = clip.moving_bones();
     let moving: Vec<_> = skin
@@ -78,7 +78,7 @@ fn compare(layout: IndoorLayout, measure: bool) {
         let matrices: Vec<_> = skin
             .palette
             .iter()
-            .map(|b| SkinTransform::from_matrix(b.matrix(&frame.bones)))
+            .map(|b| SkinTransform::from_matrix(b.matrix(&frame)))
             .collect();
         let mut bounds = [Vec::new(), Vec::new()];
         for i in [step % 2, 1 - step % 2] {

@@ -655,6 +655,39 @@ fn review_sampled_gait_context() {
         scene_clip(clips.pop().unwrap(), transform),
     )
     .unwrap();
+    // Optional optical fixture check; an arbitrary valid gait may legitimately
+    // exclude a camera from its path.
+    if env::var_os("ZEROVERSE_MOTION_CHECK_RIGS").is_some() {
+        let fitted = actor.motion_space.clone().unwrap();
+        for count in [1, room.cameras.len()] {
+            let mut observed = room.clone();
+            observed
+                .resample_cameras(
+                    count,
+                    room.camera_settings.clone(),
+                    room.camera_aspect_ratio,
+                )
+                .unwrap();
+            let (requests, _) = super::plan(&observed, &config).unwrap();
+            let mut request = requests
+                .into_iter()
+                .find(|p| p.actor_id == actor.plan.actor_id)
+                .unwrap();
+            for _ in 1..attempt {
+                request = request.next_attempt();
+            }
+            assert_eq!(
+                serde_json::to_value(&request).unwrap(),
+                serde_json::to_value(&actor.plan).unwrap()
+            );
+            crate::human_motion::runtime::qualify_fitted_rig(&mut observed, vec![fitted.clone()])
+                .unwrap();
+            assert_eq!(
+                observed.model_motion_space.as_deref(),
+                Some(std::slice::from_ref(&fitted))
+            );
+        }
+    }
     fs::write(
         dir.join("joints.msgpack"),
         rmp_serde::to_vec(&actor.frames.iter().map(|f| &f.joints).collect::<Vec<_>>()).unwrap(),

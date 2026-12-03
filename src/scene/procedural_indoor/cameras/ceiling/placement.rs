@@ -34,7 +34,9 @@ impl MountSpace {
         };
         obstacles.extend(scene.objects.iter().flat_map(IndoorObject::obstacle_bounds));
         obstacles.extend(scene.humans.iter().map(|h| h.bounds()));
-        if let Some(motion) = &scene.indoor_motion {
+        if scene.fits_world_before_rig() {
+            obstacles.extend(scene.motion_reservations());
+        } else if let Some(motion) = &scene.indoor_motion {
             obstacles.extend(motion.reservations());
         }
         Self { obstacles, sloped }
@@ -263,7 +265,10 @@ impl MountSpace {
     }
 }
 
-fn near_bounds(scene: &IndoorManifest, camera: &IndoorCamera) -> (Vec3, Vec3) {
+pub(in crate::scene::procedural_indoor::cameras) fn near_bounds(
+    scene: &IndoorManifest,
+    camera: &IndoorCamera,
+) -> (Vec3, Vec3) {
     if camera.fisheye.is_some() {
         // Radial near clip: reserve the complete 10 cm sphere, including >180° rays.
         (

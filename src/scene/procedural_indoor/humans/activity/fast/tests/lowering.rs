@@ -281,11 +281,7 @@ fn extended_fingers_clear_the_floor_on_lowest_allowed_reaches() {
                 body.hand_radii = measurement;
                 let clip = t.clip(160, &h, &body);
                 for frame in clip.0[..61].iter().step_by(3) {
-                    let matrices: Vec<_> = skin
-                        .palette
-                        .iter()
-                        .map(|b| b.matrix(&frame.bones))
-                        .collect();
+                    let matrices: Vec<_> = skin.palette.iter().map(|b| b.matrix(frame)).collect();
                     for &(v, b) in &vertices {
                         lows[i] = lows[i].min(matrices[b].transform_point3(v).y);
                     }

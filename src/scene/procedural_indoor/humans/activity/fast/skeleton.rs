@@ -5,6 +5,8 @@ use super::*;
 use crate::scene::procedural_indoor::humans::rig::cranial_rotation;
 mod gesture;
 mod lowering;
+mod seated;
+mod walking;
 
 fn direction(from: Vec3, to: Vec3) -> Quat {
     Quat::from_rotation_arc(from.normalize_or(Vec3::NEG_Y), to.normalize_or(Vec3::NEG_Y))
@@ -17,6 +19,7 @@ pub(super) struct Rig<'a> {
     head: Quat,
     lengths: [f32; 21],
     hand_radii: [f32; 2],
+    hands: Option<&'a [digits::FittedHand; 2]>,
 }
 impl<'a> Rig<'a> {
     pub(super) fn fit(body: &'a HumanAssembly) -> Self {
@@ -36,7 +39,29 @@ impl<'a> Rig<'a> {
             lengths,
             head: body.local_head_rotation,
             hand_radii: body.hand_radii,
+            hands: body.hand_rig.as_deref(),
         }
+    }
+
+    /// Lower the hips only as far as needed to reach both shoe targets.
+    fn fit_pelvis(
+        &self,
+        mut pelvis: Vec3,
+        rotation: Quat,
+        feet: &[(Vec3, Quat); 2],
+        margin: f32,
+    ) -> Vec3 {
+        let j = self.joints;
+        for (i, (foot, _)) in feet.iter().enumerate() {
+            let k = 13 + 4 * i;
+            let hip = pelvis + rotation * (j[k] - j[0]);
+            let reach = self.lengths[k] + self.lengths[k + 1] - margin;
+            let dy = (reach * reach - hip.xz().distance_squared(foot.xz()))
+                .max(0.)
+                .sqrt();
+            pelvis.y -= (hip.y - foot.y - dy).max(0.);
+        }
+        pelvis
     }
 }
 struct Limb {
@@ -47,14 +72,24 @@ struct Limb {
     end: Quat,
 }
 fn limb(f: &mut Frame, rig: &Rig, k: usize, l: Limb) {
+    fit_limb(f, rig, k, l, None);
+}
+
+fn fit_limb(f: &mut Frame, rig: &Rig, k: usize, l: Limb, arm: Option<&walking::ArmPlane>) {
     let j = rig.joints;
     let (middle, end) =
         poses::two_bone(l.root, l.target, l.pole, rig.lengths[k], rig.lengths[k + 1]);
     f.joints[k] = l.root;
     f.joints[k + 1] = middle;
     f.joints[k + 2] = end;
-    let upper = direction(l.basis * (j[k + 1] - j[k]), middle - l.root) * l.basis;
-    let lower = direction(l.basis * (j[k + 2] - j[k + 1]), end - middle) * l.basis;
+    let (upper, lower) = if let Some(arm) = arm {
+        arm.rotations(middle - l.root, end - middle, l.pole)
+    } else {
+        (
+            direction(l.basis * (j[k + 1] - j[k]), middle - l.root) * l.basis,
+            direction(l.basis * (j[k + 2] - j[k + 1]), end - middle) * l.basis,
+        )
+    };
     f.bones[k] = around(upper, j[k], l.root);
     f.bones[k + 1] = around(lower, j[k + 1], middle);
     let end_rotation = if k < 13 {
@@ -98,6 +133,7 @@ pub(super) fn frame(
         let pivot = j[4] - head * Vec3::Y * (0.055 * s);
         let mut f = Frame {
             joints: *j,
+            fingers: Default::default(),
             bones: [Mat4::IDENTITY; 21],
             head: q * head,
         };
@@ -188,16 +224,12 @@ pub(super) fn frame(
     }
     // Lower the hips by the smallest extra amount that keeps both soles on
     // their intended paths, including broad stances and longer strides.
-    for (i, (foot, _)) in feet.iter().enumerate() {
-        let k = 13 + 4 * i;
-        let hip = pelvis + trunk * (j[k] - j[0]);
-        let reach =
-            rig.lengths[k] + rig.lengths[k + 1] - if walk.is_some() { 0.003 * s } else { 0.001 };
-        let dy = (reach * reach - hip.xz().distance_squared(foot.xz()))
-            .max(0.)
-            .sqrt();
-        pelvis.y -= (hip.y - foot.y - dy).max(0.);
-    }
+    pelvis = rig.fit_pelvis(
+        pelvis,
+        trunk,
+        &feet,
+        if walk.is_some() { 0.003 * s } else { 0.001 },
+    );
     if let Some(prop) = take.pickup {
         // The ball has a fixed world-space height. Fit the squat to this
         // person's arm lengths so short-armed actors can finish the grasp.
@@ -232,6 +264,7 @@ pub(super) fn frame(
         joints,
         bones,
         head: upper_rotation * head,
+        fingers: [None, None],
     };
     // At a corner, the gaze can lead the trunk. The person's independent
     // glance remains present on a straight or held segment.

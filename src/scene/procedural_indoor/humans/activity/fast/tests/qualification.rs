@@ -2,6 +2,56 @@ use super::*;
 use crate::scene::procedural_indoor::{motion, preparation::SceneGeometry};
 
 #[test]
+fn furnished_walkers_keep_admitted_phrases_and_quiet_routes() {
+    let cfg = HumanMotionConfig {
+        locomotion_fraction: 1.,
+        ..policy()
+    };
+    let mut counts = [0; 3];
+    for seed in 93000..93024 {
+        let mut room =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Hallway, 0.65, 0, 0.85)
+                .unwrap();
+        stage(&mut room, &cfg);
+        select(&mut room, &cfg);
+        let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&room));
+        motion::prepare(&mut room, &mut geometry);
+        let motion = room.fast_human_motion.as_ref().unwrap();
+        motion.validate(&room).unwrap();
+        for a in motion.actors.iter().filter(|a| a.action == Action::Walk) {
+            counts[usize::from(a.gestures.is_some())] += 1;
+            assert!(!a.swept_bounds.is_empty());
+            if let Some(s) = a.gestures.as_ref().and_then(|g| {
+                g.strokes.iter().find(|s| {
+                    s.kind == StrokeKind::Greeting
+                        && s.start_s >= 0.
+                        && (s.start_s + s.duration_s) * 20. < (motion.frames - 1) as f32
+                })
+            }) {
+                let actor = room.humans.iter().position(|h| h.id == a.actor_id).unwrap();
+                let clip = geometry.humans[actor].fast_clip.as_ref().unwrap();
+                let start = (s.start_s * 20.).round() as usize;
+                let end = ((s.start_s + s.duration_s) * 20.).round() as usize;
+                let distance = clip.0[start].joints[0]
+                    .xz()
+                    .distance(clip.0[end].joints[0].xz());
+                if distance > 0.4 {
+                    counts[2] += 1;
+                    eprintln!("WALK_GREETING room={seed} actor={} start_s={:.3} duration_s={:.3} travel_m={distance:.2}", a.actor_id,s.start_s,s.duration_s);
+                }
+            }
+        }
+        if counts.iter().all(|&n| n >= 2) {
+            break;
+        }
+    }
+    assert!(
+        counts.iter().all(|&n| n >= 2),
+        "admitted quiet, gesturing, travelling greetings: {counts:?}"
+    );
+}
+
+#[test]
 #[ignore = "bounded full-mesh admission and CPU timing panel"]
 fn fast_furnished_room_panel() {
     use std::{collections::BTreeMap, time::Instant};
@@ -198,7 +248,7 @@ fn fast_clip_cost_at_eight_and_sixty_seconds() {
         None,
         false,
     );
-    let body = build_human(&h);
+    let body = crate::scene::procedural_indoor::humans::body::build_gesturing(&h);
     for frames in [160, 1200] {
         let mut walking = take(Action::Walk);
         walking.gaze_lead_seconds = 0.5;
@@ -218,7 +268,21 @@ fn fast_clip_cost_at_eight_and_sixty_seconds() {
             },
         ];
         let mut rolling = walking.clone();
-        rolling.walking_form = Some(WalkingForm::sample(true, &mut stream(1, 0)));
+        rolling.walking_form = Some(WalkingForm::sample(true, 399, &mut stream(1, 0)));
+        let mut gesturing = rolling.clone();
+        gesturing.sample_gestures(490, &h, frames, 399);
+        let mut adapted = walking.clone();
+        adapted.walking_form = Some(WalkingForm::sample(true, 400, &mut stream(1, 0)));
+        let mut expressive = adapted.clone();
+        expressive.sample_gestures(490, &h, frames, 400);
+        let mut balanced = walking.clone();
+        balanced.walking_form = Some(WalkingForm::sample(true, 401, &mut stream(1, 0)));
+        let mut calling = balanced.clone();
+        calling.sample_gestures(490, &h, frames, 401);
+        let mut paced = walking.clone();
+        paced.walking_form = Some(WalkingForm::sample(true, 402, &mut stream(1, 0)));
+        let mut waving = paced.clone();
+        waving.sample_gestures(490, &h, frames, 402);
         let mut dense = rolling.clone();
         dense.route = (0..frames)
             .map(|frame| {
@@ -233,26 +297,90 @@ fn fast_clip_cost_at_eight_and_sixty_seconds() {
             .collect();
         let mut dense_old = dense.clone();
         dense_old.walking_form = None;
-        for (label, a) in [
+        let cases = [
             ("wave", take(Action::Wave)),
             ("previous_walk", walking),
-            ("rolling_walk", rolling),
+            ("399_walk", rolling),
+            ("400_walk", adapted),
+            ("401_walk", balanced),
+            ("402_walk", paced),
+            ("399_gesturing_walk", gesturing),
+            ("400_gesturing_walk", expressive),
+            ("401_gesturing_walk", calling),
+            ("402_gesturing_walk", waving),
             ("previous_dense_walk", dense_old),
             ("rolling_dense_walk", dense),
-        ] {
-            let mut ms = Vec::new();
-            for _ in 0..48 {
+        ];
+        let mut timings = vec![Vec::new(); cases.len()];
+        for round in 0..48 {
+            for j in 0..cases.len() {
+                let i = (j + round) % cases.len();
                 let start = Instant::now();
-                let clip = black_box(a.clip(frames, &h, &body));
-                ms.push(start.elapsed().as_secs_f64() * 1000.);
+                let clip = black_box(cases[i].1.clip(frames, &h, &body));
+                timings[i].push(start.elapsed().as_secs_f64() * 1000.);
                 assert_eq!(clip.0.len(), frames);
             }
+        }
+        for ((label, _), mut ms) in cases.into_iter().zip(timings) {
             ms.sort_by(f64::total_cmp);
             eprintln!(
                 "POSE {label} {frames} frames median {:.3} ms p95 {:.3} ms",
                 ms[24], ms[45]
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "CPU preparation cost for one fitted chair occupant"]
+fn seated_phrase_cost_is_bounded_by_its_period() {
+    use std::{hint::black_box, time::Instant};
+    let h = sample_person(
+        422,
+        0,
+        Vec3::ZERO,
+        0.,
+        HumanPoseKind::SeatedTalking,
+        Some(0),
+        false,
+    );
+    let body = crate::scene::procedural_indoor::humans::body::build_gesturing(&h);
+    let mut old = SupportedActivity::sample(&h, 1.).unwrap();
+    old.seated_gesture = Some(SeatedGesture::Explain);
+    let mut new = old.clone();
+    new.seated_gesture = None;
+    new.seated_phrases =
+        (0..64).find_map(|i| SeatedPhrases::sample(&h, &new, 0.30, 1., &mut stream(h.seed, i)));
+    let period = new.seated_phrases.as_ref().unwrap().period_s;
+    let reference = Clip::new(&new, &h, &body);
+    assert!(reference.0.len() <= 146);
+    for duration in [8., 60.] {
+        new.cycles = duration / period;
+        let long = Clip::new(&new, &h, &body);
+        assert_eq!(long.0.len(), reference.0.len());
+        assert!(long
+            .0
+            .iter()
+            .zip(&reference.0)
+            .all(|(a, b)| a.bones == b.bones && a.fingers == b.fingers));
+    }
+    let mut elapsed = [vec![], vec![]];
+    for i in 0..64 {
+        for k in [i % 2, 1 - i % 2] {
+            let start = Instant::now();
+            black_box(Clip::new([&old, &new][k], &h, &body));
+            elapsed[k].push(start.elapsed().as_secs_f64() * 1000.);
+        }
+    }
+    for (i, samples) in elapsed.iter_mut().enumerate() {
+        samples.sort_by(f64::total_cmp);
+        eprintln!(
+            "SEATED_CPU variant={} median_ms={:.4} p95_ms={:.4} keys={}",
+            ["single", "two_strokes"][i],
+            samples[32],
+            samples[60],
+            if i == 0 { STEPS + 1 } else { reference.0.len() }
+        );
     }
 }
 
@@ -295,7 +423,7 @@ fn early_and_complete_sweeps_on_a_sixty_second_pose_sequence() {
 }
 
 #[test]
-#[ignore = "paired CPU admission timing of both gaits in the same furnished rooms"]
+#[ignore = "CPU admission timing of archived and current gaits in the same furnished rooms"]
 fn paired_furnished_walk_admission() {
     use std::time::Instant;
     let mut rows = Vec::new();
@@ -326,15 +454,14 @@ fn paired_furnished_walk_admission() {
             if proposed == 0 {
                 continue;
             }
+            // Re-run selection with each recipe version on the identical
+            // furnished layout and actor cast. Alternate the order by room.
             let mut ms = [0.; 2];
             let mut walkers = [0; 2];
-            for arm in [rows.len() % 2, 1 - rows.len() % 2] {
+            for arm in (0..2).map(|i| (i + rows.len()) % 2) {
                 let mut room = template.clone();
-                if arm == 0 {
-                    for take in &mut room.fast_human_motion.as_mut().unwrap().actors {
-                        take.walking_form = None;
-                    }
-                }
+                room.generator_version = 401 + arm as u32;
+                select(&mut room, &cfg);
                 let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&room));
                 let start = Instant::now();
                 motion::prepare(&mut room, &mut geometry);

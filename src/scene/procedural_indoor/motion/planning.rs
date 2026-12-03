@@ -661,6 +661,18 @@ fn support_clear(
 }
 
 pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) {
+    prepare_fitted(scene, geometry, true);
+}
+
+pub(crate) fn prepare_world(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) {
+    prepare_fitted(scene, geometry, false);
+}
+
+fn prepare_fitted(
+    scene: &mut IndoorManifest,
+    geometry: &mut SceneGeometry,
+    honor_existing_rig: bool,
+) {
     let activities = !scene.supported_activities.is_empty()
         || scene
             .fast_human_motion
@@ -671,7 +683,11 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
             || geometry.objects.iter().any(|a| !a.joints.is_empty()));
     let (camera_bounds, mut people) = if activities || mechanisms {
         (
-            camera_reservations(scene),
+            if honor_existing_rig {
+                camera_reservations(scene)
+            } else {
+                Vec::new()
+            },
             scene.humans.iter().map(|p| p.bounds()).collect::<Vec<_>>(),
         )
     } else {

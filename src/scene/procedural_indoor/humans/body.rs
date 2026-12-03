@@ -24,15 +24,16 @@ fn reference() -> &'static AnnyBody {
         .body
 }
 
-/// The installed reference has one immutable vertex-to-bone map. Fitted
+/// Cache the body and optional finger bindings separately on first use. Fitted
 /// positions, garment transfers and swept bounds remain specific to the actor.
-pub(super) fn activity_bindings() -> &'static [super::activity::binding::Binding] {
+pub(super) fn activity_bindings(fingers: bool) -> &'static [super::activity::binding::Binding] {
     use super::activity::binding;
     static BINDINGS: OnceLock<Box<[binding::Binding]>> = OnceLock::new();
-    BINDINGS.get_or_init(|| {
+    static FINGERS: OnceLock<Box<[binding::Binding]>> = OnceLock::new();
+    (if fingers { &FINGERS } else { &BINDINGS }).get_or_init(|| {
         let body = reference();
         let (labels, parents) = body.bone_hierarchy();
-        let map = binding::bone_map(labels, parents);
+        let map = binding::bone_map(labels, parents, fingers);
         let (ids, weights) = body.skinning_bindings();
         let influences = *ids.shape.last().unwrap();
         ids.data
@@ -47,27 +48,25 @@ pub(super) fn activity_bindings() -> &'static [super::activity::binding::Binding
 #[test]
 fn shared_activity_weights_match_every_reference_vertex() {
     use super::activity::binding;
-    let cached = activity_bindings();
-    assert!(std::ptr::eq(cached, activity_bindings()));
     let body = reference();
     let (labels, parents) = body.bone_hierarchy();
-    let map = binding::bone_map(labels, parents);
     let (indices, weights) = body.skinning_bindings();
     let n = *indices.shape.last().unwrap();
-    assert_eq!(cached.len() * n, indices.data.len());
-    assert_eq!(indices.data.len(), weights.data.len());
-    for ((cached, ids), ws) in cached
-        .iter()
-        .zip(indices.data.chunks_exact(n))
-        .zip(weights.data.chunks_exact(n))
-    {
-        assert!(*cached == binding::source(ids, ws, &map));
+    for fingers in [false, true] {
+        let cached = activity_bindings(fingers);
+        assert!(std::ptr::eq(cached, activity_bindings(fingers)));
+        let map = binding::bone_map(labels, parents, fingers);
+        assert_eq!(cached.len() * n, indices.data.len());
+        assert_eq!(indices.data.len(), weights.data.len());
+        for ((cached, ids), ws) in cached
+            .iter()
+            .zip(indices.data.chunks_exact(n))
+            .zip(weights.data.chunks_exact(n))
+        {
+            assert!(*cached == binding::source(ids, ws, &map));
+        }
+        assert_eq!(cached.iter().any(|b| b.bones[0] >= 21), fingers);
     }
-    eprintln!(
-        "CACHED_SKIN {} reference vertices, {} bytes for the session",
-        cached.len(),
-        std::mem::size_of_val(cached)
-    );
 }
 
 pub(super) fn build(h: &IndoorHuman) -> HumanAssembly {
@@ -84,7 +83,7 @@ pub(super) fn build(h: &IndoorHuman) -> HumanAssembly {
 }
 
 fn build_uncached(h: &IndoorHuman, body: &AnnyBody) -> HumanAssembly {
-    build_impl(h, body, false, false).0
+    build_impl(h, body, false, None).0
 }
 
 /// Reference weights are immutable. A tie belongs to the first positive
@@ -152,16 +151,44 @@ fn hand_radii(
 
 pub(crate) fn build_for_scene(scene: &super::IndoorManifest, h: &IndoorHuman) -> HumanAssembly {
     if super::activity::has_skin(scene, h.id) {
-        build_impl(h, reference(), false, true).0
+        let fingers = scene
+            .supported_activities
+            .iter()
+            .any(|a| a.actor_id == h.id && a.seated_phrases.is_some())
+            || scene.fast_human_motion.as_ref().is_some_and(|m| {
+                m.actors
+                    .iter()
+                    .find(|a| a.actor_id == h.id)
+                    .is_some_and(|a| {
+                        a.gestures
+                            .as_ref()
+                            .is_some_and(|g| g.finger_expression.is_some())
+                            || (scene.generator_version >= 399
+                                && a.action == super::activity::fast::Action::Walk
+                                && m.clearance_fallbacks
+                                    .contains(&super::activity::fast::Action::Converse))
+                    })
+            });
+        let rig = if fingers {
+            ActivityRig::Fingers
+        } else {
+            ActivityRig::Body
+        };
+        build_impl(h, reference(), false, Some(rig)).0
     } else {
         build(h)
     }
 }
 
+#[cfg(test)]
+pub(crate) fn build_gesturing(h: &IndoorHuman) -> HumanAssembly {
+    build_impl(h, reference(), false, Some(ActivityRig::Fingers)).0
+}
+
 /// Motion-only rest preparation; static people take the original cached path.
 #[cfg(feature = "human_motion")]
 pub(crate) fn build_rest(h: &IndoorHuman) -> (HumanAssembly, RestSkin) {
-    let (mesh, rest) = build_impl(h, reference(), true, false);
+    let (mesh, rest) = build_impl(h, reference(), true, None);
     (mesh, rest.expect("requested rest skin"))
 }
 
@@ -175,12 +202,20 @@ pub(crate) struct RestSkin {
     pub scale: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityRig {
+    Body,
+    Fingers,
+}
+
 fn build_impl(
     h: &IndoorHuman,
     body: &AnnyBody,
     motion_rest: bool,
-    bind_activity: bool,
+    activity_rig: Option<ActivityRig>,
 ) -> (HumanAssembly, Option<RestSkin>) {
+    let bind_activity = activity_rig.is_some();
+    let fingers = activity_rig == Some(ActivityRig::Fingers);
     let shape = super::morphology::phenotype(h);
     let phenotype: Vec<_> = body
         .metadata()
@@ -276,7 +311,8 @@ fn build_impl(
         .map_or(eyes, |orbits| {
             orbits.fit(body, &mut vertices, eyes, dominant)
         });
-    let hand_bones = (!motion_rest && (h.worktop_contact.is_some() || h.pose_program.is_some()))
+    let hand_bones = (!motion_rest
+        && (h.worktop_contact.is_some() || h.pose_program.is_some() || fingers))
         .then(|| ["L", "R"].map(|side| hands::HandBones::new(index, side)));
     let make_transforms = |p: &[Vec3]| {
         // The program's chest is the shoulder girdle, not the spine01 bone head.
@@ -565,9 +601,15 @@ fn build_impl(
         *n = n.normalize_or(Vec3::Y);
     }
     let uv = &body.metadata().static_data.texture_coordinates.data;
-    let activity_sources = bind_activity.then(activity_bindings);
+    let activity_sources = activity_rig.map(|rig| activity_bindings(rig == ActivityRig::Fingers));
     let mut mesh = HumanAssembly {
         fitted_surfaces: bind_activity.then(Default::default),
+        hand_rig: fingers.then(|| {
+            let hands = hand_bones.as_ref().expect("fitted digit chains");
+            Box::new(std::array::from_fn(|side| {
+                hands[side].fit_gesture(side, &heads, &transforms, floor)
+            }))
+        }),
         skin_mapping: h
             .appearance
             .as_ref()

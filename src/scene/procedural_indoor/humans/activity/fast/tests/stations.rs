@@ -43,7 +43,7 @@ fn seated_styles_follow_the_fitted_elbow_and_respect_each_hand_contact() {
                         [free, still]
                     };
                     a.action = SupportedAction::Seated { hands };
-                    let clip = Clip::new(&a, &h, j, body.local_head_rotation);
+                    let clip = Clip::new(&a, &h, &body);
                     let first = clip.at(a.phase(0.));
                     assert!(first.head.angle_between(body.local_head_rotation) > 0.02);
                     assert_eq!(clip.0[0].joints, clip.0.last().unwrap().joints);
@@ -232,7 +232,7 @@ fn mat_weight_bearing_moves_the_fitted_body_and_keeps_both_shoes_planted() {
                 activity.mat_flow = Some(flow);
                 for amp in [0.64, 1.] {
                     activity.amplitude = amp;
-                    let clip = Clip::new(&activity, h, rest, body.local_head_rotation);
+                    let clip = Clip::new(&activity, h, &body);
                     assert_eq!(clip.0[0].joints, clip.0.last().unwrap().joints);
                     let peak = clip.normalized(if i == 2 { 0.25 } else { 0.5 });
                     let drop = rest[0].y - peak.joints[0].y;

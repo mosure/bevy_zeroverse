@@ -454,6 +454,8 @@ pub struct HumanAssembly {
     #[doc(hidden)]
     pub activity_skin: Option<activity::SupportedSkin>,
     pub(crate) fast_clip: Option<activity::Clip>,
+    /// Fitted knuckles only for actors whose procedural gestures can use them.
+    pub(crate) hand_rig: Option<Box<[activity::digits::FittedHand; 2]>>,
     pub parts: BTreeMap<HumanSurface, Geometry>,
     pub local_joints: Vec<Vec3>,
     pub local_head_rotation: Quat,

@@ -49,13 +49,15 @@ impl Binding {
         }
     }
     fn from_weights(list: impl Iterator<Item = (u8, f32)>) -> Self {
-        let mut sums = [0.; 21];
+        let mut sums = [0.; digits::SKIN_BONES];
+        let mut last = 0;
         for (b, w) in list {
             sums[b as usize] += w;
+            last = last.max(b as usize);
         }
         let mut ids = [0; 4];
         let mut raw = [0.; 4];
-        for (b, &w) in sums.iter().enumerate() {
+        for (b, &w) in sums[..=last].iter().enumerate() {
             if w <= raw[3] {
                 continue;
             }
@@ -76,18 +78,19 @@ impl Binding {
             weights,
         }
     }
-    pub fn first_moving_bone(self, active: &[bool; 21]) -> Option<usize> {
+    pub fn first_moving_bone(self, active: &[bool; digits::SKIN_BONES]) -> Option<usize> {
         self.bones
             .into_iter()
             .zip(self.weights)
             .find_map(|(i, w)| (w > 0 && active[i as usize]).then_some(i as usize))
     }
-    pub fn matrix(self, bones: &[Mat4; 21]) -> Mat4 {
-        let base = bones[self.bones[0] as usize];
+    pub fn matrix(self, frame: &pose::Frame) -> Mat4 {
+        let base = frame.skin_bone(self.bones[0] as usize);
         let mut m = base;
         for i in 1..4 {
             if self.weights[i] != 0 {
-                m += (bones[self.bones[i] as usize] - base) * (self.weights[i] as f32 / 255.);
+                m += (frame.skin_bone(self.bones[i] as usize) - base)
+                    * (self.weights[i] as f32 / 255.);
             }
         }
         m
@@ -120,7 +123,7 @@ impl Skin {
             let mut bb = (lo, hi);
             let mut changed = false;
             for f in &clip.0 {
-                let m = b.matrix(&f.bones);
+                let m = b.matrix(f);
                 if m == Mat4::IDENTITY {
                     continue;
                 }
@@ -135,7 +138,7 @@ impl Skin {
             all.0 = all.0.min(bb.0);
             all.1 = all.1.max(bb.1);
             if changed {
-                let v = &mut moving[bone];
+                let v = &mut moving[digits::body_bone(bone)];
                 v.0 = v.0.min(bb.0);
                 v.1 = v.1.max(bb.1);
             }
@@ -143,7 +146,7 @@ impl Skin {
         (all, moving)
     }
 }
-pub fn bone_map(names: &[String], parents: &[i64]) -> Vec<u8> {
+pub fn bone_map(names: &[String], parents: &[i64], fingers: bool) -> Vec<u8> {
     let mut ids = vec![0; names.len()];
     for (i, n) in names.iter().enumerate() {
         let side = usize::from(n.ends_with(".R")) * 4;
@@ -163,6 +166,8 @@ pub fn bone_map(names: &[String], parents: &[i64]) -> Vec<u8> {
             (6 + side) as u8
         } else if n.starts_with("wrist") {
             (7 + side) as u8
+        } else if let Some(id) = fingers.then(|| digits::source_bone(n)).flatten() {
+            id
         } else if n.starts_with("upperleg") {
             (13 + side) as u8
         } else if n.starts_with("lowerleg") {
@@ -255,7 +260,7 @@ impl Skin {
     /// of distinct weight tuples. Linear key interpolation stays inside the
     /// union of the endpoint boxes, including clothing, hair and accessories.
     pub(crate) fn pose_sweeps<'a>(&self, clip: &'a Clip) -> impl Iterator<Item = Bounds> + 'a {
-        let mut bones = [extent(); 21];
+        let mut bones = [extent(); digits::SKIN_BONES];
         let active = clip.moving_bones();
         for (&b, &(lo, hi)) in self.palette.iter().zip(&self.bounds) {
             if b.first_moving_bone(&active).is_none() {
@@ -278,7 +283,7 @@ impl Skin {
         let at = move |f: &super::pose::Frame| {
             let mut bb = extent();
             for &(i, center, half) in &occupied {
-                let m = f.bones[i];
+                let m = f.skin_bone(i);
                 let c = m.transform_point3(center);
                 let d = m.x_axis.truncate().abs() * half.x
                     + m.y_axis.truncate().abs() * half.y
@@ -306,7 +311,7 @@ impl Skin {
             let center = (lo + hi) * 0.5;
             let half = (hi - lo) * 0.5;
             for f in &clip.0[start..end] {
-                let m = b.matrix(&f.bones);
+                let m = b.matrix(f);
                 let c = m.transform_point3(center);
                 let d = m.x_axis.truncate().abs() * half.x
                     + m.y_axis.truncate().abs() * half.y
@@ -355,6 +360,7 @@ mod tests {
                     bones[2] = Mat4::from_translation(shift);
                     bones[5] = Mat4::from_translation(-shift);
                     super::super::pose::Frame {
+                        fingers: Default::default(),
                         bones,
                         joints: [Vec3::ZERO; 21],
                         head: Quat::IDENTITY,
@@ -369,7 +375,7 @@ mod tests {
                 ..=(block * SWEEP_INTERVALS + SWEEP_INTERVALS).min(clip.0.len() - 1)]
             {
                 for p in [skin.bounds[0].0, Vec3::ZERO, skin.bounds[0].1] {
-                    let v = skin.palette[0].matrix(&f.bones).transform_point3(p);
+                    let v = skin.palette[0].matrix(f).transform_point3(p);
                     assert!(lo.cmple(v).all() && hi.cmpge(v).all());
                 }
             }

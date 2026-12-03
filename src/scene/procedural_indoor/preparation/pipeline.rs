@@ -16,6 +16,7 @@ use rand::Rng;
 #[cfg(target_arch = "wasm32")]
 pub(in crate::scene::procedural_indoor) mod browser;
 mod generated;
+mod rig;
 
 pub(crate) type PreparationTask = Task<Result<PreparedIndoor, CaptureError>>;
 
@@ -334,16 +335,40 @@ impl Request {
         #[cfg(target_arch = "wasm32")]
         let plan = browser::plan(&request).await?;
         let generated::Plan {
-            scene,
-            moving_humans,
+            mut scene,
+            late_rig,
+            mut moving_humans,
             model_motion,
             layout_seconds,
-            cameras_seconds,
-            validation_seconds,
-            motion_planning_seconds,
+            mut cameras_seconds,
+            mut validation_seconds,
+            mut motion_planning_seconds,
         } = plan;
-        let mut prepared = PreparedIndoor::build_with_materials(
+        let fitted = super::geometry::FittedRoom::build(&mut scene, &moving_humans).await?;
+        if let Some(fast) = &scene.fast_human_motion {
+            fast.acceptance(&scene)
+                .map_err(|e| generated::failure(request.seed, "procedural motion", e.into()))?;
+        }
+        if let Some(rig) = late_rig {
+            if let Some(json) = &model_motion {
+                let started = bevy::platform::time::Instant::now();
+                let policy = crate::human_motion::HumanMotionConfig::parse(json)?;
+                moving_humans =
+                    crate::human_motion::planning::reserve_model_routes(&mut scene, &policy)
+                        .map_err(|e| {
+                            generated::failure(request.seed, "motion planning", e.into())
+                        })?;
+                motion_planning_seconds += started.elapsed().as_secs_f64();
+            }
+            let started = bevy::platform::time::Instant::now();
+            let validation = rig.place_fitted(&mut scene).await?;
+            let elapsed = started.elapsed().as_secs_f64();
+            validation_seconds += validation;
+            cameras_seconds += (elapsed - validation).max(0.);
+        }
+        let mut prepared = PreparedIndoor::from_fitted(
             scene,
+            fitted,
             request.quality,
             gi::IndoorGiSettings {
                 enabled: request.gi_enabled,
@@ -357,10 +382,6 @@ impl Request {
             request.gpu_materials,
         )
         .await?;
-        if let Some(fast) = &prepared.manifest.fast_human_motion {
-            fast.acceptance(&prepared.manifest)
-                .map_err(|e| generated::failure(request.seed, "procedural motion", e.into()))?;
-        }
         prepared.model_motion = model_motion;
         prepared.timings.layout_seconds = layout_seconds;
         prepared.timings.cameras_seconds = cameras_seconds;

@@ -430,6 +430,24 @@ impl IndoorManifest {
     pub fn in_primary_room(&self, p: Vec3, clearance: f32) -> bool {
         self.primary_region().contains_projection(p.xz(), clearance)
     }
+    pub(crate) fn validate_fitted_camera_clearance(&self) -> Result<(), String> {
+        let moving: Vec<_> = self.motion_reservations().collect();
+        if moving.is_empty() {
+            return Ok(());
+        }
+        if let Some(index) = self
+            .cameras
+            .iter()
+            .position(|camera| !clearance::clears_fitted_motion(self, camera, &moving))
+        {
+            return Err(format!(
+                "seed {}: camera {index} cannot clear the fitted room and its moving occupants",
+                self.seed
+            ));
+        }
+        Ok(())
+    }
+
     pub fn camera_curve_clear(&self, camera: &IndoorCamera) -> bool {
         clearance::Clearance::default().curve_clear(self, camera)
     }
