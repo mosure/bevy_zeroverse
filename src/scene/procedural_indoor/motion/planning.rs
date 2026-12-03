@@ -692,7 +692,12 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
         return;
     };
     let limit = report.policy.max_mechanisms;
-    let return_fraction = report.policy.operation_return_fraction;
+    let expanded = scene.generator_version >= REPOSITION_RETURN_VERSION;
+    let expanded_cycles = expanded
+        && (report.policy.reposition_return_fraction > 0.
+            || report.policy.covering_return_fraction > 0.);
+    let cycles_enabled = scene.generator_version >= OPERATION_CYCLE_VERSION
+        && (report.policy.operation_return_fraction > 0. || expanded_cycles);
     let independent_cargo = scene.generator_version >= ROTOR_CARGO_VERSION;
     let appearance = AppearanceTimeline::sample(scene, geometry, &report.policy);
     let report = scene.indoor_motion.as_mut().unwrap();
@@ -792,6 +797,7 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
             index,
         )
     });
+    let policy = &scene.indoor_motion.as_ref().unwrap().policy;
     for (_, owner, index, count) in order {
         if owner.and_then(|id| cargo.cart_for[id]).is_some_and(|cart| {
             geometry.objects[cart]
@@ -987,11 +993,8 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
                 compact.clone(),
             ));
         }
-        let cycle = if reason.is_none()
-            && scene.generator_version >= OPERATION_CYCLE_VERSION
-            && return_fraction > 0.
-        {
-            OperationCycle::sample(&a.joints[index], return_fraction)
+        let cycle = if reason.is_none() && cycles_enabled {
+            OperationCycle::sample(&a.joints[index], policy, expanded)
         } else {
             None
         };
@@ -1098,6 +1101,9 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
     }
     if activities {
         report.version = report.version.max(13);
+    }
+    if expanded_cycles {
+        report.version = report.version.max(14);
     }
     report.mechanisms = reports;
 }

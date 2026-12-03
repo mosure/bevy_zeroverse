@@ -85,6 +85,9 @@ pub fn parse(
     let uses_kiosk_speed = defaults.kiosk
         && defaults.playback_speed
             == super::presentation::kiosk_playback_speed(defaults.dynamic_scene);
+    let uses_kiosk_people = defaults.kiosk
+        && defaults.indoor_human_density
+            == super::presentation::kiosk_people_density(defaults.dynamic_scene);
     if let Some(flag) = old.remove("dynamic_scene") {
         defaults.dynamic_scene = match flag.as_str() {
             "" | "true" => true,
@@ -105,6 +108,10 @@ pub fn parse(
     if uses_kiosk_speed {
         defaults.playback_speed = super::presentation::kiosk_playback_speed(defaults.dynamic_scene);
     }
+    if uses_kiosk_people {
+        defaults.indoor_human_density =
+            super::presentation::kiosk_people_density(defaults.dynamic_scene);
+    }
     for name in ["human_motion", "indoor_motion"] {
         if let Some(value) = old
             .get_mut(name)
@@ -121,9 +128,11 @@ pub fn parse(
         })
         .map(|(k, _)| k.clone())
         .collect();
+    let inherit_mode = !old.contains_key("playback_mode");
+    let inherit_speed = !old.contains_key("playback_speed");
     let config = legacy(defaults, old)?;
     // Resolve sparse overrides before expanding them into individually editable controls.
-    config.effective_human_motion()?;
+    super::dynamics::human(config.dynamic_scene, config.human_motion.as_deref())?;
     config.effective_indoor_motion()?;
     config.effective_indoor_appearance()?;
     let mut value = expand(&config);
@@ -134,6 +143,13 @@ pub fn parse(
         .transpose()?
         .map(|s| json!(s))
         .unwrap_or_else(|| json!(super::view_state::ViewState::default()));
+    // The populated editor draft includes the inherited timing switch. An
+    // explicit source count in a sparse URL has the same meaning as in JSON.
+    let explicit_frames = dotted.contains_key("human_motion.frames");
+    let sparse_people =
+        value["human_motion"].is_null() && dotted.keys().any(|k| k.starts_with("human_motion."));
+    let infer_fit = !dotted.contains_key("human_motion.fit_room_duration")
+        && (explicit_frames || sparse_people);
     let mut paths: Vec<_> = dotted.into_iter().collect();
     paths.sort_by(|(a, _), (b, _)| {
         a.split('.')
@@ -163,11 +179,20 @@ pub fn parse(
         }
         set(&mut value, &path.split('.').collect::<Vec<_>>(), "", parsed)?;
     }
+    if infer_fit && value["human_motion"].is_object() {
+        let engine = value["human_motion"]["engine"].as_str();
+        value["human_motion"]["fit_room_duration"] =
+            json!(!explicit_frames && matches!(engine, Some("procedural" | "fast")));
+    }
     let view: super::view_state::ViewState =
         serde_json::from_value(value["viewer_state"].clone()).map_err(|e| e.to_string())?;
     view.validate()?;
     value["viewer_state"] = json!(view).to_string().into();
-    serde_json::from_value(value).map_err(|e| e.to_string())
+    let mut config: BevyZeroverseConfig =
+        serde_json::from_value(value).map_err(|e| e.to_string())?;
+    config.effective_human_motion()?;
+    super::presentation::apply_dynamic_playback(&mut config, inherit_mode, inherit_speed);
+    Ok(config)
 }
 
 fn set(value: &mut Value, keys: &[&str], path: &str, replacement: Value) -> Result<(), String> {
@@ -235,6 +260,16 @@ pub fn encode(config: &BevyZeroverseConfig, view: &super::view_state::ViewState)
         base = super::presentation::kiosk_defaults(base, |key| key != "dynamic_scene");
     }
     let mut defaults = expand(&base);
+    if config.dynamic_scene
+        && !config.headless
+        && config.scene_type == ZeroverseSceneType::ProceduralIndoor
+    {
+        defaults["playback_mode"] = json!(super::presentation::dynamic_playback_mode(config.kiosk));
+        defaults["playback_speed"] = json!(super::presentation::viewer_playback_speed(
+            config,
+            config.playback_mode
+        ));
+    }
     defaults["dynamic_scene"] = json!(default_dynamic);
     // Keep the preset in the URL and encode only edits relative to it.
     defaults["kiosk"] = json!(false);
@@ -243,6 +278,20 @@ pub fn encode(config: &BevyZeroverseConfig, view: &super::view_state::ViewState)
     let mut pairs = Vec::new();
     for (key, value) in current.as_object().unwrap() {
         flatten(value, &defaults[key], key, &mut pairs);
+    }
+    if current["human_motion"]["engine"] == "procedural"
+        && !pairs
+            .iter()
+            .any(|(p, _)| p == "human_motion.fit_room_duration")
+    {
+        let explicit_frames = pairs.iter().any(|(p, _)| p == "human_motion.frames");
+        let fit = &current["human_motion"]["fit_room_duration"];
+        let inferred_fit = !explicit_frames;
+        if (explicit_frames || defaults["human_motion"].is_null())
+            && fit.as_bool() != Some(inferred_fit)
+        {
+            pairs.push(("human_motion.fit_room_duration".into(), fit.clone()));
+        }
     }
     pairs
         .into_iter()
@@ -369,12 +418,12 @@ pub fn expand(config: &BevyZeroverseConfig) -> Value {
     } else {
         Value::Null
     };
-    v["human_motion"] = config
-        .effective_human_motion()
-        .ok()
-        .flatten()
-        .map(|v| json!(v))
-        .unwrap_or(off.clone());
+    v["human_motion"] =
+        super::dynamics::human(config.dynamic_scene, config.human_motion.as_deref())
+            .ok()
+            .flatten()
+            .map(|v| json!(v))
+            .unwrap_or(off.clone());
     v["indoor_motion"] = config
         .effective_indoor_motion()
         .ok()

@@ -194,6 +194,7 @@ pub(super) fn carry(scene: &IndoorManifest, g: &mut SceneGeometry, cargo: &[Vec<
                 tf.rotation.inverse() * parent_tf.rotation * parent.effective_translation(),
             );
             joint.interval = parent.interval;
+            joint.operation_cycle = parent.operation_cycle;
             joint.accepted = true;
             let body = Assembly {
                 parts: std::mem::take(&mut a.parts),

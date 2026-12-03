@@ -894,6 +894,18 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
         json!(0.81),
     )
     .unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/covering_return_fraction",
+        json!(0.6),
+    )
+    .unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/reposition_return_fraction",
+        json!(0.7),
+    )
+    .unwrap();
     edit(&mut state, "/indoor_motion/desk_fan_fraction", json!(0.45)).unwrap();
     edit(
         &mut state,
@@ -943,6 +955,8 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
     assert_eq!(policy.teaching_board_fraction, 0.52);
     assert_eq!(policy.window_sash_fraction, 0.63);
     assert_eq!(policy.operation_return_fraction, 0.81);
+    assert_eq!(policy.covering_return_fraction, 0.6);
+    assert_eq!(policy.reposition_return_fraction, 0.7);
     assert_eq!(policy.appliance_fraction, 0.9);
     assert_eq!(policy.prop_fraction, 1.);
     assert_eq!(policy.cart_fraction, 1.);
@@ -1600,6 +1614,33 @@ fn preview_aa_status_shows_each_grid_lens_and_its_actual_supersampling() {
         app.world().get::<Text>(label).unwrap().0,
         "Active · SMAA Ultra + lens resolve / TAA + FXAA + 2× SSAA"
     );
+}
+
+#[test]
+fn dynamic_studio_uses_metric_time_and_keeps_an_explicit_preview_speed() {
+    let mut state = EditorState::new(&super::super::web_viewer_defaults());
+    edit(&mut state, "/dynamic_scene", json!(true)).unwrap();
+    assert_eq!(
+        state.config().unwrap().playback_mode,
+        PlaybackMode::PingPong
+    );
+    assert_eq!(state.config().unwrap().playback_speed, 0.125);
+    edit(&mut state, "/indoor_camera/duration_seconds", json!(4.)).unwrap();
+    let config = state.config().unwrap();
+    assert_eq!(config.playback_speed, 0.25);
+    assert_eq!(config.effective_human_motion().unwrap().unwrap().frames, 80);
+    edit(&mut state, "/human_motion/frames", json!(120)).unwrap();
+    let motion = state
+        .config()
+        .unwrap()
+        .effective_human_motion()
+        .unwrap()
+        .unwrap();
+    assert!(!motion.fit_room_duration);
+    assert_eq!(motion.frames, 120);
+    edit(&mut state, "/playback_speed", json!(0.4)).unwrap();
+    edit(&mut state, "/indoor_camera/duration_seconds", json!(6.)).unwrap();
+    assert_eq!(state.config().unwrap().playback_speed, 0.4);
 }
 
 #[test]

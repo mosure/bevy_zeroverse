@@ -30,6 +30,7 @@ use burn_human_motion::{MotionRequest, Waypoint};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_CLIP_FRAMES: usize = 1200;
+pub const POSE_HZ: f32 = 20.;
 pub const MIN_WALK_METRES: f32 = 1.2;
 pub const MAX_WALK_METRES: f32 = 75.0;
 
@@ -68,6 +69,9 @@ pub struct HumanMotionConfig {
     pub prompt_sampling: PromptSamplingConfig,
     pub max_actors: usize,
     pub frames: usize,
+    /// Author procedural routes and gestures for the room's metric duration.
+    /// Explicit frame counts retain their own timing unless this is enabled.
+    pub fit_room_duration: bool,
     pub diffusion_steps: usize,
     /// Context retained between ARDY autoregressive windows, at 20 Hz.
     pub history_frames: usize,
@@ -96,6 +100,7 @@ impl Default for HumanMotionConfig {
             prompt_sampling: PromptSamplingConfig::default(),
             max_actors: 8,
             frames: 160,
+            fit_room_duration: false,
             diffusion_steps: 10,
             history_frames: 80,
             dense_trajectory: true,
@@ -117,11 +122,41 @@ impl HumanMotionConfig {
         Ok(())
     }
     pub fn parse(json: &str) -> Result<Self, String> {
-        let value: Self = serde_json::from_str(json).map_err(|e| format!("human_motion: {e}"))?;
-        value.validate()?;
-        Ok(value)
+        let fields: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| format!("human_motion: {e}"))?;
+        let automatic = fields.get("frames").is_none() && fields.get("fit_room_duration").is_none();
+        let mut policy: Self =
+            serde_json::from_value(fields).map_err(|e| format!("human_motion: {e}"))?;
+        if automatic && policy.engine == HumanMotionEngine::Procedural {
+            policy.fit_room_duration = true;
+        }
+        // A minimum route can be feasible for a long room even when it would
+        // exceed the fallback source length. Check it after resolving the room.
+        policy.validate_source(
+            policy.engine != HumanMotionEngine::Procedural || !policy.fit_room_duration,
+        )?;
+        Ok(policy)
+    }
+
+    /// Resolve the 20 Hz source take once during preparation. Capture cadence
+    /// never enters the planner. The first and last poses span frames - 1 intervals.
+    pub fn for_room_duration(mut self, duration_seconds: Option<f32>) -> Result<Self, String> {
+        if let Some(seconds) = duration_seconds
+            .filter(|_| self.engine == HumanMotionEngine::Procedural && self.fit_room_duration)
+        {
+            if !seconds.is_finite() || seconds <= 0. {
+                return Err("room motion duration must be finite and positive".into());
+            }
+            self.frames = (((seconds * POSE_HZ + 1.) / 4.).round() * 4.)
+                .clamp(40., MAX_CLIP_FRAMES as f32) as usize;
+        }
+        self.validate()?;
+        Ok(self)
     }
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_source(true)
+    }
+    fn validate_source(&self, duration_known: bool) -> Result<(), String> {
         self.prompt_sampling.validate()?;
         if self.engine == HumanMotionEngine::Procedural && !self.trajectories.is_empty() {
             return Err("explicit text prompts and pelvis waypoints require the ardy engine; procedural motion samples its own floor routes".into());
@@ -156,7 +191,8 @@ impl HumanMotionConfig {
         {
             return Err("invalid motion fraction, actor limit (1..16), batch limit (1..8), frames (40..1200, multiple of 4), steps (1..10), history (0..160, multiple of 4), or guidance".into());
         }
-        if self.fraction > 0.
+        if duration_known
+            && self.fraction > 0.
             && self.locomotion_fraction > 0.
             && self.prompt_sampling.locomotion > 0.
             && self.trajectories.len() < self.max_actors
@@ -179,7 +215,7 @@ impl HumanMotionConfig {
         Ok(())
     }
     fn maximum_travel(&self) -> f32 {
-        self.travel_distance_m[1].min((self.frames - 1) as f32 / 20. * 1.25)
+        self.travel_distance_m[1].min((self.frames - 1) as f32 / POSE_HZ * 1.25)
     }
     pub fn request(
         &self,
@@ -319,6 +355,49 @@ impl Plugin for HumanMotionPlugin {
 #[cfg(test)]
 mod policy_tests {
     use super::*;
+    #[test]
+    fn metric_motion_source_counts_are_bounded_and_independent_of_exposure_rate() {
+        let long =
+            HumanMotionConfig::parse(r#"{"engine":"procedural","travel_distance_m":[12,15]}"#)
+                .unwrap();
+        assert!(long.clone().for_room_duration(None).is_err());
+        assert!(long.clone().for_room_duration(Some(4.)).is_err());
+        assert_eq!(long.for_room_duration(Some(14.)).unwrap().frames, 280);
+        let fast = HumanMotionConfig::parse(r#"{"engine":"fast"}"#).unwrap();
+        for (seconds, frames) in [
+            (None, 160),
+            (Some(0.1), 40),
+            (Some(3.95), 80),
+            (Some(4.), 80),
+            (Some(8.), 160),
+            (Some(3600.), MAX_CLIP_FRAMES),
+        ] {
+            assert_eq!(
+                fast.clone().for_room_duration(seconds).unwrap().frames,
+                frames
+            );
+        }
+        for policy in [
+            r#"{"engine":"procedural","frames":160}"#,
+            r#"{"engine":"fast","fit_room_duration":false}"#,
+            r#"{"engine":"ardy"}"#,
+        ] {
+            assert_eq!(
+                HumanMotionConfig::parse(policy)
+                    .unwrap()
+                    .for_room_duration(Some(4.))
+                    .unwrap()
+                    .frames,
+                160
+            );
+        }
+        let fast = HumanMotionConfig::parse(
+            r#"{"engine":"procedural","frames":160,"fit_room_duration":true}"#,
+        )
+        .unwrap();
+        assert_eq!(fast.for_room_duration(Some(4.)).unwrap().frames, 80);
+    }
+
     #[test]
     fn sampler_controls_validate_and_reach_model_requests() {
         let policy = HumanMotionConfig::parse(r#"{"diffusion_steps":8,"history_frames":40,"frames":124,"text_guidance":1.5,"trajectory_guidance":2.5,"dense_trajectory":false}"#).unwrap();

@@ -54,8 +54,10 @@ impl Inputs {
                 request.dynamic_scene,
                 request.appearance.as_deref(),
             )?,
+            motion: crate::app::dynamics::human(request.dynamic_scene, request.motion.as_deref())?
+                .map(|policy| policy.for_room_duration(camera.duration_seconds))
+                .transpose()?,
             camera,
-            motion: crate::app::dynamics::human(request.dynamic_scene, request.motion.as_deref())?,
             indoor_motion: crate::app::dynamics::objects(
                 request.dynamic_scene,
                 request.indoor_motion.as_deref(),

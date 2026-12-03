@@ -269,7 +269,7 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
             h.seed ^ scene.seed.rotate_left(17),
             u64::from_le_bytes(*b"FastTake"),
         );
-        let seconds = (policy.frames - 1) as f32 / 20.;
+        let seconds = (policy.frames - 1) as f32 / crate::human_motion::POSE_HZ;
         if let Some(mut support) = SupportedActivity::sample(h, 1.) {
             let hz = match support.action {
                 SupportedAction::Seated { .. } => rng.random_range(0.15..0.45),

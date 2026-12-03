@@ -19,7 +19,7 @@ impl Travel {
         boxes: &[(Vec3, Vec3)],
         rng: &mut impl Rng,
     ) -> Self {
-        let duration = (config.frames - 1) as f32 / 20.;
+        let duration = (config.frames - 1) as f32 / crate::human_motion::POSE_HZ;
         let maximum = config.maximum_travel();
         let minimum = config.travel_distance_m[0];
         let pace = rng.random_range(0.65..1.05);

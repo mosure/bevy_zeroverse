@@ -11,7 +11,6 @@ pub(super) mod shell;
 #[cfg(test)]
 mod tests;
 mod widgets;
-use super::presentation::kiosk_playback_speed;
 use super::*;
 use bevy::{
     feathers::{dark_theme::create_dark_theme, theme::UiTheme, FeathersPlugins},
@@ -241,6 +240,15 @@ fn edit(state: &mut EditorState, path: &str, mut v: Value) -> Result<bool, Strin
     };
     let mut rebuild = false;
     state.error = None;
+    let before_clock = matches!(
+        path,
+        "/dynamic_scene"
+            | "/indoor_camera/duration_seconds"
+            | "/human_motion/frames"
+            | "/playback_mode"
+    )
+    .then(|| state.config().ok())
+    .flatten();
     match path {
         "@custom_sensor_size" => {
             let enabled = v.as_bool().ok_or("Expected a checkbox value")?;
@@ -345,9 +353,11 @@ fn edit(state: &mut EditorState, path: &str, mut v: Value) -> Result<bool, Strin
             let enabled = v.as_bool().ok_or("Expected true or false")?;
             if state.draft["dynamic_scene"] != v {
                 if state.draft["kiosk"] == true
-                    && state.draft["playback_speed"] == json!(kiosk_playback_speed(!enabled))
+                    && state.draft["indoor_human_density"]
+                        == json!(presentation::kiosk_people_density(!enabled))
                 {
-                    state.draft["playback_speed"] = json!(kiosk_playback_speed(enabled));
+                    state.draft["indoor_human_density"] =
+                        json!(presentation::kiosk_people_density(enabled));
                 }
                 // Switching presets changes these groups together. Preserve independent
                 // appearance controls and explicit engines when enabling the dynamic preset.
@@ -476,6 +486,9 @@ fn edit(state: &mut EditorState, path: &str, mut v: Value) -> Result<bool, Strin
                 }
             }
             state.set(path, v)?;
+            if path == "/human_motion/frames" {
+                state.draft["human_motion"]["fit_room_duration"] = json!(false);
+            }
             if matches!(
                 path,
                 "/indoor_camera/ceiling_mount/intrinsics/bias"
@@ -494,6 +507,31 @@ fn edit(state: &mut EditorState, path: &str, mut v: Value) -> Result<bool, Strin
             {
                 state.draft["num_cameras"] = json!(4);
             }
+        }
+    }
+    if let Some((before, after)) = before_clock.and_then(|before| {
+        let after = state.config().ok()?;
+        (before.dynamic_scene || after.dynamic_scene).then_some((before, after))
+    }) {
+        let default_mode = |c: &BevyZeroverseConfig| {
+            if c.dynamic_scene || c.kiosk {
+                presentation::dynamic_playback_mode(c.kiosk)
+            } else {
+                PlaybackMode::Sin
+            }
+        };
+        let mode = if path == "/dynamic_scene" && before.playback_mode == default_mode(&before) {
+            let mode = default_mode(&after);
+            state.draft["playback_mode"] = json!(mode);
+            mode
+        } else {
+            after.playback_mode
+        };
+        if before.playback_speed
+            == presentation::viewer_playback_speed(&before, before.playback_mode)
+        {
+            state.draft["playback_speed"] =
+                json!(presentation::viewer_playback_speed(&after, mode));
         }
     }
     Ok(rebuild)

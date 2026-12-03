@@ -451,9 +451,10 @@ The existing `fovy`, `near`, `far` and normalized `time` labels remain. New labe
 separate `trajectory_progress` (after playback easing) from `time_seconds`. Set
 `indoor_camera.duration_seconds` to assign an explicit metric timeline:
 `time_seconds = time * duration_seconds`. Without it, seconds are unspecified
-(`None` in Rust/JSON; zero with `time_seconds_valid = 0` in tensors). This retimes
-normalized camera/human trajectories; it does not claim the native timing of a
-generated human-motion clip. Direction reversal reverses poses, not this timeline.
+(`None` in Rust/JSON, zero with `time_seconds_valid = 0` in tensors). Cameras,
+furnishings, carried objects and people evaluate the same trajectory progress at
+each exposure. Explicit easing changes their instantaneous speeds together.
+The ordinary dataset default samples the trajectory linearly.
 
 ### Seeded temporal clips
 
@@ -479,6 +480,25 @@ single instant anywhere on the timeline. The entire interval range must fit
 and produce distinct exposure times on the normalized float32 clock.
 Omitting `temporal_clip` selects the original sequence starting at zero with
 `playback_step` spacing.
+
+**Capture cadence and motion speed.** A one-second interval includes 11 exposures
+at 10 Hz or 31 at 30 Hz when both endpoints are included. Set the interval in
+milliseconds to `[100, 100]` or `[33.333333333333336, 33.333333333333336]`.
+At a walking speed of 1 m/s that gives about 10 cm or 3.3 cm between exposures.
+Every third 30 Hz exposure samples the same pose as its 10 Hz counterpart when
+the clips share a start. A higher capture rate samples intermediate poses.
+Motion blur has its own sensor controls. With the same exposure count, the 30 Hz clip covers
+one third as much time.
+
+Set `indoor_camera.duration_seconds` to the duration of the full room trajectory.
+Use `playback_steps` and `temporal_clip.interval_ms` to select a shorter observation
+window within it. For example, a four-second room with eight exposures at 10 Hz
+covers 0.7 seconds of camera travel and world motion. A camera traveling two
+metres along that full four-second path averages 0.5 m/s at either capture rate.
+Use `path_length_min` and `path_length_max` to tune camera travel independently
+of the human route bounds. The procedural human
+planner fits its 20 Hz source take to the room duration by default. Explicit
+human frame counts and pretrained ARDY takes support deliberate retiming.
 
 The archive CLI accepts the same policy as JSON.
 

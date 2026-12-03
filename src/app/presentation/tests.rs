@@ -18,6 +18,55 @@ fn view(config: &BevyZeroverseConfig) -> ViewState {
 }
 
 #[test]
+fn metric_motion_uses_the_room_duration_in_studio_and_preserves_authored_settings() {
+    let dynamic = [("dynamic_scene", "true"), ("camera.duration_seconds", "4")];
+    let cfg = url(&dynamic).unwrap();
+    let frames = |cfg: &BevyZeroverseConfig| cfg.effective_human_motion().unwrap().unwrap().frames;
+    assert_eq!(
+        (cfg.playback_mode, cfg.playback_speed, frames(&cfg)),
+        (PlaybackMode::PingPong, 0.25, 80)
+    );
+    let authored = url(&[
+        dynamic[0],
+        dynamic[1],
+        ("human_motion.frames", "160"),
+        ("playback_speed", "0.4"),
+    ])
+    .unwrap();
+    assert_eq!((frames(&authored), authored.playback_speed), (160, 0.4));
+    let sine = url(&[dynamic[0], dynamic[1], ("playback_mode", "sin")]).unwrap();
+    assert_eq!(sine.playback_speed, 0.125);
+    for extra in [
+        ("human_motion.frames", "240"),
+        ("human_motion.fit_room_duration", "false"),
+    ] {
+        let request = url(&[dynamic[0], dynamic[1], extra]).unwrap();
+        let encoded = query::encode(&request, &view(&request));
+        let replay = url(&encoded
+            .split('&')
+            .map(|p| p.split_once('=').unwrap())
+            .collect::<Vec<_>>())
+        .unwrap();
+        assert_eq!(frames(&request), frames(&replay));
+        assert_eq!(request.playback_speed, replay.playback_speed);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let native = parse_cli([
+            "bevy_zeroverse",
+            "--dynamic-scene",
+            "--indoor-camera",
+            r#"{"duration_seconds":4}"#,
+        ])
+        .unwrap();
+        assert_eq!(
+            (native.playback_mode, native.playback_speed, frames(&native)),
+            (cfg.playback_mode, cfg.playback_speed, frames(&cfg))
+        );
+    }
+}
+
+#[test]
 fn viewer_launch_defaults_and_kiosk_share_the_same_policy_on_both_platforms() {
     let web = url(&[]).unwrap();
     assert_eq!(web.scene_type, ZeroverseSceneType::ProceduralIndoor);
@@ -98,6 +147,43 @@ fn dynamic_kiosk_clock_retraces_in_sixteen_seconds_at_the_same_room_interval() {
 }
 
 #[test]
+fn kiosk_people_density_follows_the_scene_preset_and_round_trips_explicit_values() {
+    for (dynamic, explicit, expected) in [
+        (true, None, 0.55),
+        (false, None, 0.25),
+        (true, Some("0"), 0.),
+        (true, Some("0.25"), 0.25),
+        (false, Some("0.8"), 0.8),
+    ] {
+        let state = if dynamic { "true" } else { "false" };
+        let mut pairs = vec![("kiosk", ""), ("dynamic_scene", state)];
+        if let Some(value) = explicit {
+            pairs.push(("indoor_human_density", value));
+        }
+        let cfg = url(&pairs).unwrap();
+        assert_eq!(cfg.indoor_human_density, expected);
+        let encoded = query::encode(&cfg, &view(&cfg));
+        let replay = url(&encoded
+            .split('&')
+            .map(|p| p.split_once('=').unwrap_or((p, "")))
+            .collect::<Vec<_>>())
+        .unwrap();
+        assert_eq!(replay.indoor_human_density, expected, "{encoded}");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut args = vec!["bevy_zeroverse", "--kiosk"];
+            if !dynamic {
+                args.push("--dynamic-scene=false");
+            }
+            if let Some(value) = explicit {
+                args.extend(["--indoor-human-density", value]);
+            }
+            assert_eq!(parse_cli(args).unwrap().indoor_human_density, expected);
+        }
+    }
+}
+
+#[test]
 fn kiosk_timeline_uses_the_selected_preset_and_round_trips_speed_overrides() {
     fn pairs(query: &str) -> Vec<(&str, &str)> {
         query
@@ -109,7 +195,7 @@ fn kiosk_timeline_uses_the_selected_preset_and_round_trips_speed_overrides() {
     for (input, expected) in [
         ("kiosk&dynamic_scene=false", 1. / 30.),
         ("kiosk&scene_type=object", 1. / 30.),
-        ("dynamic_scene=true", 0.2),
+        ("dynamic_scene=true", 0.125),
         ("regenerate_ms=45000&kiosk", 0.125),
         ("playback_speed=0&kiosk", 0.),
         ("kiosk&playback_speed=0.033333335", 1. / 30.),
@@ -285,7 +371,7 @@ fn dynamic_scene_kiosk_and_capture_share_the_same_overridable_defaults() {
         assert!(config.dynamic_scene);
         let people = config.effective_human_motion().unwrap().unwrap();
         assert_eq!(people.engine, Procedural);
-        assert_eq!(people.fraction, 0.7);
+        assert_eq!((people.fraction, people.max_actors), (0.95, 12));
         people.check_runtime().unwrap();
         let objects = config.effective_indoor_motion().unwrap().unwrap();
         assert!(objects.chair_fraction > 0. && objects.prop_fraction > 0.);

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 mod chairs;
 mod checkout;
 mod desk_fan;
+mod dynamic_preset;
 mod elevator;
 mod laundry;
 mod locker;
@@ -35,9 +36,14 @@ pub(in crate::scene::procedural_indoor) fn load(cfg: BevyZeroverseConfig) -> (Ap
     for _ in 0..4 {
         app.update();
     }
+    let scene = regenerate(&mut app);
+    (app, scene)
+}
+
+fn regenerate(app: &mut App) -> IndoorManifest {
     app.world_mut().write_message(RegenerateSceneEvent);
     let started = Instant::now();
-    let scene = loop {
+    loop {
         app.update();
         assert!(
             app.world().resource::<CaptureFailure>().0.is_none(),
@@ -54,8 +60,7 @@ pub(in crate::scene::procedural_indoor) fn load(cfg: BevyZeroverseConfig) -> (Ap
             "room load timed out"
         );
         std::thread::sleep(Duration::from_millis(2));
-    };
-    (app, scene)
+    }
 }
 
 pub(in crate::scene::procedural_indoor) fn aim(app: &mut App, shots: &[(Vec3, Vec3)], fov: f32) {

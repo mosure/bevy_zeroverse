@@ -397,6 +397,12 @@ fn laundry_cart_motion_keeps_cloth_and_running_gear_in_one_annotated_instance() 
 #[test]
 fn loaded_cart_carries_annotation_instances_and_rejects_connected_wires() {
     let (mut scene, mut g) = room();
+    scene
+        .indoor_motion
+        .as_mut()
+        .unwrap()
+        .policy
+        .reposition_return_fraction = 1.;
     let cart = fixture(ObjectKind::MobileCart, 7);
     let height = cart.size.y;
     add(&mut scene, &mut g, cart);
@@ -413,7 +419,18 @@ fn loaded_cart_carries_annotation_instances_and_rejects_connected_wires() {
     assert!(m.semantic_labels.contains(&"phone".to_owned()));
     assert!(m.semantic_labels.contains(&"mobile_cart".to_owned()));
     let child = &g.objects[1].joints[0];
-    for t in [0., 1., 0.23, 0.23, 0.] {
+    let cycle = m
+        .operation_cycle
+        .expect("moving cart returns with its cargo");
+    assert_eq!(child.operation_cycle, Some(cycle));
+    for t in [
+        0.,
+        cycle.reaches_stop_at,
+        1.,
+        0.23,
+        cycle.leaves_stop_at,
+        0.,
+    ] {
         let parent_delta = m.rigid_transform_at(t).unwrap();
         let child_delta = child.transform(child.amount(t));
         for p in g.objects[1].parts.values().flat_map(|g| &g.positions) {

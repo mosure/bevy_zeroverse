@@ -5,6 +5,147 @@ use bevy_zeroverse::camera::PlaybackMode;
 use bevy_zeroverse_capture::temporal::ClipKey;
 
 #[test]
+#[ignore = "renders the same moving room at two capture rates on software or hardware Vulkan"]
+fn temporal_clip_10_and_30_hz_sample_the_same_dynamic_world() -> Result<()> {
+    use bevy_zeroverse_capture::temporal::{IntervalMs, TemporalClip};
+    setup_test_assets();
+    channels::init_channels();
+    let config = BevyZeroverseConfig {
+        indoor_seed: Some(42),
+        indoor_layout: procedural_indoor::layout::IndoorLayout::OpenOffice,
+        indoor_human_density: 0.85,
+        dynamic_scene: true,
+        human_motion: Some(
+            r#"{"fraction":1,"max_actors":4,"locomotion_fraction":1,"sequence_fraction":0}"#.into(),
+        ),
+        indoor_appearance: Some(r#"{"sensor":{"probability":0}}"#.into()),
+        indoor_camera: Some(
+            r#"{"duration_seconds":4,"motion_fraction":1,"path_length_min":0.5}"#.into(),
+        ),
+        indoor_quality: procedural_indoor::IndoorQuality::Portable,
+        num_cameras: 1,
+        width: 64.,
+        height: 64.,
+        ssaa_factor: 1,
+        playback_mode: PlaybackMode::Once,
+        render_modes: vec![RenderMode::Color],
+        ..GenConfig::indoor("", 1).scene_config()
+    };
+    let mut renderer = Renderer::with_transport(config, Transport::Wgpu)?;
+    let mut capture = |hz: u32| -> Result<GpuSample> {
+        renderer.config.playback_steps = hz + 1;
+        renderer.config.temporal_clip = Some(TemporalClip {
+            interval_ms: IntervalMs {
+                uniform: [1000. / f64::from(hz); 2],
+            },
+            start: Default::default(),
+        });
+        {
+            let mut live = renderer
+                .app
+                .world_mut()
+                .resource_mut::<BevyZeroverseConfig>();
+            live.playback_steps = renderer.config.playback_steps;
+            live.temporal_clip = renderer.config.temporal_clip;
+        }
+        renderer.spec = CaptureSpec::from_scene(renderer.config.clone()).resolve()?;
+        let result = renderer.capture(7, 93000, None, None)?;
+        assert_eq!(result.views.len(), hz as usize + 1);
+        Ok(result)
+    };
+    let slow = capture(10)?;
+    let fast = capture(30)?;
+    let room = slow.metadata.indoor.as_ref().unwrap();
+    assert_eq!(slow.metadata.indoor, fast.metadata.indoor);
+    assert_eq!(room.fast_human_motion.as_ref().unwrap().frames, 80);
+    assert!(
+        room.indoor_motion
+            .as_ref()
+            .unwrap()
+            .mechanisms
+            .iter()
+            .any(|m| m.rejection.is_none())
+    );
+    assert!(!slow.metadata.human_instance_ids.is_empty());
+    assert_eq!(
+        slow.metadata.human_instance_ids,
+        fast.metadata.human_instance_ids
+    );
+    assert_eq!(slow.metadata.object_obbs, fast.metadata.object_obbs);
+    assert_eq!(slow.metadata.human_pose_steps.len(), 11);
+    assert_eq!(fast.metadata.human_pose_steps.len(), 31);
+    assert!(slow.metadata.views[0].time > 0.);
+    assert_ne!(
+        slow.metadata.views[0].world_from_view,
+        slow.metadata.views[10].world_from_view
+    );
+    for i in 0..=10 {
+        let j = 3 * i;
+        let a = &slow.metadata.views[i];
+        let b = &fast.metadata.views[j];
+        assert_eq!(
+            (a.time, a.time_seconds, a.trajectory_progress),
+            (b.time, b.time_seconds, b.trajectory_progress)
+        );
+        assert_eq!(a.world_from_view, b.world_from_view);
+        assert_eq!(a.calibration, b.calibration);
+        assert_eq!(
+            slow.metadata.human_pose_steps[i],
+            fast.metadata.human_pose_steps[j]
+        );
+        equal_plane(
+            values(slow.views[i].color.clone().unwrap()),
+            values(fast.views[j].color.clone().unwrap()),
+            "same wall-clock exposure",
+        );
+    }
+    // Mean over exposure intervals of the furthest moving joint in the room.
+    // A held 20 Hz source pose would repeat at intermediate 30 Hz exposures.
+    let displacement = |sample: &GpuSample, hz: u32| {
+        let mut total = 0.;
+        for (i, pair) in sample.metadata.human_pose_steps.windows(2).enumerate() {
+            let dt = sample.metadata.views[i + 1].time_seconds.unwrap()
+                - sample.metadata.views[i].time_seconds.unwrap();
+            assert!((dt - 1. / hz as f32).abs() < 5e-6);
+            let step = pair[0]
+                .iter()
+                .zip(&pair[1])
+                .flat_map(|(a, b)| a.bone_positions.iter().zip(&b.bone_positions))
+                .map(|(&a, &b)| Vec3::from(a).distance(Vec3::from(b)))
+                .fold(0., f32::max);
+            assert!(step > 1e-5, "repeated pose at {hz} Hz exposure {i}");
+            total += step;
+        }
+        total / hz as f32
+    };
+    let low = displacement(&slow, 10);
+    let high = displacement(&fast, 30);
+    assert!(
+        (1.5..3.1).contains(&(low / high)),
+        "per-frame joint travel {low}, {high}"
+    );
+    let camera_step = |sample: &GpuSample| {
+        let views = &sample.metadata.views;
+        let travel: f32 = views
+            .windows(2)
+            .map(|pair| {
+                let center = |v: &bevy_zeroverse::sample::View| {
+                    Vec4::from_array(v.world_from_view[3]).truncate()
+                };
+                center(&pair[0]).distance(center(&pair[1]))
+            })
+            .sum();
+        travel / (views.len() - 1) as f32
+    };
+    let (low_camera, high_camera) = (camera_step(&slow), camera_step(&fast));
+    assert!(high_camera > 0. && (2.8..3.01).contains(&(low_camera / high_camera)));
+    eprintln!(
+        "room 93000, 11 common RGB/pose exposures, mean largest joint step {low:.5} m at 10 Hz and {high:.5} m at 30 Hz, camera steps {low_camera:.5} m and {high_camera:.5} m"
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "renders a moving room on Vulkan, including software Vulkan"]
 fn temporal_clip_matches_archives_and_direct_exposures() -> Result<()> {
     setup_test_assets();

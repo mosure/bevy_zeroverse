@@ -1,8 +1,24 @@
 # Optional indoor human motion
 
-Enable **Scene → Dynamic scene** or pass `--dynamic-scene` to animate an indoor room. Kiosk enables this preset automatically. It selects the fast CPU engine for 70% of eligible people, up to eight per room, subject to clearance. It also samples moving furnishings, screen changes, light dimming and RGB sensor effects. **People → Human motion** selects the engine and tunes the actor budget. Population density and camera trajectories remain independent.
+Enable **Scene → Dynamic scene** or pass `--dynamic-scene` to animate an indoor room. Kiosk enables this preset automatically. It selects fast procedural motion for 95% of eligible people, up to 12 per room and subject to clearance. Dynamic kiosk uses a population density of 0.55 unless the caller supplies one. **People → Human motion** controls the engine and actor budget.
+
+The preset admits up to 48 independent mechanisms. Moving chairs, carts and loose items have an 85% chance to pause and retrace their cleared path. A short chair or hand-held adjustment can include a smaller second movement. Seated riders and cart contents follow their support. Among moving blinds, curtains and projection screens, 90% pause and reverse their draw. The Studio controls **Return after repositioning** and **Window covering return** set these probabilities. Screen changes, dimming and RGB sensor effects have independent controls.
 
 In Rust, set `BevyZeroverseConfig.dynamic_scene` or `GenConfig.dynamic_scene` to `true`. Omitted policy fields inherit the preset. For example, `--dynamic-scene --human-motion '{"engine":"ardy"}'` selects the optional model, and `--kiosk --human-motion false` keeps people still while furnishings move. Set `--indoor-motion false` to disable furniture, screen and light changes. Standard captures use static room contents by default. Explicit human policies outside the preset retain their existing engine selection.
+
+### Measured motion in fixed cameras
+
+Two stationary 128 × 96 cameras observed each of six furnished rooms over an eight-second smoothstep traversal. The comparison used the same twelve camera poses and calibrations in all three runs. At eight one-second intervals, it summed valid forward optical-flow lengths over the source image, capped each length at 24 pixels and divided by the total pixel count. This measures the projected movement of surfaces independently of camera travel, light changes and sensor effects.
+
+| Preset | Population density | Mean pixel travel per interval | Pixels moving over 0.5 px |
+| --- | ---: | ---: | ---: |
+| Previous dynamic | 0.25 | 0.1013 | 2.30% |
+| Dynamic | 0.25 | 0.2038 | 3.57% |
+| Dynamic kiosk | 0.55 | 0.2556 | 3.76% |
+
+The pooled increases were **2.01×** and **2.52×**. At equal density the individual ratios ranged from 1.02× in the hallway to 3.33× in the coworking room. The other programs were open office, conference room, cafeteria and lecture hall. A camera can still look at a quiet part of an active room.
+
+Run `cargo test --features human_motion --lib dynamic_preset_increases_visible_motion -- --ignored --nocapture` on a native Vulkan adapter to reproduce the comparison. Setting `ZEROVERSE_MOTION_REVIEW_SEED=84007` also saves synchronized RGB frames and a semantic breakdown of the open-office flow under `out/dynamic_activity`.
 
 ## Fast procedural motion for JIT capture
 
@@ -33,7 +49,8 @@ Each selected chair, mat, bike or treadmill user starts at a seeded point in the
 
 The standard native and WebAssembly builds include this CPU solver. It prepares the fitted skin and checks motion against the furnished scene once. All cameras share the actor mesh evaluated at a given scene time. For a localized gesture, playback reuses stationary vertices and their bounds. GPU JIT capture uses its ordinary render and tensor transport, including fused WGPU and CUDA IPC workers. Set `GenConfig.human_motion` or `CaptureSpec.scene.human_motion` to the same JSON. Request multiple distinct capture instants with `playback_steps` and `playback_step` to observe motion.
 
-- `fraction` and `max_actors` select the cast. `frames` sets the source length (40–1,200 frames at 20 Hz). The default is 160 frames.
+- `fraction` and `max_actors` select the cast. With a metric room duration, fast motion samples the nearest supported 20 Hz source length. Four seconds selects 80 poses and eight seconds selects 160. Walking routes, gestures and exercise cadence use this length. Poses interpolate between source frames at capture time.
+- `human_motion.frames` sets an authored source length. Supplying it opts out of automatic fitting unless `fit_room_duration = true` is also supplied. With no metric duration the default is 160 poses. The supported counts are multiples of four from 40 to 1,200, spanning 1.95 to 59.95 seconds at native speed. Outside that range the nearest supported take is retimed across the room. For a short observation of real-time movement, use a temporal clip within a longer room timeline.
 - `locomotion_fraction` sets how often eligible standing actors try a walk. `travel_distance_m` bounds total travel, `sequence_fraction` controls mid-route pauses, and `energetic_fraction` varies stride length and the share of higher-effort cardio participants. Under `prompt_sampling`, the gesture, exercise, dance, floor and idle weights control standing actions.
 - Clearance can shorten a gesture or replace a walk with a standing action. With `strict: true` the generator rejects rooms where a selected person has no admissible movement. The manifest records realized actions, routes, support IDs and pickups in `fast_human_motion` and `supported_activities`. The human motion report lists admitted actor IDs and rejections. RGB, depth, semantics and the 21-landmark pose export use the same playback instant.
 
@@ -64,10 +81,11 @@ motion-quality improvement. Clip duration and viewer trajectory traversal time
 are separate. Once plays a clip forward and holds the last frame. Ping-pong,
 Sine and the easing presets play the clip in both directions.
 **Play once at model speed (20 Hz)** restarts the active generated clip with a linear
-forward timeline lasting `(frames - 1) / 20` seconds. It uses the active clip's
-length, not unapplied policy edits. Default Sin playback at speed 0.2 traverses a
-160-frame clip forward in 2.5 seconds (up to about 5× its generated speed), then
-backward; that retiming should not be mistaken for poor model inference.
+forward timeline lasting `(frames - 1) / 20` seconds. Dynamic Studio previews
+use linear ping-pong playback, one full path per room duration. With no metric
+duration, a default take plays in eight seconds per leg. Kiosk uses smoothstep
+over the same leg duration. An explicit viewer speed overrides both defaults.
+The dataset sampler seeks directly to each requested time.
 Generation settings apply only with **Regenerate / R**. Editing a motion-policy slider leaves the current
 scene and inference job intact. Camera gizmos and bounding boxes have independent
 checkboxes; rejected motion requests expose their reasons in the inspector.

@@ -67,13 +67,18 @@ fn human(state: &EditorState, v: &mut Vec<Item>) {
         ));
     }
     if fast {
+        v.push(toggle(
+            "/human_motion/fit_room_duration",
+            "Fit take to room duration",
+            "Use the metric room duration for walking pace, gestures and exercise cadence. Capturing more exposures samples the same motion more often.",
+        ));
         v.push(num(
             "/human_motion/frames",
             "Clip frames (20 Hz)",
             40.,
             crate::human_motion::MAX_CLIP_FRAMES as f32,
             4.,
-            "Controls route time, cadence and action duration.",
+            "Set an authored take length. Editing the frame count turns off automatic fitting.",
         ));
         v.push(toggle(
             "/human_motion/strict",
@@ -257,6 +262,14 @@ fn furnishings(state: &EditorState, v: &mut Vec<Item>) {
             "Selection probability; constrained motions shorten or swivel.",
         ));
     }
+    v.push(num(
+        "/indoor_motion/covering_return_fraction", "Window covering return", 0., 1., 0.01,
+        "Chance that an operated blind, curtain or projection screen pauses and retraces its admitted draw.",
+    ));
+    v.push(num(
+        "/indoor_motion/reposition_return_fraction", "Return after repositioning", 0., 1., 0.01,
+        "Chance a moving chair, cart or loose item pauses and returns along its cleared path. Riders and cargo follow.",
+    ));
     v.push(num(
         "/indoor_motion/operation_return_fraction", "Pause and return", 0., 1., 0.01,
         "Chance that an operated door, drawer, lid, window sash or board wing pauses and returns during the clip.",

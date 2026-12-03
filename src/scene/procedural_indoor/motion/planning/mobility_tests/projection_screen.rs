@@ -40,12 +40,9 @@ fn projection_screen_stock_feeds_at_constant_scale_and_the_hem_tracks_the_report
                 .joints
                 .is_empty(),
         );
-        scene
-            .indoor_motion
-            .as_mut()
-            .unwrap()
-            .policy
-            .projection_screen_fraction = 1.;
+        let policy = &mut scene.indoor_motion.as_mut().unwrap().policy;
+        policy.projection_screen_fraction = 1.;
+        policy.covering_return_fraction = if seed % 2 == 0 { 1. } else { 0. };
         g.objects.clear();
         add(&mut scene, &mut g, o);
         if i.mechanism == Mechanism::FixedFrame {
@@ -59,6 +56,18 @@ fn projection_screen_stock_feeds_at_constant_scale_and_the_hem_tracks_the_report
         assert!(report.rejection.is_none(), "seed {seed}: {report:?}");
         assert_eq!(report.semantic_labels, ["projection_screen"]);
         let travel = report.projection_screen_travel.as_ref().unwrap();
+        assert_eq!(report.operation_cycle.is_some(), seed % 2 == 0);
+        if let Some(c) = report.operation_cycle {
+            assert_eq!(
+                report.projection_screen_drop_at(1.),
+                Some(travel.start_drop_m)
+            );
+            assert!(
+                (report.projection_screen_drop_at(c.reaches_stop_at).unwrap() - travel.end_drop_m)
+                    .abs()
+                    < 1e-5
+            );
+        }
         assert_eq!(travel.end_drop_m, travel.requested_end_drop_m);
         let diff = travel.end_drop_m - travel.start_drop_m;
         assert!(diff.abs() > 0.05);

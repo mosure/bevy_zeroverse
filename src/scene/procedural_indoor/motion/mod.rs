@@ -8,7 +8,7 @@ mod cloth;
 mod operation;
 pub(crate) use appearance::{display, AppearancePlayback};
 pub use appearance::{AppearanceTimeline, DimmerCurve, LightChange, LightSource, ScreenChange};
-pub use operation::OperationCycle;
+pub use operation::{OperationCycle, RepositionAdjustment};
 pub(crate) mod construction;
 pub(crate) use cloth::ClothMotion;
 mod mobility;
@@ -49,6 +49,10 @@ pub struct IndoorMotionConfig {
     pub teaching_board_fraction: f32,
     /// Fraction of admitted doors, drawers, lids, board wings and window sashes that pause and return.
     pub operation_return_fraction: f32,
+    /// Probability an operated shade or curtain reverses along its admitted draw.
+    pub covering_return_fraction: f32,
+    /// Probability that an admitted movable seat, cart or loose prop travels back along its clear stroke.
+    pub reposition_return_fraction: f32,
     pub fan_fraction: f32,
     /// Probability of a desk fan running on its own spindle. Shares `fan_turns`.
     pub desk_fan_fraction: f32,
@@ -90,6 +94,8 @@ impl Default for IndoorMotionConfig {
             projection_screen_fraction: 0.,
             teaching_board_fraction: 0.,
             operation_return_fraction: 0.,
+            covering_return_fraction: 0.,
+            reposition_return_fraction: 0.,
             fan_fraction: 0.8,
             desk_fan_fraction: 0.,
             appliance_fraction: 0.70,
@@ -128,6 +134,8 @@ impl IndoorMotionConfig {
             self.projection_screen_fraction,
             self.teaching_board_fraction,
             self.operation_return_fraction,
+            self.covering_return_fraction,
+            self.reposition_return_fraction,
             self.fan_fraction,
             self.desk_fan_fraction,
             self.appliance_fraction,
@@ -251,7 +259,7 @@ pub struct ProjectionScreenTravel {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MechanismReport {
-    /// Four absolute timeline instants for an admitted out-and-back operation.
+    /// Absolute timeline instants for an admitted out-and-back operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_cycle: Option<OperationCycle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -605,4 +613,5 @@ pub(super) const TEMPORAL_PROGRAM_VERSION: u32 = 275;
 pub(super) const ROTOR_CARGO_VERSION: u32 = 276;
 pub(super) const PROJECTION_MOTION_VERSION: u32 = 277;
 pub(super) const OPERATION_CYCLE_VERSION: u32 = 278;
+pub(super) const REPOSITION_RETURN_VERSION: u32 = 387;
 pub(super) const MOBILE_FURNITURE_VERSION: u32 = 352;

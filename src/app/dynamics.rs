@@ -7,8 +7,22 @@ use crate::{
 };
 use serde_json::Value;
 
-const HUMAN: &str = r#"{"engine":"procedural","fraction":0.7}"#;
-const OBJECTS: &str = r#"{"supported_person_fraction":0,"screen_change_fraction":0.45,"light_change_fraction":0.25,"prop_pickup_fraction":0.32,"desk_fan_fraction":0.5,"window_sash_fraction":0.22,"operation_return_fraction":0.4,"projection_screen_fraction":0.25,"teaching_board_fraction":0.18,"washer_spin_fraction":0.45}"#;
+pub(crate) const KIOSK_DYNAMIC_PEOPLE_DENSITY: f32 = 0.55;
+
+const HUMAN: &str = r#"{"engine":"procedural","fraction":0.95,"max_actors":12,"locomotion_fraction":0.92,"energetic_fraction":0.28,"sequence_fraction":0.3}"#;
+const OBJECTS: &str = r#"{
+    "supported_person_fraction":0, "max_mechanisms":48,
+    "chair_fraction":0.98, "chair_travel_m":1.5, "chair_swivel_degrees":120,
+    "prop_fraction":0.88, "prop_travel_m":0.62, "prop_rotation_degrees":125,
+    "prop_pickup_fraction":0.54, "prop_lift_m":0.24,
+    "cart_fraction":0.96, "cart_travel_m":1.85, "reposition_return_fraction":0.85,
+    "door_fraction":0.92, "cabinet_fraction":0.82, "covering_fraction":0.95,
+    "covering_return_fraction":0.9,
+    "operation_return_fraction":0.72, "window_sash_fraction":0.38,
+    "projection_screen_fraction":0.40, "teaching_board_fraction":0.32,
+    "screen_change_fraction":0.45, "light_change_fraction":0.25,
+    "desk_fan_fraction":0.6, "washer_spin_fraction":0.45
+}"#;
 const APPEARANCE: &str = r#"{"sensor":{"probability":0.25}}"#;
 
 fn resolve<T>(
@@ -69,7 +83,20 @@ pub(crate) fn appearance(
 impl BevyZeroverseConfig {
     /// Effective people policy, including the fast CPU engine inherited by a dynamic room.
     pub fn effective_human_motion(&self) -> Result<Option<HumanMotionConfig>, String> {
-        human(self.dynamic_scene, self.human_motion.as_deref())
+        human(self.dynamic_scene, self.human_motion.as_deref())?
+            .map(|policy| {
+                let duration = if policy.fit_room_duration {
+                    self.indoor_camera
+                        .as_deref()
+                        .map(crate::scene::procedural_indoor::cameras::CameraSettings::parse)
+                        .transpose()?
+                        .and_then(|camera| camera.duration_seconds)
+                } else {
+                    None
+                };
+                policy.for_room_duration(duration)
+            })
+            .transpose()
     }
 
     /// Effective furnishing, screen and lighting policy.
