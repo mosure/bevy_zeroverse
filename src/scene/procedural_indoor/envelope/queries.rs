@@ -392,6 +392,7 @@ impl EnvelopeProgram {
                     .ceiling_height(size, a)
                     .min(self.ceiling_height(size, b));
                 f.validate_span(span, height)?;
+                f.validate_wall_junctions(a, b, scene)?;
             }
         }
         if wall_edges.len() + 1 != self.footprint.len() {
@@ -438,17 +439,17 @@ impl EnvelopeProgram {
         if let Some(m) = &self.mezzanine {
             m.validate(self, size)?;
         }
-        for (lo, hi) in self.structural_boxes(size) {
+        let structure = self.structural_boxes(size);
+        for &(lo, hi) in &structure {
             if !lo.is_finite() || !hi.is_finite() || hi.cmple(lo).any() {
                 return Err("invalid architectural solid".into());
             }
         }
         // Every portal's low central passage must remain unobstructed.
         if let Some(p) = &scene.program {
-            for door in &p.partitions {
+            for door in p.partitions.iter().filter(|wall| wall.has_portal()) {
                 let c = door.position(door.door_center, 1.0);
-                if self
-                    .structural_boxes(size)
+                if structure
                     .iter()
                     .any(|(lo, hi)| segment_hits_box(c, c, *lo, *hi))
                 {

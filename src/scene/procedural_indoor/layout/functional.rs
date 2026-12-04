@@ -308,6 +308,8 @@ pub struct SupportRegion {
     pub overhead: bool,
 }
 fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
+    use super::super::envelope::polygon;
+    const MARGIN: f32 = 0.35;
     let lo = zone.min + Vec2::splat(0.55);
     let hi = zone.max - Vec2::splat(0.55);
     let Some(e) = &scene.envelope else {
@@ -320,6 +322,17 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
     for a in 0..5 {
         for b in 0..5 {
             let min = lo + step * Vec2::new(a as f32, b as f32);
+            if best
+                .as_ref()
+                .is_some_and(|(score, _, _)| *score >= (hi - min).element_product())
+            {
+                break; // Larger b only shortens the available depth.
+            }
+            // This corner is shared by every upper-right candidate. If it is
+            // outside the clearance envelope, none of those boxes can fit.
+            if !polygon::contains(&e.footprint, min, MARGIN) {
+                continue;
+            }
             for c in 0..5 {
                 for d in 0..5 {
                     let max = hi - step * Vec2::new(c as f32, d as f32);
@@ -328,7 +341,7 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
                     if best.as_ref().is_some_and(|(score, _, _)| *score >= area) {
                         break;
                     }
-                    if super::super::envelope::polygon::box_inside(&e.footprint, min, max, 0.35) {
+                    if polygon::box_from_inside_corner(&e.footprint, min, max, MARGIN) {
                         if min == lo && max == hi {
                             return (min, max);
                         }

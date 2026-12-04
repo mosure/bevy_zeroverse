@@ -653,8 +653,17 @@ fn export_inner(
                 }
             }
             for partition in &program.partitions {
+                match partition.access {
+                    super::program::PartitionAccess::Solid => (),
+                    super::program::PartitionAccess::Doorway => {
+                        numeric.push("partition_door_width_m", partition.door_width as f64)?
+                    }
+                    super::program::PartitionAccess::OpenPassage => numeric.push(
+                        "partition_open_passage_width_m",
+                        partition.door_width as f64,
+                    )?,
+                }
                 for (name, value) in [
-                    ("partition_door_width_m", partition.door_width),
                     ("partition_glazing_fraction", partition.glazing_fraction),
                     ("partition_thickness_m", partition.thickness),
                     ("partition_mullion_pitch_m", partition.mullion_pitch),

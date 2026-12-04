@@ -13,7 +13,7 @@ impl IndoorManifest {
         if r.random_bool(0.22) {
             return None;
         }
-        let (lo, hi) = self.primary_room_bounds();
+        let (lo, hi) = self.activity_room_bounds();
         let index = zones.iter().position(|z| z.min == lo && z.max == hi)?;
         let extent = hi - lo;
         let area = extent.element_product();

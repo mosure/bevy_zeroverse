@@ -122,7 +122,7 @@ impl IndoorManifest {
 /// outside a concave outline, including disconnected intersections. Unlike
 /// clipping a convex hull, this cannot fill a notch. Fixed scratch storage keeps
 /// primary-domain queries allocation-free in camera clearance hot loops.
-fn clipped_area(outline: &[Vec2], lo: Vec2, hi: Vec2) -> f64 {
+pub(super) fn clipped_area(outline: &[Vec2], lo: Vec2, hi: Vec2) -> f64 {
     let Some(origin) = outline.first() else {
         return 0.;
     };

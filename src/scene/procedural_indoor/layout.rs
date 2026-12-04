@@ -1,7 +1,8 @@
 //! Seeded, renderer-independent layout grammar. All lengths are metres.
 mod adjoining;
 pub use adjoining::{
-    AdjoiningElevation, AdjoiningFloor, AdjoiningReturn, AdjoiningSpace, AdjoiningWindows,
+    AdjoiningAlcove, AdjoiningElevation, AdjoiningFloor, AdjoiningReturn, AdjoiningSpace,
+    AdjoiningWindows,
 };
 mod amenities;
 pub mod assemblies;
@@ -687,7 +688,7 @@ impl IndoorManifest {
             world_yaw: 0.0,
             room_size,
             envelope: None,
-            adjoining: Some(AdjoiningSpace::sample(seed, room_size.x)),
+            adjoining: None,
             adjoining_elevation: None,
             ceiling_installation: None,
             rug_supports: Vec::new(),
@@ -827,6 +828,12 @@ impl IndoorManifest {
             }
         }
         super::architecture::doors::sample_entry(&mut scene)?;
+        scene.adjoining = Some(AdjoiningSpace::sample(
+            seed,
+            room_size.x,
+            layout,
+            scene.door_x,
+        ));
         scene.envelope = Some(super::envelope::EnvelopeProgram::sample(&mut scene));
         functional::prepare_architecture(&mut scene);
         scene.adjoining_elevation = Some(AdjoiningElevation::sample(&scene));

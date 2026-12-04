@@ -7,6 +7,7 @@ pub mod courtyard;
 pub mod guardrail;
 pub mod lining;
 pub mod mezzanine;
+mod outline;
 pub mod polygon;
 mod queries;
 mod sampling;
@@ -152,14 +153,17 @@ impl EnvelopeProgram {
     /// cannot establish furniture clearance. The sloping roof is monotone on
     /// each axis; its minimum is attained at a corner.
     pub(crate) fn minimum_ceiling_height(&self, size: Vec3, lo: Vec2, hi: Vec2) -> f32 {
-        let roof = [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)]
-            .into_iter()
-            .map(|p| self.roof_height(size, p))
-            .fold(f32::INFINITY, f32::min);
+        let roof = self.minimum_roof_height(size, lo, hi);
         self.soffits
             .iter()
             .filter(|patch| lo.cmple(patch.max).all() && hi.cmpge(patch.min).all())
             .fold(roof, |height, patch| height.min(patch.height))
+    }
+    fn minimum_roof_height(&self, size: Vec3, lo: Vec2, hi: Vec2) -> f32 {
+        [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)]
+            .into_iter()
+            .map(|p| self.roof_height(size, p))
+            .fold(f32::INFINITY, f32::min)
     }
     pub fn roof_height(&self, size: Vec3, p: Vec2) -> f32 {
         let uv = (p / size.xz() + Vec2::splat(0.5)).clamp(Vec2::ZERO, Vec2::ONE);

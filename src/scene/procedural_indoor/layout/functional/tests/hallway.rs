@@ -14,6 +14,8 @@ fn hallway_ports_routes_camera_paths_and_furniture_describe_one_building() {
     let mut banks_with_seats = 0;
     let mut bay_count = 0;
     let mut furnished = 0;
+    let (mut private_rooms, mut connected_pairs) = (0, 0);
+    let (mut regular_wings, mut unequal_wings) = (0, 0);
     for seed in 0..36 {
         let scene = IndoorManifest::generate_with_humans(
             seed,
@@ -38,6 +40,29 @@ fn hallway_ports_routes_camera_paths_and_furniture_describe_one_building() {
             [0]
         );
         assert!(top.boundary_partitions.is_empty() && top.open_connections.is_empty());
+        assert_eq!(
+            top.portals.len() + top.solid_partitions.len(),
+            p.partitions.len()
+        );
+        private_rooms += usize::from(top.portals.iter().all(|d| d.regions.contains(&0)));
+        connected_pairs += top
+            .portals
+            .iter()
+            .filter(|d| !d.regions.contains(&0))
+            .count();
+        for toward in [false, true] {
+            let widths = p.zones[1..]
+                .iter()
+                .filter(|z| (z.min[a] >= hall.max[a] - 0.001) == toward)
+                .map(|z| z.max[1 - a] - z.min[1 - a]);
+            let (narrow, wide) =
+                widths.fold((f32::INFINITY, 0_f32), |(lo, hi), w| (lo.min(w), hi.max(w)));
+            if wide > 0. {
+                assert!(narrow >= 3.25 - 0.001);
+                regular_wings += usize::from(wide / narrow < 1.15);
+                unequal_wings += usize::from(wide / narrow > 1.45);
+            }
+        }
         let doors = scene.door_installations();
         let mut sides = [false; 2];
         let mut reached = BTreeSet::new();
@@ -137,6 +162,8 @@ fn hallway_ports_routes_camera_paths_and_furniture_describe_one_building() {
         "two orientations and both outer walls"
     );
     assert_eq!(glazing, [true, true]);
+    assert!(private_rooms >= 6 && connected_pairs >= 6);
+    assert!(regular_wings >= 6 && unequal_wings >= 6);
     assert_eq!(mechanisms.len(), 4);
     assert!((3..34).contains(&banks_with_seats));
     assert!(
@@ -156,6 +183,11 @@ fn hallway_validation_rejects_disconnected_frontage_route_or_incorrect_primary()
     assert!(invalid.validate_public_programs().is_err());
     let mut program = scene.program.clone().unwrap();
     program.partitions.remove(0);
+    assert!(program.validate(&scene).is_err());
+    let mut program = scene.program.clone().unwrap();
+    let a = across(&program.zones[0]);
+    let wall = program.partitions.iter_mut().find(|p| p.axis != a).unwrap();
+    wall.start = wall.door_center - 0.01;
     assert!(program.validate(&scene).is_err());
     let mut program = scene.program.clone().unwrap();
     program.primary_zone = Some(1);

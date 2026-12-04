@@ -1,7 +1,7 @@
 //! Measurements of the built envelope, including zero counts for absent features.
 mod mezzanine;
 mod sprinklers;
-use super::{CoverageReport, IndoorManifest};
+use super::{CoverageReport, IndoorLayout, IndoorManifest};
 use crate::scene::procedural_indoor::{
     architecture::doors::{PullForm, VisionShape},
     envelope::polygon,
@@ -100,8 +100,28 @@ pub(super) fn record(
     numeric.push("wall_lining_wall_count", lined_walls as f64)?;
     let adjoining = scene.adjoining_space();
     let adjoining_outline = adjoining.footprint(scene.room_size);
+    if let Some(a) = adjoining.alcove {
+        numeric.push("adjoining_alcove_width_m", f64::from(a.max_x_m - a.min_x_m))?;
+        numeric.push("adjoining_alcove_extra_depth_m", f64::from(a.extra_depth_m))?;
+        numeric.push(
+            "adjoining_alcove_signed_offset_from_entry_m",
+            f64::from((a.min_x_m + a.max_x_m) * 0.5 - scene.door_x),
+        )?;
+    }
     let height = super::super::architecture::interior_glazing::partition_height(scene);
     let glazing = super::super::architecture::interior_glazing::shared_facade(scene, height);
+    let entry_glazing = if glazing.openings.is_empty() {
+        "Opaque"
+    } else if super::super::architecture::interior_glazing::InteriorGlazing::for_scene(scene)
+        .and_then(|p| p.shared_openings)
+        .is_some_and(|p| p.door_sidelights)
+    {
+        "DoorSidelights"
+    } else if glazing.openings.iter().all(|o| o.min.y >= 1.9) {
+        "HighRun"
+    } else {
+        "WallRun"
+    };
     let installed_finish = match glazing.openings.first() {
         None => "SolidWall",
         Some(o) => match &o.glazing {
@@ -153,9 +173,12 @@ pub(super) fn record(
         numeric.push(key, value as f64)?;
     }
     for (key, value) in [
+        ("entry_glazing", entry_glazing.to_owned()),
         (
             "adjoining_plan",
-            if adjoining.side_return.is_some() {
+            if adjoining.alcove.is_some() {
+                "Alcove"
+            } else if adjoining.side_return.is_some() {
                 "Stepped"
             } else {
                 "Rectangular"
@@ -397,9 +420,26 @@ pub(super) fn record(
     numeric.push("room_topology_regions", topology.regions.len() as f64)?;
     numeric.push("room_topology_portals", topology.portals.len() as f64)?;
     numeric.push(
+        "room_topology_solid_partitions",
+        topology.solid_partitions.len() as f64,
+    )?;
+    numeric.push(
         "room_topology_open_connections",
         topology.open_connections.len() as f64,
     )?;
+    for edge in &topology.open_connections {
+        numeric.push(
+            "room_topology_open_span_m",
+            f64::from(edge.start.distance(edge.end)),
+        )?;
+    }
+    if let Some(p) = scene
+        .program
+        .as_ref()
+        .filter(|p| p.zones.len() > 1 && IndoorLayout::OFFICE_PROFILES.contains(&scene.layout))
+    {
+        numeric.push("workplace_shared_aisles", p.shared_aisles.len() as f64)?;
+    }
     numeric.push(
         "room_topology_boundary_partitions",
         topology.boundary_partitions.len() as f64,
@@ -429,7 +469,7 @@ pub(super) fn record(
     serde_json::to_writer(
         &mut *writer,
         &serde_json::json!({"seed": scene.seed, "room_size": scene.room_size, "executive_boardroom": boardroom, "envelope": e, "adjoining": adjoining, "adjoining_elevation": scene.adjoining_elevation, "adjoining_footprint": adjoining_outline,
-        "shared_glazing_openings": glazing.openings, "shared_glazing_fraction_of_clear_wall": opening_area/(height*scene.room_size.x), "finishes": finishes, "ceiling_installation":scene.ceiling_installation, "luminaire_program":fixture, "luminaire_optical_insert":insert, "topology": topology, "functional_programs":scene.functional_programs(), "support_regions":super::super::layout::functional::support_regions(scene), "doors":doors,"partitions": scene.program.as_ref().map(|p| &p.partitions)}),
+        "entry_glazing":entry_glazing,"shared_glazing_openings": glazing.openings, "shared_glazing_fraction_of_clear_wall": opening_area/(height*scene.room_size.x), "finishes": finishes, "ceiling_installation":scene.ceiling_installation, "luminaire_program":fixture, "luminaire_optical_insert":insert, "topology": topology, "functional_programs":scene.functional_programs(), "support_regions":super::super::layout::functional::support_regions(scene), "doors":doors,"partitions": scene.program.as_ref().map(|p| &p.partitions)}),
     )?;
     writeln!(writer)?;
     if let Some(ceiling) = &scene.ceiling_installation {

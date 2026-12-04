@@ -508,10 +508,11 @@ mod tests {
                             || v.z < -h.y - 0.3
                             || v.z > h.y + scene.adjoining_space().max_depth() + 0.3
                             || (label.split('#').next() == Some("floor")
-                                && scene.adjoining_space().recess(scene.room_size).is_some_and(
-                                    |(lo, hi)| v.xz().cmpge(lo - Vec2::splat(0.001)).all()
-                                        && v.xz().cmple(hi + Vec2::splat(0.001)).all()
-                                )),
+                                && scene
+                                    .adjoining_space()
+                                    .recesses(scene.room_size)
+                                    .any(|(lo, hi)| v.xz().cmpge(lo - Vec2::splat(0.001)).all()
+                                        && v.xz().cmple(hi + Vec2::splat(0.001)).all())),
                         "seed {seed}: exterior enters room at {v}"
                     );
                 }

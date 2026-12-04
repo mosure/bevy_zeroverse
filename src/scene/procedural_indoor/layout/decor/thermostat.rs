@@ -80,7 +80,9 @@ impl IndoorManifest {
         let lo = Vec3::new(stand.x - 0.18, floor, stand.z - 0.18);
         let hi = Vec3::new(stand.x + 0.18, floor + 1.72, stand.z + 0.18);
         if self.envelope.as_ref().is_some_and(|e| {
-            !e.support_clear(lo, hi)
+            // Structural support is measured at the slab. A thin entrance mat
+            // can cover either foot and still leave a usable standing place.
+            !e.support_clear(lo.with_y(e.floor_height(stand.xz())), hi)
                 || !polygon::box_inside(&e.footprint, lo.xz(), hi.xz(), 0.004)
                 || [
                     lo.xz(),
@@ -89,7 +91,7 @@ impl IndoorManifest {
                     Vec2::new(hi.x, lo.z),
                 ]
                 .iter()
-                .any(|&p| (e.floor_height(p) - floor).abs() > 0.045)
+                .any(|&p| (self.floor_height(p) - floor).abs() > 0.045)
         }) {
             return false;
         }

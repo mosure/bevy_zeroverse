@@ -636,13 +636,8 @@ pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
         width = r.random_range(0.96..1.15);
         spans = spans_for(&program, width);
     }
-    // Recursive zones are at least 3.25 m wide; the narrow fallback always fits.
-    // A deterministic longest interval avoids rejection loops in dense programs.
-    let (lo, hi) = spans
-        .into_iter()
-        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+    scene.door_x = sample_entry_center(&spans, &mut r)
         .ok_or_else(|| "rear partitions leave no valid entrance interval".to_owned())?;
-    scene.door_x = r.random_range(lo..hi);
     let wall_depth = entry_lining(&mut program);
     scene.entry_door = Some(DoorInstallation {
         id: 0,
@@ -661,6 +656,25 @@ pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
     Ok(())
 }
 
+/// Sample uniformly per metre of feasible wall, including shorter runs either
+/// side of a partition. The intervals have already paid for jambs and parking.
+fn sample_entry_center(spans: &[(f32, f32)], rng: &mut impl Rng) -> Option<f32> {
+    let (&(last_lo, last_hi), preceding) = spans.split_last()?;
+    if preceding.is_empty() {
+        return Some(rng.random_range(last_lo..last_hi));
+    }
+    let total: f32 = spans.iter().map(|(lo, hi)| hi - lo).sum();
+    let mut offset = rng.random_range(0.0..total);
+    for &(lo, hi) in preceding {
+        let width = hi - lo;
+        if offset < width {
+            return Some(lo + offset);
+        }
+        offset -= width;
+    }
+    Some((last_lo + offset).min(last_hi))
+}
+
 fn entry_lining(p: &mut DoorProgram) -> f32 {
     if let Some(h) = &mut p.swing_hanging {
         let depth = super::super::envelope::construction::SHARED_WALL_THICKNESS_M;
@@ -674,20 +688,28 @@ pub(crate) fn sample_partitions(scene: &mut IndoorManifest) {
     let Some(program) = &mut scene.program else {
         return;
     };
+    let teaching_divider = program.has_teaching_suite_divider(scene.layout);
     for (i, p) in program.partitions.iter_mut().enumerate() {
+        if p.access != super::super::program::PartitionAccess::Doorway {
+            continue;
+        }
         let mut r = stream(scene.seed, 9220 + i as u64);
         let hall_normal = (scene.layout
             == crate::scene::procedural_indoor::layout::IndoorLayout::Hallway)
             .then(|| super::super::program::hallway::front_normal(&program.zones[0], p))
             .flatten();
-        if p.arch_rise > 0. || (r.random_bool(0.12) && hall_normal.is_none()) {
+        if p.arch_rise > 0. || (r.random_bool(0.12) && hall_normal.is_none() && !teaching_divider) {
             continue;
         }
         let available = [
             p.door_center - p.door_width * 0.5 - p.start,
             p.end - p.door_center - p.door_width * 0.5,
         ];
-        let proposed = DoorMechanism::ALL[r.random_range(0..4)];
+        let proposed = if teaching_divider && r.random_bool(0.74) {
+            DoorMechanism::Hinged
+        } else {
+            DoorMechanism::ALL[r.random_range(0..4)]
+        };
         let slides = matches!(
             proposed,
             DoorMechanism::Sliding | DoorMechanism::Telescoping

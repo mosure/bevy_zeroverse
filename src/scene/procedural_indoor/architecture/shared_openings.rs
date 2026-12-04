@@ -7,10 +7,13 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SharedOpenings {
-    /// Fractions of the available wall from each jamb towards its corner.
+    /// Horizontal intervals from each jamb. Wall runs use fractions of the
+    /// available frontage. Door sidelights use metres and follow the door head.
     pub jamb_intervals: [Vec2; 2],
-    /// Vertical interval within the clear height above the sill and below the header.
+    /// Vertical interval between the sill and the installation head.
     pub height_interval: Vec2,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub door_sidelights: bool,
 }
 
 /// Fixed vision panels along the entry wall. Heights and privacy film follow
@@ -99,42 +102,87 @@ impl VisionPanelStock {
 }
 
 impl SharedOpenings {
-    pub(super) fn sample(seed: u64) -> Self {
-        let mut r = stream(seed, 0x5649_5349_4f4e_5741);
-        let design = r.random::<f32>();
-        let height_interval = if design < 0.20 {
+    pub(super) fn sample(seed: u64, layout: super::super::layout::IndoorLayout) -> Self {
+        use super::super::layout::IndoorLayout::*;
+        // Opaque walls, door sidelights, and larger glazed runs all occur
+        // across uses. A service wall more often protects work or storage.
+        let (opaque, sidelights, high_run, broad_run) = match layout {
+            Kitchen | Kitchenette | Workshop | RehearsalRoom => (0.43, 0.30, 0.52, 0.18),
+            LockerRoom => (0.60, 0.0, 1.0, 0.25),
+            Classroom | LectureHall | Gallery | GroceryStore => (0.27, 0.37, 0.42, 0.32),
+            Reception | ElevatorLanding | Showroom | Cafe | ClothingStore => {
+                (0.09, 0.22, 0.17, 0.66)
+            }
+            OpenOffice | Coworking | Conference => (0.15, 0.31, 0.23, 0.68),
+            _ => (0.20, 0.33, 0.30, 0.46),
+        };
+        let profile = (layout as u64) << 56;
+        let mut r = stream(seed, profile | u64::from_le_bytes(*b"entrlit\0"));
+        let kind = r.random::<f32>();
+        let mut jamb_intervals = [Vec2::ZERO; 2];
+        let primary = usize::from(r.random::<bool>());
+        if kind < opaque {
+            return Self {
+                jamb_intervals,
+                height_interval: Vec2::Y,
+                door_sidelights: false,
+            };
+        }
+        if kind < opaque + sidelights {
+            let width = r.random_range(0.46..1.08);
+            let offset = r.random_range(0.025..0.16);
+            jamb_intervals[primary] = Vec2::new(offset, offset + width);
+            if r.random_bool(0.42) {
+                let other_width = width * r.random_range(0.78..1.14);
+                jamb_intervals[1 - primary] = Vec2::new(offset, offset + other_width);
+            }
+            let head = if r.random_bool(0.68) {
+                1.0
+            } else {
+                r.random_range(0.86..1.)
+            };
+            return Self {
+                jamb_intervals,
+                height_interval: Vec2::new(r.random_range(0.0..0.19), head),
+                door_sidelights: true,
+            };
+        }
+        // A lobby or office can have a nearly glazed frontage. A long run
+        // can also be a high ribbon, independently of how far it extends.
+        let broad =
+            stream(seed, profile | u64::from_le_bytes(*b"viswide\0")).random_bool(broad_run);
+        let height_interval = if r.random_bool(high_run) {
             Vec2::new(r.random_range(0.42..0.74), r.random_range(0.9..1.0))
+        } else if broad {
+            Vec2::new(r.random_range(0.0..0.025), r.random_range(0.94..1.0))
         } else {
             Vec2::new(r.random_range(0.0..0.14), r.random_range(0.78..1.0))
         };
-        let mut jamb_intervals = [Vec2::ZERO; 2];
-        let primary = usize::from(r.random::<bool>());
+        let one_side = r.random_bool(if broad { 0.10 } else { 0.25 });
         for (i, interval) in jamb_intervals.iter_mut().enumerate() {
-            let width = match design {
-                // Private walls can have only the entry itself; other installations
-                // range from one vision panel to nearly continuous office glazing.
-                d if d > 0.93 || (d > 0.64 && i != primary) => continue,
-                d if d > 0.64 => r.random_range(0.20..0.72),
-                d if d > 0.30 => r.random_range(0.67..1.0),
-                _ => r.random_range(0.35..0.96),
-            };
-            let offset = if design > 0.64 {
-                (1. - width) * r.random_range(0.0..0.25)
+            if one_side && i != primary {
+                continue;
+            }
+            let width = if broad {
+                r.random_range(0.83..1.)
             } else {
-                (1. - width) * r.random::<f32>()
+                r.random_range(0.33..1.)
             };
+            let offset = (1. - width) * r.random::<f32>();
             *interval = Vec2::new(offset, offset + width);
         }
         Self {
             jamb_intervals,
             height_interval,
+            door_sidelights: false,
         }
     }
 
     pub(super) fn valid(self) -> bool {
-        let bounded = |v: Vec2| v.is_finite() && v.x >= 0. && v.y <= 1. && v.x <= v.y;
-        self.jamb_intervals.into_iter().all(bounded)
-            && bounded(self.height_interval)
+        let bounded = |v: Vec2, max| v.is_finite() && v.x >= 0. && v.y <= max && v.x <= v.y;
+        let limit = if self.door_sidelights { 1.5 } else { 1. };
+        self.jamb_intervals.into_iter().all(|v| bounded(v, limit))
+            && bounded(self.height_interval, 1.)
             && self.height_interval.y > self.height_interval.x
     }
 }

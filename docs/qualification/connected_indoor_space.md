@@ -2,9 +2,66 @@
 
 An adjoining corridor changes the floor plan even when a camera sees only the closed door. A repeated lampshade can be visible from several cameras in the same training example. This study measures both the built scene and the geometry that actually reaches the sensor. It uses consecutive seeds with the Mixed room sampler, including cameras that see little beyond the primary room.
 
+## Open workplace floor plans in generator 408
+
+The recursive splitter keeps the low-X/low-Z piece at index zero. Generator 407 assigned the requested activity to that index in every workplace. It also built a wall across every proposed boundary, including boundaries between two coworking areas. Generator 408 retains the activity roster and the dimensions of its bays. It samples the host using clipped floor area, with an entrance preference for reception. A compatible frontage can keep its doorway or cased passage, open completely, or end in a short perimeter wall. A retained return stops clear of the original doorway. Where the wall opens, the manifest records a level crossing for furnishing and floor-feature placement.
+
+The matched comparison used seeds 1000 through 1127 for each of the ten workplace profiles at density 0.65. All 1,280 pairs retained their exterior outline, entrance location, zone bounds and per-activity bay counts. The 581 multi-zone rooms exposed two changes that single-room counts conceal.
+
+| Realized property | Generator 407 | Generator 408 |
+| --- | ---: | ---: |
+| Requested use in the low-X/low-Z corner, among 294 mixed-use plans | 294 | 172 |
+| Entrance opens directly into reception, among 33 mixed-use reception plans | 17 | 29 |
+| Multi-zone rooms with uninterrupted floor between activities | 0 | 105 |
+| Open floor connections, across the 581 multi-zone rooms | 0 | 119 |
+| Rooms with a perimeter-attached return bordering open floor | 0 | 49 |
+
+These 105 rooms came from 315 subdivided open offices, coworking areas, lounges, reception areas and studios. Open spans measured 3.50–13.22 m, with a median of 6.02 m. The 49 returns measured 1.09–4.52 m long. Every occupied region in the panel had an architectural route to its peers, and the audited solid furniture bounds cleared all 119 reserved crossings. A separate sweep covered 396 rooms across all 33 profiles, with densities 0.20, 0.65 and 1.00. Across both panels, 1,676 layouts and functional programs passed validation, 86 rooms passed full mesh validation and 172 sampled cameras were placed. Shared-boundary widths and workplace crossing counts are available as `room_topology_open_span_m` and `workplace_shared_aisles` in the dataset metrics.
+
+Two alternating CPU runs per version covered the same 400 furnished rooms per run. Mean manifest generation time was 22.82 ms before and 22.55 ms after. The run-level 95th percentiles were 50.73–51.40 ms before and 52.41–52.93 ms after. Timing used zero cameras and human density zero. The separate camera and mesh checks are excluded from those timings.
+
+The native test `workplace_return_and_open_aisle_agree_with_optical_depth_and_semantics` captures coworking seed 1003 through the RGB, position, semantic and linear-depth paths. For the partition, the test checks rays across the built wall face, including foreground occlusion by furniture. Of 36,350 valid rays aimed inside the return, 33,806 hit its labeled wall face and the others hit foreground surfaces. Every one of the 2,668 central pixels in the second view reached a surface over 0.60 m beyond the open boundary. Metric depth agreed with position within 2 mm in both checks. Run `cargo test --lib program::workplace` for the layout tests and add `-- --include-ignored --test-threads=1` to include the optical check.
+
+## Entrances and adjoining rooms in generator 406
+
+In generator 405 the room seed picked a straight passage or a one-sided return behind the shared entrance. Across seven cohorts the entire 64-seed sequence of plan types repeated, including for reception and locker rooms. Generator 406 samples the plan from the seed and the resolved room use. A third plan recesses part of the far wall. Some recesses face the entry and others sit to one side. Seating can occupy the back of a public waiting area while leaving the through passage and door travel clear.
+
+| Room use, seeds 0–63 | Straight passage | One-sided return | Recessed bay |
+|---|---:|---:|---:|
+| Reception | 14 | 12 | 38 |
+| Elevator landing | 19 | 12 | 33 |
+| Hallway | 25 | 21 | 18 |
+| Open office | 27 | 23 | 14 |
+| Café | 23 | 20 | 21 |
+| Locker room | 30 | 28 | 6 |
+| Mixed | 22 | 26 | 16 |
+
+The matched panel used density 0.65. Of 146 recessed bays, 112 spanned the doorway centerline and 34 were entirely to one side. Their widths ranged from 1.86 to 6.27 m and their extra depths from 0.91 to 2.85 m. In 79 bays a chair or bench center lay inside the recess. These are generator frequencies. The rig still targets the primary room, and all adjoining plans use its local +Z wall.
+
+Across the 448 matched rooms and 396 additional rooms covering all 33 profiles at densities 0.20, 0.65 and 1.00, all layouts and functional programs passed validation. Full mesh checks covered 108 rooms and 120 rigs placed 240 cameras. The independent collision and sunlight tests check both missing exterior corners. Seed 41's reception capture measures the near wall on each side and the 1.93 m deeper wall between them. A second camera sees the recessed wall through the actual reception door. Reproduce the native lossless RGB, semantic and metric-depth check with `cargo test --locked --lib adjoining_alcove_exposures_measure_both_shoulders_and_the_recessed_wall -- --ignored`.
+
+Two alternating 448-room CPU manifest runs per version averaged 16.27 ms per room before and 16.09 ms after, with zero cameras and human density zero for timing. The measured scope ends before rendering. The project-page and paper feature counts also now measure front chamfers relative to the actual side-wall bearing. Counting polygons with six or ten vertices missed 347 chamfered fronts in the 844-room sample. An independent check extended each rear flank back to the front plane and agreed on all 844. The publication floor plans draw the adjoining polygon and shared doorway. The geometric signatures include the adjoining floor outline at the same centimetre precision as the primary room.
+
+## Interior circulation in generator 405
+
+In generator 404, every pair of adjacent hallway suites had a communicating doorway. Office partitions also used conventional door widths even when both sides served shared activities. The comparison below uses the same 64 seeds (0–63) per layout, at furnishing density 0.65.
+
+| Measure | Generator 404 | Generator 405 |
+|---|---:|---:|
+| Communicating openings / walls between hallway suites | 149 / 149 | 35 / 155 |
+| Suites with a direct corridor entrance | 242 / 242 | 248 / 248 |
+| Hallway wings with widest bay over 1.45× the narrowest | 1 / 93 | 46 / 93 |
+| Hallway wings with widest bay under 1.15× the narrowest | 37 / 93 | 37 / 93 |
+| Open-office rooms with a permanent passage at least 1.8 m wide | 0 / 64 | 25 / 64 |
+| Coworking rooms with such a passage | 0 / 64 | 29 / 64 |
+
+All 448 matched layouts and 396 additional rooms across 33 profiles had connected region graphs and passed layout and functional-program validation. The additional cohort used seeds 58170–58181 at densities 0.20, 0.65 and 1.00. Full mesh checks covered 108 updated rooms, and 120 rigs placed two cameras each. On this host, two sequential 448-room CPU manifest runs per version averaged 24.2 ms per room before the change and 23.6 ms afterward, with zero cameras and people. These measurements cover generator behavior. Building-stock frequencies and downstream reconstruction accuracy require separate evidence.
+
+The core tests `hallway_ports_routes_camera_paths_and_furniture_describe_one_building` and `suite_walls_and_shared_passages_agree_in_mesh_optics_navigation_and_topology` check the exported connections, passage clearance, and rays from both sides of the walls. In open-office seed 36, two native software-Vulkan captures show a 3.07 m rectangular opening and a 2.98 m arch. Each view resolved the frame semantic and measured surfaces beyond the wall plane at three positions across the opening. To reproduce the RGB, semantic and metric-depth check, run `cargo test --locked --lib camera_captures_see_through_both_shared_workspace_openings -- --ignored`.
+
 ## Changes to the generator
 
-The connecting wall used to open into a full-width rectangular bay exactly 3.2 m deep in every room. It now connects to either a full-width room or a room with a deeper return on the left or right. Depth, return width and return depth vary continuously. The slab can continue the primary floor finish or transition to concrete. The walls, roof and ground share the exported floor outline. Furniture and lights fit that outline, and the motion planner reserves the missing corner so a person cannot cut through the exterior wall. The primary camera target and reconstruction bounds retain their original meaning.
+Older manifests opened into a full-width rectangular bay exactly 3.2 m deep. The first metric adjoining plans introduced full-width rooms and deeper returns on the left or right. Depth, return width and return depth vary continuously. The slab can continue the primary floor finish or transition to concrete. The walls, roof and ground share the exported floor outline. Furniture and lights fit that outline, and the motion planner reserves the missing corner so a person cannot cut through the exterior wall. The primary camera target and reconstruction bounds retain their original meaning.
 
 The shared partition now admits broad glazing, clerestories, sidelights and fully private walls with an entry. Panel placement references the actual door jambs. The same openings define the mesh cuts, glazing, wall backing and architecture export. Adjoining ceiling lights have their own circulation-area flux budget, separate from the primary fixtures. A small area or obstructed ceiling can legitimately have no ceiling-mounted source.
 

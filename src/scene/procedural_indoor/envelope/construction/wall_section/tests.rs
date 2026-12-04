@@ -11,18 +11,50 @@ fn triangles(g: &Geometry) -> impl Iterator<Item = [Vec3; 3]> + '_ {
 
 #[test]
 fn acoustic_fabric_owns_the_finished_corners_from_each_view() {
-    // Both ends of this panel used to share 0.60 m of face with a paint cap.
-    let s =
-        IndoorManifest::generate_with_humans(93510, IndoorLayout::Mixed, 0.65, 3, 0.25).unwrap();
-    let e = s.envelope.as_ref().unwrap();
+    use crate::scene::procedural_indoor::envelope::{
+        lining::{LiningStock, WallLining},
+        EnvelopeWall,
+    };
+
+    // Exercise the recessed panel junction reported in room 93510. Both
+    // thick returning walls used to leave paint caps coplanar with the fabric.
+    let mut s =
+        IndoorManifest::generate_with_humans(93510, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+    let room = s.room_size.xz() * 0.5;
+    let e = s.envelope.as_mut().unwrap();
+    e.footprint = vec![
+        -room,
+        Vec2::new(-1.4, -room.y),
+        Vec2::new(-1.4, -room.y + 1.1),
+        Vec2::new(1.4, -room.y + 1.1),
+        Vec2::new(1.4, -room.y),
+        Vec2::new(room.x, -room.y),
+        room,
+        Vec2::new(-room.x, room.y),
+    ];
+    e.wall_thickness_m = Some(0.60);
+    let panel = WallLining {
+        stock: LiningStock::AcousticFabric,
+        height_m: 1.92,
+        module_width_m: 0.84,
+        phase: 0.31,
+        joint_width_m: 0.008,
+        joint_depth_m: 0.003,
+        finish_slot: 0,
+        courses: None,
+    };
+    let edge = 2;
+    e.walls = (0..e.footprint.len())
+        .filter(|&i| !e.shared_edge(i, s.room_size))
+        .map(|i| EnvelopeWall {
+            edge: i,
+            facade: None,
+            lining: (i == edge).then_some(panel),
+        })
+        .collect();
+    let tf = e.wall_transform(edge);
+    let half = e.footprint[edge].distance(e.footprint[edge + 1]) * 0.5;
     let mesh = super::super::build(&s);
-    let part = e.walls.iter().find(|w| w.lining.is_some_and(|l| l.stock == crate::scene::procedural_indoor::envelope::lining::LiningStock::AcousticFabric) && {
-        let i = w.edge; let v = e.footprint[i]; let t = e.footprint[(i+1)%e.footprint.len()];
-        (v.y-t.y).abs()<1e-5 && v.y > -s.room_size.z*0.5 + 0.2
-    }).unwrap();
-    let tf = e.wall_transform(part.edge);
-    let half =
-        e.footprint[part.edge].distance(e.footprint[(part.edge + 1) % e.footprint.len()]) * 0.5;
     let n = tf.rotation * Vec3::Z;
     for side in [-1., 1.] {
         for x in [0.073, 0.187, 0.314, 0.476] {

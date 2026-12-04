@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 fn fixture(axis: usize) -> Partition {
     Partition {
+        access: Default::default(),
         axis,
         coordinate: 0.,
         start: -2.7,

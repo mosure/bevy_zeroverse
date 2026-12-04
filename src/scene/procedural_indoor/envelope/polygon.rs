@@ -62,7 +62,7 @@ pub(crate) fn wall_frame(a: Vec2, b: Vec2) -> Transform {
     Transform::from_xyz(c.x, 0., c.y).with_rotation(Quat::from_rotation_y((-d.y).atan2(d.x)))
 }
 
-fn point_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+pub(crate) fn point_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     if a.distance_squared(b) < 1e-12 {
         return p.distance(a);
     }
@@ -122,9 +122,12 @@ pub fn segment_inside(poly: &[Vec2], a: Vec2, b: Vec2, margin: f32) -> bool {
 
 /// The preceding chord has already qualified `a` at this same margin.
 pub(super) fn segment_from_inside(poly: &[Vec2], a: Vec2, b: Vec2, margin: f32) -> bool {
-    if margin.is_nan() || !contains(poly, b, margin) {
-        return false;
-    }
+    !margin.is_nan() && contains(poly, b, margin) && segment_boundary_clear(poly, a, b, margin)
+}
+
+// Endpoint membership has already been tested. Still check the full boundary:
+// two interior endpoints can straddle a notch or graze a sloping wall.
+fn segment_boundary_clear(poly: &[Vec2], a: Vec2, b: Vec2, margin: f32) -> bool {
     // point_segment reconstructs a + (b-a)*t for clamped t. Include its
     // rounded endpoint as well as b, so even a grazing chord uses the oracle.
     let end = a + (b - a);
@@ -152,9 +155,21 @@ pub(super) fn segment_from_inside(poly: &[Vec2], a: Vec2, b: Vec2, margin: f32) 
 }
 
 pub fn box_inside(poly: &[Vec2], lo: Vec2, hi: Vec2, margin: f32) -> bool {
+    contains(poly, lo, margin) && box_from_inside_corner(poly, lo, hi, margin)
+}
+
+/// Lower-left membership has been tested at the same margin. All four edges
+/// share their endpoints, so qualify each remaining corner only once.
+pub(in crate::scene::procedural_indoor) fn box_from_inside_corner(
+    poly: &[Vec2],
+    lo: Vec2,
+    hi: Vec2,
+    margin: f32,
+) -> bool {
     let corners = [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
-    let inside = edges(&corners).all(|(a, b)| segment_inside(poly, a, b, margin));
-    inside
+    !margin.is_nan()
+        && corners[1..].iter().all(|&p| contains(poly, p, margin))
+        && edges(&corners).all(|(a, b)| segment_boundary_clear(poly, a, b, margin))
 }
 
 /// Triangulate a simple polygon into CCW triangles, preserving thin pieces.
@@ -383,6 +398,11 @@ mod clearance_tests {
                 assert_eq!(
                     segment_inside(&poly, a, b, margin),
                     scalar_segment(&poly, a, b, margin)
+                );
+                let corners = [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)];
+                assert_eq!(
+                    box_inside(&poly, a, b, margin),
+                    edges(&corners).all(|(from, to)| scalar_segment(&poly, from, to, margin))
                 );
             };
             check(offset + Vec2::ONE, offset + Vec2::splat(2.), f32::NAN);

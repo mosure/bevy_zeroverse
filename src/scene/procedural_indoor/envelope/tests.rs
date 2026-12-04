@@ -736,22 +736,29 @@ fn adjoining_shell_rays_match_clear_floor_rear_walls_and_roof() {
         layout::{AdjoiningFloor, AdjoiningReturn, AdjoiningSpace},
         materials::Surface,
     };
-    for (positive_x, floor) in [
-        (false, AdjoiningFloor::Concrete),
-        (true, AdjoiningFloor::Continuous),
+    let alcove = super::super::layout::AdjoiningAlcove {
+        min_x_m: -1.2,
+        max_x_m: 1.35,
+        extra_depth_m: 2.1,
+    };
+    for (side, inset, floor) in [
+        (Some(false), None, AdjoiningFloor::Concrete),
+        (Some(true), None, AdjoiningFloor::Continuous),
+        (None, Some(alcove), AdjoiningFloor::Concrete),
     ] {
         let mut scene =
             IndoorManifest::generate_with_humans(42003, IndoorLayout::Conference, 0.6, 0, 0.)
                 .unwrap();
-        // This fixture exercises the uninterrupted, archived perimeter wall.
+        // Exercise uninterrupted perimeter walls at each distinct depth.
         scene.adjoining_elevation = None;
         scene.adjoining = Some(AdjoiningSpace {
             depth_m: 2.6,
-            side_return: Some(AdjoiningReturn {
+            side_return: side.map(|positive_x| AdjoiningReturn {
                 split_x_m: 0.35,
                 positive_x,
                 extra_depth_m: 2.1,
             }),
+            alcove: inset,
             floor,
         });
         let bay = scene.adjoining_space();
@@ -778,7 +785,7 @@ fn adjoining_shell_rays_match_clear_floor_rear_walls_and_roof() {
         } else {
             Surface::Floor
         };
-        for x in [-0.25, 0.25].map(|f| f * scene.room_size.x) {
+        for x in [-0.30, 0., 0.30].map(|f| f * scene.room_size.x) {
             let depth = bay.depth_over(x, x);
             let at = Vec3::new(x, 1., hz + 0.4);
             assert!(
@@ -795,14 +802,15 @@ fn adjoining_shell_rays_match_clear_floor_rear_walls_and_roof() {
             );
             assert!(!scene.in_primary_room(at, 0.));
         }
-        let (lo, hi) = bay.recess(scene.room_size).unwrap();
-        let missing = (lo + hi) * 0.5;
-        assert!(raycast(
-            Vec3::new(missing.x, 1., missing.y),
-            Vec3::NEG_Y,
-            material,
-            "floor"
-        )
-        .is_none());
+        for (lo, hi) in bay.recesses(scene.room_size) {
+            let missing = (lo + hi) * 0.5;
+            assert!(raycast(
+                Vec3::new(missing.x, 1., missing.y),
+                Vec3::NEG_Y,
+                material,
+                "floor"
+            )
+            .is_none());
+        }
     }
 }

@@ -91,6 +91,96 @@ mod tests {
     use crate::scene::procedural_indoor::{layout::IndoorLayout, program::hallway::front_normal};
 
     #[test]
+    fn suite_walls_and_shared_passages_agree_in_mesh_optics_navigation_and_topology() {
+        use super::super::Coverage;
+        use crate::scene::procedural_indoor::{
+            envelope::ray_triangle,
+            objects::Assembly,
+            program::{Partition, PartitionAccess},
+        };
+        for (layout, access) in [
+            (IndoorLayout::Hallway, PartitionAccess::Solid),
+            (IndoorLayout::OpenOffice, PartitionAccess::OpenPassage),
+        ] {
+            let mut axes = [false; 2];
+            for seed in 0..128 {
+                let scene =
+                    IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.).unwrap();
+                let program = scene.program.as_ref().unwrap();
+                let Some((id, w)) = program
+                    .partitions
+                    .iter()
+                    .enumerate()
+                    .find(|(_, w)| w.access == access && !axes[w.axis])
+                else {
+                    continue;
+                };
+                let solid = access == PartitionAccess::Solid;
+                let topology = scene.room_topology();
+                assert_eq!(topology.solid_partitions.contains(&id), solid);
+                assert_eq!(
+                    topology.portals.iter().any(|p| p.partition == id
+                        && p.access == access
+                        && p.width_m == w.door_width),
+                    !solid
+                );
+                assert!(scene.door_installations().iter().all(|d| d.id != id + 1));
+                let saved = serde_json::to_value(w).unwrap();
+                assert_eq!(
+                    serde_json::from_value::<Partition>(saved).unwrap().access,
+                    access
+                );
+                let mut mesh = Assembly::default();
+                w.build(scene.room_size.y, &mut mesh);
+                let coverage = Coverage::new(&scene);
+                let obstacles = w.obstacles(scene.room_size.y);
+                assert_eq!(obstacles.len(), if solid { 1 } else { 2 });
+                let normal = if w.axis == 0 { Vec3::X } else { Vec3::Z };
+                for t in [0.19, 0.51, 0.83] {
+                    let span = if solid { w.end - w.start } else { w.door_width };
+                    let center = w.position(w.door_center + (t - 0.5) * span, 1.45);
+                    assert_eq!(
+                        obstacles
+                            .iter()
+                            .any(|&(lo, hi)| center.cmpgt(lo).all() && center.cmplt(hi).all()),
+                        solid
+                    );
+                    for side in [-1., 1.] {
+                        let eye = center + normal * (0.30 * side);
+                        let ray = -normal * side;
+                        let drawn = mesh
+                            .parts
+                            .values()
+                            .flat_map(|g| {
+                                g.indices.as_chunks::<3>().0.iter().filter_map(|idx| {
+                                    ray_triangle(
+                                        eye,
+                                        ray,
+                                        idx.map(|i| Vec3::from_array(g.positions[i as usize])),
+                                    )
+                                })
+                            })
+                            .filter(|d| *d < 0.60)
+                            .min_by(f32::total_cmp);
+                        let indexed = coverage.closest_collider(eye, ray, 0.60, false);
+                        assert_eq!(drawn.is_some(), solid, "{layout:?} seed {seed}");
+                        assert_eq!(indexed.is_some(), solid, "{layout:?} seed {seed}");
+                        if let (Some(d), Some((i, hit))) = (drawn, indexed) {
+                            assert_eq!(coverage.colliders[i].label, "wall");
+                            assert!((d - hit).abs() < 0.001);
+                        }
+                    }
+                }
+                axes[w.axis] = true;
+                if axes == [true; 2] {
+                    break;
+                }
+            }
+            assert_eq!(axes, [true; 2], "{access:?} on both wall axes");
+        }
+    }
+
+    #[test]
     fn indexed_overlights_hit_the_glass_and_the_recessed_frame_from_both_rooms() {
         use super::super::Coverage;
         for layout in [IndoorLayout::Hallway, IndoorLayout::Coworking] {

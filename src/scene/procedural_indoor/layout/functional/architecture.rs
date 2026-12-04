@@ -122,19 +122,6 @@ pub fn prepare_architecture(scene: &mut IndoorManifest) {
                 .retain(|p| p.center.x.abs() > scene.room_size.x * 0.32);
         }
     }
-    if scene.layout == IndoorLayout::PublicSuite {
-        let p = scene.program.as_mut().unwrap();
-        let mut right = p.zones[0].clone();
-        let mut r = stream(scene.seed, 8221);
-        let axis = r.random_range(0..2);
-        let split = r.random_range(-0.06..0.06) * scene.room_size.xz()[axis];
-        let (a, b) = suite_activities(&mut r);
-        p.zones[0].max[axis] = split;
-        p.zones[0].activity = a;
-        right.min[axis] = split;
-        right.activity = b;
-        p.zones.push(right);
-    }
     if scene.layout != IndoorLayout::LectureHall {
         return;
     }
@@ -197,31 +184,6 @@ pub(super) fn teaching_platform(lo: Vec2, hi: Vec2) -> FloorPatch {
     }
 }
 
-/// Compatible public adjacencies, with both orientations and continuous room
-/// proportions. Each half executes its complete functional builder. Lecture
-/// halls keep their full tier/support domain rather than fitting half a hall.
-fn suite_activities(rng: &mut ChaCha8Rng) -> (IndoorLayout, IndoorLayout) {
-    use IndoorLayout::*;
-    let public = [
-        ElevatorLanding,
-        Cafe,
-        Cafeteria,
-        Classroom,
-        Showroom,
-        Gallery,
-    ];
-    let a = public[rng.random_range(0..public.len())];
-    let peers: &[IndoorLayout] = match a {
-        ElevatorLanding => &[Cafe, Cafeteria, Classroom, Showroom, Gallery],
-        Cafe => &[ElevatorLanding, Classroom, Showroom, Gallery],
-        Cafeteria => &[ElevatorLanding, Classroom, Gallery],
-        Classroom => &[ElevatorLanding, Cafe, Cafeteria, Showroom, Gallery],
-        Showroom => &[ElevatorLanding, Cafe, Classroom, Gallery],
-        Gallery => &[ElevatorLanding, Cafe, Cafeteria, Classroom, Showroom],
-        _ => unreachable!("suite anchor catalog"),
-    };
-    (a, peers[rng.random_range(0..peers.len())])
-}
 pub fn support_regions(scene: &IndoorManifest) -> Vec<SupportRegion> {
     use super::super::super::envelope::polygon;
     let half = scene.room_size.xz() * 0.5;

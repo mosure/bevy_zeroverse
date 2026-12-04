@@ -14,6 +14,7 @@ impl IndoorManifest {
         self.program
             .iter()
             .flat_map(|p| &p.partitions)
+            .filter(|partition| partition.has_portal())
             .map(|partition| partition.position(partition.door_center, 0.).xz())
             .filter(|p| near_zone(*p))
             .min_by(|a, b| {
@@ -25,7 +26,7 @@ impl IndoorManifest {
 
     pub(super) fn furnish_reception(&mut self) {
         let mut r = stream(self.seed, u64::from_le_bytes(*b"Check-In"));
-        let (min, max) = self.primary_room_bounds();
+        let (min, max) = self.activity_room_bounds();
         if r.random_bool(0.16) || (max - min).element_product() < 14. {
             return;
         }

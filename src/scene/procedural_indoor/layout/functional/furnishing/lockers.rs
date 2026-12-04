@@ -25,13 +25,30 @@ impl IndoorManifest {
         r: &mut ChaCha8Rng,
     ) -> Option<FittedLocker> {
         let mut bank = self.floor_candidate(ObjectKind::Locker, Vec3::ZERO, size, 0., r);
-        let use_flag = if self.layout == IndoorLayout::LockerRoom {
+        let changing = self.layout == IndoorLayout::LockerRoom;
+        let use_flag = if changing {
             geometry::education::CHANGING
         } else {
             0
         };
         bank.variant = use_flag | geometry::education::WALL_BANK;
         bank.finish_seed = Some(self.seed.wrapping_add(index as u64));
+        let program = &self.assembly_diagnostics.programs[index];
+        let floor = (program.min, program.max);
+        let region = program.member_region(self, &bank);
+        // In larger teaching spaces a locker row can divide an activity area
+        // even when the perimeter has a usable wall. Try each arrangement once.
+        let mut floor_rng = stream(self.seed, u64::from_le_bytes(*b"lockfree") ^ site_seed);
+        let floor_first =
+            !changing && (floor.1 - floor.0).min_element() >= 4.5 && floor_rng.random_bool(0.20);
+        if floor_first {
+            if let Some((front, back)) =
+                self.freestanding_locker_site(&mut bank, floor, floor, structure, &mut floor_rng)
+            {
+                return Some(self.install_locker(index, bank, front, Some(back)));
+            }
+            bank.variant = use_flag | geometry::education::WALL_BANK;
+        }
         let mut placement = stream(self.seed, 0x4c4f_434b_5741_4c4c ^ site_seed);
         let envelope = self.envelope.as_ref()?;
         let mut walls: Vec<_> = envelope
@@ -47,7 +64,6 @@ impl IndoorManifest {
                 .map(|edge| (edge, None)),
         );
         walls.shuffle(&mut placement);
-        let region = self.assembly_diagnostics.programs[index].member_region(self, &bank);
         let baseboard = TrimProgram::for_scene(self)
             .and_then(|p| p.base.as_ref())
             .map_or(0., |p| p.depth_m);
@@ -112,13 +128,33 @@ impl IndoorManifest {
                 }
             }
         }
-        // A fully glazed or occupied perimeter can instead support a freestanding
-        // bank. Only admit it when people can pass behind it and use the front.
-        bank.variant = use_flag | geometry::education::FREESTANDING_BANK;
-        let program = &self.assembly_diagnostics.programs[index];
-        let (min, max) = (program.min, program.max);
+        if floor_first {
+            return None;
+        }
+        let access_region = if changing { region } else { floor };
+        let (front, back) = self.freestanding_locker_site(
+            &mut bank,
+            floor,
+            access_region,
+            structure,
+            &mut placement,
+        )?;
+        Some(self.install_locker(index, bank, front, Some(back)))
+    }
+
+    fn freestanding_locker_site(
+        &self,
+        bank: &mut IndoorObject,
+        (min, max): (Vec2, Vec2),
+        access_region: (Vec2, Vec2),
+        structure: &PlacementStructure,
+        placement: &mut ChaCha8Rng,
+    ) -> Option<(Reservation, Reservation)> {
+        bank.variant =
+            (bank.variant & geometry::education::CHANGING) | geometry::education::FREESTANDING_BANK;
+        let size = bank.size;
         let mut sides = [Vec3::Z, Vec3::X, Vec3::NEG_Z, Vec3::NEG_X];
-        sides.shuffle(&mut placement);
+        sides.shuffle(placement);
         for inward in sides {
             let side = Vec3::Y.cross(inward);
             let half = (max - min) * 0.5;
@@ -130,23 +166,29 @@ impl IndoorManifest {
             for i in 0..3 {
                 bank.yaw = inward.x.atan2(inward.z) + placement.random_range(-0.055..0.055);
                 let along = 2. * (phase + i as f32 / 3.).fract() - 1.;
-                let inset = placement.random_range(0.12..0.46);
+                // Changing rooms can use the perimeter strip outside the
+                // furnishing area. A classroom's rear aisle must fit inside it.
+                let inset = if self.layout == IndoorLayout::LockerRoom {
+                    placement.random_range(0.12..0.46)
+                } else {
+                    placement.random_range(0.90..1.15)
+                };
                 let behind = inward.xz().abs().dot(half) - size.z * 0.5 - inset;
                 let c = (min + max) * 0.5 + side.xz() * along * lateral - inward.xz() * behind;
                 bank.position = Vec3::new(c.x, self.floor_height(c), c.y);
                 let (lo, hi) = bank.bounds();
                 if !lo.xz().cmpge(min).all()
                     || !hi.xz().cmple(max).all()
-                    || !self.placement_clear_with_structure(&bank, 0.06, false, structure)
+                    || !self.placement_clear_with_structure(bank, 0.06, false, structure)
                 {
                     continue;
                 }
-                let front = access_strip(&bank, placement.random_range(0.50..0.66), true);
-                let back = access_strip(&bank, placement.random_range(0.56..0.78), false);
-                if self.locker_approach_clear(&bank, &front, region, structure)
-                    && self.locker_approach_clear(&bank, &back, region, structure)
+                let front = access_strip(bank, placement.random_range(0.50..0.66), true);
+                let back = access_strip(bank, placement.random_range(0.56..0.78), false);
+                if self.locker_approach_clear(bank, &front, access_region, structure)
+                    && self.locker_approach_clear(bank, &back, access_region, structure)
                 {
-                    return Some(self.install_locker(index, bank, front, Some(back)));
+                    return Some((front, back));
                 }
             }
         }

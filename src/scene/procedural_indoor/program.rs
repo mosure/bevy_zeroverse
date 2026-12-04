@@ -6,12 +6,15 @@ pub mod court;
 pub mod furnishing;
 pub(crate) mod hallway;
 mod partition;
+pub use bevy_zeroverse_capture::PartitionAccess;
 pub(crate) use partition::overlight::install_overlights;
 pub use partition::overlight::{DoorOverlight, OverlightDivision};
+mod public_suite;
 pub mod region;
 pub mod relationships;
 pub mod room_signs;
 pub mod topology;
+pub(crate) mod workplace;
 use super::layout::{stream, IndoorLayout, IndoorManifest};
 use bevy::prelude::*;
 use rand::Rng;
@@ -35,6 +38,9 @@ pub struct Zone {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Partition {
+    /// Construction of the opening, independent of the current state of a door leaf.
+    #[serde(default, skip_serializing_if = "PartitionAccess::is_doorway")]
+    pub access: PartitionAccess,
     /// Axis normal to the wall: 0 = X, 1 = Z.
     pub axis: usize,
     pub coordinate: f32,
@@ -67,10 +73,16 @@ impl Partition {
         (height - self.sill - 0.16) * self.glazing_fraction
     }
     pub fn opening_height(&self, along: f32) -> f32 {
+        if !self.has_portal() {
+            return 0.;
+        }
         let x = ((along - self.door_center) / (self.door_width * 0.5)).clamp(-1., 1.);
         self.door_height - self.arch_rise + self.arch_rise * (1. - x * x).max(0.).sqrt()
     }
     pub fn portal_obstacles(&self, height: f32) -> Vec<(Vec3, Vec3)> {
+        if !self.has_portal() {
+            return Vec::new();
+        }
         let n = if self.arch_rise > 0. { 32 } else { 1 };
         (0..n)
             .map(|i| {
@@ -100,7 +112,11 @@ impl Partition {
             Vec3::new(length, height, depth)
         }
     }
+    /// Wall runs beside the opening. A solid partition has one full run and an empty second run.
     pub fn spans(&self) -> [(f32, f32); 2] {
+        if !self.has_portal() {
+            return [(self.start, self.end), (self.end, self.end)];
+        }
         [
             (self.start, self.door_center - self.door_width * 0.5),
             (self.door_center + self.door_width * 0.5, self.end),
@@ -108,6 +124,9 @@ impl Partition {
     }
     pub fn approach(&self) -> (Vec3, Vec3) {
         let p = self.position(self.door_center, 0.0);
+        if !self.has_portal() {
+            return (p, p);
+        }
         // The approach is the passage, not the full track width. Leaf/handle
         // collision boxes separately reserve the realized moving-front volume.
         let half = self.size(self.door_width + 0.30, 0., 2.0) * 0.5;
@@ -116,6 +135,7 @@ impl Partition {
     pub fn obstacles(&self, height: f32) -> Vec<(Vec3, Vec3)> {
         self.spans()
             .into_iter()
+            .filter(|(lo, hi)| hi > lo)
             .map(|(lo, hi)| self.span_obstacle(lo, hi, height))
             .collect()
     }
@@ -149,6 +169,9 @@ pub struct IndoorProgram {
     pub domain: Option<super::domain::SceneDomain>,
     pub zones: Vec<Zone>,
     pub partitions: Vec<Partition>,
+    /// Clear floor reserved across unpartitioned workplace boundaries, in local X/Z metres.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_aisles: Vec<Rect>,
     pub light_spacing: Vec2,
     pub light_phase: Vec2,
     pub light_drop: f32,
@@ -161,7 +184,14 @@ impl IndoorProgram {
     pub fn sample(seed: u64, size: Vec3, activity: IndoorLayout, density: f32) -> Self {
         let boardroom = boardroom::BoardroomPlan::sample(seed, activity)
             .and_then(|p| p.fit_existing_floor(size));
-        Self::sample_for_floor(seed, size, activity, density, boardroom)
+        let mut program = Self::sample_for_floor(seed, size, activity, density, boardroom);
+        if program.zones.len() > 1 && IndoorLayout::OFFICE_PROFILES.contains(&activity) {
+            let h = size.xz() * 0.5;
+            let outline = [-h, Vec2::new(h.x, -h.y), h, Vec2::new(-h.x, h.y)];
+            program.arrange_workplace(seed, activity, size, &outline, None);
+            program.open_workplace_fronts(seed, activity, &outline);
+        }
+        program
     }
 
     pub(crate) fn sample_for_floor(
@@ -232,6 +262,7 @@ impl IndoorProgram {
             let door =
                 rng.random_range(lo[along] + width * 0.5 + 0.30..hi[along] - width * 0.5 - 0.30);
             partitions.push(Partition {
+                access: PartitionAccess::Doorway,
                 axis,
                 coordinate,
                 start: lo[along],
@@ -259,11 +290,23 @@ impl IndoorProgram {
             leaves[index] = (lo, mid_hi);
             leaves.push((mid_lo, hi));
         }
+        let suite = (activity == IndoorLayout::PublicSuite)
+            .then(|| public_suite::PublicSuite::sample(seed, size.xz()));
+        if let Some(plan) = &suite {
+            let mut left_max = half;
+            let mut right_min = -half;
+            left_max[plan.axis] = plan.division;
+            right_min[plan.axis] = plan.division;
+            leaves[0].1 = left_max;
+            leaves.push((right_min, half));
+        }
         let zones = leaves
             .into_iter()
             .enumerate()
             .map(|(i, (min, max))| {
-                let activity = if i == 0 || rng.random_bool(0.68) {
+                let activity = if let Some(plan) = &suite {
+                    plan.activities[i]
+                } else if i == 0 || rng.random_bool(0.68) {
                     activity
                 } else {
                     IndoorLayout::OFFICE_PROFILES
@@ -285,6 +328,9 @@ impl IndoorProgram {
                 }
             })
             .collect();
+        if let Some(wall) = suite.and_then(|plan| plan.partition) {
+            partitions.push(wall);
+        }
         let gym_use = (activity == IndoorLayout::Gymnasium).then(|| court::GymUse::sample(seed));
         let mut program = Self {
             room_signs: Vec::new(),
@@ -299,12 +345,15 @@ impl IndoorProgram {
             primary_zone: None,
             zones,
             partitions,
+            shared_aisles: Vec::new(),
             light_spacing: Vec2::new(rng.random_range(2.1..5.3), rng.random_range(2.1..5.3)),
             light_phase: Vec2::new(rng.random_range(-0.15..0.15), rng.random_range(-0.15..0.15)),
             light_drop: domain.ceiling_relief + rng.random_range(0.12..0.40),
             fixture_size: Vec2::new(rng.random_range(0.3..1.6), rng.random_range(0.10..0.65)),
             materials: super::materials::program::sample(seed),
-            finishes: Some(super::architecture::details::FinishParameters::sample(seed)),
+            finishes: Some(
+                super::architecture::details::FinishParameters::sample_for_room(seed, activity),
+            ),
             domain: Some(domain),
         };
         if activity == IndoorLayout::Gymnasium {
@@ -329,7 +378,16 @@ impl IndoorProgram {
     }
 
     pub fn portal_clear(&self, lo: Vec3, hi: Vec3) -> bool {
-        !self.partitions.iter().any(|p| {
+        if lo.y < 2.10
+            && hi.y > 0.035
+            && self
+                .shared_aisles
+                .iter()
+                .any(|r| lo.xz().cmplt(r.max).all() && hi.xz().cmpgt(r.min).all())
+        {
+            return false;
+        }
+        !self.partitions.iter().filter(|p| p.has_portal()).any(|p| {
             let (a, b) = p.approach();
             lo.x < b.x && hi.x > a.x && lo.z < b.z && hi.z > a.z
         })
@@ -430,7 +488,11 @@ impl IndoorProgram {
             || self.zones.len() > 16
             || if scene.layout == IndoorLayout::Hallway {
                 !hallway::connected(self)
-            } else if scene.envelope.is_some() {
+            } else if scene.envelope.is_some()
+                || (scene.generator_version >= workplace::INTRODUCED
+                    && IndoorLayout::OFFICE_PROFILES.contains(&scene.layout))
+                || (scene.layout == IndoorLayout::PublicSuite && self.zones.len() == 2)
+            {
                 self.partitions.len() >= self.zones.len()
             } else {
                 self.partitions.len() + 1 != self.zones.len()
@@ -489,22 +551,37 @@ impl IndoorProgram {
                 .into_iter()
                 .all(f32::is_finite)
                 || p.start >= p.end
-                || !(0.9..=1.7).contains(&p.door_width)
-                || p.door_center - p.door_width * 0.5 < p.start + 0.25
-                || p.door_center + p.door_width * 0.5 > p.end - 0.25
-                || p.door_height < 2.0
-                || p.door_height > scene.room_size.y - 0.1
-                || p.door
-                    .as_ref()
-                    .is_some_and(|d| !d.validate() || p.arch_rise > 0.)
-                || p.arch_rise < 0.0
-                || p.arch_rise > 0.8
-                || p.door_height - p.arch_rise < 2.0
-                || p.door_overlight
-                    .is_some_and(|light| !light.valid_in(scene, p))
+                || !p.valid_access(scene)
                 || !(0.0..=1.0).contains(&p.glazing_fraction)
             {
                 return Err("invalid partition or portal".into());
+            }
+        }
+        if !self.shared_aisles.is_empty()
+            || (scene.generator_version >= workplace::INTRODUCED
+                && IndoorLayout::OFFICE_PROFILES.contains(&scene.layout)
+                && (self.partitions.len() + 1 < self.zones.len()
+                    || self.partitions.iter().any(|p| !p.has_portal())))
+        {
+            let topology = scene.topology_for(self);
+            if !topology.connected() {
+                return Err("workplace has an isolated floor region".into());
+            }
+            for aisle in &self.shared_aisles {
+                if !topology.contains_aisle(*aisle)
+                    || aisle.min.cmplt(-half).any()
+                    || aisle.max.cmpgt(half).any()
+                    || scene.envelope.as_ref().is_some_and(|e| {
+                        !super::envelope::polygon::box_inside(
+                            &e.footprint,
+                            aisle.min,
+                            aisle.max,
+                            0.,
+                        )
+                    })
+                {
+                    return Err("shared aisle lies outside its open floor connection".into());
+                }
             }
         }
         if self.materials.len() != super::materials::program::SURFACES.len()
@@ -541,7 +618,11 @@ mod tests {
             max_zones = max_zones.max(p.zones.len());
             signatures
                 .insert(serde_json::to_string(&(p.zones.clone(), p.partitions.clone())).unwrap());
-            for portal in p.partitions.iter().filter(|p| p.door.is_none()) {
+            for portal in p
+                .partitions
+                .iter()
+                .filter(|p| p.has_portal() && p.door.is_none())
+            {
                 let midpoint = portal.position(portal.door_center, 1.0);
                 for (lo, hi) in super::super::floorplan::obstacles(&scene) {
                     assert!(

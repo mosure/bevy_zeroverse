@@ -188,3 +188,28 @@ fn resized_counters_reserve_realized_front_travel() {
     validation::validate_layout(&scene).unwrap();
     validation::validate_geometry(&scene).unwrap();
 }
+
+#[test]
+fn entry_centres_cover_all_legal_lengths_without_sampling_the_gaps() {
+    let spans = [(-7., -6.), (-4., -2.), (0., 5.)];
+    let mut rng = stream(53, 9210);
+    assert_eq!(sample_entry_center(&[], &mut rng), None);
+    let mut counts = [0_i32; 3];
+    for _ in 0..8192 {
+        let x = sample_entry_center(&spans, &mut rng).unwrap();
+        let index = spans
+            .iter()
+            .position(|&(lo, hi)| (lo..=hi).contains(&x))
+            .unwrap();
+        counts[index] += 1;
+    }
+    for (count, expected) in counts.into_iter().zip([1024, 2048, 5120]) {
+        assert!((count - expected).abs() < 140, "{counts:?}");
+    }
+    let mut old = stream(27, 9210);
+    let mut new = old.clone();
+    assert_eq!(
+        Some(old.random_range(-3.0..6.0)),
+        sample_entry_center(&[(-3., 6.)], &mut new)
+    );
+}

@@ -108,7 +108,7 @@ fn surrounds(
             .flatten();
         visit(bounds, field);
     }
-    if let Some((mut lo, mut hi)) = scene.adjoining_space().recess(scene.room_size) {
+    for (mut lo, mut hi) in scene.adjoining_space().recesses(scene.room_size) {
         if lo.x < -half.x + 0.01 {
             lo.x = left;
         } else {

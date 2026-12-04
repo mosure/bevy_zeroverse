@@ -147,6 +147,7 @@ fn interior_tv_needs_an_opaque_span_on_the_correct_side_of_the_door() {
     program.zones.clear();
     program.primary_zone = None;
     program.partitions = vec![Partition {
+        access: Default::default(),
         axis: 0,
         coordinate: 0.,
         start: -3.5,

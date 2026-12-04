@@ -126,7 +126,7 @@ fn room_obstacles(
         boxes.extend(e.motion_barriers(scene.room_size));
     }
     let adjoining = scene.adjoining_space();
-    if let Some((lo, hi)) = adjoining.recess(scene.room_size) {
+    for (lo, hi) in adjoining.recesses(scene.room_size) {
         // The full missing corner is outside the envelope, including its two walls.
         boxes.push((
             Vec3::new(lo.x - 0.08, 0., lo.y - 0.08),
@@ -1119,6 +1119,36 @@ mod tests {
                     BODY_CLEARANCE
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn adjoining_alcove_excludes_both_exterior_shoulders_from_walking_routes() {
+        use crate::scene::procedural_indoor::layout::{
+            AdjoiningAlcove, AdjoiningSpace, IndoorLayout,
+        };
+        let mut scene =
+            IndoorManifest::generate_with_humans(31, IndoorLayout::Conference, 0.3, 0, 0.).unwrap();
+        scene.objects.clear();
+        scene.humans.clear();
+        scene.adjoining = Some(AdjoiningSpace {
+            depth_m: 3.2,
+            alcove: Some(AdjoiningAlcove {
+                min_x_m: -1.1,
+                max_x_m: 1.3,
+                extra_depth_m: 2.3,
+            }),
+            ..default()
+        });
+        let z = scene.room_size.z * 0.5;
+        let entrance = Vec3::new(0., 0., z + 1.8);
+        let seat = Vec3::new(0., 0., z + 4.6);
+        let boxes = obstacles(&scene, usize::MAX, None);
+        assert!(segment_clear(entrance, seat, 1.7, BODY_CLEARANCE, &boxes));
+        for x in [-2., 2.] {
+            let outside = Vec3::new(x, 0., z + 4.6);
+            assert!(!segment_clear(seat, outside, 1.7, BODY_CLEARANCE, &boxes));
+            assert!(route(&scene, entrance, outside, 1.7, BODY_CLEARANCE, &boxes).is_none());
         }
     }
 

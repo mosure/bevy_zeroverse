@@ -10,7 +10,7 @@ pub(super) const INTRODUCED: u32 = public::easel::VERSION;
 impl IndoorManifest {
     pub(super) fn furnish_artist_studio(&mut self) {
         let mut r = stream(self.seed, u64::from_le_bytes(*b"Atelier "));
-        let (lo, hi) = self.primary_room_bounds();
+        let (lo, hi) = self.activity_room_bounds();
         let extent = hi - lo;
         let area = extent.element_product();
         if area < 10. || r.random_bool(0.25) {

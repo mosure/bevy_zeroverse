@@ -585,7 +585,11 @@ fn loaded_manifests_reject_pillars_neighbor_overlaps_and_bad_supports() {
     );
     let (furnished_bay, neighbor) = (0..16)
         .find_map(|seed| {
-            let scene = IndoorManifest::generate(seed, IndoorLayout::Conference, 0.65, 0).unwrap();
+            // Inserting an object into an occupied archive also shifts the disjoint
+            // human ID range. Isolate the intended neighboring-furniture violation.
+            let scene =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Conference, 0.65, 0, 0.)
+                    .unwrap();
             let id = scene.objects.iter().find(|o| o.solid && o.neighbor)?.id;
             Some((scene, id))
         })
@@ -595,12 +599,8 @@ fn loaded_manifests_reject_pillars_neighbor_overlaps_and_bad_supports() {
     let mut duplicate = scene.objects[neighbor].clone();
     duplicate.id = scene.objects.len();
     scene.objects.push(duplicate);
-    assert!(
-        validate_layout(&scene)
-            .unwrap_err()
-            .contains("neighbor furniture overlap"),
-        "loaded neighboring furniture overlaps"
-    );
+    let error = validate_layout(&scene).unwrap_err();
+    assert!(error.contains("neighbor furniture overlap"), "{error}");
     let mut scene = furnished_bay;
     scene.objects[neighbor].position.z =
         scene.room_size.z * 0.5 + scene.adjoining_space().max_depth();

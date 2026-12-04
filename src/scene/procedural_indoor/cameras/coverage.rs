@@ -328,10 +328,10 @@ impl Coverage {
         // reserves, but treating their empty space as walls biases view overlap.
         let optical_partitions = scene.program.as_ref().is_some_and(|program| {
             scene.layout == super::super::layout::IndoorLayout::Hallway
-                || program
-                    .partitions
-                    .iter()
-                    .any(|wall| wall.door_overlight.is_some())
+                || program.partitions.iter().any(|wall| {
+                    wall.door_overlight.is_some()
+                        || wall.access == bevy_zeroverse_capture::PartitionAccess::OpenPassage
+                })
         });
         let stair_envelope = scene.envelope.as_ref().filter(|e| {
             scene.layout == super::super::layout::IndoorLayout::StairHall && e.mezzanine.is_some()

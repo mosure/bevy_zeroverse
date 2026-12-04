@@ -2,6 +2,7 @@
 //! plaster piers/spandrels instead of always being a floor-to-ceiling glass wall.
 pub use super::shared_openings::{SharedOpenings, VisionPanelStock};
 use super::{facade::*, *};
+use crate::scene::procedural_indoor::layout::IndoorLayout;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,9 +25,13 @@ pub struct InteriorGlazing {
 
 impl InteriorGlazing {
     pub fn sample(seed: u64) -> Self {
+        Self::sample_for_room(seed, IndoorLayout::Mixed)
+    }
+
+    pub(crate) fn sample_for_room(seed: u64, layout: IndoorLayout) -> Self {
         let mut r = stream(seed, 3163);
         Self {
-            shared_openings: Some(SharedOpenings::sample(seed)),
+            shared_openings: Some(SharedOpenings::sample(seed, layout)),
             vision_panels: Some(VisionPanelStock::sample(seed)),
             sill_m: 0.028 + 1.25 * r.random_range(0.0_f32..1.).powi(2),
             header_m: r.random_range(0.06..0.60),
@@ -89,6 +94,11 @@ pub fn shared_facade(scene: &IndoorManifest, height: f32) -> Facade {
     let sill = p.map_or(0.05, |p| p.sill_m);
     let head = height - p.map_or(0.15, |p| p.header_m);
     let band = design.map_or(Vec2::new(sill, head), |s| {
+        let head = if s.door_sidelights {
+            head.min(scene.entry_height())
+        } else {
+            head
+        };
         Vec2::splat(sill) + s.height_interval * (head - sill)
     });
     let fits_frame =
@@ -111,7 +121,11 @@ pub fn shared_facade(scene: &IndoorManifest, height: f32) -> Facade {
     .enumerate()
     {
         let (lo, hi) = if let Some(design) = design {
-            let v = design.jamb_intervals[side] * (hi - lo);
+            let v = if design.door_sidelights {
+                design.jamb_intervals[side].min(Vec2::splat((hi - lo).max(0.)))
+            } else {
+                design.jamb_intervals[side] * (hi - lo)
+            };
             if side == 0 {
                 (hi - v.y, hi - v.x)
             } else {
@@ -174,6 +188,8 @@ pub fn shared_facade(scene: &IndoorManifest, height: f32) -> Facade {
     if scene.layout == super::super::layout::IndoorLayout::LockerRoom {
         facade.fit_clerestory(scene.window_sill, height);
     }
+    let z = scene.room_size.z * 0.5;
+    facade.fit_wall_junctions(Vec2::new(hx, z), Vec2::new(-hx, z), scene);
     facade
 }
 

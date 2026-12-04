@@ -117,7 +117,15 @@ Cafeteria serving lines vary the gap between the counter and tray return and can
 | Lecture hall | Curved audience rows, linked-frame folding seats, explicit floor tiers, intermediate stair treads, teaching platform and guards at exposed drops |
 | Showroom | Product plinths, information stands and vitrines; coordinated content collections and shared finish identity |
 | Gallery | Angled exhibition panels with framed artwork, sculptural plinths and vitrines; separate viewing/circulation space and exhibit lighting |
-| Public suite | Compatible function pairs with sampled split direction/position, open shared boundaries and one authoritative primary camera region |
+| Public suite | A pair of public uses with independently furnished zones and an open or partitioned connection |
+
+Public suites reserve working width for both uses before the envelope and ceiling are built. A landing generally takes less of the plan than a classroom or cafeteria. A classroom with a separating wall has an operable door. Cafes and exhibition spaces more often share an open floor. The room topology export identifies door portals and the continuous stretches of floor that connect zones across their shared boundary.
+
+The entrance to the adjoining space can use any feasible run along the shared wall. Each metre of usable frontage has equal probability after jamb, sliding-track and partition clearances are accounted for. Beyond the doorway, a clear passage can widen at either end or open into a recessed waiting area. Reception rooms and elevator landings more often provide a waiting area than service rooms do. Some contain a bench or loose seating against the recessed wall.
+
+The wall along that passage can be solid, have a narrow window beside one or both door jambs, or carry a high or broad run of glass. Reception and office programs more often use broad glazing. Kitchens more often keep the wall solid, and locker rooms place any glazing above their privacy sill. Sidelights stay close to the jamb and at or below the door head as the room grows. Where a divider meets a corridor or exterior wall, a solid pier carries the junction and the window fits the remaining bay.
+
+Classroom lockers usually stand against a wall. A larger teaching space can also have a freestanding locker row with standing room at its doors and a separate clear aisle behind it. Either installation must leave access to the entrance and the teaching station.
 
 In classrooms and lecture halls the low edge of the lectern faces a level standing area 0.72–0.94 m deep. The presenter looks across the sloped desk toward the seats. Placement samples both sides of the teaching area and checks sightlines toward the seating banks against the teaching board and structural obstacles. Standing presenters can use that space with a sampled offset and heading, subject to the usual body, furniture and floor checks. A paper stop holds optional printed sheets or cue cards. The room clutter policy controls their presence. Microphones can be flush-mounted or carried on a bent neck, with the socket on either side. Paper and microphones retain their own pixel labels within the lectern object box. [Safco stand-up lectern](https://www.safcoproducts.com/products/stand-up-lectern-8915) · [Shure gooseneck microphones](https://content-files.shure.com/Pubs/MX405/us_pro_mx405_mx410_specsheet.pdf)
 
@@ -133,9 +141,15 @@ Some multipurpose halls mark a shooting station in front of an installed basketb
 
 Where the sideline is deep enough, a gymnasium can fit a freestanding bank of two to five tiers. Timber benches or individual moulded seats flank a stepped aisle. Row pitch, rise, bank length and aisle position vary within each installation. Placement leaves at least 0.70 m between the front of the bank and the court run-off and checks the door approach. Room cameras can look diagonally across the playing surface toward the seats as well as along the net. Each bank has one object box and the `bleacher` pixel label. The public-program audit records its orientation, construction and spectator capacity separately from playing courts. The dimensions and seat profiles draw on commercial telescopic gym seating. [Hussey MAXAM dimensional guide](https://www.husseyseating.com/content/MAXAM/MAXAM-Brochure.pdf)
 
+Every hallway suite has its own corridor entrance. Some wings repeat a regular bay width, while others put smaller offices beside larger suites. Most neighboring suites have a continuous separating wall. Some buildings also have communicating doorways between suites. The corridor remains the primary camera and O-voxel region.
 
+Shared offices, coworking areas, lounges, reception areas and studios can connect through a permanently open passage when both sides occupy the full boundary. These passages sample widths from 1.8 to 3.6 m, subject to the wall span, with either a level head or an arch. The plan reserves the approach on both sides.
 
-For a hallway, the primary camera and O-voxel region is the passage. Adjacent offices and lounges are visible through glazing and doorways. The topology export identifies which two regions each door connects.
+Workplace activities can also share an uninterrupted floor or a broad opening beside a short wall attached to the perimeter. The generator keeps an enclosed doorway where a meeting room, library or other private use adjoins the bay. It chooses where to put the requested activity using the usable floor area after clipping the outline. Reception favors the actual entrance bay. Reception desks, workshop benches and studio easels use bays assigned to their respective activities.
+
+For an open workplace crossing, `program.shared_aisles` records the reserved rectangle in local X/Z metres. Furniture and raised floor features leave a 1.05–1.60 m crossing clear. The reservation permits floor coverings and overhead fixtures. `room_topology().open_connections` gives the full architectural opening, which can be much wider than the reserved route. Older manifests omit `shared_aisles`.
+
+In the manifest, `program.partitions[].access` distinguishes `Doorway`, `OpenPassage` and `Solid`. An absent field means `Doorway` for compatibility with older archives. The topology export identifies the two regions connected by each portal, lists uninterrupted walls in `solid_partitions`, and records unobstructed floor between zones in `open_connections`.
 
 Offices and workshops can contain reusable totes, folded shipping cartons and lift-off file boxes on floors and storage surfaces. Shipping cartons can be taped, reclosed or open. The flap length follows the width of the blank, and the open folds fit the assigned shelf clearance. File boxes need enough room for documents and have handholds cut through both end walls. Board, tape and index labels share the box instance and semantic class.
 
@@ -366,7 +380,7 @@ parity covers two frames, shifted principal points, both glass annotation polici
 and retained allocations. Motion-planning checks cover safe level-floor routes,
 not ARDY stair climbing or a new model-quality evaluation.
 
-Mixed suites currently compose compatible pairs across a sampled open boundary.
+Each public suite contains two functional zones divided along a local building axis.
 Arbitrarily oriented structural partitions, selectable unions of reconstruction
 regions, multi-storey motion, richer wet-service routing and default-mixture
 promotion remain separate work. Existing irregular exterior envelopes are still
