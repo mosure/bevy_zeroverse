@@ -522,6 +522,16 @@ A chaise depth change starts a separate frame. Cushion seams on a straight run
 can share one frame. Plinths and pedestal discs bear directly on the floor and
 contribute zero discrete glides. Recliner frames fit the stationary seat below the articulated back and footrest.
 
+From generator 414, straight sofas and loveseats can have backs fitted to the
+individual seat widths, evenly divided panels, or panels that taper in width
+across the run. Loose throws bear on those same fitted surfaces. Sectional
+returns may finish open, with a short or full arm, or with a padded back facing
+across the return. Recliners have a seat cushion depth of 0.44–0.56 m, a waterfall,
+lumbar-split or headrest back, and one or two linked footrest pads. The sampled
+recline is a static pose. The finish seed coordinates the seat and case stock.
+Each pad takes a separate metric cut from the bolt or hide. Population reports
+record the cover pair, back layout, sectional end and recliner construction.
+
 Freestanding room dividers report the installed arrangement, bay count and insert
 thickness. `divider_hinge_turn_deg` records one signed turn per interior hinge,
 including zero for a straight joint. A single-bay screen contributes no hinge samples.
@@ -704,12 +714,34 @@ Window-opening metrics record the roller housing and drive, housing radius,
 hem height and loop drop in metres. A bank can use left-hand loops, right-hand
 loops or cordless operation with any housing. Cordless openings omit loop drop.
 
+`sky_cloud_form` records the main cloud layer, `sky_high_cirrus_present`
+records a separate high ice layer as 0 or 1, and `sky_map_side_texels` gives
+the side length of the shared directional sky map.
+
 The architecture distributions include the base treatment of each nearby building.
 `exterior_plinth_stock` encodes continuous cladding (0), render (1), precast
 concrete (2), fired clay (3) and sheet-metal flashing (4). Installed bases
 report their top elevation and projection in metres. Unitized courses also
 report nominal unit length. These measurements describe exterior context visible
 through windows.
+
+From generator 415, `exterior_grade_cover` records asphalt (0), weathered slab
+(1), pale stone (2), gravel (3), earth (4), lawn (5) or dry grass (6). Fired
+clay (7) is available for fitted paving. Soil, walks and planting plots share
+a site plan while the material seed controls pigment, grain and metric repeat.
+
+From generator 416, `exterior_landscape_trees` counts installed trees per
+room. Each tree contributes `exterior_tree_habit` (0 spreading, 1 vase,
+2 flat-topped, 3 conifer), `exterior_tree_height_m`, the reserved
+`exterior_tree_crown_diameter_budget_m` and `exterior_tree_first_branch_m`.
+The rooted-plant height distribution includes these trees. The separate
+`exterior_rooted_plant_species` distribution describes the nursery stock.
+
+Automatic SDR output gives high-contrast daylight scenes a highlight shoulder
+above exposed white. All cameras in the room share the response. Sample metadata
+records the sampled exponent in `exposure.auto_sdr_highlight_gamma`; one gives
+the ordinary tone curve. Explicit tone curves and linear HDR use their selected
+response. Exposure and light intensity retain their metric meanings.
 
 Recorded qualifications retain their configuration, build and adapter identity.
 Re-run the commands above to qualify a deployment; archived results do not establish

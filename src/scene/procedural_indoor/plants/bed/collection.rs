@@ -3,10 +3,11 @@ use super::*;
 /// The planting brief is shared with the surrounding containers. A shrub or
 /// fan palm can be the main specimen in more than one of these collections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[repr(u8)]
 pub(crate) enum Collection {
-    Woodland,
-    Tropical,
-    DryGarden,
+    Woodland = 0,
+    Tropical = 1,
+    DryGarden = 2,
 }
 
 impl Collection {

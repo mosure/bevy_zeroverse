@@ -92,11 +92,24 @@ pub(super) fn build(
     let mut rng = stream(scene.seed, 6370);
     let district = District::sample(scene.seed);
     let width = district.paving_width;
-    let finish = super::super::super::materials::exterior::label(
+    let finish = ground::paving_label(
+        scene.generator_version,
         Surface::Concrete,
         "floor",
         scene.seed ^ 6370,
     );
+    let curb = if scene.generator_version
+        >= crate::scene::procedural_indoor::materials::exterior::ground::VERSION
+    {
+        ground::paving_label(
+            scene.generator_version,
+            Surface::Concrete,
+            "other_structure",
+            scene.seed ^ 6370,
+        )
+    } else {
+        "other_structure".into()
+    };
     let strips = strips(scene, width);
     let paths = access::plan(&strips, sites, terraces, entrances);
     if !paths.is_empty() {
@@ -137,7 +150,7 @@ pub(super) fn build(
                 let size = axis * (hi - lo) + cross * 0.055;
                 a.box_part(
                     Surface::Concrete,
-                    "other_structure",
+                    &curb,
                     Vec3::new(center.x, 0.0325, center.y),
                     Vec3::new(size.x, 0.065, size.y),
                     0.006,

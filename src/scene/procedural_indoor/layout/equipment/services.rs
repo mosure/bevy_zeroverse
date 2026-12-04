@@ -2,8 +2,10 @@
 //! are fitted after furniture, before occupants; nothing is placed across glazing.
 use super::*;
 
+mod devices;
 mod exits;
 mod extinguishers;
+mod microphones;
 mod suspended;
 use crate::scene::procedural_indoor::{architecture, objects::equipment::signals};
 
@@ -16,6 +18,9 @@ pub(crate) fn is_wall_service(o: &IndoorObject) -> bool {
             | ObjectKind::FireExtinguisher
             | ObjectKind::FireAlarm
             | ObjectKind::FireDetector
+            | ObjectKind::SecurityCamera
+            | ObjectKind::WirelessAccessPoint
+            | ObjectKind::CeilingMicrophoneArray
             | ObjectKind::FirePullStation
             | ObjectKind::StringLights
     ) || (o.kind == ObjectKind::Speaker && o.support.is_none() && !o.solid)
@@ -38,6 +43,9 @@ pub(crate) fn mounted_clear_against(
         ObjectKind::ExitSign => exits::mounted(scene, o),
         ObjectKind::FireExtinguisher => extinguishers::mounted(scene, o, structure),
         ObjectKind::FireDetector => suspended::detector_mounted(scene, o),
+        ObjectKind::SecurityCamera
+        | ObjectKind::WirelessAccessPoint
+        | ObjectKind::CeilingMicrophoneArray => devices::mounted(scene, o),
         ObjectKind::FirePullStation => pull_mounted(scene, o),
         ObjectKind::StringLights if signals::strings::suspended(o) => {
             suspended::string_mounted(scene, o)
@@ -53,7 +61,8 @@ pub(crate) fn mounted_clear_against(
         lo.cmplt(b + Vec3::splat(INSTALLATION_GAP)).all()
             && hi.cmpgt(a - Vec3::splat(INSTALLATION_GAP)).all()
     };
-    let bounds = o.bounds();
+    let (lo, hi) = clearance_bounds(o);
+    let bounds = (lo, hi);
     let segments;
     let reservations = if o.kind == ObjectKind::StringLights {
         segments = o.obstacle_bounds().collect::<Vec<_>>();
@@ -70,13 +79,41 @@ pub(crate) fn mounted_clear_against(
     }) {
         return false;
     }
-    let (lo, hi) = bounds;
     !scene.objects.iter().filter(|p| p.id != o.id).any(|p| {
+        if scene.generator_version
+            >= crate::scene::procedural_indoor::objects::equipment::conferencing::VERSION
+            && matches!(
+                p.kind,
+                ObjectKind::CeilingMicrophoneArray
+                    | ObjectKind::WirelessAccessPoint
+                    | ObjectKind::VideoBar
+                    | ObjectKind::ConferenceCamera
+            )
+        {
+            let (a, b) = clearance_bounds(p);
+            return reservations.iter().any(|&(lo, hi)| overlaps(lo, hi, a, b));
+        }
         let (a, b) = p.bounds();
         overlaps(lo, hi, a, b)
             && p.obstacle_bounds()
                 .any(|(a, b)| reservations.iter().any(|&(lo, hi)| overlaps(lo, hi, a, b)))
     })
+}
+
+// Keep the air immediately below acoustic/radio faces clear, in both insertion
+// orders. Camera clearance queries and geometric annotations use only the mesh bounds.
+fn clearance_bounds(o: &IndoorObject) -> (Vec3, Vec3) {
+    let (lo, hi) = o.bounds();
+    match o.kind {
+        ObjectKind::WirelessAccessPoint | ObjectKind::CeilingMicrophoneArray => (
+            lo - Vec3::new(0.05, 0.50, 0.05),
+            hi + Vec3::new(0.05, 0., 0.05),
+        ),
+        ObjectKind::VideoBar | ObjectKind::ConferenceCamera => {
+            (lo - Vec3::splat(0.010), hi + Vec3::splat(0.010))
+        }
+        _ => (lo, hi),
+    }
 }
 
 /// Manual controls belong beside the actual exit at reachable height. The rear
@@ -120,7 +157,16 @@ impl IndoorManifest {
             _ => unreachable!("not a wall service"),
         };
         let mut product = domain.rng(self.seed);
-        if kind == ObjectKind::Speaker && !product.random_bool(0.72) {
+        let meeting = self.generator_version
+            >= crate::scene::procedural_indoor::objects::equipment::conferencing::VERSION
+            && matches!(
+                self.layout,
+                IndoorLayout::Conference
+                    | IndoorLayout::Training
+                    | IndoorLayout::Classroom
+                    | IndoorLayout::LectureHall
+            );
+        if kind == ObjectKind::Speaker && !product.random_bool(if meeting { 0.86 } else { 0.72 }) {
             return;
         }
         let count = if kind == ObjectKind::Speaker {
@@ -136,7 +182,7 @@ impl IndoorManifest {
                 product.random_range(0.13..0.24),
                 product.random_range(0.035..0.07),
             )
-        } else if product.random_bool(0.35) {
+        } else if product.random_bool(if meeting { 0.54 } else { 0.35 }) {
             Vec3::new(
                 product.random_range(0.50..1.10),
                 product.random_range(0.09..0.18),

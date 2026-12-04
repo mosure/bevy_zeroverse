@@ -232,12 +232,33 @@ fn validate_layout_integrity(
         if object.kind == super::layout::ObjectKind::VideoBar && !scene.video_bar_mounted(object) {
             return fail("video bar lacks a clear wall mounting beside its paired display");
         }
+        if object.kind == super::layout::ObjectKind::ConferenceCamera
+            && !scene.conference_camera_mounted(object)
+        {
+            return fail("conference camera lacks a clear wall shelf or supported display perch");
+        }
+        if object.kind == super::layout::ObjectKind::TableMicrophoneArray
+            && !object
+                .support
+                .and_then(|id| scene.objects.get(id))
+                .is_some_and(|p| {
+                    matches!(
+                        p.kind,
+                        super::layout::ObjectKind::Table | super::layout::ObjectKind::Desk
+                    )
+                })
+        {
+            return fail("table microphone array lacks a work surface");
+        }
         if let Some(target) = object.interaction_target {
             let other = scene
                 .objects
                 .get(target)
                 .ok_or_else(|| format!("seed {}: missing interaction target", scene.seed))?;
-            let valid = if object.kind == super::layout::ObjectKind::VideoBar {
+            let valid = if matches!(
+                object.kind,
+                super::layout::ObjectKind::VideoBar | super::layout::ObjectKind::ConferenceCamera
+            ) {
                 other.kind == super::layout::ObjectKind::Display
             } else if object.kind == super::layout::ObjectKind::Chair {
                 if scene.generator_version >= super::objects::chairs::METRIC_SEAT_VERSION

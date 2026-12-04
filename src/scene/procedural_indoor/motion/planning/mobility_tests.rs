@@ -60,6 +60,7 @@ fn rest_vertices(a: &Assembly) -> Vec<[u32; 8]> {
 mod desk_fan;
 mod practice_props;
 mod projection_screen;
+mod tabletop;
 mod teaching_board;
 
 #[test]
@@ -701,6 +702,7 @@ fn pickups_set_down_on_the_support_and_shorten_under_an_overhead_obstruction() {
             prop_travel_m: 0.,
             prop_rotation_degrees: 0.,
             prop_lift_m: 0.42,
+            reposition_return_fraction: 1.,
             ..policy()
         }));
         let mut shelf = fixture(ObjectKind::Cabinet, 0);
@@ -739,6 +741,10 @@ fn pickups_set_down_on_the_support_and_shorten_under_an_overhead_obstruction() {
     assert!(movement.rejection.is_none(), "{movement:?}");
     assert!(movement.lift_m > 0.1 && movement.lift_m <= 0.42);
     assert_eq!(movement.lift_m, movement.requested_lift_m);
+    assert!(movement.operation_cycle.is_none());
+    let (previous, _) = trial(SURFACE_SLIDE_VERSION - 1, None);
+    let old = &previous.indoor_motion.as_ref().unwrap().mechanisms[0];
+    assert!(old.operation_cycle.is_some() && old.lift_m == movement.lift_m);
     let (tight, geometry) = trial(current, Some(movement.lift_m * 0.7));
     let fitted = &tight.indoor_motion.as_ref().unwrap().mechanisms[0];
     assert!(

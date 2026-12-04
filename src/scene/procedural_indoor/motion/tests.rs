@@ -72,6 +72,7 @@ fn policy_is_explicit_bounded_and_roundtrips_through_config() {
         r#"{"prop_lift_m":0.46}"#,
         r#"{"prop_pickup_fraction":1.01}"#,
         r#"{"screen_change_fraction":-0.1}"#,
+        r#"{"screen_followup_fraction":1.01}"#,
         r#"{"light_change_fraction":1.1}"#,
         r#"{"fan_turns":[8,2]}"#,
         r#"{"fan_turns":[0,121]}"#,
@@ -85,6 +86,7 @@ fn policy_is_explicit_bounded_and_roundtrips_through_config() {
     assert!(archived.appearance.is_empty());
     assert_eq!(archived.policy.prop_pickup_fraction, 0.);
     assert_eq!(archived.policy.screen_change_fraction, 0.);
+    assert_eq!(archived.policy.screen_followup_fraction, 0.);
     assert_eq!(archived.policy.light_change_fraction, 0.);
     assert_eq!(archived.policy.desk_fan_fraction, 0.);
     assert_eq!(archived.policy.washer_spin_fraction, 0.);

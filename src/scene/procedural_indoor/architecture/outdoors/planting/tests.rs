@@ -51,7 +51,7 @@ fn rotated_root_groups_preserve_parcel_clearance_and_span_two_dimensions() {
             }
         }
         let mut values = Vec::new();
-        measure(&p, &plants, &mut values);
+        measure(&p, &plants, None, &mut values);
         if let Some((_, fraction)) = values
             .iter()
             .find(|(k, _)| *k == "exterior_root_triangle_area_fraction")

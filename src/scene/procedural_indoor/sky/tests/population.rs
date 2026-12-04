@@ -80,7 +80,7 @@ fn measure_directional_weather_population() {
     }
     assert_eq!(counts.len(), 4);
     if let Some(dir) = out {
-        let data = json!({"map_size":SIZE, "counts":counts, "rows":rows});
+        let data = json!({"map_size":BASE_SIZE, "counts":counts, "rows":rows});
         std::fs::write(
             dir.join("population.json"),
             serde_json::to_vec_pretty(&data).unwrap(),

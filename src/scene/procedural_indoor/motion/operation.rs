@@ -23,11 +23,16 @@ pub struct OperationCycle {
 }
 
 impl OperationCycle {
-    pub(super) fn sample(
-        joint: &Joint,
-        policy: &IndoorMotionConfig,
-        expanded: bool,
-    ) -> Option<Self> {
+    pub(super) fn sample(joint: &Joint, policy: &IndoorMotionConfig, version: u32) -> Option<Self> {
+        let surface = version >= SURFACE_SLIDE_VERSION
+            && joint.kind == MotionKind::Prop
+            && joint.contact == Contact::Surface;
+        // The pickup stroke already lifts and sets down. Retracing that arc
+        // would launch the item again. A clearance-limited planar slide may return.
+        if surface && joint.effective_lift() > 0. {
+            return None;
+        }
+        let expanded = version >= REPOSITION_RETURN_VERSION;
         let mobile = (policy.reposition_return_fraction, *b"MoveBack");
         let operated = (policy.operation_return_fraction, *b"OpReturn");
         let (fraction, domain) = match joint.kind {
@@ -52,12 +57,18 @@ impl OperationCycle {
             return None;
         }
         let sustained = domain != *b"OpReturn";
-        let duration = r.random_range(if sustained { 0.84..0.99 } else { 0.39..0.95 });
-        let start = r.random_range(0.0..1. - duration);
-        let end = start + duration;
+        let (start, end, duration) = if surface {
+            let [start, end] = joint.interval;
+            (start, end, end - start)
+        } else {
+            let duration = r.random_range(if sustained { 0.84..0.99 } else { 0.39..0.95 });
+            let start = r.random_range(0.0..1. - duration);
+            (start, start + duration, duration)
+        };
         // A seated swivel or hand adjustment can recur within a take. A loaded
         // cart or a long pull gets the entire interval for its single round trip.
         let adjustment = (domain == *b"MoveBack"
+            && !surface
             && joint.kind != MotionKind::Cart
             && joint.effective_translation().length_squared() <= 1.
             && r.random_bool(0.8))
@@ -137,9 +148,12 @@ mod tests {
                 0.9,
                 Vec3::ZERO,
             );
-            let full = OperationCycle::sample(&joint, &policy(1., 0., 0.), false).unwrap();
+            let full = OperationCycle::sample(&joint, &policy(1., 0., 0.), OPERATION_CYCLE_VERSION)
+                .unwrap();
             for (i, p) in [0., 0.5, 1.].into_iter().enumerate() {
-                if let Some(c) = OperationCycle::sample(&joint, &policy(p, 0., 0.), true) {
+                if let Some(c) =
+                    OperationCycle::sample(&joint, &policy(p, 0., 0.), SURFACE_SLIDE_VERSION)
+                {
                     assert_eq!(c, full);
                     selected[i] += 1;
                 }
@@ -195,21 +209,27 @@ mod tests {
             joint.coupled = coupled;
             joint.contact = contact;
             assert_eq!(
-                OperationCycle::sample(&joint, &policy(1., 0., 0.), true).is_some(),
+                OperationCycle::sample(&joint, &policy(1., 0., 0.), SURFACE_SLIDE_VERSION)
+                    .is_some(),
                 can_return,
                 "{kind:?}"
             );
             let reposition = matches!(kind, MotionKind::Chair | MotionKind::Cart)
                 || (kind == MotionKind::Prop && contact != Contact::Free);
             assert_eq!(
-                OperationCycle::sample(&joint, &policy(0., 1., 0.), true).is_some(),
+                OperationCycle::sample(&joint, &policy(0., 1., 0.), SURFACE_SLIDE_VERSION)
+                    .is_some(),
                 reposition
             );
             assert_eq!(
-                OperationCycle::sample(&joint, &policy(0., 0., 1.), true).is_some(),
+                OperationCycle::sample(&joint, &policy(0., 0., 1.), SURFACE_SLIDE_VERSION)
+                    .is_some(),
                 kind == MotionKind::Covering
             );
-            assert!(OperationCycle::sample(&joint, &policy(0., 1., 1.), false).is_none());
+            assert!(
+                OperationCycle::sample(&joint, &policy(0., 1., 1.), OPERATION_CYCLE_VERSION)
+                    .is_none()
+            );
         }
     }
 
@@ -226,7 +246,7 @@ mod tests {
                 0.7,
                 Vec3::X * 0.4,
             );
-            let cycle = OperationCycle::sample(&joint, &policy, true).unwrap();
+            let cycle = OperationCycle::sample(&joint, &policy, SURFACE_SLIDE_VERSION).unwrap();
             if let Some(a) = cycle.adjustment {
                 count += 1;
                 assert!(
@@ -248,16 +268,20 @@ mod tests {
                     .all(|i| (0.0..=1.).contains(&cycle.stroke_fraction_at(i as f32 / 200.))));
             }
             joint.kind = MotionKind::Cart;
-            assert!(OperationCycle::sample(&joint, &policy, true)
-                .unwrap()
-                .adjustment
-                .is_none());
+            assert!(
+                OperationCycle::sample(&joint, &policy, SURFACE_SLIDE_VERSION)
+                    .unwrap()
+                    .adjustment
+                    .is_none()
+            );
             joint.kind = MotionKind::Chair;
             joint.translation = Vec3::X * 1.4;
-            assert!(OperationCycle::sample(&joint, &policy, true)
-                .unwrap()
-                .adjustment
-                .is_none());
+            assert!(
+                OperationCycle::sample(&joint, &policy, SURFACE_SLIDE_VERSION)
+                    .unwrap()
+                    .adjustment
+                    .is_none()
+            );
         }
         assert!((64..123).contains(&count));
     }

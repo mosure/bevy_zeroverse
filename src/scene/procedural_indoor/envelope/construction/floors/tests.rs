@@ -148,3 +148,181 @@ fn exterior_apron_leaves_the_sunken_landing_and_flight_open() {
         assert!((built - expected).abs() < 1e-5, "{built} != {expected}");
     }
 }
+
+#[test]
+fn foundation_meets_grade_around_the_occupied_adjoining_footprint() {
+    use crate::scene::procedural_indoor::layout::{
+        AdjoiningAlcove, AdjoiningReturn, AdjoiningSpace,
+    };
+    let mut room =
+        IndoorManifest::generate_with_humans(491, IndoorLayout::Lounge, 0.65, 0, 0.).unwrap();
+    let half = room.room_size.xz() * 0.5;
+    for kind in 0..4 {
+        room.adjoining = Some(AdjoiningSpace {
+            depth_m: 2.7,
+            side_return: (kind == 1 || kind == 2).then_some(AdjoiningReturn {
+                split_x_m: 0.4,
+                positive_x: kind == 2,
+                extra_depth_m: 1.3,
+            }),
+            alcove: (kind == 3).then_some(AdjoiningAlcove {
+                min_x_m: -0.8,
+                max_x_m: 1.2,
+                extra_depth_m: 1.7,
+            }),
+            ..default()
+        });
+        let bay = room.adjoining_space();
+        let mut g = Geometry::default();
+        adjoining_apron(&mut g, &room, 0.5);
+        for i in 0..27 {
+            let frac = (i as f32 + 0.38) / 27.;
+            let x = (-half.x - 0.5).lerp(half.x + 0.5, frac);
+            for j in 0..18 {
+                let z = half.y + 0.5 + (j as f32 + 0.39) / 18. * bay.max_depth();
+                let at = Vec3::new(x, 1., z);
+                let hits = g
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|ids| {
+                        ray_triangle(
+                            at,
+                            Vec3::NEG_Y,
+                            ids.map(|k| Vec3::from_array(g.positions[k as usize])),
+                        )
+                        .is_some()
+                    })
+                    .count();
+                let side = x.abs() > half.x && z < half.y + bay.depth_over(x, x);
+                let (left, right) = bay.step_limits();
+                let end = z > half.y + bay.max_depth()
+                    && x > left.unwrap_or(-half.x - 0.5)
+                    && x < right.unwrap_or(half.x + 0.5);
+                assert_eq!(hits, usize::from(side || end), "{kind} at {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn courtyard_fields_partition_the_floor_once_and_keep_walks_and_diners_on_paving() {
+    use crate::scene::procedural_indoor::envelope::courtyard::{
+        ground::GardenField, TERRACE_VERSION,
+    };
+    use crate::scene::procedural_indoor::layout::ObjectKind;
+    use std::collections::BTreeMap;
+    let mut schemes = BTreeMap::new();
+    let mut most_tiles = 0;
+    for seed in 0..96 {
+        let room = IndoorManifest::generate_with_humans(
+            seed,
+            IndoorLayout::Courtyard,
+            [0., 0.65, 1.][seed as usize % 3],
+            0,
+            0.,
+        )
+        .unwrap();
+        let e = room.envelope.as_ref().unwrap();
+        let roof = e.courtyard.as_ref().unwrap();
+        let mut prior = room.clone();
+        prior.generator_version = TERRACE_VERSION - 1;
+        assert!(GardenField::sample(&prior, roof).is_none());
+        let Some(field) = GardenField::sample(&room, roof) else {
+            *schemes.entry("Paving".to_string()).or_insert(0) += 1;
+            continue;
+        };
+        let mut pieces: Vec<([Vec2; 4], Rect, bool)> = Vec::new();
+        let program = &room.functional_programs()[0];
+        field.tiles(&room, |poly, is_field| {
+            // Upward world-space winding is clockwise in the X/Z plane.
+            let area = -polygon::area(&poly);
+            assert!(area > 0., "seed {seed} degenerate patch {poly:?}");
+            let bounds = Rect::from_corners(
+                poly.into_iter().reduce(Vec2::min).unwrap(),
+                poly.into_iter().reduce(Vec2::max).unwrap(),
+            );
+            for &(other, box2, _) in &pieces {
+                if bounds.intersect(box2).is_empty() {
+                    continue;
+                }
+                let mut overlap = poly.to_vec();
+                for (a, b) in polygon::edges(&other) {
+                    let n = (a - b).perp();
+                    if n != Vec2::ZERO {
+                        overlap = polygon::clip(&overlap, n, n.dot(a));
+                    }
+                }
+                assert!(
+                    polygon::area(&overlap).abs() < 0.00003,
+                    "seed {seed}, overlapping ground patches"
+                );
+            }
+            if is_field {
+                let clear =
+                    |lo, hi| polygon::area(&polygon::clip_box(&poly, lo, hi)).abs() < 0.00001;
+                for r in &program.reservations {
+                    assert!(clear(r.min, r.max));
+                }
+                for &id in &program.members {
+                    let o = &room.objects[id];
+                    if o.kind == ObjectKind::Table
+                        || (o.kind == ObjectKind::Bench && o.interaction_target.is_some())
+                    {
+                        let (lo, hi) = o.bounds();
+                        assert!(clear(lo.xz(), hi.xz()));
+                    }
+                }
+            }
+            pieces.push((poly, bounds, is_field));
+        });
+        most_tiles = most_tiles.max(pieces.len());
+        let area: f32 = pieces.iter().map(|(p, _, _)| -polygon::area(p)).sum();
+        assert!((area - room.room_size.x * room.room_size.z).abs() < 0.001);
+        let field_area: f32 = pieces
+            .iter()
+            .filter(|(_, _, field)| *field)
+            .map(|(p, _, _)| -polygon::area(p))
+            .sum();
+        let mut a = Assembly::default();
+        build(&mut a, e, &room);
+        let mut top_area = 0.;
+        let mut actual_field = 0.;
+        for ((surface, label), g) in &a.parts {
+            for tri in g.indices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
+                let normal = (b - a).cross(c - a);
+                if normal.y <= 0. || [a.y, b.y, c.y] != [0.; 3] {
+                    continue;
+                }
+                let area = normal.y * 0.5;
+                top_area += area;
+                if *label == field.cover.label("floor") {
+                    assert_eq!(*surface, field.cover.surface());
+                    actual_field += area;
+                }
+            }
+        }
+        assert!((top_area - area).abs() < 0.001 && (actual_field - field_area).abs() < 0.001);
+        let mut legacy = room.clone();
+        legacy.generator_version = TERRACE_VERSION;
+        let old = GardenField::sample(&legacy, roof).unwrap();
+        assert_eq!(old.cover, field.cover);
+        old.tiles(&legacy, |p, _| {
+            assert!(p[0].y == p[1].y && p[1].x == p[2].x && p[2].y == p[3].y && p[3].x == p[0].x)
+        });
+        let name = if field_area > 0. {
+            format!("{:?}", field.cover)
+        } else {
+            "Paving".into()
+        };
+        *schemes.entry(name).or_insert(0) += 1;
+    }
+    eprintln!("96 courtyard ground finishes {schemes:?}, maximum {most_tiles} flat tiles");
+    assert_eq!(schemes.len(), 6);
+    assert!(
+        most_tiles <= 240,
+        "excessive field tessellation: {most_tiles}"
+    );
+}

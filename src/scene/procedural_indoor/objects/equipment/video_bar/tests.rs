@@ -22,13 +22,15 @@ fn nearest(a: &Assembly, eye: Vec3, direction: Vec3) -> Option<(f32, &str)> {
 #[test]
 fn product_lots_have_closed_optics_two_acoustic_wings_and_a_wall_contact() {
     let mut combinations = std::collections::BTreeSet::new();
+    let mut shells = std::collections::BTreeSet::new();
     let mut width = [1_f32, 0_f32];
     let mut triangles = [usize::MAX, 0];
     let mut pitch = [1_f32, -1_f32];
     let lens_finish = format!("video_bar#finish{}", LidStock::Lens.slot());
     for seed in 0..256 {
         let mut o = audit::fixture(ObjectKind::VideoBar, seed);
-        o.variant = (seed % 2) as u32;
+        o.variant = (seed % 2) as u32 | if seed % 4 >= 2 { REFINED } else { 0 };
+        o.size = dimensions_for(seed, o.variant);
         let p = Program::fit(&o);
         let tf = p.transform(&o);
         let a = build_object(&o);
@@ -74,6 +76,7 @@ fn product_lots_have_closed_optics_two_acoustic_wings_and_a_wall_contact() {
         );
         assert_eq!(plate, format!("video_bar#finish{plate_slot}"));
         assert!((d - 0.02).abs() < 2e-5);
+        shells.insert((p.shell as u8, p.alternate_grille));
         combinations.insert((p.optics as u8, p.facing, p.light_facing, o.variant));
         width = [width[0].min(o.size.x), width[1].max(o.size.x)];
         pitch = [pitch[0].min(p.pitch_rad), pitch[1].max(p.pitch_rad)];
@@ -82,6 +85,7 @@ fn product_lots_have_closed_optics_two_acoustic_wings_and_a_wall_contact() {
             triangles[1].max(checked.triangles),
         ];
     }
+    assert_eq!(shells.len(), 8);
     assert!(combinations.len() >= 20);
     assert!(width[0] < 0.42 && width[1] > 0.93 && pitch[0] < 0. && pitch[1] > 0.15);
     eprintln!("bar meshes n=256 widths_m={width:?} pitch_rad={pitch:?} triangles={triangles:?} optical_grille_mount_combinations={}", combinations.len());

@@ -35,6 +35,7 @@ pub enum FootprintKind {
     Furniture,
     Prop,
     Plant,
+    Parapet,
 }
 
 /// Camera convention matches `View::world_from_view`: column-major, -Z forward,

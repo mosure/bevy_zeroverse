@@ -132,6 +132,8 @@ impl IndoorManifest {
             self.entry_wall_attachment_clear(obj)
         } else if obj.kind == ObjectKind::Display {
             self.television_mount(obj).is_some()
+        } else if obj.kind == ObjectKind::ConferenceCamera {
+            self.conference_camera_mounted(obj)
         } else if obj.kind == ObjectKind::VideoBar {
             self.video_bar_mounted(obj)
         } else {

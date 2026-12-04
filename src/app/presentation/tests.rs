@@ -375,7 +375,16 @@ fn dynamic_scene_kiosk_and_capture_share_the_same_overridable_defaults() {
         people.check_runtime().unwrap();
         let objects = config.effective_indoor_motion().unwrap().unwrap();
         assert!(objects.chair_fraction > 0. && objects.prop_fraction > 0.);
-        assert!(objects.screen_change_fraction > 0. && objects.light_change_fraction > 0.);
+        assert_eq!(objects.prop_pickup_fraction, 0.);
+        assert!(objects.prop_travel_m > 0.);
+        assert_eq!(
+            (
+                objects.screen_change_fraction,
+                objects.screen_followup_fraction
+            ),
+            (0.45, 0.80)
+        );
+        assert!(objects.light_change_fraction > 0.);
         assert_eq!(objects.supported_person_fraction, 0.);
         assert_eq!(
             config
@@ -398,6 +407,8 @@ fn dynamic_scene_kiosk_and_capture_share_the_same_overridable_defaults() {
     let overrides = url(&[
         ("human_motion.engine", "ardy"),
         ("object_motion.light_change_fraction", "0"),
+        ("object_motion.prop_pickup_fraction", "0.65"),
+        ("object_motion.screen_followup_fraction", "0"),
         ("appearance.material_seed", "73"),
         ("appearance.sensor.probability", "0"),
         ("kiosk", "true"),
@@ -409,6 +420,8 @@ fn dynamic_scene_kiosk_and_capture_share_the_same_overridable_defaults() {
     );
     let objects = overrides.effective_indoor_motion().unwrap().unwrap();
     assert_eq!(objects.light_change_fraction, 0.);
+    assert_eq!(objects.prop_pickup_fraction, 0.65);
+    assert_eq!(objects.screen_followup_fraction, 0.);
     assert!(objects.screen_change_fraction > 0.);
     let appearance = overrides.effective_indoor_appearance().unwrap().unwrap();
     assert_eq!(appearance.material_seed, Some(73));

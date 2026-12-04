@@ -7,7 +7,9 @@ pub(super) mod capture_tests;
 mod cloth;
 mod operation;
 pub(crate) use appearance::{display, AppearancePlayback};
-pub use appearance::{AppearanceTimeline, DimmerCurve, LightChange, LightSource, ScreenChange};
+pub use appearance::{
+    AppearanceTimeline, DimmerCurve, LightChange, LightSource, ScreenChange, ScreenPage,
+};
 pub use operation::{OperationCycle, RepositionAdjustment};
 pub(crate) mod construction;
 pub(crate) use cloth::ClothMotion;
@@ -84,7 +86,7 @@ pub struct IndoorMotionConfig {
     pub operation_return_fraction: f32,
     /// Probability an operated shade or curtain reverses along its admitted draw.
     pub covering_return_fraction: f32,
-    /// Probability that an admitted movable seat, cart or loose prop travels back along its clear stroke.
+    /// Probability that a seat, cart or sliding prop returns along its cleared stroke.
     pub reposition_return_fraction: f32,
     pub fan_fraction: f32,
     /// Probability of a desk fan running on its own spindle. Shares `fan_turns`.
@@ -95,12 +97,15 @@ pub struct IndoorMotionConfig {
     /// Constant-speed basket revolutions across the normalized clip.
     pub washer_spin_turns: [f32; 2],
     pub prop_fraction: f32,
-    /// Among selected hand-held tabletop props, fraction lifted and set down.
+    /// Among selected hand-held tabletop props, fraction lifted and set down once.
+    /// Zero keeps loose items on their support, including in the dynamic preset.
     pub prop_pickup_fraction: f32,
     /// Maximum height above the original support plane during a pickup.
     pub prop_lift_m: f32,
-    /// Probability of a page change on an awake optical display.
+    /// Probability of a page change at each opportunity on an awake optical display.
     pub screen_change_fraction: f32,
+    /// Share of TVs and laptops offered a second, independently selected content change.
+    pub screen_followup_fraction: f32,
     /// Probability of switching or dimming per installed ceiling circuit or powered lamp.
     pub light_change_fraction: f32,
     pub cart_fraction: f32,
@@ -138,6 +143,7 @@ impl Default for IndoorMotionConfig {
             prop_pickup_fraction: 0.,
             prop_lift_m: 0.16,
             screen_change_fraction: 0.,
+            screen_followup_fraction: 0.,
             light_change_fraction: 0.,
             cart_fraction: 0.85,
             prop_travel_m: 0.40,
@@ -176,6 +182,7 @@ impl IndoorMotionConfig {
             self.prop_fraction,
             self.prop_pickup_fraction,
             self.screen_change_fraction,
+            self.screen_followup_fraction,
             self.light_change_fraction,
             self.cart_fraction,
         ]
@@ -647,4 +654,5 @@ pub(super) const ROTOR_CARGO_VERSION: u32 = 276;
 pub(super) const PROJECTION_MOTION_VERSION: u32 = 277;
 pub(super) const OPERATION_CYCLE_VERSION: u32 = 278;
 pub(super) const REPOSITION_RETURN_VERSION: u32 = 387;
+pub(super) const SURFACE_SLIDE_VERSION: u32 = 409;
 pub(super) const MOBILE_FURNITURE_VERSION: u32 = 352;

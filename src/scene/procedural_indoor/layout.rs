@@ -870,7 +870,11 @@ impl IndoorManifest {
             scene.settle_studio_sightlines();
         }
         scene.furnish_video_bar();
-        scene.furnish_extinguisher();
+        let service_structure = PlacementStructure::new();
+        scene.furnish_conference_camera();
+        scene.furnish_meeting_microphones(&service_structure);
+        scene.furnish_extinguisher(&service_structure);
+        scene.furnish_ceiling_devices(&service_structure);
         // Routing depends on settled people, but may append new object instances.
         // Assign the final disjoint human ID range before camera/annotation export.
         for (index, human) in scene.humans.iter_mut().enumerate() {

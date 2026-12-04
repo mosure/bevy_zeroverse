@@ -9,10 +9,10 @@ pub(crate) struct AppearancePlayback {
     apertures: Vec<Aperture>,
 }
 struct Screen {
-    at: f32,
+    change: ScreenChange,
     material: Handle<StandardMaterial>,
-    pages: [Handle<Image>; 2],
-    showing_next: bool,
+    pages: [Handle<Image>; 3],
+    showing: usize,
 }
 struct Aperture {
     source: DimmedLight,
@@ -75,15 +75,15 @@ fn light_visibility(power: f32) -> Visibility {
 impl AppearancePlayback {
     pub(crate) fn screen(
         &mut self,
-        at: f32,
+        change: ScreenChange,
         material: Handle<StandardMaterial>,
-        pages: [Handle<Image>; 2],
+        pages: [Handle<Image>; 3],
     ) {
         self.screens.push(Screen {
-            at,
+            change,
             material,
             pages,
-            showing_next: false,
+            showing: 0,
         });
     }
     pub(crate) fn aperture(
@@ -121,15 +121,15 @@ fn materials(
     let time = playback.trajectory_progress();
     for mut room in &mut rooms {
         for screen in &mut room.screens {
-            let next = time >= screen.at;
-            if next == screen.showing_next {
+            let page = screen.change.page_index_at(time);
+            if page == screen.showing {
                 continue;
             }
             let Some(mut mat) = assets.get_mut(&screen.material) else {
                 continue;
             };
-            mat.emissive_texture = Some(screen.pages[usize::from(next)].clone());
-            screen.showing_next = next;
+            mat.emissive_texture = Some(screen.pages[page].clone());
+            screen.showing = page;
         }
         for aperture in &mut room.apertures {
             let gain = aperture.source.curve.multiplier_at(time);

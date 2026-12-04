@@ -158,8 +158,8 @@ fn procedural_texture_uploads_have_complete_mips_and_correct_color_spaces() {
         .id();
     let sky_descriptor = &images.get(sky).unwrap().texture_descriptor;
     assert_eq!(sky_descriptor.format, TextureFormat::Rgba8UnormSrgb);
-    assert_eq!(sky_descriptor.size.width, super::sky::SIZE as u32);
-    assert_eq!(sky_descriptor.size.height, super::sky::SIZE as u32);
+    assert_eq!(sky_descriptor.size.width, generated.sky_field.size as u32);
+    assert_eq!(sky_descriptor.size.height, generated.sky_field.size as u32);
     for (id, image) in images.iter() {
         let size = image.width();
         let descriptor = &image.texture_descriptor;

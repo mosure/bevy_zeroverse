@@ -131,6 +131,11 @@ fn control_catalog_has_unique_groups_and_task_specific_ownership() {
         ),
         (
             Page::People,
+            "/indoor_motion/screen_followup_fraction",
+            "people.appearance-motion",
+        ),
+        (
+            Page::People,
             "/indoor_motion/light_change_fraction",
             "people.appearance-motion",
         ),

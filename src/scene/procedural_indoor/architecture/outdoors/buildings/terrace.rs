@@ -98,7 +98,13 @@ fn bays(
     }
 }
 
-pub(in super::super) fn build(a: &mut Assembly, row: &Terrace) {
+pub(in super::super) fn build(a: &mut Assembly, row: &Terrace, version: u32) {
+    let apron = crate::scene::procedural_indoor::architecture::outdoors::ground::paving_label(
+        version,
+        Surface::Concrete,
+        "floor",
+        row.finish_seed,
+    );
     let mut r = stream(row.seed, 0x5445_5252_4143_4553);
     let axis = row.axis().extend(0.).xzy();
     let normal = row.front.extend(0.).xzy();
@@ -222,10 +228,7 @@ pub(in super::super) fn build(a: &mut Assembly, row: &Terrace) {
         // Each sidewalk panel reaches its own threshold. The slab bottom is
         // buried in grade and the expansion joint separates adjacent panels.
         face.block(
-            a.part(
-                Surface::Concrete,
-                &finish(Surface::Concrete, "floor", row.finish_seed),
-            ),
+            a.part(Surface::Concrete, &apron),
             Vec3::new(0., 0.032, -(row.apron + setback) * 0.5),
             Vec3::new(plot - 0.009, 0.070, row.apron + setback),
         );

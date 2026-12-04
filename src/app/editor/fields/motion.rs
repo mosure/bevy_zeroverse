@@ -251,7 +251,6 @@ fn furnishings(state: &EditorState, v: &mut Vec<Item>) {
         ("washer_spin_fraction", "Spinning washer baskets"),
         ("prop_fraction", "Moving portable items"),
         ("cart_fraction", "Moving carts"),
-        ("prop_pickup_fraction", "Pick up eligible moving items"),
     ] {
         v.push(num(
             &format!("/indoor_motion/{key}"),
@@ -263,12 +262,16 @@ fn furnishings(state: &EditorState, v: &mut Vec<Item>) {
         ));
     }
     v.push(num(
+        "/indoor_motion/prop_pickup_fraction", "Lift loose items", 0., 1., 0.01,
+        "Chance that a selected handheld item lifts and settles once. At zero, loose items slide or turn on their support.",
+    ));
+    v.push(num(
         "/indoor_motion/covering_return_fraction", "Window covering return", 0., 1., 0.01,
         "Chance that an operated blind, curtain or projection screen pauses and retraces its admitted draw.",
     ));
     v.push(num(
         "/indoor_motion/reposition_return_fraction", "Return after repositioning", 0., 1., 0.01,
-        "Chance a moving chair, cart or loose item pauses and returns along its cleared path. Riders and cargo follow.",
+        "Chance a moving chair, cart or sliding item pauses and returns along its cleared path. Riders and cargo follow.",
     ));
     v.push(num(
         "/indoor_motion/operation_return_fraction", "Pause and return", 0., 1., 0.01,
@@ -302,11 +305,19 @@ fn furnishings(state: &EditorState, v: &mut Vec<Item>) {
     ));
     v.push(num(
         "/indoor_motion/screen_change_fraction",
-        "Screens changing content",
+        "Screen page changes",
         0.,
         1.,
         0.01,
-        "Probability per active laptop, monitor, phone or TV.",
+        "Chance of changing content at each opportunity on a powered screen. Zero keeps every page fixed.",
+    ));
+    v.push(num(
+        "/indoor_motion/screen_followup_fraction",
+        "Extra TV and laptop updates",
+        0.,
+        1.,
+        0.01,
+        "Share of TVs and laptops offered a second opportunity. Each opportunity uses the page-change probability, with time to read between changes.",
     ));
     v.push(num(
         "/indoor_motion/light_change_fraction",

@@ -447,7 +447,14 @@ fn export_inner(
                     numeric.push("sky_haze", f64::from(sky.haze))?;
                     numeric.push("sky_cloud_frequency", f64::from(sky.cloud_frequency))?;
                     if scene.generator_version >= super::sky::clouds::FIRST_VERSION {
-                        let layer = super::sky::clouds::CloudLayer::sample(sky);
+                        let weather =
+                            super::sky::clouds::Weather::sample(sky, scene.generator_version);
+                        numeric.push("sky_map_side_texels", weather.size as f64)?;
+                        numeric.push(
+                            "sky_high_cirrus_present",
+                            f64::from(u8::from(weather.upper.is_some())),
+                        )?;
+                        let layer = weather.lower;
                         *report
                             .categories
                             .entry("sky_cloud_form".into())

@@ -18,7 +18,8 @@ pub(super) mod clouds;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const SIZE: usize = 64;
+const BASE_SIZE: usize = 64;
+pub(super) const DETAILED_SIZE: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SkyDistribution {
@@ -80,13 +81,19 @@ struct Quadrature {
     weight: f32,
 }
 
-fn quadrature() -> &'static Quadrature {
-    static NODES: OnceLock<Quadrature> = OnceLock::new();
-    NODES.get_or_init(|| {
-        let nodes: Vec<_> = (0..SIZE * SIZE)
+fn quadrature(size: usize) -> &'static Quadrature {
+    static BASE: OnceLock<Quadrature> = OnceLock::new();
+    static DETAILED: OnceLock<Quadrature> = OnceLock::new();
+    let cache = match size {
+        BASE_SIZE => &BASE,
+        DETAILED_SIZE => &DETAILED,
+        _ => unreachable!("unsupported sky map size {size}"),
+    };
+    cache.get_or_init(|| {
+        let nodes: Vec<_> = (0..size * size)
             .map(|i| {
                 let uv =
-                    Vec2::new((i % SIZE) as f32, (i / SIZE) as f32) * (2. / (SIZE - 1) as f32) - 1.;
+                    Vec2::new((i % size) as f32, (i / size) as f32) * (2. / (size - 1) as f32) - 1.;
                 let xz = Vec2::new(uv.x + uv.y, uv.x - uv.y) * 0.5;
                 let p = Vec3::new(xz.x, (1. - xz.abs().element_sum()).max(0.), xz.y);
                 let inv = p.length_recip();
@@ -107,7 +114,11 @@ fn srgb_decode_table() -> &'static [f32; 256] {
 /// Empty for archived isotropic skies. Realized texels contain decoded linear
 /// radiance in the same units and row order as the RGB emissive texture.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct SkyField(pub(crate) Arc<[Vec3]>);
+pub(crate) struct SkyField {
+    pub(super) texels: Arc<[Vec3]>,
+    /// Zero for isotropic illumination. Otherwise both axes have this many samples.
+    pub(super) size: usize,
+}
 
 pub(super) struct SkyMap {
     pub field: SkyField,
@@ -120,23 +131,30 @@ pub(super) fn bake(scene: &IndoorManifest) -> Option<SkyMap> {
     let distribution = p.sky_distribution?;
     let sun = architecture::sun_direction(scene);
     let noise = OpenSimplex::new(distribution.cloud_seed);
-    let daylight = (scene.generator_version >= clouds::FIRST_VERSION)
-        .then(|| clouds::Daylight::new(distribution, sun, &noise));
-    let quadrature = quadrature();
+    let daylight = (scene.generator_version >= clouds::FIRST_VERSION).then(|| {
+        let weather = clouds::Weather::sample(distribution, scene.generator_version);
+        clouds::Daylight::new(distribution, weather, sun, &noise)
+    });
+    let size = daylight.as_ref().map_or(BASE_SIZE, |d| d.size);
+    Some(bake_field(size, p.sky_radiance, |d| match &daylight {
+        Some(daylight) => daylight.relative(d, &noise),
+        None => distribution.legacy_relative(d, sun, &noise),
+    }))
+}
+
+fn bake_field(size: usize, mean: Vec3, relative: impl Fn(Vec3) -> Vec3) -> SkyMap {
+    let quadrature = quadrature(size);
     let nodes = &quadrature.nodes;
     let mut integral = Vec3::ZERO;
     let mut peak = Vec3::ZERO;
     let mut values = Vec::with_capacity(nodes.len());
     for &(direction, weight) in nodes {
-        let v = match &daylight {
-            Some(daylight) => daylight.relative(direction, &noise),
-            None => distribution.legacy_relative(direction, sun, &noise),
-        };
+        let v = relative(direction);
         integral += v * weight;
         peak = peak.max(v);
         values.push(v);
     }
-    let emission = p.sky_radiance * (peak * quadrature.weight / integral);
+    let emission = mean * (peak * quadrature.weight / integral);
     // The transport field must use the exact decoded bytes seen by the GPU.
     let decode = srgb_decode_table();
     let mut pixels = Vec::with_capacity(values.len() * 4);
@@ -155,8 +173,8 @@ pub(super) fn bake(scene: &IndoorManifest) -> Option<SkyMap> {
     }
     let mut texture = Image::new(
         Extent3d {
-            width: SIZE as u32,
-            height: SIZE as u32,
+            width: size as u32,
+            height: size as u32,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -165,27 +183,30 @@ pub(super) fn bake(scene: &IndoorManifest) -> Option<SkyMap> {
         RenderAssetUsages::default(),
     );
     texture.sampler = ImageSampler::linear();
-    Some(SkyMap {
-        field: SkyField(values.into()),
+    SkyMap {
+        field: SkyField {
+            texels: values.into(),
+            size,
+        },
         texture,
         emission,
-    })
+    }
 }
 
 impl SkyField {
     /// Called only for escaping upper-hemisphere transport rays. Below the
     /// geometric horizon RGB continues the horizon until rendered grade takes over.
     pub(crate) fn radiance(&self, direction: Vec3, uniform: Vec3) -> Vec3 {
-        if self.0.is_empty() {
+        if self.size == 0 {
             return uniform;
         }
         let d = direction / (direction.x.abs() + direction.y.max(0.) + direction.z.abs()).max(1e-8);
         let uv = Vec2::new(d.x + d.z, d.x - d.z) * 0.5 + 0.5;
-        let grid = uv.clamp(Vec2::ZERO, Vec2::ONE) * (SIZE - 1) as f32;
+        let grid = uv.clamp(Vec2::ZERO, Vec2::ONE) * (self.size - 1) as f32;
         let lo = grid.floor().as_uvec2();
-        let hi = (lo + 1).min(UVec2::splat((SIZE - 1) as u32));
+        let hi = (lo + 1).min(UVec2::splat((self.size - 1) as u32));
         let frac = grid - lo.as_vec2();
-        let at = |x, y| self.0[y as usize * SIZE + x as usize];
+        let at = |x, y| self.texels[y as usize * self.size + x as usize];
         at(lo.x, lo.y)
             .lerp(at(hi.x, lo.y), frac.x)
             .lerp(at(lo.x, hi.y).lerp(at(hi.x, hi.y), frac.x), frac.y)

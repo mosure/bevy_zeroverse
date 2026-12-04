@@ -99,7 +99,7 @@ fn capture_and_compare(layout: IndoorLayout, seed: u64, dynamic_scene: bool) -> 
             );
         }
         eprintln!(
-            "{moving_objects} moving mechanisms, {} screen changes, {} lighting changes",
+            "{moving_objects} moving mechanisms, {} changing screens, {} lighting changes",
             objects.appearance.screens.len(),
             objects.appearance.lights.len()
         );

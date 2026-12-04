@@ -66,6 +66,8 @@ impl MaterialSelection {
             // These stock programs supply their own complete optical response.
             if (scene.generator_version >= paper::packing::VERSION
                 && (surface, slot) == (Surface::Plastic, paper::packing::FILM))
+                || (scene.generator_version >= exterior::ground::VERSION
+                    && exterior::ground::supports(surface, slot))
                 || sport::supports(surface, slot)
                 || art::studies::supports(surface, slot)
                 || canvas_stock::supports(surface, slot)
@@ -585,6 +587,7 @@ impl IndoorMaterials {
         keycaps::install(scene, images, materials, selection, &mut variants);
         cooktop::install(scene, images, materials, selection, &mut variants);
         worktop_finish::install(scene, images, materials, selection, &mut variants);
+        exterior::ground::install(scene, images, materials, selection, &mut variants);
         variants.extend(exterior::build(
             scene,
             &handles,
@@ -823,6 +826,7 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
     (variants::supports(surface) && slot < variants::count(surface))
         || garment_stock::parent(surface, slot).is_some()
         || exterior::supports(surface, slot)
+        || exterior::ground::supports(surface, slot)
         || signals::supports(surface, slot)
         || sprinkler::supports(surface, slot)
         || sport::supports(surface, slot)

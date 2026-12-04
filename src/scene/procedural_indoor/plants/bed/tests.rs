@@ -192,3 +192,92 @@ fn a_shared_specimen_replays_its_installed_collection_and_preserves_legacy_speci
             .all(|c| group.companions().contains(&c.species)));
     }
 }
+
+#[test]
+fn courtyard_tree_wells_share_grade_fit_full_crowns_and_keep_access() {
+    use crate::scene::procedural_indoor::{
+        envelope::courtyard::{ground::GardenField, LANDSCAPED_COURT_VERSION},
+        layout::{IndoorLayout, IndoorManifest},
+        validation::{validate_geometry, validate_layout},
+    };
+    use tree_well::TreeWell;
+    let mut habits = [0; 4];
+    let mut heights_m = Vec::new();
+    let mut diameters_m = Vec::new();
+    let mut outlines = std::collections::BTreeMap::<String, usize>::new();
+    let mut first = [None; 4];
+    let mut max_tris = 0;
+    for seed in 0..96 {
+        let density = [0., 0.65, 1.][seed as usize % 3];
+        let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, density, 0, 0.)
+            .unwrap();
+        let roof = s.envelope.as_ref().unwrap().courtyard.unwrap();
+        let shape = GardenField::sample(&s, &roof)
+            .map_or("Paved".into(), |g| format!("{:?}", g.outline_kind()));
+        *outlines.entry(shape).or_default() += 1;
+        let mut count = 0;
+        for &id in &s.functional_programs()[0].members {
+            let o = &s.objects[id];
+            let Some(well) = TreeWell::for_object(o, s.generator_version) else {
+                continue;
+            };
+            assert!(TreeWell::for_object(o, LANDSCAPED_COURT_VERSION - 1).is_none());
+            let t = well.canopy;
+            let kind = t.habit as usize;
+            habits[kind] += 1;
+            count += 1;
+            heights_m.push(o.size.y);
+            diameters_m.push(2. * t.radius);
+            let (lo, hi) = o.bounds();
+            assert!(lo.xz().cmpge(roof.min).all() && hi.xz().cmple(roof.max).all());
+            for route in &s.functional_programs()[0].reservations {
+                assert!(Rect::from_corners(lo.xz(), hi.xz())
+                    .intersect(Rect::from_corners(route.min, route.max))
+                    .is_empty());
+            }
+            let a = objects::build_object_at_version(o, None, s.generator_version);
+            audit::check(o, &a).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            let (bottom, top) = a.bounds();
+            assert!(bottom.y.abs() < 0.003 && (top.y - o.size.y).abs() < 0.003);
+            let mut substrate = a
+                .parts
+                .iter()
+                .filter(|((s, _), _)| *s == Surface::Soil)
+                .flat_map(|(_, g)| heights(g, t.root.xz()));
+            assert!(
+                substrate.any(|y| (y - t.root.y).abs() < 0.00001),
+                "seed {seed}: tree must meet real soil"
+            );
+            let tris = a.parts.values().map(|g| g.indices.len() / 3).sum::<usize>();
+            max_tris = max_tris.max(tris);
+            if first[kind].is_none() {
+                first[kind] = Some(seed);
+                let with_rig = IndoorManifest::generate_with_humans(
+                    seed,
+                    IndoorLayout::Courtyard,
+                    density,
+                    3,
+                    0.,
+                )
+                .unwrap();
+                assert_eq!(
+                    with_rig.objects, s.objects,
+                    "camera-dependent planting at {seed}"
+                );
+                validate_layout(&with_rig).unwrap();
+                validate_geometry(&with_rig).unwrap();
+            }
+        }
+        assert!(count <= 1);
+    }
+    heights_m.sort_by(f32::total_cmp);
+    diameters_m.sort_by(f32::total_cmp);
+    let three = |v: &[f32]| [v[0], v[v.len() / 2], v[v.len() - 1]];
+    eprintln!("96 courtyard rooms: trees {}, forms {habits:?}, fixtures {first:?}, total heights {:?}, crown diameters {:?}, most tree-well triangles {max_tris}, outlines {outlines:?}", heights_m.len(), three(&heights_m), three(&diameters_m));
+    assert!((22..70).contains(&heights_m.len()) && habits.iter().all(|n| *n >= 2));
+    assert!(
+        heights_m.last().unwrap() - heights_m[0] > 0.70
+            && diameters_m.last().unwrap() - diameters_m[0] > 1.2
+    );
+    assert!(max_tris < 30_000 && outlines.len() == 5);
+}

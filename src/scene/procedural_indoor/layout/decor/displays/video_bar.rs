@@ -3,14 +3,22 @@
 use super::*;
 use crate::scene::procedural_indoor::objects::{equipment::video_bar as bar, wall};
 
-struct Backing {
-    tf: Transform,
+pub(super) struct Backing {
+    pub(super) tf: Transform,
     span: f32,
-    host: Option<Bounds>,
+    pub(super) host: Option<Bounds>,
 }
 
 impl Backing {
-    fn for_display(s: &IndoorManifest, tv: &IndoorObject) -> Option<Self> {
+    pub(super) fn perimeter(s: &IndoorManifest, o: &IndoorObject) -> Option<Self> {
+        s.perimeter_attachment_face(o).map(|(tf, span)| Self {
+            tf,
+            span,
+            host: None,
+        })
+    }
+
+    pub(super) fn for_display(s: &IndoorManifest, tv: &IndoorObject) -> Option<Self> {
         if tv.kind != ObjectKind::Display
             || tv.neighbor
             || tv.support.is_some()
@@ -18,12 +26,8 @@ impl Backing {
         {
             return None;
         }
-        if let Some((tf, span)) = s.perimeter_attachment_face(tv) {
-            return Some(Self {
-                tf,
-                span,
-                host: None,
-            });
+        if let Some(backing) = Self::perimeter(s, tv) {
+            return Some(backing);
         }
         s.partition_faces()
             .find(|f| f.supports(s, tv))
@@ -43,7 +47,7 @@ impl Backing {
     ) -> bool {
         let delta = self.tf.rotation.inverse() * (o.position - tv.position);
         let local = self.tf.rotation.inverse() * (o.position - self.tf.translation);
-        let gap = if o.variant == bar::ABOVE_DISPLAY {
+        let gap = if o.variant & bar::ABOVE_DISPLAY != 0 {
             delta.y - tv.size.y
         } else {
             -delta.y - o.size.y
@@ -79,8 +83,10 @@ impl IndoorManifest {
             || o.solid
             || o.neighbor
             || o.support.is_some()
-            || o.variant > bar::ABOVE_DISPLAY
-            || !o.size.abs_diff_eq(bar::dimensions(o.seed), 1e-5)
+            || o.variant & !(bar::REFINED | bar::ABOVE_DISPLAY) != 0
+            || !o
+                .size
+                .abs_diff_eq(bar::dimensions_for(o.seed, o.variant), 1e-5)
         {
             return false;
         }
@@ -96,7 +102,15 @@ impl IndoorManifest {
             return;
         }
         use IndoorLayout::*;
+        let modern = self.generator_version
+            >= crate::scene::procedural_indoor::objects::equipment::conferencing::VERSION;
         let rate = match self.layout {
+            Conference if modern => 0.96,
+            Training if modern => 0.82,
+            Coworking if modern => 0.66,
+            Classroom if modern => 0.57,
+            LectureHall if modern => 0.71,
+            OpenOffice if modern => 0.42,
             Conference => 0.76,
             Training => 0.49,
             Coworking => 0.34,
@@ -116,21 +130,14 @@ impl IndoorManifest {
         if displays.peek().is_none() {
             return;
         }
-        let mut audience = Audience::sample(self);
-        audience.eyes.retain(|(id, _)| {
-            id.and_then(|i| self.objects.get(i)).is_some_and(|s| {
-                matches!(
-                    s.kind,
-                    ObjectKind::Chair | ObjectKind::Bench | ObjectKind::Sofa
-                )
-            })
-        });
+        let audience = Audience::seated(self);
         if audience.eyes.is_empty() {
             return;
         }
         let space = MountSpace::sample(self);
         let mut o = self.candidate(ObjectKind::VideoBar, Vec3::ZERO, Vec3::ONE, 0., &mut r);
-        o.size = bar::dimensions(o.seed);
+        let shell = if modern { bar::REFINED } else { 0 };
+        o.size = bar::dimensions_for(o.seed, shell);
         o.solid = false;
         let prefer_above = r.random_bool(0.27);
         let mut best = None;
@@ -140,7 +147,7 @@ impl IndoorManifest {
             let offset = wall::mount_offset(&o).unwrap() - wall::mount_offset(tv).unwrap();
             for above in [false, true] {
                 o.yaw = tv.yaw;
-                o.variant = u32::from(above);
+                o.variant = u32::from(above) | shell;
                 o.interaction_target = Some(tv.id);
                 o.position = tv.transform().transform_point(Vec3::new(
                     across,

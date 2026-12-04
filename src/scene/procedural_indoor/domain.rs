@@ -12,6 +12,7 @@ mod circuits;
 mod exposure;
 pub use super::sky::SkyDistribution;
 pub use circuits::{CeilingCircuit, CeilingCircuits};
+pub(crate) use exposure::auto_daylight_grading;
 pub use exposure::IndoorExposureMeter;
 
 fn log_sample(rng: &mut impl Rng, lo: f32, hi: f32) -> f32 {

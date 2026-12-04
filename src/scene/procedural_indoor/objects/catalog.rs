@@ -219,4 +219,9 @@ object_catalog! {
     Basketball => ("sports_equipment", Public, false, false),
     Volleyball => ("sports_equipment", Public, false, false),
     VideoBar => ("video_bar", Equipment, false, false),
+    SecurityCamera => ("security_camera", Equipment, false, false),
+    WirelessAccessPoint => ("wireless_access_point", Equipment, false, false),
+    ConferenceCamera => ("conference_camera", Equipment, false, false),
+    TableMicrophoneArray => ("microphone_array", Equipment, false, false),
+    CeilingMicrophoneArray => ("microphone_array", Equipment, false, false),
 }

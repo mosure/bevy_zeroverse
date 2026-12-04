@@ -39,7 +39,9 @@ impl EnvelopeProgram {
         );
         let wall_thickness = super::super::architecture::facade::reveal::wall_thickness(scene.seed);
         let mut result = Self {
-            courtyard: courtyard.then(|| courtyard::CourtyardRoof::sample(scene.seed, size)),
+            courtyard: courtyard.then(|| {
+                courtyard::CourtyardRoof::sample(scene.seed, size, scene.generator_version)
+            }),
             wall_thickness_m: Some(wall_thickness),
             footprint: if courtyard || scene.layout == IndoorLayout::Gymnasium {
                 courtyard::corners(-half, half).to_vec()
@@ -235,7 +237,7 @@ impl EnvelopeProgram {
             }
         }
         if let Some(roof) = &result.courtyard {
-            result.pillars = roof.columns(scene.seed);
+            result.pillars = roof.columns(scene.seed, size);
         } else if !matches!(
             scene.layout,
             IndoorLayout::Gymnasium | IndoorLayout::LectureHall
@@ -246,6 +248,12 @@ impl EnvelopeProgram {
         let exposure = r.random_range(0.40..0.88);
         let frontage_bias =
             stream(scene.seed, u64::from_le_bytes(*b"elev-use")).random_range(-0.14..0.14);
+        use courtyard::frontage::{OpenFrontage, INTRODUCED};
+        let open_edges = if courtyard && scene.generator_version >= INTRODUCED {
+            OpenFrontage::edges(scene.seed)
+        } else {
+            [false; 4]
+        };
         for (edge, (a, b)) in polygon::edges(&result.footprint).enumerate() {
             if result.shared_edge(edge, size) {
                 continue;
@@ -259,9 +267,15 @@ impl EnvelopeProgram {
                     .mezzanine
                     .as_ref()
                     .is_some_and(|m| m.abuts_wall_segment(a, b));
+            let open_frontage = open_edges
+                .get(edge)
+                .copied()
+                .unwrap_or(false)
+                .then(|| OpenFrontage::sample(scene.seed, edge, span, height));
             let facade = if !abutment
                 && span > (2. * wall_thickness + 1.2).max(1.5)
                 && r.random_bool(exposure)
+                && open_frontage.is_none()
             {
                 // A long suite elevation can border two uses. Its midpoint selects the
                 // adjoining activity, with one building-wide preference across elevations.
@@ -302,6 +316,7 @@ impl EnvelopeProgram {
             result.walls.push(EnvelopeWall {
                 edge,
                 facade,
+                open_frontage,
                 lining: None,
             });
         }

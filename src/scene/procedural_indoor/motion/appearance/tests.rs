@@ -134,7 +134,7 @@ fn check_playback(scene: &IndoorManifest, source: LightSource, curve: DimmerCurv
         .init_resource::<Assets<Image>>()
         .init_resource::<Assets<StandardMaterial>>();
     install(&mut app);
-    let pages: [Handle<Image>; 2] = std::array::from_fn(|_| {
+    let pages: [Handle<Image>; 3] = std::array::from_fn(|_| {
         app.world_mut()
             .resource_mut::<Assets<Image>>()
             .add(Image::default())
@@ -152,7 +152,17 @@ fn check_playback(scene: &IndoorManifest, source: LightSource, curve: DimmerCurv
         ..default()
     });
     let mut root = AppearancePlayback::default();
-    root.screen(0.6, screen.clone(), pages.clone());
+    let change = ScreenChange {
+        object_id: 0,
+        at: 0.2,
+        initial_content_seed: 10,
+        next_page_seed: 11,
+        followup: Some(ScreenPage {
+            at: 0.6,
+            content_seed: 12,
+        }),
+    };
+    root.screen(change, screen.clone(), pages.clone());
     root.aperture(
         curve,
         aperture.clone(),
@@ -219,7 +229,15 @@ fn check_playback(scene: &IndoorManifest, source: LightSource, curve: DimmerCurv
         let assets = app.world().resource::<Assets<StandardMaterial>>();
         assert_eq!(
             assets.get(&screen).unwrap().emissive_texture.as_ref(),
-            Some(&pages[usize::from(t >= 0.6)])
+            Some(
+                &pages[if t < 0.2 {
+                    0
+                } else if t < 0.6 {
+                    1
+                } else {
+                    2
+                }]
+            )
         );
         assert_eq!(
             assets.get(&unchanged).unwrap().emissive_texture.as_ref(),
@@ -238,7 +256,7 @@ fn check_playback(scene: &IndoorManifest, source: LightSource, curve: DimmerCurv
             240. * f
         );
         assert_eq!(assets.len(), 3);
-        assert_eq!(app.world().resource::<Assets<Image>>().len(), 2);
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 3);
     }
 }
 

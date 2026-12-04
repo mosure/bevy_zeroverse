@@ -437,10 +437,16 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
     });
     for entry in &e.walls {
         yield_if_due().await;
-        let holes = entry
-            .facade
-            .as_ref()
-            .map_or(&[][..], |f| f.openings.as_slice());
+        let open_cuts;
+        let holes = if let Some(frontage) = &entry.open_frontage {
+            open_cuts = frontage.wall_cuts();
+            open_cuts.as_slice()
+        } else {
+            entry
+                .facade
+                .as_ref()
+                .map_or(&[][..], |f| f.openings.as_slice())
+        };
         wall(
             &mut a,
             scene,

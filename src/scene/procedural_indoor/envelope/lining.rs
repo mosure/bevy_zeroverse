@@ -264,12 +264,10 @@ pub(super) fn install(e: &mut EnvelopeProgram, scene: &IndoorManifest) {
             series.height_m
         };
         let area = span * height;
-        let covered = wall.facade.as_ref().map_or(0., |f| {
-            f.openings
-                .iter()
-                .map(|o| (o.max.x - o.min.x) * (o.max.y.min(height) - o.min.y.max(0.)).max(0.))
-                .sum::<f32>()
-        });
+        let covered = wall
+            .aperture_bounds()
+            .map(|(lo, hi)| (hi.x - lo.x) * (hi.y.min(height) - lo.y.max(0.)).max(0.))
+            .sum::<f32>();
         let solid = area - covered;
         if span > 2. && solid > area * 0.38 && solid > 2.2 {
             candidates.push((index, solid.sqrt() * r.random_range(0.22_f32..1.)));
@@ -428,6 +426,7 @@ mod tests {
         e.walls = (0..4)
             .map(|edge| EnvelopeWall {
                 edge,
+                open_frontage: None,
                 facade: None,
                 lining: None,
             })

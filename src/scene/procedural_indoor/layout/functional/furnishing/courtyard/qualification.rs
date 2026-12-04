@@ -132,3 +132,68 @@ fn benchmark_courtyard_furnishing() {
         }
     }
 }
+
+#[test]
+#[ignore = "paired CPU furnishing, occupied plant meshes and architectural envelope"]
+fn measure_courtyard_garden_builds() {
+    measure_courtyard_builds(
+        crate::scene::procedural_indoor::envelope::courtyard::LANDSCAPED_COURT_VERSION,
+    );
+}
+
+#[test]
+#[ignore = "paired CPU courtyard construction including the adjoining exterior"]
+fn measure_courtyard_open_frontages() {
+    measure_courtyard_builds(
+        crate::scene::procedural_indoor::envelope::courtyard::frontage::INTRODUCED,
+    );
+}
+
+fn measure_courtyard_builds(version: u32) {
+    use crate::scene::procedural_indoor::{envelope, objects};
+    let mut times = [Vec::new(), Vec::new()];
+    let mut triangles = [Vec::new(), Vec::new()];
+    for seed in 0..48 {
+        let base = IndoorManifest::generate_with_humans(
+            seed,
+            IndoorLayout::Courtyard,
+            [0., 0.65, 1.][seed as usize % 3],
+            0,
+            0.,
+        )
+        .unwrap();
+        for round in 0..3 {
+            let first = (seed as usize + round) % 2;
+            for arm in [first, 1 - first] {
+                let mut s = base.clone();
+                s.objects.clear();
+                s.assembly_diagnostics.programs.clear();
+                s.generator_version = version - 1 + arm as u32;
+                s.envelope = Some(envelope::EnvelopeProgram::sample(&mut s));
+                let start = Instant::now();
+                s.furnish_courtyard();
+                let envelope = envelope::construction::build(&s);
+                let mut tris = envelope
+                    .parts
+                    .values()
+                    .map(|g| g.indices.len() / 3)
+                    .sum::<usize>();
+                for o in &s.objects {
+                    let a = objects::build_object_at_version(o, None, s.generator_version);
+                    tris += a.parts.values().map(|g| g.indices.len() / 3).sum::<usize>();
+                    black_box(a);
+                }
+                black_box(envelope);
+                if round > 0 {
+                    times[arm].push(start.elapsed().as_secs_f64() * 1000.);
+                    triangles[arm].push(tris);
+                }
+            }
+        }
+    }
+    for (arm, samples) in times.iter_mut().enumerate() {
+        samples.sort_by(f64::total_cmp);
+        triangles[arm].sort_unstable();
+        eprintln!("courtyard generator {}: {} warm builds over 48 room envelopes, median {:.2} ms, p90 {:.2} ms, mean {:.2} ms, median {} triangles",version-1+arm as u32,samples.len(),samples[samples.len()/2],samples[9*samples.len()/10],samples.iter().sum::<f64>()/samples.len() as f64,triangles[arm][samples.len()/2]);
+    }
+}

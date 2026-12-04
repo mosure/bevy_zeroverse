@@ -222,6 +222,23 @@ impl EnvelopeProgram {
         }
         for (i, (a, b)) in polygon::edges(&self.footprint).enumerate() {
             let d = b - a;
+            if let Some(frontage) = self.open_frontage(i) {
+                let span = d.length();
+                let along = d / span;
+                let inward = along.perp();
+                let offset = origin.xz() - (a + b) * 0.5;
+                if let Some(t) = frontage.ray_hit_before(
+                    Vec3::new(offset.dot(along), origin.y, offset.dot(inward)),
+                    Vec3::new(ray.xz().dot(along), ray.y, ray.xz().dot(inward)),
+                    span,
+                    size.y,
+                    self.wall_thickness(),
+                    nearest.0,
+                ) {
+                    nearest = (t, Some("wall"));
+                }
+                continue;
+            }
             let denominator = ray.xz().perp_dot(d);
             if denominator.abs() < 1e-8 {
                 continue;
@@ -283,10 +300,19 @@ impl EnvelopeProgram {
     pub fn motion_barriers(&self, size: Vec3) -> Vec<(Vec3, Vec3)> {
         // Structural solids are already supplied by scene.camera_obstacles().
         let mut boxes = Vec::new();
-        for (a, b) in polygon::edges(&self.footprint) {
+        for (edge, (a, b)) in polygon::edges(&self.footprint).enumerate() {
             // Axis-aligned walls are exact single boxes; bounded short boxes
             // approximate only oblique segments, without filling their AABB.
             let d = b - a;
+            if let Some(frontage) = self.open_frontage(edge) {
+                let tf = self.wall_transform(edge);
+                frontage.wall_solids(d.length(), size.y, |lo, hi| {
+                    let p = tf.transform_point(lo.extend(-self.wall_thickness()));
+                    let q = tf.transform_point(hi.extend(0.));
+                    boxes.push((p.min(q), p.max(q)));
+                });
+                continue;
+            }
             let count = if d.x.abs().min(d.y.abs()) < 1e-5 {
                 1
             } else {
@@ -331,7 +357,7 @@ impl EnvelopeProgram {
             != (scene.layout == super::super::layout::IndoorLayout::Courtyard)
             || self.courtyard.as_ref().is_some_and(|roof| {
                 !roof.valid(size)
-                    || !roof.supported_corners(&self.pillars)
+                    || !roof.supported_corners(size, &self.pillars)
                     || self.footprint != courtyard::corners(-size.xz() * 0.5, size.xz() * 0.5)
                     || self.ceiling_drop != Vec2::ZERO
                     || !self.soffits.is_empty()
@@ -372,6 +398,16 @@ impl EnvelopeProgram {
             }
             if w.lining.is_some_and(|s| !s.valid()) {
                 return Err("invalid interior wall lining".into());
+            }
+            if let Some(bays) = &w.open_frontage {
+                let a = self.footprint[w.edge];
+                let b = self.footprint[(w.edge + 1) % self.footprint.len()];
+                if self.courtyard.is_none()
+                    || w.facade.is_some()
+                    || !bays.valid(a.distance(b), size.y)
+                {
+                    return Err("invalid open courtyard frontage".into());
+                }
             }
             if let Some(f) = &w.facade {
                 if self.wall_thickness_m.is_some()

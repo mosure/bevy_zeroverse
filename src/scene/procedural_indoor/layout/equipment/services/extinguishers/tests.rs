@@ -92,13 +92,15 @@ fn extinguishers_fit_furnished_rooms_preserve_walkups_and_replay() {
                 &scene.camera_obstacles()
             ));
             scene.objects.pop();
-            assert_eq!(scene.objects.pop().unwrap(), unit);
+            // Restore the furnishing state just before this mount was admitted.
+            scene.objects.truncate(unit.id);
             let n = scene.objects.len();
             scene.generator_version = extinguisher::VERSION - 1;
-            scene.furnish_extinguisher();
+            let structure = PlacementStructure::new();
+            scene.furnish_extinguisher(&structure);
             assert_eq!(scene.objects.len(), n);
             scene.generator_version = extinguisher::VERSION;
-            scene.furnish_extinguisher();
+            scene.furnish_extinguisher(&structure);
             assert_eq!(scene.objects.last(), Some(&unit));
         }
     }
@@ -133,10 +135,12 @@ fn measure_extinguisher_cost_in_furnished_rooms() {
                         0.,
                     )
                     .unwrap();
-                    (scene.objects.last()?.kind == ObjectKind::FireExtinguisher).then(|| {
-                        scene.objects.pop();
-                        scene
-                    })
+                    let id = scene
+                        .objects
+                        .iter()
+                        .position(|o| o.kind == ObjectKind::FireExtinguisher)?;
+                    scene.objects.truncate(id);
+                    Some(scene)
                 })
                 .take(2),
         );
@@ -151,7 +155,7 @@ fn measure_extinguisher_cost_in_furnished_rooms() {
                 let mut room = scene.clone();
                 if enabled == 1 {
                     let start = Instant::now();
-                    room.furnish_extinguisher();
+                    room.furnish_extinguisher(&PlacementStructure::new());
                     place_us.push(start.elapsed().as_micros());
                     assert_eq!(room.objects.len(), scene.objects.len() + 1);
                 }

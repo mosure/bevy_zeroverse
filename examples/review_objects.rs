@@ -145,7 +145,11 @@ fn install(
         // Show the room-facing side of overhead fittings.
         let vertical = if matches!(
             o.kind,
-            ObjectKind::FireDetector | ObjectKind::ExtractionHood
+            ObjectKind::FireDetector
+                | ObjectKind::SecurityCamera
+                | ObjectKind::WirelessAccessPoint
+                | ObjectKind::CeilingMicrophoneArray
+                | ObjectKind::ExtractionHood
         ) {
             -0.90
         } else if matches!(o.kind, ObjectKind::ExitSign | ObjectKind::WallSconce) {
@@ -331,7 +335,11 @@ fn main() -> Result<()> {
                 }
                 if matches!(
                     o.kind,
-                    ObjectKind::FireDetector | ObjectKind::ExtractionHood
+                    ObjectKind::FireDetector
+                        | ObjectKind::SecurityCamera
+                        | ObjectKind::WirelessAccessPoint
+                        | ObjectKind::CeilingMicrophoneArray
+                        | ObjectKind::ExtractionHood
                 ) {
                     o.position.y = o.size.max_element() * 2.;
                 }

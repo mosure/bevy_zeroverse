@@ -7,6 +7,7 @@ mod frontage_layout;
 mod frontages;
 mod ground;
 mod midground;
+mod patio;
 mod pergola;
 mod planting;
 mod plinth;
@@ -14,6 +15,9 @@ mod program;
 #[cfg(test)]
 mod qualification;
 mod seating;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sky_tests;
+mod trees;
 use program::{Building, District};
 mod streets;
 
@@ -133,28 +137,30 @@ struct WindowView {
 
 fn window_openings(scene: &IndoorManifest) -> Vec<WindowView> {
     let mut windows = Vec::new();
-    let mut collect = |tf: Transform, facade: &super::facade::Facade| {
+    let mut collect = |tf: Transform, min: Vec2, max: Vec2| {
         let normal = (tf.rotation * Vec3::NEG_Z).xz();
-        for opening in &facade.openings {
-            let x = (opening.min.x + opening.max.x) * 0.5;
-            windows.push(WindowView {
-                center: tf.transform_point(Vec3::new(x, 0., 0.)).xz(),
-                normal,
-                width: opening.max.x - opening.min.x,
-                sill: opening.min.y,
-                head: opening.max.y,
-            });
-        }
+        let x = (min.x + max.x) * 0.5;
+        windows.push(WindowView {
+            center: tf.transform_point(Vec3::new(x, 0., 0.)).xz(),
+            normal,
+            width: max.x - min.x,
+            sill: min.y,
+            head: max.y,
+        });
     };
     if let Some(e) = &scene.envelope {
         for wall in &e.walls {
-            if let Some(f) = &wall.facade {
-                collect(e.wall_transform(wall.edge), f);
+            let tf = e.wall_transform(wall.edge);
+            for (min, max) in wall.aperture_bounds() {
+                collect(tf, min, max);
             }
         }
     } else if let Some(exterior) = &scene.exterior {
         for f in &exterior.facades {
-            collect(f.side.transform(scene.room_size), f);
+            let tf = f.side.transform(scene.room_size);
+            for o in &f.openings {
+                collect(tf, o.min, o.max);
+            }
         }
     }
     if let Some(w) = scene
@@ -163,7 +169,10 @@ fn window_openings(scene: &IndoorManifest) -> Vec<WindowView> {
         .and_then(|p| p.windows.as_ref())
     {
         if let Some((a, b)) = w.endpoints(scene) {
-            collect(super::super::envelope::polygon::wall_frame(a, b), &w.facade);
+            let tf = super::super::envelope::polygon::wall_frame(a, b);
+            for o in &w.facade.openings {
+                collect(tf, o.min, o.max);
+            }
         }
     }
     windows
@@ -326,8 +335,35 @@ pub(crate) fn pergola_plants(scene: &IndoorManifest) -> impl Iterator<Item = Ind
         .flat_map(move |p| garden_plants(scene, &p))
 }
 
-fn garden(a: &mut Assembly, p: &Parcel, vegetation: &[IndoorObject], version: u32) {
-    for plant in vegetation {
+fn garden_stock(
+    scene: &IndoorManifest,
+    p: &Parcel,
+    tree_site: bool,
+) -> (Vec<IndoorObject>, Option<trees::Tree>) {
+    let mut plants = garden_plants(scene, p);
+    let tree = if tree_site {
+        trees::Tree::fit(scene, p, &mut plants)
+    } else {
+        None
+    };
+    (plants, tree)
+}
+
+fn garden(
+    a: &mut Assembly,
+    p: &Parcel,
+    vegetation: &[IndoorObject],
+    version: u32,
+    tree: Option<&trees::Tree>,
+) {
+    for (i, plant) in vegetation.iter().enumerate() {
+        if let Some(tree) = tree.filter(|t| t.stem == i) {
+            // Paved patios sink their soil below the deck after placing plants.
+            let mut canopy = tree.canopy;
+            canopy.root = plant.position;
+            canopy.build(a);
+            continue;
+        }
         let tf = plant.transform();
         let mut parts = Assembly::default();
         let rooted = if p.kind != 3 {
@@ -389,9 +425,10 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
     ground::grade(a, scene, &windows, &district);
     let sides = frontages::viewed_sides(&sites, &windows);
     for row in &rows {
-        buildings::terrace::build(a, row);
+        buildings::terrace::build(a, row, scene.generator_version);
     }
     let mut entrances = Vec::new();
+    let tree_sites = trees::sites(scene, &sites);
     for (index, (p, side)) in sites.iter().zip(sides).enumerate() {
         if p.kind == 0 {
             if let Some(entry) = buildings::build(
@@ -405,9 +442,19 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
             continue;
         }
         let p = &seating::patio_frame(p, scene.generator_version);
-        let mut vegetation = garden_plants(scene, p);
+        let dining = patio::Dining::fit(p, scene.generator_version);
+        let (mut vegetation, tree) = if dining.is_some() {
+            (Vec::new(), None)
+        } else {
+            garden_stock(scene, p, tree_sites.contains(&index))
+        };
         let bed = if scene.generator_version >= ground::FIRST_VERSION && matches!(p.kind, 2 | 3) {
             ground::patio(a, p, &mut vegetation, scene.generator_version)
+        } else if scene.generator_version >= super::super::materials::exterior::ground::VERSION
+            && p.kind == 1
+        {
+            ground::planting_bed::build(a, p, &vegetation);
+            None
         } else {
             box_at(
                 a,
@@ -424,8 +471,10 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
             );
             None
         };
-        garden(a, p, &vegetation, scene.generator_version);
-        if p.kind == 2 {
+        garden(a, p, &vegetation, scene.generator_version, tree.as_ref());
+        if let Some(dining) = dining {
+            dining.build(a, p, scene.generator_version);
+        } else if p.kind == 2 {
             if scene.generator_version >= seating::FIRST_VERSION {
                 for seat in seating::plan(p, bed, &vegetation).into_iter().flatten() {
                     seat.build(a, scene.generator_version);

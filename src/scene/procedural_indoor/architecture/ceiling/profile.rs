@@ -70,6 +70,7 @@ pub enum CeilingShape {
         rung_pitch_m: f32,
         rise: f32,
     },
+    UtilityPipe(UtilityPipe),
     Truss {
         web: TrussWeb,
         chord_radius_m: f32,
@@ -140,6 +141,7 @@ impl CeilingDetail {
                 rung_pitch_m: r.random_range(0.16..0.35),
                 rise: r.random_range(-0.4..0.4),
             },
+            CeilingSystem::UtilityPipe => UtilityPipe(super::UtilityPipe::sample(r)),
             CeilingSystem::Truss => Truss {
                 web: [TrussWeb::Warren, TrussWeb::Pratt, TrussWeb::Space][r.random_range(0..3)],
                 chord_radius_m: r.random_range(0.014..0.029),
@@ -257,6 +259,7 @@ impl CeilingDetail {
                     && in_range(rung_pitch_m, 0.14, 0.4)
                     && in_range(rise, -0.5, 0.5)
             }
+            UtilityPipe(pipe) => system == CeilingSystem::UtilityPipe && pipe.valid(),
             Truss {
                 chord_radius_m,
                 cell_pitch_m,

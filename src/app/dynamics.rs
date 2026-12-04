@@ -14,13 +14,13 @@ const OBJECTS: &str = r#"{
     "supported_person_fraction":0, "max_mechanisms":48,
     "chair_fraction":0.98, "chair_travel_m":1.5, "chair_swivel_degrees":120,
     "prop_fraction":0.88, "prop_travel_m":0.62, "prop_rotation_degrees":125,
-    "prop_pickup_fraction":0.54, "prop_lift_m":0.24,
+    "prop_pickup_fraction":0, "prop_lift_m":0.24,
     "cart_fraction":0.96, "cart_travel_m":1.85, "reposition_return_fraction":0.85,
     "door_fraction":0.92, "cabinet_fraction":0.82, "covering_fraction":0.95,
     "covering_return_fraction":0.9,
     "operation_return_fraction":0.72, "window_sash_fraction":0.38,
     "projection_screen_fraction":0.40, "teaching_board_fraction":0.32,
-    "screen_change_fraction":0.45, "light_change_fraction":0.25,
+    "screen_change_fraction":0.45, "screen_followup_fraction":0.80, "light_change_fraction":0.25,
     "desk_fan_fraction":0.6, "washer_spin_fraction":0.45
 }"#;
 const APPEARANCE: &str = r#"{"sensor":{"probability":0.25}}"#;

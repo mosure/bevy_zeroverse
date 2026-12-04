@@ -451,40 +451,78 @@ fn setup_editor_camera(
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct CameraToneCurves {
+    capture: bevy::render::view::Tonemapping,
+    editor: bevy::render::view::Tonemapping,
+    daylight_gamma: f32,
+}
+
+impl CameraToneCurves {
+    fn for_camera(self, editor: bool) -> (bevy::render::view::Tonemapping, f32) {
+        let curve = if editor { self.editor } else { self.capture };
+        let gamma = if curve == bevy::render::view::Tonemapping::TonyMcMapface {
+            self.daylight_gamma
+        } else {
+            1.
+        };
+        (curve, gamma)
+    }
+}
+
 /// Re-evaluate the output transform without resetting indoor bloom or exposure.
 #[allow(clippy::type_complexity)] // One disjoint pass over logical and editor cameras, excluding lens faces.
 fn apply_camera_tone_curves(
     mode: Res<RenderMode>,
     args: Res<BevyZeroverseConfig>,
     display: Option<Res<crate::app::display::DisplayStatus>>,
-    mut previous: Local<
-        Option<(
-            bevy::render::view::Tonemapping,
-            bevy::render::view::Tonemapping,
-        )>,
-    >,
+    indoor: Option<Res<crate::scene::procedural_indoor::IndoorEnvironment>>,
+    mut previous: Local<Option<CameraToneCurves>>,
     mut cameras: Query<
         (
             &mut bevy::render::view::Tonemapping,
+            Option<&mut bevy::render::view::ColorGrading>,
             Has<ProcessedEditorCameraMarker>,
         ),
         Or<(With<ZeroverseCamera>, With<ProcessedEditorCameraMarker>)>,
     >,
 ) {
+    use crate::scene::procedural_indoor::domain::auto_daylight_grading;
     let curve = crate::app::display::camera_curve(&mode, &args, display.as_deref());
     let editor_curve = if *mode == RenderMode::CoVisibility {
         crate::app::display::camera_curve(&RenderMode::Color, &args, display.as_deref())
     } else {
         curve
     };
-    let changed =
-        previous.replace((curve, editor_curve)) != Some((curve, editor_curve)) || mode.is_changed();
-    for (mut current, editor) in &mut cameras {
-        if !changed && !current.is_added() {
+    let gamma = if args.scene_type == ZeroverseSceneType::ProceduralIndoor
+        && args.tonemapping == crate::render::color::RgbTonemapping::Auto
+    {
+        indoor.as_ref().map_or(1., |s| s.daylight_highlight_gamma)
+    } else {
+        1.
+    };
+    let state = CameraToneCurves {
+        capture: curve,
+        editor: editor_curve,
+        daylight_gamma: gamma,
+    };
+    let old = previous.replace(state);
+    let changed = old != Some(state) || mode.is_changed();
+    for (mut current, grading, editor) in &mut cameras {
+        if !changed && !current.is_added() && !grading.as_ref().is_some_and(|g| g.is_added()) {
             continue;
         }
-        let desired = if editor { editor_curve } else { curve };
+        let (desired, next) = state.for_camera(editor);
         current.set_if_neq(desired);
+        if let Some(mut grading) = grading {
+            let previous_gamma = old.map_or(1., |s| s.for_camera(editor).1);
+            // A consumer's explicit grade takes precedence over automatic SDR.
+            if (next != 1. || previous_gamma != 1.)
+                && (*grading == default() || *grading == auto_daylight_grading(previous_gamma))
+            {
+                grading.set_if_neq(auto_daylight_grading(next));
+            }
+        }
     }
 }
 

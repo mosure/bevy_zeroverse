@@ -127,7 +127,7 @@ pub(super) fn append(
     append_patch(a.part(surface, "other_prop"), positions, uvs, &INDICES);
 }
 
-pub(super) fn append_patch<const V: usize>(
+pub(in crate::scene::procedural_indoor) fn append_patch<const V: usize>(
     g: &mut super::super::geometry::Geometry,
     positions: [Vec3; V],
     uvs: [[f32; 2]; V],

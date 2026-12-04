@@ -723,6 +723,13 @@ fn prepare_fitted(
     }) {
         report.version = 12;
     }
+    if appearance
+        .screens
+        .iter()
+        .any(|screen| screen.followup.is_some())
+    {
+        report.version = 15;
+    }
     report.appearance = appearance;
     if !mechanisms {
         report.mechanisms.clear();
@@ -1010,7 +1017,7 @@ fn prepare_fitted(
             ));
         }
         let cycle = if reason.is_none() && cycles_enabled {
-            OperationCycle::sample(&a.joints[index], policy, expanded)
+            OperationCycle::sample(&a.joints[index], policy, scene.generator_version)
         } else {
             None
         };

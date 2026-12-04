@@ -133,6 +133,7 @@ fn every_rotated_courtyard_root_terminates_in_soil_and_bench_feet_on_paving() {
                 &p,
                 std::slice::from_ref(plant),
                 scene.generator_version,
+                None,
             );
             assert!(check(&crown) > 0);
             assert!(crown.parts.keys().all(|(_, label)| label == "plant"));
@@ -224,4 +225,80 @@ fn forecourts_follow_openings_and_leave_prior_manifests_untouched() {
         covered > 80 && (6..46).contains(&without),
         "{covered} rooms with paving, {without} open grounds"
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod optical;
+
+#[test]
+fn planted_soft_edges_stay_in_the_parcel_and_support_all_roots() {
+    let scene = scene(491);
+    let mut profiles = std::collections::BTreeSet::new();
+    let mut roots = 0;
+    for seed in 0..128 {
+        let p = Parcel {
+            center: Vec2::new(-8.2, 5.),
+            size: Vec2::new(2.8 + seed as f32 * 0.035, 3.5),
+            yaw: seed as f32 * 0.11,
+            kind: 1,
+            seed,
+        };
+        let plants = garden_plants(&scene, &p);
+        let mut a = Assembly::default();
+        planting_bed::build(&mut a, &p, &plants);
+        let triangles = check(&a);
+        profiles.insert(triangles);
+        let frame = Frame::new(p.center, p.yaw);
+        for g in a.parts.values() {
+            for v in &g.positions {
+                let pt = Vec3::from_array(*v);
+                assert!((frame.local(pt.xz()).abs() - p.size * 0.5).max_element() < 1e-4);
+                assert!(pt.y >= GRADE - 0.012 && pt.y <= PATIO + 1e-5);
+            }
+        }
+        for plant in plants {
+            for delta in [
+                Vec2::ZERO,
+                Vec2::X * 0.04,
+                Vec2::Y * 0.04,
+                -Vec2::X * 0.04,
+                -Vec2::Y * 0.04,
+            ] {
+                let h = hits(&a, plant.position.xz() + delta);
+                assert!(
+                    h.first().is_some_and(
+                        |(y, s)| *s == Surface::Soil && (y - plant.position.y).abs() < 1e-4
+                    ),
+                    "seed {seed}, {h:?}"
+                );
+            }
+            roots += 1;
+        }
+    }
+    assert_eq!(profiles.len(), 2);
+    assert!(roots > 150);
+}
+
+#[test]
+fn site_grade_has_a_continuous_metric_chart_and_distinct_legacy_finish() {
+    let mut scene = scene(618);
+    let district = District::sample(scene.seed);
+    let cover = Cover::site(scene.seed, district.building_fraction);
+    let key = (cover.surface(), cover.label("floor"));
+    let mut a = Assembly::default();
+    grade(&mut a, &scene, &[], &district);
+    let g = &a.parts[&key];
+    let mut caps = 0;
+    for ((p, n), uv) in g.positions.iter().zip(&g.normals).zip(&g.uvs) {
+        if n[1] > 0.99 {
+            assert_eq!(*uv, [p[0], -p[2]]);
+            caps += 1;
+        }
+    }
+    assert!(caps >= 16);
+    scene.generator_version = VERSION - 1;
+    let mut legacy = Assembly::default();
+    grade(&mut legacy, &scene, &[], &district);
+    assert!(!legacy.parts.contains_key(&key));
+    assert_eq!(check(&legacy), check(&a));
 }

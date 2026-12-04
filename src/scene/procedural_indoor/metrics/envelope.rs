@@ -6,6 +6,7 @@ use crate::scene::procedural_indoor::{
     architecture::doors::{PullForm, VisionShape},
     envelope::polygon,
     metrics_sort::NumericCollector,
+    plants::bed::tree_well::TreeWell,
 };
 use bevy::math::Vec3Swizzles;
 use std::io::{self, Write};
@@ -26,6 +27,68 @@ pub(super) fn record(
         )?;
         numeric.push("courtyard_arcade_slab_m", f64::from(roof.slab_m))?;
         numeric.push("courtyard_column_count", e.pillars.len() as f64)?;
+        let frontages = e.walls.iter().filter_map(|w| w.open_frontage.as_ref());
+        numeric.push("courtyard_open_sides", frontages.clone().count() as f64)?;
+        for f in frontages {
+            numeric.push("courtyard_parapet_height_m", f64::from(f.sill_m))?;
+            for (lo, hi) in f.bounds() {
+                numeric.push("courtyard_open_bay_width_m", f64::from(hi.x - lo.x))?;
+            }
+        }
+        let mut specimens = 0;
+        for o in scene.objects.iter().filter(|o| !o.neighbor) {
+            if let Some((_, habit)) = TreeWell::stock(o, scene.generator_version) {
+                specimens += 1;
+                *report
+                    .categories
+                    .entry("courtyard_tree_habit".into())
+                    .or_default()
+                    .entry(format!("{habit:?}"))
+                    .or_default() += 1;
+                numeric.push("courtyard_tree_height_m", f64::from(o.size.y))?;
+            }
+        }
+        numeric.push("courtyard_specimen_trees", f64::from(specimens))?;
+        let mut field_area = 0.;
+        if let Some(field) =
+            crate::scene::procedural_indoor::envelope::courtyard::ground::GardenField::sample(
+                scene, &roof,
+            )
+        {
+            field.tiles(scene, |r, planted| {
+                if planted {
+                    field_area += polygon::area(&r).abs()
+                }
+            });
+            if field_area > 0. {
+                *report
+                    .categories
+                    .entry("courtyard_ground_outline".into())
+                    .or_default()
+                    .entry(format!("{:?}", field.outline_kind()))
+                    .or_default() += 1;
+                *report
+                    .categories
+                    .entry("courtyard_ground_field".into())
+                    .or_default()
+                    .entry(format!("{:?}", field.cover))
+                    .or_default() += 1;
+            }
+        }
+        numeric.push(
+            "courtyard_ground_field_fraction",
+            f64::from(field_area / (scene.room_size.x * scene.room_size.z)),
+        )?;
+        numeric.push(
+            "courtyard_gallery_sides",
+            roof.galleries(scene.room_size)
+                .into_iter()
+                .filter(|&v| v)
+                .count() as f64,
+        )?;
+        for depth in roof.walk_depths(scene.room_size) {
+            numeric.push("courtyard_cover_depth_m", f64::from(depth))?;
+        }
         for (name, surface) in [
             ("courtyard_soffit", roof.soffit),
             ("courtyard_fascia", roof.fascia),
@@ -693,6 +756,19 @@ pub(super) fn record(
                             .entry("ceiling_sprinkler_orientation".into())
                             .or_default()
                             .entry(if upright { "upright" } else { "pendent" }.into())
+                            .or_default() += 1;
+                    }
+                    CeilingShape::UtilityPipe(pipe) => {
+                        numeric.push(
+                            "ceiling_pipe_outer_diameter_m",
+                            f64::from(2. * pipe.fitted_radius(m)),
+                        )?;
+                        numeric.push("ceiling_pipe_count", if pipe.paired { 2. } else { 1. })?;
+                        *report
+                            .categories
+                            .entry("ceiling_pipe_finish".into())
+                            .or_default()
+                            .entry(format!("{:?}", pipe.finish))
                             .or_default() += 1;
                     }
                     CeilingShape::Truss { web, .. } => {

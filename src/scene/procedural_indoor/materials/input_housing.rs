@@ -82,7 +82,18 @@ impl Housing {
         };
         // Wall control housings favor pearl polymer and warm gray. Reuse the
         // same stock lots without changing the distribution of desk equipment.
-        let lot = if o.kind == ObjectKind::Thermostat {
+        let lot = if matches!(
+            o.kind,
+            ObjectKind::SecurityCamera
+                | ObjectKind::WirelessAccessPoint
+                | ObjectKind::CeilingMicrophoneArray
+        ) {
+            match draw {
+                0..=7 => 2,
+                8 | 9 => 1,
+                _ => 0,
+            }
+        } else if o.kind == ObjectKind::Thermostat {
             [2, 1, 3, 0][lot]
         } else if matches!(o.kind, ObjectKind::Monitor | ObjectKind::Display) {
             match draw {
@@ -94,7 +105,9 @@ impl Housing {
         } else {
             lot
         };
-        let plastic = if o.kind == ObjectKind::Laptop {
+        let plastic = if o.kind == ObjectKind::WirelessAccessPoint {
+            true
+        } else if o.kind == ObjectKind::Laptop {
             o.variant % 2 == 1
         } else {
             r.random_bool(
@@ -207,13 +220,30 @@ pub(super) fn install(
                 ]);
                 continue;
             }
-            if o.kind == ObjectKind::VideoBar {
+            if matches!(
+                o.kind,
+                ObjectKind::VideoBar
+                    | ObjectKind::SecurityCamera
+                    | ObjectKind::WirelessAccessPoint
+                    | ObjectKind::ConferenceCamera
+            ) {
                 let case = Housing::for_object(o);
                 keys.extend([
                     (case.surface, case.case_slot),
                     (Surface::Plastic, LidStock::Lens.slot()),
                     (Surface::Plastic, LidStock::Bonded.slot()),
                 ]);
+                continue;
+            }
+            if matches!(
+                o.kind,
+                ObjectKind::TableMicrophoneArray | ObjectKind::CeilingMicrophoneArray
+            ) {
+                let case = Housing::for_object(o);
+                keys.insert((case.surface, case.case_slot));
+                if o.kind == ObjectKind::TableMicrophoneArray {
+                    keys.insert((Surface::Plastic, LidStock::Lens.slot()));
+                }
                 continue;
             }
             if o.kind == ObjectKind::CheckoutCounter

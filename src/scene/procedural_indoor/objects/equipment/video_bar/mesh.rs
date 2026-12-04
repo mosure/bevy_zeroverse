@@ -78,7 +78,12 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: Program) {
         let y = h * scale;
         let face = s.z * FACE_Z;
         let back = s.z * REAR_Z;
-        let corner = s.z * 0.075;
+        let corner = s.z
+            * match p.shell {
+                Shell::Wedge => 0.145,
+                Shell::EndCaps => 0.045,
+                _ => 0.075,
+            };
         [
             (-y * 0.78, face),
             (y * 0.78, face),
@@ -91,15 +96,21 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: Program) {
         ]
         .map(|(v, z)| tf.transform_point(Vec3::new(x, v, z)))
     };
+    let (tip, shoulder) = match p.shell {
+        Shell::Tapered => (0.48, 0.80),
+        Shell::Wedge => (0.24, 0.52),
+        Shell::EndCaps => (0.83, 0.96),
+        Shell::Wraparound => (0.58, 0.86),
+    };
     let stations = [
-        (-w, 0.48),
-        (-w + 0.23 * end, 0.80),
+        (-w, tip),
+        (-w + 0.23 * end, shoulder),
         (-w + end, 1.),
         (low, 1.),
         (high, 1.),
         (w - end, 1.),
-        (w - 0.23 * end, 0.80),
-        (w, 0.48),
+        (w - 0.23 * end, shoulder),
+        (w, tip),
     ];
     let mut previous = section(stations[0].0, stations[0].1);
     let cap = |g: &mut Geometry, ring: [Vec3; 8], outside| {
@@ -121,7 +132,9 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: Program) {
             let j = (k + 1) % 8;
             let points = [previous[k], next[k], next[j], previous[j]];
             let outward = (points[0] + points[1] + points[2] + points[3]) * 0.25 - middle;
-            if k == 0 {
+            let acoustic = (k == 0 && !(p.shell == Shell::EndCaps && (index == 0 || index == 6)))
+                || (p.shell == Shell::Wraparound && index != 3 && matches!(k, 1 | 7));
+            if acoustic {
                 a.part(p.facing, p.facing_label())
                     .metric_quad(points, outward);
             } else {

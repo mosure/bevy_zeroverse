@@ -119,6 +119,15 @@ fn crown_share(i: usize, other: usize, specimen: Option<usize>) -> f32 {
     }
 }
 
+pub(super) fn collection(scene_seed: u64) -> Collection {
+    let mut r = stream(scene_seed, u64::from_le_bytes(*b"YardZone"));
+    match r.random_range(0..100) {
+        0..55 => Collection::Woodland,
+        55..80 => Collection::Tropical,
+        _ => Collection::DryGarden,
+    }
+}
+
 pub(super) fn sample(scene_seed: u64, p: &Parcel) -> Vec<IndoorObject> {
     let mut count_rng = stream(p.seed, 2);
     let rotation = Quat::from_rotation_y(p.yaw);
@@ -143,12 +152,7 @@ pub(super) fn sample(scene_seed: u64, p: &Parcel) -> Vec<IndoorObject> {
     let count = count_rng.random_range(1_i32..=4) as usize;
     let pattern = Pattern::sample(p);
     let sites = pattern.sites(p, count);
-    let mut biome = stream(scene_seed, u64::from_le_bytes(*b"YardZone"));
-    let collection = match biome.random_range(0..100) {
-        0..55 => Collection::Woodland,
-        55..80 => Collection::Tropical,
-        _ => Collection::DryGarden,
-    };
+    let collection = collection(scene_seed);
     let mut r = stream(p.seed, u64::from_le_bytes(*b"YardGrow"));
     let canopy = r.random_bool(if p.kind == 1 { 0.68 } else { 0.46 });
     let specimens = if canopy {
@@ -205,7 +209,12 @@ pub(super) fn sample(scene_seed: u64, p: &Parcel) -> Vec<IndoorObject> {
         .collect()
 }
 
-pub(super) fn measure(p: &Parcel, plants: &[IndoorObject], out: &mut Vec<(&'static str, f32)>) {
+pub(super) fn measure(
+    p: &Parcel,
+    plants: &[IndoorObject],
+    tree: Option<&trees::Tree>,
+    out: &mut Vec<(&'static str, f32)>,
+) {
     let pattern = if plants.len() == 1 {
         0.
     } else {
@@ -216,9 +225,13 @@ pub(super) fn measure(p: &Parcel, plants: &[IndoorObject], out: &mut Vec<(&'stat
         }
     };
     out.push(("exterior_planting_pattern", pattern));
-    for plant in plants {
-        out.push(("exterior_rooted_plant_species", plant.variant as f32));
-        out.push(("exterior_rooted_plant_height_m", plant.size.y));
+    for (i, plant) in plants.iter().enumerate() {
+        if let Some(tree) = tree.filter(|t| t.stem == i) {
+            out.push(("exterior_rooted_plant_height_m", tree.canopy.height));
+        } else {
+            out.push(("exterior_rooted_plant_species", plant.variant as f32));
+            out.push(("exterior_rooted_plant_height_m", plant.size.y));
+        }
     }
     if plants.len() >= 3 {
         // Largest triangle of roots, relative to parcel area. Rotation and the

@@ -2,9 +2,12 @@
 use super::*;
 use crate::scene::procedural_indoor::{layout::stream, preparation::AssetStore};
 use rand::Rng;
+pub(crate) mod ground;
 
 pub(crate) const FIRST: usize = 200;
 pub(crate) const COUNT: usize = 6;
+const SHADE_FIRST: usize = FIRST + COUNT;
+const SHADE_DYES: usize = 4;
 const SURFACES: [Surface; 8] = [
     Surface::Concrete,
     Surface::Paint,
@@ -17,7 +20,26 @@ const SURFACES: [Surface; 8] = [
 ];
 
 pub(crate) fn supports(surface: Surface, slot: usize) -> bool {
-    SURFACES.contains(&surface) && (FIRST..FIRST + COUNT).contains(&slot)
+    (SURFACES.contains(&surface) && (FIRST..FIRST + COUNT).contains(&slot))
+        || (surface == Surface::FabricAlt
+            && (SHADE_FIRST..SHADE_FIRST + SHADE_DYES).contains(&slot))
+}
+
+/// Both solid and alternating canvas gores use the existing woven PBR maps.
+pub(crate) fn shade_labels(seed: u64) -> [String; 2] {
+    let mut r = stream(seed, u64::from_le_bytes(*b"PatioDye"));
+    let natural = label(Surface::FabricAlt, "other_structure", seed);
+    if r.random_bool(0.32) {
+        return [natural.clone(), natural];
+    }
+    let dyed = format!(
+        "other_structure#finish{}",
+        SHADE_FIRST + r.random_range(0..SHADE_DYES)
+    );
+    [
+        dyed.clone(),
+        if r.random_bool(0.32) { natural } else { dyed },
+    ]
 }
 
 pub(crate) fn label(surface: Surface, name: &str, seed: u64) -> String {
@@ -59,6 +81,14 @@ pub(crate) fn apply(material: &mut StandardMaterial, seed: u64, surface: Surface
             r.random_range(0.01..0.15),
             r.random_range(0.20..0.78),
         ),
+        Surface::FabricAlt if slot >= SHADE_FIRST => {
+            let hue = [11., 211., 134., 44.][slot - SHADE_FIRST];
+            (
+                hue + r.random_range(-9.0..9.),
+                r.random_range(0.30..0.57),
+                r.random_range(0.35..0.56),
+            )
+        }
         Surface::FabricAlt => (
             r.random_range(18.0..58.0),
             r.random_range(0.015..0.13),
@@ -106,7 +136,14 @@ pub(super) fn build(
 ) -> std::collections::BTreeMap<(Surface, usize), Handle<StandardMaterial>> {
     let mut result = std::collections::BTreeMap::new();
     for surface in SURFACES {
-        for slot in FIRST..FIRST + COUNT {
+        let count = if surface == Surface::FabricAlt
+            && scene.generator_version >= super::super::envelope::courtyard::TERRACE_VERSION
+        {
+            COUNT + SHADE_DYES
+        } else {
+            COUNT
+        };
+        for slot in FIRST..FIRST + count {
             if used.is_some_and(|keys| !keys.contains(&(surface, slot))) {
                 continue;
             }
@@ -121,6 +158,29 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parasol_canvas_uses_registered_solid_and_panel_dyes() {
+        let mut dyes = std::collections::BTreeSet::new();
+        let mut striped = 0;
+        let mut natural = 0;
+        for seed in 0..128 {
+            let labels = shade_labels(seed);
+            assert_eq!(labels, shade_labels(seed));
+            striped += usize::from(labels[0] != labels[1]);
+            for label in labels {
+                let slot = finish_slot(Surface::FabricAlt, &label).unwrap();
+                assert!(registered_finish(Surface::FabricAlt, slot));
+                if slot < SHADE_FIRST {
+                    natural += 1;
+                } else {
+                    dyes.insert(slot);
+                    assert!(!supports(Surface::Glass, slot));
+                }
+            }
+        }
+        assert_eq!(dyes.len(), SHADE_DYES);
+        assert!((8..64).contains(&striped) && natural > 24);
+    }
     #[test]
     fn near_and_proxy_windows_resolve_under_both_glass_policies() {
         use crate::render::glass::AnnotationGlass;

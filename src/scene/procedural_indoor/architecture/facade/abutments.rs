@@ -1,6 +1,8 @@
 //! Fit perimeter windows against the actual ends of interior walls.
 use super::Facade;
-use crate::scene::procedural_indoor::layout::IndoorManifest;
+use crate::scene::procedural_indoor::{
+    envelope::polygon::widest_clear_span, layout::IndoorManifest,
+};
 use bevy::prelude::Vec2;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod optical;
@@ -95,28 +97,6 @@ impl Facade {
             return Err("perimeter window crosses an interior wall junction".into());
         }
         Ok(())
-    }
-}
-
-fn widest_clear_span(extent: Vec2, sorted_joints: &[Vec2]) -> Vec2 {
-    let mut start = extent.x;
-    let mut best = Vec2::splat(start);
-    for &joint in sorted_joints {
-        if joint.x >= extent.y {
-            break;
-        }
-        if joint.y <= start {
-            continue;
-        }
-        if joint.x - start > best.y - best.x {
-            best = Vec2::new(start, joint.x);
-        }
-        start = start.max(joint.y);
-    }
-    if extent.y - start > best.y - best.x {
-        Vec2::new(start, extent.y)
-    } else {
-        best
     }
 }
 

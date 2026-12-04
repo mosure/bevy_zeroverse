@@ -29,11 +29,13 @@ fn calibrated_meeting_views_resolve_both_the_screen_and_the_conference_bar() {
                     o.kind == ObjectKind::VideoBar
                         && match form.as_str() {
                             "central" => {
-                                Program::fit(o).optics == Optics::Central && o.variant == 0
+                                Program::fit(o).optics == Optics::Central
+                                    && o.variant & ABOVE_DISPLAY == 0
                             }
                             "offset" => Program::fit(o).optics == Optics::Offset,
                             "dual" => {
-                                Program::fit(o).optics == Optics::Dual && o.variant == ABOVE_DISPLAY
+                                Program::fit(o).optics == Optics::Dual
+                                    && o.variant & ABOVE_DISPLAY != 0
                             }
                             _ => panic!("unknown bar form"),
                         }
@@ -176,6 +178,6 @@ fn calibrated_meeting_views_resolve_both_the_screen_and_the_conference_bar() {
             worst < 0.006,
             "seed={seed} view={index} depth error {worst}"
         );
-        eprintln!("bar capture seed={seed} view={index} form={:?} above={} width_m={:.3} grille={:?} bar_pixels={count} worst_mm={:.3}", p.optics, o.variant, o.size.x, p.facing, worst * 1000.);
+        eprintln!("bar capture seed={seed} view={index} form={:?} above={} width_m={:.3} grille={:?} bar_pixels={count} worst_mm={:.3}", p.optics, o.variant & ABOVE_DISPLAY != 0, o.size.x, p.facing, worst * 1000.);
     }
 }

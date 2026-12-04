@@ -1,6 +1,8 @@
 //! Metric equipment assemblies. Connected cable centerlines are archived rather
 //! than inferred from an unrelated decorative shape at render time.
 pub mod board_section;
+pub mod ceiling_device;
+pub mod conferencing;
 mod fixtures;
 pub mod pendant;
 pub mod pinups;
@@ -114,7 +116,13 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> EquipmentProgram 
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::Projector => return projector::build(a, o),
+        ObjectKind::ConferenceCamera
+        | ObjectKind::TableMicrophoneArray
+        | ObjectKind::CeilingMicrophoneArray => return conferencing::build(a, o),
         ObjectKind::VideoBar => return video_bar::build(a, o),
+        ObjectKind::SecurityCamera | ObjectKind::WirelessAccessPoint => {
+            return ceiling_device::build(a, o)
+        }
         ObjectKind::PowerStrip => return power_strip::build(a, o),
         ObjectKind::Cable => return wires::build(a, o),
         ObjectKind::WallShelf => return wall_shelf::build(a, o, version),

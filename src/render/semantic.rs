@@ -136,11 +136,15 @@ pub enum SemanticLabel {
     RoomSign,
     FireExtinguisher,
     VideoBar,
+    SecurityCamera,
+    WirelessAccessPoint,
+    MicrophoneArray,
+    ConferenceCamera,
 }
 
 impl SemanticLabel {
     /// Versioned, authoritative vocabulary for rendered colors and exports.
-    pub const TAXONOMY_VERSION: u32 = 22;
+    pub const TAXONOMY_VERSION: u32 = 24;
     pub const ALL: &[Self] = &[
         Self::Wall,
         Self::Floor,
@@ -261,11 +265,19 @@ impl SemanticLabel {
         Self::RoomSign,
         Self::FireExtinguisher,
         Self::VideoBar,
+        Self::SecurityCamera,
+        Self::WirelessAccessPoint,
+        Self::MicrophoneArray,
+        Self::ConferenceCamera,
     ];
 
     pub fn color(&self) -> Color {
         // https://github.com/apple/ml-hypersim/blob/main/code/cpp/tools/scene_annotation_tool/semantic_label_descs.csv
         match self {
+            Self::SecurityCamera => Color::srgb_u8(128, 174, 209),
+            Self::WirelessAccessPoint => Color::srgb_u8(202, 143, 182),
+            Self::MicrophoneArray => Color::srgb_u8(105, 179, 149),
+            Self::ConferenceCamera => Color::srgb_u8(186, 153, 118),
             Self::VideoBar => Color::srgb_u8(76, 161, 154),
             Self::FireExtinguisher => Color::srgb_u8(207, 57, 83),
             Self::RoomSign => Color::srgb_u8(198, 159, 91),
@@ -390,6 +402,10 @@ impl SemanticLabel {
 
     pub fn from_label(name: &str) -> Option<Self> {
         match name {
+            "security_camera" => Some(Self::SecurityCamera),
+            "wireless_access_point" => Some(Self::WirelessAccessPoint),
+            "microphone_array" => Some(Self::MicrophoneArray),
+            "conference_camera" => Some(Self::ConferenceCamera),
             "video_bar" => Some(Self::VideoBar),
             "fire_extinguisher" => Some(Self::FireExtinguisher),
             "room_sign" => Some(Self::RoomSign),
@@ -561,6 +577,10 @@ impl SemanticLabel {
             Self::RoomSign => "room_sign",
             Self::FireExtinguisher => "fire_extinguisher",
             Self::VideoBar => "video_bar",
+            Self::SecurityCamera => "security_camera",
+            Self::WirelessAccessPoint => "wireless_access_point",
+            Self::MicrophoneArray => "microphone_array",
+            Self::ConferenceCamera => "conference_camera",
             Self::TumbleDryer => "tumble_dryer",
             SemanticLabel::FireAlarm => "fire_alarm",
             SemanticLabel::StringLights => "string_lights",

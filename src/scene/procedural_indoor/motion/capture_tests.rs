@@ -23,6 +23,8 @@ mod elevator;
 mod laundry;
 mod locker;
 mod office_lights;
+mod screens;
+mod tabletop;
 mod washer;
 
 // The native headless sampler has one process-wide output channel.
@@ -192,6 +194,15 @@ pub(in crate::scene::procedural_indoor) fn save_color_gallery(
     let Some(path) = std::env::var_os(output_env) else {
         return;
     };
+    save_color_gallery_to(sample, cameras, steps, std::path::Path::new(&path));
+}
+
+pub(in crate::scene::procedural_indoor) fn save_color_gallery_to(
+    sample: &Sample,
+    cameras: usize,
+    steps: &[usize],
+    path: &std::path::Path,
+) {
     let [w, h] = sample.views[0].calibration.as_ref().unwrap().image_size;
     let mut gallery = image::RgbImage::new(steps.len() as u32 * w, cameras as u32 * h);
     for (col, &step) in steps.iter().enumerate() {

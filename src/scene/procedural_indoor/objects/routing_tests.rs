@@ -84,7 +84,12 @@ fn original_route(a: &mut Assembly, o: &IndoorObject) {
         | ObjectKind::CuttingBoard
         | ObjectKind::FruitBowl
         | ObjectKind::Bread => kitchen::build(a, o, bevy_zeroverse_capture::GENERATOR_VERSION),
-        ObjectKind::VideoBar
+        ObjectKind::SecurityCamera
+        | ObjectKind::WirelessAccessPoint
+        | ObjectKind::ConferenceCamera
+        | ObjectKind::TableMicrophoneArray
+        | ObjectKind::CeilingMicrophoneArray
+        | ObjectKind::VideoBar
         | ObjectKind::Projector
         | ObjectKind::ProjectionScreen
         | ObjectKind::PowerStrip

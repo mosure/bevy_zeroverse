@@ -9,6 +9,11 @@ semantic, instance-box, depth, normal and visibility paths. Strands share a smal
 | Fire safety | Distinct wall horns, strobes, combined horn/strobes and round metal bells; ceiling smoke/heat detectors; reachable pull stations and manual call points beside actual entrances. Enclosure proportions, vent patterns, test buttons, protective guards and red/white/ivory/dark/metallic finishes vary. |
 | Speakers | Existing tabletop speakers plus one to three matched wall units; continuous enclosure dimensions include soundbars and tall multi-driver columns. Real backing and installation clearance are required. |
 | String lights | Wall or ceiling anchors support one to four unequal spans with independent sag, height and transverse offset. Socket pitch follows cable length with clearance for each bulb. Long leads hang near plumb. Clipped sockets twist around the wire. White, alternating and shuffled colors share up to eight tinted emission and brightness bindings without texture uploads. |
+| Passive CCTV | Dome, turret or bracket-mounted bullet housing with a tilted optical port. Perimeter proposals face into the occupied room. Public entrances, circulation and retail areas have higher installation rates. Locker rooms are excluded. |
+| Conferencing cameras | Swiveling fork, side-arm and drum heads on wall shelves or compact television perches. Perches fit the physical panel rim. Pan and tilt are sampled against clear sightlines to seats. |
+| Microphone arrays | Table pods, rounded boundary panels and linear arrays share a family of acoustic finishes with ceiling plates and suspended arrays. Placement uses actual seats, tabletop outlines, free space and ceiling backing. |
+| Video and speaker bars | All-in-one video bars have tapered, wrapped, capped and wedge cases with central, offset or dual optics. Meeting and teaching rooms more frequently receive horizontal speaker cabinets. |
+| Wireless access points | Round, square or oblong housings with a downward status window and half a metre of clear space below the radio face. Workplaces and teaching rooms favor these devices. Large rooms may receive a spaced pair of matching products. |
 | Exposed ducts | Circular spiral-seam ducting, square and rectangular sections, reducers, offsets, registers, hangers and folded seams. Service lane ordering and offsets vary independently of cross-section selection. |
 | Angled ceiling fixtures | Adjustable downlights/tubes and modestly inclined suspended fixtures. Visible apertures, shadowed spotlights, CPU/GPU transport, reflection geometry and reservation bounds share one orientation. |
 | Area rugs | Existing small mats plus larger furniture-bearing rugs up to 7.5 × 6.5 m before fit rejection. Exact rug contours are archived as support footprints. Fully contained furniture groups and supported props are raised by the actual 4–9 mm pile height. Partial support, floor-level breaks, entry paths and existing floor details reject the proposal. People are sampled afterward against the same support surface. |
@@ -20,6 +25,20 @@ Semantic classes include `exit_sign`, `fire_alarm`, `fire_detector`,
 without changing existing class colors. Construction seeds, dimensions and
 transforms remain in each object record. `rug_supports` stores the rendered
 floor-covering contours so support queries do not regenerate geometry.
+
+Generator 412 adds `security_camera` and `wireless_access_point` to semantic
+taxonomy 23. These are opaque static objects. They add no capture views, lights
+or render targets. Both require a bearing plate on a slab or a continuous tile
+face and clear room above the floor. Exposed rafters, suspended services,
+recessed lights and air terminals are checked before installation.
+
+Generator 413 extends semantic taxonomy 24 with `conference_camera` and
+`microphone_array`. The manifest distinguishes table and ceiling arrays.
+Conference camera transform, seed and mount identify the physical optical axis.
+These objects use the ordinary static mesh batches. Only configured dataset
+cameras create views. The acoustic faces use metric albedo, normal and
+roughness maps with filtered distant mips for basket weave, twill, round
+perforations and elongated slots.
 
 Ceiling-suspended strands require backing at every canopy and reserve cable,
 hanger and bulb volumes against architecture, ceiling services, fixtures,

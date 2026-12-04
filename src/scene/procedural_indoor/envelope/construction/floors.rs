@@ -177,6 +177,38 @@ pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifes
                 (scene.generator_version >= FreeThrowMark::FIRST_GENERATOR).then_some(marks),
             );
         }
+    } else if let Some(field) = e
+        .courtyard
+        .as_ref()
+        .and_then(|roof| super::super::courtyard::ground::GardenField::sample(scene, roof))
+    {
+        let label = field.cover.label("floor");
+        field.tiles(scene, |corners, is_field| {
+            let (surface, label) = if is_field {
+                (field.cover.surface(), label.as_str())
+            } else {
+                (Surface::Floor, "floor")
+            };
+            let g = a.part(surface, label);
+            let p = corners.map(|v| Vec3::new(v.x, 0., v.y));
+            if field.outline_kind() == super::super::courtyard::ground::OutlineKind::Formal {
+                // Retain the exact historical tessellation and metric UV math for rectangular fields.
+                horizontal_quad(
+                    g,
+                    Rect {
+                        min: corners[3],
+                        max: corners[1],
+                    },
+                    0.,
+                );
+            } else if p[0] == p[1] {
+                triangle(g, [p[1], p[2], p[3]], Vec3::Y);
+            } else if p[2] == p[3] {
+                triangle(g, [p[0], p[1], p[2]], Vec3::Y);
+            } else {
+                g.vertex_quad(p, [Vec3::Y; 4], corners.map(|v| [v.x, -v.y]));
+            }
+        });
     } else {
         let bands = tread_bands(e);
         for x in xs.windows(2) {
@@ -286,10 +318,50 @@ pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifes
             }
         }
     }
-    exterior_apron(
-        a.part(Surface::Concrete, "floor#exterior"),
-        &e.footprint,
-        size.xz() * 0.5 + Vec2::splat(0.25),
+    let half = size.xz() * 0.5;
+    if scene.generator_version
+        >= crate::scene::procedural_indoor::materials::exterior::ground::VERSION
+    {
+        use crate::scene::procedural_indoor::materials::exterior::ground::Cover;
+        let label = format!("{}#exterior", Cover::Slab.label("floor"));
+        let g = a.part(Surface::Concrete, &label);
+        let margin = 0.5; // Landscape grade begins half a metre beyond the building.
+        exterior_apron(g, &e.footprint, half + margin);
+        adjoining_apron(g, scene, margin);
+    } else {
+        let outer = half + 0.25;
+        exterior_apron(
+            a.part(Surface::Concrete, "floor#exterior"),
+            &e.footprint,
+            outer,
+        );
+    }
+}
+
+// The stepped side returns already have landscape grade in their recesses.
+// Bridge only the exposed foundation margins, keeping the occupied floor clear.
+fn adjoining_apron(g: &mut Geometry, scene: &IndoorManifest, margin: f32) {
+    let h = scene.room_size.xz() * 0.5;
+    let bay = scene.adjoining_space();
+    let far = h.y + bay.max_depth();
+    let (left, right) = bay.step_limits();
+    for (wall, outer) in [(-h.x, -h.x - margin), (h.x, h.x + margin)] {
+        horizontal_quad(
+            g,
+            Rect::from_corners(
+                Vec2::new(wall, h.y + margin),
+                Vec2::new(outer, h.y + bay.depth_over(wall, wall)),
+            ),
+            -0.10,
+        );
+    }
+    horizontal_quad(
+        g,
+        Rect::from_corners(
+            Vec2::new(left.unwrap_or(-h.x - margin), far),
+            Vec2::new(right.unwrap_or(h.x + margin), far + margin),
+        ),
+        -0.10,
     );
 }
 

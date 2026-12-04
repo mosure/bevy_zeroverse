@@ -81,7 +81,10 @@ pub(super) fn mounted(
 }
 
 impl IndoorManifest {
-    pub(in crate::scene::procedural_indoor::layout) fn furnish_extinguisher(&mut self) {
+    pub(in crate::scene::procedural_indoor::layout) fn furnish_extinguisher(
+        &mut self,
+        structure: &PlacementStructure,
+    ) {
         if self.generator_version < extinguisher::VERSION {
             return;
         }
@@ -109,7 +112,7 @@ impl IndoorManifest {
         } else {
             0
         };
-        let structure = self.camera_obstacles();
+        let structure = structure.get_or_init(|| self.camera_obstacles());
         let thermostat = self
             .objects
             .iter()
@@ -141,12 +144,12 @@ impl IndoorManifest {
             o.yaw = yaw;
             let (feet, _) = approach(self, &o);
             o.position.y = feet.y + height - o.size.y;
-            if mounted_clear_against(self, &o, &structure)
+            if mounted_clear_against(self, &o, structure)
                 && thermostat.is_none_or(|p| {
                     // Their cases can be disjoint while the bottle still blocks
                     // the standing position or hand reach of an installed control.
                     p.position.xz().distance_squared(o.position.xz()) > 1.
-                        || self.thermostat_accessible_with(p, &structure, Some(&o))
+                        || self.thermostat_accessible_with(p, structure, Some(&o))
                 })
             {
                 self.objects.push(o);

@@ -41,6 +41,8 @@ for [headless capture](../examples/offscreen_schematic.rs) and a
 The diagram shows the primary-room envelope, windows, partitions and openings,
 floor levels, mezzanine/stairs, columns, oriented furniture and prop bounds,
 plants, capture cameras, lens footprints, trajectories, and human skeletons.
+In an open-sided courtyard, a thin gray-green line follows the top of each
+parapet. The heavier wall segments at its ends mark the masonry supports.
 It omits ceilings and neighboring geometry. Furniture polygons are bounds, not
 mesh silhouettes. Camera lens footprints have a finite display length; they do
 not indicate measured co-visibility or occlusion. Use the co-visibility annotation

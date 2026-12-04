@@ -540,13 +540,82 @@ fn record_equipment(
     categories: &mut Categories,
     numeric: &mut NumericCollector,
 ) -> io::Result<()> {
+    if matches!(
+        o.kind,
+        ObjectKind::SecurityCamera | ObjectKind::WirelessAccessPoint
+    ) {
+        let stock = equipment::ceiling_device::Stock::sample(o.kind, o.seed);
+        category(
+            categories,
+            "ceiling_device_form",
+            format!("{:?}", stock.form),
+        );
+        if o.kind == ObjectKind::SecurityCamera {
+            numeric.push(
+                "security_camera_down_tilt_degrees",
+                stock.pitch_rad.to_degrees().into(),
+            )?;
+        }
+    }
+    if o.kind == ObjectKind::ConferenceCamera {
+        let head = equipment::conferencing::Head::fit(o);
+        category(
+            categories,
+            "conference_camera_head",
+            format!("{:?}", head.form),
+        );
+        category(
+            categories,
+            "conference_camera_mount",
+            if o.variant == equipment::conferencing::WALL {
+                "wall"
+            } else {
+                "display"
+            },
+        );
+        numeric.push(
+            "conference_camera_pan_degrees",
+            head.pan_rad.to_degrees().into(),
+        )?;
+        numeric.push(
+            "conference_camera_down_tilt_degrees",
+            head.tilt_down_rad.to_degrees().into(),
+        )?;
+    }
+    if matches!(
+        o.kind,
+        ObjectKind::TableMicrophoneArray | ObjectKind::CeilingMicrophoneArray
+    ) {
+        let array = equipment::conferencing::Array::fit(o);
+        category(
+            categories,
+            "microphone_array_form",
+            format!("{:?}", array.form),
+        );
+        category(
+            categories,
+            "microphone_array_mount",
+            if o.kind == ObjectKind::TableMicrophoneArray {
+                "table"
+            } else {
+                "ceiling"
+            },
+        );
+        category(
+            categories,
+            "microphone_array_grille",
+            format!("{:?}-{}", array.facing, array.grille_slot),
+        );
+        numeric.push("microphone_array_width_m", o.size.x.into())?;
+    }
     if o.kind == ObjectKind::VideoBar {
         let p = equipment::video_bar::Program::fit(o);
+        category(categories, "video_bar_shell", format!("{:?}", p.shell));
         category(categories, "video_bar_optics", format!("{:?}", p.optics));
         category(
             categories,
             "video_bar_mount",
-            if o.variant == equipment::video_bar::ABOVE_DISPLAY {
+            if o.variant & equipment::video_bar::ABOVE_DISPLAY != 0 {
                 "above"
             } else {
                 "below"
@@ -1078,25 +1147,60 @@ pub(super) fn record_object(
             numeric.push("bookshelf_deck_bearing_m", f64::from(rack.bearing_m))?;
         }
     }
-    if o.kind == ObjectKind::Sofa && scene.generator_version >= seating::pillows::INTRODUCED {
-        let p = seating::parameters(o);
-        let throws = seating::pillows::metadata(o, &p, &seating::module_widths_for(o, &p));
-        numeric.push("sofa_throw_count", throws.len() as f64)?;
-        for item in throws {
+    if (o.kind == ObjectKind::Sofa && scene.generator_version >= seating::pillows::INTRODUCED)
+        || (o.kind == ObjectKind::Chair
+            && o.variant == 8
+            && scene.generator_version >= seating::tailoring::INTRODUCED)
+    {
+        let p = seating::parameters_at(o, scene.generator_version);
+        if let Some(t) = &p.tailoring {
             category(
                 categories,
-                "sofa_throw_support",
-                if item.propped {
-                    "seat_and_back"
-                } else {
-                    "seat"
-                },
+                "upholstery_cover_recipe",
+                format!("{:?}/{:?}", p.upholstery, t.case_cover),
             );
-            category(categories, "sofa_throw_edge", item.edge_name());
-            numeric.push("sofa_throw_width_m", f64::from(item.width_m()))?;
-            if item.propped {
-                if let Some(d) = item.back_gap_m {
-                    numeric.push("propped_sofa_throw_back_gap_m", f64::from(d))?;
+            if let Some(end) = t.return_end {
+                category(categories, "sectional_return_end", format!("{end:?}"));
+            }
+            if let Some(trim) = &t.recliner_trim {
+                category(categories, "recliner_back", format!("{:?}", trim.back));
+                category(
+                    categories,
+                    "recliner_footrest",
+                    if trim.split_footrest {
+                        "split"
+                    } else {
+                        "single"
+                    },
+                );
+                numeric.push("recliner_seat_depth_m", f64::from(trim.seat_depth_m))?;
+            } else {
+                category(
+                    categories,
+                    "upholstery_back_layout",
+                    format!("{:?}", t.back_layout),
+                );
+            }
+        }
+        if o.kind == ObjectKind::Sofa {
+            let throws = seating::pillows::metadata(o, &p, &seating::module_widths_for(o, &p));
+            numeric.push("sofa_throw_count", throws.len() as f64)?;
+            for item in throws {
+                category(
+                    categories,
+                    "sofa_throw_support",
+                    if item.propped {
+                        "seat_and_back"
+                    } else {
+                        "seat"
+                    },
+                );
+                category(categories, "sofa_throw_edge", item.edge_name());
+                numeric.push("sofa_throw_width_m", f64::from(item.width_m()))?;
+                if item.propped {
+                    if let Some(d) = item.back_gap_m {
+                        numeric.push("propped_sofa_throw_back_gap_m", f64::from(d))?;
+                    }
                 }
             }
         }
@@ -2420,7 +2524,7 @@ mod tests {
             let sofas = 16;
             for seed in 0..sofas {
                 let o = audit::fixture(ObjectKind::Sofa, seed);
-                let p = seating::parameters(&o);
+                let p = seating::parameters_at(&o, version);
                 installed +=
                     seating::pillows::metadata(&o, &p, &seating::module_widths_for(&o, &p)).len();
                 record_object(&scene, &o, &mut categories, &mut numeric).unwrap();

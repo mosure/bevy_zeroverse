@@ -494,7 +494,7 @@ mod tests {
     #[test]
     fn temporal_room_controls_share_the_cli_and_sparse_studio_url() {
         use crate::scene::procedural_indoor::motion;
-        let policy = r#"{"prop_pickup_fraction":0.75,"prop_lift_m":0.21,"screen_change_fraction":0.37,"light_change_fraction":0.5,"desk_fan_fraction":0.63,"projection_screen_fraction":0.78,"teaching_board_fraction":0.42,"window_sash_fraction":0.62,"operation_return_fraction":0.81,"washer_spin_fraction":0.57,"washer_spin_turns":[1.5,7.25]}"#;
+        let policy = r#"{"prop_pickup_fraction":0.75,"prop_lift_m":0.21,"screen_change_fraction":0.37,"screen_followup_fraction":0.56,"light_change_fraction":0.5,"desk_fan_fraction":0.63,"projection_screen_fraction":0.78,"teaching_board_fraction":0.42,"window_sash_fraction":0.62,"operation_return_fraction":0.81,"washer_spin_fraction":0.57,"washer_spin_turns":[1.5,7.25]}"#;
         let cli =
             BevyZeroverseConfig::try_parse_from(["bevy_zeroverse", "--indoor-motion", policy])
                 .unwrap();
@@ -505,6 +505,10 @@ mod tests {
                 ("object_motion.prop_pickup_fraction".into(), "0.75".into()),
                 ("object_motion.prop_lift_m".into(), "0.21".into()),
                 ("object_motion.screen_change_fraction".into(), "0.37".into()),
+                (
+                    "object_motion.screen_followup_fraction".into(),
+                    "0.56".into(),
+                ),
                 ("object_motion.light_change_fraction".into(), "0.5".into()),
                 (
                     "object_motion.projection_screen_fraction".into(),

@@ -4,6 +4,7 @@ use super::*;
 mod audience;
 use crate::scene::procedural_indoor::envelope::polygon;
 use audience::Audience;
+mod conference_camera;
 mod partitions;
 mod projection;
 mod video_bar;
@@ -42,6 +43,15 @@ impl MountSpace {
     }
 
     fn clear(&self, o: &IndoorObject, host: Option<Bounds>) -> bool {
+        self.clear_with_contact(o, host, None)
+    }
+
+    fn clear_with_contact(
+        &self,
+        o: &IndoorObject,
+        host: Option<Bounds>,
+        contact: Option<usize>,
+    ) -> bool {
         let (lo, hi) = o.bounds();
         let intersects = |(a, b): Bounds| {
             lo.cmplt(b + Vec3::splat(0.035)).all() && hi.cmpgt(a - Vec3::splat(0.035)).all()
@@ -49,7 +59,7 @@ impl MountSpace {
         !self
             .objects
             .iter()
-            .any(|&(id, bounds)| id != o.id && intersects(bounds))
+            .any(|&(id, bounds)| id != o.id && Some(id) != contact && intersects(bounds))
             && !self
                 .structure
                 .iter()

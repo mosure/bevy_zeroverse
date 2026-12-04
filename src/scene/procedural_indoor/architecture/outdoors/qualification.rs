@@ -161,7 +161,13 @@ fn pergola_planters_replay_the_same_versioned_geometry_as_indoor_plants() {
     ] {
         let mut outside = Assembly::default();
         let mut inside = Assembly::default();
-        garden(&mut outside, &p, std::slice::from_ref(&plant), version);
+        garden(
+            &mut outside,
+            &p,
+            std::slice::from_ref(&plant),
+            version,
+            None,
+        );
         plants::build_at_version(&mut inside, &plant, version);
         assert_eq!(inside.parts.len(), outside.parts.len());
         assert_eq!(
@@ -299,6 +305,7 @@ fn parapets_and_grounded_plants_have_continuous_support() {
                 &soil,
                 std::slice::from_ref(&plant),
                 scene.generator_version,
+                None,
             );
             let lowest = crown
                 .parts
@@ -318,8 +325,10 @@ fn parapets_and_grounded_plants_have_continuous_support() {
 #[test]
 #[ignore = "64-room exterior mesh/distribution audit and CPU previews; writes out/exterior_diversity"]
 fn exterior_population_qualification() {
-    let dir = std::path::Path::new("out/exterior_diversity");
-    std::fs::create_dir_all(dir).unwrap();
+    let dir = std::env::var_os("ZEROVERSE_EXTERIOR_AUDIT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "out/exterior_diversity".into());
+    std::fs::create_dir_all(&dir).unwrap();
     let mut samples = Vec::new();
     let mut hashes = BTreeSet::new();
     let mut sheet = RgbImage::from_pixel(1600, 1600, Rgb([241, 243, 246]));

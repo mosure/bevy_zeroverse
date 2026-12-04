@@ -86,7 +86,15 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
         Bowl => [0.21, 0.075, 0.21],
         DeskFan => [0.23, 0.35, 0.19],
         Projector => [0.31, 0.12, 0.25],
+        ConferenceCamera | TableMicrophoneArray | CeilingMicrophoneArray => {
+            equipment::conferencing::dimensions(kind, seed, (seed % 2) as u32).to_array()
+        }
         VideoBar => equipment::video_bar::dimensions(seed).to_array(),
+        SecurityCamera | WirelessAccessPoint => {
+            equipment::ceiling_device::Stock::sample(kind, seed)
+                .size
+                .to_array()
+        }
         ProjectionScreen => [1.4, 1.1, 0.09],
         PowerStrip => [0.29, 0.04, 0.075],
         Cable => [0.3, 0.03, 0.2],
@@ -134,7 +142,23 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
         cable_target: None,
         cable_target_socket: None,
     };
+    if matches!(kind, SecurityCamera | WirelessAccessPoint) {
+        equipment::ceiling_device::Stock::sample(kind, seed).apply(&mut o);
+    }
+    if matches!(
+        kind,
+        ConferenceCamera | TableMicrophoneArray | CeilingMicrophoneArray
+    ) {
+        o.variant = if kind == ConferenceCamera {
+            (seed % 2) as u32
+        } else {
+            0
+        };
+        o.finish_seed = Some(seed);
+        o.solid = false;
+    }
     if kind == VideoBar {
+        o.variant = equipment::video_bar::REFINED | (o.variant & 1);
         o.finish_seed = Some(seed);
     }
     if matches!(kind, VideoBar | FireExtinguisher) {
@@ -607,6 +631,14 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             );
             record
         }
+        PlantingBed
+            if let Some(well) = super::super::plants::bed::tree_well::TreeWell::for_object(
+                o,
+                bevy_zeroverse_capture::GENERATOR_VERSION,
+            ) =>
+        {
+            serde_json::json!(well)
+        }
         PlantingBed => serde_json::json!(super::super::plants::bed::Garden::sample(o)),
         Plant => {
             let growth = super::super::plants::Growth::sample(o.seed);
@@ -719,7 +751,14 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         DocumentTray | DeskOrganizer => {
             return accessories::organizers::metadata(o);
         }
+        ConferenceCamera => return serde_json::json!(equipment::conferencing::Head::fit(o)),
+        TableMicrophoneArray | CeilingMicrophoneArray => {
+            return serde_json::json!(equipment::conferencing::Array::fit(o))
+        }
         VideoBar => return serde_json::json!(equipment::video_bar::Program::fit(o)),
+        SecurityCamera | WirelessAccessPoint => {
+            return serde_json::json!(equipment::ceiling_device::Stock::sample(o.kind, o.seed))
+        }
         PowerStrip => return serde_json::json!(equipment::power_strip::parameters(o)),
         Speaker | Headphones | Stapler | TapeDispenser | DeskFan => {
             serde_json::json!(accessories::parameters(o))

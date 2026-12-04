@@ -1,5 +1,10 @@
 use super::*;
 use rand::seq::SliceRandom;
+mod ductwork;
+mod lane;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;
+mod utilities;
 
 /// Compute scene obstacles once, rather than allocating per proposal.
 pub(super) struct Reservations {
@@ -334,6 +339,12 @@ pub(super) fn sample(scene: &IndoorManifest) -> CeilingInstallation {
     }
     if exposed {
         extra_services(scene, &mut plan, &reserved);
+        if scene.generator_version >= ductwork::VERSION {
+            ductwork::fit_missing_runs(scene, &mut plan, &reserved);
+        }
+        if scene.generator_version >= utilities::VERSION {
+            utilities::fit(scene, &mut plan, &reserved);
+        }
     }
     plan
 }
@@ -343,6 +354,10 @@ fn extra_services(scene: &IndoorManifest, plan: &mut CeilingInstallation, reserv
         return;
     };
     let mut rng = stream(scene.seed, 0x5345525649434553);
+    let structural_drop = plan
+        .framing
+        .as_ref()
+        .map_or(0.15, |f| f.deepest_drop(scene));
     for zone in &program.zones {
         let lo = zone.min + Vec2::splat(0.32);
         let hi = zone.max - Vec2::splat(0.32);
@@ -370,10 +385,6 @@ fn extra_services(scene: &IndoorManifest, plan: &mut CeilingInstallation, reserv
                 + (extent - shape)
                     * Vec2::new(rng.random_range(0.0..1.), rng.random_range(0.0..1.));
             let depth = rng.random_range(0.12..0.35);
-            let structural_drop = plan
-                .framing
-                .as_ref()
-                .map_or(0.15, |f| f.deepest_drop(scene));
             let gap = rng.random_range(0.08..(structural_drop + 0.40).max(0.30));
             let finish = rng.random_range(0..12);
             let mut candidate = module(scene, &mut rng, system, center, shape, depth, gap, finish);
@@ -402,13 +413,29 @@ fn module(
     gap: f32,
     finish: u8,
 ) -> CeilingModule {
+    resize(
+        scene,
+        stock(scene, rng, system, finish),
+        center,
+        size,
+        depth,
+        gap,
+    )
+}
+
+fn stock(
+    scene: &IndoorManifest,
+    rng: &mut impl Rng,
+    system: CeilingSystem,
+    finish: u8,
+) -> CeilingModule {
     let pitch_m = match system {
         CeilingSystem::SuspendedTiles => rng.random_range(0.50..0.74),
         CeilingSystem::OpenCell => rng.random_range(0.18..0.42),
         CeilingSystem::Coffers => rng.random_range(0.65..1.5),
         _ => rng.random_range(0.16..0.34),
     };
-    let m = CeilingModule {
+    CeilingModule {
         system,
         center: Vec3::ZERO,
         size: Vec3::ONE,
@@ -418,8 +445,7 @@ fn module(
         seed: rng.random(),
         detail: Some(CeilingDetail::sample(system, rng, finish, scene.seed)),
         suspension: None,
-    };
-    resize(scene, m, center, size, depth, gap)
+    }
 }
 
 fn resize(
@@ -451,7 +477,7 @@ fn accept(
     mut m: CeilingModule,
     reserved: &Reservations,
 ) -> bool {
-    if plan.modules.len() >= 96
+    if plan.modules.len() >= MAX_MODULES
         || !admissible(scene, &m, reserved)
         || !suspension::frame_clear(&m, plan.framing.as_ref())
     {

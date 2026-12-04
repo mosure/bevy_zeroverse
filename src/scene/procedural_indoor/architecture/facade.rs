@@ -282,9 +282,9 @@ impl Facade {
 pub fn overlaps_opening(scene: &IndoorManifest, lo: Vec3, hi: Vec3, margin: f32) -> bool {
     if let Some(envelope) = &scene.envelope {
         return envelope.walls.iter().any(|wall| {
-            let Some(f) = &wall.facade else {
+            if wall.open_frontage.is_none() && wall.facade.is_none() {
                 return false;
-            };
+            }
             let tf = envelope.wall_transform(wall.edge);
             let mut min = Vec3::splat(f32::INFINITY);
             let mut max = Vec3::splat(f32::NEG_INFINITY);
@@ -297,15 +297,23 @@ pub fn overlaps_opening(scene: &IndoorManifest, lo: Vec3, hi: Vec3, margin: f32)
                     }
                 }
             }
-            min.z < 0.30
-                && max.z > -0.24
-                && f.openings.iter().any(|o| {
-                    let (sill, horn) = sill_clearance(f, o);
-                    min.x < o.max.x + margin + horn
-                        && max.x > o.min.x - margin - horn
-                        && min.y < o.max.y + margin
-                        && max.y > o.min.y - margin - sill
-                })
+            if min.z >= 0.30 || max.z <= -0.24 {
+                return false;
+            }
+            let overlaps = |lo: Vec2, hi: Vec2, (sill, horn): (f32, f32)| {
+                min.x < hi.x + margin + horn
+                    && max.x > lo.x - margin - horn
+                    && min.y < hi.y + margin
+                    && max.y > lo.y - margin - sill
+            };
+            wall.facade.as_ref().is_some_and(|f| {
+                f.openings
+                    .iter()
+                    .any(|o| overlaps(o.min, o.max, sill_clearance(f, o)))
+            }) || wall
+                .open_frontage
+                .as_ref()
+                .is_some_and(|f| f.bounds().any(|(lo, hi)| overlaps(lo, hi, (0., 0.))))
         });
     }
     let Some(exterior) = &scene.exterior else {

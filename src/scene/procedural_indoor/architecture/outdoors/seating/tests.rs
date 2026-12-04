@@ -187,3 +187,95 @@ fn outdoor_sections_bear_on_matching_furniture_members_and_use_bench_semantics()
     }
     assert_eq!(modes.len(), 4, "{modes:?}");
 }
+
+#[test]
+fn courtyard_pocket_trees_root_in_real_soil_and_respect_bench_approaches() {
+    use crate::scene::procedural_indoor::{
+        envelope::{courtyard::LANDSCAPED_COURT_VERSION, ray_triangle},
+        layout::IndoorLayout,
+    };
+    let mut outcomes = [0; 3];
+    let mut with_seats = 0;
+    for seed in 0..96 {
+        let mut room = IndoorManifest::generate_with_humans(
+            seed,
+            IndoorLayout::Courtyard,
+            [0., 0.65, 1.][seed as usize % 3],
+            0,
+            0.,
+        )
+        .unwrap();
+        let d = District::sample(seed);
+        let lots = ExteriorPlan::new(&room, &d);
+        let sites = trees::sites(&room, &lots.sites);
+        let mut installed = 0;
+        assert!(sites.len() <= 3);
+        assert!(sites.iter().filter(|&&i| lots.sites[i].kind == 2).count() <= 1);
+        for (i, lot) in lots.sites.iter().enumerate().filter(|(_, p)| p.kind == 2) {
+            let p = patio_frame(lot, room.generator_version);
+            if patio::Dining::fit(&p, room.generator_version).is_some() {
+                outcomes[0] += 1;
+                continue;
+            }
+            let (mut plants, tree) = garden_stock(&room, &p, sites.contains(&i));
+            let Some(t) = tree else {
+                outcomes[1] += 1;
+                continue;
+            };
+            outcomes[2] += 1;
+            installed += 1;
+            let mut deck = Assembly::default();
+            let bed = ground::patio(&mut deck, &p, &mut plants, room.generator_version);
+            let root = plants[t.stem].position;
+            let hit = deck
+                .parts
+                .iter()
+                .filter(|((s, _), _)| *s == Surface::Soil)
+                .flat_map(|(_, g)| {
+                    g.indices.as_chunks::<3>().0.iter().filter_map(|tri| {
+                        ray_triangle(
+                            root + Vec3::Y,
+                            Vec3::NEG_Y,
+                            tri.map(|k| Vec3::from_array(g.positions[k as usize])),
+                        )
+                    })
+                })
+                .min_by(f32::total_cmp)
+                .unwrap();
+            assert!((hit - 1.).abs() < 0.00001 && root.y < ground::PATIO - 0.04);
+            let mut grove = Assembly::default();
+            garden(&mut grove, &p, &plants, room.generator_version, Some(&t));
+            let apex = root + Vec3::Y * t.canopy.height;
+            assert!(grove
+                .parts
+                .iter()
+                .filter(|((s, _), _)| *s == Surface::LeafLight)
+                .flat_map(|(_, g)| &g.positions)
+                .any(|&v| (Vec3::from_array(v).y - apex.y).abs() < 0.00001));
+            let center = ground::Frame::new(p.center, p.yaw).local(root.xz());
+            let crown = Rect::from_center_half_size(center, Vec2::splat(t.canopy.radius));
+            let lot = Rect::from_center_size(Vec2::ZERO, p.size);
+            assert!(lot.contains(crown.min) && lot.contains(crown.max));
+            for seat in plan(&p, bed, &plants).into_iter().flatten() {
+                assert!(seat.reserved.intersect(crown).is_empty());
+                with_seats += 1;
+            }
+        }
+        let mut measurements = Vec::new();
+        ground::measure(&room, &lots.windows, &d, &lots.sites, &mut measurements);
+        assert_eq!(
+            measurements
+                .iter()
+                .filter(|(name, _)| *name == "exterior_patio_specimen_trees")
+                .map(|(_, n)| *n as usize)
+                .sum::<usize>(),
+            installed
+        );
+        room.generator_version = LANDSCAPED_COURT_VERSION - 1;
+        assert!(trees::sites(&room, &lots.sites)
+            .iter()
+            .all(|&i| lots.sites[i].kind == 1));
+    }
+    eprintln!("96 neighborhoods, patio uses [dining, low planting, specimen tree] {outcomes:?}, benches with an approach beside these crowns {with_seats}");
+    assert!(outcomes[2] >= 8 && with_seats >= 3);
+}

@@ -334,6 +334,11 @@ outside the near plots and below the finite sky. Open greens and views through
 clerestories are part of the distribution. The layout depends on the permanent
 openings and the seed, so moving or adding cameras preserves the neighborhood.
 
+An open garden can stay low or support a larger tree above its understory.
+Broadleaf crowns spread, fork upwards or flatten near the top. Woodland
+conifers carry layered needle sprays. Space between limbs lets a moving camera
+see buildings, ground and sky at their respective depths.
+
 Pergolas have load-bearing posts and beams with open rafters, tilted louvres or
 partially covered fabric bays. Their shade cloth sags between supporting
 battens. Plant heights respect the installed headroom. The metrics export
@@ -353,11 +358,16 @@ sky is normalized to its metered diffuse daylight in linear RGB.
 [CIE overcast sky definition](https://cie.co.at/eilvterm/17-29-111)
 
 The room manifest records beam transmission, haze, cloud frequency and the
-cloud seed under `program.domain.photometry.sky_distribution`. Visible sky,
-reflection probes, diffuse indirect lighting and the Cycles reference use one
-64 × 64 radiance map. The map follows room rotation and has no translational
-parallax. Depth and position continue to describe the finite sky geometry.
-Older manifests without a distribution use uniform sky radiance.
+cloud seed under `program.domain.photometry.sky_distribution`. From generator
+417, patches of high cirrus can cross blue sky or show through gaps in a lower
+cloud deck. Their orientation, coverage and filament spacing vary by room.
+In cumulus skies the sunward edges brighten while thicker interiors take on
+cooler shaded tones. Fine lobes fade towards the horizon.
+The generator bakes detailed skies at 128 × 128 and smooth skies at 64 × 64.
+All cameras, reflection probes, diffuse indirect lighting and the Cycles
+reference use that room's radiance map. Translating a camera preserves cloud
+direction while the finite sky geometry supplies metric depth and position.
+Older manifests replay their original directional or uniform sky.
 
 ## Dataset use
 
@@ -602,4 +612,4 @@ Door leaves, hardware, opening states and cabinetry use shared construction/coll
 
 ### Optional room motion
 
-`indoor_motion` can animate chairs, loaded carts, doors, appliance and cabinet hardware, window coverings, retractable projection screens, folding teaching-board wings, ceiling and desk fans, and tabletop pickups. A separate probability lets doors, drawers, appliance and laptop lids, and board wings pause at their stop and return within a forward clip. Loose cargo on a parked cart can move on its shelf. Independent appearance controls change electronic screen content and dim powered lighting on the shared capture clock. Full-travel clearance reservations are shared with human navigation and continuous dressed-pose admission. Disabled scenes retain static batching. See [articulated motion configuration and annotation contract](indoor_motion.md).
+`indoor_motion` can animate chairs, loaded carts, doors, appliance and cabinet hardware, window coverings, retractable projection screens, folding teaching-board wings, ceiling and desk fans, and loose items on tables or shelves. By default, moving tabletop items slide or turn in place. Handheld pickups are opt-in. A separate probability lets doors, drawers, appliance and laptop lids, and board wings pause at their stop and return within a forward clip. Loose cargo on a parked cart can move on its shelf. Independent appearance controls change electronic screen content and dim powered lighting on the shared capture clock. Full-travel clearance reservations are shared with human navigation and continuous dressed-pose admission. Disabled scenes retain static batching. See [articulated motion configuration and annotation contract](indoor_motion.md).

@@ -180,10 +180,10 @@ impl IndoorManifest {
         let mut windows = Vec::new();
         if let Some(envelope) = &self.envelope {
             for wall in &envelope.walls {
-                if let Some(facade) = &wall.facade {
+                if wall.facade.is_some() || wall.open_frontage.is_some() {
                     let tf = envelope.wall_transform(wall.edge);
-                    for opening in &facade.openings {
-                        windows.push((tf, (opening.min.x + opening.max.x) * 0.5));
+                    for (lo, hi) in wall.aperture_bounds() {
+                        windows.push((tf, (lo.x + hi.x) * 0.5));
                     }
                 }
             }

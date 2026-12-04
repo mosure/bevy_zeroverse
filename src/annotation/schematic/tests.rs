@@ -23,6 +23,9 @@ fn floor_plan_omits_overhead_fixture_envelopes_without_losing_furnishings() {
                         | ObjectKind::CeilingFan
                         | ObjectKind::StringLights
                         | ObjectKind::FireDetector
+                        | ObjectKind::SecurityCamera
+                        | ObjectKind::WirelessAccessPoint
+                        | ObjectKind::CeilingMicrophoneArray
                 );
                 let mut matches = plan
                     .footprints
@@ -61,12 +64,22 @@ fn floor_plan_omits_overhead_fixture_envelopes_without_losing_furnishings() {
     let mut most_furnishings = check_footprints(&scene, &plan, &mut overhead);
     // Room programs and fixture mixes evolve. Retain the reported seed and
     // exercise a furnished plan and every overhead category across real rooms.
-    for seed in 0..32 {
-        if overhead.len() == 4 && most_furnishings >= 8 {
+    for seed in 0..48 {
+        if overhead.len() == 7 && most_furnishings >= 8 {
             break;
         }
-        let room =
-            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+        let room = IndoorManifest::generate_with_humans(
+            seed,
+            if seed % 4 == 0 {
+                IndoorLayout::LectureHall
+            } else {
+                IndoorLayout::Mixed
+            },
+            0.65,
+            0,
+            0.,
+        )
+        .unwrap();
         most_furnishings = most_furnishings.max(check_footprints(
             &room,
             &Schematic::from_manifest(&room, 0.).unwrap(),
@@ -77,7 +90,7 @@ fn floor_plan_omits_overhead_fixture_envelopes_without_losing_furnishings() {
         most_furnishings >= 8,
         "exercise at least one densely furnished floor plan"
     );
-    assert_eq!(overhead.len(), 4, "exercise each omitted fixture type");
+    assert_eq!(overhead.len(), 7, "exercise each omitted fixture type");
     assert_eq!(
         scene, before,
         "schematic presentation must not change scene geometry"

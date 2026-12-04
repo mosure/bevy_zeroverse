@@ -40,9 +40,15 @@ captures. To measure the accepted mix, run
 builds 512 consecutive four-camera rooms and counts furnished open-plan workspaces
 and executive boardrooms from their manifests.
 
-Courtyard metrics include the open roof fraction, slab thickness, column count, soffit and fascia materials. The public-program audit also records rooted beds, container species, paving, seats and direct and diffuse metered daylight.
+Courtyards can have a single entrance gallery, two galleries along adjacent or opposing walls, three galleries, or a four-sided cloister. Shorter wall-supported eaves leave the remaining edges free of columns. The dataset reports the number of gallery sides (`courtyard_gallery_sides`), the four cover depths in metres (`courtyard_cover_depth_m`), open roof fraction, slab thickness, column count, soffit and fascia materials. The public-program audit also records rooted beds, container species, paving, seats and direct and diffuse metered daylight.
 
-Some courtyards have outdoor dining tables along the covered walks or beside the open garden. Their freestanding benches can occupy one or both long sides. Each table keeps a clear approach at one end. Visitors can sit at separate places on a bench when their knees, shoes and arms clear the table and its frame. Timber trestles, welded steel runners and cast piers carry slats with open drainage joints. Each bench has its own instance ID and points to its table through `interaction_target`.
+From generator 420 the perimeter can also open onto its surrounding district. The sampler gives 40% of courts an enclosed perimeter, 40% one open side and 20% two open sides. An open side can frame a single outlook, a pair of bays or a longer gallery. Continuous parapets sit 0.72–1.17 m above the paving. Adjacent sides often share a lintel and parapet height. The front entrance still joins the neighboring room. Manifests store the fitted bay spans and elevations on each affected wall in `open_frontage`. Distribution reports include `courtyard_open_sides`, `courtyard_open_bay_width_m` and `courtyard_parapet_height_m`.
+
+Some courts retain continuous paving. Others have a flush lawn, dry grass, gravel, brick or pale stone field. Organic planting can follow an oval or a winding border. Stone and brick terraces more often have straight or chamfered edges. Entrance walks and the approaches to picnic tables stay paved. The distribution report records the installed surface, outline and floor area fraction in `courtyard_ground_field`, `courtyard_ground_outline` and `courtyard_ground_field_fraction`.
+
+A courtyard can also have a small established tree in a curb-edged soil well. Its collection determines which spreading, vase-shaped, flat-topped or evergreen crowns can grow there. The complete crown must fit the sky opening and leave the entrance walk clear. The report includes `courtyard_specimen_trees`, `courtyard_tree_habit` and total planted height in `courtyard_tree_height_m`. Neighboring planted patios can host a specimen rooted below deck level, with benches and their approaches fitted around the crown.
+
+Planting can spread through the court, follow a side border, or gather into two groves. Border planting leaves more continuous paving and more often accompanies outdoor dining. Tables can sit along a covered walk or beside the open garden. Their freestanding benches can occupy one or both long sides. Each table keeps a clear approach at one end. Visitors can sit at separate places on a bench when their knees, shoes and arms clear the table and its frame. Timber trestles, welded steel runners and cast piers carry slats with open drainage joints. Each bench has its own instance ID and points to its table through `interaction_target`.
 Drinks and personal items follow the room’s table-clutter distribution. The audit’s `dining_groups` entry records the stock, dimensions, location, benches and number of supported items for each table.
 
 Single and paired swing doors can have a hand plate on the push face and a straight, offset or bowed pull on the opposite face. The plate fits the solid stile beside glazing or louvers and clears the frame stop and any lower kick plate. Its finish can match the pull or contrast with it. Both fittings move with the leaf and carry the `door_hardware` semantic label. The room manifest records the stock in `DoorProgram::push_pull`. `DoorInstallation::push_plates()` returns the installed sizes and transforms in metres, including narrower plates fitted to glazed leaves. [Commercial push-plate dimensions and finishes](https://www.rockwoodmfg.com/en/Products/Pushes-and-Pulls/Stand-Alone-Push-and-Pull-Plates-/Plain/product-detail.aehpdp-70-ag_rockwood_248388)
@@ -99,7 +105,7 @@ Cafeteria serving lines vary the gap between the counter and tray return and can
 | Library | Reading rooms can have perimeter bookcases, freestanding stacks or parallel browsing aisles. Each side has space to browse. Some shelves feature an aisle-facing cover on a bent-wire or grooved timber stand. Spine-out runs pack from either end, with leaning volumes supported by an upright neighbour. Some libraries park a rolling returns cart at a clear stack end. Mixed titles sit on one or two sloped, single- or double-sided shelves below a flat sorting top. The cart and its books move as one object and retain separate semantic labels. The `library` audit records stack dimensions, finishes, shelf counts, featured titles and seating for each seed. [Shelf display examples](https://www.demco.com/products/library-supplies/shelf-merchandising) |
 | Hallway | A straight passage with rooms on one or both sides, fitted doors, glazed or opaque frontages, optional wall guards and waiting seats. Door approaches and the continuous walking aisle are reserved before furnishing |
 | Stair hall | A double-height foyer with a lower entrance, guarded staircase, wall-backed upper gallery and optional intermediate landing. Flight width, direction, framing, tread finish and balustrade vary with the seed |
-| Courtyard | A paved open-air garden enclosed by four covered walks. The entrance walk passes between columns. Garden islands hold individual specimens or staggered groups in soil, gravel or bark. Container gardens, inward-facing benches and optional outdoor dining groups share the remaining bays |
+| Courtyard | An open-air garden or dining court with one to four covered galleries. The entrance passes through a supported bay. Borders, groves and garden islands hold individual specimens or staggered groups in soil, gravel or bark. Container gardens, inward-facing benches and optional outdoor dining groups share the remaining bays |
 | Elevator landing | Telescoping door banks, recessed jambs/thresholds, call controls, indicators, bounded illuminated car cavities, handrails, waiting benches and information stands |
 | Cafe | Modular service counter, glazed display case with real shelves/contents, coffee equipment and beverage dispensers, small tables, banquettes and contextual dishware. Some venues fit their dining tables with coordinated linens |
 | Cafeteria | Serving counters, shelf or slide-rail tray returns, beverage taps, optional guarded hot-food wells, larger dining tables, reserved serving queue and through circulation |
@@ -274,13 +280,19 @@ Each bar has its own `video_bar` semantic class and instance box. Its
 `interaction_target` identifies the TV. The enclosed lens is furnishing geometry and
 adds no capture view.
 
-Bars span 0.40–0.96 m in three size families. A centered lens, an offset lens or a
+Generator 413 samples bar widths of about 0.34–1.11 m across three overlapping size families. Earlier bars span 0.40–0.96 m. A centered lens, an offset lens or a
 paired optical assembly shares the front with cloth or perforated-metal speaker grilles.
 The relief stays visible at close range. When a hole or yarn pitch approaches two texture
 samples, the grille converges to its area-averaged color, normal and roughness. Speakers
 and computer grilles share this filtering.
 An upper mount pitches the case toward the audience. The scale and installation ranges
 draw on commercial small- and medium-room hardware. [Poly Studio X30](https://www.hp.com/ie-en/products/accessories/product-specifications/2101738783) · [Logitech Rally Bar Mini](https://hub.sync.logitech.com/rallybarmini/post/specifications---rally-bar-mini-K3ptSACa3kgpz8h) · [Logitech Rally Bar](https://www.logitech.com/en-us/products/video-conferencing/room-solutions/rallybar.960-001308.html)
+
+Generator 413 also samples separate wall-shelf and TV-mounted pan/tilt
+conferencing cameras. The display mount records the supporting TV in
+`interaction_target`. Microphone arrays can sit on shared tables or hang
+above seating. Both have the `microphone_array` semantic class, with distinct
+object kinds for the two mount types. [Room service features](room_service_features.md)
 
 `layout::functional::support_regions()` returns named support surfaces with
 metric elevations and exact clipped triangles. Bounds are only an acceleration

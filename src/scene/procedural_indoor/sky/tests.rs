@@ -1,3 +1,4 @@
+mod detail;
 #[cfg(not(target_arch = "wasm32"))]
 mod population;
 
@@ -49,7 +50,10 @@ fn directional_radiance_preserves_metered_irradiance_at_every_weather_extreme() 
         if transmission == 1. {
             assert!(zenith.z / zenith.x > 1.5 * horizon.z / horizon.x);
         }
-        assert_eq!(map.texture.data.as_ref().unwrap().len(), SIZE * SIZE * 4);
+        assert_eq!(
+            map.texture.data.as_ref().unwrap().len(),
+            map.field.size.pow(2) * 4
+        );
         assert_eq!(map.texture.data, bake(&scene).unwrap().texture.data);
     }
 }
@@ -170,7 +174,7 @@ fn older_manifests_restore_the_directional_sky_with_the_same_photometry() {
         (61, 51, [166, 170, 178, 255]),
         (63, 63, [163, 166, 170, 255]),
     ] {
-        let i = 4 * (y * SIZE + x);
+        let i = 4 * (y * BASE_SIZE + x);
         assert_eq!(pixels[i..i + 4], rgba);
     }
     assert!(old

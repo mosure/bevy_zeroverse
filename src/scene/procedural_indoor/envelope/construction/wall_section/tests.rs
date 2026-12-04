@@ -48,6 +48,7 @@ fn acoustic_fabric_owns_the_finished_corners_from_each_view() {
         .filter(|&i| !e.shared_edge(i, s.room_size))
         .map(|i| EnvelopeWall {
             edge: i,
+            open_frontage: None,
             facade: None,
             lining: (i == edge).then_some(panel),
         })

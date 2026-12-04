@@ -91,7 +91,10 @@ fn asymmetric_upholstery_modules_reserve_arms_and_replay_exactly() {
         let widths = module_widths(&o);
         assert_eq!(widths.len(), p.modules);
         assert_eq!(widths, module_widths(&o));
-        assert!((widths.iter().sum::<f32>() + p.arm_width * 2. - o.size.x).abs() < 1e-6);
+        assert!(
+            (widths.iter().sum::<f32>() + p.end_allowances().iter().sum::<f32>() - o.size.x).abs()
+                < 1e-6
+        );
         assert!(widths.iter().all(|&w| w > p.cushion_gap_m + 0.20));
         let smallest = widths.iter().copied().fold(f32::INFINITY, f32::min);
         let largest = widths.iter().copied().fold(0., f32::max);

@@ -8,8 +8,11 @@ use super::super::{
 };
 use super::*;
 mod playback;
+mod screen;
 pub(super) use playback::install;
 pub(crate) use playback::AppearancePlayback;
+pub(crate) use screen::display;
+pub use screen::{ScreenChange, ScreenPage};
 
 const LIGHT_CONTROLS_VERSION: u32 = 336;
 const LAMP_SWITCH_PROBABILITY: f64 = 0.57;
@@ -30,15 +33,6 @@ fn circuit_seeds(lighting_seed: u64, version: u32) -> impl Iterator<Item = u64> 
 pub struct AppearanceTimeline {
     pub screens: Vec<ScreenChange>,
     pub lights: Vec<LightChange>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ScreenChange {
-    pub object_id: usize,
-    /// Normalized instant when the next page becomes visible on every camera.
-    pub at: f32,
-    pub initial_content_seed: u64,
-    pub next_page_seed: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -156,46 +150,6 @@ impl LightSource {
     }
 }
 
-pub(crate) fn display(kind: ObjectKind) -> Option<(Surface, screens::DisplayKind)> {
-    use screens::DisplayKind;
-    Some(match kind {
-        ObjectKind::Laptop | ObjectKind::Monitor => (Surface::Screen, DisplayKind::Desktop),
-        ObjectKind::Phone => (Surface::PhoneScreen, DisplayKind::Phone),
-        ObjectKind::Display => (Surface::Television, DisplayKind::Television),
-        _ => return None,
-    })
-}
-
-impl ScreenChange {
-    fn sample(
-        scene: &IndoorManifest,
-        obj: &super::super::layout::IndoorObject,
-        assembly: &Assembly,
-        fraction: f32,
-    ) -> Option<Self> {
-        let (surface, kind) = display(obj.kind)?;
-        let mut rng = stream(obj.seed, u64::from_le_bytes(*b"PageTurn"));
-        if rng.random::<f32>() >= fraction {
-            return None;
-        }
-        let ((_, label), _) = assembly
-            .parts
-            .iter()
-            .find(|((s, _), g)| *s == surface && !g.indices.is_empty())?;
-        let stock = scene.material_seed();
-        let slot = materials::finish_slot(surface, label)
-            .filter(|&s| scene.program.is_some() && materials::registered_finish(surface, s));
-        let initial_content_seed =
-            slot.map_or(stock, |s| variants::content_seed(stock, surface, s));
-        (!screens::parameters_for(initial_content_seed, kind).dormant).then(|| Self {
-            object_id: obj.id,
-            at: rng.random_range(0.16..0.85),
-            initial_content_seed,
-            next_page_seed: rng.random(),
-        })
-    }
-}
-
 impl AppearanceTimeline {
     pub fn is_empty(&self) -> bool {
         self.lights.is_empty() && self.screens.is_empty()
@@ -214,9 +168,7 @@ impl AppearanceTimeline {
         }
         for (obj, assembly) in scene.objects.iter().zip(&geometry.objects) {
             if policy.screen_change_fraction > 0. {
-                if let Some(change) =
-                    ScreenChange::sample(scene, obj, assembly, policy.screen_change_fraction)
-                {
+                if let Some(change) = ScreenChange::sample(scene, obj, assembly, policy) {
                     timeline.screens.push(change);
                 }
             }

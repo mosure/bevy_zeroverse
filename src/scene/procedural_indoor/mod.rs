@@ -248,7 +248,8 @@ pub(crate) fn retire_rejected_capture(world: &mut World, seed: u64) -> Result<()
 }
 
 #[derive(Resource)]
-struct IndoorEnvironment {
+pub(crate) struct IndoorEnvironment {
+    pub(crate) daylight_highlight_gamma: f32,
     map: EnvironmentMapLight,
     ev100: f32,
     has_gi: bool,
@@ -591,6 +592,7 @@ fn regenerate(
         map: material_set.environment.clone(),
         has_gi: prepared.probes.is_some(),
         ev100: manifest.ev100(),
+        daylight_highlight_gamma: manifest.daylight_highlight_gamma(args.indoor_quality),
     });
     let root = commands
         .spawn((

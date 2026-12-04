@@ -13,6 +13,7 @@ mod ground;
 mod legacy;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tree_well;
 use edge::Edging;
 use ground::Ground;
 
@@ -130,6 +131,8 @@ impl Garden {
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if version < VERSION {
         legacy::build(a, o, version);
+    } else if let Some(well) = tree_well::TreeWell::for_object(o, version) {
+        well.build(a);
     } else {
         Garden::sample(o).build(a, o, version);
     }

@@ -190,7 +190,7 @@ pub(in crate::scene::procedural_indoor) fn fits_portable_bindings(scene: &BakeSc
             (base + separate) as u64
         })
         .sum::<u64>()
-        + scene.sky_field.0.len() as u64;
+        + scene.sky_field.texels.len() as u64;
     let limit = wgpu::Limits::default().max_storage_buffer_binding_size;
     fits_records::<DenseTriangle>(scene.triangles.len() as u64, limit)
         && fits_records::<TransportNode>(scene.gpu_transport().nodes.len() as u64, limit)
@@ -236,7 +236,7 @@ pub(in crate::scene::procedural_indoor) fn try_prepare(
     // below naturally follow them; isotropic rooms need no extra records.
     let mut texels: Vec<_> = scene
         .sky_field
-        .0
+        .texels
         .iter()
         .map(|v| v.extend(1.).to_array())
         .collect();
@@ -299,14 +299,7 @@ pub(in crate::scene::procedural_indoor) fn try_prepare(
             ],
             sun_direction: scene.sun_direction.extend(0.0).to_array(),
             sun: scene.sun.extend(0.0).to_array(),
-            sky: scene
-                .sky
-                .extend(if scene.sky_field.0.is_empty() {
-                    0.
-                } else {
-                    super::super::sky::SIZE as f32
-                })
-                .to_array(),
+            sky: scene.sky.extend(scene.sky_field.size as f32).to_array(),
             rotation: scene.world_rotation.to_array(),
         },
         triangles,

@@ -71,13 +71,14 @@ impl IndoorManifest {
         &mut self,
         roof: CourtyardRoof,
         stations: usize,
+        probability: f64,
         structure: &PlacementStructure,
     ) -> usize {
         if self.generator_version < garden::INTRODUCED {
             return 0;
         }
         let mut r = stream(self.seed, u64::from_le_bytes(*b"YardCafe"));
-        if !r.random_bool(0.52) {
+        if !r.random_bool(probability) {
             return 0;
         }
         let product = r.random::<u64>();

@@ -128,6 +128,43 @@ impl Schematic {
         }
         // Draw perimeter as separate edges so openings can overwrite it cleanly.
         for i in 0..floor.len() {
+            if let Some((e, frontage)) = scene
+                .envelope
+                .as_ref()
+                .and_then(|e| e.open_frontage(i).map(|f| (e, f)))
+            {
+                let half_span = floor[i].distance(floor[(i + 1) % floor.len()]) * 0.5;
+                let tf = e.wall_transform(i);
+                let segment = |lo, hi, y| {
+                    vec![
+                        tf.transform_point(Vec3::new(lo, y, 0.)),
+                        tf.transform_point(Vec3::new(hi, y, 0.)),
+                    ]
+                };
+                let mut x = -half_span;
+                for bay in &frontage.bays_m {
+                    add(
+                        "Masonry pier".into(),
+                        None,
+                        FootprintKind::Wall,
+                        segment(x, bay.x, 0.),
+                    );
+                    add(
+                        "Courtyard parapet".into(),
+                        None,
+                        FootprintKind::Parapet,
+                        segment(bay.x, bay.y, frontage.sill_m),
+                    );
+                    x = bay.y;
+                }
+                add(
+                    "Masonry pier".into(),
+                    None,
+                    FootprintKind::Wall,
+                    segment(x, half_span, 0.),
+                );
+                continue;
+            }
             add(
                 "Envelope".into(),
                 None,
@@ -221,6 +258,9 @@ impl Schematic {
                             | ObjectKind::CeilingFan
                             | ObjectKind::StringLights
                             | ObjectKind::FireDetector
+                            | ObjectKind::SecurityCamera
+                            | ObjectKind::WirelessAccessPoint
+                            | ObjectKind::CeilingMicrophoneArray
                     )
             })
             .collect();

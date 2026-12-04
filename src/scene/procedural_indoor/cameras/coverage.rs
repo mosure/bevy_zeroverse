@@ -408,6 +408,24 @@ impl Coverage {
                 }
                 continue;
             }
+            if o.kind == super::super::layout::ObjectKind::PlantingBed {
+                if let Some(well) = super::super::plants::bed::tree_well::TreeWell::for_object(
+                    o,
+                    scene.generator_version,
+                ) {
+                    let tf = o.transform();
+                    for (center, half) in well.sight_boxes() {
+                        colliders.push(Collider {
+                            triangle: None,
+                            center: tf.transform_point(center),
+                            half,
+                            inverse: tf.rotation.inverse(),
+                            label: o.kind.class_name(),
+                        });
+                    }
+                    continue;
+                }
+            }
             if o.kind == super::super::layout::ObjectKind::MusicStand
                 && scene.generator_version
                     >= super::super::objects::public::music::FITTED_DESK_VERSION
@@ -722,6 +740,42 @@ fn ray_box(origin: Vec3, direction: Vec3, half: Vec3) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn courtyard_sight_rays_can_pass_beneath_canopies_beside_the_trunk() {
+        use crate::scene::procedural_indoor::{
+            layout::IndoorLayout, plants::bed::tree_well::TreeWell,
+        };
+        for seed in [1, 7, 15, 18] {
+            let s = IndoorManifest::generate_with_humans(
+                seed,
+                IndoorLayout::Courtyard,
+                [0., 0.65, 1.][seed as usize % 3],
+                0,
+                0.,
+            )
+            .unwrap();
+            let (o, well) = s
+                .objects
+                .iter()
+                .find_map(|o| TreeWell::for_object(o, s.generator_version).map(|well| (o, well)))
+                .unwrap();
+            let tree = well.canopy;
+            let y = tree.root.y + tree.height * tree.clear_stem * 0.70;
+            let tf = o.transform();
+            let ray = tf.rotation * Vec3::Z;
+            let limit = 2. * tree.radius + 0.002;
+            let start = |x| tf.transform_point(Vec3::new(x, y, -tree.radius - 0.001));
+            let current = Coverage::new(&s);
+            let hits = |x| current.closest_collider(start(x), ray, limit, false);
+            let (i, _) = hits(0.).expect("the stem is in the ray");
+            assert_eq!(current.colliders[i].label, "plant");
+            assert!(
+                hits(0.62 * tree.radius).is_none(),
+                "seed {seed}: blocked air under crown"
+            );
+        }
+    }
+
     #[test]
     fn music_stand_sight_uses_the_mast_and_the_actual_stocked_desk() {
         use crate::scene::procedural_indoor::{

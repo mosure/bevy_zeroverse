@@ -5,6 +5,12 @@ use image::{Rgb, RgbImage};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
+fn report_dir() -> PathBuf {
+    std::env::var_os("ZEROVERSE_SEATING_REPORT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("out/seating_space/current"))
+}
+
 fn cases() -> Vec<(&'static str, ObjectKind, u32, Vec3)> {
     use ObjectKind::{Chair, Sofa};
     vec![
@@ -56,7 +62,7 @@ fn structural_signature(o: &IndoorObject) -> String {
     };
     let mut active = serde_json::Map::new();
     for &key in keys {
-        if (key == "left_return" && p["chaise"] != true)
+        if (key == "left_return" && (p["chaise"] != true || p["double_return"] == true))
             || (key == "arm_support" && p["armrests"] != true)
             || (key == "headrest_style" && p["headrest"] != true)
             || (matches!(key, "spoke_count" | "casters")
@@ -76,6 +82,27 @@ fn structural_signature(o: &IndoorObject) -> String {
             );
         }
     }
+    if let Some(t) = p.get("tailoring") {
+        if let Some(recliner) = t.get("recliner_trim") {
+            for key in ["back", "split_footrest", "powered_control", "control_left"] {
+                active.insert(key.into(), recliner[key].clone());
+            }
+        } else {
+            if p["back_modules"].as_u64().is_some_and(|n| n > 1) {
+                active.insert("back_layout".into(), t["back_layout"].clone());
+            }
+            if p["seat_style"] != 2 {
+                active.insert("welt".into(), t["welt"].clone());
+            }
+            if let Some(end) = t.get("return_end") {
+                active.insert("return_end".into(), end.clone());
+                active.insert("double_return".into(), p["double_return"].clone());
+                if p["double_return"] == true && (end == "open" || end == "corner_back") {
+                    active.remove("arm_style");
+                }
+            }
+        }
+    }
     Value::Object(active).to_string()
 }
 
@@ -86,7 +113,7 @@ fn seating_population_qualification() {
         layout::{IndoorLayout, IndoorManifest},
         validation,
     };
-    let dir = PathBuf::from("out/seating_space/current");
+    let dir = report_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let mut rooms = Vec::new();
     for seed in 0..64 {
@@ -121,10 +148,7 @@ fn seating_population_qualification() {
 #[test]
 #[ignore = "bounded CPU mesh audit and local seating contact sheets"]
 fn seating_space_qualification() {
-    let dir = PathBuf::from(
-        std::env::var("ZEROVERSE_SEATING_REPORT")
-            .unwrap_or_else(|_| "out/seating_space/current".into()),
-    );
+    let dir = report_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let mut groups = Vec::new();
     let n = 240;

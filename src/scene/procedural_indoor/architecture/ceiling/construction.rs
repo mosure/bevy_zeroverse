@@ -2,6 +2,7 @@
 mod duct;
 mod grid;
 mod panels;
+mod pipe;
 mod recesses;
 mod register;
 mod services;
@@ -213,6 +214,7 @@ fn build_internal(
             rung_pitch_m,
             rise,
         } => services::tray(service_mesh, &f, cables, rung_pitch_m, rise),
+        CeilingShape::UtilityPipe(stock) => pipe::build(service_mesh, scene, &f, stock),
         CeilingShape::Truss {
             web,
             chord_radius_m,

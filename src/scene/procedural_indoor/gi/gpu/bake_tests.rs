@@ -135,7 +135,7 @@ fn gpu_bakes_sky_unlit_and_locally_lit_geometry() {
         assert!((*rgb - Vec3::splat(expected)).abs().max_element() < 0.015);
     }
 
-    let room = IndoorManifest::generate_with_humans(
+    let mut room = IndoorManifest::generate_with_humans(
         73161,
         crate::scene::procedural_indoor::layout::IndoorLayout::Cafe,
         0.65,
@@ -143,33 +143,47 @@ fn gpu_bakes_sky_unlit_and_locally_lit_geometry() {
         0.,
     )
     .unwrap();
-    scene.sky_field = crate::scene::procedural_indoor::sky::bake(&room)
+    // The same broken-cloud weather uses the archived and detailed grid sizes.
+    use crate::scene::procedural_indoor::sky::SkyDistribution;
+    room.program
+        .as_mut()
         .unwrap()
-        .field;
-    // The CPU and GPU rotate their Fibonacci rays with different PRNGs.
-    // Integrate to convergence before comparing the uploaded directional map.
-    let rays_per_probe = 16_384;
-    let actual = bake_lobes(&mut app, &scene, rays_per_probe);
-    let cpu = scene
-        .bake(
-            BakeSettings {
-                spacing: 4.,
-                rays_per_probe,
-                diffuse_bounces: 1,
-                ..default()
-            },
-            17,
-        )
-        .image();
-    let expected = cpu.data.unwrap();
-    assert_eq!(expected.len(), actual.len() * 8);
-    for (rgb, pixel) in actual.into_iter().zip(expected.as_chunks::<8>().0) {
-        for (i, v) in rgb.to_array().into_iter().enumerate() {
-            let reference = half::f16::from_le_bytes([pixel[2 * i], pixel[2 * i + 1]]).to_f32();
-            assert!(
-                (v - reference).abs() <= 0.003 * reference.max(1.),
-                "directional sky GPU {v}, CPU {reference}"
-            );
+        .domain
+        .as_mut()
+        .unwrap()
+        .photometry
+        .sky_distribution = Some(SkyDistribution::sample(1, 0.9545951));
+    for (version, side) in [(416, 64), (417, 128)] {
+        room.generator_version = version;
+        scene.sky_field = crate::scene::procedural_indoor::sky::bake(&room)
+            .unwrap()
+            .field;
+        assert_eq!(scene.sky_field.size, side);
+        // The CPU and GPU rotate their Fibonacci rays with different PRNGs.
+        // Integrate to convergence before comparing the uploaded directional map.
+        let rays_per_probe = 16_384;
+        let actual = bake_lobes(&mut app, &scene, rays_per_probe);
+        let cpu = scene
+            .bake(
+                BakeSettings {
+                    spacing: 4.,
+                    rays_per_probe,
+                    diffuse_bounces: 1,
+                    ..default()
+                },
+                17,
+            )
+            .image();
+        let expected = cpu.data.unwrap();
+        assert_eq!(expected.len(), actual.len() * 8);
+        for (rgb, pixel) in actual.into_iter().zip(expected.as_chunks::<8>().0) {
+            for (i, v) in rgb.to_array().into_iter().enumerate() {
+                let reference = half::f16::from_le_bytes([pixel[2 * i], pixel[2 * i + 1]]).to_f32();
+                assert!(
+                    (v - reference).abs() <= 0.003 * reference.max(1.),
+                    "directional sky GPU {v}, CPU {reference}"
+                );
+            }
         }
     }
     // The same anisotropic sky reaches every probe in empty space. At a low

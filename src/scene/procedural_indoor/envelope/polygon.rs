@@ -317,6 +317,29 @@ pub fn line_intervals(poly: &[Vec2], axis: usize, coordinate: f32) -> Vec<(f32, 
         .collect()
 }
 
+/// Longest unoccupied interval in the extent. Obstacles must be sorted by start.
+pub(crate) fn widest_clear_span(extent: Vec2, sorted_obstacles: &[Vec2]) -> Vec2 {
+    let mut start = extent.x;
+    let mut best = Vec2::splat(start);
+    for &obstacle in sorted_obstacles {
+        if obstacle.x >= extent.y {
+            break;
+        }
+        if obstacle.y <= start {
+            continue;
+        }
+        if obstacle.x - start > best.y - best.x {
+            best = Vec2::new(start, obstacle.x);
+        }
+        start = start.max(obstacle.y);
+    }
+    if extent.y - start > best.y - best.x {
+        Vec2::new(start, extent.y)
+    } else {
+        best
+    }
+}
+
 pub fn validate(poly: &[Vec2]) -> Result<(), String> {
     if poly.len() < 3 || poly.len() > 32 || !poly.iter().all(|p| p.is_finite()) || area(poly) < 4. {
         return Err("invalid envelope footprint".into());

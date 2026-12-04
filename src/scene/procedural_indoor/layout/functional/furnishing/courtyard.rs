@@ -2,10 +2,12 @@
 //! and outdoor seats fit around that walk and the individual column bases.
 use super::*;
 mod dining;
+mod planting_plan;
 use crate::scene::procedural_indoor::{
     envelope::courtyard::CourtyardRoof, objects::services::bench, plants,
 };
 pub(in crate::scene::procedural_indoor::layout::functional) use dining::seating_valid;
+use planting_plan::PlantingPlan;
 
 pub(in crate::scene::procedural_indoor::layout::functional) fn routes(
     s: &IndoorManifest,
@@ -52,6 +54,7 @@ impl IndoorManifest {
         let structure = PlacementStructure::new();
         let half = self.room_size.xz() * 0.5;
         let opening = roof.max - roof.min;
+        let landscape = PlantingPlan::for_room(self.seed, self.generator_version);
         let center = (roof.min + roof.max) * 0.5;
         let stations = (self.density * 3.2 + rng.random_range(1.3..3.4)).round() as usize;
         self.assembly_diagnostics.programs.push(ProgramAssembly {
@@ -78,45 +81,18 @@ impl IndoorManifest {
         let groups = (rng.random_range(1.4..2.7) + self.density * 1.8).round() as usize;
         let first = self.objects.len();
         let mut planted = Vec::new();
-        let mut bed_rng = stream(self.seed, u64::from_le_bytes(*b"YardLand"));
-        if bed_rng.random_bool(0.78) {
-            let size = Vec3::new(
-                bed_rng.random_range(2.15..3.80),
-                bed_rng.random_range(1.30..2.95),
-                bed_rng.random_range(1.08..1.85),
-            );
-            let species = collection[bed_rng.random_range(0..collection.len())];
-            let variant = planting.bed_variant(species, self.generator_version);
-            for _ in 0..8 {
-                let at = center
-                    + opening
-                        * Vec2::new(
-                            bed_rng.random_range(-0.32..0.32),
-                            bed_rng.random_range(-0.38..0.20),
-                        );
-                let proposal = FloorProposal {
-                    kind: ObjectKind::PlantingBed,
-                    position: Vec3::new(at.x, 0., at.y),
-                    size,
-                    yaw: bed_rng.random_range(-PI..PI),
-                };
-                if let Some(id) =
-                    self.public_fit_with_structure(0, proposal, &mut bed_rng, &structure, |o| {
-                        o.variant = variant;
-                        let (lo, hi) = o.bounds();
-                        lo.xz().cmpge(roof.min).all() && hi.xz().cmple(roof.max).all()
-                    })
-                {
-                    planted.push(self.objects[id].position.xz());
-                    self.assembly_diagnostics.programs[0].required[0] = ObjectKind::PlantingBed;
-                    break;
-                }
-            }
+        if let Some(id) = landscape.fit_bed(self, roof, planting, &structure) {
+            planted.push(self.objects[id].position.xz());
+            self.assembly_diagnostics.programs[0].required[0] = ObjectKind::PlantingBed;
         }
         // Trade a group of nursery containers for the island's planted crowns.
-        for _ in planted.len()..groups {
+        for group_index in planted.len()..groups {
             let group = center
-                + opening * Vec2::new(rng.random_range(-0.37..0.37), rng.random_range(-0.40..0.40));
+                + opening
+                    * landscape.site(
+                        Vec2::new(rng.random_range(-0.37..0.37), rng.random_range(-0.40..0.40)),
+                        group_index,
+                    );
             let count = rng.random_range(1..=3);
             let mut anchor = None;
             for i in 0..count {
@@ -139,9 +115,12 @@ impl IndoorManifest {
                         None => {
                             center
                                 + opening
-                                    * Vec2::new(
-                                        rng.random_range(-0.46..0.46),
-                                        rng.random_range(-0.46..0.46),
+                                    * landscape.site(
+                                        Vec2::new(
+                                            rng.random_range(-0.46..0.46),
+                                            rng.random_range(-0.46..0.46),
+                                        ),
+                                        group_index,
                                     )
                         }
                     };
@@ -194,7 +173,8 @@ impl IndoorManifest {
             }
         }
         let eased = |r: &mut ChaCha8Rng| r.random_range(0.12..0.88);
-        let dining_seats = self.courtyard_dining(roof, stations, &structure);
+        let dining_seats =
+            self.courtyard_dining(roof, stations, landscape.dining_probability(), &structure);
         for _ in dining_seats..stations {
             let size = Vec3::new(
                 rng.random_range(1.08..2.58),
@@ -209,7 +189,12 @@ impl IndoorManifest {
                 let low = side % 2 == 0;
                 let edge = if low { roof.min[axis] } else { roof.max[axis] };
                 let wall = if low { -half[axis] } else { half[axis] };
-                pos[axis] = edge + (wall - edge) * rng.random_range(0.40..0.72);
+                pos[axis] = if (wall - edge).abs() < 1.5 {
+                    // A seat facing the garden needs more depth than a short eave.
+                    edge - (wall - edge).signum() * rng.random_range(0.32..0.86)
+                } else {
+                    edge + (wall - edge) * rng.random_range(0.40..0.72)
+                };
                 pos[other] = roof.min[other] + opening[other] * eased(&mut rng);
                 let focus = planted
                     .iter()
