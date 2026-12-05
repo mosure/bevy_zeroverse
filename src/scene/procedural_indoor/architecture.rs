@@ -375,6 +375,10 @@ pub(crate) fn fixture_obstacles(scene: &IndoorManifest) -> impl Iterator<Item = 
     })
 }
 
+/// A generated PBR spotlight with Bevy's radial range and cone falloff.
+#[derive(Component)]
+pub(crate) struct IndoorSpotlight;
+
 pub fn spawn_lights(
     scene: &IndoorManifest,
     quality: super::IndoorQuality,
@@ -384,9 +388,11 @@ pub fn spawn_lights(
     let positions = fixture_positions(scene);
     for (i, p, c, lumens) in powered_ceiling_fixtures(scene, &positions) {
         let (inner, outer) = fixtures::beam_angles(scene, i, p);
-        let intensity = spot_intensity_for_lumens(lumens, inner, outer);
+        let mut intensity = spot_intensity_for_lumens(lumens, inner, outer);
+        let dimmer = super::motion::LightSource::Ceiling(i).bind_light(scene, &mut intensity);
         let mut entity = commands.spawn((
             Name::new(format!("indoor_luminaire_{i}")),
+            IndoorSpotlight,
             SpotLight {
                 color: source_color(scene, c),
                 // Bevy divides spot intensity by 4π before applying a squared
@@ -413,8 +419,8 @@ pub fn spawn_lights(
             ),
             ChildOf(root),
         ));
-        if let Some(curve) = super::motion::LightSource::Ceiling(i).dimmer(scene) {
-            entity.insert(super::motion::DimmedLight::new(curve, intensity));
+        if let Some(dimmer) = dimmer {
+            entity.insert(dimmer);
         }
     }
     let direction = sun_direction(scene);
@@ -462,11 +468,13 @@ pub fn spawn_lights(
         let rest = Transform::from_translation(
             crate::scene::procedural_indoor::objects::standing_lamp::emitter(lamp),
         );
+        let mut intensity = power.lumens;
+        let dimmer = super::motion::LightSource::Object(lamp.id).bind_light(scene, &mut intensity);
         let mut entity = commands.spawn((
             Name::new(format!("indoor_floor_lamp_{}", lamp.id)),
             PointLight {
                 color: source_color(scene, power.color),
-                intensity: power.lumens,
+                intensity,
                 range: 5.0,
                 radius: 0.035,
                 shadow_maps_enabled: quality.shadows(),
@@ -477,10 +485,10 @@ pub fn spawn_lights(
             rest,
             ChildOf(root),
         ));
-        if let Some(curve) = super::motion::LightSource::Object(lamp.id).dimmer(scene) {
-            entity.insert(super::motion::DimmedLight::new(curve, power.lumens));
+        if let Some(dimmer) = dimmer {
+            entity.insert(dimmer);
         }
-        if let Some(motion) = super::motion::AnimatedLight::for_object(scene, lamp.id, rest) {
+        if let Some(motion) = super::motion::CarriedTransform::for_object(scene, lamp.id, rest) {
             entity.insert(motion);
         }
     }
@@ -490,13 +498,15 @@ pub fn spawn_lights(
             continue;
         }
         let rest = Transform::from_translation(beam.position).looking_to(beam.direction, Vec3::Z);
-        let intensity = spot_intensity_for_lumens(power.lumens, beam.inner, beam.outer);
+        let mut intensity = spot_intensity_for_lumens(power.lumens, beam.inner, beam.outer);
+        let dimmer = super::motion::LightSource::Object(lamp.id).bind_light(scene, &mut intensity);
         let mut entity = commands.spawn((
             Name::new(if lamp.kind == ObjectKind::ExtractionHood {
                 format!("indoor_extraction_hood_{}", lamp.id)
             } else {
                 format!("indoor_desk_lamp_{}", lamp.id)
             }),
+            IndoorSpotlight,
             SpotLight {
                 color: source_color(scene, power.color),
                 intensity,
@@ -519,10 +529,10 @@ pub fn spawn_lights(
             rest,
             ChildOf(root),
         ));
-        if let Some(curve) = super::motion::LightSource::Object(lamp.id).dimmer(scene) {
-            entity.insert(super::motion::DimmedLight::new(curve, intensity));
+        if let Some(dimmer) = dimmer {
+            entity.insert(dimmer);
         }
-        if let Some(motion) = super::motion::AnimatedLight::for_object(scene, lamp.id, rest) {
+        if let Some(motion) = super::motion::CarriedTransform::for_object(scene, lamp.id, rest) {
             entity.insert(motion);
         }
     }
@@ -535,6 +545,7 @@ pub fn spawn_lights(
         if let Some([inner, outer]) = light.cone {
             commands.spawn((
                 name,
+                IndoorSpotlight,
                 SpotLight {
                     color: light.color,
                     intensity,

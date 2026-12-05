@@ -24,13 +24,52 @@ pub(super) fn append(
     faces: &[i64],
     head: impl Fn(usize) -> bool,
     rotation: Quat,
+    head_transform: Mat4,
     g: &mut Geometry,
 ) {
     let inv_rotation = rotation.inverse();
+    let head_scale = head_transform.x_axis.truncate().length();
+    let fibres = groom
+        .loose_fibres
+        .as_ref()
+        .map(|f| (f, head_transform.inverse()));
+    let scale = if groom.program.scale_with_head {
+        head_scale
+    } else {
+        1.
+    };
     // Tessellate only head quads intersecting the hairline. Phong interpolation
     // removes the polygonal silhouette without altering the underlying Anny mesh.
-    const MAX_STEPS: usize = 3;
-    let steps = if style.coiled() { MAX_STEPS } else { 2 };
+    let curls = groom
+        .program
+        .coil_groups
+        .filter(|_| style.coiled())
+        .map(|cut| super::coils::groups::Field::fit(groom, cut, rest, faces, &head));
+    // Remove subpixel slivers at the clipped edge of the diced curls. Squared
+    // area scales with the fourth power of length. The absolute floor also
+    // protects render meshes at unusually small user-supplied head scales.
+    let min_area_squared = if curls.is_some() {
+        (1e-16 * head_scale.powi(4)).max(1e-18)
+    } else {
+        1e-18
+    };
+    const MAX_STEPS: usize = 4;
+    let steps = if curls.is_some() {
+        MAX_STEPS
+    } else if style.coiled() {
+        3
+    } else {
+        2
+    };
+    let axis = if fibres.is_some() {
+        0
+    } else {
+        groom.periodic_axis()
+    };
+    let first_vertex = g.positions.len();
+    let first_index = g.indices.len();
+    let scalp_chart = groom.coverage.is_some() || groom.clipper.is_some();
+    let period = fibres.map_or_else(|| groom.uv_period(), |(f, _)| f.period());
     let mut samples =
         bevy::platform::collections::HashMap::<(usize, usize, usize), Vertex>::default();
     let mut grid = Vec::with_capacity((steps + 1) * (steps + 1));
@@ -48,6 +87,7 @@ pub(super) fn append(
         }) {
             continue;
         }
+        let rest_normals = indices.map(|i| inv_rotation * normals[i]);
         grid.clear();
         for y in 0..=steps {
             for x in 0..=steps {
@@ -67,34 +107,53 @@ pub(super) fn append(
                     let n = interpolate(normals).normalize_or(Vec3::Y);
                     let correction: Vec3 = indices
                         .iter()
+                        .zip(rest_normals)
                         .zip(w)
-                        .map(|(&i, w)| {
-                            let rn = inv_rotation * normals[i];
-                            -rn * (p - rest[i]).dot(rn) * w * 0.75
-                        })
+                        .map(|((&i, rn), w)| -rn * (p - rest[i]).dot(rn) * w * 0.75)
                         .sum();
                     p += correction;
-                    let outer = outer + rotation * correction;
+                    // The shared scalp cage is already posed. Convert its remaining
+                    // rest-space offsets with the same head scale used by the locks.
+                    let outer = outer + rotation * (correction * scale);
                     let (height, field, uv) = groom.sample(p);
-                    let rn = inv_rotation * n;
-                    let tangent = rn.any_orthonormal_vector();
-                    let bitangent = rn.cross(tangent);
-                    let derivative = |d| {
-                        (groom.sample(p + d * 0.0002).0 - groom.sample(p - d * 0.0002).0) / 0.0004
+                    let (height, normal) = if let Some(curls) = &curls {
+                        let t = (field / 0.021).clamp(0., 1.);
+                        (height + t * t * (3. - 2. * t) * curls.height(p), n)
+                    } else if groom.gathered() || scalp_chart {
+                        (height, n)
+                    } else {
+                        let rn = inv_rotation * n;
+                        let tangent = rn.any_orthonormal_vector();
+                        let bitangent = rn.cross(tangent);
+                        let derivative = |d| {
+                            (groom.sample(p + d * 0.0002).0 - groom.sample(p - d * 0.0002).0)
+                                / 0.0004
+                        };
+                        (
+                            height,
+                            rotation
+                                * (rn
+                                    - tangent * derivative(tangent)
+                                    - bitangent * derivative(bitangent))
+                                .normalize_or(rn),
+                        )
                     };
-                    let normal = rotation
-                        * (rn - tangent * derivative(tangent) - bitangent * derivative(bitangent))
-                            .normalize_or(rn);
+                    // The rendered skin is two flat triangles per Anny quad.
+                    let inner = if groom.program.scalp_cut.is_some() || groom.coverage.is_some() {
+                        skin_point(posed, indices, u, v) - n * (0.00035 * scale)
+                    } else {
+                        outer + n * (0.0004 * scale)
+                    };
+                    let mut surface = outer + n * (height * scale);
+                    if scalp_chart && field < 0.012 {
+                        surface = inner.lerp(surface, super::cut::smooth(field / 0.012));
+                    }
+                    let uv = fibres.map_or(uv, |(f, inverse)| {
+                        f.crown(inverse.transform_point3(surface))
+                    });
                     Vertex {
-                        p: outer + n * height,
-                        // The rendered skin is two flat triangles per Anny quad.
-                        // Extend each rim just through that surface, including
-                        // on nonplanar quads where the Phong cage lifts away.
-                        inner: if groom.program.scalp_cut.is_some() {
-                            skin_point(posed, indices, u, v) - n * 0.00035
-                        } else {
-                            outer + n * 0.0004
-                        },
+                        p: surface,
+                        inner,
                         n: normal,
                         uv,
                         field,
@@ -116,17 +175,18 @@ pub(super) fn append(
                 let i = y * (steps + 1) + x;
                 let cells = [i, i + 1, i + steps + 2, i + steps + 1];
                 let mut quad = cells.map(|i| grid[i]);
-                let period = groom.uv_period();
-                let min = quad.iter().map(|v| v.uv.y).fold(f32::INFINITY, f32::min);
-                let max = quad
-                    .iter()
-                    .map(|v| v.uv.y)
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let seam = max - min > period * 0.5;
+                let seam = !scalp_chart && curls.is_none() && {
+                    let (min, max) = quad
+                        .iter()
+                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+                            (lo.min(v.uv[axis]), hi.max(v.uv[axis]))
+                        });
+                    max - min > period * 0.5
+                };
                 if seam {
                     for vertex in &mut quad {
-                        if vertex.uv.y < 0.0 {
-                            vertex.uv.y += period;
+                        if vertex.uv[axis] < 0.0 {
+                            vertex.uv[axis] += period;
                         }
                     }
                 }
@@ -134,7 +194,7 @@ pub(super) fn append(
                 if quad.iter().all(|v| v.field >= 0.) && !touches_part {
                     let indices: [u32; 4] = std::array::from_fn(|k| {
                         let cell = cells[k];
-                        let wrap = usize::from(seam && grid[cell].uv.y < 0.);
+                        let wrap = usize::from(seam && grid[cell].uv[axis] < 0.);
                         let id = &mut emitted[cell][wrap];
                         if *id == u32::MAX {
                             *id = emit_vertex(quad[k], g);
@@ -145,18 +205,49 @@ pub(super) fn append(
                         if (quad[b].p - quad[a].p)
                             .cross(quad[c].p - quad[a].p)
                             .length_squared()
-                            > 1e-18
+                            > min_area_squared
                         {
                             g.indices.extend([indices[a], indices[b], indices[c]]);
                         }
                     }
                 } else {
                     for tri in [[0, 1, 2], [0, 2, 3]] {
-                        cut_triangle(tri.map(|i| quad[i]), touches_part, g);
+                        cut_triangle(
+                            tri.map(|i| quad[i]),
+                            touches_part,
+                            scalp_chart,
+                            min_area_squared,
+                            g,
+                        );
                     }
                 }
             }
         }
+    }
+    // A tuft's outer fibres scatter light across neighbouring turns. Keep the
+    // silhouette, while letting the fibre atlas supply the finer normal detail.
+    let tuft_normal = if curls.is_some() {
+        groom
+            .program
+            .coil_profile
+            .map_or(0.60, |c| 0.45 + 0.25 * c.definition)
+    } else {
+        1.
+    };
+    if scalp_chart {
+        super::strands::shade_normals(g, first_vertex, first_index, |skin, shell, uv| {
+            let p = super::ScalpCoverage::point(uv);
+            let density = groom.coverage.map_or(1., |c| c.density(c.distance(p)));
+            let guard = groom.clipper.map_or(1., |t| t.guard(p));
+            skin.lerp(shell, tuft_normal * density * guard)
+                .normalize_or(skin)
+        });
+    } else if curls.is_some() {
+        super::strands::shade_normals(g, first_vertex, first_index, |skin, shell, _| {
+            skin.lerp(shell, tuft_normal).normalize_or(skin)
+        });
+    } else if groom.gathered() {
+        super::strands::recompute_normals(g, first_vertex, first_index);
     }
 }
 
@@ -212,7 +303,7 @@ impl Edge {
             Self::Bank(side) => side * v.bank.x - v.bank.y,
         }
     }
-    fn crossing(self, a: Vertex, b: Vertex) -> Vertex {
+    fn crossing(self, a: Vertex, b: Vertex, projected: bool) -> Vertex {
         let da = self.distance(a);
         let t = da / (da - self.distance(b));
         let mut c = Vertex {
@@ -227,9 +318,14 @@ impl Edge {
             Self::Hairline => c.field = 0.,
             Self::Bank(side) => c.bank.x = side * c.bank.y,
         }
+        if projected {
+            // Interpolating the heights on either side can leave a visible shelf
+            // at the cut. Let the fibres emerge from beneath the actual skin triangle.
+            c.p = c.inner;
+        }
         c
     }
-    fn clip(self, poly: &[Vertex]) -> Vec<Vertex> {
+    fn clip(self, poly: &[Vertex], projected: bool) -> Vec<Vertex> {
         let mut out = Vec::with_capacity(poly.len() + 1);
         for (i, &a) in poly.iter().enumerate() {
             let b = poly[(i + 1) % poly.len()];
@@ -239,14 +335,20 @@ impl Edge {
                 out.push(a);
             }
             if da * db < 0. {
-                out.push(self.crossing(a, b));
+                out.push(self.crossing(a, b, projected));
             }
         }
         out
     }
 }
 
-fn cut_triangle(tri: [Vertex; 3], part: bool, g: &mut Geometry) {
+fn cut_triangle(
+    tri: [Vertex; 3],
+    part: bool,
+    projected: bool,
+    min_area_squared: f32,
+    g: &mut Geometry,
+) {
     if tri.iter().all(|v| v.field < 0.) {
         return;
     }
@@ -254,25 +356,36 @@ fn cut_triangle(tri: [Vertex; 3], part: bool, g: &mut Geometry) {
     let face = if tri.iter().all(|v| v.field >= 0.) {
         &tri[..]
     } else {
-        clipped = Edge::Hairline.clip(&tri);
+        clipped = Edge::Hairline.clip(&tri, projected);
         &clipped[..]
     };
     if part && intersects_part(face) {
         for side in [-1., 1.] {
             let edge = Edge::Bank(side);
-            let bank = edge.clip(face);
-            emit_cut(&bank, Some(edge), g);
+            let bank = edge.clip(face, projected);
+            emit_cut(&bank, Some(edge), projected, min_area_squared, g);
         }
     } else {
-        emit_cut(face, None, g);
+        emit_cut(face, None, projected, min_area_squared, g);
     }
 }
 
-fn emit_cut(face: &[Vertex], part: Option<Edge>, g: &mut Geometry) {
+fn emit_cut(
+    face: &[Vertex],
+    part: Option<Edge>,
+    projected: bool,
+    min_area_squared: f32,
+    g: &mut Geometry,
+) {
     if face.len() < 3 {
         return;
     }
-    append_face(face, g);
+    append_face(face, min_area_squared, g);
+    // The cropped edge already terminates beneath the skin. The other
+    // cuts need side walls where their lifted silhouette is visible.
+    if projected {
+        return;
+    }
     for (i, &a) in face.iter().enumerate() {
         let b = face[(i + 1) % face.len()];
         let bank = part.is_some_and(|cut| {
@@ -295,21 +408,21 @@ fn emit_cut(face: &[Vertex], part: Option<Edge>, g: &mut Geometry) {
             ]);
             for tri in [[0, 1, 2], [0, 2, 3]] {
                 let [p, q, r] = tri.map(|j| points[j]);
-                if (q - p).cross(r - p).length_squared() > 1e-18 {
+                if (q - p).cross(r - p).length_squared() > min_area_squared {
                     g.indices.extend(tri.map(|j| base + j as u32));
                 }
             }
         }
     }
 }
-fn append_face(vertices: &[Vertex], g: &mut Geometry) {
+fn append_face(vertices: &[Vertex], min_area_squared: f32, g: &mut Geometry) {
     let base = g.positions.len() as u32;
     for &v in vertices {
         emit_vertex(v, g);
     }
     for i in 1..vertices.len().saturating_sub(1) {
         let [a, b, c] = [vertices[0].p, vertices[i].p, vertices[i + 1].p];
-        if (b - a).cross(c - a).length_squared() > 1e-18 {
+        if (b - a).cross(c - a).length_squared() > min_area_squared {
             g.indices
                 .extend([base, base + i as u32, base + i as u32 + 1]);
         }

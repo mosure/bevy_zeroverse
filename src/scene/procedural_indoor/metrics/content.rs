@@ -7,7 +7,7 @@ use super::super::{
     metrics_sort::NumericCollector,
     objects::{equipment, seating},
 };
-use bevy::math::Vec3Swizzles;
+use bevy::math::{Vec2, Vec3Swizzles};
 use std::{collections::BTreeMap, io};
 
 mod drinkware;
@@ -540,6 +540,91 @@ fn record_equipment(
     categories: &mut Categories,
     numeric: &mut NumericCollector,
 ) -> io::Result<()> {
+    if matches!(
+        o.kind,
+        ObjectKind::SecurityCamera | ObjectKind::WirelessAccessPoint
+    ) {
+        let stock = equipment::ceiling_device::Stock::sample(o.kind, o.seed);
+        category(
+            categories,
+            "ceiling_device_form",
+            format!("{:?}", stock.form),
+        );
+        if o.kind == ObjectKind::SecurityCamera {
+            numeric.push(
+                "security_camera_down_tilt_degrees",
+                stock.pitch_rad.to_degrees().into(),
+            )?;
+        }
+    }
+    if o.kind == ObjectKind::ConferenceCamera {
+        let head = equipment::conferencing::Head::fit(o);
+        category(
+            categories,
+            "conference_camera_head",
+            format!("{:?}", head.form),
+        );
+        category(
+            categories,
+            "conference_camera_mount",
+            if o.variant == equipment::conferencing::WALL {
+                "wall"
+            } else {
+                "display"
+            },
+        );
+        numeric.push(
+            "conference_camera_pan_degrees",
+            head.pan_rad.to_degrees().into(),
+        )?;
+        numeric.push(
+            "conference_camera_down_tilt_degrees",
+            head.tilt_down_rad.to_degrees().into(),
+        )?;
+    }
+    if matches!(
+        o.kind,
+        ObjectKind::TableMicrophoneArray | ObjectKind::CeilingMicrophoneArray
+    ) {
+        let array = equipment::conferencing::Array::fit(o);
+        category(
+            categories,
+            "microphone_array_form",
+            format!("{:?}", array.form),
+        );
+        category(
+            categories,
+            "microphone_array_mount",
+            if o.kind == ObjectKind::TableMicrophoneArray {
+                "table"
+            } else {
+                "ceiling"
+            },
+        );
+        category(
+            categories,
+            "microphone_array_grille",
+            format!("{:?}-{}", array.facing, array.grille_slot),
+        );
+        numeric.push("microphone_array_width_m", o.size.x.into())?;
+    }
+    if o.kind == ObjectKind::VideoBar {
+        let p = equipment::video_bar::Program::fit(o);
+        category(categories, "video_bar_shell", format!("{:?}", p.shell));
+        category(categories, "video_bar_optics", format!("{:?}", p.optics));
+        category(
+            categories,
+            "video_bar_mount",
+            if o.variant & equipment::video_bar::ABOVE_DISPLAY != 0 {
+                "above"
+            } else {
+                "below"
+            },
+        );
+        category(categories, "video_bar_grille", format!("{:?}", p.facing));
+        numeric.push("video_bar_width_m", o.size.x.into())?;
+        numeric.push("video_bar_pitch_degrees", p.pitch_rad.to_degrees().into())?;
+    }
     if o.kind == ObjectKind::Speaker {
         let p = super::super::objects::accessories::speaker::parameters(o);
         category(categories, "speaker_mount", format!("{:?}", p.mount.kind));
@@ -857,6 +942,12 @@ fn record_equipment(
             category(categories, "noticeboard_facing", format!("{facing:?}"));
             let notes = equipment::pinups::placements_at(o, &p, scene.generator_version);
             numeric.push("noticeboard_note_count", notes.len() as f64)?;
+            if scene.generator_version >= materials::paper::notices::VERSION {
+                for note in &notes {
+                    let form = materials::paper::notices::Posting::for_sheet(note);
+                    category(categories, "noticeboard_posting", format!("{form:?}"));
+                }
+            }
             let inset = o.size.x.min(o.size.y) * p.board_frame_fraction;
             let field_area = (o.size.x - 2. * inset) * (o.size.y - 2. * inset);
             let posted_area: f32 = notes.iter().map(|n| n.size.element_product()).sum();
@@ -960,6 +1051,84 @@ pub(super) fn record_object(
     numeric: &mut NumericCollector,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use super::super::objects::desktop::tower;
+    if let Some(table) = super::super::objects::tables::classroom_table(o) {
+        category(
+            categories,
+            "classroom_table_band",
+            format!("{:?}", table.band),
+        );
+        numeric.push(
+            "classroom_table_short_edge_fraction",
+            table.short_edge_fraction.into(),
+        )?;
+        numeric.push("classroom_table_width_m", o.size.x.into())?;
+        numeric.push("classroom_table_height_m", o.size.y.into())?;
+    }
+    if o.kind == ObjectKind::Workbench {
+        let p = super::super::objects::public::workbench::Bench::sample(o);
+        category(categories, "workbench_surface", format!("{:?}", p.surface));
+        numeric.push("workbench_height_m", o.size.y.into())?;
+        numeric.push("workbench_clear_deck_depth_m", p.deck(o).height().into())?;
+        if let Some(v) = p.vise {
+            numeric.push("workbench_vise_opening_m", v.opening_m.into())?;
+            numeric.push("workbench_bore_pitch_m", p.bore_pitch_m.into())?;
+        }
+    }
+    if o.kind == ObjectKind::ArtistEasel {
+        use super::super::objects::public::easel::{Canvas, Easel};
+        let p = Easel::sample(o);
+        category(categories, "easel_frame", format!("{:?}", p.stand));
+        category(categories, "easel_canvas_stage", format!("{:?}", p.canvas));
+        category(
+            categories,
+            "easel_subject",
+            if o.interaction_target.is_some() {
+                "still_life"
+            } else {
+                "independent"
+            },
+        );
+        numeric.push("easel_lean_degrees", f64::from(p.lean_radians.to_degrees()))?;
+        if p.canvas != Canvas::Empty {
+            numeric.push("easel_canvas_width_m", f64::from(p.canvas_width_m))?;
+            numeric.push("easel_canvas_height_m", f64::from(p.canvas_height_m))?;
+        }
+    }
+    if o.kind == ObjectKind::ReceptionDesk {
+        let p = super::super::objects::public::reception::Counter::sample(o);
+        numeric.push("reception_worktop_height_m", p.worktop_m.into())?;
+        numeric.push("reception_transaction_height_m", o.size.y.into())?;
+        numeric.push(
+            "reception_signing_wing_width_m",
+            p.signing_wing_m.abs().into(),
+        )?;
+        category(categories, "reception_fascia", format!("{:?}", p.fascia));
+    }
+    if o.kind == ObjectKind::LibraryStack {
+        use super::super::objects::storage::library_stack;
+        let p = library_stack::Stack::sample(o);
+        numeric.push(
+            "library_stack_browsing_depth_m",
+            library_stack::browsing_depth_m(o).into(),
+        )?;
+        numeric.push("library_stack_bays", p.bays as f64)?;
+        numeric.push("library_stack_levels", p.levels as f64)?;
+        numeric.push("library_stack_fill_target", p.fill.into())?;
+        category(categories, "library_stack_frame", format!("{:?}", p.frame));
+        let featured = p.featured_books(o, scene.generator_version);
+        numeric.push("library_stack_face_out_titles", featured.len() as f64)?;
+        for book in featured {
+            category(
+                categories,
+                "library_display_rest",
+                format!("{:?}", book.rest),
+            );
+            numeric.push(
+                "library_display_recline_degrees",
+                book.recline_rad.to_degrees().into(),
+            )?;
+        }
+    }
     if o.kind == ObjectKind::Bookcase {
         let p = super::super::objects::storage::bookcase::parameters_at(o, scene.generator_version);
         let (rear, front) = p.deck_limits(o.size.z);
@@ -978,25 +1147,60 @@ pub(super) fn record_object(
             numeric.push("bookshelf_deck_bearing_m", f64::from(rack.bearing_m))?;
         }
     }
-    if o.kind == ObjectKind::Sofa && scene.generator_version >= seating::pillows::INTRODUCED {
-        let p = seating::parameters(o);
-        let throws = seating::pillows::metadata(o, &p, &seating::module_widths_for(o, &p));
-        numeric.push("sofa_throw_count", throws.len() as f64)?;
-        for item in throws {
+    if (o.kind == ObjectKind::Sofa && scene.generator_version >= seating::pillows::INTRODUCED)
+        || (o.kind == ObjectKind::Chair
+            && o.variant == 8
+            && scene.generator_version >= seating::tailoring::INTRODUCED)
+    {
+        let p = seating::parameters_at(o, scene.generator_version);
+        if let Some(t) = &p.tailoring {
             category(
                 categories,
-                "sofa_throw_support",
-                if item.propped {
-                    "seat_and_back"
-                } else {
-                    "seat"
-                },
+                "upholstery_cover_recipe",
+                format!("{:?}/{:?}", p.upholstery, t.case_cover),
             );
-            category(categories, "sofa_throw_edge", item.edge_name());
-            numeric.push("sofa_throw_width_m", f64::from(item.width_m()))?;
-            if item.propped {
-                if let Some(d) = item.back_gap_m {
-                    numeric.push("propped_sofa_throw_back_gap_m", f64::from(d))?;
+            if let Some(end) = t.return_end {
+                category(categories, "sectional_return_end", format!("{end:?}"));
+            }
+            if let Some(trim) = &t.recliner_trim {
+                category(categories, "recliner_back", format!("{:?}", trim.back));
+                category(
+                    categories,
+                    "recliner_footrest",
+                    if trim.split_footrest {
+                        "split"
+                    } else {
+                        "single"
+                    },
+                );
+                numeric.push("recliner_seat_depth_m", f64::from(trim.seat_depth_m))?;
+            } else {
+                category(
+                    categories,
+                    "upholstery_back_layout",
+                    format!("{:?}", t.back_layout),
+                );
+            }
+        }
+        if o.kind == ObjectKind::Sofa {
+            let throws = seating::pillows::metadata(o, &p, &seating::module_widths_for(o, &p));
+            numeric.push("sofa_throw_count", throws.len() as f64)?;
+            for item in throws {
+                category(
+                    categories,
+                    "sofa_throw_support",
+                    if item.propped {
+                        "seat_and_back"
+                    } else {
+                        "seat"
+                    },
+                );
+                category(categories, "sofa_throw_edge", item.edge_name());
+                numeric.push("sofa_throw_width_m", f64::from(item.width_m()))?;
+                if item.propped {
+                    if let Some(d) = item.back_gap_m {
+                        numeric.push("propped_sofa_throw_back_gap_m", f64::from(d))?;
+                    }
                 }
             }
         }
@@ -1141,7 +1345,8 @@ pub(super) fn record_object(
         )?;
     }
     if o.kind == ObjectKind::Chair && o.variant >= 10 {
-        let chair = super::super::objects::chairs::TeachingSeat::sample(o);
+        let chair =
+            super::super::objects::chairs::TeachingSeat::sample_at(o, scene.generator_version);
         category(categories, "teaching_seat_family", chair.family);
         numeric.push("teaching_seat_depth_m", chair.seat_depth as f64)?;
         if let Some(tablet) = chair.tablet {
@@ -1446,6 +1651,25 @@ pub(super) fn record_object(
             numeric.push("writing_length_m", p.length as f64)?;
             numeric.push("writing_radius_m", p.radius as f64)?;
         }
+        ObjectKind::Sculpture => {
+            let p =
+                super::super::objects::public::sculpture::parameters_at(o, scene.generator_version);
+            category(categories, "sculpture_form", p.form);
+            category(
+                categories,
+                "sculpture_body_material",
+                format!("{:?}", p.surface),
+            );
+            if let Some(c) = p.carving {
+                numeric.push("carving_through_bores", c.apertures.len() as f64)?;
+                numeric.push("carving_body_height_m", c.height_m.into())?;
+                numeric.push("carving_mount_yaw_rad", c.mount_yaw_radians.into())?;
+                category(categories, "carving_axis", format!("{:?}", c.axis));
+                for eye in &c.apertures {
+                    numeric.push("carving_bore_span_m", c.bore_span_m(eye).into())?;
+                }
+            }
+        }
         ObjectKind::ExhibitPlinth => {
             let p = super::super::objects::public::casework::plinth::parameters(o);
             category(categories, "plinth_structure", p.structure);
@@ -1631,6 +1855,13 @@ pub(super) fn record_object(
         }
         ObjectKind::Mug | ObjectKind::CoffeeCup => {
             drinkware::cup(o, scene.generator_version, categories, numeric)?
+        }
+        ObjectKind::DrinkingGlass => drinkware::glass(o, categories, numeric)?,
+        ObjectKind::TableNapkin => {
+            let p = super::super::clutter::napkin::Napkin::for_object(o);
+            category(categories, "table_napkin_fold", format!("{:?}", p.fold));
+            category(categories, "table_napkin_weave", format!("{:?}", p.weave));
+            numeric.push("table_napkin_height_m", f64::from(o.size.y))?;
         }
         ObjectKind::SodaCan => drinkware::can(o, categories, numeric)?,
         ObjectKind::WaterBottle => drinkware::bottle(o, categories, numeric)?,
@@ -1976,7 +2207,7 @@ pub(super) fn record_object(
         }
     }
     if o.kind == ObjectKind::Phone {
-        let p = super::super::clutter::tabletop::phone::parameters(o);
+        let p = super::super::clutter::tabletop::phone::parameters_at(o, scene.generator_version);
         category(categories, "phone_case", p.case);
         category(categories, "phone_shell", format!("{:?}", p.shell));
         category(categories, "phone_face_up", p.face_up);
@@ -2006,25 +2237,53 @@ pub(super) fn record_object(
             )?;
             numeric.push("phone_screen_width_m", p.screen_span.x as f64)?;
             numeric.push("phone_screen_length_m", p.screen_span.y as f64)?;
-        } else {
+        } else if let Some(camera) = &p.rear {
             category(
                 categories,
                 "phone_flash_location",
-                match p.rear_flash {
+                match camera.rear_flash {
                     Some(f) if f.on_island => "island",
                     Some(_) => "back_cover",
                     None => "absent",
                 },
             );
-            category(categories, "phone_glazed_camera_island", p.glazed_island);
-            category(categories, "phone_camera_layout", p.camera_layout);
-            category(categories, "phone_lens_count", p.lens_count);
+            category(
+                categories,
+                "phone_camera_layout",
+                u8::from(camera.camera_layout),
+            );
+            category(categories, "phone_lens_count", camera.lens_count);
             category(categories, "phone_back", format!("{:?}", p.back));
-            numeric.push("phone_lens_radius_m", p.lens_radius as f64)?;
-            for radius in &p.lens_radii[..p.lens_count] {
+            numeric.push("phone_lens_radius_m", camera.lens_radius as f64)?;
+            for radius in &camera.lens_radii[..camera.lens_count] {
                 numeric.push("phone_individual_lens_radius_m", f64::from(*radius))?;
             }
-            numeric.push("phone_camera_island_width_m", p.island_span.x as f64)?;
+            if camera.has_island() {
+                category(
+                    categories,
+                    "phone_glazed_camera_island",
+                    camera.glazed_island,
+                );
+                numeric.push("phone_camera_island_width_m", camera.island_span.x as f64)?;
+            }
+            let centroid = camera.lens_centers[..camera.lens_count]
+                .iter()
+                .copied()
+                .sum::<Vec2>()
+                / camera.lens_count as f32;
+            numeric.push(
+                "phone_rear_optics_x_fraction",
+                (centroid.x / p.span.x) as f64,
+            )?;
+            numeric.push(
+                "phone_rear_optics_z_fraction",
+                (centroid.y / p.span.y) as f64,
+            )?;
+            category(
+                categories,
+                "phone_folded_telephoto_window",
+                camera.folded_window.is_some(),
+            );
         }
     }
     if o.kind == ObjectKind::Whiteboard {
@@ -2135,6 +2394,65 @@ pub(super) fn record_object(
 mod tests {
     use super::*;
     #[test]
+    fn handset_metrics_count_installed_optics_at_the_manifest_version() {
+        use super::super::super::{clutter::tabletop::phone, objects::audit};
+        let directory = tempfile::tempdir().unwrap();
+        let mut scene = IndoorManifest::generate_with_humans(
+            0,
+            super::super::IndoorLayout::Conference,
+            0.65,
+            0,
+            0.,
+        )
+        .unwrap();
+        for version in [phone::REAR_MODULE_VERSION - 1, phone::REAR_MODULE_VERSION] {
+            scene.generator_version = version;
+            let mut categories = Categories::new();
+            let mut numeric = NumericCollector::new(directory.path()).unwrap();
+            let mut centers = Vec::new();
+            let mut islands = 0;
+            let mut lenses = 0;
+            let mut folded = 0;
+            for seed in 0..256 {
+                let o = audit::fixture(ObjectKind::Phone, seed);
+                record_object(&scene, &o, &mut categories, &mut numeric).unwrap();
+                let p = phone::parameters_at(&o, version);
+                if let Some(c) = p.rear {
+                    let x = c.lens_centers[..c.lens_count]
+                        .iter()
+                        .map(|at| at.x)
+                        .sum::<f32>()
+                        / c.lens_count as f32;
+                    centers.push(f64::from(x / p.span.x));
+                    islands += usize::from(c.has_island());
+                    lenses += c.lens_count;
+                    folded += usize::from(c.folded_window.is_some());
+                }
+            }
+            let stats = numeric.finish().unwrap();
+            assert_eq!(stats["phone_rear_optics_x_fraction"].count, centers.len());
+            assert!(
+                (stats["phone_rear_optics_x_fraction"].mean
+                    - centers.iter().sum::<f64>() / centers.len() as f64)
+                    .abs()
+                    < 1e-9
+            );
+            assert_eq!(stats["phone_camera_island_width_m"].count, islands);
+            assert_eq!(stats["phone_individual_lens_radius_m"].count, lenses);
+            assert_eq!(
+                categories["phone_folded_telephoto_window"]
+                    .get("true")
+                    .copied()
+                    .unwrap_or_default(),
+                folded
+            );
+            assert_eq!(
+                islands < centers.len() && folded > 0,
+                version >= phone::REAR_MODULE_VERSION
+            );
+        }
+    }
+    #[test]
     fn bookcase_metrics_follow_installed_bays_and_versioned_supports() {
         use super::super::super::objects::{audit, storage::bookcase};
         let directory = tempfile::tempdir().unwrap();
@@ -2206,7 +2524,7 @@ mod tests {
             let sofas = 16;
             for seed in 0..sofas {
                 let o = audit::fixture(ObjectKind::Sofa, seed);
-                let p = seating::parameters(&o);
+                let p = seating::parameters_at(&o, version);
                 installed +=
                     seating::pillows::metadata(&o, &p, &seating::module_widths_for(&o, &p)).len();
                 record_object(&scene, &o, &mut categories, &mut numeric).unwrap();
@@ -2461,6 +2779,18 @@ mod tests {
         let p = presentation::projection::parameters(&screen);
         let notes = equipment::pinups::placements(&notices);
         assert_eq!(values["noticeboard_note_count"].mean, notes.len() as f64);
+        let mut expected = BTreeMap::new();
+        for note in &notes {
+            let form = materials::paper::notices::Posting::for_sheet(note);
+            *expected.entry(format!("{form:?}")).or_default() += 1;
+        }
+        assert_eq!(
+            categories
+                .get("noticeboard_posting")
+                .cloned()
+                .unwrap_or_default(),
+            expected
+        );
         let facing = equipment::board_section::Facing::for_board(&notices, scene.generator_version);
         assert_eq!(categories["noticeboard_facing"][&format!("{facing:?}")], 1);
         let frame = equipment::board_section::parameters(&notices).frame_surface;

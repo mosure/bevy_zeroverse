@@ -34,6 +34,12 @@ Occupied rooms load the embedded AnnyBody reference on first use. Existing nativ
 installations may point `BEVY_ASSET_ROOT` at a project containing a custom
 `assets/burn_human/fullbody_default` metadata and tensor pair.
 
+Set `GenConfig::temporal_clip` before `CaptureSpec::from_gen` to capture a
+seeded chronological clip at each `next_sample()`. The same schedule applies
+to explicit WGPU and CUDA IPC requests and archive generation. See
+[seeded temporal clips](multiview_cameras.md#seeded-temporal-clips) for the
+config and the exposure metadata contract.
+
 One persistent capture worker automatically prepares one future GPU sample
 while the consumer trains. Requests and results are bounded; retained samples
 belong to the consumer. `sample_seed(seed)` drains any queued lookahead before
@@ -90,13 +96,17 @@ This transport currently supports native procedural indoor scenes. Use the
 CPU archive API for O-voxel export, filesystem datasets and browser capture.
 
 If your model enables Burn fusion, enable `gpu_tensor_fusion` for its allocation
-bridge. With published `burn_human_inference 0.2.0`, combining Burn fusion with
-`human_motion` fails to compile in the upstream tensor-primitive conversion.
-Cargo unifies features across the dependency graph: enabling `burn/fusion` in
-the training crate also triggers this restriction. Motion inference requires an
-unfused Burn configuration until the upstream bridge supports fusion. Both
-WGPU and CUDA capture support fusion with static people, and motion without
-fusion. Static human geometry does not load the motion models.
+bridge. Both WGPU and CUDA capture support static people and fast procedural
+motion in this configuration. To animate people, pass
+`--human-motion '{"engine":"procedural"}'` to the generator or set
+`GenConfig::human_motion` to the same JSON string. The procedural engine ships
+with the core crate and runs without model weights.
+
+The optional Cargo feature `human_motion` enables learned ARDY motion. It
+requires an unfused Burn build because the tensor handoff in
+`burn_human_inference 0.2.0` accepts an unfused primitive. Cargo unifies features
+across dependencies, so a training crate that enables `burn/fusion` must run
+learned motion in a separately built, unfused renderer process.
 
 Run the matched 512x512, three-view benchmark (full quality in both paths):
 

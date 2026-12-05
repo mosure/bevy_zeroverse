@@ -15,7 +15,7 @@ pub(crate) fn installed_variant(standard: u32) -> u32 {
 }
 impl OutletFace {
     pub(crate) fn from_variant(v: u32) -> Option<Self> {
-        match v.checked_sub(MODULAR)? {
+        match super::wall::plate::base(v).checked_sub(MODULAR)? {
             0 => Some(Self::Polarized),
             1 => Some(Self::RoundWell),
             2 => Some(Self::ThreePin),

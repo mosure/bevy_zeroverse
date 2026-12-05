@@ -1,5 +1,11 @@
 //! Publish complete interactive irradiance volumes without delaying room display.
-use super::{gi, IndoorEnvironment, IndoorGenerationStatus};
+use super::{gi, materials, preparation::wait, IndoorEnvironment, IndoorGenerationStatus};
+use crate::{
+    app::BevyZeroverseConfig,
+    io::image_copy::CapturePipelineReadiness,
+    sample::{CaptureBlocker, CaptureProgress, CaptureReadiness, SamplerState},
+    scene::ZeroverseSceneType,
+};
 use bevy::{
     prelude::*,
     tasks::{Task, TaskPool, TaskPoolBuilder},
@@ -45,6 +51,40 @@ pub(super) struct PendingLighting {
     pub task: Task<gi::ProbeData>,
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct LightingCapture<'w> {
+    args: Res<'w, BevyZeroverseConfig>,
+    sampler: Option<Res<'w, SamplerState>>,
+    capture: Option<Res<'w, CaptureProgress>>,
+    readiness: Option<Res<'w, CaptureReadiness>>,
+    pipelines: Option<Res<'w, CapturePipelineReadiness>>,
+    materials: Option<Res<'w, materials::gpu::Requests>>,
+}
+
+impl LightingCapture<'_> {
+    fn wait_policy(&self, root: Entity, settled: bool) -> wait::WaitPolicy {
+        // Until the current root's uploads and compute jobs are ready, advancing
+        // the render app can make progress independently of the CPU bake.
+        let cpu_only = settled
+            && self
+                .readiness
+                .as_ref()
+                .is_some_and(|r| r.blocker == Some(CaptureBlocker::Lighting))
+            && self
+                .pipelines
+                .as_ref()
+                .is_some_and(|p| p.ready_for_scene(root))
+            && self.materials.as_ref().is_none_or(|m| m.ready());
+        wait::WaitPolicy::for_capture(
+            &self.args,
+            self.sampler.as_deref(),
+            self.capture.as_deref(),
+            self.args.scene_type == ZeroverseSceneType::ProceduralIndoor,
+            cpu_only,
+        )
+    }
+}
+
 pub(super) fn finish(
     mut commands: Commands,
     job: Option<ResMut<PendingLighting>>,
@@ -52,6 +92,7 @@ pub(super) fn finish(
     mut images: ResMut<Assets<Image>>,
     mut generation: ResMut<IndoorGenerationStatus>,
     environment: Option<ResMut<IndoorEnvironment>>,
+    capture: LightingCapture,
 ) {
     let Some(mut job) = job else {
         return;
@@ -61,7 +102,8 @@ pub(super) fn finish(
         commands.remove_resource::<PendingLighting>();
         return;
     }
-    let Some(data) = bevy::tasks::block_on(bevy::tasks::poll_once(&mut job.task)) else {
+    let policy = capture.wait_policy(job.root, !job.is_added() && !generation.pending);
+    let Some(data) = wait::poll_current(policy, &mut job.task) else {
         return;
     };
     commands.spawn((
@@ -127,6 +169,55 @@ pub(super) fn finish_gpu(
 mod tests {
     use super::*;
     use crate::scene::ZeroverseScene;
+
+    #[test]
+    fn cpu_lighting_wait_requires_the_current_resident_root_and_a_waiting_capture() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        fn may_wait(world: &mut World, root: Entity, settled: bool) -> bool {
+            world
+                .run_system_once(move |capture: LightingCapture| {
+                    capture.wait_policy(root, settled).enabled()
+                })
+                .unwrap()
+        }
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let previous = world.spawn_empty().id();
+        world.insert_resource(BevyZeroverseConfig {
+            scene_type: ZeroverseSceneType::ProceduralIndoor,
+            headless: true,
+            image_copiers: true,
+            editor: false,
+            ..default()
+        });
+        world.insert_resource(SamplerState {
+            enabled: true,
+            ..default()
+        });
+        world.init_resource::<CaptureProgress>();
+        world.insert_resource(CaptureReadiness {
+            blocker: Some(CaptureBlocker::Lighting),
+            ..default()
+        });
+        let pipelines = CapturePipelineReadiness::default();
+        world.insert_resource(pipelines.clone());
+        for (resident, ready) in [(previous, true), (root, false)] {
+            pipelines.set_resident_scene(Some(resident), ready);
+            assert!(!may_wait(&mut world, root, true));
+        }
+        pipelines.set_resident_scene(Some(root), true);
+        assert_eq!(
+            may_wait(&mut world, root, true),
+            cfg!(feature = "multi_threaded")
+        );
+        assert!(!may_wait(&mut world, root, false));
+        world.resource_mut::<CaptureReadiness>().blocker = Some(CaptureBlocker::Motion);
+        assert!(!may_wait(&mut world, root, true));
+        world.resource_mut::<CaptureReadiness>().blocker = Some(CaptureBlocker::Lighting);
+        world.resource_mut::<BevyZeroverseConfig>().editor = true;
+        assert!(!may_wait(&mut world, root, true));
+    }
 
     fn fixture(ready: bool) -> (App, Entity, Transform) {
         let mut app = App::new();

@@ -15,6 +15,8 @@ const MOTION_KINDS: &[MotionKind] = &[
     MotionKind::Prop,
     MotionKind::Cart,
     MotionKind::TeachingBoard,
+    MotionKind::WindowSash,
+    MotionKind::WasherSpin,
 ];
 
 fn policy() -> IndoorMotionConfig {
@@ -52,8 +54,13 @@ fn policy_is_explicit_bounded_and_roundtrips_through_config() {
         r#"{"unrecognized":true}"#,
         r#"{"fan_fraction":-0.1}"#,
         r#"{"desk_fan_fraction":1.01}"#,
+        r#"{"washer_spin_fraction":1.01}"#,
+        r#"{"washer_spin_turns":[4,3]}"#,
+        r#"{"washer_spin_turns":[-1,12]}"#,
+        r#"{"washer_spin_turns":[0,121]}"#,
         r#"{"projection_screen_fraction":1.01}"#,
         r#"{"teaching_board_fraction":1.01}"#,
+        r#"{"window_sash_fraction":-0.01}"#,
         r#"{"operation_return_fraction":-0.1}"#,
         r#"{"max_mechanisms":129}"#,
         r#"{"prop_fraction":1.1}"#,
@@ -65,6 +72,7 @@ fn policy_is_explicit_bounded_and_roundtrips_through_config() {
         r#"{"prop_lift_m":0.46}"#,
         r#"{"prop_pickup_fraction":1.01}"#,
         r#"{"screen_change_fraction":-0.1}"#,
+        r#"{"screen_followup_fraction":1.01}"#,
         r#"{"light_change_fraction":1.1}"#,
         r#"{"fan_turns":[8,2]}"#,
         r#"{"fan_turns":[0,121]}"#,
@@ -78,10 +86,13 @@ fn policy_is_explicit_bounded_and_roundtrips_through_config() {
     assert!(archived.appearance.is_empty());
     assert_eq!(archived.policy.prop_pickup_fraction, 0.);
     assert_eq!(archived.policy.screen_change_fraction, 0.);
+    assert_eq!(archived.policy.screen_followup_fraction, 0.);
     assert_eq!(archived.policy.light_change_fraction, 0.);
     assert_eq!(archived.policy.desk_fan_fraction, 0.);
+    assert_eq!(archived.policy.washer_spin_fraction, 0.);
     assert_eq!(archived.policy.projection_screen_fraction, 0.);
     assert_eq!(archived.policy.teaching_board_fraction, 0.);
+    assert_eq!(archived.policy.window_sash_fraction, 0.);
     assert_eq!(archived.policy.operation_return_fraction, 0.);
     let mut c = decoded;
     c.ovoxel_mode = crate::app::OvoxelMode::CpuAsync;
@@ -124,6 +135,8 @@ fn fractions_select_nested_seeded_sets_and_zero_policy_has_no_mechanisms() {
         MotionKind::Appliance,
         MotionKind::Prop,
         MotionKind::Cart,
+        MotionKind::WindowSash,
+        MotionKind::WasherSpin,
     ];
     for kind in kinds {
         let mut previous = std::collections::BTreeSet::new();
@@ -134,6 +147,8 @@ fn fractions_select_nested_seeded_sets_and_zero_policy_has_no_mechanisms() {
                     door_fraction: fraction,
                     cabinet_fraction: fraction,
                     covering_fraction: fraction,
+                    window_sash_fraction: fraction,
+                    washer_spin_fraction: fraction,
                     fan_fraction: fraction,
                     appliance_fraction: fraction,
                     prop_fraction: fraction,
@@ -298,6 +313,54 @@ fn disabled_builds_preserve_parts_and_have_no_motion_work() {
 }
 
 #[test]
+fn enabled_defaults_produce_visible_chair_strokes_in_furnished_rooms() {
+    let policy = IndoorMotionConfig::parse("{}").unwrap();
+    let mut active_rooms = 0;
+    let mut pronounced = 0;
+    for (seed, layout, density) in [
+        (84001, IndoorLayout::Conference, 0.65),
+        (84003, IndoorLayout::Coworking, 0.4),
+        (84005, IndoorLayout::Cafeteria, 0.85),
+        (84007, IndoorLayout::OpenOffice, 0.65),
+    ] {
+        let mut scene =
+            IndoorManifest::generate_with_humans(seed, layout, density, 3, 0.3).unwrap();
+        scene.indoor_motion = Some(IndoorMotionReport::new(policy.clone()));
+        super::super::humans::activity::select(&mut scene, &[], None);
+        let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&scene));
+        prepare(&mut scene, &mut geometry);
+        let moving = scene
+            .indoor_motion
+            .as_ref()
+            .unwrap()
+            .mechanisms
+            .iter()
+            .filter(|m| m.rejection.is_none());
+        assert!(moving.clone().count() <= policy.max_mechanisms);
+        let mut visible = 0;
+        for chair in moving.filter(|m| m.kind == MotionKind::Chair) {
+            assert_eq!(
+                scene
+                    .humans
+                    .iter()
+                    .find(|p| p.chair == chair.object_id)
+                    .map(|p| p.id),
+                chair.rider_id
+            );
+            if chair.translation_m.length() > 0.4 && chair.angle_radians.abs().to_degrees() > 30. {
+                visible += 1;
+            }
+        }
+        active_rooms += usize::from(visible > 0);
+        pronounced += visible;
+    }
+    assert!(
+        active_rooms >= 3 && pronounced >= 10,
+        "{pronounced} substantial chair strokes in {active_rooms} rooms"
+    );
+}
+
+#[test]
 fn rooms_admit_motion_and_export_shared_navigation_reservations() {
     let mut counts = [0; MOTION_KINDS.len()];
     let mut reasons = std::collections::BTreeMap::new();
@@ -309,6 +372,7 @@ fn rooms_admit_motion_and_export_shared_navigation_reservations() {
         };
         let mut scene = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.).unwrap();
         scene.indoor_motion = Some(IndoorMotionReport::new(policy()));
+        super::super::humans::activity::select(&mut scene, &[], None);
         let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&scene));
         prepare(&mut scene, &mut geometry);
         let report = scene.indoor_motion.as_ref().unwrap();
@@ -338,7 +402,7 @@ fn rooms_admit_motion_and_export_shared_navigation_reservations() {
 }
 
 #[test]
-fn occupied_chairs_remain_static_and_populated_camera_scenes_keep_motion() {
+fn occupied_chairs_require_a_carrier_and_populated_camera_scenes_keep_motion() {
     let mut accepted = 0;
     let mut total = 0;
     let start = std::time::Instant::now();
@@ -346,6 +410,7 @@ fn occupied_chairs_remain_static_and_populated_camera_scenes_keep_motion() {
         let mut scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 3, 0.25).unwrap();
         scene.indoor_motion = Some(IndoorMotionReport::new(policy()));
+        super::super::humans::activity::select(&mut scene, &[], None);
         let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&scene));
         prepare(&mut scene, &mut geometry);
         for m in &scene.indoor_motion.as_ref().unwrap().mechanisms {
@@ -353,7 +418,14 @@ fn occupied_chairs_remain_static_and_populated_camera_scenes_keep_motion() {
             if m.rejection.is_none() {
                 accepted += 1;
                 if m.kind == MotionKind::Chair {
-                    assert!(!scene.humans.iter().any(|p| p.chair == m.object_id));
+                    assert_eq!(
+                        scene
+                            .humans
+                            .iter()
+                            .find(|p| p.chair == m.object_id)
+                            .map(|p| p.id),
+                        m.rider_id
+                    );
                 }
             }
         }

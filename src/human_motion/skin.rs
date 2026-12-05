@@ -42,13 +42,17 @@ impl SkinVertices {
         self.indices = vec![[joint; 4]; self.positions.len()];
         self.weights = vec![[1.0, 0.0, 0.0, 0.0]; self.positions.len()];
     }
-    fn attach_groom(&mut self, head: usize, torso: usize, head_y: f32, person: &IndoorHuman) {
+    fn attach_groom(&mut self, head: usize, torso: usize, groom_weights: &[u8]) {
+        if groom_weights.is_empty() {
+            self.attach_to_joint(head);
+            return;
+        }
+        assert_eq!(groom_weights.len(), self.positions.len());
         self.indices = vec![[head as u16, torso as u16, 0, 0]; self.positions.len()];
-        self.weights = self
-            .positions
+        self.weights = groom_weights
             .iter()
-            .map(|p| {
-                let t = humans::hair::torso_weight(person.hairstyle, head_y - p.y, person.stature);
+            .map(|&w| {
+                let t = f32::from(w) / 255.;
                 [1. - t, t, 0., 0.]
             })
             .collect();
@@ -183,6 +187,7 @@ pub struct PreparedActor {
     pub inverse_bind: Vec<Mat4>,
     pub frames: Vec<MotionFrame>,
     pub clip: MotionClip,
+    pub(super) motion_space: Option<planning::ModelMotionSpace>,
 }
 
 pub fn prepare(
@@ -265,6 +270,19 @@ pub fn prepare(
             .map(|(i, &p)| blend(&matrices, rest.indices[i], rest.weights[i]).transform_point3(p))
             .collect()
     };
+    let world_first = scene.fits_world_before_rig();
+    let mut cameras: Vec<_> = scene
+        .cameras
+        .iter()
+        .filter(|_| !world_first)
+        .map(|c| c.runtime_trajectory())
+        .collect();
+    let mut posture = validation::WalkingPosture::default();
+    let walking_actions = plan
+        .prompt_recipe
+        .as_ref()
+        .filter(|r| r.gait.is_some())
+        .map(|r| r.actions.as_slice());
     for (index, source) in clip.frames.iter().enumerate() {
         let expected = validation::expected_position(&plan, index).with_y(0.0);
         if source.root_translation.with_y(0.0).distance(expected) > 0.75 {
@@ -311,6 +329,9 @@ pub fn prepare(
         let frame_bounds = bounds(&vertices);
         validate(&vertices, frame_bounds).map_err(|e| format!("frame {index}: {e}"))?;
         let joints = rig.joints(&bones);
+        if let Some(actions) = walking_actions {
+            posture.check(actions, index, &joints, person.stature)?;
+        }
         let frame = MotionFrame {
             bones,
             joints,
@@ -342,10 +363,9 @@ pub fn prepare(
             }
         }
         let time = index as f32 / (clip.frames.len() - 1) as f32;
-        if scene
-            .cameras
-            .iter()
-            .any(|c| validation::point_inside(c.transform_at(time).translation, frame_bounds, 0.10))
+        if cameras
+            .iter_mut()
+            .any(|c| validation::point_inside(c.sample(time).translation, frame_bounds, 0.10))
         {
             return Err(format!("frame {index}: camera intersects moving person"));
         }
@@ -432,8 +452,7 @@ pub fn prepare(
                 skin.attach_groom(
                     joint_indices[4],
                     joint_indices[2],
-                    rest.bones[joint_indices[4]].transform_point3(Vec3::ZERO).y,
-                    person,
+                    &assembly.groom_binding.torso_weights,
                 );
             } else if rigid_head {
                 skin.attach_to_joint(joint_indices[4]);
@@ -467,9 +486,17 @@ pub fn prepare(
             .bounds(&frame.bones)
             .ok_or("motion actor has no render vertices")?;
     }
-    if let Some(motion) = &scene.indoor_motion {
-        super::temporal::validate(&frames, &rig, &motion.reservations().collect::<Vec<_>>())?;
-    }
+    let reservations: Vec<_> = scene
+        .indoor_motion
+        .iter()
+        .flat_map(|m| m.reservations())
+        .collect();
+    let motion_space = super::temporal::validate(
+        &frames,
+        &rig,
+        &reservations,
+        world_first.then_some(person.id),
+    )?;
     // RestSkin is the dressed Anny surface, not its collars, hair, eyewear and
     // seam additions. Test the actual render vertices whenever their expanded
     // bounds could touch an obstacle, support or envelope. This runs only during
@@ -547,6 +574,7 @@ pub fn prepare(
         }
     }
     Ok(PreparedActor {
+        motion_space,
         rig: Arc::new(rig),
         plan,
         parts,
@@ -572,6 +600,26 @@ fn bounds(vertices: &[Vec3]) -> (Vec3, Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn motion_bind_hair_is_grounded_with_the_skin_and_independent_of_the_static_pose() {
+        use crate::scene::procedural_indoor::layout::IndoorLayout;
+        let room =
+            IndoorManifest::generate_with_humans(120, IndoorLayout::Hallway, 0.4, 2, 0.8).unwrap();
+        let mut person = room.humans[0].clone();
+        person.hairstyle = 8;
+        let hair = |person: &IndoorHuman| {
+            humans::body::build_rest(person).0.parts[&HumanSurface::Hair]
+                .positions
+                .clone()
+        };
+        let original = hair(&person);
+        assert!(!original.is_empty());
+        assert!(original.iter().all(|p| p[1] < person.stature + 0.20));
+        for joint in &mut person.joints {
+            *joint += Vec3::new(0.1, -0.30, -0.12);
+        }
+        assert_eq!(original, hair(&person));
+    }
     #[test]
     fn constructed_shoes_keep_their_shape_when_the_toes_bend() {
         let person = IndoorManifest::generate_with_humans(12, default(), 0.35, 0, 1.)
@@ -615,56 +663,168 @@ mod tests {
         }
     }
     #[test]
-    fn long_groom_follows_head_turn_without_shoulder_stretch() {
-        let mut person = IndoorManifest::generate_with_humans(
-            31,
-            crate::scene::procedural_indoor::layout::IndoorLayout::Mixed,
-            0.35,
-            0,
-            1.0,
-        )
-        .unwrap()
-        .humans
-        .remove(0);
-        person.hairstyle = 6;
-        person.appearance.as_mut().unwrap().hair_length = 0.11;
-        let (mut assembly, rest) = humans::body::build_rest(&person);
+    fn loose_hair_roots_stay_on_the_shaped_scalp_during_head_motion() {
+        use humans::hair::HairStyle;
+        let mut person = IndoorManifest::generate_with_humans(3010, default(), 0.65, 0, 0.85)
+            .unwrap()
+            .humans
+            .remove(0);
+        for style in [HairStyle::CurlyLong, HairStyle::Locs] {
+            person.set_hairstyle(style);
+            let program = &mut person.appearance.as_mut().unwrap().hair_program;
+            program.drop_m = 0.42;
+            if let Some(cut) = &mut program.loc_cut {
+                cut.length_fraction = 1.;
+            }
+            assert_roots_stay_on_scalp(&person, None);
+        }
+    }
+
+    #[test]
+    fn braided_roots_track_the_fitted_head_at_high_and_low_gathers() {
+        use humans::hair::HairStyle;
+        let mut person = IndoorManifest::generate_with_humans(3011, default(), 0.65, 0, 0.85)
+            .unwrap()
+            .humans
+            .remove(0);
+        for (style, roots) in [(HairStyle::Braid, 1), (HairStyle::TwinBraids, 2)] {
+            person.set_hairstyle(style);
+            for height in [0.06, 0.5, 0.91] {
+                let p = &mut person.appearance.as_mut().unwrap().hair_program;
+                p.tie_height = height;
+                p.drop_m = 0.44;
+                assert_roots_stay_on_scalp(&person, Some(roots));
+            }
+        }
+    }
+
+    fn assert_roots_stay_on_scalp(person: &IndoorHuman, braids: Option<usize>) {
+        let (mut assembly, rest) = humans::body::build_rest(person);
         let body = humans::body::installed().unwrap();
-        let head = body
-            .bone_hierarchy()
-            .0
+        let (labels, _) = body.bone_hierarchy();
+        let index = |name| labels.iter().position(|label| label == name).unwrap();
+        let head = index("head");
+        let torso = index("spine01");
+        let pivot = rest.bones[head].transform_point3(Vec3::ZERO);
+        let g = assembly.parts.remove(&HumanSurface::Hair).unwrap();
+        // Loose-cut UVs continue the crown chart. On plaits and individual
+        // locs, V is metric distance and identifies every buried root ring.
+        let fall = &g.indices[assembly.groom_binding.fall_indices.clone()];
+        let top = fall
             .iter()
-            .position(|n| n == "head")
-            .unwrap();
-        let geometry = assembly.parts.remove(&HumanSurface::Hair).unwrap();
+            .map(|&i| g.positions[i as usize][1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let roots: std::collections::BTreeSet<_> = fall
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| {
+                if braids.is_some() || person.hairstyle == humans::hair::HairStyle::Locs as u8 {
+                    g.uvs[i][1] == 0.
+                } else {
+                    g.positions[i][1] > top - 0.037 * person.stature / 1.75
+                }
+            })
+            .collect();
+        let width = roots
+            .iter()
+            .map(|&i| g.positions[i][0])
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        if let Some(count) = braids {
+            // The fitted mesh duplicates vertices at UV seams and sharp caps.
+            // Each lock has eight distinct perimeter points and its cap centre.
+            let points: std::collections::BTreeSet<_> = roots
+                .iter()
+                .map(|&i| g.positions[i].map(f32::to_bits))
+                .collect();
+            assert_eq!(points.len(), count * 3 * 9, "missing a braided root");
+            if count == 2 {
+                assert!(width.1 - width.0 > 0.045, "twin roots overlap");
+            }
+        } else {
+            assert!(
+                roots.len() >= 60 && width.1 - width.0 > 0.075,
+                "expected roots on both sides of the crown"
+            );
+            if person.hairstyle == humans::hair::HairStyle::Locs as u8 {
+                let min_y = roots
+                    .iter()
+                    .map(|&i| g.positions[i][1])
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    top - min_y > 0.044 * person.stature / 1.75,
+                    "loc roots collapsed to one row"
+                );
+            }
+        }
         let mut skin = SkinVertices {
-            positions: geometry
-                .positions
-                .iter()
-                .copied()
-                .map(Vec3::from_array)
-                .collect(),
-            normals: geometry
-                .normals
-                .iter()
-                .copied()
-                .map(Vec3::from_array)
-                .collect(),
+            positions: g.positions.iter().copied().map(Vec3::from_array).collect(),
+            normals: g.normals.iter().copied().map(Vec3::from_array).collect(),
             tangents: Vec::new(),
             indices: Vec::new(),
             weights: Vec::new(),
         };
-        skin.attach_to_joint(head);
-        let pivot = rest.bones[head].transform_point3(Vec3::ZERO);
-        let turn = Mat4::from_translation(pivot)
-            * Mat4::from_quat(Quat::from_rotation_y(1.2))
-            * Mat4::from_translation(-pivot);
-        // Neighbouring shoulder/neck bones deliberately move somewhere else.
-        let mut matrices = vec![Mat4::from_translation(Vec3::X * 0.4); rest.bones.len()];
-        matrices[head] = turn;
-        let moved = skin.deform(&matrices);
-        for (p, original) in moved.positions.iter().zip(&skin.positions) {
-            assert!(Vec3::from_array(*p).distance(turn.transform_point3(*original)) < 1e-6);
+        skin.attach_groom(head, torso, &assembly.groom_binding.torso_weights);
+        assert!(
+            skin.weights.iter().any(|w| w[1] > 0.99),
+            "missing shoulder-supported lengths"
+        );
+        let scalp: Vec<_> = rest
+            .positions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &p)| {
+                (rest.indices[i][0] as usize == head && rest.weights[i][0] > 0.99).then_some((i, p))
+            })
+            .collect();
+        let nearest: Vec<_> = roots
+            .iter()
+            .map(|&i| {
+                let root = skin.positions[i];
+                *scalp
+                    .iter()
+                    .min_by(|a, b| {
+                        root.distance_squared(a.1)
+                            .total_cmp(&root.distance_squared(b.1))
+                    })
+                    .unwrap()
+            })
+            .collect();
+        let turn = Quat::from_rotation_y(1.1) * Quat::from_rotation_x(-0.55);
+        let mut max_drift = 0.0_f32;
+        for t in [0., 0.25, 0.5, 0.75, 1.] {
+            let translate = Mat4::from_translation(Vec3::new(0.8, -0.45, 0.65) * t);
+            let mut matrices = vec![translate; rest.bones.len()];
+            let head_matrix = translate
+                * Mat4::from_translation(pivot)
+                * Mat4::from_quat(Quat::IDENTITY.slerp(turn, t))
+                * Mat4::from_translation(-pivot);
+            matrices[head] = head_matrix;
+            let moved = skin.deform(&matrices);
+            for (&i, &(j, p)) in roots.iter().zip(&nearest) {
+                assert_eq!(skin.weights[i][0], 1., "lock root follows torso");
+                let gap = Vec3::from_array(moved.positions[i]).distance(
+                    blend(&matrices, rest.indices[j], rest.weights[j]).transform_point3(p),
+                );
+                max_drift = max_drift.max((gap - skin.positions[i].distance(p)).abs());
+                assert!(
+                    gap < 0.025,
+                    "lock root {i} at {:?} is {gap:.3} m from the shaped head at {p:?}",
+                    skin.positions[i]
+                );
+            }
+        }
+        assert!(
+            max_drift < 0.002,
+            "motion changed the root-to-scalp gap by {max_drift:.5} m"
+        );
+        if braids.is_some() {
+            println!(
+                "braid roots: {} probes, max gap change {:.3} mm",
+                roots.len(),
+                max_drift * 1000.
+            );
         }
     }
     #[test]
@@ -690,7 +850,15 @@ mod tests {
             indices: Vec::new(),
             weights: Vec::new(),
         };
-        vertices.attach_groom(0, 1, 1.62, &person);
+        let weights: Vec<_> = vertices
+            .positions
+            .iter()
+            .map(|p| {
+                (255. * humans::hair::torso_weight(person.hairstyle, 1.62 - p.y, person.stature))
+                    .round() as u8
+            })
+            .collect();
+        vertices.attach_groom(0, 1, &weights);
         assert_eq!(vertices.weights[0], [1., 0., 0., 0.]);
         assert_eq!(vertices.weights[2], [0., 1., 0., 0.]);
         assert!(vertices.weights[1][0] > 0. && vertices.weights[1][1] > 0.);

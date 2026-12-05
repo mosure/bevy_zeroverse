@@ -33,7 +33,27 @@ impl Geometry {
     /// A bounded superellipsoid, with a compressed upper surface. UV seams split
     /// the top/bottom cloth panels from the perimeter boxing, but share normals.
     pub fn cushion(&mut self, size: Vec3, profile: CushionProfile, tf: Transform) {
-        self.cushion_grid(size, profile, tf, None, full_grid());
+        self.cushion_grid(size, profile, tf, None, full_grid(), |uv, _| uv);
+    }
+
+    /// Cut each face from its own position on a shared bolt or hide. The boxing
+    /// follows the perimeter even when the face is cut across the bolt.
+    pub(crate) fn cut_cushion(
+        &mut self,
+        size: Vec3,
+        profile: CushionProfile,
+        tf: Transform,
+        origin_m: Vec2,
+        crosswise: bool,
+    ) {
+        self.cushion_grid(size, profile, tf, None, full_grid(), |uv, boxing| {
+            origin_m
+                + if crosswise && !boxing {
+                    Vec2::new(uv.y, -uv.x)
+                } else {
+                    uv
+                }
+        });
     }
 
     /// Replace the bottom panel with a distinct stock on the same closed mesh.
@@ -45,7 +65,14 @@ impl Geometry {
         underside: Option<&mut Geometry>,
     ) {
         static GRID: OnceLock<Grid<25, 8>> = OnceLock::new();
-        self.cushion_grid(size, profile, tf, underside, GRID.get_or_init(Grid::new));
+        self.cushion_grid(
+            size,
+            profile,
+            tf,
+            underside,
+            GRID.get_or_init(Grid::new),
+            |uv, _| uv,
+        );
     }
 
     fn cushion_grid<const COLUMNS: usize, const ROWS: usize>(
@@ -55,6 +82,7 @@ impl Geometry {
         tf: Transform,
         underside: Option<&mut Geometry>,
         grid: &Grid<COLUMNS, ROWS>,
+        lay: impl Fn(Vec2, bool) -> Vec2,
     ) {
         let sides = COLUMNS - 1;
         let half = size * 0.5;
@@ -115,7 +143,7 @@ impl Geometry {
                 } else {
                     Vec2::new(p[i].x + half.x, p[i].z + half.z)
                 };
-                g.vertex(p[i], normals[i].normalize(), uv, &tf);
+                g.vertex(p[i], normals[i].normalize(), lay(uv, boxing), &tf);
             }
             g.indices
                 .extend(indices.iter().map(|&i| base + (i - start)));

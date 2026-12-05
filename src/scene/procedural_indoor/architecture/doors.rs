@@ -2,7 +2,11 @@
 //! Programs describe rest states; optional room motion supplies kinematic joints.
 mod construction;
 mod facing;
-pub use facing::{DoorVeneer, FittedKickPlate, KickPlateStock, ProtectedFaces, VeneerMatch};
+mod passage;
+pub use facing::{
+    DoorVeneer, FittedDoorPlate, FittedKickPlate, KickPlateStock, ProtectedFaces, VeneerMatch,
+};
+pub use passage::{PassageSet, PullForm};
 mod sliding;
 mod swing;
 mod vision;
@@ -87,13 +91,17 @@ pub struct DoorProgram {
     pub veneer: Option<DoorVeneer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kick_plate: Option<KickPlateStock>,
+    /// Push-side hand plate and opposite pull, fitted to a single-acting swing leaf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_pull: Option<PassageSet>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DoorInstallation {
     pub id: usize,
     pub center: Vec3,
     pub yaw: f32,
-    /// Width between jamb centre lines. Actual clear aperture is 36 mm narrower.
+    /// Width between jamb centre lines. Subtract the lining stock and any
+    /// projecting swing stops to obtain the clear width between the fixed faces.
     pub width: f32,
     pub height: f32,
     pub wall_depth: f32,
@@ -116,6 +124,10 @@ impl Leaf {
 }
 impl DoorProgram {
     pub fn sample(seed: u64, mechanism: DoorMechanism) -> Self {
+        Self::sample_at(seed, mechanism, bevy_zeroverse_capture::GENERATOR_VERSION)
+    }
+
+    fn sample_at(seed: u64, mechanism: DoorMechanism, version: u32) -> Self {
         let mut r = stream(seed, 9200);
         let opening = match r.random_range(0..10) {
             0..=2 => 0.,
@@ -178,8 +190,12 @@ impl DoorProgram {
             vision_light: VisionLight::sample(seed, panel),
             veneer: None,
             kick_plate: None,
+            push_pull: None,
         };
         program.sample_faces(seed);
+        if version >= passage::INTRODUCED {
+            program.push_pull = PassageSet::sample(seed, &program);
+        }
         program
     }
     fn sample_faces(&mut self, seed: u64) {
@@ -207,6 +223,7 @@ impl DoorProgram {
             && (self.finish_variant as usize) < super::super::materials::variants::COUNT
             && self.veneer.is_none_or(|v| v.valid(self))
             && self.kick_plate.is_none_or(|k| k.valid(self))
+            && self.push_pull.is_none_or(|s| s.valid(self))
             && self
                 .vision_light
                 .is_none_or(|v| self.panel == DoorPanel::VisionLite && v.valid())
@@ -319,19 +336,33 @@ impl DoorInstallation {
     /// huge diagonal AABB blocking an otherwise usable passage. No mesh build.
     pub fn obstacles(&self) -> Vec<(Vec3, Vec3)> {
         let mut result = Vec::with_capacity(20);
+        let tf = self.transform();
+        let frame_axes = Mat3::from_quat(tf.rotation).abs();
+        let stop = self
+            .program
+            .swing_hanging
+            .map_or(0., |h| h.stop_projection_m);
+        result.extend(self.frame_members().map(|(center, size, _)| {
+            // Enclose the fixed lining and its stop on the opening side. Keep
+            // each jamb separate so an open door retains its clear passage.
+            let inward = if center.x == 0. {
+                Vec3::NEG_Y
+            } else {
+                -center.x.signum() * Vec3::X
+            };
+            let center = tf.transform_point(center + inward * (stop * 0.5));
+            let extent = frame_axes * ((size + inward.abs() * stop) * 0.5);
+            (center - extent, center + extent)
+        }));
         for leaf in self.leaves() {
+            let section = Vec3::new(leaf.size.x / 4., leaf.size.y, leaf.size.z);
+            let extent = Mat3::from_quat(leaf.transform.rotation).abs()
+                * (section * 0.5 + Vec3::splat(0.085));
             for i in 0..4 {
                 let center = leaf
                     .transform
                     .transform_point(Vec3::X * leaf.size.x * ((i as f32 + 0.5) / 4. - 0.5));
-                result.push(
-                    Leaf {
-                        transform: Transform::from_translation(center)
-                            .with_rotation(leaf.transform.rotation),
-                        size: Vec3::new(leaf.size.x / 4., leaf.size.y, leaf.size.z),
-                    }
-                    .bounds(0.085),
-                );
+                result.push((center - extent, center + extent));
             }
         }
         if let Some(track) = sliding::Track::for_program(&self.program) {
@@ -339,7 +370,6 @@ impl DoorInstallation {
         } else if self.program.mechanism == DoorMechanism::Revolving {
             // No dynamic door-opening controller: reserve the rotor drum for
             // walking/camera paths, rather than send a person through a blade.
-            let tf = self.transform();
             result.push(
                 Leaf {
                     transform: Transform::from_translation(
@@ -462,6 +492,16 @@ impl IndoorManifest {
         })
     }
 }
+/// Opening between jamb centrelines. Allow broad apertures for paired leaves
+/// and sliding panels while keeping ordinary passages near stock door widths.
+pub(crate) fn partition_width(r: &mut impl Rng) -> f32 {
+    super::super::domain::metric_quantiles(r, [0.925, 0.95, 1.035, 1.48, 1.57])
+}
+
+pub(crate) fn passage_height(r: &mut impl Rng) -> f32 {
+    super::super::domain::metric_quantiles(r, [2.065, 2.095, 2.16, 2.31, 2.36])
+}
+
 pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
     let mut r = stream(scene.seed, 9210);
     use crate::scene::procedural_indoor::layout::IndoorLayout;
@@ -473,7 +513,13 @@ pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
             | IndoorLayout::Gallery
             | IndoorLayout::PublicSuite
     );
-    let mechanism = if lobby && r.random_bool(0.16) {
+    let mechanism = if scene.layout == IndoorLayout::LockerRoom {
+        match r.random_range(0..100) {
+            0..=76 => DoorMechanism::Hinged,
+            77..=90 => DoorMechanism::Sliding,
+            _ => DoorMechanism::Paired,
+        }
+    } else if lobby && r.random_bool(0.16) {
         DoorMechanism::Revolving
     } else {
         DoorMechanism::ALL[r.random_range(0..4)]
@@ -481,9 +527,26 @@ pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
     let mut width = match mechanism {
         DoorMechanism::Revolving => r.random_range(2.35..2.80),
         DoorMechanism::Paired => r.random_range(1.55..2.20),
+        DoorMechanism::Hinged => {
+            super::super::domain::metric_quantiles(&mut r, [0.915, 0.945, 1.015, 1.20, 1.255])
+        }
         _ => r.random_range(0.96..1.35),
     };
-    let mut program = DoorProgram::sample(scene.seed, mechanism);
+    let mut program = DoorProgram::sample_at(scene.seed, mechanism, scene.generator_version);
+    if scene.layout == IndoorLayout::LockerRoom
+        && matches!(program.panel, DoorPanel::Glazed | DoorPanel::VisionLite)
+    {
+        program.panel = if r.random_bool(0.6) {
+            DoorPanel::Flush
+        } else {
+            DoorPanel::Recessed
+        };
+        program.vision_light = None;
+        program.sample_faces(scene.seed);
+    }
+    if scene.layout == IndoorLayout::LockerRoom && r.random_bool(0.72) {
+        program.opening = 0.;
+    }
     // The exterior face is the neighboring volume. This keeps entry hardware
     // away from nearby ceiling details and primary-room circulation.
     program.swing_side = 1.;
@@ -567,29 +630,49 @@ pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
     };
     let mut spans = spans_for(&program, width);
     if spans.is_empty() {
-        program = DoorProgram::sample(scene.seed, DoorMechanism::Hinged);
+        program =
+            DoorProgram::sample_at(scene.seed, DoorMechanism::Hinged, scene.generator_version);
         program.swing_side = 1.;
         width = r.random_range(0.96..1.15);
         spans = spans_for(&program, width);
     }
-    // Recursive zones are at least 3.25 m wide; the narrow fallback always fits.
-    // A deterministic longest interval avoids rejection loops in dense programs.
-    let (lo, hi) = spans
-        .into_iter()
-        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+    scene.door_x = sample_entry_center(&spans, &mut r)
         .ok_or_else(|| "rear partitions leave no valid entrance interval".to_owned())?;
-    scene.door_x = r.random_range(lo..hi);
     let wall_depth = entry_lining(&mut program);
     scene.entry_door = Some(DoorInstallation {
         id: 0,
         center: Vec3::new(scene.door_x, 0., scene.room_size.z * 0.5),
         yaw: 0.,
         width,
-        height: r.random_range(2.10_f32..2.34).min(scene.room_size.y - 0.25),
+        height: (if program.mechanism == DoorMechanism::Hinged {
+            passage_height(&mut r)
+        } else {
+            r.random_range(2.10_f32..2.34)
+        })
+        .min(scene.room_size.y - 0.25),
         wall_depth,
         program,
     });
     Ok(())
+}
+
+/// Sample uniformly per metre of feasible wall, including shorter runs either
+/// side of a partition. The intervals have already paid for jambs and parking.
+fn sample_entry_center(spans: &[(f32, f32)], rng: &mut impl Rng) -> Option<f32> {
+    let (&(last_lo, last_hi), preceding) = spans.split_last()?;
+    if preceding.is_empty() {
+        return Some(rng.random_range(last_lo..last_hi));
+    }
+    let total: f32 = spans.iter().map(|(lo, hi)| hi - lo).sum();
+    let mut offset = rng.random_range(0.0..total);
+    for &(lo, hi) in preceding {
+        let width = hi - lo;
+        if offset < width {
+            return Some(lo + offset);
+        }
+        offset -= width;
+    }
+    Some((last_lo + offset).min(last_hi))
 }
 
 fn entry_lining(p: &mut DoorProgram) -> f32 {
@@ -605,39 +688,46 @@ pub(crate) fn sample_partitions(scene: &mut IndoorManifest) {
     let Some(program) = &mut scene.program else {
         return;
     };
+    let teaching_divider = program.has_teaching_suite_divider(scene.layout);
     for (i, p) in program.partitions.iter_mut().enumerate() {
+        if p.access != super::super::program::PartitionAccess::Doorway {
+            continue;
+        }
         let mut r = stream(scene.seed, 9220 + i as u64);
         let hall_normal = (scene.layout
             == crate::scene::procedural_indoor::layout::IndoorLayout::Hallway)
             .then(|| super::super::program::hallway::front_normal(&program.zones[0], p))
             .flatten();
-        if p.arch_rise > 0. || (r.random_bool(0.12) && hall_normal.is_none()) {
+        if p.arch_rise > 0. || (r.random_bool(0.12) && hall_normal.is_none() && !teaching_divider) {
             continue;
         }
         let available = [
             p.door_center - p.door_width * 0.5 - p.start,
             p.end - p.door_center - p.door_width * 0.5,
         ];
-        let mut mechanism = DoorMechanism::ALL[r.random_range(0..4)];
+        let proposed = if teaching_divider && r.random_bool(0.74) {
+            DoorMechanism::Hinged
+        } else {
+            DoorMechanism::ALL[r.random_range(0..4)]
+        };
+        let slides = matches!(
+            proposed,
+            DoorMechanism::Sliding | DoorMechanism::Telescoping
+        );
+        let mechanism = if slides && available[0].max(available[1]) >= p.door_width + 0.15 {
+            proposed
+        } else if p.door_width >= 1.30 {
+            DoorMechanism::Paired
+        } else {
+            DoorMechanism::Hinged
+        };
         let stock_seed = scene.seed.wrapping_add(i as u64 * 3571 + 1);
-        let mut door = DoorProgram::sample(stock_seed, mechanism);
+        let mut door = DoorProgram::sample_at(stock_seed, mechanism, scene.generator_version);
         if matches!(
             mechanism,
             DoorMechanism::Sliding | DoorMechanism::Telescoping
         ) {
-            let need = p.door_width + 0.15;
-            if available[0].max(available[1]) < need {
-                mechanism = DoorMechanism::Hinged;
-            }
             door.handedness = if available[0] > available[1] { -1. } else { 1. };
-        }
-        if mechanism == DoorMechanism::Paired && p.door_width < 1.30 {
-            mechanism = DoorMechanism::Hinged;
-        }
-        if door.mechanism != mechanism {
-            door.mechanism = mechanism;
-            door.swing_hanging = SwingHanging::sample(stock_seed, mechanism);
-            door.sample_faces(stock_seed);
         }
         if let Some(inward) = hall_normal {
             // The leaf and any sliding track belong to the side room.

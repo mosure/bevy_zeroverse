@@ -1,14 +1,13 @@
 use super::*;
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: BeltFit) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: BeltFit, driven: bool) {
     let s = o.size;
     let label = o.kind.class_name();
     let length = s.z * 0.965;
-    let slope = Quat::from_rotation_x(-fit.rise.atan());
-    let deck = Transform::from_xyz(0., 0.16 + length * fit.rise * 0.5, 0.).with_rotation(slope);
+    let deck = fit.deck(length);
+    let slope = deck.rotation;
     let upper = |x, y, z| deck * Transform::from_xyz(x, y, z);
-    let belt_end = length * 0.292;
-    let belt_start = -length * 0.472;
+    let [belt_start, belt_end] = fit.belt_ends(length);
     let belt_center = (belt_start + belt_end) * 0.5;
     let belt_length = belt_end - belt_start;
     for end in [-1., 1.] {
@@ -27,12 +26,21 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: BeltFit) {
         .cuboid(Vec3::new(s.x * 0.966, 0.115, length), 0.033, deck);
     // The flat belt meets the curved ends tangentially. The adjoining motor
     // cover sits beyond the usable belt so no broad faces fight at a distance.
-    let roller_radius = 0.047;
+    let roller_radius = BELT_ROLLER_RADIUS;
     a.part(Surface::Rubber, label).cuboid(
         Vec3::new(fit.belt_width, 0.019, belt_length),
         0.004,
         upper(0., 0.0815, belt_center),
     );
+    if driven {
+        let (belt, usable) = fit.belt(s);
+        a.part(Surface::Plastic, "fitness_equipment#drive_belt")
+            .cuboid(
+                Vec3::new(usable.x * 0.95, 0.0012, 0.005),
+                0.0004,
+                belt * Transform::from_xyz(0., 0.0006, 0.),
+            );
+    }
     for z in [belt_start, belt_end] {
         let tf = upper(0., 0.091 - roller_radius, z)
             .with_rotation(slope * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
@@ -53,6 +61,11 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: BeltFit) {
         0.034,
         upper(0., 0.097, length * 0.401),
     );
+    let label = if driven {
+        "fitness_equipment#exercise_guard"
+    } else {
+        label
+    };
     let console = Transform::from_xyz(0., s.y - 0.147, length * 0.304)
         .with_rotation(Quat::from_rotation_x(-fit.screen_tilt));
     let console_size = Vec3::new(fit.console_width, 0.079, 0.296);

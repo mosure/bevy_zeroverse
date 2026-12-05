@@ -14,6 +14,8 @@ pub(crate) const FINISH_VERSION: u32 = 256;
 
 const CASE: usize = 126;
 const PAD: usize = 130;
+pub(crate) const PIANO_NATURALS: usize = CASE + 2;
+pub(crate) const PIANO_ACCIDENTALS: usize = CASE;
 const LOTS: usize = 4;
 const BALL: usize = 801;
 
@@ -80,7 +82,18 @@ impl Housing {
         };
         // Wall control housings favor pearl polymer and warm gray. Reuse the
         // same stock lots without changing the distribution of desk equipment.
-        let lot = if o.kind == ObjectKind::Thermostat {
+        let lot = if matches!(
+            o.kind,
+            ObjectKind::SecurityCamera
+                | ObjectKind::WirelessAccessPoint
+                | ObjectKind::CeilingMicrophoneArray
+        ) {
+            match draw {
+                0..=7 => 2,
+                8 | 9 => 1,
+                _ => 0,
+            }
+        } else if o.kind == ObjectKind::Thermostat {
             [2, 1, 3, 0][lot]
         } else if matches!(o.kind, ObjectKind::Monitor | ObjectKind::Display) {
             match draw {
@@ -92,7 +105,9 @@ impl Housing {
         } else {
             lot
         };
-        let plastic = if o.kind == ObjectKind::Laptop {
+        let plastic = if o.kind == ObjectKind::WirelessAccessPoint {
+            true
+        } else if o.kind == ObjectKind::Laptop {
             o.variant % 2 == 1
         } else {
             r.random_bool(
@@ -151,6 +166,17 @@ impl Housing {
             CASE
         }
     }
+    /// RF windows can match the anodized case tone while retaining a dielectric
+    /// response. Metal badges also use the neutral alloy lots used for housings.
+    pub(crate) fn lid_trim_slot(&self, surface: Surface, seed: u64) -> usize {
+        let lot = super::super::domain::seed_unit(seed ^ u64::from_le_bytes(*b"CoverLot"));
+        match surface {
+            Surface::Plastic if lot < 0.60 => self.case_slot,
+            Surface::Metal if lot < 0.40 => CASE + 1,
+            Surface::Metal if lot < 0.73 => CASE + 2,
+            _ => self.trim_slot(),
+        }
+    }
     pub(crate) fn trim_label(&self, o: &IndoorObject) -> String {
         format!("{}#finish{}", o.kind.class_name(), self.trim_slot())
     }
@@ -176,6 +202,50 @@ pub(super) fn install(
     } else {
         let mut keys = BTreeSet::new();
         for o in &scene.objects {
+            if o.kind == ObjectKind::MusicStand {
+                use crate::scene::procedural_indoor::objects::public::music;
+                if scene.generator_version >= music::FITTED_DESK_VERSION {
+                    if let Some(desk) = music::Stand::at_version(o, scene.generator_version).punches
+                    {
+                        keys.insert((Surface::Metal, desk.finish_slot));
+                    }
+                }
+                continue;
+            }
+            if o.kind == ObjectKind::StagePiano {
+                // The naturals and accidentals reuse pearl and graphite molded-polymer stocks.
+                keys.extend([
+                    (Surface::Plastic, PIANO_NATURALS),
+                    (Surface::Plastic, PIANO_ACCIDENTALS),
+                ]);
+                continue;
+            }
+            if matches!(
+                o.kind,
+                ObjectKind::VideoBar
+                    | ObjectKind::SecurityCamera
+                    | ObjectKind::WirelessAccessPoint
+                    | ObjectKind::ConferenceCamera
+            ) {
+                let case = Housing::for_object(o);
+                keys.extend([
+                    (case.surface, case.case_slot),
+                    (Surface::Plastic, LidStock::Lens.slot()),
+                    (Surface::Plastic, LidStock::Bonded.slot()),
+                ]);
+                continue;
+            }
+            if matches!(
+                o.kind,
+                ObjectKind::TableMicrophoneArray | ObjectKind::CeilingMicrophoneArray
+            ) {
+                let case = Housing::for_object(o);
+                keys.insert((case.surface, case.case_slot));
+                if o.kind == ObjectKind::TableMicrophoneArray {
+                    keys.insert((Surface::Plastic, LidStock::Lens.slot()));
+                }
+                continue;
+            }
             if o.kind == ObjectKind::CheckoutCounter
                 && crate::scene::procedural_indoor::objects::public::CheckoutForm::for_object(o)
                     .is_some()
@@ -237,6 +307,12 @@ pub(super) fn install(
             if o.kind == ObjectKind::Laptop {
                 keys.insert((Surface::Plastic, p.case_slot - CASE + PAD));
                 use crate::scene::procedural_indoor::objects::computers;
+                if scene.generator_version >= computers::exterior::INTRODUCED {
+                    let style = computers::exterior::CoverStyle::sample(o, &p);
+                    if let Some(key) = style.finish(&p, o.seed) {
+                        keys.insert(key);
+                    }
+                }
                 if scene.generator_version >= computers::lid::INTRODUCED {
                     let face = computers::parameters(o)
                         .lid_face(o, scene.generator_version)

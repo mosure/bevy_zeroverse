@@ -4,6 +4,33 @@ use std::collections::BTreeSet;
 mod qualification;
 
 #[test]
+fn installed_sink_mats_support_occupants_at_the_rendered_height() {
+    use crate::scene::procedural_indoor::layout::floor::{area::RugSupport, detail_clear};
+    let mut installed = 0;
+    for seed in 0..24 {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Kitchenette, 0.75, 0, 0.35)
+                .unwrap();
+        validation::validate_layout(&scene).unwrap();
+        for kitchen in &scene.assembly_diagnostics.kitchens {
+            for mat in kitchen
+                .props
+                .iter()
+                .map(|&i| &scene.objects[i])
+                .filter(|o| o.kind == ObjectKind::Rug)
+            {
+                let support = RugSupport::from_object(mat);
+                assert!(scene.rug_supports.contains(&support));
+                assert!(detail_clear(&scene, mat));
+                assert!((scene.floor_height(mat.position.xz()) - support.top).abs() < 1e-5);
+                installed += 1;
+            }
+        }
+    }
+    assert!(installed > 0);
+}
+
+#[test]
 fn kitchen_placement_breaks_fixed_order_and_centering_without_losing_clearances() {
     let mut first = BTreeSet::new();
     let mut gaps = BTreeSet::new();

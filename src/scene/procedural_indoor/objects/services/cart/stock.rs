@@ -18,6 +18,7 @@ pub(crate) enum CartJob {
     Utility = 0,
     Beverage = 1,
     TableService = 2,
+    LibraryReturns = 3,
 }
 
 impl CartJob {
@@ -26,6 +27,7 @@ impl CartJob {
             match (o.variant & JOB_MASK) >> JOB_SHIFT {
                 1 => return Self::Beverage,
                 2 => return Self::TableService,
+                3 if version >= library::INTRODUCED => return Self::LibraryReturns,
                 _ => {}
             }
         }
@@ -37,10 +39,11 @@ impl CartJob {
             Self::Utility => "utility",
             Self::Beverage => "beverage",
             Self::TableService => "table_service",
+            Self::LibraryReturns => "library_returns",
         }
     }
 
-    pub(super) fn write(self, cart: &mut IndoorObject) {
+    pub(crate) fn write(self, cart: &mut IndoorObject) {
         cart.variant = (cart.variant & !JOB_MASK) | ((self as u32) << JOB_SHIFT);
     }
 }
@@ -53,7 +56,9 @@ pub(crate) fn dress_carts(
     use ObjectKind::*;
     for index in 0..objects.len() {
         let cart = &objects[index];
-        if cart.kind != MobileCart {
+        if cart.kind != MobileCart
+            || CartJob::read(cart, library::INTRODUCED) == CartJob::LibraryReturns
+        {
             continue;
         }
         let at = cart.position.xz();
@@ -109,6 +114,7 @@ pub(crate) fn dress_carts(
 pub(crate) enum ShelfLoad {
     Utility(Vec<IndoorObject>),
     Service(Vec<StoredItem>),
+    Returns(library::BookShelf),
 }
 
 impl ShelfLoad {
@@ -117,6 +123,7 @@ impl ShelfLoad {
             CartJob::Utility => return Self::Utility(cargo(o, p, level)),
             CartJob::Beverage => ShelfStock::BeverageCart,
             CartJob::TableService => ShelfStock::ServingCart,
+            CartJob::LibraryReturns => return Self::Returns(library::BookShelf::new(o, p, level)),
         };
         if !stream(o.seed, 0x4341_5254_4c4f_4144 + level as u64).random_bool(p.occupancy.into()) {
             return Self::Service(Vec::new());
@@ -144,6 +151,7 @@ impl ShelfLoad {
                 }
             }
             Self::Service(items) => contents::build(a, &items),
+            Self::Returns(shelf) => shelf.books(version, |book| book.build(a, version)),
         }
     }
 }

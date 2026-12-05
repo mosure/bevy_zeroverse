@@ -5,6 +5,26 @@ A reference camera anchors shared visible surfaces; every camera remains inside
 the primary furnished room, with swept checks against obstacles. Other scene
 modes retain their samplers.
 
+## Reusing a room with different cameras
+
+For generator 397 and later, keep the room seed, world settings and timeline duration
+fixed to capture the same furnished room and animation with different rigs. Camera
+count, native extents, lens and roll distributions, mounting, baseline and camera
+travel can all change. Studio **Apply** reuses the displayed seed. **Next** selects
+another room. Archive, live Burn and CUDA IPC capture use the same preparation path.
+
+The generator fits moving furniture, carried items and procedural people before
+placing cameras around their swept space. For model-driven people it reserves the
+requested routes, then checks each camera against the actual dressed animation
+before capture. A camera conflict never triggers a new actor take.
+A rig that cannot meet clearance and overlap requirements can reject that seed.
+A different number of cameras can therefore change which rooms a dataset accepts.
+
+Compare world states at the same timeline progress. Changing
+`indoor_camera.duration_seconds` changes the shared metric clock and can change
+the length of an automatically fitted human take. Rig-dependent outputs include
+projection, co-visibility, sensor artifacts and the automatic RGB supersampling budget.
+
 ## Lens and field-of-view diversity
 
 The **Cameras → Lenses** controls define a continuous proposal distribution.
@@ -451,9 +471,101 @@ The existing `fovy`, `near`, `far` and normalized `time` labels remain. New labe
 separate `trajectory_progress` (after playback easing) from `time_seconds`. Set
 `indoor_camera.duration_seconds` to assign an explicit metric timeline:
 `time_seconds = time * duration_seconds`. Without it, seconds are unspecified
-(`None` in Rust/JSON; zero with `time_seconds_valid = 0` in tensors). This retimes
-normalized camera/human trajectories; it does not claim the native timing of a
-generated human-motion clip. Direction reversal reverses poses, not this timeline.
+(`None` in Rust/JSON, zero with `time_seconds_valid = 0` in tensors). Cameras,
+furnishings, carried objects and people evaluate the same trajectory progress at
+each exposure. Explicit easing changes their instantaneous speeds together.
+The ordinary dataset default samples the trajectory linearly.
+
+### Seeded temporal clips
+
+Set `temporal_clip` on the dataset and give `indoor_camera.duration_seconds` a
+metric duration. These fields select eight synchronized exposures on a
+four-second room timeline.
+
+```toml
+playback_steps = 8
+
+[indoor_camera]
+duration_seconds = 4.0
+
+[temporal_clip]
+interval_ms = { uniform = [33.0, 125.0] }
+start = "uniform_valid"
+```
+
+One sample draws one uniform interval in milliseconds, then a start uniformly
+from the part of the timeline that fits all exposures. Equal interval bounds set
+a fixed cadence. An exact fit starts at zero. A one-exposure clip samples a
+single instant anywhere on the timeline. The entire interval range must fit
+and produce distinct exposure times on the normalized float32 clock.
+Omitting `temporal_clip` selects the original sequence starting at zero with
+`playback_step` spacing.
+
+**Capture cadence and motion speed.** A one-second interval includes 11 exposures
+at 10 Hz or 31 at 30 Hz when both endpoints are included. Set the interval in
+milliseconds to `[100, 100]` or `[33.333333333333336, 33.333333333333336]`.
+At a walking speed of 1 m/s that gives about 10 cm or 3.3 cm between exposures.
+Every third 30 Hz exposure samples the same pose as its 10 Hz counterpart when
+the clips share a start. A higher capture rate samples intermediate poses.
+Motion blur has its own sensor controls. With the same exposure count, the 30 Hz clip covers
+one third as much time.
+
+Set `indoor_camera.duration_seconds` to the duration of the full room trajectory.
+Use `playback_steps` and `temporal_clip.interval_ms` to select a shorter observation
+window within it. For example, a four-second room with eight exposures at 10 Hz
+covers 0.7 seconds of camera travel and world motion. A camera traveling two
+metres along that full four-second path averages 0.5 m/s at either capture rate.
+Use `path_length_min` and `path_length_max` to tune camera travel independently
+of the human route bounds. The procedural human
+planner fits its 20 Hz source take to the room duration by default. Explicit
+human frame counts and pretrained ARDY takes support deliberate retiming.
+
+The archive CLI accepts the same policy as JSON.
+
+```sh
+zeroverse_gen --scene-type procedural-indoor --output clips --samples 10 --seed 42 \
+  --playback-steps 8 --indoor-camera '{"duration_seconds":4}' \
+  --temporal-clip '{"interval_ms":{"uniform":[33,125]},"start":"uniform_valid"}' \
+  --color-codec raw
+```
+
+Rust callers set the policy once and pass the configuration to archive generation
+or `CaptureSpec::from_gen` for WGPU and CUDA IPC.
+
+```rust
+use bevy_zeroverse_burn::generator::{ClipStart, GenConfig, IntervalMs, TemporalClip};
+
+let mut dataset = GenConfig::indoor("clips", 10);
+dataset.seed = Some(42);
+dataset.playback_steps = 8;
+dataset.indoor_camera = Some(r#"{"duration_seconds":4}"#.into());
+dataset.temporal_clip = Some(TemporalClip {
+    interval_ms: IntervalMs { uniform: [33., 125.] },
+    start: ClipStart::UniformValid,
+});
+```
+
+The serialized worker specification accepts the same structured
+`temporal_clip` field under `CaptureSpec.scene`.
+
+The start and cadence depend on the dataset seed and the absolute sample index.
+For a supervised lane, send the dataset-wide `CaptureRequest.sequence`. The
+same room at two different indices can yield different clips. Moving a request
+between lanes, resuming at its global offset or changing lookahead reproduces
+its clip. The temporal sampler has its own random stream. A Rust configuration
+with an unspecified dataset seed uses zero for that stream; specify a seed to
+replay the generated rooms as well.
+
+Views are timestep-major with logical camera ID as the inner index. Each
+camera in a row observes the same clock and keeps its native extent,
+calibration, and its eligibility for RGB artifacts in that row. `time`,
+`time_seconds`, and `trajectory_progress` come from the clock used to render
+the exposure. In a clip, `GenConfig::playback_mode` (CLI `--playback-mode`)
+selects the easing curve. For example, `smoothstep` eases motion through the
+room while exposures stay equally spaced in seconds.
+The first exposure seeks straight to the sampled start. The room's
+`indoor_render_metadata.temporal_clip` records the seed, global index, ordered camera IDs,
+policy and sampled interval in milliseconds.
 
 Pinhole remains the default. Optional [calibrated fisheye cameras](fisheye_cameras.md)
 use a versioned angular polynomial, lens-aware RGB and numeric targets, mixed-lens
@@ -567,15 +679,39 @@ offsets darken exposure. Omitted factors preserve the scene's existing samples.
 
 ### Capture-camera optics
 
-Set `--indoor-appearance '{"sensor":{"probability":0.65}}'` to sample acquisition artifacts independently for 65% of the logical cameras. The default probability is zero. Set any of `blur`, `smudge`, `flare` or `noise` to zero to isolate effects. Each accepts a severity ceiling from 0 to 1. The optional integer `seed_offset` redraws the sensor realization for the same room and rig. The default ceilings are 0.85, 0.75, 0.65 and 0.80 respectively. Cameras selected by the policy draw continuous strengths, orientations and length scales. The Studio controls are under **Appearance → Capture-camera optics**. A viewer URL can use `appearance.sensor.probability=0.65`.
+Set `--indoor-appearance '{"sensor":{"probability":0.65}}'` to sample acquisition artifacts independently for 65% of the logical cameras. The static capture default is zero. Dynamic scenes and kiosk set this to 0.25. Set any of `blur`, `smudge`, `flare` or `noise` to zero to disable that effect. The `blur` setting controls frame-wide blur. Each accepts a severity ceiling from 0 to 1. The optional integer `seed_offset` redraws the sensor realization for the same room and rig. The default ceilings are 0.85, 0.75, 0.65 and 0.80 respectively. Cameras selected by the policy draw continuous strengths, orientations and length scales. The Studio controls are under **Appearance → Capture-camera optics**. A viewer URL can use `appearance.sensor.probability=0.65`.
+
+In Studio, **Appearance → Capture-camera optics** shows the expected shares of clean, frame-blurred, depth-of-field and other eligible cameras. Each effect has its own group with a conditional probability, strength ceiling, preference and spread. A zero spread fixes the strength at the selected median. Each histogram shows the distribution on cameras that receive that effect. Noise has independent read and shot draws; the chart shows the shot coefficient. Changing one effect preserves the other seeded draws.
+
+For example, `appearance.sensor.sampling.flare.probability=0.3` selects flare on 30% of augmented cameras. Set `appearance.sensor.sampling.flare.strength.bias=0.5` to favor stronger ghosts. The same fields are accepted in the CLI appearance JSON and GPU capture configuration.
 
 Pass the same appearance policy through `GenConfig.indoor_appearance` or `BevyZeroverseConfig.indoor_appearance` for GPU-resident Burn training. The final RGB resolve applies it after lens projection and tone mapping, before sRGB conversion. At SSAA 1 an affected camera needs a separate resolved color image. At SSAA 2–4 the sensor shares the existing box-resolve pass. Depth, normals, semantic labels, positions, optical flow, calibration, co-visibility and the fisheye coverage mask keep their original sampling.
 
 The centered elliptical blur approximates an optical point-spread function. A soft, elongated oil patch scatters neighboring colors. Bright sources within the sensor image can produce a tinted ghost reflected around the calibrated principal point. Lens parameters stay fixed over a clip. Per-channel noise variance follows `read_std² + shot_std² × signal` in tone-mapped linear RGB. This is a display-domain approximation. Absolute electronic gain, Bayer demosaicing, shutter integration and off-screen optical paths would require additional image-formation stages. [Signal-dependent raw sensor noise model](https://webpages.tuni.fi/foi/papers/Foi-PoissonianGaussianClippedRaw-2007-IEEE_TIP.pdf)
 
-The sample records the realized optical parameters in camera-index order and acquisition noise keys in timestep-major order under `indoor_render_metadata.camera_sensor`. A null camera entry identifies a pristine view. Replaying a room, camera and normalized capture time reproduces the noise field independent of render scheduling. Painted mineral finishes also sample localized burnishing, with linked changes to pigment, relief and roughness in surface coordinates.
+The sample records the realized optical parameters in camera-index order and acquisition noise keys in timestep-major order under `indoor_render_metadata.camera_sensor`. A null camera entry identifies a pristine view. New room manifests record the blur policy explicitly. A saved room from before finite-aperture support replays with its original frame-wide blur policy. Replaying a room, camera and normalized capture time reproduces the noise field independent of render scheduling. Painted mineral finishes also sample localized burnishing, with linked changes to pigment, relief and roughness in surface coordinates.
 
-The Rust dataset CLI separately accepts optional RGB-only export augmentation:
+#### Depth of field and bokeh
+
+Depth of field is the range of distances that appear sharp. Bokeh describes how a lens renders out-of-focus detail, especially highlights. Sampling these optics to vary training RGB is a camera augmentation. Studio exposes frequency under **Appearance → Capture-camera optics** and physical lens distributions under **Appearance → Depth of field & bokeh**. This CLI example enables finite-aperture blur for half the cameras and isolates it from the other sensor effects.
+
+```sh
+--indoor-appearance '{"sensor":{"probability":1,"blur":0,"smudge":0,"flare":0,"noise":0,"depth_of_field":{"probability":0.5,"focus_distance_m":[0.8,8],"f_number":[1.4,5.6]}}}'
+```
+
+The depth-of-field share defaults to 0.20 **among cameras selected for sensor artifacts**. With the dynamic preset, about 5% of all cameras get depth-dependent blur, 20% get frame-wide blur and 75% get pristine RGB. With a parent probability of 0.65 the same split gives 13%, 52% and 35%. Sampling is independent per logical camera, so individual rigs can contain any mix.
+
+Set `depth_of_field.probability` to 0 for frame-wide blur only, or 1 for depth-dependent blur only. To deliberately apply both kernels on finite-aperture cameras, set `depth_of_field.combine_with_uniform_blur` to `true`. Smudge, flare and noise have the same seeded realizations under either choice. The per-timestep RGB eligibility mask can always select a pristine exposure. Each selected logical camera keeps its focus, aperture, sensor format, blade count and orientation throughout its trajectory. Equal range endpoints give repeatable fixed-focus evaluations. A Studio link can set `appearance.sensor.probability=1&appearance.sensor.depth_of_field.probability=0.5`.
+
+Focus defaults to 0.65–12 m and aperture to f/1.4–f/8. `focus_curve` and `aperture_curve` each accept `bias` (−1 to +1) and `spread` (0 to 1). A positive bias favors farther focus or higher f-numbers. Neutral bias and full spread reproduce the original optical distributions. The sampler varies aperture in stops and shifts focus farther out for fisheye and ceiling-mounted cameras. It samples compact sensor formats (3–8.8 mm short edge) on 38% of room pinholes, 80% of room fisheyes and 97% of ceiling cameras. Other draws cover 12–24 mm sensors. Set `sensor_short_edge_mm` to a range such as `[24,24]` to reproduce a known format. The requested focus distance takes precedence over a sensor size that would require greater than 1:1 macro magnification. Rust clients can reproduce the draw with `SensorArtifactSettings::profile_for_camera` and the room manifest’s camera.
+
+For a pinhole camera the focus distance is measured along the optical axis. For a fisheye it is measured along the calibrated ray, including rays beyond 90°. Aperture scaling uses the focal length at the optical center, an approximation for lenses with strong off-axis distortion. The shader reads the existing optical depth attachments, combines the physical faces on the logical sensor grid and integrates SSAA before sampling a 5–11-bladed aperture. RGB defocus precedes smudge, flare and sensor noise. The maximum blur radius is eight pixels at a 512-pixel short edge and twelve pixels at large resolutions. Subpixel blur fades into the original SSAA result. Fully sharp photos are possible even when a camera samples an aperture.
+
+The archive and GPU capture metadata include the sampled profile in `indoor_render_metadata.camera_sensor.cameras` and the calibrated focal length, effective sensor size and circle-of-confusion gains in `resolved_depth_of_field_by_camera` under the same key. Geometry annotations describe the sharp calibrated rays, and the RGB alpha channel retains the sensor footprint. This screen-space approximation uses the surface in the optical depth buffer. Transparent surfaces that leave it untouched take the depth behind them. Occluded background detail and highlights already clipped during tone mapping cannot be reconstructed. [Thin-lens model](https://www.pbr-book.org/4ed/Cameras_and_Film/Projective_Camera_Models) · [Screen-space depth of field](https://developer.nvidia.com/gpugems/gpugems3/part-iv-image-effects/chapter-28-practical-post-process-depth-field)
+
+#### Archive RGB postprocessing
+
+The Rust dataset CLI can also apply RGB augmentation during export.
 
 ```sh
 zeroverse_gen --scene-type procedural-indoor --output output/multiview \

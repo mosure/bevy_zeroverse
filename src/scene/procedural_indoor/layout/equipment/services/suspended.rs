@@ -27,7 +27,20 @@ pub(super) fn detector_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool
 }
 
 fn detector_support_height(scene: &IndoorManifest, center: Vec2, size: Vec3) -> Option<f32> {
-    let radius = size.x.min(size.z) * 0.5;
+    ceiling_sleeve_support(
+        scene,
+        center,
+        size.x.min(size.z) * 0.5,
+        signals::fire::detector::sleeve_depth(size),
+    )
+}
+
+pub(super) fn ceiling_sleeve_support(
+    scene: &IndoorManifest,
+    center: Vec2,
+    radius: f32,
+    sleeve: f32,
+) -> Option<f32> {
     if let Some(grid) = architecture::ceiling::CeilingGrid::for_scene(scene) {
         return grid.fixture_support(scene, center, radius);
     }
@@ -40,12 +53,12 @@ fn detector_support_height(scene: &IndoorManifest, center: Vec2, size: Vec3) -> 
         return None;
     }
     // On a pitched slab only the straight mounting sleeve may enter plaster.
-    // Seat it to the high side, leaving the complete inlet band below the low side.
+    // Seat it to the high side, leaving the finished face below the low side.
     let heights =
         [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)].map(|p| scene.ceiling_height(p));
     let low = heights.into_iter().fold(f32::INFINITY, f32::min);
     let high = heights.into_iter().fold(f32::NEG_INFINITY, f32::max);
-    (high - low < signals::fire::detector::sleeve_depth(size) - 0.0003).then_some(high)
+    (high - low < sleeve - 0.0003).then_some(high)
 }
 
 pub(super) fn string_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {

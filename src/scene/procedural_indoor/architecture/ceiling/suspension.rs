@@ -12,12 +12,14 @@ impl CeilingModule {
         } else {
             self.body_bounds()
         };
-        std::iter::once(body).chain(self.suspension.iter().flatten().map(|s| {
-            (
-                s.start.min(s.end) - Vec3::splat(0.012),
-                s.start.max(s.end) + Vec3::splat(0.012),
-            )
-        }))
+        std::iter::once(body)
+            .chain(self.pipe_penetrations().into_iter().flatten())
+            .chain(self.suspension.iter().flatten().map(|s| {
+                (
+                    s.start.min(s.end) - Vec3::splat(0.012),
+                    s.start.max(s.end) + Vec3::splat(0.012),
+                )
+            }))
     }
     pub(super) fn validate_suspension(&self) -> Result<(), String> {
         let (lo, hi) = self.body_bounds();
@@ -86,5 +88,13 @@ pub(super) fn frame_clear(m: &CeilingModule, f: Option<&framing::CeilingFraming>
     } else {
         m.body_bounds()
     };
-    f.is_none_or(|f| f.bounds().all(|b| !overlap(body, b, 0.008)))
+    let risers = m.pipe_penetrations();
+    f.is_none_or(|f| {
+        f.bounds().all(|b| {
+            !overlap(body, b, 0.008)
+                && risers
+                    .as_ref()
+                    .is_none_or(|ends| ends.iter().all(|&end| !overlap(end, b, 0.008)))
+        })
+    })
 }

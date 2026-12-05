@@ -61,7 +61,12 @@ fn split_coverings_reveal_the_window_as_they_retract() {
     }
 }
 
-pub(super) fn facade(seed: u64, kind: Shade, size: Vec2, coverage: f32) -> Facade {
+pub(in crate::scene::procedural_indoor) fn facade(
+    seed: u64,
+    kind: Shade,
+    size: Vec2,
+    coverage: f32,
+) -> Facade {
     let mut program = ShadeProgram::sample(seed).1;
     let mut rng = stream(seed, 42);
     program.curtain_heading = (kind == Shade::Curtain).then_some(

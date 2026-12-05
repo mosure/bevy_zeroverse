@@ -5,12 +5,21 @@ use super::{stream, IndoorHuman};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-/// Paired segment length offsets in metres at 1.75 m stature. Both sides of
+/// Segment lengths are specified in metres at 1.75 m stature. Both sides of
 /// the body share the same proportions across gestures and contact solves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct LimbProportions {
     pub upper_arm_offset: f32,
     pub thigh_offset: f32,
+    /// Shoulder-to-wrist length offset at 1.75 m stature, shared across poses.
+    #[serde(default, skip_serializing_if = "zero_offset")]
+    pub arm_length_offset_m: f32,
+    /// Hip-to-ankle chain length offset at 1.75 m stature. The trunk compensates.
+    #[serde(default, skip_serializing_if = "zero_offset")]
+    pub leg_length_offset_m: f32,
+}
+fn zero_offset(offset: &f32) -> bool {
+    *offset == 0.
 }
 impl LimbProportions {
     pub(super) fn sample(seed: u64) -> Self {
@@ -20,22 +29,35 @@ impl LimbProportions {
         Self {
             upper_arm_offset: offset(0.021),
             thigh_offset: offset(0.033),
+            arm_length_offset_m: offset(0.037),
+            leg_length_offset_m: offset(0.036),
         }
     }
     pub(super) fn valid(self) -> bool {
-        self.upper_arm_offset.abs() <= 0.023 && self.thigh_offset.abs() <= 0.035
+        self.upper_arm_offset.abs() <= 0.023
+            && self.thigh_offset.abs() <= 0.035
+            && self.arm_length_offset_m.abs() <= 0.037
+            && self.leg_length_offset_m.abs() <= 0.036
+    }
+    pub(super) fn reference_arm_length_m(self) -> f32 {
+        0.55 + self.arm_length_offset_m
     }
     pub fn arm_lengths(self, scale: f32) -> [f32; 2] {
+        let scale = scale * (1. + self.arm_length_offset_m / 0.55);
         [
             (0.29 + self.upper_arm_offset) * scale,
             (0.26 - self.upper_arm_offset) * scale,
         ]
     }
     pub fn leg_lengths(self, scale: f32) -> [f32; 2] {
+        let scale = scale * (1. + self.leg_length_offset_m / 0.86);
         [
             (0.43 + self.thigh_offset) * scale,
             (0.43 - self.thigh_offset) * scale,
         ]
+    }
+    pub(super) fn reference_leg_length_m(self) -> f32 {
+        0.86 + self.leg_length_offset_m
     }
 }
 
@@ -180,6 +202,93 @@ mod tests {
             p.age = value;
             assert!(p.validate().is_err());
         }
+    }
+
+    #[test]
+    fn static_arm_reach_varies_at_fixed_stature_and_saved_people_keep_their_lengths() {
+        let mut lengths = Vec::new();
+        for seed in 0..2048 {
+            let body = LimbProportions::sample(seed);
+            assert!(body.valid());
+            let [upper, fore] = body.arm_lengths(1.);
+            assert!((upper + fore - body.reference_arm_length_m()).abs() < 1e-6);
+            lengths.push(upper + fore);
+        }
+        lengths.sort_unstable_by(f32::total_cmp);
+        assert!(lengths[0] >= 0.513 && lengths[2047] <= 0.587);
+        assert!(lengths[102] < 0.535 && lengths[1945] > 0.565);
+        assert!((lengths[1024] - 0.55).abs() < 0.002);
+        let old: LimbProportions =
+            serde_json::from_str(r#"{"upper_arm_offset":0.016,"thigh_offset":-0.012}"#).unwrap();
+        assert_eq!(old.arm_lengths(1.), [0.29 + 0.016, 0.26 - 0.016]);
+        assert!(serde_json::to_value(old)
+            .unwrap()
+            .get("arm_length_offset_m")
+            .is_none());
+        assert!(!LimbProportions {
+            arm_length_offset_m: f32::NAN,
+            ..old
+        }
+        .valid());
+        let scene =
+            IndoorManifest::generate_with_humans(13, IndoorLayout::Mixed, 0.65, 0, 1.).unwrap();
+        let mut h = scene.humans[0].clone();
+        h.pose_program.as_mut().unwrap().limb_proportions = old;
+        let walking = humans::standing_at(&h, h.position, h.yaw, h.neighbor);
+        assert_eq!(walking.arm_lengths(), old.arm_lengths(h.stature / 1.75));
+        for root in [5, 9] {
+            let [a, b] = walking.arm_lengths();
+            assert!((walking.joints[root].distance(walking.joints[root + 1]) - a).abs() < 1e-5);
+            assert!((walking.joints[root + 1].distance(walking.joints[root + 2]) - b).abs() < 1e-5);
+        }
+        h.pose_program = None;
+        let archived = humans::standing_at(&h, h.position, h.yaw, h.neighbor);
+        let mut expected = LimbProportions::sample(h.seed);
+        expected.arm_length_offset_m = 0.;
+        expected.leg_length_offset_m = 0.;
+        assert_eq!(
+            archived.pose_program.as_ref().unwrap().limb_proportions,
+            expected
+        );
+        assert_eq!(
+            archived.arm_lengths(),
+            expected.arm_lengths(h.stature / 1.75)
+        );
+    }
+
+    #[test]
+    fn leg_and_trunk_lengths_trade_off_at_fixed_stature_and_replay_old_poses() {
+        let mut lengths = Vec::new();
+        for seed in 0..1024 {
+            let program = super::super::poses::PoseProgram::sample(
+                seed,
+                super::super::HumanPoseKind::StandingRelaxed,
+            );
+            let mut old = serde_json::to_value(&program).unwrap();
+            old["limb_proportions"]
+                .as_object_mut()
+                .unwrap()
+                .remove("leg_length_offset_m");
+            let old: super::super::poses::PoseProgram = serde_json::from_value(old).unwrap();
+            let reference = old.solve(1.75, 1., 0.37, false);
+            let joints = program.solve(1.75, 1., 0.37, false);
+            let leg = |p: &[bevy::prelude::Vec3]| p[13].distance(p[14]) + p[14].distance(p[15]);
+            let length = leg(&joints);
+            assert!((0.824..0.896).contains(&length));
+            assert!((leg(&reference) - 0.86).abs() < 1e-5);
+            assert!((length + joints[0].distance(joints[3]) - 1.41).abs() < 1e-5);
+            assert!((reference[4].y - joints[4].y).abs() < 0.004);
+            assert!((joints[15].y - 0.105).abs() < 1e-5);
+            lengths.push(length);
+        }
+        lengths.sort_unstable_by(f32::total_cmp);
+        assert!(lengths[51] < 0.842 && lengths[972] > 0.878);
+        assert!((lengths[512] - 0.86).abs() < 0.003);
+        assert!(!LimbProportions {
+            leg_length_offset_m: f32::NAN,
+            ..Default::default()
+        }
+        .valid());
     }
 
     #[test]

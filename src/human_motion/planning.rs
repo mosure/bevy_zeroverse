@@ -1,7 +1,8 @@
 //! Reproducible affordance-aware requests and swept navigation through real doors.
 use super::{prompts, HumanMotionConfig, MotionPlan, MotionRejection};
+use crate::scene::procedural_indoor::humans::IndoorHuman;
 use crate::scene::procedural_indoor::layout::{
-    segment_hits_box, stream, IndoorManifest, ObjectKind,
+    segment_hits_box, stream, IndoorManifest, IndoorObject, ObjectKind,
 };
 use bevy::prelude::*;
 use burn_human_motion::Waypoint;
@@ -11,7 +12,23 @@ use std::{
     collections::{BinaryHeap, HashMap},
 };
 
+mod space;
+pub(crate) use space::reserve_model_routes;
+pub use space::ModelMotionSpace;
+mod travel;
+use travel::Travel;
+
 pub const BODY_CLEARANCE: f32 = 0.34;
+
+fn supports_actor(object: &IndoorObject, person: &IndoorHuman) -> bool {
+    object.kind == ObjectKind::Chair
+        || (person.chair == Some(object.id)
+            && person.waiting_seat().is_some()
+            && (matches!(object.kind, ObjectKind::BeamSeating | ObjectKind::Banquette)
+                || (object.kind == ObjectKind::Bench
+                    && object.variant
+                        == crate::scene::procedural_indoor::objects::tables::garden::VARIANT)))
+}
 
 /// Independent ARDY noise for a scene/actor pair, separate from appearance and
 /// prompt sampling. Replaying the pair repeats the seed; regenerating the scene
@@ -65,16 +82,39 @@ pub fn obstacles(
     actor: usize,
     support: Option<usize>,
 ) -> Vec<(Vec3, Vec3)> {
+    room_obstacles(scene, actor, support, false)
+}
+
+fn room_obstacles(
+    scene: &IndoorManifest,
+    actor: usize,
+    support: Option<usize>,
+    ground_route: bool,
+) -> Vec<(Vec3, Vec3)> {
     let half = scene.room_size * 0.5;
     let mut boxes = scene.camera_obstacles();
     // ARDY routing currently assumes a single ground plane. Keep paths away
     // from raised rug supports instead of letting footwear pass through them.
     boxes.extend(scene.rug_supports.iter().map(|r| {
+        // Even thin rugs change the support height. Keep the physical surface
+        // for skin validation and reserve its footprint for ground-plane routes.
+        let top = if ground_route && r.top > 0.002 {
+            r.top.max(0.05)
+        } else {
+            r.top
+        };
         (
             Vec3::new(r.min.x, r.bottom, r.min.y),
-            Vec3::new(r.max.x, r.top, r.max.y),
+            Vec3::new(r.max.x, top, r.max.y),
         )
     }));
+    boxes.extend(
+        scene
+            .supported_activities
+            .iter()
+            .filter(|a| a.actor_id != actor)
+            .filter_map(|a| a.swept_bounds),
+    );
     if let Some(motion) = &scene.indoor_motion {
         boxes.extend(
             motion
@@ -86,7 +126,7 @@ pub fn obstacles(
         boxes.extend(e.motion_barriers(scene.room_size));
     }
     let adjoining = scene.adjoining_space();
-    if let Some((lo, hi)) = adjoining.recess(scene.room_size) {
+    for (lo, hi) in adjoining.recesses(scene.room_size) {
         // The full missing corner is outside the envelope, including its two walls.
         boxes.push((
             Vec3::new(lo.x - 0.08, 0., lo.y - 0.08),
@@ -262,6 +302,7 @@ pub fn route(
 }
 
 fn waypoints(path: &[Vec3], frames: usize) -> Vec<Waypoint> {
+    debug_assert!(path.len() >= 2 && path.len() <= frames);
     let total: f32 = path.windows(2).map(|p| p[0].distance(p[1])).sum();
     let mut distance = 0.0;
     let mut points: Vec<Waypoint> = Vec::new();
@@ -269,15 +310,16 @@ fn waypoints(path: &[Vec3], frames: usize) -> Vec<Waypoint> {
         if i > 0 {
             distance += p.distance(path[i - 1]);
         }
-        let frame = if i + 1 == path.len() {
-            frames - 1
-        } else if total > 0.001 {
-            (distance / total * (frames - 1) as f32).round() as usize
-        } else {
+        let frame = if i == 0 {
             0
+        } else if i + 1 == path.len() {
+            frames - 1
+        } else {
+            let ideal = (distance / total.max(1e-8) * (frames - 1) as f32).round() as usize;
+            ideal.clamp(points[i - 1].frame + 1, frames - (path.len() - i))
         };
         let delta = if i > 0 && i + 1 < path.len() {
-            path[i + 1] - path[i - 1]
+            (p - path[i - 1]).normalize_or_zero() + (path[i + 1] - p).normalize_or_zero()
         } else if i + 1 < path.len() {
             path[i + 1] - p
         } else {
@@ -290,9 +332,6 @@ fn waypoints(path: &[Vec3], frames: usize) -> Vec<Waypoint> {
             p - path[j]
         };
         let heading = (delta.length_squared() > 1e-6).then(|| delta.x.atan2(delta.z));
-        if points.last().is_some_and(|last| last.frame == frame) {
-            continue;
-        }
         points.push(Waypoint {
             frame,
             position: p,
@@ -309,14 +348,25 @@ fn selected_actors(scene: &IndoorManifest, config: &HumanMotionConfig) -> Vec<us
     let mut ids: Vec<_> = scene
         .humans
         .iter()
+        .filter(|h| h.exercise_support().is_none())
         .map(|h| h.id)
         .filter(|id| !config.trajectories.iter().any(|t| t.actor_id == *id))
         .collect();
     ids.shuffle(&mut stream(scene.seed, 0x53454c454354));
-    let count = ((scene.humans.len() as f32 * config.fraction).ceil() as usize)
+    let eligible = ids.len() + config.trajectories.len();
+    let count = ((eligible as f32 * config.fraction).ceil() as usize)
         .min(config.max_actors.saturating_sub(config.trajectories.len()));
     ids.truncate(count);
     ids
+}
+
+fn travel_count(scene_seed: u64, config: &HumanMotionConfig, selected: usize) -> usize {
+    let expected = selected as f32
+        * config
+            .prompt_sampling
+            .travel_share(config.locomotion_fraction);
+    expected.floor() as usize
+        + usize::from(stream(scene_seed, 0x54524156454c).random_bool(expected.fract() as f64))
 }
 
 /// Furnish first, then stage moving actors in walkable free space. Seated people
@@ -324,28 +374,88 @@ fn selected_actors(scene: &IndoorManifest, config: &HumanMotionConfig) -> Vec<us
 /// preparation, so a rejected clip still leaves a valid static person in place.
 pub fn prepare_scene(scene: &mut IndoorManifest, config: &HumanMotionConfig) -> Result<(), String> {
     config.validate()?;
-    let selected = selected_actors(scene, config);
-    let count = (selected.len() as f32 * config.locomotion_fraction).round() as usize;
-    if count == 0 {
-        return Ok(());
+    let mut staged_scene = scene.clone();
+    staged_scene.model_motion_space = None;
+    staged_scene.fast_human_motion = None;
+    let staged = match config.engine {
+        super::HumanMotionEngine::Ardy => stage_walkers(&mut staged_scene, config),
+        super::HumanMotionEngine::Procedural => {
+            crate::scene::procedural_indoor::humans::activity::fast::stage(
+                &mut staged_scene,
+                config,
+            )
+        }
+    };
+    let reserve =
+        config.engine == super::HumanMotionEngine::Ardy && staged_scene.fits_world_before_rig();
+    if reserve {
+        reserve_model_routes(&mut staged_scene, config)?;
     }
-    for id in selected.into_iter().take(count) {
+    if config.engine == super::HumanMotionEngine::Procedural {
+        crate::scene::procedural_indoor::humans::activity::fast::select(&mut staged_scene, config);
+    }
+    if staged || reserve {
+        staged_scene.resample_cameras(
+            scene.cameras.len(),
+            scene.camera_settings.clone(),
+            scene.camera_aspect_ratio,
+        )?;
+        crate::scene::procedural_indoor::humans::validate(&staged_scene)?;
+    }
+    *scene = staged_scene;
+    Ok(())
+}
+
+/// Place walkers independently of the cameras. Fresh generation calls this
+/// with a validated policy before the first camera solve.
+pub(crate) fn stage_walkers(scene: &mut IndoorManifest, config: &HumanMotionConfig) -> bool {
+    let selected = selected_actors(scene, config);
+    let count = travel_count(scene.seed, config, selected.len());
+    stage_people(scene, config, selected.into_iter().take(count), 128)
+}
+
+pub(crate) fn stage_people(
+    scene: &mut IndoorManifest,
+    config: &HumanMotionConfig,
+    actors: impl IntoIterator<Item = usize>,
+    attempts: usize,
+) -> bool {
+    let mut staged = false;
+    for id in actors {
         let index = scene.humans.iter().position(|h| h.id == id).unwrap();
         let original = scene.humans[index].clone();
         let mut rng = stream(original.seed, 0x5354414745);
-        let boxes = obstacles(scene, id, None);
+        let boxes = room_obstacles(scene, id, None, true);
         let radius = BODY_CLEARANCE.max(original.shoulder_width * 0.75);
-        for attempt in 0..128 {
+        let space = super::navigation::WalkingSpace::new(
+            &boxes,
+            original.stature + 0.05,
+            radius.max(travel::WALK_RADIUS),
+        );
+        let reach = (config.maximum_travel() * 0.35).clamp(1.4, 4.5);
+        let half = scene.room_size * 0.5;
+        let interior = (half.xz() - Vec2::splat(0.65)).max(Vec2::splat(0.01));
+        let mut best = None;
+        for attempt in 0..attempts {
             let p = if attempt == 0 && original.chair.is_none() {
                 original.position
             } else {
-                Vec3::new(
-                    rng.random_range(-0.40..0.40) * scene.room_size.x,
-                    0.0,
-                    rng.random_range(-0.40..0.40) * scene.room_size.z,
-                )
+                let x = rng.random_range(-interior.x..interior.x);
+                let depth = scene.adjoining_space().depth_over(x - 0.65, x + 0.65);
+                let z = if depth > 1.4
+                    && (original.neighbor || attempt >= attempts / 2)
+                    && rng.random_bool(0.22)
+                {
+                    rng.random_range((half.z + 0.65)..(half.z + depth - 0.65))
+                } else {
+                    rng.random_range(-interior.y..interior.y)
+                };
+                Vec3::new(x, 0., z)
             };
-            if !segment_clear(p, p, original.stature, radius + 0.12, &boxes) {
+            if p.y.abs() > 0.002
+                || scene.floor_height(p.xz()).abs() > 0.002
+                || !segment_clear(p, p, original.stature, radius + 0.12, &boxes)
+            {
                 continue;
             }
             let yaw = rng.random_range(-std::f32::consts::PI..std::f32::consts::PI);
@@ -358,66 +468,110 @@ pub fn prepare_scene(scene: &mut IndoorManifest, config: &HumanMotionConfig) -> 
             if !crate::scene::procedural_indoor::humans::placement_clear(scene, &candidate) {
                 continue;
             }
-            // Reject isolated free pockets with no useful locomotion segment.
-            if !(0..16).any(|k| {
-                let a = k as f32 * std::f32::consts::TAU / 16.0;
-                let end = p + Vec3::new(a.cos(), 0.0, a.sin()) * 1.4;
-                segment_clear(p, end, original.stature, radius, &boxes)
-            }) {
-                continue;
+            let span = space.staging_reach(p, reach);
+            if span >= 1.4 && best.as_ref().is_none_or(|(old, _)| span > *old) {
+                best = Some((span, candidate));
+                if span >= reach {
+                    break;
+                }
             }
+        }
+        if let Some((_, candidate)) = best {
             scene.humans[index] = candidate;
-            break;
+            staged = true;
         }
     }
-    // Camera framing and clearance must use the staged people, not old chairs.
-    let cameras = scene.cameras.len();
-    scene.cameras.clear();
-    scene.sample_cameras(cameras)?;
-    crate::scene::procedural_indoor::humans::validate(scene)
+    staged
 }
 
 /// Minimum simultaneous separation along piecewise linear timed paths. This
 /// allows two people to use an aisle at different times, unlike a full-path AABB.
 fn paths_conflict(a: &[Waypoint], b: &[Waypoint]) -> bool {
-    for aa in a.windows(2) {
-        for bb in b.windows(2) {
-            let start = aa[0].frame.max(bb[0].frame);
-            let end = aa[1].frame.min(bb[1].frame);
-            if start > end {
-                continue;
-            }
-            let at = |p: &[Waypoint], f: usize| {
-                p[0].position
-                    .lerp(
-                        p[1].position,
-                        (f - p[0].frame) as f32 / (p[1].frame - p[0].frame) as f32,
-                    )
-                    .with_y(0.0)
-            };
-            let x = at(aa, start) - at(bb, start);
-            let d = at(aa, end) - at(bb, end) - x;
-            let t = (-x.dot(d) / d.length_squared().max(1e-8)).clamp(0.0, 1.0);
-            if (x + d * t).length() < 0.80 {
-                return true;
-            }
+    // Before the first and after the last authored key the occupant holds
+    // position, as in playback. Walk both lists of events in chronological order.
+    let at = |points: &[Waypoint], next: usize, frame: usize| {
+        if next == 0 {
+            return points[0].position.xz();
         }
+        if next == points.len() {
+            return points[next - 1].position.xz();
+        }
+        let (first, last) = (&points[next - 1], &points[next]);
+        first.position.xz().lerp(
+            last.position.xz(),
+            (frame - first.frame) as f32 / (last.frame - first.frame) as f32,
+        )
+    };
+    let (mut ai, mut bi, mut start) = (0, 0, 0);
+    while let Some(end) = a
+        .get(ai)
+        .map(|w| w.frame)
+        .into_iter()
+        .chain(b.get(bi).map(|w| w.frame))
+        .min()
+    {
+        let delta = at(a, ai, start) - at(b, bi, start);
+        let change = at(a, ai, end) - at(b, bi, end) - delta;
+        let t = (-delta.dot(change) / change.length_squared().max(1e-8)).clamp(0., 1.);
+        if (delta + change * t).length_squared() < 0.80 * 0.80 {
+            return true;
+        }
+        ai += usize::from(a.get(ai).is_some_and(|w| w.frame == end));
+        bi += usize::from(b.get(bi).is_some_and(|w| w.frame == end));
+        start = end;
     }
     false
 }
 
-fn camera_path_clear(scene: &IndoorManifest, plan: &MotionPlan, stature: f32) -> bool {
+enum CameraClearance {
+    Ceiling(Vec3, Vec3),
+    Room(Vec<Vec3>),
+}
+impl CameraClearance {
+    fn sample(scene: &IndoorManifest, frames: usize) -> Vec<Self> {
+        scene
+            .cameras
+            .iter()
+            .map(|camera| {
+                if let Some((lo, hi)) = camera.ceiling_sweep_bounds() {
+                    Self::Ceiling(lo, hi)
+                } else {
+                    let mut trajectory = camera.runtime_trajectory();
+                    Self::Room(
+                        (0..frames)
+                            .map(|frame| {
+                                trajectory
+                                    .sample(frame as f32 / (frames - 1) as f32)
+                                    .translation
+                            })
+                            .collect(),
+                    )
+                }
+            })
+            .collect()
+    }
+}
+fn camera_path_clear(
+    cameras: &[CameraClearance],
+    scene: &IndoorManifest,
+    plan: &MotionPlan,
+    stature: f32,
+) -> bool {
+    if cameras.is_empty() {
+        return true;
+    }
     (0..plan.request.frames).all(|frame| {
         let position = super::validation::expected_position(plan, frame).with_y(0.0);
-        let t = frame as f32 / (plan.request.frames - 1) as f32;
-        scene.cameras.iter().all(|camera| {
-            if let Some((lo, hi)) = camera.ceiling_sweep_bounds() {
-                return lo.y > scene.floor_height(position.xz()) + stature + 0.15
+        cameras.iter().all(|camera| match camera {
+            CameraClearance::Ceiling(lo, hi) => {
+                lo.y > scene.floor_height(position.xz()) + stature + 0.15
                     || position.xz().cmplt(lo.xz() - Vec2::splat(0.65)).any()
-                    || position.xz().cmpgt(hi.xz() + Vec2::splat(0.65)).any();
+                    || position.xz().cmpgt(hi.xz() + Vec2::splat(0.65)).any()
             }
-            let p = camera.transform_at(t).translation;
-            p.y > stature + 0.15 || p.with_y(0.0).distance(position) > 0.65
+            CameraClearance::Room(samples) => {
+                let p = samples[frame];
+                p.y > stature + 0.15 || p.with_y(0.0).distance(position) > 0.65
+            }
         })
     })
 }
@@ -427,6 +581,12 @@ pub fn plan(
     config: &HumanMotionConfig,
 ) -> Result<(Vec<MotionPlan>, Vec<MotionRejection>), String> {
     config.validate()?;
+    if config.engine != super::HumanMotionEngine::Ardy {
+        return Err(
+            "procedural motion uses the fitted room manifest; model plans require the ardy engine"
+                .into(),
+        );
+    }
     let half = scene.room_size * 0.5;
     for explicit in &config.trajectories {
         if explicit.waypoints.iter().any(|w| {
@@ -447,7 +607,18 @@ pub fn plan(
         }
     }
 
-    let mut rng = stream(scene.seed, 0x4d4f54494f4e);
+    let cameras = std::cell::OnceCell::new();
+    let cameras = || {
+        cameras
+            .get_or_init(|| {
+                if !scene.fits_world_before_rig() {
+                    CameraClearance::sample(scene, config.frames)
+                } else {
+                    Vec::new()
+                }
+            })
+            .as_slice()
+    };
     let mut plans = Vec::new();
     let mut rejected = Vec::new();
     let mut reserved: Vec<Vec<Waypoint>> = Vec::new();
@@ -455,6 +626,12 @@ pub fn plan(
         let Some(person) = scene.humans.iter().find(|h| h.id == explicit.actor_id) else {
             return Err(format!("motion actor {} does not exist", explicit.actor_id));
         };
+        if person.exercise_support().is_some() {
+            return Err(format!(
+                "motion actor {} is fitted to an exercise station",
+                person.id
+            ));
+        }
         if person.position.y.abs() > 0.002 {
             return Err(format!(
                 "motion actor {} is on a nonzero floor; stair/level motion is not supported",
@@ -465,8 +642,8 @@ pub fn plan(
         if let Some(id) = support {
             if !scene
                 .objects
-                .iter()
-                .any(|o| o.id == id && o.kind == ObjectKind::Chair)
+                .get(id)
+                .is_some_and(|o| o.id == id && supports_actor(o, person))
             {
                 return Err(format!(
                     "motion actor {} references a missing support chair",
@@ -474,7 +651,7 @@ pub fn plan(
                 ));
             }
         }
-        let boxes = obstacles(scene, person.id, support);
+        let boxes = room_obstacles(scene, person.id, support, true);
         if explicit.waypoints.windows(2).any(|w| {
             !segment_clear(
                 w[0].position,
@@ -514,7 +691,7 @@ pub fn plan(
             support_chair: support,
             prompt_recipe: None,
         };
-        if !camera_path_clear(scene, &plan, person.stature) {
+        if !camera_path_clear(cameras(), scene, &plan, person.stature) {
             return Err(format!(
                 "motion actor {} trajectory intersects a camera path",
                 person.id
@@ -523,7 +700,14 @@ pub fn plan(
         reserved.push(plan.request.waypoints.clone());
         plans.push(plan);
     }
-    for id in selected_actors(scene, config) {
+    let selected = selected_actors(scene, config);
+    let travelers = travel_count(scene.seed, config, selected.len());
+    for (index, id) in selected.into_iter().enumerate() {
+        if scene.supported_activities.iter().any(|a| a.actor_id == id) {
+            continue;
+        }
+        let wants_travel = index < travelers;
+        let mut rng = stream(motion_seed(scene.seed, id), 0x4d4f54494f4e);
         let person = scene.humans.iter().find(|h| h.id == id).unwrap();
         if person.position.y.abs() > 0.002 {
             rejected.push(MotionRejection {
@@ -535,35 +719,65 @@ pub fn plan(
             continue;
         }
         let mut found = None;
-        // Sample a family per actor before searching geometry. Resampling it on
-        // every failed path would overwhelm travel/exercise weights with the
-        // easiest stationary gestures, especially in furnished rooms.
-        let preferred_family = config.prompt_sampling.sample_family(&mut rng);
         let support = person.chair;
-        let boxes = obstacles(scene, person.id, support);
+        let choose_family = |rng: &mut _| {
+            if wants_travel {
+                Some(prompts::Family::Locomotion)
+            } else if support.is_some() {
+                Some(config.prompt_sampling.sample_family(rng))
+            } else {
+                config.prompt_sampling.sample_in_place(rng)
+            }
+        };
+        let Some(preferred_family) = choose_family(&mut rng) else {
+            rejected.push(MotionRejection {
+                actor_id: id,
+                reason: "no enabled in-place action for a standing actor with room travel disabled"
+                    .into(),
+            });
+            continue;
+        };
+        if wants_travel && support.is_some() {
+            rejected.push(MotionRejection {
+                actor_id: id,
+                reason: "could not stage a standing actor for requested room travel".into(),
+            });
+            continue;
+        }
+        if let Some(id) = support {
+            if !scene
+                .objects
+                .get(id)
+                .is_some_and(|o| o.id == id && supports_actor(o, person))
+            {
+                return Err("missing support chair".into());
+            }
+        }
+        let boxes = room_obstacles(scene, person.id, support, true);
+        let walking = (wants_travel && support.is_none())
+            .then(|| Travel::new(config, person, &boxes, &mut rng));
         for attempt in 0..48 {
             // Dense furnishings deserve most of the fixed search budget for
             // the requested family before trying easier fallback behaviors.
             let family = if attempt < 40 {
                 preferred_family
             } else {
-                config.prompt_sampling.sample_family(&mut rng)
+                choose_family(&mut rng).unwrap_or(preferred_family)
             };
             let headroom =
                 (scene.ceiling_height(person.position.xz()) - person.stature - 0.05).max(0.0);
             let mut points;
             let mut navigation = None;
-            let mut draft = if let Some(id) = support {
-                let chair = scene
-                    .objects
-                    .iter()
-                    .find(|o| o.id == id && o.kind == ObjectKind::Chair)
-                    .ok_or("missing support chair")?;
-                let seated_pelvis = person
-                    .pose_program
-                    .as_ref()
-                    .and_then(|p| p.stool_support)
-                    .map_or(0.61, |p| p.seat_height_m + 0.14);
+            let mut draft = if support.is_some() {
+                let seated_pelvis = if person.fitted_pan_height().is_some() {
+                    person.joints[0].y
+                } else {
+                    person
+                        .pose_program
+                        .as_ref()
+                        .and_then(|p| p.stool_support)
+                        .map_or(0.61, |p| p.seat_height_m + 0.14)
+                };
                 if family == prompts::Family::Locomotion {
                     // A stool at a table often has no space directly ahead.
                     // Try side approaches in the existing search budget; keep
@@ -583,8 +797,8 @@ pub fn plan(
                     } else {
                         0.
                     };
-                    let front = chair.position
-                        + Quat::from_rotation_y(chair.yaw + turn) * Vec3::new(0.0, 0.0, -0.72);
+                    let front = person.position
+                        + Quat::from_rotation_y(person.yaw + turn) * Vec3::new(0.0, 0.0, -0.72);
                     let sit = rng.random_bool(0.5);
                     let path = if sit {
                         [front, person.position]
@@ -616,53 +830,33 @@ pub fn plan(
                     prompts::stationary(action, &mut points, config, Some(seated_pelvis), &mut rng)
                 }
             } else if family == prompts::Family::Locomotion {
-                let doorway = Vec3::new(scene.door_x, 0.0, half.z + 1.60);
-                let (a, b, behavior) = match rng.random_range(0..10) {
-                    0 => (doorway, person.position, "enter"),
-                    1 => (person.position, doorway, "leave"),
-                    _ => {
-                        let angle = rng.random_range(0.0..std::f32::consts::TAU);
-                        let distance =
-                            rng.random_range(1.2..(config.frames as f32 / 20.0 * 0.9).max(1.4));
-                        (
-                            person.position,
-                            person.position + Vec3::new(angle.cos(), 0.0, angle.sin()) * distance,
-                            "walk",
-                        )
-                    }
-                };
-                let path = if behavior == "walk" {
-                    let Some((path, recipe)) = super::navigation::sample(
-                        scene,
-                        a,
-                        b,
-                        person.stature,
-                        BODY_CLEARANCE,
-                        &boxes,
-                        &mut rng,
-                    ) else {
-                        continue;
-                    };
-                    navigation = Some(recipe);
-                    path
-                } else {
-                    let Some(path) = route(scene, a, b, person.stature, BODY_CLEARANCE, &boxes)
-                    else {
-                        continue;
-                    };
-                    path
-                };
-                let length: f32 = path.windows(2).map(|p| p[0].distance(p[1])).sum();
-                if length < 1.2 || length > config.frames as f32 / 20.0 * 1.25 {
+                let Some(travel) = &walking else {
                     continue;
-                }
-                points = waypoints(&path, config.frames);
+                };
+                let Some((path, recipe, behavior)) =
+                    travel.propose(scene, person, &boxes, attempt, &mut rng)
+                else {
+                    continue;
+                };
+                let Some((keys, start)) =
+                    travel.timed_waypoints(&path, recipe.path_length_m, config.frames, &mut rng)
+                else {
+                    continue;
+                };
+                points = keys;
+                navigation = Some(recipe);
                 let returning = navigation.as_ref().is_some_and(|n| n.kind == "return");
+                let holds = prompts::EndpointHolds::for_take(
+                    start,
+                    points.last().unwrap().frame,
+                    config.frames,
+                );
                 let sequence = (behavior == "walk" && !returning)
                     .then(|| {
                         prompts::walking_sequence(
                             &mut points,
                             config,
+                            start,
                             person.stature,
                             headroom,
                             &boxes,
@@ -670,15 +864,18 @@ pub fn plan(
                         )
                     })
                     .flatten();
-                sequence.unwrap_or_else(|| {
+                let mut draft = sequence.unwrap_or_else(|| {
                     prompts::locomotion(
                         if returning { "return" } else { behavior },
                         &mut points,
                         config,
                         headroom,
+                        holds,
                         &mut rng,
                     )
-                })
+                });
+                travel::place_in_take(&mut points, &mut draft.recipe.actions, start, config.frames);
+                draft
             } else {
                 let Some(action) = prompts::sample_action(
                     &config.prompt_sampling,
@@ -743,6 +940,11 @@ pub fn plan(
                     continue;
                 }
             }
+            prompts::anchor_elastic_gait(
+                &mut points,
+                draft.recipe.gait.as_deref(),
+                config.dense_trajectory,
+            );
             let request = config.request(draft.text, motion_seed(scene.seed, person.id), points);
             if reserved
                 .iter()
@@ -757,7 +959,7 @@ pub fn plan(
                 support_chair: support,
                 prompt_recipe: Some(draft.recipe),
             };
-            if !camera_path_clear(scene, &plan, person.stature) {
+            if !camera_path_clear(cameras(), scene, &plan, person.stature) {
                 continue;
             }
             reserved.push(plan.request.waypoints.clone());
@@ -769,11 +971,111 @@ pub fn plan(
         } else {
             rejected.push(MotionRejection {
                 actor_id: person.id,
-                reason: "no collision-free behavior fits the available space".into(),
+                reason: if let Some(travel) = walking {
+                    format!(
+                        "walking route search exhausted for {:.2}..={:.2} m given the actor, room and camera timeline",
+                        travel.minimum, travel.maximum
+                    )
+                } else { "no collision-free behavior fits the available space".into() },
             });
         }
     }
     Ok((plans, rejected))
+}
+
+/// Reuse the swept-floor navigation and paced corners without a text request,
+/// autoregressive windows or doorway A*. Every proposal starts at the placed actor.
+pub(crate) fn procedural_route(
+    scene: &IndoorManifest,
+    person: &IndoorHuman,
+    config: &HumanMotionConfig,
+    rng: &mut impl Rng,
+) -> Vec<crate::scene::procedural_indoor::humans::activity::fast::RouteKey> {
+    use crate::scene::procedural_indoor::humans::activity::fast::RouteKey;
+    let boxes = room_obstacles(scene, person.id, None, true);
+    let travel = Travel::new(config, person, &boxes, rng);
+    let height = person.stature + 0.05;
+    if !segment_clear(
+        person.position,
+        person.position,
+        height,
+        travel::WALK_RADIUS,
+        &boxes,
+    ) {
+        return vec![];
+    }
+    for attempt in 0..6 {
+        let Some((mut path, length)) = travel.fast_path(person, &boxes, attempt, rng) else {
+            continue;
+        };
+        if path.windows(2).any(|w| {
+            let n = (w[0].distance(w[1]) / 0.16).ceil().max(1.) as usize;
+            (0..=n).any(|i| {
+                scene
+                    .floor_height(w[0].lerp(w[1], i as f32 / n as f32).xz())
+                    .abs()
+                    > 0.002
+            })
+        }) {
+            continue;
+        }
+        let spare = config
+            .frames
+            .saturating_sub((length * 20. / 1.12).ceil() as usize + 1);
+        let pause = if spare >= 10 && rng.random_bool(config.sequence_fraction.into()) {
+            rng.random_range(10..=spare.min(38))
+        } else {
+            0
+        };
+        if pause > 0 && path.len() == 2 {
+            path.insert(1, path[0].lerp(path[1], rng.random_range(0.35..0.65)));
+        }
+        let Some((mut keys, start)) =
+            travel.timed_waypoints(&path, length, config.frames - pause, rng)
+        else {
+            continue;
+        };
+        if pause > 0 {
+            // Stop well inside the walk; a corner fillet can have short edges.
+            let k = (1..path.len() - 1)
+                .min_by(|&a, &b| {
+                    let mid = (keys[0].frame + keys.last().unwrap().frame) / 2;
+                    keys[a]
+                        .frame
+                        .abs_diff(mid)
+                        .cmp(&keys[b].frame.abs_diff(mid))
+                })
+                .unwrap();
+            for key in &mut keys[k + 1..] {
+                key.frame += pause;
+            }
+            keys.insert(
+                k + 1,
+                Waypoint {
+                    frame: keys[k].frame + pause,
+                    ..keys[k].clone()
+                },
+            );
+        }
+        travel::place_in_take(&mut keys, &mut [], start, config.frames);
+        let mut previous = keys[0].position;
+        let mut distance = 0.;
+        return keys
+            .into_iter()
+            .map(|w| {
+                distance += previous.xz().distance(w.position.xz());
+                previous = w.position;
+                RouteKey {
+                    frame: w.frame,
+                    position: w.position.xz(),
+                    yaw: w.heading.unwrap_or(person.yaw - std::f32::consts::PI)
+                        + std::f32::consts::PI,
+                    distance_m: distance,
+                }
+            })
+            .collect();
+    }
+    vec![]
 }
 
 #[cfg(test)]
@@ -817,6 +1119,36 @@ mod tests {
                     BODY_CLEARANCE
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn adjoining_alcove_excludes_both_exterior_shoulders_from_walking_routes() {
+        use crate::scene::procedural_indoor::layout::{
+            AdjoiningAlcove, AdjoiningSpace, IndoorLayout,
+        };
+        let mut scene =
+            IndoorManifest::generate_with_humans(31, IndoorLayout::Conference, 0.3, 0, 0.).unwrap();
+        scene.objects.clear();
+        scene.humans.clear();
+        scene.adjoining = Some(AdjoiningSpace {
+            depth_m: 3.2,
+            alcove: Some(AdjoiningAlcove {
+                min_x_m: -1.1,
+                max_x_m: 1.3,
+                extra_depth_m: 2.3,
+            }),
+            ..default()
+        });
+        let z = scene.room_size.z * 0.5;
+        let entrance = Vec3::new(0., 0., z + 1.8);
+        let seat = Vec3::new(0., 0., z + 4.6);
+        let boxes = obstacles(&scene, usize::MAX, None);
+        assert!(segment_clear(entrance, seat, 1.7, BODY_CLEARANCE, &boxes));
+        for x in [-2., 2.] {
+            let outside = Vec3::new(x, 0., z + 4.6);
+            assert!(!segment_clear(seat, outside, 1.7, BODY_CLEARANCE, &boxes));
+            assert!(route(&scene, entrance, outside, 1.7, BODY_CLEARANCE, &boxes).is_none());
         }
     }
 
@@ -905,10 +1237,7 @@ mod tests {
         let a = [wp(0, -2.0, 0.0), wp(100, 2.0, 0.0)];
         assert!(paths_conflict(&a, &[wp(0, 0.0, -2.0), wp(100, 0.0, 2.0)]));
         assert!(!paths_conflict(&a, &[wp(0, 0.0, -4.0), wp(100, 0.0, 0.0)]));
-        assert!(!paths_conflict(
-            &a,
-            &[wp(101, -2.0, 0.0), wp(200, 2.0, 0.0)]
-        ));
+        assert!(paths_conflict(&a, &[wp(101, -2.0, 0.0), wp(200, 2.0, 0.0)]));
     }
     #[test]
     fn selected_fraction_is_a_quota_and_staging_preserves_identity_and_clearance() {
@@ -946,3 +1275,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod qualification;

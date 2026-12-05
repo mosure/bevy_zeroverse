@@ -81,6 +81,7 @@ impl GeometryTransport {
         geometry: &super::super::preparation::SceneGeometry,
     ) -> GeometryInput {
         let started = Instant::now();
+        let (bounds_min, bounds_max) = super::probe_bounds(scene);
         let mut result = Self {
             scene: BakeScene {
                 triangles: Vec::new(),
@@ -93,16 +94,8 @@ impl GeometryTransport {
                 sun: linear(architecture::sun_color(scene)) * architecture::sun_illuminance(scene),
                 sky: scene.sky_radiance(),
                 sky_field: default(),
-                bounds_min: Vec3::new(
-                    -scene.room_size.x * 0.5 - 0.10,
-                    scene.envelope.as_ref().map_or(0., |e| e.minimum_floor()) - 0.10,
-                    -scene.room_size.z * 0.5 - 0.10,
-                ),
-                bounds_max: Vec3::new(
-                    scene.room_size.x * 0.5 + 0.10,
-                    scene.room_size.y + 0.10,
-                    scene.room_size.z * 0.5 + scene.adjoining_space().max_depth() + 0.10,
-                ),
+                bounds_min,
+                bounds_max,
                 preparation_ms: 0.0,
                 world_rotation: Quat::from_rotation_y(scene.world_yaw),
                 probe_domain: ProbeDomain::from_manifest(scene),
@@ -120,9 +113,25 @@ impl GeometryTransport {
             .enumerate()
             .map(|(i, key)| (key, i))
             .collect();
-        result.add_assembly(&geometry.architecture, Transform::IDENTITY, &mut symbols);
+        result.add_assembly(
+            &geometry.architecture,
+            Transform::IDENTITY,
+            &mut symbols,
+            false,
+        );
         for (object, assembly) in scene.objects.iter().zip(&geometry.objects) {
-            result.add_assembly(assembly, object.transform(), &mut symbols);
+            if scene
+                .fast_human_motion
+                .as_ref()
+                .is_some_and(|m| m.lifts(object.id))
+            {
+                continue;
+            }
+            let pedaling = scene
+                .supported_activities
+                .iter()
+                .any(|a| a.support_id == object.id);
+            result.add_assembly(assembly, object.transform(), &mut symbols, pedaling);
         }
         for (person_index, (person, assembly)) in scene
             .humans
@@ -145,13 +154,17 @@ impl GeometryTransport {
         }
         let fixture_positions = architecture::fixture_positions(scene);
         for (i, p, c, lumens) in architecture::powered_ceiling_fixtures(scene, &fixture_positions) {
+            let gain = super::super::motion::LightSource::Ceiling(i).baked_multiplier(scene);
+            if gain == 0. {
+                continue;
+            }
             let (inner, outer) = architecture::fixtures::beam_angles(scene, i, p);
             result.scene.lights.push(LocalLight {
                 direction: architecture::fixtures::direction(scene, p),
                 position: architecture::fixtures::emitter(scene, p),
                 color: linear(source_color(scene, c)),
                 candela: architecture::spot_intensity_for_lumens(lumens, inner, outer) / (4.0 * PI)
-                    * super::super::motion::LightSource::Ceiling(i).baked_multiplier(scene),
+                    * gain,
                 range: 13.0,
                 spot: true,
                 inner_cos: inner.cos(),
@@ -167,15 +180,15 @@ impl GeometryTransport {
                 continue;
             }
             let power = super::super::photometry::lamp(scene, lamp);
-            if power.lumens == 0. {
+            let gain = super::super::motion::LightSource::Object(lamp.id).baked_multiplier(scene);
+            if power.lumens == 0. || gain == 0. {
                 continue;
             }
             result.scene.lights.push(LocalLight {
                 direction: Vec3::NEG_Y,
                 position: crate::scene::procedural_indoor::objects::standing_lamp::emitter(lamp),
                 color: linear(source_color(scene, power.color)),
-                candela: power.lumens / (4.0 * PI)
-                    * super::super::motion::LightSource::Object(lamp.id).baked_multiplier(scene),
+                candela: power.lumens / (4.0 * PI) * gain,
                 range: 5.0,
                 spot: false,
                 inner_cos: 1.0,
@@ -187,7 +200,8 @@ impl GeometryTransport {
                 continue;
             }
             let (beam, power) = architecture::object_fixture_photometry(scene, lamp);
-            if power.lumens == 0. {
+            let gain = super::super::motion::LightSource::Object(lamp.id).baked_multiplier(scene);
+            if power.lumens == 0. || gain == 0. {
                 continue;
             }
             result.scene.lights.push(LocalLight {
@@ -199,7 +213,7 @@ impl GeometryTransport {
                     beam.inner,
                     beam.outer,
                 ) / (4.0 * PI)
-                    * super::super::motion::LightSource::Object(lamp.id).baked_multiplier(scene),
+                    * gain,
                 range,
                 spot: true,
                 inner_cos: beam.inner.cos(),
@@ -221,8 +235,12 @@ impl GeometryTransport {
         assembly: &Assembly,
         transform: Transform,
         symbols: &mut BTreeMap<MaterialKey, usize>,
+        pedaling: bool,
     ) {
         for ((surface, label), geometry) in &assembly.parts {
+            if pedaling && label.contains("#drive_") {
+                continue;
+            }
             if !assembly.joints.is_empty()
                 && super::super::motion::tag(label)
                     .and_then(|id| assembly.joints.get(id))
@@ -313,7 +331,7 @@ impl GeometryTransport {
         let knit = scene
             .humans
             .iter()
-            .any(|person| person.outfit.knitted() && !moving_humans.contains(&person.id))
+            .any(|person| person.wears_knit() && !moving_humans.contains(&person.id))
             .then(|| {
                 DiffuseMaterial::from_standard(
                     materials
@@ -335,25 +353,26 @@ impl GeometryTransport {
                 MaterialKey::Human(person_index, surface) => {
                     let person = &scene.humans[person_index];
                     let index = self.scene.materials.len();
-                    if surface == HumanSurface::Eye && person.eye_optics().is_some() {
-                        let eye = humans::person_material(person, surface, set, materials);
+                    if (surface == HumanSurface::Eye && person.eye_optics().is_some())
+                        || (surface == HumanSurface::Hair
+                            && set.portraits.scalps.contains_key(&person.id))
+                        || (surface == HumanSurface::Lip
+                            && set.portraits.mouths.contains_key(&person.id))
+                        || (surface == HumanSurface::FacialHair
+                            && set.portraits.stubble.contains_key(&person.id))
+                        || (matches!(surface, HumanSurface::Skin | HumanSurface::Brow)
+                            && set.portraits.complexions.contains_key(&person.id))
+                    {
+                        let pigment = humans::person_material(person, surface, set, materials);
                         self.scene.materials.push(DiffuseMaterial::from_standard(
-                            &eye,
+                            &pigment,
                             images,
                             &set.gpu_bakes,
                         ));
                         return index;
                     }
-                    let cloth = matches!(
-                        surface,
-                        HumanSurface::Top
-                            | HumanSurface::Trousers
-                            | HumanSurface::Shirt
-                            | HumanSurface::Seam
-                    );
-                    let mut material = if person.outfit.knitted()
-                        && matches!(surface, HumanSurface::Top | HumanSurface::Seam)
-                    {
+                    let cloth = surface.is_cloth();
+                    let mut material = if person.uses_knit(surface) {
                         knit.as_ref().expect("static knit proxy exists").clone()
                     } else if cloth {
                         let key = humans::cloth_finish(person, surface);
@@ -372,6 +391,9 @@ impl GeometryTransport {
                     };
                     if let Some(appearance) = person.appearance.as_ref().filter(|_| cloth) {
                         material.uv_transform *= appearance.weave_uv_transform(surface);
+                    }
+                    if person.plain_underlayer(surface) {
+                        material.base_map = None;
                     }
                     material.albedo = linear(person.material_color(surface));
                     self.scene.materials.push(material);

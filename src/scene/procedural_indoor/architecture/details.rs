@@ -1,5 +1,5 @@
 use super::super::{
-    layout::{ArchitectureStyle, IndoorManifest},
+    layout::{ArchitectureStyle, IndoorLayout, IndoorManifest},
     materials::Surface,
     objects::Assembly,
 };
@@ -47,10 +47,16 @@ impl NicheParameters {
 }
 impl FinishParameters {
     pub fn sample(seed: u64) -> Self {
+        Self::sample_for_room(seed, IndoorLayout::Mixed)
+    }
+
+    pub(crate) fn sample_for_room(seed: u64, layout: IndoorLayout) -> Self {
         let mut rng = super::super::layout::stream(seed, 162);
         Self {
             trim: Some(super::trim::TrimProgram::sample(seed)),
-            interior_glazing: Some(super::interior_glazing::InteriorGlazing::sample(seed)),
+            interior_glazing: Some(super::interior_glazing::InteriorGlazing::sample_for_room(
+                seed, layout,
+            )),
             niche: Some(NicheParameters {
                 width_fraction: rng.random_range(0.12..0.42),
                 position_fraction: rng.random_range(0.0..1.0),

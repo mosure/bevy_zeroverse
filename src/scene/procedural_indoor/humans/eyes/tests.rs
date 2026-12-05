@@ -1,7 +1,73 @@
 use super::*;
+use crate::scene::procedural_indoor::geometry::Geometry as EyeMesh;
 use crate::scene::procedural_indoor::humans::{
     appearance::FaceProgram, body, sample_person, HumanOutfit, HumanSurface,
 };
+
+/// Recover U's physical gradient from the constructed eyeball triangles.
+/// The chart's iris diameter occupies 1/CHART_EXTENT of its texture width.
+pub(crate) fn mesh_iris_diameter(eye: &EyeMesh) -> f32 {
+    use bevy::math::{DMat3, DVec3};
+    let first = Vec3::from_array(eye.positions[0]);
+    let mut gram = DMat3::ZERO;
+    let mut rhs = DVec3::ZERO;
+    for t in eye.indices.as_chunks::<3>().0 {
+        let p = t.map(|i| Vec3::from_array(eye.positions[i as usize]));
+        let u = t.map(|i| eye.uvs[i as usize][0] as f64);
+        if p[0].distance_squared(first) > 0.030_f32.powi(2) || (u[0] == u[1] && u[1] == u[2]) {
+            continue;
+        }
+        for j in [1, 2] {
+            let dp = (p[j] - p[0]).as_dvec3();
+            gram += DMat3::from_cols(dp * dp.x, dp * dp.y, dp * dp.z);
+            rhs += dp * (u[j] - u[0]);
+        }
+    }
+    ((gram.inverse() * rhs).length() as f32 * CHART_EXTENT).recip()
+}
+
+#[test]
+fn adult_iris_scale_survives_retargeting_and_archived_charts_retain_rest_units() {
+    for seed in [12, 43, 61] {
+        let mut human = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingReading,
+            None,
+            false,
+        );
+        let optics = human.eye_optics().unwrap();
+        let mut raw = serde_json::to_value(optics).unwrap();
+        raw.as_object_mut().unwrap().remove("metric_iris");
+        let old: EyeOptics = serde_json::from_value(raw).unwrap();
+        assert!(!old.metric_iris);
+        let origins = [Vec3::X * -0.031, Vec3::X * 0.031];
+        for scale in [0.84, 1., 1.15] {
+            let chart = EyeCharts::new(old, fixation(seed, human.pose), [0, 1], origins, scale);
+            let diameter = scale / (chart.charts[0].u.length() * CHART_EXTENT);
+            assert!((diameter - 2. * scale * old.iris_radius_m).abs() < 1e-6);
+        }
+        for height in [1.50, 1.75, 1.95] {
+            human.stature = height;
+            // Re-solve the skeleton for this stature before measuring the final surface.
+            let posed = super::super::standing_at(&human, Vec3::ZERO, 0., false);
+            let mesh = body::build(&posed);
+            let actual = mesh_iris_diameter(&mesh.parts[&HumanSurface::Eye]);
+            assert!(
+                (actual - 2. * optics.iris_radius_m).abs() < 0.00007,
+                "{seed}/{height}: {actual}"
+            );
+            #[cfg(feature = "human_motion")]
+            {
+                let (rest, _) = body::build_rest(&posed);
+                let moving = mesh_iris_diameter(&rest.parts[&HumanSurface::Eye]);
+                assert!((moving - actual).abs() < 0.00007);
+            }
+        }
+    }
+}
 
 #[test]
 fn rest_chart_faces_forward_and_preserves_every_geometric_attribute() {
@@ -24,6 +90,7 @@ fn rest_chart_faces_forward_and_preserves_every_geometric_attribute() {
             normal: Vec3::X,
             uv: Vec2::splat(0.1),
             skin_field: 0.75,
+            binding: None,
         });
         let mut after = before;
         chart.map_face(&mut after);
@@ -69,7 +136,7 @@ fn both_eyes_converge_in_metric_head_space_across_poses_and_body_scales() {
                     Vec3::new(-0.030, 1.61, -0.04),
                     Vec3::new(0.031, 1.61, -0.04),
                 ];
-                let charts = EyeCharts::new(optics, seed, pose, [17, 19], origins, scale);
+                let charts = EyeCharts::new(optics, offset, [17, 19], origins, scale);
                 assert!(charts.for_bone(18).is_none());
                 let target = (origins[0] + origins[1]) * 0.5 + offset / scale;
                 for chart in &charts.charts {
@@ -142,5 +209,76 @@ fn saved_faces_without_optics_keep_the_partitioned_mesh_and_current_eyes_keep_an
         assert!(eye.indices.len() / 3 < old_triangles);
         assert_eq!(current.bounds(), archived.bounds());
         assert_eq!(current.local_joints, archived.local_joints);
+    }
+}
+
+#[test]
+fn hand_gaze_follows_the_posed_task_and_keeps_binocular_convergence() {
+    let mut human = sample_person(
+        54,
+        0,
+        Vec3::ZERO,
+        0.,
+        HumanPoseKind::StandingReading,
+        None,
+        false,
+    );
+    let offset = Vec3::new(0., 0.046, -0.077);
+    let focus = HandFixation {
+        right_hand_weight: 0.65,
+        engagement: 0.95,
+    };
+    human.pose_program.as_mut().unwrap().hand_fixation = Some(focus);
+    let rot = super::super::rig::head_rotation(&human.joints, &human);
+    let midpoint = human.joints[4] - Vec3::Y * 0.055 + rot * offset;
+    let eyes = [Vec3::NEG_X * 0.032, Vec3::X * 0.032];
+    for side in [-1., 1.] {
+        let aimed = Vec3::new(0.27 * side, -0.45, -0.53);
+        human.joints[8] = midpoint + rot * (aimed - Vec3::X * 0.065);
+        human.joints[12] = midpoint + rot * (aimed + Vec3::X * 0.035);
+        let (target, lid) = posed_fixation(&human, offset, 1.);
+        assert!(side * target.x > 0.17 && target.y < -0.26);
+        assert!((0.08..=0.105).contains(&lid));
+        let usual = fixation(human.seed, human.pose);
+        assert!(aimed.angle_between(target) < aimed.angle_between(usual));
+        let charts = EyeCharts::new(human.eye_optics().unwrap(), target, [7, 8], eyes, 1.);
+        for (i, chart) in charts.charts.iter().enumerate() {
+            assert!(chart.forward.cross((target - eyes[i]).normalize()).length() < 1e-6);
+        }
+        human.position += Vec3::splat(2.);
+        human.yaw += 1.4;
+        assert_eq!(posed_fixation(&human, offset, 1.), (target, lid));
+    }
+    human.joints[8] = midpoint + rot * Vec3::Z;
+    human.joints[12] = human.joints[8];
+    assert_eq!(
+        posed_fixation(&human, offset, 1.),
+        (fixation(human.seed, human.pose), 0.)
+    );
+}
+
+#[test]
+fn hand_fixation_sampling_varies_with_the_activity_and_allows_looking_away() {
+    for (pose, expected) in [
+        (HumanPoseKind::StandingReading, 0.84),
+        (HumanPoseKind::StandingPreparing, 0.77),
+        (HumanPoseKind::SeatedWorking, 0.44),
+        (HumanPoseKind::StandingWalking, 0.0),
+        (HumanPoseKind::SeatedTalking, 0.0),
+    ] {
+        let active: Vec<_> = (0..2048)
+            .filter_map(|s| HandFixation::sample(s, pose))
+            .collect();
+        assert!((active.len() as f64 / 2048. - expected).abs() < 0.035);
+        assert!(active.iter().all(|p| p.valid()));
+        if expected > 0. {
+            assert!(
+                active.iter().any(|p| p.right_hand_weight < 0.28)
+                    && active.iter().any(|p| p.right_hand_weight > 0.72)
+            );
+        } else {
+            assert!(active.is_empty());
+        }
+        println!("hand fixation {pose:?} {}/2048", active.len());
     }
 }

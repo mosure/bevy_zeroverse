@@ -7,7 +7,8 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use bevy_zeroverse_capture::{
-    GeneratorIdentity, GENERATOR_VERSION, INDOOR_METRICS_SCHEMA_VERSION, PUBLICATION_MODES,
+    GeneratorIdentity, PartitionAccess, GENERATOR_VERSION, INDOOR_METRICS_SCHEMA_VERSION,
+    PUBLICATION_MODES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -92,6 +93,8 @@ struct Mezzanine {
 }
 #[derive(Deserialize)]
 struct Partition {
+    #[serde(default)]
+    access: PartitionAccess,
     axis: usize,
     coordinate: f64,
     start: f64,
@@ -99,6 +102,31 @@ struct Partition {
     door_center: f64,
     door_width: f64,
     arch_rise: f64,
+}
+impl Partition {
+    fn valid(&self) -> bool {
+        self.axis < 2
+            && self.start < self.end
+            && [
+                self.start,
+                self.end,
+                self.coordinate,
+                self.door_center,
+                self.door_width,
+                self.arch_rise,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+            && self.door_center - self.door_width * 0.5 >= self.start
+            && self.door_center + self.door_width * 0.5 <= self.end
+            && self.arch_rise >= 0.
+            && match self.access {
+                PartitionAccess::Solid => self.door_width == 0. && self.arch_rise == 0.,
+                PartitionAccess::Doorway => self.door_width > 0.,
+                // Manifest dimensions are f32, including JSON numbers widened by serde_json::Value.
+                PartitionAccess::OpenPassage => (1.8..=3.6).contains(&(self.door_width as f32)),
+            }
+    }
 }
 #[derive(Deserialize)]
 struct Alignment {
@@ -137,13 +165,39 @@ pub struct Dataset {
     pub summary: Value,
 }
 
+/// The front facade is at local -Z and the shared rear wall spans the room.
+/// A chamfer turns outwards before the straight (possibly tapered) flank.
+/// Splitting a straight flank with a return leaves its bearing unchanged.
+fn front_chamfer(a: [f64; 2], b: [f64; 2], half_width: f64, half_depth: f64) -> bool {
+    let (front, end) = if a[1] <= b[1] { (a, b) } else { (b, a) };
+    let dx = end[0] - front[0];
+    if (front[1] + half_depth).abs() > 0.001
+        || dx.abs() < 0.001
+        || end[1] <= front[1] + 0.001
+        || end[1] >= half_depth - 0.001
+    {
+        return false;
+    }
+    let side = dx.signum();
+    let t = (end[1] - front[1]) / (half_depth - front[1]);
+    let straight_dx = (side * half_width - front[0]) * t;
+    side * (dx - straight_dx) > 0.001
+}
+
 pub fn features(row: &Value) -> BTreeMap<String, bool> {
     let e = &row["envelope"];
-    let points = e["footprint"].as_array().expect("validated footprint");
+    let points: Vec<[f64; 2]> = e["footprint"]
+        .as_array()
+        .expect("validated footprint")
+        .iter()
+        .map(|v| [number(&v[0]), number(&v[1])])
+        .collect();
+    let half_width = number(&row["room_size"][0]) * 0.5;
+    let half_depth = number(&row["room_size"][2]) * 0.5;
     let edges: Vec<[f64; 2]> = (0..points.len())
         .map(|i| {
             let (a, b) = (&points[i], &points[(i + 1) % points.len()]);
-            [number(&b[0]) - number(&a[0]), number(&b[1]) - number(&a[1])]
+            [b[0] - a[0], b[1] - a[1]]
         })
         .collect();
     BTreeMap::from([
@@ -151,7 +205,25 @@ pub fn features(row: &Value) -> BTreeMap<String, bool> {
             "Oblique walls".into(),
             edges.iter().any(|e| e[0].abs().min(e[1].abs()) > 0.001),
         ),
-        ("Chamfered corners".into(), matches!(points.len(), 6 | 10)),
+        (
+            "Chamfered corners".into(),
+            (0..points.len()).any(|i| {
+                front_chamfer(
+                    points[i],
+                    points[(i + 1) % points.len()],
+                    half_width,
+                    half_depth,
+                )
+            }),
+        ),
+        (
+            "Recessed adjoining bay".into(),
+            row["adjoining"]["alcove"].is_object(),
+        ),
+        (
+            "One-sided adjoining return".into(),
+            row["adjoining"]["side_return"].is_object(),
+        ),
         (
             "Exterior cut-in".into(),
             (0..edges.len()).any(|i| {
@@ -297,15 +369,7 @@ fn validate_row(row: &Value) -> Result<()> {
         );
     }
     for p in decoded.partitions.iter().flatten() {
-        ensure!(
-            p.axis < 2
-                && p.start < p.end
-                && p.door_width > 0.0
-                && [p.coordinate, p.door_center, p.arch_rise]
-                    .iter()
-                    .all(|v| v.is_finite()),
-            "invalid partition"
-        );
+        ensure!(p.valid(), "invalid partition");
     }
     let e = &row["envelope"];
     ensure!(
@@ -319,6 +383,24 @@ fn validate_row(row: &Value) -> Result<()> {
             && shape(&e["ceiling_drop"], &[2]),
         "invalid envelope coordinates"
     );
+    if let Some(outline) = row.get("adjoining_footprint") {
+        ensure!(
+            outline
+                .as_array()
+                .is_some_and(|p| p.len() >= 3 && p.iter().all(|v| shape(v, &[2])))
+                && area(outline) > 0.0,
+            "invalid adjoining footprint"
+        );
+    }
+    if let Some(entry) = row["doors"]
+        .as_array()
+        .and_then(|doors| doors.iter().find(|door| door["id"] == 0))
+    {
+        ensure!(
+            shape(&entry["center"], &[3]) && entry["width"].as_f64().is_some_and(|w| w > 0.0),
+            "invalid shared doorway"
+        );
+    }
     ensure!(
         e["floor_patches"].is_array() && e["pillars"].is_array() && e["walls"].is_array(),
         "missing envelope programs"
@@ -548,6 +630,14 @@ impl Dataset {
                     && same_f32(&manifest["room_size"], &row["room_size"]),
                 "capture/audit geometry mismatch"
             );
+            if identity.generator_version >= 406 {
+                for field in ["adjoining", "adjoining_elevation"] {
+                    ensure!(
+                        manifest[field].is_object() && same_f32(&manifest[field], &row[field]),
+                        "capture/audit {field} mismatch for room {seed}"
+                    );
+                }
+            }
             ensure!(
                 capture.capabilities["shadows"] == true
                     && capture.capabilities["ssao"] == true
@@ -814,6 +904,9 @@ fn summarize(rows: &[Value], scenes: &[Scene], metrics: &Value) -> Result<Value>
         }
         let e = &row["envelope"];
         let mut program = json!({"footprint":e["footprint"],"ceiling_drop":e["ceiling_drop"],"floor_patches":e["floor_patches"],"pillars":e["pillars"],"mezzanine":e["mezzanine"]});
+        if row["adjoining_footprint"].is_array() {
+            program["adjoining_footprint"] = row["adjoining_footprint"].clone();
+        }
         fn quantize(value: &mut Value) {
             match value {
                 Value::Number(n) if n.is_f64() => {
@@ -911,7 +1004,7 @@ fn summarize(rows: &[Value], scenes: &[Scene], metrics: &Value) -> Result<Value>
             "minimum_semantic_classes":views.iter().map(|v|v.semantic_colors).min(),
             "semantic_coverage":{"rooms_with_main_envelope_humans":main.len(),"rooms_with_camera_primary_zone_humans":primary.len(),"main_envelope_human_rooms_without_person_pixels":invisible_main,"camera_primary_zone_human_rooms_without_person_pixels":invisible_primary,"views_with_fewer_than_four_semantic_classes":views.iter().filter(|v|v.semantic_colors<4).count()},
             "co_visibility":{"views":views.len(),"valid_pixels":valid,"shared_pixels":shared,"cardinality_pixels":cardinality,"shared_fraction_valid":shared as f64/valid.max(1) as f64},
-            "architecture_numeric":metrics["numeric"].as_object().unwrap().iter().filter(|(k,_)|k.starts_with("envelope_")||k.starts_with("mezzanine_")||k.starts_with("exterior_")).collect::<BTreeMap<_,_>>()
+            "architecture_numeric":metrics["numeric"].as_object().unwrap().iter().filter(|(k,_)|k.starts_with("envelope_")||k.starts_with("mezzanine_")||k.starts_with("exterior_")||k.starts_with("adjoining_")).collect::<BTreeMap<_,_>>()
         }),
     )
 }
@@ -919,6 +1012,40 @@ fn summarize(rows: &[Value], scenes: &[Scene], metrics: &Value) -> Result<Value>
 #[cfg(test)]
 mod primary_zone_tests {
     use super::*;
+
+    #[test]
+    fn figures_accept_declared_solid_partitions_and_read_legacy_openings() {
+        let mut wall = json!({"axis":0,"coordinate":1.0,"start":-2.0,"end":2.0,
+            "door_center":0.5,"door_width":1.0,"arch_rise":0.0});
+        let valid = |v: &Value| {
+            serde_json::from_value::<Partition>(v.clone())
+                .unwrap()
+                .valid()
+        };
+        assert!(valid(&wall));
+        wall["door_width"] = json!(0.0);
+        assert!(!valid(&wall));
+        wall["access"] = json!("Solid");
+        assert!(valid(&wall));
+        wall["arch_rise"] = json!(0.4);
+        assert!(!valid(&wall));
+        wall["door_width"] = json!(2.8);
+        wall["access"] = json!("OpenPassage");
+        assert!(valid(&wall));
+        wall["door_width"] = json!(f64::from(1.8_f32));
+        assert!(valid(&wall));
+        wall["door_width"] = json!(0.6);
+        assert!(!valid(&wall));
+    }
+
+    #[test]
+    fn chamfers_are_visible_on_one_front_corner_and_distinct_from_taper_and_side_returns() {
+        assert!(front_chamfer([3., -3.], [4., -2.], 4., 3.));
+        assert!(front_chamfer([-4., -2.], [-3., -3.], 4., 3.));
+        assert!(!front_chamfer([3., -3.], [3.25, -1.5], 4., 3.));
+        assert!(!front_chamfer([1., -3.], [1., -2.], 4., 3.));
+        assert!(!front_chamfer([3., -3.], [4., 3.], 4., 3.));
+    }
 
     #[test]
     fn human_metrics_use_recorded_primary_zone_and_validate_indices() {

@@ -4,6 +4,7 @@ mod coat_racks;
 mod heaters;
 mod neighbor;
 mod perimeter;
+mod sunken;
 impl IndoorManifest {
     pub(super) fn furnish(&mut self, rng: &mut ChaCha8Rng) {
         use std::f32::consts::{FRAC_PI_2, PI};
@@ -19,6 +20,7 @@ impl IndoorManifest {
         };
         if self.program.is_some() {
             self.furnish_program(rng);
+            self.furnish_sunken_seating();
         } else {
             match self.layout {
                 IndoorLayout::Conference => {
@@ -163,7 +165,11 @@ impl IndoorManifest {
                 | IndoorLayout::PublicSuite
                 | IndoorLayout::Restaurant
                 | IndoorLayout::FitnessRoom
+                | IndoorLayout::YogaStudio
                 | IndoorLayout::CyclingStudio
+                | IndoorLayout::Laundromat
+                | IndoorLayout::LockerRoom
+                | IndoorLayout::RehearsalRoom
                 | IndoorLayout::GroceryStore
                 | IndoorLayout::ClothingStore
                 | IndoorLayout::Hallway
@@ -290,10 +296,9 @@ impl IndoorManifest {
         let delta = rng.random_range(-yaw_jitter..yaw_jitter);
         let collection = surface.map(|id| &self.objects[id]);
         let mut chair = self.chair_product(pos, yaw + delta, height, family, collection, rng);
-        if matches!(chair.variant, 6 | 7)
-            && collection
-                .is_some_and(|top| !super::super::objects::chairs::stool::same_floor(&chair, top))
-        {
+        if collection.is_some_and(|top| {
+            !super::super::objects::chairs::working_floor_fits(&chair, top, self.generator_version)
+        }) {
             self.rejected_placements += 1;
             return;
         }

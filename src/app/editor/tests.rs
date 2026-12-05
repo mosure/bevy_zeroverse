@@ -839,10 +839,42 @@ fn first_pointer_frame_over_controls_cannot_start_orbit() {
 }
 
 #[test]
+fn human_motion_walking_distance_survives_studio_sharing() {
+    let mut state = EditorState::new(&BevyZeroverseConfig::default());
+    edit(&mut state, "@motion", json!(true)).unwrap();
+    edit(&mut state, "/human_motion/engine", json!("procedural")).unwrap();
+    edit(&mut state, "/human_motion/frames", json!(480)).unwrap();
+    edit(&mut state, "/human_motion/travel_distance_m/0", json!(12.)).unwrap();
+    edit(&mut state, "/human_motion/travel_distance_m/1", json!(18.)).unwrap();
+    let config = state.config().unwrap();
+    let query = share::query(&config, &model::ViewState::default());
+    assert!(query.contains("human_motion.travel_distance_m"));
+    let parsed =
+        super::super::config_with_query(super::super::web_viewer_defaults(), decode_query(&query))
+            .unwrap();
+    let policy =
+        crate::human_motion::HumanMotionConfig::parse(parsed.human_motion.as_deref().unwrap())
+            .unwrap();
+    assert_eq!(
+        policy.engine,
+        crate::human_motion::HumanMotionEngine::Procedural
+    );
+    assert!(query.contains("human_motion.engine=procedural"));
+    assert_eq!(policy.travel_distance_m, [12., 18.]);
+    assert_eq!(policy.frames, 480);
+}
+
+#[test]
 fn room_motion_controls_roundtrip_without_enabling_human_models() {
     let mut state = EditorState::new(&BevyZeroverseConfig::default());
     edit(&mut state, "@indoor_motion", json!(true)).unwrap();
     edit(&mut state, "/indoor_motion/chair_fraction", json!(0.8)).unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/supported_person_fraction",
+        json!(0.43),
+    )
+    .unwrap();
     edit(&mut state, "/indoor_motion/fan_fraction", json!(1.0)).unwrap();
     edit(
         &mut state,
@@ -862,7 +894,25 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
         json!(0.81),
     )
     .unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/covering_return_fraction",
+        json!(0.6),
+    )
+    .unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/reposition_return_fraction",
+        json!(0.7),
+    )
+    .unwrap();
     edit(&mut state, "/indoor_motion/desk_fan_fraction", json!(0.45)).unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/window_sash_fraction",
+        json!(0.63),
+    )
+    .unwrap();
     edit(&mut state, "/indoor_motion/appliance_fraction", json!(0.9)).unwrap();
     edit(&mut state, "/indoor_motion/prop_fraction", json!(1.0)).unwrap();
     edit(&mut state, "/indoor_motion/cart_fraction", json!(1.0)).unwrap();
@@ -877,6 +927,13 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
     edit(&mut state, "/indoor_motion/cart_travel_m", json!(1.2)).unwrap();
     edit(&mut state, "/indoor_motion/fan_turns/0", json!(2.0)).unwrap();
     edit(&mut state, "/indoor_motion/fan_turns/1", json!(8.0)).unwrap();
+    edit(
+        &mut state,
+        "/indoor_motion/washer_spin_fraction",
+        json!(0.72),
+    )
+    .unwrap();
+    edit(&mut state, "/indoor_motion/washer_spin_turns/1", json!(9.0)).unwrap();
     let config = state.config().unwrap();
     assert!(config.human_motion.is_none());
     assert_eq!(
@@ -891,11 +948,15 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
         config.indoor_motion.as_deref().unwrap(),
     )
     .unwrap();
+    assert_eq!(policy.supported_person_fraction, 0.43);
     assert_eq!(policy.fan_fraction, 1.);
     assert_eq!(policy.desk_fan_fraction, 0.45);
     assert_eq!(policy.projection_screen_fraction, 0.84);
     assert_eq!(policy.teaching_board_fraction, 0.52);
+    assert_eq!(policy.window_sash_fraction, 0.63);
     assert_eq!(policy.operation_return_fraction, 0.81);
+    assert_eq!(policy.covering_return_fraction, 0.6);
+    assert_eq!(policy.reposition_return_fraction, 0.7);
     assert_eq!(policy.appliance_fraction, 0.9);
     assert_eq!(policy.prop_fraction, 1.);
     assert_eq!(policy.cart_fraction, 1.);
@@ -904,6 +965,8 @@ fn room_motion_controls_roundtrip_without_enabling_human_models() {
     assert_eq!(policy.prop_rotation_degrees, 95.);
     assert_eq!(policy.cart_travel_m, 1.2);
     assert_eq!(policy.fan_turns, [2., 8.]);
+    assert_eq!(policy.washer_spin_fraction, 0.72);
+    assert_eq!(policy.washer_spin_turns, [2.5, 9.]);
     edit(&mut state, "@indoor_motion", json!(false)).unwrap();
     assert!(state.config().unwrap().indoor_motion.is_none());
 }
@@ -1220,6 +1283,98 @@ fn clutter_controls_cover_the_typed_distribution_without_applying_drafts() {
 }
 
 #[test]
+fn augmentation_controls_preview_apply_and_share_the_same_sampler() {
+    let base = super::super::web_viewer_defaults();
+    let mut app = studio_app(Page::Appearance);
+    let world = app.world_mut();
+    let mut state = world.remove_resource::<EditorState>().unwrap();
+    let sensor = "/indoor_appearance/sensor";
+    for effect in crate::render::sensor::SensorEffect::ALL {
+        let key = effect.key();
+        for field in ["probability", "strength/bias", "strength/spread"] {
+            let path = format!("{sensor}/sampling/{key}/{field}");
+            assert!(fields::items(&state)
+                .iter()
+                .any(|item| matches!(item, fields::Item::Field(f) if f.path == path)));
+        }
+    }
+    world.init_resource::<Messages<RegenerateSceneEvent>>();
+    for id in ["appearance.sensor", "appearance.focus", "appearance.blur"] {
+        assert!(navigation::open(&mut state, id));
+    }
+    let count = world.entities().len();
+    let initial = state.applied.clone();
+    for (path, v) in [
+        ("probability", 0.5),
+        ("depth_of_field/probability", 0.4),
+        ("sampling/blur/probability", 0.5),
+        ("sampling/blur/strength/bias", 0.75),
+        ("sampling/blur/strength/spread", 0.),
+        ("depth_of_field/focus_curve/spread", 0.),
+        ("depth_of_field/aperture_curve/bias", -0.75),
+    ] {
+        assert!(
+            !edit(&mut state, &format!("{sensor}/{path}"), json!(v)).unwrap(),
+            "numeric drag rebuilt panel"
+        );
+    }
+    distribution_preview::synchronize(world, &state);
+    let summaries: Vec<_> = world
+        .query::<&Text>()
+        .iter(world)
+        .map(|t| t.0.clone())
+        .collect();
+    assert!(summaries.iter().any(|t| t.contains("50.0% clean")
+        && t.contains("15.0% frame blur")
+        && t.contains("20.0% depth of field")
+        && t.contains("15.0% other effects")));
+    assert!(summaries.iter().any(|t| t.contains("Room pinhole focus")));
+    assert!(summaries.iter().any(|t| t.contains("Selected blur radius")));
+    assert_eq!(world.entities().len(), count);
+    assert_eq!(initial, state.applied);
+    assert!(edit(&mut state, "@custom_sensor_size", json!(true)).unwrap());
+    let range = format!("{sensor}/depth_of_field/sensor_short_edge_mm/0");
+    assert!(fields::items(&state)
+        .iter()
+        .any(|item| matches!(item, fields::Item::Field(f) if f.path == range)));
+    edit(&mut state, &range, json!(12.)).unwrap();
+    apply(world, &mut state, false).unwrap();
+    let config = world.resource::<BevyZeroverseConfig>();
+    let policy = config
+        .effective_indoor_appearance()
+        .unwrap()
+        .unwrap()
+        .sensor;
+    assert_eq!(policy.depth_of_field.sensor_short_edge_mm, Some([12., 24.]));
+    assert_eq!(policy.sampling.blur.strength.spread, 0.);
+    let url = super::super::query::encode(config, &state.view);
+    assert!(url.contains("appearance.sensor.sampling.blur.strength.bias=0.75"));
+    assert!(!url.contains("sampling.smudge") && !url.contains("%7B"));
+    let restored = super::super::query::parse(base, decode_query(&url)).unwrap();
+    assert_eq!(
+        restored
+            .effective_indoor_appearance()
+            .unwrap()
+            .unwrap()
+            .sensor,
+        policy
+    );
+    assert!(edit(&mut state, "@custom_sensor_size", json!(false)).unwrap());
+    assert_eq!(
+        state
+            .config()
+            .unwrap()
+            .effective_indoor_appearance()
+            .unwrap()
+            .unwrap()
+            .sensor
+            .depth_of_field
+            .sensor_short_edge_mm,
+        None
+    );
+}
+
+#[test]
 fn studio_group_navigation_shares_compactly_without_pending_generation() {
     let mut state = EditorState::new(&BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
@@ -1459,4 +1614,122 @@ fn preview_aa_status_shows_each_grid_lens_and_its_actual_supersampling() {
         app.world().get::<Text>(label).unwrap().0,
         "Active · SMAA Ultra + lens resolve / TAA + FXAA + 2× SSAA"
     );
+}
+
+#[test]
+fn dynamic_studio_uses_metric_time_and_keeps_an_explicit_preview_speed() {
+    let mut state = EditorState::new(&super::super::web_viewer_defaults());
+    edit(&mut state, "/dynamic_scene", json!(true)).unwrap();
+    assert_eq!(
+        state.config().unwrap().playback_mode,
+        PlaybackMode::PingPong
+    );
+    assert_eq!(state.config().unwrap().playback_speed, 0.125);
+    edit(&mut state, "/indoor_camera/duration_seconds", json!(4.)).unwrap();
+    let config = state.config().unwrap();
+    assert_eq!(config.playback_speed, 0.25);
+    assert_eq!(config.effective_human_motion().unwrap().unwrap().frames, 80);
+    edit(&mut state, "/human_motion/frames", json!(120)).unwrap();
+    let motion = state
+        .config()
+        .unwrap()
+        .effective_human_motion()
+        .unwrap()
+        .unwrap();
+    assert!(!motion.fit_room_duration);
+    assert_eq!(motion.frames, 120);
+    edit(&mut state, "/playback_speed", json!(0.4)).unwrap();
+    edit(&mut state, "/indoor_camera/duration_seconds", json!(6.)).unwrap();
+    assert_eq!(state.config().unwrap().playback_speed, 0.4);
+}
+
+#[test]
+fn toggling_kiosk_dynamics_updates_only_the_preset_timeline_speed() {
+    let config = super::super::query::parse(
+        super::super::web_viewer_defaults(),
+        [("kiosk".into(), "".into())],
+    )
+    .unwrap();
+    let mut state = EditorState::new(&config);
+    edit(&mut state, "/dynamic_scene", json!(false)).unwrap();
+    assert_eq!(state.applied["playback_speed"], json!(0.125));
+    assert_eq!(state.config().unwrap().playback_speed, 1. / 30.);
+    edit(&mut state, "/dynamic_scene", json!(true)).unwrap();
+    assert_eq!(state.config().unwrap().playback_speed, 0.125);
+    edit(&mut state, "/playback_speed", json!(0.4)).unwrap();
+    edit(&mut state, "/dynamic_scene", json!(false)).unwrap();
+    assert_eq!(state.config().unwrap().playback_speed, 0.4);
+}
+
+#[test]
+fn dynamic_scene_preset_applies_on_regeneration_and_preserves_camera_and_material_controls() {
+    let config = super::super::web_viewer_defaults();
+    let mut state = EditorState::new(&config);
+    let camera = state.draft["indoor_camera"].clone();
+    edit(&mut state, "/indoor_appearance/material_detail", json!(0.7)).unwrap();
+    assert!(edit(&mut state, "/dynamic_scene", json!(true)).unwrap());
+    assert!(state.pending());
+    assert_eq!(state.applied["dynamic_scene"], false);
+    assert_eq!(state.draft["human_motion"]["engine"], "procedural");
+    assert!(
+        state.draft["indoor_motion"]["light_change_fraction"]
+            .as_f64()
+            .unwrap()
+            > 0.
+    );
+    assert_eq!(
+        state.draft["indoor_appearance"]["sensor"]["probability"],
+        0.25
+    );
+    let share_path = "/indoor_appearance/sensor/depth_of_field/probability";
+    assert_eq!(state.draft.pointer(share_path), Some(&json!(0.20_f32)));
+    edit(&mut state, share_path, json!(0.)).unwrap();
+    edit(&mut state, "@motion", json!(false)).unwrap();
+    edit(&mut state, "@indoor_motion", json!(false)).unwrap();
+    let partial = state.config().unwrap();
+    assert!(partial.dynamic_scene && partial.effective_human_motion().unwrap().is_none());
+    assert!(partial.effective_indoor_motion().unwrap().is_none());
+    let share = super::super::query::encode(&partial, &state.view);
+    assert!(share.contains("human_motion=false") && share.contains("object_motion=false"));
+    let restored = super::super::query::parse(config, decode_query(&share)).unwrap();
+    assert!(restored.effective_human_motion().unwrap().is_none());
+    assert!(restored.effective_indoor_motion().unwrap().is_none());
+    assert_eq!(
+        restored
+            .effective_indoor_appearance()
+            .unwrap()
+            .unwrap()
+            .sensor
+            .depth_of_field
+            .probability,
+        0.
+    );
+    edit(&mut state, "@motion", json!(true)).unwrap();
+    assert_eq!(state.draft["human_motion"]["engine"], "procedural");
+    edit(&mut state, "/dynamic_scene", json!(false)).unwrap();
+    assert!(state
+        .config()
+        .unwrap()
+        .effective_human_motion()
+        .unwrap()
+        .is_none());
+    assert!(state
+        .config()
+        .unwrap()
+        .effective_indoor_motion()
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        state.draft["indoor_appearance"]["sensor"]["probability"],
+        0.
+    );
+    assert!(
+        (state.draft["indoor_appearance"]["material_detail"]
+            .as_f64()
+            .unwrap()
+            - 0.7)
+            .abs()
+            < 1e-6
+    );
+    assert_eq!(state.draft["indoor_camera"], camera);
 }

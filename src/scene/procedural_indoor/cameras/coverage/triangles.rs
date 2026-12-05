@@ -25,7 +25,7 @@ pub(super) fn append_stair(
 ) {
     use crate::scene::procedural_indoor::{envelope::mezzanine, objects::Assembly};
     let mut assembly = Assembly::default();
-    mezzanine::build(&mut assembly, stair);
+    mezzanine::build_for_visibility(&mut assembly, stair);
     for ((_, part), geometry) in assembly.parts {
         let label = if part == "floor" {
             "floor"
@@ -43,17 +43,44 @@ fn append_geometry(
 ) {
     for indices in geometry.indices.as_chunks::<3>().0 {
         let p = indices.map(|i| Vec3::from_array(geometry.positions[i as usize]));
-        colliders.push(Collider {
-            center: (p[0].min(p[1]).min(p[2]) + p[0].max(p[1]).max(p[2])) * 0.5,
-            half: (p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])) * 0.5,
-            inverse: Quat::IDENTITY,
-            label,
-            triangle: Some(p),
-        });
+        colliders.push(Collider::triangle(p, label));
     }
 }
 
+pub(super) fn append_washbasin(
+    o: &crate::scene::procedural_indoor::layout::IndoorObject,
+    colliders: &mut Vec<Collider>,
+) {
+    use crate::scene::procedural_indoor::objects::public::washbasin::Washbasin;
+    let p = Washbasin::for_object(o);
+    let tf = o.transform();
+    p.sight_triangles(o.size, |v| {
+        colliders.push(Collider::triangle(v.map(|v| tf.transform_point(v)), "sink"));
+    });
+    p.sight_boxes(o.size, |part, half, label| {
+        colliders.push(Collider {
+            triangle: None,
+            center: tf.transform_point(part.translation),
+            half,
+            inverse: (tf.rotation * part.rotation).inverse(),
+            label,
+        });
+    });
+}
+
 impl Collider {
+    fn triangle(p: [Vec3; 3], label: &'static str) -> Self {
+        let lo = p[0].min(p[1]).min(p[2]);
+        let hi = p[0].max(p[1]).max(p[2]);
+        Self {
+            center: (lo + hi) * 0.5,
+            half: (hi - lo) * 0.5,
+            inverse: Quat::IDENTITY,
+            label,
+            triangle: Some(p),
+        }
+    }
+
     pub(super) fn hit(&self, origin: Vec3, ray: Vec3) -> Option<f32> {
         let Some([a, b, c]) = self.triangle else {
             return ray_box(
@@ -84,6 +111,7 @@ impl Collider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod stair_treads;
     use crate::scene::procedural_indoor::{
         architecture::ceiling::{
             CeilingDetail, CeilingInstallation, CeilingModule, CeilingShape, CeilingSystem,
@@ -92,12 +120,50 @@ mod tests {
     };
 
     #[test]
+    fn washbasin_visibility_preserves_the_open_knee_space_and_recessed_bowl() {
+        use crate::scene::procedural_indoor::{
+            layout::ObjectKind,
+            objects::{audit, public::washbasin::Washbasin},
+        };
+        for seed in 0..36 {
+            let mut o = audit::fixture(ObjectKind::HandwashBasin, seed);
+            o.position = Vec3::new(0.9, 0.48, -1.6);
+            o.yaw = 0.17 + seed as f32 * 0.55;
+            let tf = o.transform();
+            let p = Washbasin::for_object(&o);
+            let mut colliders = Vec::new();
+            append_washbasin(&o, &mut colliders);
+            assert!(colliders.len() < 310);
+            let bvh = index::Index::new(&colliders);
+            let trace = |from, dir| {
+                bvh.closest(
+                    &colliders,
+                    tf.transform_point(from),
+                    tf.rotation * dir,
+                    3.,
+                    false,
+                )
+                .map(|(id, t)| (colliders[id].label, t))
+            };
+            assert!(trace(Vec3::new(0., 0.012, o.size.z), Vec3::NEG_Z).is_none());
+            let start = Vec3::new(p.waste_center_m.x, p.deck_m, p.waste_center_m.y);
+            let (label, t) = trace(start, Vec3::NEG_Y).unwrap();
+            assert_eq!(label, "sink");
+            assert!((p.depth_m - t).abs() < 0.001);
+            let mount = p.tap_mount(o.size, 0);
+            let (label, t) = trace(mount + Vec3::new(0., 0.022, 0.15), Vec3::NEG_Z).unwrap();
+            assert_eq!(label, "faucet");
+            assert!(t < 0.149);
+        }
+    }
+
+    #[test]
     fn stair_hall_coverage_sees_open_air_below_treads_and_their_actual_top() {
         use crate::scene::procedural_indoor::envelope::mezzanine::{
             stair_hall::Section, StairStructure,
         };
         let stair = (0..64)
-            .map(|s| Section::sample(s).flight(s))
+            .map(|s| Section::sample(s).flight(s, bevy_zeroverse_capture::GENERATOR_VERSION))
             .find(|m| {
                 m.construction.as_ref().unwrap().stair_structure == StairStructure::OpenStringer
             })

@@ -3,6 +3,8 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Appearance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<super::form::SurfaceForm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<super::finishes::LayerFinishes>,
     pub melanin: f32,
     pub blood_tint: f32,
@@ -10,6 +12,9 @@ pub struct Appearance {
     pub top: [f32; 3],
     pub trousers: [f32; 3],
     pub hair: [f32; 3],
+    /// Brow value relative to scalp hair. Absent replays the original shared pigment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brow_value: Option<f32>,
     pub garment_ease: f32,
     pub fold_amplitude: f32,
     pub fold_frequency: f32,
@@ -52,6 +57,149 @@ pub struct Appearance {
 mod tests {
     use super::*;
     #[test]
+    fn worn_fringe_waist_and_lip_profiles_replay_and_cover_their_ranges() {
+        use super::super::{hair::HairStyle, sample_person, HumanPoseKind};
+        let mut waist = [0; 3];
+        let mut fringe = [0; 3];
+        let mut lips = [const { Vec::new() }; 3];
+        for seed in 0..2048 {
+            let h = sample_person(
+                seed,
+                0,
+                Vec3::ZERO,
+                0.,
+                HumanPoseKind::StandingRelaxed,
+                None,
+                false,
+            );
+            let a = h.appearance.unwrap();
+            let tuck = a.garment.tuck;
+            if h.outfit.open_front() {
+                assert!(tuck.is_none());
+            }
+            waist[match tuck {
+                None => 0,
+                Some(t) if t.front_offset_m.is_none() => 1,
+                _ => 2,
+            }] += 1;
+            if a.hair_program
+                .wears_fringe(HairStyle::from_id(h.hairstyle).unwrap())
+            {
+                let f = a.hair_program.fringe_lay.unwrap();
+                fringe[if f.opening > 0. {
+                    2
+                } else {
+                    usize::from(f.sweep.abs() > 0.1)
+                }] += 1;
+            }
+            let f = a.form.unwrap().lips.unwrap();
+            for (out, x) in lips
+                .iter_mut()
+                .zip([f.upper_scale, f.lower_scale, f.projection_m])
+            {
+                out.push(x);
+            }
+            if seed == 7 {
+                let mut json = serde_json::to_value(&a).unwrap();
+                let decoded: Appearance = serde_json::from_value(json.clone()).unwrap();
+                assert_eq!(decoded, a);
+                for (parent, key) in [
+                    ("form", "lips"),
+                    ("garment", "tuck"),
+                    ("hair_program", "fringe_lay"),
+                    ("hair_program", "scale_with_head"),
+                ] {
+                    json[parent].as_object_mut().unwrap().remove(key);
+                }
+                json["garment"]["hem"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("lap_allowance_m");
+                let old: Appearance = serde_json::from_value(json).unwrap();
+                assert!(
+                    old.form.unwrap().lips.is_none()
+                        && old.garment.tuck.is_none()
+                        && old.hair_program.fringe_lay.is_none()
+                        && !old.hair_program.scale_with_head
+                        && old.garment.hem.unwrap().lap_allowance_m == 0.
+                );
+            }
+        }
+        assert!(
+            waist[0] > 900 && waist[1] > 300 && waist[2] > 135,
+            "{waist:?}"
+        );
+        assert!(fringe.iter().all(|&count| count > 60), "{fringe:?}");
+        let quantiles = lips.map(|mut v| {
+            v.sort_by(f32::total_cmp);
+            [v[102], v[1024], v[1945]]
+        });
+        for (q, min) in quantiles.iter().zip([0.60, 0.50, 0.0044]) {
+            assert!(q[2] - q[0] > min, "{q:?}");
+        }
+        println!("2048 sampled people: untucked/full/front {waist:?}, worn forward/swept/parted fringes {fringe:?}, lip upper/lower height scales and projection (m) P05/50/95 {quantiles:?}");
+    }
+
+    #[test]
+    fn face_body_groom_and_clothing_vary_independently() {
+        let mut ranges = [const { Vec::<f32>::new() }; 7];
+        let mut shirt_hems = [0_usize; 3];
+        let mut lighter_hair = 0;
+        for seed in 0..1024 {
+            let a = Appearance::sample_dressed(seed, HumanOutfit::Shirt);
+            let b = Appearance::sample_dressed(seed, HumanOutfit::Tee);
+            assert_eq!(a.form, b.form);
+            assert_eq!(a.face, b.face);
+            assert_eq!(a.hair_program, b.hair_program);
+            let f = a.form.unwrap();
+            assert!(f.valid());
+            let h = a.garment.hem.unwrap();
+            shirt_hems
+                [usize::from(h.front_drop_m > 0.) + usize::from(h.back_drop_m > h.front_drop_m)] +=
+                1;
+            lighter_hair += usize::from(a.hair[0] > 0.56);
+            for (series, value) in ranges.iter_mut().zip([
+                f.jaw_width,
+                f.nose_projection,
+                f.abdomen_projection,
+                f.lid_angles[0],
+                a.hair_program.face_frame[0],
+                a.garment_ease,
+                a.brow_value.unwrap(),
+            ]) {
+                series.push(value);
+            }
+        }
+        // Facial and torso shape must not be a surrogate for one another.
+        let correlation = |a: &[f32], b: &[f32]| {
+            let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len() as f32;
+            let (ma, mb) = (mean(a), mean(b));
+            let mut cov = Vec3::ZERO;
+            for (&a, &b) in a.iter().zip(b) {
+                cov += Vec3::new((a - ma) * (b - mb), (a - ma).powi(2), (b - mb).powi(2));
+            }
+            cov.x / (cov.y * cov.z).sqrt()
+        };
+        for i in 0..ranges.len() {
+            for j in 0..i {
+                assert!(correlation(&ranges[i], &ranges[j]).abs() < 0.13);
+            }
+        }
+        let quantiles = ranges.map(|mut series| {
+            series.sort_by(f32::total_cmp);
+            [series[51], series[512], series[972]]
+        });
+        for (q, min_width) in quantiles
+            .iter()
+            .zip([0.012, 0.008, 0.030, 0.145, 0.70, 0.015, 0.34])
+        {
+            assert!(q[2] - q[0] > min_width, "{q:?}");
+        }
+        assert!(shirt_hems.iter().all(|&n| n > 80) && (160..300).contains(&lighter_hair));
+        println!("1024 people, P05/50/95 for jaw, nose, abdomen (m), upper lid (rad), temple graduation, shirt ease (m), brow value: {quantiles:?}; straight/longer-front/longer-back shirts {shirt_hems:?}; lighter hair {lighter_hair}");
+    }
+
+    #[test]
     fn wardrobe_and_face_replay_independently_with_legacy_defaults() {
         let mut necks = std::collections::HashSet::new();
         let mut irises = std::collections::HashSet::new();
@@ -61,7 +209,7 @@ mod tests {
             necks.insert(a.garment.neckline_depth.to_bits());
             irises.insert(a.face.iris.map(f32::to_bits));
             assert!(a.garment.section_roundness <= 2.2);
-            assert!((0.0..=1.0).contains(&a.garment.trouser_coverage));
+            assert!((-0.58..=1.0).contains(&a.garment.trouser_coverage));
             let mut old = serde_json::to_value(&a).unwrap();
             for key in [
                 "layers",
@@ -74,6 +222,8 @@ mod tests {
                 "hair_program",
                 "body_gender",
                 "body_program",
+                "form",
+                "brow_value",
             ] {
                 old.as_object_mut().unwrap().remove(key);
             }
@@ -81,6 +231,12 @@ mod tests {
             assert_eq!(legacy.face.stubble, 0.0);
             assert!(legacy.face.complexion.is_none() && legacy.layers.is_none());
             assert!(legacy.body_program.is_none());
+            assert!(legacy.form.is_none() && legacy.brow_value.is_none());
+            assert_eq!(legacy.hair_program.face_frame, [0.; 2]);
+            assert_eq!(
+                legacy.color(HumanSurface::Hair),
+                legacy.color(HumanSurface::Brow)
+            );
             assert_eq!(
                 legacy.garment,
                 super::super::garments::GarmentProgram::default()
@@ -155,8 +311,12 @@ pub struct FaceProgram {
     pub brow_width: f32,
     pub brow_thickness: f32,
     pub brow_arch: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brow_rise_m: Option<f32>,
     pub lip_tint: f32,
     pub stubble: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groom: Option<super::grooming::FacialGroom>,
     pub frame_metallic: f32,
     pub frame_color: [f32; 3],
 }
@@ -170,7 +330,9 @@ impl Default for FaceProgram {
             brow_width: 0.041,
             brow_thickness: 0.0045,
             brow_arch: 0.004,
+            brow_rise_m: None,
             lip_tint: 0.5,
+            groom: None,
             stubble: 0.0,
             frame_metallic: 0.0,
             frame_color: [0.08, 0.07, 0.06],
@@ -195,7 +357,9 @@ impl FaceProgram {
             brow_width: rng.random_range(0.034..0.050),
             brow_thickness: rng.random_range(0.0026..0.0065),
             brow_arch: rng.random_range(0.0015..0.007),
+            brow_rise_m: Some(stream(seed, 0x42524f5752495345).random_range(0.013..0.025)),
             lip_tint: rng.random_range(0.1..0.85),
+            groom: None,
             stubble: if rng.random_bool(0.25) {
                 rng.random_range(0.25..0.9)
             } else {
@@ -208,6 +372,7 @@ impl FaceProgram {
             },
             frame_color: [frame.red, frame.green, frame.blue],
         };
+        face.groom = (face.stubble > 0.).then(|| super::grooming::FacialGroom::sample(seed));
         face.eyewear = Some(super::eyewear::EyewearProgram::sample(
             seed,
             face.frame_metallic,
@@ -229,6 +394,11 @@ fn default_weave_scale() -> f32 {
 }
 impl Appearance {
     pub(crate) fn cloth_grain(&self, surface: HumanSurface) -> (f32, f32, f32) {
+        let surface = if surface == HumanSurface::Shirt && self.garment.upper_panels.is_some() {
+            HumanSurface::Top
+        } else {
+            surface
+        };
         self.layers
             .as_ref()
             .and_then(|f| f.cloth(surface))
@@ -240,6 +410,9 @@ impl Appearance {
     }
 
     pub fn sample(seed: u64) -> Self {
+        Self::sample_dressed(seed, HumanOutfit::Shirt)
+    }
+    pub(super) fn sample_dressed(seed: u64, outfit: HumanOutfit) -> Self {
         let mut rng = stream(seed, 46);
         let mut color = |light_lo, light_hi| {
             let c = Color::hsl(
@@ -265,15 +438,36 @@ impl Appearance {
             let green = darkness * rng.random_range(0.50..0.86);
             [darkness, green, green * rng.random_range(0.45..0.78)]
         };
+        let mut pigment = stream(seed, 0x48414952544f4e45);
+        let hue: f32 = pigment.random();
+        let hair = if hue < 0.31 {
+            // Flax, sand and copper can all occur independently of complexion.
+            let copper = pigment.random::<f32>().powi(2);
+            let light = pigment.random_range(0.42..0.89);
+            [
+                light,
+                light * (0.84 - 0.39 * copper),
+                light * (0.62 - 0.39 * copper),
+            ]
+        } else {
+            hair
+        };
+        let ease = match outfit {
+            HumanOutfit::Tee | HumanOutfit::Polo => 0.004..0.019,
+            HumanOutfit::Knitwear | HumanOutfit::Shirt => 0.006..0.024,
+            HumanOutfit::Blazer | HumanOutfit::Cardigan => 0.013..0.030,
+        };
         Self {
             layers: Some(super::finishes::LayerFinishes::sample(seed)),
+            form: Some(super::form::SurfaceForm::sample(seed)),
             melanin: rng.random_range(0.0..1.0),
             blood_tint: rng.random_range(0.015..0.09),
-            skin_roughness: rng.random_range(0.42..0.64),
+            skin_roughness: rng.random_range(0.52..0.73),
             top,
             trousers,
             hair,
-            garment_ease: rng.random_range(0.008..0.025),
+            brow_value: Some(pigment.random_range(0.52..0.93)),
+            garment_ease: rng.random_range(ease),
             fold_amplitude: rng.random_range(0.0008..0.004),
             fold_frequency: rng.random_range(25.0..65.0),
             cloth_roughness: rng.random_range(0.73..0.97),
@@ -284,7 +478,7 @@ impl Appearance {
             hem_fraction: rng.random_range(0.06..0.23),
             weave_scale: rng.random_range(0.55..1.85),
             weave_rotation: rng.random_range(-0.4..0.4),
-            garment: super::garments::GarmentProgram::sample(seed),
+            garment: super::garments::GarmentProgram::sample_for(seed, outfit),
             face: FaceProgram::sample(seed),
             hair_volume: rng.random_range(0.55..1.65),
             hairline_raise: rng.random_range(-0.015..0.042),
@@ -322,13 +516,37 @@ impl Appearance {
             ],
             HumanSurface::Top => self.top,
             HumanSurface::Seam => self.top.map(|v| v * 0.86),
-            HumanSurface::Shirt => self.layers.as_ref().map_or([0.87, 0.88, 0.86], |f| f.shirt),
+            HumanSurface::Shirt => {
+                let dye = self.layers.as_ref().map_or([0.87, 0.88, 0.86], |f| f.shirt);
+                self.garment.upper_panels.map_or(dye, |p| {
+                    std::array::from_fn(|i| self.top[i] + p.dye_contrast * (dye[i] - self.top[i]))
+                })
+            }
             HumanSurface::Eye if self.face.optics.is_some() => [1.; 3],
             HumanSurface::Iris => self.face.iris,
             HumanSurface::Trousers => self.trousers,
+            HumanSurface::Socks => self.garment.legwear?.socks?.dye,
+            HumanSurface::Brow if self.brow_value.is_some() => {
+                let grey = self.hair_grey * 0.62;
+                self.hair
+                    .map(|v| v * self.brow_value.unwrap_or(1.) * (1. - grey) + 0.56 * grey)
+            }
             HumanSurface::Hair | HumanSurface::Brow => self
                 .hair
                 .map(|v| v * (1.0 - self.hair_grey * 0.65) + 0.56 * self.hair_grey),
+            HumanSurface::FacialHair if self.face.groom.is_some() => {
+                let groom = self.face.groom.unwrap();
+                let grey = self.hair_grey + (1. - self.hair_grey) * groom.silver;
+                let density = if groom.style == super::grooming::FacialHairStyle::Stubble {
+                    self.face.stubble * 0.72
+                } else {
+                    0.56 + self.face.stubble * 0.38
+                };
+                std::array::from_fn(|i| {
+                    let pigment = self.hair[i] * (1. - grey) + 0.63 * grey;
+                    skin[i] + (pigment - skin[i]) * density
+                })
+            }
             HumanSurface::FacialHair => std::array::from_fn(|i| {
                 skin[i] * (1.0 - self.face.stubble * 0.65) + self.hair[i] * self.face.stubble * 0.65
             }),

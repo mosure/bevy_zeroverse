@@ -85,7 +85,7 @@ pub(super) fn append(state: &EditorState, page: Page, v: &mut Vec<Item>) {
             num("/indoor_camera/long_path_fraction","Long-route probability",0.,1.,0.01,"Fraction of proposals that explore farther through the room."),
             toggle("/indoor_camera/primary_room","Stay in primary room","Bounds capture trajectories to the reconstruction target."),
             toggle("@handheld","Independent handheld increments","Translation and yaw/pitch/roll sampled independently from the shared look target."),
-            text("/indoor_camera/duration_seconds","Physical duration (seconds)","Empty leaves physical time unspecified. Positive number maps normalized progress to seconds."),
+            text("/indoor_camera/duration_seconds","Room trajectory duration (seconds)","Duration of one full camera and world-motion trajectory. Fast human motion fits this duration by default. Leave empty for normalized time."),
         ]);
         if !d["indoor_camera"]["handheld"].is_null() {
             v.push(section(

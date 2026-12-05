@@ -34,7 +34,7 @@ pub struct GpuCaptureSession {
     outstanding: Vec<CaptureRequest>,
     last_sequence: Option<usize>,
     capacity: usize,
-    rig: (usize, usize),
+    spec: ResolvedCaptureSpec,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -73,16 +73,24 @@ impl GpuCaptureBuilder {
         self
     }
     pub fn build_session(self) -> Result<GpuCaptureSession> {
-        GpuCaptureSession::build(self)
+        GpuCaptureSession::build(self, None)
     }
     pub fn build(self) -> Result<GpuLiveDataset> {
         let next_seed = self.spec.scene().indoor_seed.unwrap_or_else(rand::random);
         let receive_timeout = self.runtime.capture_timeout;
+        let sequence = usize::try_from(self.spec.spec.clip_origin.unwrap_or_default().sequence)?;
+        // Indexed room replay must not consume the consecutive stream's next clip.
+        // In a consecutive ledger the room seed itself locates the global sample.
+        let seed_at_index_zero = self
+            .spec
+            .spec
+            .clip_origin
+            .map(|o| next_seed.wrapping_sub(o.sequence));
         Ok(GpuLiveDataset {
-            session: self.build_session()?,
+            session: GpuCaptureSession::build(self, seed_at_index_zero)?,
             next_seed,
             pending: None,
-            sequence: 0,
+            sequence,
             last_capture_timings: None,
             receive_timeout,
         })
@@ -90,12 +98,9 @@ impl GpuCaptureBuilder {
 }
 
 impl GpuCaptureSession {
-    fn build(builder: GpuCaptureBuilder) -> Result<Self> {
+    fn build(builder: GpuCaptureBuilder, seed_at_index_zero: Option<u64>) -> Result<Self> {
         builder.runtime.validate(&builder.spec)?;
-        let rig = (
-            builder.spec.scene().num_cameras,
-            builder.spec.scene().playback_steps as usize,
-        );
+        let spec = builder.spec.clone();
         let capacity = builder.runtime.queue_capacity;
         let timeout = builder.runtime.initialization_timeout;
         let control = builder.control.unwrap_or_else(|| {
@@ -124,7 +129,7 @@ impl GpuCaptureSession {
                     return;
                 }
                 loop {
-                    let (request, seeds) = {
+                    let (request, (seeds, banks)) = {
                         let (lock, wake) = &*worker_queue;
                         let mut queue = lock.lock().unwrap();
                         while queue.queued.is_empty() && !queue.stopped {
@@ -138,26 +143,43 @@ impl GpuCaptureSession {
                             .planned
                             .iter()
                             .position(|r| r.sequence == request.sequence && r.seed == request.seed)
-                            .map(|i| queue.planned[i + 1..].iter().map(|r| r.seed).collect())
-                            .unwrap_or_else(|| queue.queued.iter().map(|r| r.seed).collect());
+                            .map(|i| {
+                                queue.planned[i + 1..]
+                                    .iter()
+                                    .map(|r| (r.seed, r.camera_extents.clone()))
+                                    .unzip()
+                            })
+                            .unwrap_or_else(|| {
+                                queue
+                                    .queued
+                                    .iter()
+                                    .map(|r| (r.seed, r.camera_extents.clone()))
+                                    .unzip()
+                            });
                         (request, seeds)
                     };
                     let result = match worker_control.acquire(request.clone()) {
                         Ok(Some(mut permit)) => {
-                            renderer
+                            let mut prefetch = renderer
                                 .app
                                 .world_mut()
-                                .resource_mut::<procedural_indoor::preparation::IndoorPrefetch>()
-                                .explicit_seeds = Some(seeds);
+                                .resource_mut::<procedural_indoor::preparation::IndoorPrefetch>(
+                            );
+                            prefetch.explicit_seeds = Some(seeds);
+                            prefetch.planned_camera_extents = banks;
                             let start = Instant::now();
                             // reset changes only the requested sequence cursor. The
                             // configuration-keyed lookahead retains matching jobs.
                             match renderer.capture(
+                                seed_at_index_zero.map_or(request.sequence as u64, |base| {
+                                    request.seed.wrapping_sub(base)
+                                }),
                                 request.seed,
                                 request.rgb_artifact_eligible_cameras_by_timestep.clone(),
+                                request.camera_extents.clone(),
                             ) {
                                 Ok(sample) => {
-                                    permit.captured(start.elapsed(), None);
+                                    permit.captured(start.elapsed(), None, &sample.metadata);
                                     permit.delivered();
                                     Ok(sample)
                                 }
@@ -215,7 +237,7 @@ impl GpuCaptureSession {
             outstanding: Vec::new(),
             last_sequence: None,
             capacity,
-            rig,
+            spec,
             worker: Some(worker),
         })
     }
@@ -240,18 +262,14 @@ impl GpuCaptureSession {
             "request sequences must increase"
         );
         for request in requests {
-            request
-                .validate(self.rig.0, self.rig.1)
-                .map_err(anyhow::Error::msg)?;
+            self.spec.validate_request(request)?;
         }
         self.queue.0.lock().unwrap().planned = requests.to_vec();
         Ok(())
     }
     /// False means bounded backpressure; no request/credit was consumed.
     pub fn try_submit(&mut self, request: CaptureRequest) -> Result<bool> {
-        request
-            .validate(self.rig.0, self.rig.1)
-            .map_err(anyhow::Error::msg)?;
+        self.spec.validate_request(&request)?;
         ensure!(!self.control.snapshot().cancelled, "GPU session cancelled");
         ensure!(
             self.last_sequence
@@ -506,7 +524,14 @@ mod tests {
             outstanding: vec![request],
             last_sequence: Some(0),
             capacity: 2,
-            rig: (1, 1),
+            spec: CaptureSpec::from_scene(BevyZeroverseConfig {
+                num_cameras: 1,
+                playback_steps: 1,
+                scene_type: ZeroverseSceneType::ProceduralIndoor,
+                ..Default::default()
+            })
+            .resolve()
+            .unwrap(),
             worker: None,
         };
         (

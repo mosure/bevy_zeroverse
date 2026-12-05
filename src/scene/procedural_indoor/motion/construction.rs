@@ -12,6 +12,7 @@ impl Assembly {
                     || (p.prop_pickup_fraction > 0. && p.prop_lift_m > 0.))
                 && (kind != MotionKind::Cart || p.cart_travel_m > 0.)
                 && (kind != MotionKind::Fan || p.fan_turns[1] > 0.)
+                && (kind != MotionKind::WasherSpin || p.washer_spin_turns[1] > 0.)
                 && stream(seed, 0x4d4f544e).random_bool(p.fraction(kind) as f64)
         })
     }

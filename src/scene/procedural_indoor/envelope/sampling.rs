@@ -1,7 +1,8 @@
 use super::*;
 use crate::scene::procedural_indoor::{
-    architecture::facade::{ExteriorProgram, FacadeSide},
-    layout::stream,
+    architecture::facade::{Facade, WindowFrontage},
+    layout::{stream, IndoorLayout},
+    program::{PartitionAccess, Zone},
 };
 use rand::Rng;
 
@@ -18,60 +19,16 @@ impl EnvelopeProgram {
     pub fn sample(scene: &mut IndoorManifest) -> Self {
         let mut r = stream(scene.seed, 4101);
         let size = scene.room_size;
-        let courtyard = scene.layout == super::super::layout::IndoorLayout::Courtyard;
-        let stair_hall = scene.layout == super::super::layout::IndoorLayout::StairHall;
+        let courtyard = scene.layout == IndoorLayout::Courtyard;
+        let stair_hall = scene.layout == IndoorLayout::StairHall;
+        let public_suite = scene.layout == IndoorLayout::PublicSuite;
         let half = size.xz() * 0.5;
         let boardroom = scene.program.as_ref().and_then(|p| p.executive_boardroom);
         let facade_allowance = boardroom.map(|p| p.facade_allowance());
-        let taper = if r.random_bool(0.68) {
-            r.random_range(0.02..0.18) * facade_allowance.map_or(size.x, |a| size.x.min(a.x / 0.18))
-        } else {
-            0.
-        };
-        let left = taper * r.random_range(0.1..0.9);
-        let right = taper - left;
-        let chamfer = if r.random_bool(0.62) {
-            let limit = 1.25_f32.min(size.x.min(size.z) * 0.16);
-            let cut = r.random_range(0.25..limit)
-                * facade_allowance.map_or(1., |a| (a.y / limit).min(1.));
-            if cut * std::f32::consts::SQRT_2 > polygon::MIN_WALL_EDGE_M + 1e-5 {
-                cut
-            } else {
-                0.
-            }
-        } else {
-            0.
-        };
-        let a = Vec2::new(-half.x + left + chamfer, -half.y);
-        let b = Vec2::new(half.x - right - chamfer, -half.y);
-        let mut footprint = vec![a];
-        if b.x - a.x > 3.0 && r.random_bool(0.42) {
-            let width = (b.x - a.x) * r.random_range(0.13..0.30);
-            let center = (a.x + b.x) * 0.5 + (b.x - a.x) * r.random_range(-0.10..0.10);
-            let limit = (size.z * 0.15).min(2.2);
-            let depth = r.random_range(0.45..limit)
-                * facade_allowance.map_or(1., |a| (a.y / limit).min(1.));
-            // A tight furniture reservation can scale a notch below the
-            // shortest constructible return. Keep the continuous wall there.
-            if depth > polygon::MIN_WALL_EDGE_M + 1e-5 {
-                footprint.extend([
-                    Vec2::new(center - width * 0.5, -half.y),
-                    Vec2::new(center - width * 0.5, -half.y + depth),
-                    Vec2::new(center + width * 0.5, -half.y + depth),
-                    Vec2::new(center + width * 0.5, -half.y),
-                ]);
-            }
-        }
-        footprint.push(b);
-        if chamfer > 0. {
-            footprint.push(Vec2::new(half.x - right, -half.y + chamfer));
-        }
-        footprint.extend([Vec2::new(half.x, half.y), Vec2::new(-half.x, half.y)]);
-        if chamfer > 0. {
-            footprint.push(Vec2::new(-half.x + left, -half.y + chamfer));
-        }
-        let slope = if r.random_bool(0.70) {
-            r.random_range(0.1..(size.y - 2.5).clamp(0.11, 1.3))
+        let front = outline::Front::sample(size, facade_allowance, &mut r);
+        let available_drop = (size.y - 2.50).clamp(0., 1.3);
+        let slope = if r.random_bool(0.70) && available_drop > 0. {
+            r.random_range(0.1_f32.min(0.9 * available_drop)..available_drop)
         } else {
             0.
         };
@@ -82,17 +39,23 @@ impl EnvelopeProgram {
         );
         let wall_thickness = super::super::architecture::facade::reveal::wall_thickness(scene.seed);
         let mut result = Self {
-            courtyard: courtyard.then(|| courtyard::CourtyardRoof::sample(scene.seed, size)),
+            courtyard: courtyard.then(|| {
+                courtyard::CourtyardRoof::sample(scene.seed, size, scene.generator_version)
+            }),
             wall_thickness_m: Some(wall_thickness),
-            footprint: if courtyard || scene.layout == super::super::layout::IndoorLayout::Gymnasium
-            {
+            footprint: if courtyard || scene.layout == IndoorLayout::Gymnasium {
                 courtyard::corners(-half, half).to_vec()
-            } else if scene.layout == super::super::layout::IndoorLayout::Hallway {
+            } else if scene.layout == IndoorLayout::Hallway {
                 super::super::program::hallway::outline(scene, size, &mut r)
             } else if stair_hall {
                 mezzanine::stair_hall::outline(size.xz(), &mut r)
             } else {
-                ceilings::articulate(scene.seed, footprint, size, boardroom)
+                outline::articulate(
+                    scene.seed,
+                    front.footprint(scene.seed, size),
+                    size,
+                    boardroom,
+                )
             },
             soffits: vec![],
             step_installation: None,
@@ -108,10 +71,17 @@ impl EnvelopeProgram {
 
         // Fit the existing functional partition program to the actual outline.
         // Zones remain proposal domains; their accepted contents are clipped by
-        // this envelope. Every retained partition still has a usable portal.
+        // this envelope. Solid walls span their full retained interval.
         if let Some(program) = &mut scene.program {
-            let hall = (scene.layout == super::super::layout::IndoorLayout::Hallway)
-                .then(|| &program.zones[0]);
+            program.arrange_workplace(
+                scene.seed,
+                scene.layout,
+                size,
+                &result.footprint,
+                Some(scene.door_x),
+            );
+            let teaching_divider = program.has_teaching_suite_divider(scene.layout);
+            let hall = (scene.layout == IndoorLayout::Hallway).then(|| &program.zones[0]);
             program.partitions.retain_mut(|p| {
                 let intervals = polygon::line_intervals(&result.footprint, p.axis, p.coordinate);
                 let (lo, hi) = intervals
@@ -124,14 +94,33 @@ impl EnvelopeProgram {
                 }
                 p.start = lo;
                 p.end = hi;
+                if !p.has_portal() {
+                    p.door_center = (lo + hi) * 0.5;
+                    return true;
+                }
+                // A deep corner cut can leave room for only a conventional doorway.
+                if p.access == PartitionAccess::OpenPassage && hi - lo < 2.4 {
+                    p.access = PartitionAccess::Doorway;
+                    p.door_width = 1.2;
+                }
                 p.door_width = p.door_width.min((hi - lo - 0.6).max(0.9));
                 p.door_center = p.door_center.clamp(
                     lo + p.door_width * 0.5 + 0.26,
                     hi - p.door_width * 0.5 - 0.26,
                 );
-                let top = result.ceiling_height(size, p.position(p.door_center, 0.).xz());
+                let top = if p.access == PartitionAccess::OpenPassage {
+                    let normal = if p.axis == 0 { Vec2::X } else { Vec2::Y } * (p.thickness * 0.5);
+                    result.minimum_ceiling_height(
+                        size,
+                        p.position(p.door_center - p.door_width * 0.5, 0.).xz() - normal,
+                        p.position(p.door_center + p.door_width * 0.5, 0.).xz() + normal,
+                    )
+                } else {
+                    result.ceiling_height(size, p.position(p.door_center, 0.).xz())
+                };
                 p.door_height = p.door_height.min(top - 0.15);
-                if r.random_bool(0.20)
+                if !teaching_divider
+                    && r.random_bool(0.20)
                     && hall.is_none_or(|z| {
                         super::super::program::hallway::front_normal(z, p).is_none()
                     })
@@ -141,16 +130,21 @@ impl EnvelopeProgram {
                 }
                 true
             });
+            program.open_workplace_fronts(scene.seed, scene.layout, &result.footprint);
         }
         let (zone_lo, zone_hi) = scene.primary_room_bounds();
         let zone = zone_hi - zone_lo;
         // Floor offsets are shallow enough for a short stair, with every tread
         // serialized separately. Keep the room's portals at the base level.
-        if !courtyard
-            && !stair_hall
+        // Both suite uses share one level. A temporary stair here would reserve
+        // space against columns and ceiling features before being discarded.
+        if !(courtyard || stair_hall || public_suite)
             && boardroom.is_none()
             && zone.min_element() > 4.6
             && r.random_bool(0.43)
+            // A sunken/raised area and its approach compete with the level
+            // appliance run and working aisle in a compact service kitchen.
+            && (!scene.layout.is_kitchen() || zone.min_element() >= 6.)
         {
             for _ in 0..24 {
                 let width = r.random_range(1.8..(zone.x * 0.55).max(1.81));
@@ -165,15 +159,21 @@ impl EnvelopeProgram {
                 let steps = r.random_range(1..=3);
                 let rise = r.random_range(0.12..0.17) * if r.random_bool(0.5) { 1. } else { -1. };
                 let tread = r.random_range(0.28..0.36);
+                if rise < 0. && !steps::sunken::permits_bay(scene, lo, hi) {
+                    break;
+                }
                 if steps::short_flight(scene, &mut result, lo, hi, steps, rise, tread) {
                     break;
                 }
             }
         }
-        result.mezzanine = if courtyard {
+        result.mezzanine = if courtyard || public_suite {
             None
         } else if stair_hall {
-            Some(mezzanine::stair_hall::Section::sample(scene.seed).flight(scene.seed))
+            Some(
+                mezzanine::stair_hall::Section::sample(scene.seed)
+                    .flight(scene.seed, scene.generator_version),
+            )
         } else {
             Mezzanine::sample(scene, &result)
         };
@@ -237,11 +237,23 @@ impl EnvelopeProgram {
             }
         }
         if let Some(roof) = &result.courtyard {
-            result.pillars = roof.columns(scene.seed);
-        } else {
+            result.pillars = roof.columns(scene.seed, size);
+        } else if !matches!(
+            scene.layout,
+            IndoorLayout::Gymnasium | IndoorLayout::LectureHall
+        ) {
+            // The court and raked auditorium require a continuous clear overhead volume.
             result.sample_soffits(scene);
         }
         let exposure = r.random_range(0.40..0.88);
+        let frontage_bias =
+            stream(scene.seed, u64::from_le_bytes(*b"elev-use")).random_range(-0.14..0.14);
+        use courtyard::frontage::{OpenFrontage, INTRODUCED};
+        let open_edges = if courtyard && scene.generator_version >= INTRODUCED {
+            OpenFrontage::edges(scene.seed)
+        } else {
+            [false; 4]
+        };
         for (edge, (a, b)) in polygon::edges(&result.footprint).enumerate() {
             if result.shared_edge(edge, size) {
                 continue;
@@ -255,21 +267,36 @@ impl EnvelopeProgram {
                     .mezzanine
                     .as_ref()
                     .is_some_and(|m| m.abuts_wall_segment(a, b));
+            let open_frontage = open_edges
+                .get(edge)
+                .copied()
+                .unwrap_or(false)
+                .then(|| OpenFrontage::sample(scene.seed, edge, span, height));
             let facade = if !abutment
                 && span > (2. * wall_thickness + 1.2).max(1.5)
                 && r.random_bool(exposure)
+                && open_frontage.is_none()
             {
-                let mut sampled = ExteriorProgram::sample_for_wall(
-                    scene.seed.wrapping_add(edge as u64 * 7919),
-                    Vec3::new(span, height, span),
-                    // Keep apertures beyond the full adjacent wall cap,
-                    // including re-entrant corners. A frame inside that cap
-                    // produces competing coplanar faces and obstructed glazing.
-                    wall_thickness,
-                    wall_thickness,
-                );
-                let mut f = sampled.facades.remove(0);
-                f.side = FacadeSide::Rear;
+                // A long suite elevation can border two uses. Its midpoint selects the
+                // adjoining activity, with one building-wide preference across elevations.
+                let activity = if public_suite {
+                    let mid = (a + b) * 0.5;
+                    scene
+                        .program
+                        .iter()
+                        .flat_map(|p| &p.zones)
+                        .min_by(|a, b| {
+                            let distance = |z: &Zone| mid.distance_squared(mid.clamp(z.min, z.max));
+                            distance(a).total_cmp(&distance(b))
+                        })
+                        .map_or(scene.layout, |z| z.activity)
+                } else {
+                    scene.layout
+                };
+                let seed = scene.seed.wrapping_add(edge as u64 * 7919);
+                let frontage = WindowFrontage::sample(seed, activity, frontage_bias);
+                // Both ends retain the full adjacent wall cap, including re-entrant corners.
+                let mut f = Facade::sample_edge(seed, span, height, wall_thickness, frontage);
                 if courtyard {
                     // This face is outdoors. A shade on the far side of a window
                     // belongs to the room behind it, outside this assembly.
@@ -278,13 +305,18 @@ impl EnvelopeProgram {
                     f.shade_coverage = 0.;
                     f.shade_tilt = 0.;
                 }
-                Some(f)
+                if scene.layout == IndoorLayout::LockerRoom {
+                    f.fit_clerestory(scene.window_sill, height);
+                }
+                f.fit_wall_junctions(a, b, scene);
+                (!f.openings.is_empty()).then_some(f)
             } else {
                 None
             };
             result.walls.push(EnvelopeWall {
                 edge,
                 facade,
+                open_frontage,
                 lining: None,
             });
         }

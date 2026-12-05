@@ -6,12 +6,17 @@ use super::*;
 pub(crate) fn mount_offset(o: &IndoorObject) -> Option<f32> {
     let fraction = match o.kind {
         ObjectKind::Display
+        | ObjectKind::VideoBar
         | ObjectKind::Whiteboard
         | ObjectKind::WallArt
         | ObjectKind::ProjectionScreen
         | ObjectKind::WallShelf
         | ObjectKind::NoticeBoard
         | ObjectKind::WallSconce
+        | ObjectKind::HandwashBasin
+        | ObjectKind::DrinkingFountain
+        | ObjectKind::BasketballGoal
+        | ObjectKind::FireExtinguisher
         | ObjectKind::FirePullStation
         | ObjectKind::Thermostat => 0.5,
         ObjectKind::ExitSign
@@ -30,6 +35,7 @@ pub(crate) fn mount_offset(o: &IndoorObject) -> Option<f32> {
         ObjectKind::Speaker if !o.solid && o.support.is_none() => {
             return Some(accessories::speaker::case_depth(o) * 0.5 + 0.001);
         }
+        ObjectKind::ConferenceCamera if o.variant == equipment::conferencing::WALL => 0.5,
         ObjectKind::Clock => return Some(0.001 - clocks::case_planes(o).0),
         ObjectKind::WallOutlet | ObjectKind::LightSwitch => 0.35,
         _ => return None,
@@ -38,6 +44,7 @@ pub(crate) fn mount_offset(o: &IndoorObject) -> Option<f32> {
 }
 
 mod fixtures;
+pub(crate) mod plate;
 mod receptacles;
 pub mod switches;
 pub(crate) use super::electrical::installed_variant;

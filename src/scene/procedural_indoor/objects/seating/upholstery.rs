@@ -14,11 +14,12 @@ pub(super) fn seats(
     widths: &[f32],
     mut visit: impl FnMut(Vec3, Vec3),
 ) {
-    let mut cursor = -o.size.x * 0.5 + p.arm_width;
+    let [left, right] = p.end_allowances();
+    let mut cursor = -o.size.x * 0.5 + left;
     for (index, &w) in widths.iter().enumerate() {
         let depth = module_depth(o, p, index);
         let (x, width) = if p.seat_style == 1 {
-            (0., o.size.x - p.arm_width * 2.)
+            ((left - right) * 0.5, o.size.x - (left + right))
         } else {
             (cursor + w * 0.5, w)
         };
@@ -57,10 +58,18 @@ pub(super) fn main_pad(p: &SofaProgram, center: Vec3, size: Vec3) -> (Vec3, Vec3
 pub(super) fn seat(a: &mut Assembly, o: &IndoorObject, p: &SofaProgram, center: Vec3, size: Vec3) {
     let (pad_center, pad_size, profile) = main_pad(p, center, size);
     let g = a.part(p.upholstery, o.kind.class_name());
-    g.cushion(pad_size, profile, Transform::from_translation(pad_center));
+    p.pad(
+        g,
+        o,
+        pad_size,
+        profile,
+        Transform::from_translation(pad_center),
+    );
     if p.seat_style == 2 {
         let front = size.z * 0.22;
-        g.cushion(
+        p.pad(
+            g,
+            o,
             Vec3::new(size.x, size.y, front - 0.004),
             CushionProfile {
                 roundness: 2.8,
@@ -68,6 +77,9 @@ pub(super) fn seat(a: &mut Assembly, o: &IndoorObject, p: &SofaProgram, center: 
             },
             Transform::from_xyz(center.x, center.y, center.z - (size.z - front) * 0.5),
         );
+        return;
+    }
+    if p.tailoring.as_ref().is_some_and(|t| !t.welt) {
         return;
     }
     let piping: Vec<_> = (0..=48)
@@ -104,7 +116,7 @@ pub(super) fn back(
     let frame = if p.exposed_frame {
         Surface::WoodEdge
     } else {
-        p.upholstery
+        p.case_cover()
     };
     let top = back_top(o, p, x, base_top);
     if p.back_style == 4 {
@@ -132,13 +144,24 @@ pub(super) fn back(
         );
     }
     back_pads(o, p, x, width, top, |size, profile, tf| {
-        a.part(p.upholstery, label).cushion(size, profile, tf)
+        p.pad(a.part(p.upholstery, label), o, size, profile, tf);
+        if p.back_style == 4 && p.tailoring.is_some() {
+            // A thin or tilted pad can sit clear of both wooden uprights.
+            // Each concealed mounting stud runs from the pad core into its post.
+            for side in [-1., 1.] {
+                let core = tf.transform_point(Vec3::X * (side * width * 0.38));
+                a.part(Surface::Metal, label)
+                    .rod(core, core.with_z(s.z * 0.5 - 0.055), 0.009);
+            }
+        }
     });
 }
 
 pub(super) fn back_top(o: &IndoorObject, p: &SofaProgram, x: f32, base_top: f32) -> f32 {
     let s = o.size;
-    (s.y - 0.04 - (s.y - p.seat_height) * p.back_arch * (2. * x / s.x).powi(2)).max(base_top + 0.08)
+    let crest = p.tailoring.as_ref().map_or(0., |t| t.crest_center);
+    (s.y - 0.04 - (s.y - p.seat_height) * p.back_arch * (2. * x / s.x - crest).powi(2))
+        .max(base_top + 0.08)
 }
 
 pub(super) fn back_pads(

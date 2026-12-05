@@ -51,6 +51,9 @@ fn selected(kind: ObjectKind) -> bool {
             | ObjectKind::NoticeBoard
             | ObjectKind::FireAlarm
             | ObjectKind::FireDetector
+            | ObjectKind::SecurityCamera
+            | ObjectKind::WirelessAccessPoint
+            | ObjectKind::CeilingMicrophoneArray
             | ObjectKind::FirePullStation
             | ObjectKind::ExitSign
             | ObjectKind::Speaker

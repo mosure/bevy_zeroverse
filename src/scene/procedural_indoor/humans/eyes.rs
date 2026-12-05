@@ -1,14 +1,17 @@
 //! Binocular fixation in Anny rest space. Both eyeballs retain their original
 //! vertices, normals and skinning. Only their optical texture coordinates change.
-use super::{garments::GarmentVertex, stream, HumanPoseKind};
+use super::{garments::GarmentVertex, stream, HumanPoseKind, IndoorHuman};
 use bevy::prelude::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EyeOptics {
-    /// Nominal radius on the unscaled Anny head.
+    /// Nominal projected iris radius, in metres in the selected frame.
     pub iris_radius_m: f32,
+    /// Current adults use physical metres. Earlier charts used Anny rest metres.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub metric_iris: bool,
     /// Pupil radius as a fraction of iris radius around 200 lux.
     pub pupil_fraction: f32,
     pub tear_roughness: f32,
@@ -18,7 +21,11 @@ impl EyeOptics {
     pub(super) fn sample(seed: u64) -> Self {
         let mut rng = stream(seed, u64::from_le_bytes(*b"EyeMedia"));
         Self {
-            iris_radius_m: rng.random_range(0.0050..0.0060),
+            iris_radius_m: super::super::domain::metric_quantiles(
+                &mut rng,
+                [0.0052, 0.00548, 0.0059, 0.00632, 0.00655],
+            ),
+            metric_iris: true,
             pupil_fraction: rng.random_range(0.29..0.44),
             tear_roughness: rng.random_range(0.13..0.22),
         }
@@ -73,6 +80,75 @@ fn fixation(seed: u64, pose: HumanPoseKind) -> Vec3 {
     Vec3::new(yaw.tan(), pitch.tan(), -1.).normalize() * distance
 }
 
+/// Where between the two hands an actor is attending. Stored on the pose so
+/// wardrobe, identity and camera changes do not choose a new subject of interest.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandFixation {
+    pub right_hand_weight: f32,
+    pub engagement: f32,
+}
+
+impl HandFixation {
+    pub(super) fn sample(seed: u64, pose: HumanPoseKind) -> Option<Self> {
+        let probability = match pose {
+            HumanPoseKind::StandingReading => 0.84,
+            HumanPoseKind::StandingPreparing => 0.77,
+            HumanPoseKind::SeatedWorking => 0.44,
+            _ => return None,
+        };
+        let mut rng = stream(seed, u64::from_le_bytes(*b"TaskEyes"));
+        rng.random_bool(probability).then(|| Self {
+            right_hand_weight: rng.random_range(0.18..0.82),
+            engagement: rng.random_range(0.68..0.97),
+        })
+    }
+
+    pub(super) fn valid(self) -> bool {
+        (0.0..=1.).contains(&self.right_hand_weight) && (0.0..=1.).contains(&self.engagement)
+    }
+}
+
+/// Head-local target and the upper eyelid follow angle in radians.
+pub(super) fn posed_fixation(h: &IndoorHuman, eye_from_pivot: Vec3, scale: f32) -> (Vec3, f32) {
+    let usual = fixation(h.seed, h.pose);
+    let Some(focus) = h.pose_program.as_ref().and_then(|p| p.hand_fixation) else {
+        return (usual, 0.);
+    };
+    // Use the saved activity pose even when building a neutral bind mesh.
+    // The same optics then follow the head through either animation backend.
+    let rotation = super::rig::head_rotation(&h.joints, h);
+    let midpoint = h.joints[4] - Vec3::Y * (0.055 * scale) + rotation * (eye_from_pivot * scale);
+    let hands = h.joints[8].lerp(h.joints[12], focus.right_hand_weight);
+    let target = rotation.inverse() * (hands - midpoint);
+    if target.z > -0.07
+        || !matches!(
+            h.pose,
+            HumanPoseKind::StandingReading
+                | HumanPoseKind::StandingPreparing
+                | HumanPoseKind::SeatedWorking
+        )
+    {
+        return (usual, 0.);
+    }
+    let direction = usual.normalize().lerp(target.normalize(), focus.engagement);
+    // Eye rotation supplements head pitch. Looking down at a desk must not turn
+    // the iris into the back of the orbit or require extreme near convergence.
+    let yaw = direction.x.atan2(-direction.z).clamp(-0.38, 0.38);
+    let pitch = direction
+        .y
+        .atan2(direction.xz().length())
+        .clamp(-0.52, 0.24);
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    (
+        Vec3::new(sy * cp, sp, -cy * cp)
+            * usual
+                .length()
+                .lerp(target.length().clamp(0.33, 1.10), focus.engagement),
+        0.20 * (-pitch).max(0.),
+    )
+}
+
 pub(super) struct EyeCharts {
     bones: [usize; 2],
     charts: [EyeChart; 2],
@@ -88,15 +164,15 @@ pub(super) struct EyeChart {
 impl EyeCharts {
     pub(super) fn new(
         optics: EyeOptics,
-        seed: u64,
-        pose: HumanPoseKind,
+        fixation: Vec3,
         bones: [usize; 2],
         origins: [Vec3; 2],
         scale: f32,
     ) -> Self {
         // The rig's rest coordinates predate the per-person stature scale.
-        let target = (origins[0] + origins[1]) * 0.5 + fixation(seed, pose) / scale;
-        let units = (2. * CHART_EXTENT * optics.iris_radius_m.clamp(0.004, 0.007)).recip();
+        let target = (origins[0] + origins[1]) * 0.5 + fixation / scale;
+        let units = (2. * CHART_EXTENT * optics.iris_radius_m.clamp(0.004, 0.007)).recip()
+            * if optics.metric_iris { scale } else { 1. };
         let charts = std::array::from_fn(|i| {
             let forward = (target - origins[i]).normalize();
             let right = forward.cross(Vec3::Y).normalize();
@@ -142,4 +218,4 @@ impl EyeChart {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

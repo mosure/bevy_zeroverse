@@ -39,7 +39,7 @@ pub(super) fn run(args: &Args, config: BevyZeroverseConfig) -> Result<()> {
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "workload":"fixed captured RGB tensors; rendering and scene generation excluded",
-            "rooms_captured":1,"views":sample.views.len(),"width":512,"height":512,
+            "rooms_captured":1,"views":sample.views.len(),"width":args.side,"height":args.side,
             "shared_device_and_queue":true,"gpu_transport":args.gpu,
             "host_image_bytes_per_iteration":if args.gpu {0} else {2*bytes},
             "iterations":args.scenes,"warmup":args.warmup,"seconds":seconds,

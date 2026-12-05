@@ -1,7 +1,6 @@
 //! A circulation floor has a continuous public passage and enclosed rooms along
 //! its sides. The ordinary partitions supply openings, glazing, doors and labels.
 use super::*;
-use rand_chacha::ChaCha8Rng;
 
 pub(crate) struct Section {
     /// Normal to the corridor frontages (X or Z).
@@ -63,6 +62,14 @@ impl Section {
         let thickness = r.random_range(0.105..0.20);
         let glass = r.random_range(0.16..0.85);
         let sill = r.random_range(0.16..1.22);
+        let mut access = stream(seed, u64::from_le_bytes(*b"HallPeer"));
+        // Some buildings let related suites communicate internally. Independent
+        // suites still have full circulation through their individual hall doors.
+        let peer_probability = if access.random_bool(0.42) {
+            0.
+        } else {
+            access.random_range(0.12..0.74)
+        };
         for (side, wing) in self.wings.iter().enumerate() {
             if *wing == 0. {
                 continue;
@@ -72,13 +79,14 @@ impl Section {
             let bays = (size[along] / r.random_range(4.8..7.1))
                 .round()
                 .clamp(2., 4.) as usize;
+            let mut dimensions = stream(seed, u64::from_le_bytes(*b"BayPitch") ^ side as u64);
+            let widths = bay_widths(&mut dimensions, size[along], bays);
             let mut front = -half[along];
-            for i in 0..bays {
+            for (i, &width) in widths.iter().enumerate().take(bays) {
                 let end = if i + 1 == bays {
                     half[along]
                 } else {
-                    -half[along]
-                        + size[along] * (i as f32 + r.random_range(0.87..1.13)) / bays as f32
+                    front + width
                 };
                 let index = p.zones.len();
                 let mut zone = hall.clone();
@@ -104,7 +112,7 @@ impl Section {
                 } else {
                     0.
                 };
-                p.partitions.push(partition(
+                p.partitions.push(Partition::sample_frontage(
                     &mut r,
                     a,
                     boundary,
@@ -115,17 +123,14 @@ impl Section {
                 ));
                 if i > 0 {
                     // A suite divider butts into the room-side face of the
-                    // continuous frontage. Its communicating door joins peers.
+                    // continuous frontage.
                     let face = boundary + (outer - boundary).signum() * (thickness * 0.5 + 0.002);
-                    p.partitions.push(partition(
-                        &mut r,
-                        along,
-                        front,
-                        (outer.min(face), outer.max(face)),
-                        thickness,
-                        sill,
-                        0.,
-                    ));
+                    let span = (outer.min(face), outer.max(face));
+                    p.partitions.push(if access.random_bool(peer_probability) {
+                        Partition::sample_frontage(&mut r, along, front, span, thickness, sill, 0.)
+                    } else {
+                        Partition::solid(along, front, span, thickness)
+                    });
                 }
                 front = end;
             }
@@ -133,34 +138,24 @@ impl Section {
     }
 }
 
-fn partition(
-    r: &mut ChaCha8Rng,
-    axis: usize,
-    coordinate: f32,
-    span: (f32, f32),
-    thickness: f32,
-    sill: f32,
-    glazing_fraction: f32,
-) -> Partition {
-    let (start, end) = span;
-    let width = r.random_range(0.93..1.48);
-    let margin = width * 0.5 + 0.51;
-    Partition {
-        axis,
-        coordinate,
-        start,
-        end,
-        door_center: r.random_range(start + margin..end - margin),
-        door_width: width,
-        door_height: r.random_range(2.05..2.34),
-        arch_rise: 0.,
-        door: None,
-        thickness,
-        sill,
-        glazing_fraction,
-        mullion_pitch: r.random_range(0.79..1.94),
-        transom_fraction: r.random_bool(0.36).then(|| r.random_range(0.38..0.79)),
+/// Distribute only the span remaining after reserving a usable minimum for
+/// every room. Regular bays share a structural pitch; other wings mix sizes.
+fn bay_widths(r: &mut impl Rng, length: f32, count: usize) -> [f32; 4] {
+    let regular = r.random_bool(0.40);
+    let mut widths = [0.; 4];
+    for w in &mut widths[..count] {
+        *w = if regular {
+            r.random_range(0.85..1.15)
+        } else {
+            r.random_range(0.22_f32..1.65).powi(2)
+        };
     }
+    let total: f32 = widths[..count].iter().sum();
+    let extra = length - 3.25 * count as f32;
+    for w in &mut widths[..count] {
+        *w = 3.25 + extra * *w / total;
+    }
+    widths
 }
 
 pub(crate) fn across(hall: &Zone) -> usize {
@@ -208,8 +203,8 @@ pub(crate) fn outline(scene: &IndoorManifest, size: Vec3, r: &mut impl Rng) -> V
     points
 }
 
-/// This floor is a graph: side rooms open onto the hall and adjacent suites
-/// also communicate. Check each real boundary instead of assuming a BSP tree.
+/// Each suite must open directly onto the hall. Whether its shared wall has
+/// a second, communicating door is independent of corridor connectivity.
 pub(super) fn connected(p: &IndoorProgram) -> bool {
     let Some((hall, rooms)) = p.zones.split_first() else {
         return false;
@@ -228,7 +223,8 @@ pub(super) fn connected(p: &IndoorProgram) -> bool {
             }
             if let Some(n) = front_normal(hall, w) {
                 let face = if n > 0. { room.max[a] } else { room.min[a] };
-                if (face - w.coordinate).abs() < 0.001
+                if w.access == PartitionAccess::Doorway
+                    && (face - w.coordinate).abs() < 0.001
                     && w.door_center - w.door_width * 0.5 >= room.min[along]
                     && w.door_center + w.door_width * 0.5 <= room.max[along]
                 {
@@ -258,6 +254,10 @@ pub(super) fn connected(p: &IndoorProgram) -> bool {
             for (j, w) in p.partitions.iter().enumerate() {
                 if w.axis == along
                     && (w.coordinate - boundary).abs() < 0.001
+                    && w.start >= room.min[a] - 0.001
+                    && w.end <= room.max[a] + 0.001
+                    && w.start <= room.min[a] + w.thickness * 0.5 + 0.005
+                    && w.end >= room.max[a] - w.thickness * 0.5 - 0.005
                     && w.door_center - w.door_width * 0.5 > room.min[a]
                     && w.door_center + w.door_width * 0.5 < room.max[a]
                 {

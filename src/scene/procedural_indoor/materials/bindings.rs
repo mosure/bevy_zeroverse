@@ -10,9 +10,10 @@ pub struct IndoorMaterials {
     pub(super) handles: Vec<Handle<StandardMaterial>>,
     pub cloth: Handle<StandardMaterial>,
     pub skin: Handle<StandardMaterial>,
-    pub(crate) eyes: std::collections::BTreeMap<usize, Handle<Image>>,
+    pub(crate) portraits: Box<human::PortraitMaps>,
     pub hair: Handle<StandardMaterial>,
     pub coiled_hair: Handle<StandardMaterial>,
+    pub(crate) curl_groups: Handle<StandardMaterial>,
     pub knit: Handle<StandardMaterial>,
     pub(super) light_variants: Vec<Handle<StandardMaterial>>,
     pub(super) object_emitters:
@@ -35,8 +36,9 @@ pub(crate) struct MaterialSelection {
 impl MaterialSelection {
     pub(in super::super) fn select_finish(&mut self, surface: Surface, slot: usize) {
         self.finishes.insert((surface, slot));
-        if let Some(stock) =
-            garment_stock::parent(surface, slot).or_else(|| sport::stock_parent(surface, slot))
+        if let Some(stock) = garment_stock::parent(surface, slot)
+            .or_else(|| sport::stock_parent(surface, slot))
+            .or_else(|| basket_resin::parent(surface, slot))
         {
             self.finishes.insert((surface, stock));
         }
@@ -57,15 +59,29 @@ impl MaterialSelection {
             // The entry for the shared undyed stock determines its required maps.
             if garment_stock::parent(surface, slot).is_some()
                 || sport::stock_parent(surface, slot).is_some()
+                || basket_resin::parent(surface, slot).is_some()
             {
                 continue;
             }
             // These stock programs supply their own complete optical response.
-            if sport::supports(surface, slot)
+            if (scene.generator_version >= paper::packing::VERSION
+                && (surface, slot) == (Surface::Plastic, paper::packing::FILM))
+                || (scene.generator_version >= exterior::ground::VERSION
+                    && exterior::ground::supports(surface, slot))
+                || sport::supports(surface, slot)
+                || art::studies::supports(surface, slot)
+                || canvas_stock::supports(surface, slot)
+                || cutting_mat::supports(surface, slot)
+                || entry_mat::supports(surface, slot)
+                || mat_stock::supports(surface, slot)
                 || strength::supports(surface, slot)
                 || roast::supports(surface, slot)
+                || baking::supports(surface, slot)
+                || glass::carboy::supports(surface, slot)
+                || glass::tableware::supports(surface, slot)
                 || glass::mirror::supports(surface, slot)
                 || coated_stock::supports(surface, slot)
+                || drum_stock::supports(surface, slot)
                 || acoustic_tile::supports(surface, slot)
                 || speaker::supports(surface, slot)
                 || (scene.generator_version >= broth::INTRODUCED
@@ -74,12 +90,18 @@ impl MaterialSelection {
                         (Surface::Ceramic, broth::SLOT) | (Surface::Paper, broth::HERB_SLOT)
                     ))
                 || (surface == Surface::Ink && slot == produce_skin::SLOT)
+                || coffee_beans::supports(surface, slot)
                 || cork::supports(surface, slot)
                 || potting::supports(surface, slot)
                 || sprinkler::supports(surface, slot)
                 || appliance_panel::supports(surface, slot)
                 || point_of_sale::supports(surface, slot)
                 || printer_lcd::supports(surface, slot)
+                || paper::floor_guide::supports(surface, slot)
+                || paper::extinguisher::supports(surface, slot)
+                || paper::menus::supports(surface, slot)
+                || paper::room_signs::supports(surface, slot)
+                || paper::notices::supports(surface, slot)
                 || clock_face::supports(surface, slot)
                 || projection_cloth::supports(surface, slot)
                 || table_linen::supports(surface, slot)
@@ -549,8 +571,10 @@ impl IndoorMaterials {
             cooperative,
         )
         .await;
+        basket_resin::install(scene, materials, selection, &mut variants);
         garment_stock::install(scene, materials, selection, &mut variants);
         drinkware::install(scene, &handles, materials, selection, &mut variants);
+        paper::packing::install(scene, &handles, materials, selection, &mut variants);
         variants.extend(kitchen::build(
             scene,
             &handles,
@@ -563,6 +587,7 @@ impl IndoorMaterials {
         keycaps::install(scene, images, materials, selection, &mut variants);
         cooktop::install(scene, images, materials, selection, &mut variants);
         worktop_finish::install(scene, images, materials, selection, &mut variants);
+        exterior::ground::install(scene, images, materials, selection, &mut variants);
         variants.extend(exterior::build(
             scene,
             &handles,
@@ -572,19 +597,40 @@ impl IndoorMaterials {
         variants.extend(signals::build(scene, materials, selection));
         sprinkler::install(scene, materials, selection, &mut variants);
         sport::install(scene, materials, selection, &mut variants);
+        art::studies::install(
+            scene,
+            images,
+            materials,
+            selection,
+            &mut variants,
+            cooperative,
+        )
+        .await;
+        canvas_stock::install(scene, images, materials, selection, &mut variants);
+        cutting_mat::install(scene, images, materials, selection, &mut variants);
+        entry_mat::install(scene, images, materials, selection, &mut variants);
+        mat_stock::install(scene, images, materials, selection, &mut variants);
         strength::install(scene, images, materials, selection, &mut variants);
         roast::install(scene, images, materials, selection, &mut variants);
         glass::mirror::install(scene, materials, selection, &mut variants);
+        glass::carboy::install(scene, quality, materials, selection, &mut variants);
+        glass::tableware::install(scene, quality, materials, selection, &mut variants);
         glass::display::install(scene, quality, materials, selection, &mut variants);
         glass::door::install(scene, quality, materials, selection, &mut variants);
         variants.extend(supplies::build(scene, &handles, materials, selection));
         coated_stock::install(scene, materials, selection, &mut variants);
         package_print::install(scene, images, materials, selection, &mut variants);
         cup_board::install(scene, images, materials, selection, &mut variants);
+        coffee_beans::install(scene, images, materials, selection, &mut variants);
         cork::install(scene, images, materials, selection, &mut variants);
         potting::install(scene, images, materials, selection, &mut variants);
         appliance_panel::install(scene, images, materials, selection, &mut variants);
         point_of_sale::install(scene, images, materials, selection, &mut variants);
+        paper::floor_guide::install(scene, images, materials, selection, &mut variants);
+        paper::menus::install(scene, images, materials, selection, &mut variants);
+        paper::room_signs::install(scene, images, materials, selection, &mut variants);
+        paper::notices::install(scene, images, materials, selection, &mut variants);
+        paper::extinguisher::install(scene, images, materials, selection, &mut variants);
         printer_lcd::install(scene, images, materials, selection, &mut variants);
         clock_face::install(scene, images, materials, selection, &mut variants);
         projection_cloth::install(scene, images, materials, selection, &mut variants);
@@ -592,6 +638,7 @@ impl IndoorMaterials {
         tissue_stock::install(scene, images, materials, selection, &mut variants);
         masonry::install(scene, images, materials, selection, &mut variants);
         speaker::install(scene, images, materials, selection, &mut variants);
+        drum_stock::install(scene, images, materials, selection, &mut variants);
         acoustic_tile::install(scene, images, materials, selection, &mut variants);
         bin_film::install(scene, materials, selection, &mut variants);
         window_textile::install(scene, &handles, materials, selection, &mut variants);
@@ -599,18 +646,23 @@ impl IndoorMaterials {
             .get(&handles[Surface::Fabric as usize])
             .unwrap()
             .clone();
-        let needs_coils = scene.humans.iter().any(|h| h.has_coiled_hair());
-        let only_coils = selection.is_some()
-            && needs_coils
-            && scene.humans.iter().all(|h| {
-                h.has_coiled_hair()
-                    || h.hairstyle == super::super::humans::hair::HairStyle::Bald as u8
+        let needs_groups = scene.humans.iter().any(|h| h.worn_curl_groups().is_some());
+        let legacy_coils = scene
+            .humans
+            .iter()
+            .any(|h| h.coiled_fibre_style().is_some() && h.worn_curl_groups().is_none());
+        let needs_coils = needs_groups || legacy_coils;
+        let needs_straight = selection.is_none()
+            || scene.humans.iter().any(|h| {
+                h.hairstyle != super::super::humans::hair::HairStyle::Bald as u8
+                    && h.coiled_fibre_style().is_none()
+                    && h.worn_clipper().is_none()
             });
         let [cloth, skin, straight_hair] = if selection.is_none() || !scene.humans.is_empty() {
             human::maps(
                 scene.material_seed(),
                 cloth_template,
-                !only_coils,
+                needs_straight,
                 images,
                 materials,
             )
@@ -619,12 +671,15 @@ impl IndoorMaterials {
             // contract without paying for skin and hair atlases in empty rooms.
             std::array::from_fn(|_| handles[Surface::Fabric as usize].clone())
         };
-        let coiled_hair = if needs_coils {
-            human::coiled_hair(scene.material_seed(), images, materials)
-        } else {
-            straight_hair.clone()
-        };
-        let hair = if only_coils {
+        let [coiled_hair, curl_groups] = human::coiled_templates(
+            scene.material_seed(),
+            legacy_coils,
+            needs_groups,
+            &straight_hair,
+            images,
+            materials,
+        );
+        let hair = if needs_coils && !needs_straight {
             coiled_hair.clone()
         } else {
             straight_hair
@@ -632,7 +687,7 @@ impl IndoorMaterials {
         if cooperative {
             super::super::preparation::cooperate().await;
         }
-        let knit = if scene.humans.iter().any(|h| h.outfit.knitted()) {
+        let knit = if scene.humans.iter().any(|h| h.wears_knit()) {
             human::knit(
                 scene.material_seed(),
                 images,
@@ -676,9 +731,10 @@ impl IndoorMaterials {
             environment,
             cloth,
             skin,
-            eyes: human::eyes::install(scene, images),
+            portraits: human::PortraitMaps::install(scene, images),
             hair,
             coiled_hair,
+            curl_groups,
             knit,
             variants,
         };
@@ -770,12 +826,21 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
     (variants::supports(surface) && slot < variants::count(surface))
         || garment_stock::parent(surface, slot).is_some()
         || exterior::supports(surface, slot)
+        || exterior::ground::supports(surface, slot)
         || signals::supports(surface, slot)
         || sprinkler::supports(surface, slot)
         || sport::supports(surface, slot)
+        || art::studies::supports(surface, slot)
+        || canvas_stock::supports(surface, slot)
+        || cutting_mat::supports(surface, slot)
+        || entry_mat::supports(surface, slot)
+        || mat_stock::supports(surface, slot)
         || strength::supports(surface, slot)
         || roast::supports(surface, slot)
+        || baking::supports(surface, slot)
         || glass::mirror::supports(surface, slot)
+        || glass::carboy::supports(surface, slot)
+        || glass::tableware::supports(surface, slot)
         || glass::display::supports(surface, slot)
         || glass::door::supports(surface, slot)
         || handset::supports(surface, slot)
@@ -786,14 +851,22 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
         || supplies::supports(surface, slot)
         || window_textile::supports(surface, slot)
         || drinkware::supports(surface, slot)
+        || paper::packing::supports(surface, slot)
         || coated_stock::supports(surface, slot)
+        || drum_stock::supports(surface, slot)
         || acoustic_tile::supports(surface, slot)
         || speaker::supports(surface, slot)
         || (surface == Surface::Ink && slot == produce_skin::SLOT)
+        || coffee_beans::supports(surface, slot)
         || cork::supports(surface, slot)
         || appliance_panel::supports(surface, slot)
         || point_of_sale::supports(surface, slot)
         || printer_lcd::supports(surface, slot)
+        || paper::floor_guide::supports(surface, slot)
+        || paper::extinguisher::supports(surface, slot)
+        || paper::menus::supports(surface, slot)
+        || paper::room_signs::supports(surface, slot)
+        || paper::notices::supports(surface, slot)
         || clock_face::supports(surface, slot)
         || projection_cloth::supports(surface, slot)
         || table_linen::supports(surface, slot)
@@ -802,6 +875,7 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
         || masonry::supports(surface, slot)
         || cup_board::supports(surface, slot)
         || package_print::supports(surface, slot)
+        || basket_resin::parent(surface, slot).is_some()
         || bin_film::supports(surface, slot)
         || matches!(
             (surface, slot),

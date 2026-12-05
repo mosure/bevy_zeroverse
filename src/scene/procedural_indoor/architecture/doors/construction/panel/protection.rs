@@ -17,7 +17,7 @@ fn outline(r: Rect, c: f32) -> [Vec2; 8] {
 }
 
 /// Keep the four exposed substrate corners in the face's continuous veneer chart.
-pub(super) fn shoulders(g: &mut Geometry, p: FittedKickPlate) {
+pub(super) fn shoulders(g: &mut Geometry, p: FittedDoorPlate) {
     let r = p.bounds;
     let c = outline(r, p.corner_clip_m);
     for tri in [
@@ -34,7 +34,7 @@ pub(super) fn shoulders(g: &mut Geometry, p: FittedKickPlate) {
     }
 }
 
-pub(super) fn sheet(g: &mut Geometry, p: FittedKickPlate) {
+pub(super) fn sheet(g: &mut Geometry, p: FittedDoorPlate) {
     let bevel = p.gauge_m * 0.4;
     let base = outline(p.bounds, p.corner_clip_m);
     // Parallel inset of the clipped edge as well as both adjacent straight edges.

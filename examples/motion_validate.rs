@@ -91,6 +91,23 @@ mod native {
             )
             .map_err(anyhow::Error::msg)?;
             planning::prepare_scene(&mut scene, &policy).map_err(anyhow::Error::msg)?;
+            if let Some(motion) = &scene.fast_human_motion {
+                for take in &motion.actors {
+                    *counts.entry(format!("{:?}", take.action)).or_default() += 1;
+                }
+                for a in &scene.supported_activities {
+                    use bevy_zeroverse::scene::procedural_indoor::humans::activity::SupportedAction;
+                    let name = match a.action {
+                        SupportedAction::Seated { .. } => "Seated",
+                        SupportedAction::Pedal { .. } => "Cycle",
+                        SupportedAction::BeltWalk => "Treadmill",
+                        SupportedAction::Stretch => "Yoga",
+                    };
+                    *counts.entry(name.to_owned()).or_default() += 1;
+                }
+                reports.push(serde_json::json!({"seed":seed,"humans":scene.humans.len(),"procedural":motion,"supported":scene.supported_activities}));
+                continue;
+            }
             let (plans, rejected) = planning::plan(&scene, &policy).map_err(anyhow::Error::msg)?;
             prompt_audit.observe(&plans, tokenizer.as_ref())?;
             for plan in &plans {
@@ -314,8 +331,14 @@ mod native {
                     .iter()
                     .skip(1)
                     .any(|step| step[index] != *first);
+                let moving = report.accepted.iter().any(|p| p.actor_id == actor_id)
+                    || report.procedural_actors.contains(&actor_id)
+                    || manifest
+                        .supported_activities
+                        .iter()
+                        .any(|a| a.actor_id == actor_id);
                 ensure!(
-                    changed == report.accepted.iter().any(|p| p.actor_id == actor_id),
+                    changed == moving,
                     "pose metadata motion/static mismatch for actor {id}"
                 );
             }
@@ -351,7 +374,7 @@ mod native {
             )?;
             println!(
                 "seed {seed}: {} accepted, {} rejected, {:.1}s",
-                report.accepted.len(),
+                report.accepted.len() + report.procedural_actors.len(),
                 report.rejected.len(),
                 start.elapsed().as_secs_f32()
             );

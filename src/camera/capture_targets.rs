@@ -190,7 +190,7 @@ impl CaptureTargets {
         resolution: UVec2,
         ssaa_factor: u32,
         args: &BevyZeroverseConfig,
-        cameras: &Query<(), With<Camera>>,
+        live_entities: &Query<()>,
         images: &mut Assets<Image>,
         device: &RenderDevice,
     ) -> Targets {
@@ -198,13 +198,34 @@ impl CaptureTargets {
         let slot = index
             .filter(|index| Self::reusable(args, index.0))
             .map(|index| index.0);
-        // Never share attachments with another live camera, or a canceled
-        // capture whose asynchronous map callback has not completed.
-        let mut targets = slot
-            .and_then(|index| self.0.get(&index))
-            .filter(|entry| entry.key == key && !cameras.contains(entry.owner))
-            .and_then(|entry| entry.targets.recycled())
-            .unwrap_or_else(|| Targets::new(key, images, device));
+        // The Camera component is inserted through deferred commands. The owner
+        // entity already exists while other cameras in this update acquire targets.
+        let recycled = slot.and_then(|index| {
+            let compatible = |entry: &Entry| {
+                entry.key == key
+                    && !live_entities.contains(entry.owner)
+                    && entry.targets.copier.as_ref().is_none_or(|c| c.idle())
+            };
+            // Keep the O(1) stable-slot path. If the aspect bank permutes, swap
+            // retired slots so neither compatible allocation is discarded.
+            let donor = if self.0.get(&index).is_some_and(compatible) {
+                index
+            } else {
+                self.0
+                    .iter()
+                    .find(|(_, entry)| compatible(entry))
+                    .map(|(k, _)| *k)?
+            };
+            let targets = self.0.get(&donor)?.targets.recycled()?;
+            if donor != index {
+                self.0.remove(&donor);
+                if let Some(displaced) = self.0.remove(&index) {
+                    self.0.insert(donor, displaced);
+                }
+            }
+            Some(targets)
+        });
+        let mut targets = recycled.unwrap_or_else(|| Targets::new(key, images, device));
         let raster = (ssaa_factor > 1 || sensor).then_some(ssaa_factor);
         targets.set_raster(raster, resolution, images);
         if let Some(index) = slot {

@@ -20,6 +20,22 @@ qualification and aligned rendered views. The current
 object bounds, wall mounting and prop support across 512 rooms, with native RGB
 and geometric annotation evidence.
 
+## Room attendance
+
+Studio’s **People density** control and `--indoor-human-density` set the mean requested attendance across gathering rooms. At the default of 0.25, a lecture hall, conference room or cafeteria can be empty, between sessions or nearly full. A density of 0 disables people. At 1 the generator tries every offered place. Open offices, coworking spaces, libraries, training rooms, classrooms, cafés, restaurants and public suites containing these activities use the same policy.
+
+Attendance is drawn once per room seed. Twenty percent of draws select an empty or full gathering, with the chance of full equal to the configured density. The other draws cover intermediate attendance continuously with the same mean. At the default density, about 12% of gathering seeds request at least three quarters of the places before rounding and clearance checks. Seated places come from installed upright chairs and individual dining-booth cushion bays. Standing places come from separate patches of supported floor, including queue space. Door approaches, circulation aisles and staff access stay clear of standing groups. Each person's final pose must fit the furniture, architecture and other occupants.
+
+Generated room manifests expose the offered and requested seated and standing counts in `attendance`. The `humans` list contains the people actually placed and their seat IDs. The human-motion fraction and actor budget separately control how many of these people enter the motion sampler.
+
+## Avatar appearance and pose
+
+The adult body sampler varies stature, build and limb proportions. Nose width, lip span and chin projection vary independently of jaw breadth, cheek prominence, waist and abdomen. The upper and lower lids turn around the fitted eyeballs. A fraction of readers, desk workers and food-preparation workers aim both eyes toward their posed hands. The upper lids follow downward gaze. This initial gaze follows the head during playback. Walkers usually swing each arm opposite the advancing foot. Relaxed standing poses can leave either or both arms hanging near the hips. Resting fingers curl progressively from index to little finger. Supported palms and equipment grips use contact-specific poses.
+
+Cheek, nose and under-eye tones, freckles and brow density vary by person. Skin and brows share one opaque mipmapped texture that stays attached through motion. Closed-mouth expressions vary with activity and hold throughout a take. Straight cuts follow a sampled comb direction across the scalp. Swept and pixie cuts can expose the forehead or wear a graduated fringe with unevenly spaced locks. Loose hair can graduate from long rear locks to shorter sections worn over either shoulder, both or neither. Coiled cuts vary temple fullness and curl definition independently of crown height.
+
+Tops vary how closely the front hangs from the chest toward the waist, with outfit-specific ease, crew, scoop or V necklines, straight or curved hems and optional contrast binding at the collar and cuffs. Some tees, polos and knit tops use raglan sleeves, a shoulder yoke or a chest band. Woven shirts can have a contrasting yoke. These pieces share the main cloth weave. During procedural motion, cut edges, stitches, pockets and fastenings inherit the animation weights of the body triangles on which they were fitted. A hand resting against a jacket can move away without pulling its hem. Blazers and cardigans vary their opening at the collar, fastening point and hem. Blazers add a folded notched lapel, and the shirt underneath can have its own solid dye. The room manifest records each person's appearance and pose for replay. Room metrics summarize the controls on the people, cuts and outfits that use them.
+
 ## Run and inspect
 
 ```sh
@@ -43,12 +59,13 @@ Native headless capture uses image targets and needs a working graphics adapter,
 but no window or display server. The CPU audit does not require a graphics adapter.
 
 The viewer starts inside the generated room. The existing regeneration control
-advances the scene seed. `--indoor-layout mixed` (alias `all`) samples all 29
-concrete programs uniformly. Explicit choices are `conference`, `open-office`,
+advances the scene seed. `--indoor-layout mixed` (alias `all`) samples all 33
+concrete programs. Open offices, conference rooms and coworking spaces together
+receive about 21% of whole-room proposals. Explicit choices are `conference`, `open-office`,
 `lounge`, `training`, `coworking`, `breakroom`, `reception`, `library`, `workshop`,
 `studio`, `kitchenette`, `kitchen`, `elevator-landing`, `cafe`, `cafeteria`,
 `classroom`, `lecture-hall`, `showroom`, `gallery`, `public-suite`, `restaurant`,
-`fitness-room`, `cycling-studio` (alias `spin-studio`), `gymnasium` (alias `sports-hall` or `volleyball-hall`), `grocery-store`, `clothing-store`, `hallway` (alias `corridor`), `stair-hall` (aliases `stairway` and `stairwell`), and `courtyard`.
+`fitness-room`, `cycling-studio` (alias `spin-studio`), `gymnasium` (alias `sports-hall` or `volleyball-hall`), `grocery-store`, `clothing-store`, `hallway` (alias `corridor`), `stair-hall` (aliases `stairway` and `stairwell`), `courtyard`, `yoga-studio`, `laundromat`, `rehearsal-room` and `locker-room`.
 
 Within `conference`, 55% of seeds draw an executive boardroom. General
 meeting and suite layouts also support small, nearly round tables. The same
@@ -182,8 +199,13 @@ support relationships, camera paths and optional world rotation.
   The daylight meter accounts for the width occupied by stacked panels.
   An internal glazed partition connects the furnished neighboring room.
 - Arched portals, pillars, acoustic treatments, trim and ventilation add structural
-  detail. Raised and sunken floors have treads and risers; mezzanines include
-  supports, stairs, guards and furnishings. Glass and solid guard panels fit
+  detail. Sunken bays occur most often in lounges. They can have a broad stepped
+  front or a narrower, offset stair with solid floor on either side. The room
+  reserves a level landing at each end. Empty seating bays may receive a sofa or
+  bench against the back wall. Kitchen work zones keep their floor free of
+  depressions. Tread edges and retaining faces share the floor annotation and
+  can use different finishes. Mezzanines include supports, stairs, guards and
+  furnishings. Glass and solid guard panels fit
   between post-mounted edge clips or continuous channels. Metal jaws and rubber
   gaskets grip both faces. Channel ends follow the stair rake. Each installation
   records the hardware dimensions, finish and clip heights or channel setback.
@@ -312,6 +334,11 @@ outside the near plots and below the finite sky. Open greens and views through
 clerestories are part of the distribution. The layout depends on the permanent
 openings and the seed, so moving or adding cameras preserves the neighborhood.
 
+An open garden can stay low or support a larger tree above its understory.
+Broadleaf crowns spread, fork upwards or flatten near the top. Woodland
+conifers carry layered needle sprays. Space between limbs lets a moving camera
+see buildings, ground and sky at their respective depths.
+
 Pergolas have load-bearing posts and beams with open rafters, tilted louvres or
 partially covered fabric bays. Their shade cloth sags between supporting
 battens. Plant heights respect the installed headroom. The metrics export
@@ -331,11 +358,16 @@ sky is normalized to its metered diffuse daylight in linear RGB.
 [CIE overcast sky definition](https://cie.co.at/eilvterm/17-29-111)
 
 The room manifest records beam transmission, haze, cloud frequency and the
-cloud seed under `program.domain.photometry.sky_distribution`. Visible sky,
-reflection probes, diffuse indirect lighting and the Cycles reference use one
-64 × 64 radiance map. The map follows room rotation and has no translational
-parallax. Depth and position continue to describe the finite sky geometry.
-Older manifests without a distribution use uniform sky radiance.
+cloud seed under `program.domain.photometry.sky_distribution`. From generator
+417, patches of high cirrus can cross blue sky or show through gaps in a lower
+cloud deck. Their orientation, coverage and filament spacing vary by room.
+In cumulus skies the sunward edges brighten while thicker interiors take on
+cooler shaded tones. Fine lobes fade towards the horizon.
+The generator bakes detailed skies at 128 × 128 and smooth skies at 64 × 64.
+All cameras, reflection probes, diffuse indirect lighting and the Cycles
+reference use that room's radiance map. Translating a camera preserves cloud
+direction while the finite sky geometry supplies metric depth and position.
+Older manifests replay their original directional or uniform sky.
 
 ## Dataset use
 
@@ -580,4 +612,4 @@ Door leaves, hardware, opening states and cabinetry use shared construction/coll
 
 ### Optional room motion
 
-`indoor_motion` can animate chairs, loaded carts, doors, appliance and cabinet hardware, window coverings, retractable projection screens, folding teaching-board wings, ceiling and desk fans, and tabletop pickups. A separate probability lets doors, drawers, appliance and laptop lids, and board wings pause at their stop and return within a forward clip. Loose cargo on a parked cart can move on its shelf. Independent appearance controls change electronic screen content and dim powered lighting on the shared capture clock. Full-travel clearance reservations are shared with human navigation and continuous dressed-pose admission. Disabled scenes retain static batching. See [articulated motion configuration and annotation contract](indoor_motion.md).
+`indoor_motion` can animate chairs, loaded carts, doors, appliance and cabinet hardware, window coverings, retractable projection screens, folding teaching-board wings, ceiling and desk fans, and loose items on tables or shelves. By default, moving tabletop items slide or turn in place. Handheld pickups are opt-in. A separate probability lets doors, drawers, appliance and laptop lids, and board wings pause at their stop and return within a forward clip. Loose cargo on a parked cart can move on its shelf. Independent appearance controls change electronic screen content and dim powered lighting on the shared capture clock. Full-travel clearance reservations are shared with human navigation and continuous dressed-pose admission. Disabled scenes retain static batching. See [articulated motion configuration and annotation contract](indoor_motion.md).

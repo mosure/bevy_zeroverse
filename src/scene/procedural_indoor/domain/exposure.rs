@@ -9,6 +9,8 @@ use crate::scene::procedural_indoor::{
     envelope::polygon,
 };
 mod borrowed;
+mod highlights;
+pub(crate) use highlights::auto_daylight_grading;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct IndoorExposureMeter {
@@ -44,6 +46,7 @@ impl IndoorExposureMeter {
 
 /// Effective areas for diffuse sky and the collimated solar beam, in square
 /// metres. Shade deployment and opaque frit affect both channels.
+#[cfg(test)]
 fn transmitted_apertures(facade: &Facade, sun_cosine: f32) -> Vec2 {
     facade
         .openings
@@ -134,27 +137,46 @@ impl IndoorManifest {
         let borrowed_lux =
             (0.28 * diffuse_lux * apertures.x + 0.38 * photometry.sun_lux * apertures.y) / floor;
         for wall in &envelope.walls {
-            if let Some(facade) = &wall.facade {
+            if wall.facade.is_some() || wall.open_frontage.is_some() {
                 let frame = envelope.wall_transform(wall.edge);
                 let incidence = (frame.rotation * Vec3::NEG_Z).dot(sun).clamp(0., 1.);
-                if install {
-                    let mut wall_area = Vec2::ZERO;
-                    for o in &facade.openings {
-                        let clear = transmitted_opening(facade, o, incidence);
-                        wall_area += clear;
+                let mut wall_area = Vec2::ZERO;
+                let mut admit = |lo: Vec2, hi: Vec2, clear: Vec2| {
+                    wall_area += clear;
+                    if install {
                         windows.push(circuits::DaylightOpening {
-                            a: frame.transform_point(Vec3::X * o.min.x).xz(),
-                            b: frame.transform_point(Vec3::X * o.max.x).xz(),
-                            reach_m: (o.max.y - 0.75).max(0.25) * 1.6,
+                            a: frame.transform_point(Vec3::X * lo.x).xz(),
+                            b: frame.transform_point(Vec3::X * hi.x).xz(),
+                            reach_m: (hi.y - 0.75).max(0.25) * 1.6,
                             admitted_lux: (0.28 * diffuse_lux * clear.x
                                 + 0.38 * photometry.sun_lux * clear.y)
                                 / floor,
                         });
                     }
-                    apertures += wall_area;
-                } else {
-                    apertures += transmitted_apertures(facade, incidence);
+                };
+                if let Some(facade) = &wall.facade {
+                    for o in &facade.openings {
+                        admit(o.min, o.max, transmitted_opening(facade, o, incidence));
+                    }
                 }
+                if let Some(frontage) = &wall.open_frontage {
+                    // The opposed masonry reveals overlap in the solar projection.
+                    // A ray grazing the wall may miss the clear aperture entirely.
+                    let shift = (frame.rotation.inverse() * sun).xy().abs()
+                        * (envelope.wall_thickness() / incidence.max(1e-6));
+                    for (lo, hi) in frontage.bounds() {
+                        let size = hi - lo;
+                        admit(
+                            lo,
+                            hi,
+                            Vec2::new(
+                                size.element_product(),
+                                (size - shift).max(Vec2::ZERO).element_product() * incidence,
+                            ),
+                        );
+                    }
+                }
+                apertures += wall_area;
             }
         }
         // A vertical opening receives half an isotropic sky hemisphere. These

@@ -11,9 +11,9 @@ use std::{collections::BTreeSet, time::Instant};
 pub(super) fn check(a: &Assembly) -> usize {
     let mut triangles = 0;
     for ((surface, label), g) in &a.parts {
+        let class = label.split('#').next().unwrap();
         assert!(
-            crate::render::semantic::SemanticLabel::from_label(label.split('#').next().unwrap())
-                .is_some(),
+            crate::render::semantic::SemanticLabel::from_label(class).is_some(),
             "{label}"
         );
         if let Some(slot) = materials::finish_slot(*surface, label) {
@@ -33,7 +33,22 @@ pub(super) fn check(a: &Assembly) -> usize {
         for t in g.indices.as_chunks::<3>().0 {
             let [v0, v1, v2] = t.map(|i| Vec3::from_array(g.positions[i as usize]));
             let cross = (v1 - v0).cross(v2 - v0);
-            assert!(cross.length_squared() > 1e-14, "degenerate {label}");
+            // A sub-millimetre petiole has a smaller cross-section than a
+            // masonry edge. Check its aspect ratio as well as the generator's
+            // absolute degeneracy floor for the squared cross product.
+            let min_cross_squared = if class == "plant" {
+                let longest_squared = (v1 - v0)
+                    .length_squared()
+                    .max((v2 - v1).length_squared())
+                    .max((v0 - v2).length_squared());
+                1e-20_f32.max(1e-10 * longest_squared * longest_squared)
+            } else {
+                1e-14
+            };
+            assert!(
+                cross.length_squared() > min_cross_squared,
+                "degenerate {label}"
+            );
             let normal: Vec3 = t
                 .iter()
                 .map(|&i| Vec3::from_array(g.normals[i as usize]))
@@ -146,7 +161,13 @@ fn pergola_planters_replay_the_same_versioned_geometry_as_indoor_plants() {
     ] {
         let mut outside = Assembly::default();
         let mut inside = Assembly::default();
-        garden(&mut outside, &p, std::slice::from_ref(&plant), version);
+        garden(
+            &mut outside,
+            &p,
+            std::slice::from_ref(&plant),
+            version,
+            None,
+        );
         plants::build_at_version(&mut inside, &plant, version);
         assert_eq!(inside.parts.len(), outside.parts.len());
         assert_eq!(
@@ -195,6 +216,34 @@ fn pergola_planters_replay_the_same_versioned_geometry_as_indoor_plants() {
                 ));
             }
         }
+    }
+}
+
+#[test]
+fn exterior_planting_is_independent_of_indoor_furniture() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(58106, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+    let mut site = Parcel {
+        center: Vec2::new(6., 9.),
+        size: Vec2::new(3.8, 4.4),
+        yaw: -0.72,
+        kind: 1,
+        seed: 346,
+    };
+    let furnished = (1..=3)
+        .map(|kind| {
+            site.kind = kind;
+            garden_plants(&scene, &site)
+        })
+        .collect::<Vec<_>>();
+    scene.objects.clear();
+    for (kind, expected) in (1..=3).zip(furnished) {
+        site.kind = kind;
+        assert!(!expected.is_empty());
+        assert_eq!(garden_plants(&scene, &site), expected);
+        scene.generator_version = plants::LANDSCAPE_VERSION - 1;
+        assert!(garden_plants(&scene, &site).is_empty());
+        scene.generator_version = plants::LANDSCAPE_VERSION;
     }
 }
 
@@ -248,28 +297,38 @@ fn parapets_and_grounded_plants_have_continuous_support() {
             );
         }
         assert_eq!(winding + events.last().unwrap().1, 0);
-        let mut plants = Assembly::default();
-        garden(
-            &mut plants,
-            &p,
-            &garden_plants(&scene, &p),
-            scene.generator_version,
-        );
-        let root = plants
-            .parts
-            .iter()
-            .filter(|((s, _), _)| *s == Surface::Bark)
-            .flat_map(|(_, g)| g.positions.iter().map(|p| p[1]))
-            .fold(f32::INFINITY, f32::min);
-        assert!((0.024..=0.030).contains(&root), "floating root {root}");
+        let soil = Parcel { kind: 1, ..p };
+        for plant in garden_plants(&scene, &soil) {
+            let mut crown = Assembly::default();
+            garden(
+                &mut crown,
+                &soil,
+                std::slice::from_ref(&plant),
+                scene.generator_version,
+                None,
+            );
+            let lowest = crown
+                .parts
+                .values()
+                .flat_map(|g| &g.positions)
+                .map(|v| v[1])
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                lowest <= ground::PATIO + 1e-5,
+                "floating species {} at {lowest}",
+                plant.variant
+            );
+        }
     }
 }
 
 #[test]
 #[ignore = "64-room exterior mesh/distribution audit and CPU previews; writes out/exterior_diversity"]
 fn exterior_population_qualification() {
-    let dir = std::path::Path::new("out/exterior_diversity");
-    std::fs::create_dir_all(dir).unwrap();
+    let dir = std::env::var_os("ZEROVERSE_EXTERIOR_AUDIT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "out/exterior_diversity".into());
+    std::fs::create_dir_all(&dir).unwrap();
     let mut samples = Vec::new();
     let mut hashes = BTreeSet::new();
     let mut sheet = RgbImage::from_pixel(1600, 1600, Rgb([241, 243, 246]));

@@ -123,6 +123,7 @@ pub(super) fn render(
                 FootprintKind::Level => ("#e9e7dc", "#b7b3a4", 0.7),
                 FootprintKind::Mezzanine => ("#dce7f0", "#6287a1", 1.2),
                 FootprintKind::Wall => ("#455b60", "#455b60", 4.),
+                FootprintKind::Parapet => ("none", "#728480", 1.8),
                 FootprintKind::Window => ("none", "#4eabc4", 4.),
                 FootprintKind::Door => ("none", "#ffffff", 5.),
                 FootprintKind::Furniture => ("#d7c4a8", "#8e7e64", 1.),

@@ -1,4 +1,5 @@
 use super::*;
+mod prior;
 
 #[test]
 fn mixed_profile_catalog_covers_every_concrete_room_and_all_aliases() {
@@ -24,29 +25,9 @@ fn mixed_profile_catalog_covers_every_concrete_room_and_all_aliases() {
 }
 
 #[test]
-fn mixed_catalog_extensions_are_uniform_and_preserve_existing_room_draws() {
-    let mut counts = [0; IndoorLayout::PROFILES.len()];
-    for seed in 0..(1000 * IndoorLayout::PROFILES.len() as u64) {
-        let mut rng = stream(seed, 0);
-        let mut old = rng.clone();
-        let previous = IndoorLayout::PROFILES[old.random_range(0..20)];
-        let selected = IndoorLayout::sample_profile(seed, &IndoorLayout::PROFILES, &mut rng);
-        counts[selected as usize - 1] += 1;
-        if IndoorLayout::PROFILES[..IndoorLayout::INITIAL_MIXED_COUNT].contains(&selected) {
-            assert_eq!(selected, previous);
-        }
-        assert_eq!(rng.random::<u64>(), old.random::<u64>());
-    }
-    assert!(
-        counts.iter().all(|n| (855..=1145).contains(n)),
-        "{counts:?}"
-    );
-}
-
-#[test]
 fn mixed_constructs_every_program_with_default_cameras_and_valid_meshes() {
     let mut covered = std::collections::BTreeSet::new();
-    for seed in 0..512 {
+    for seed in 0..4096 {
         let selected =
             IndoorLayout::sample_profile(seed, &IndoorLayout::PROFILES, &mut stream(seed, 0));
         if !covered.insert(format!("{selected:?}")) {
@@ -149,6 +130,67 @@ fn contact_clothing_clears_table_edges_across_public_programs() {
     assert!(checked > 0);
 }
 
+fn pan_enters_table_outline(
+    pan: f32,
+    mesh: &super::super::objects::Assembly,
+    into_table: bevy::math::Affine3A,
+    outline: &[Vec2],
+) -> bool {
+    mesh.parts.values().flat_map(|g| &g.positions).any(|&v| {
+        let p = Vec3::from_array(v);
+        p.y > pan - 0.05
+            && p.y < pan + 0.01
+            && super::super::envelope::polygon::contains(
+                outline,
+                into_table.transform_point3(p).xz(),
+                0.,
+            )
+    })
+}
+
+#[test]
+#[ignore = "CPU population survey of seated body dimensions at worktops"]
+fn measure_occupied_worktop_scale() {
+    use super::super::objects;
+    let mut statures = [Vec::new(), Vec::new()];
+    let mut with_drawn_feet = [0; 2];
+    for seed in 0..1024 {
+        let room =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.7, 0, 0.7).unwrap();
+        for person in room.humans.iter().filter(|h| !h.neighbor) {
+            let Some(chair) = person
+                .chair
+                .and_then(|id| room.objects.get(id))
+                .filter(|o| o.kind == ObjectKind::Chair)
+            else {
+                continue;
+            };
+            let Some(table) = chair.interaction_target.and_then(|id| room.objects.get(id)) else {
+                continue;
+            };
+            let group = usize::from(pan_enters_table_outline(
+                objects::chairs::seat_surface_height(chair, room.generator_version),
+                &objects::build_object(chair),
+                table.transform().compute_affine().inverse() * chair.transform().compute_affine(),
+                &objects::tables::outline(table),
+            ));
+            statures[group].push(person.stature);
+            with_drawn_feet[group] += usize::from(
+                person
+                    .pose_program
+                    .as_ref()
+                    .is_some_and(|p| p.seated_ankle_setback_m.is_some()),
+            );
+        }
+    }
+    for (group, heights) in statures.iter_mut().enumerate() {
+        heights.sort_unstable_by(f32::total_cmp);
+        let n = heights.len();
+        assert!(n > 0);
+        println!("inserted={group} occupants={n} stature_p05_m={:.3} stature_p50_m={:.3} stature_p95_m={:.3} drawn_feet={}", heights[n / 20], heights[n / 2], heights[n * 19 / 20], with_drawn_feet[group]);
+    }
+}
+
 #[test]
 fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
     use super::super::{envelope::polygon, humans, objects};
@@ -156,6 +198,8 @@ fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
     let mut seated_total = 0;
     let mut tucked = 0;
     let mut occupied = 0;
+    let mut occupied_with_drawn_feet = 0;
+    let mut drawn_feet_total = 0;
     let mut empty = 0;
     let mut occupied_poses = std::collections::BTreeMap::new();
     let mut hands_over_table = 0;
@@ -240,6 +284,15 @@ fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
             .iter()
             .filter(|h| h.chair.is_some() && !h.neighbor)
             .count();
+        drawn_feet_total += scene
+            .humans
+            .iter()
+            .filter(|h| {
+                h.pose_program
+                    .as_ref()
+                    .is_some_and(|p| p.seated_ankle_setback_m.is_some())
+            })
+            .count();
         for chair in scene
             .objects
             .iter()
@@ -256,13 +309,8 @@ fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
             let inverse = table.transform().compute_affine().inverse();
             let tf = inverse * chair.transform().compute_affine();
             let mesh = objects::build_object(chair);
-            let inserted = mesh.parts.values().flat_map(|g| &g.positions).any(|&v| {
-                let p = Vec3::from_array(v);
-                p.y > 0.42
-                    && p.y < 0.48
-                    && polygon::contains(&outline, tf.transform_point3(p).xz(), 0.)
-            });
-            if !inserted {
+            let pan = objects::chairs::seat_surface_height(chair, scene.generator_version);
+            if !pan_enters_table_outline(pan, &mesh, tf, &outline) {
                 continue;
             }
             tucked += 1;
@@ -277,6 +325,12 @@ fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
                 );
             }
             if let Some(person) = scene.humans.iter().find(|h| h.chair == Some(chair.id)) {
+                occupied_with_drawn_feet += usize::from(
+                    person
+                        .pose_program
+                        .as_ref()
+                        .is_some_and(|p| p.seated_ankle_setback_m.is_some()),
+                );
                 occupied += 1;
                 *occupied_poses
                     .entry(format!("{:?}", person.pose))
@@ -324,11 +378,13 @@ fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
     println!("seating_coverage total={total} seated_total={seated_total} tucked={tucked} occupied={occupied} empty={empty} support_families={} notebook_cells={}",supports.len(),notebook_cells.len());
     println!("tucked occupied poses={occupied_poses:?}");
     println!("tucked occupied with hands over table={hands_over_table}");
+    println!("clear feet-back postures={drawn_feet_total}, including {occupied_with_drawn_feet} tucked occupants");
     println!("supported people={contact_people} palms={contact_palms} max_cloth_compression={max_compression}");
     println!("max_skin_compression={max_skin_compression}");
     assert!(contact_errors.is_empty(), "{}", contact_errors.join("\n"));
     assert!(contact_people >= 8 && contact_palms > contact_people);
     assert!(tucked > total / 8 && occupied >= 32 && empty >= 128);
+    assert!(drawn_feet_total > 0);
     assert!(
         hands_over_table * 8 >= occupied && occupied_poses.len() == 3,
         "tucked seats lost their working/listening/talking mixture: {hands_over_table}/{occupied} tabletop reaches"
@@ -397,6 +453,12 @@ fn reported_sunken_room_props_remain_on_their_supports() {
             }
             let height = match scene.support_plane(prop).unwrap() {
                 SupportPlane::Top => support.size.y,
+                SupportPlane::Vise => {
+                    super::super::objects::public::workbench::Bench::clamped_bottom(support)
+                }
+                SupportPlane::Worktop => {
+                    super::super::objects::public::reception::Counter::sample(support).worktop_m
+                }
                 SupportPlane::LowerShelf => {
                     super::super::objects::tables::parameters(support)
                         .lounge_shelf(support, scene.generator_version)

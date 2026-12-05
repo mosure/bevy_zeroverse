@@ -5,6 +5,7 @@ pub struct IndoorMotionPlugin;
 impl Plugin for IndoorMotionPlugin {
     fn build(&self, app: &mut App) {
         super::appearance::install(app);
+        super::super::humans::activity::runtime::install(app);
         app.init_resource::<crate::sample::CaptureFailure>()
             .add_systems(
                 Update,
@@ -17,23 +18,42 @@ impl Plugin for IndoorMotionPlugin {
             )
             .add_systems(
                 Update,
-                animate_lights
+                animate_carried
                     .after(crate::camera::update_camera_trajectory)
-                    .run_if(any_with_component::<AnimatedLight>),
+                    .run_if(any_with_component::<CarriedTransform>),
             );
     }
 }
 #[derive(Component)]
 pub(crate) struct AnimatedBounds;
-/// Direct emitters follow the same scene-local rigid delta as their mesh.
-/// This also handles lamps carried on a cart without reparenting annotation roots.
+struct PlaybackJoint {
+    kind: MotionKind,
+    interval: [f32; 2],
+    cycle: Option<OperationCycle>,
+    stroke: RigidStroke,
+}
+impl PlaybackJoint {
+    fn new(joint: &Joint) -> Self {
+        Self {
+            kind: joint.kind,
+            interval: joint.interval,
+            cycle: joint.operation_cycle,
+            stroke: joint.rigid_stroke(),
+        }
+    }
+    fn amount(&self, t: f32) -> f32 {
+        motion_amount(self.kind, self.interval, self.cycle, t)
+    }
+}
+
+/// A rider or emitter follows its carrier in scene coordinates, preserving its annotation root.
 #[derive(Component)]
-pub(crate) struct AnimatedLight {
-    joint: Joint,
+pub(crate) struct CarriedTransform {
+    joint: PlaybackJoint,
     rest: Transform,
     last: f32,
 }
-impl AnimatedLight {
+impl CarriedTransform {
     pub(crate) fn for_object(
         scene: &super::super::layout::IndoorManifest,
         id: usize,
@@ -46,22 +66,22 @@ impl AnimatedLight {
         joint.operation_cycle = m.operation_cycle;
         joint.lift_m = m.lift_m;
         Some(Self {
-            joint,
+            joint: PlaybackJoint::new(&joint),
             rest,
             last: 0.,
         })
     }
 }
-fn animate_lights(
+fn animate_carried(
     time: Res<crate::camera::Playback>,
-    mut lights: Query<(&mut AnimatedLight, &mut Transform)>,
+    mut carried: Query<(&mut CarriedTransform, &mut Transform)>,
 ) {
     let t = time.trajectory_progress();
-    for (mut light, mut tf) in &mut lights {
-        let amount = light.joint.amount(t);
-        if amount != light.last {
-            *tf = light.joint.transform(amount).mul_transform(light.rest);
-            light.last = amount;
+    for (mut part, mut tf) in &mut carried {
+        let amount = part.joint.amount(t);
+        if amount != part.last {
+            *tf = part.joint.stroke.transform(amount).mul_transform(part.rest);
+            part.last = amount;
         }
     }
 }
@@ -70,47 +90,67 @@ fn animate_lights(
 /// attributes that can actually change during playback.
 struct MorphVertices {
     positions: [Vec<[f32; 3]>; 2],
+    endpoint_bounds: [Option<Aabb>; 2],
     normals: Option<[Vec<[f32; 3]>; 2]>,
+    gain: f32,
+    law: Option<ClothMotion>,
+}
+impl MorphVertices {
+    fn write_positions(&mut self, output: &mut [[f32; 3]], t: f32) -> Option<Aabb> {
+        let [start, end] = &self.positions;
+        if output.len() != start.len() || output.len() != end.len() {
+            return None;
+        }
+        let empty = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        if t == 0. || t == 1. {
+            let endpoint = usize::from(t == 1.);
+            output.copy_from_slice(&self.positions[endpoint]);
+            return Some(*self.endpoint_bounds[endpoint].get_or_insert_with(|| {
+                let (lo, hi) = output.iter().fold(empty, |(lo, hi), &p| {
+                    let p = Vec3::from_array(p);
+                    (lo.min(p), hi.max(p))
+                });
+                Aabb::from_min_max(lo, hi)
+            }));
+        }
+        let law = self.law.map(|law| law.at(t));
+        let (mut lo, mut hi) = empty;
+        for ((out, &a), &b) in output.iter_mut().zip(start).zip(end) {
+            let (a, b) = (Vec3::from_array(a), Vec3::from_array(b));
+            let p = law.map_or_else(|| a.lerp(b, t), |sample| sample.interpolate(a, b, t));
+            *out = p.to_array();
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        Some(Aabb::from_min_max(lo, hi))
+    }
 }
 
 #[derive(Component)]
 pub(crate) struct AnimatedPart {
-    joint: Joint,
-    morph: Option<MorphVertices>,
+    pub(crate) schematic_leaf: Option<(usize, usize)>,
+    joint: PlaybackJoint,
+    morph: Option<Box<MorphVertices>>,
     last: Option<f32>,
 }
 impl AnimatedPart {
     pub(crate) fn new(joint: &Joint, key: &(Surface, String), geometry: &Geometry) -> Self {
-        let sampler = Joint {
-            program_seed: joint.program_seed,
-            operation_cycle: joint.operation_cycle,
-            kind: joint.kind,
-            interval: joint.interval,
-            pivot: joint.pivot,
-            frame: joint.frame,
-            cloth_motion: joint.cloth_motion.filter(|law| law.applies(&key.1)),
-            axis: joint.axis,
-            angle: joint.angle,
-            translation: joint.translation,
-            lift_m: joint.lift_m,
-            parts: vec![],
-            morph: default(),
-            accepted: true,
-            coupled: joint.coupled,
-            contact: joint.contact,
-            attachment: None,
-            adjustment: joint.adjustment,
-        };
-        let morph = joint.morph.get(key).map(|end| MorphVertices {
-            positions: [geometry.positions.clone(), end.positions.clone()],
-            normals: (!matches!(
-                sampler.cloth_motion,
-                Some(ClothMotion::ProjectionScreen { .. })
-            ))
-            .then(|| [geometry.normals.clone(), end.normals.clone()]),
+        let morph = joint.morph.get(key).map(|end| {
+            let law = joint.cloth_motion.filter(|law| law.applies(&key.1));
+            Box::new(MorphVertices {
+                positions: [geometry.positions.clone(), end.positions.clone()],
+                endpoint_bounds: [None; 2],
+                normals: (!matches!(law, Some(ClothMotion::ProjectionScreen { .. })))
+                    .then(|| [geometry.normals.clone(), end.normals.clone()]),
+                gain: joint.adjustment.morph,
+                law,
+            })
         });
         Self {
-            joint: sampler,
+            schematic_leaf: joint
+                .schematic_leaf
+                .filter(|_| joint.parts.first() == Some(key)),
+            joint: PlaybackJoint::new(joint),
             morph,
             last: Some(0.),
         }
@@ -128,40 +168,22 @@ fn animate(
         if part.last == Some(amount) {
             continue;
         }
-        if let Some(morph) = &part.morph {
-            let [start, end] = &morph.positions;
+        if let Some(morph) = &mut part.morph {
             let Some(mut mesh) = meshes.get_mut(&mesh.0) else {
                 continue;
             };
-            let t = amount * part.joint.adjustment.morph;
+            let t = amount * morph.gain;
             let Some(VertexAttributeValues::Float32x3(positions)) =
                 mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
             else {
                 failure.0 = Some("articulated cloth is missing its position buffer".into());
                 return;
             };
-            let law = part.joint.cloth_motion.map(|law| law.at(t));
-            let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-            if positions.len() != start.len() || positions.len() != end.len() {
+            let Some(next_bounds) = morph.write_positions(positions, t) else {
                 failure.0 = Some("articulated cloth position buffer changed vertex count".into());
                 return;
-            }
-            for ((out, &a), &b) in positions.iter_mut().zip(start).zip(end) {
-                let (a, b) = (Vec3::from_array(a), Vec3::from_array(b));
-                let p = if t == 0. {
-                    a
-                } else if t == 1. {
-                    b
-                } else if let Some(sample) = law {
-                    sample.interpolate(a, b, t)
-                } else {
-                    a.lerp(b, t)
-                };
-                *out = p.to_array();
-                lo = lo.min(p);
-                hi = hi.max(p);
-            }
-            *aabb = Aabb::from_min_max(lo, hi);
+            };
+            *aabb = next_bounds;
             // A flat screen only feeds along a chart axis. Every face retains
             // its analytic normal and tangent, including the narrow stock edges.
             let Some(normals) = &morph.normals else {
@@ -179,7 +201,7 @@ fn animate(
                 super::super::geometry::repair_tangent_frames(&mut mesh);
             }
         } else {
-            *transform = part.joint.transform(amount);
+            *transform = part.joint.stroke.transform(amount);
         }
         part.last = Some(amount);
     }
@@ -231,16 +253,27 @@ fn bounds(
             let Ok((tf, b)) = parts.get(*child) else {
                 continue;
             };
-            let center = tf.transform_point(b.center.into());
-            let matrix = Mat3::from_quat(tf.rotation) * Mat3::from_diagonal(tf.scale);
-            let h = Vec3::from(b.half_extents);
-            let extent =
-                matrix.x_axis.abs() * h.x + matrix.y_axis.abs() * h.y + matrix.z_axis.abs() * h.z;
+            let (center, extent) = if tf.rotation == Quat::IDENTITY && tf.scale == Vec3::ONE {
+                // Fixed panels and translating leaves retain their local half extents.
+                (
+                    Vec3::from(b.center) + tf.translation,
+                    Vec3::from(b.half_extents),
+                )
+            } else {
+                let matrix = Mat3::from_quat(tf.rotation) * Mat3::from_diagonal(tf.scale);
+                let h = Vec3::from(b.half_extents);
+                (
+                    tf.transform_point(b.center.into()),
+                    matrix.x_axis.abs() * h.x
+                        + matrix.y_axis.abs() * h.y
+                        + matrix.z_axis.abs() * h.z,
+                )
+            };
             lo = lo.min(center - extent);
             hi = hi.max(center + extent);
         }
         if lo.is_finite() && hi.is_finite() {
-            *bb = Aabb::from_min_max(lo, hi);
+            bb.set_if_neq(Aabb::from_min_max(lo, hi));
         }
     }
 }
@@ -248,6 +281,132 @@ fn bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_playback_matches_admitted_motion_and_rewinds_deforming_bounds() {
+        let mut joint = construction::rigid(
+            MotionKind::Prop,
+            13,
+            Vec3::new(0.03, 0.17, -0.4),
+            Vec3::Y,
+            -1.2,
+            Vec3::new(0.3, 0.1, -0.27),
+        );
+        joint.adjustment.heading = 0.34;
+        joint.adjustment.rotation = 0.83;
+        joint.adjustment.translation = 0.6;
+        joint.lift_m = 0.12;
+        let sampler = PlaybackJoint::new(&joint);
+        assert!(std::mem::size_of::<AnimatedPart>() < std::mem::size_of::<Joint>());
+        let mut morph = MorphVertices {
+            positions: [
+                vec![[-0., 1., 0.25], [0.7, 0.7, -0.2]],
+                vec![[0.5, 0.1, 0.2], [0.3, 0.6, -0.3]],
+            ],
+            endpoint_bounds: [None; 2],
+            normals: None,
+            gain: 1.,
+            law: None,
+        };
+        let mut output = [[0.; 3]; 2];
+        for t in [0., 0.5, 1., 0.27, 0., 1.] {
+            let amount = joint.amount(t);
+            assert_eq!(sampler.amount(t), amount);
+            let q = Quat::from_axis_angle(joint.axis, joint.effective_angle() * amount);
+            let expected = Transform::from_translation(
+                joint.pivot - q * joint.pivot
+                    + joint.effective_translation() * amount
+                    + lift_offset(joint.effective_lift(), amount),
+            )
+            .with_rotation(q);
+            assert_eq!(sampler.stroke.transform(amount), expected);
+            let bb = morph.write_positions(&mut output, t).unwrap();
+            let expected: [[f32; 3]; 2] = std::array::from_fn(|i| {
+                let [a, b] = morph.positions.each_ref().map(|v| Vec3::from_array(v[i]));
+                (if t == 0. {
+                    a
+                } else if t == 1. {
+                    b
+                } else {
+                    a.lerp(b, t)
+                })
+                .to_array()
+            });
+            assert_eq!(bytemuck::bytes_of(&output), bytemuck::bytes_of(&expected));
+            let [a, b] = expected.map(Vec3::from_array);
+            assert_eq!(bb, Aabb::from_min_max(a.min(b), a.max(b)));
+        }
+        assert!(morph.endpoint_bounds.iter().all(Option::is_some));
+        assert!(morph.write_positions(&mut output[..1], 1.).is_none());
+        eprintln!(
+            "PLAYBACK_BYTES joint={} animated_part={} carrier={}",
+            std::mem::size_of::<Joint>(),
+            std::mem::size_of::<AnimatedPart>(),
+            std::mem::size_of::<CarriedTransform>()
+        );
+    }
+
+    #[test]
+    fn enclosed_slides_preserve_the_parent_bounds_change_tick() {
+        let mut app = App::new();
+        app.add_systems(Update, bounds);
+        let shell = Aabb::from_min_max(-Vec3::ONE, Vec3::ONE);
+        let leaf = Aabb::from_min_max(Vec3::new(-0.2, -0.4, -0.02), Vec3::new(0.2, 0.4, 0.02));
+        let root = app
+            .world_mut()
+            .spawn((AnimatedBounds, Aabb::default()))
+            .id();
+        app.world_mut()
+            .spawn((ChildOf(root), Transform::IDENTITY, shell));
+        let panel = app
+            .world_mut()
+            .spawn((ChildOf(root), Transform::IDENTITY, leaf))
+            .id();
+        let change = |app: &App| {
+            app.world()
+                .entity(root)
+                .get_ref::<Aabb>()
+                .unwrap()
+                .last_changed()
+        };
+        app.update();
+        let rest_tick = change(&app);
+        for x in [0., 0.3, -0.6, -0.6, 0.] {
+            app.world_mut()
+                .get_mut::<Transform>(panel)
+                .unwrap()
+                .translation
+                .x = x;
+            app.update();
+            assert_eq!(*app.world().get::<Aabb>(root).unwrap(), shell);
+            assert_eq!(change(&app), rest_tick);
+        }
+        let outside = Transform::from_xyz(1.4, 0.7, -0.2)
+            .with_rotation(Quat::from_rotation_z(0.73))
+            .with_scale(Vec3::new(-1.2, 2.7, 0.5));
+        *app.world_mut().get_mut::<Transform>(panel).unwrap() = outside;
+        app.update();
+        let bound = app.world().get::<Aabb>(root).unwrap();
+        let mut lo = -Vec3::ONE;
+        let mut hi = Vec3::ONE;
+        for x in [-1., 1.] {
+            for y in [-1., 1.] {
+                for z in [-1., 1.] {
+                    let p = Vec3::from(leaf.center)
+                        + Vec3::from(leaf.half_extents) * Vec3::new(x, y, z);
+                    let p = outside.transform_point(p);
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        assert!(Vec3::from(bound.min()).abs_diff_eq(lo, 1e-6));
+        assert!(Vec3::from(bound.max()).abs_diff_eq(hi, 1e-6));
+        assert_ne!(change(&app), rest_tick);
+        app.world_mut().despawn(panel);
+        app.update();
+        assert_eq!(*app.world().get::<Aabb>(root).unwrap(), shell);
+    }
     #[test]
     fn playback_changes_real_mesh_transforms_bounds_and_preserves_correspondence() {
         use crate::camera::{Playback, PlaybackMode, TrajectorySampler, ZeroverseCamera};

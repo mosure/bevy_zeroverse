@@ -52,6 +52,35 @@ impl AppearanceSettings {
         Ok(())
     }
 }
+
+/// Older saved rooms omitted the inactive aperture policy. Early finite-aperture
+/// recordings always applied both blurs. New manifests store the complete policy.
+pub(super) fn deserialize_recorded<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AppearanceSettings>, D::Error> {
+    let Some(mut value) = Option::<serde_json::Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if let Some(sensor) = value.get_mut("sensor").and_then(|s| s.as_object_mut()) {
+        if let Some(focus) = sensor.get_mut("depth_of_field") {
+            if let Some(fields) = focus.as_object_mut() {
+                fields.entry("probability").or_insert(0.0.into());
+                fields
+                    .entry("combine_with_uniform_blur")
+                    .or_insert(true.into());
+            }
+        } else {
+            sensor.insert(
+                "depth_of_field".into(),
+                serde_json::json!({"probability": 0.0}),
+            );
+        }
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 impl IndoorManifest {
     pub fn material_seed(&self) -> u64 {
         self.appearance
@@ -143,6 +172,48 @@ impl IndoorManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_rooms_replay_their_blur_policy_and_new_requests_inherit_the_current_share() {
+        let appearance = AppearanceSettings::parse(r#"{"sensor":{"probability":1}}"#).unwrap();
+        assert_eq!(appearance.sensor.depth_of_field.probability, 0.20);
+        let mut scene =
+            IndoorManifest::generate(7, super::super::layout::IndoorLayout::Mixed, 0.65, 2)
+                .unwrap();
+        scene.apply_appearance(appearance.clone()).unwrap();
+        let mut saved = serde_json::to_value(&scene).unwrap();
+        let read = |data| {
+            serde_json::from_value::<IndoorManifest>(data)
+                .unwrap()
+                .appearance
+                .unwrap()
+        };
+        assert_eq!(read(saved.clone()), appearance);
+        let packed = rmp_serde::to_vec_named(&scene).unwrap();
+        assert_eq!(
+            rmp_serde::from_slice::<IndoorManifest>(&packed)
+                .unwrap()
+                .appearance
+                .as_ref(),
+            Some(&appearance)
+        );
+        let key = "/appearance/sensor/depth_of_field";
+        let focus = saved.pointer_mut(key).unwrap().as_object_mut().unwrap();
+        focus.remove("combine_with_uniform_blur");
+        let stacked = read(saved.clone());
+        assert!(stacked.sensor.depth_of_field.combine_with_uniform_blur);
+        assert_eq!(stacked.sensor.depth_of_field.probability, 0.20);
+        saved["appearance"]["sensor"]
+            .as_object_mut()
+            .unwrap()
+            .remove("depth_of_field");
+        let previous = read(saved);
+        assert_eq!(previous.sensor.depth_of_field.probability, 0.);
+        for i in 0..32 {
+            let p = previous.sensor.profile(scene.seed, i).unwrap();
+            assert!(p.depth_of_field.is_none() && p.blur_axes_px512[0] > 0.);
+        }
+    }
+
     #[test]
     fn detail_intervention_survives_every_sampled_finish_structure() {
         let original =

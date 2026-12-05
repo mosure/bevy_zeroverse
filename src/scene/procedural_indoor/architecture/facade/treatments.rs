@@ -17,6 +17,8 @@ pub(crate) mod vertical;
 pub use vertical::VerticalStock;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::scene::procedural_indoor) use tests::facade as facade_fixture;
 
 use super::*;
 use crate::scene::procedural_indoor::materials::variants;

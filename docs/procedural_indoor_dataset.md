@@ -419,7 +419,9 @@ from the bezel. `display_case_edge_bevel_m` measures the outer edge bevel, and
 `display_rear_shoulder_fraction` records how much of the ledge slopes toward the rear mount.
 Desktop stands connect through an underside socket or a rear standoff. Rear uprights
 fit between the tilted case and the back of the reserved desktop footprint.
-Shallow desktop reservations limit screen curvature before fitting the tilt.
+Shallow desktop reservations limit screen curvature before fitting the tilt. If a fitted
+monitor is resized into a shorter space, its adjustable stand lowers enough to keep
+the tilted glass inside the reserved height.
 
 `display_case_finish_process` and `display_case_tone` count each installed display housing
 once, including timber cases. Polymer cases carry a fine molded grain. Metal cases can
@@ -430,9 +432,16 @@ tower, printer and thermostat housings. Material seed and detail control their r
 
 Face-up phones report their camera mount (bezel, display punch or sensor pill),
 its horizontal position and width. Face-down phones report the optical cluster
-and flash location. `phone_individual_lens_radius_m` counts each installed rear
-lens once. `phone_display_state` counts visible sleeping, clock-only
-and active displays. `screen_luminance` records zero for a sleeping phone.
+and flash location. The six rear layouts are a corner plate, horizontal bar,
+round or oval surround, vertical pill, individual rings, and a diagonal pair.
+`phone_rear_optics_x_fraction` and `phone_rear_optics_z_fraction` locate the
+mean of the visible optical centers in handset widths and lengths from the
+center of the back. Negative X is left and negative Z is toward the top in a
+portrait rear view. A horizontal bar can span the phone while its lenses sit
+near one end. `phone_folded_telephoto_window` records a rectangular aperture.
+`phone_individual_lens_radius_m` reports the outer collar radius per lens
+(the bounding radius for a rectangular window). `phone_display_state` counts
+visible sleeping, clock-only and active displays. `screen_luminance` records zero for a sleeping phone.
 Sleeping and clock-only phones are excluded from handset application-layout counts.
 
 Wall clocks share a seeded local time consistent with the room's sampled daytime
@@ -512,6 +521,16 @@ number of discrete floor glides, and frame section widths and depths in metres.
 A chaise depth change starts a separate frame. Cushion seams on a straight run
 can share one frame. Plinths and pedestal discs bear directly on the floor and
 contribute zero discrete glides. Recliner frames fit the stationary seat below the articulated back and footrest.
+
+From generator 414, straight sofas and loveseats can have backs fitted to the
+individual seat widths, evenly divided panels, or panels that taper in width
+across the run. Loose throws bear on those same fitted surfaces. Sectional
+returns may finish open, with a short or full arm, or with a padded back facing
+across the return. Recliners have a seat cushion depth of 0.44–0.56 m, a waterfall,
+lumbar-split or headrest back, and one or two linked footrest pads. The sampled
+recline is a static pose. The finish seed coordinates the seat and case stock.
+Each pad takes a separate metric cut from the bolt or hide. Population reports
+record the cover pair, back layout, sectional end and recliner construction.
 
 Freestanding room dividers report the installed arrangement, bay count and insert
 thickness. `divider_hinge_turn_deg` records one signed turn per interior hinge,
@@ -695,12 +714,34 @@ Window-opening metrics record the roller housing and drive, housing radius,
 hem height and loop drop in metres. A bank can use left-hand loops, right-hand
 loops or cordless operation with any housing. Cordless openings omit loop drop.
 
+`sky_cloud_form` records the main cloud layer, `sky_high_cirrus_present`
+records a separate high ice layer as 0 or 1, and `sky_map_side_texels` gives
+the side length of the shared directional sky map.
+
 The architecture distributions include the base treatment of each nearby building.
 `exterior_plinth_stock` encodes continuous cladding (0), render (1), precast
 concrete (2), fired clay (3) and sheet-metal flashing (4). Installed bases
 report their top elevation and projection in metres. Unitized courses also
 report nominal unit length. These measurements describe exterior context visible
 through windows.
+
+From generator 415, `exterior_grade_cover` records asphalt (0), weathered slab
+(1), pale stone (2), gravel (3), earth (4), lawn (5) or dry grass (6). Fired
+clay (7) is available for fitted paving. Soil, walks and planting plots share
+a site plan while the material seed controls pigment, grain and metric repeat.
+
+From generator 416, `exterior_landscape_trees` counts installed trees per
+room. Each tree contributes `exterior_tree_habit` (0 spreading, 1 vase,
+2 flat-topped, 3 conifer), `exterior_tree_height_m`, the reserved
+`exterior_tree_crown_diameter_budget_m` and `exterior_tree_first_branch_m`.
+The rooted-plant height distribution includes these trees. The separate
+`exterior_rooted_plant_species` distribution describes the nursery stock.
+
+Automatic SDR output gives high-contrast daylight scenes a highlight shoulder
+above exposed white. All cameras in the room share the response. Sample metadata
+records the sampled exponent in `exposure.auto_sdr_highlight_gamma`; one gives
+the ordinary tone curve. Explicit tone curves and linear HDR use their selected
+response. Exposure and light intensity retain their metric meanings.
 
 Recorded qualifications retain their configuration, build and adapter identity.
 Re-run the commands above to qualify a deployment; archived results do not establish

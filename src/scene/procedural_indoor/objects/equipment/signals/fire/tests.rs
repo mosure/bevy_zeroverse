@@ -1,5 +1,51 @@
 use super::*;
 
+#[test]
+fn manual_stations_have_distinct_case_stock_and_actuators_on_the_measured_faces() {
+    use crate::scene::procedural_indoor::{
+        envelope::ray_triangle,
+        objects::{audit, build_object},
+    };
+    let mut styles = [0; 4];
+    for seed in 0..128 {
+        let o = audit::fixture(ObjectKind::FirePullStation, seed);
+        let p = program(&o);
+        let s = o.size;
+        styles[p.style as usize] += 1;
+        let a = build_object(&o);
+        let (lo, hi) = a.bounds();
+        assert!(((hi - lo).xy() - s.xy()).abs().max_element() < 1e-5);
+        let (surface, expected_z) = if p.style < 2 {
+            assert!((1.22..1.52).contains(&(s.y / s.x)));
+            (Surface::Plastic, s.z * 0.45)
+        } else {
+            assert!((0.94..1.09).contains(&(s.y / s.x)));
+            (Surface::Paper, s.z * 0.26 + 0.00175)
+        };
+        let probe = Vec3::new(s.x * 0.17, p.actuator_y(s.y), s.z);
+        let nearest = a
+            .parts
+            .iter()
+            .filter(|((m, _), _)| *m == surface)
+            .flat_map(|(_, g)| {
+                g.indices.as_chunks::<3>().0.iter().filter_map(|tri| {
+                    ray_triangle(
+                        probe,
+                        Vec3::NEG_Z,
+                        tri.map(|i| Vec3::from_array(g.positions[i as usize])),
+                    )
+                })
+            })
+            .min_by(f32::total_cmp)
+            .unwrap();
+        assert!((probe.z - nearest - expected_z).abs() < 1e-5, "seed {seed}");
+        let mut archived = o;
+        archived.variant &= !FITTED_STATION;
+        assert!(program(&archived).body_fraction.cmplt(Vec3::ONE).all());
+    }
+    assert!(styles.into_iter().all(|n| n > 12));
+}
+
 // Intersect coplanar front/back triangles, including triangles within one batched
 // material mesh. Shared edges are legitimate; overlapping positive area is not.
 fn intersection_area(mut subject: Vec<Vec2>, mut clip: [Vec2; 3]) -> f32 {

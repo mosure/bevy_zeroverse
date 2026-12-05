@@ -1,7 +1,22 @@
 //! Support-normal sampling keeps all blends convex for placement and collision.
 use super::*;
 
+pub(super) fn rectangle(half: Vec2) -> [Vec2; 4] {
+    [
+        -half,
+        Vec2::new(half.x, -half.y),
+        half,
+        Vec2::new(-half.x, half.y),
+    ]
+}
+
 pub(super) fn sample(half: Vec2, p: &TableProgram) -> Vec<Vec2> {
+    if p.garden.is_some() {
+        return rectangle(half).to_vec();
+    }
+    if let Some(table) = p.classroom {
+        return table.outline(half);
+    }
     let mut polygon = [Vec2::ZERO; 8];
     if p.polygon_blend > 0. {
         for (i, point) in polygon

@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
+name = "ab_glyph_rasterizer"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
+
+[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -488,9 +504,9 @@ dependencies = [
 
 [[package]]
 name = "async-executor"
-version = "1.14.0"
+version = "1.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c96bf972d85afc50bf5ab8fe2d54d1586b4e0b46c97c50a0c9e71e2f7bcd812a"
+checksum = "f426a31126c735126297bc5ea7a521263c9faff4f63ca415267ee625651c4f37"
 dependencies = [
  "async-task",
  "concurrent-queue",
@@ -2356,8 +2372,9 @@ dependencies = [
 
 [[package]]
 name = "bevy_zeroverse"
-version = "0.75.0"
+version = "0.85.0"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "bevy",
  "bevy_args",
@@ -2410,7 +2427,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_zeroverse_burn"
-version = "0.59.0"
+version = "0.69.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -2446,7 +2463,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_zeroverse_capture"
-version = "0.6.36"
+version = "0.7.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -2455,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_zeroverse_ffi"
-version = "0.75.0"
+version = "0.85.0"
 dependencies = [
  "bevy",
  "bevy_args",
@@ -2474,7 +2491,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_zeroverse_publication"
-version = "0.9.26"
+version = "0.9.35"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8162,6 +8179,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "owned_ttf_parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
 name = "owo-colors"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8378,9 +8404,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"

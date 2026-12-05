@@ -1,7 +1,13 @@
 //! Continuous convex top outlines and independent structural support programs.
 use super::*;
+mod classroom;
+pub use classroom::{classroom_mates, classroom_table, ClassroomTable};
+pub(crate) use classroom::{
+    is_classroom_table, INTRODUCED as CLASSROOM_VERSION, VARIANT as CLASSROOM_VARIANT,
+};
 mod clearance;
 mod conference;
+pub mod garden;
 mod linen;
 pub use linen::{dining_linen, DiningLinen, LinenWeave};
 pub(crate) use linen::{DiningService, INTRODUCED as LINEN_VERSION};
@@ -33,7 +39,7 @@ pub(crate) const SHARED_ROW_VARIANT: u32 = 32;
 /// Installed row furniture carries its manufacturer's stock identity in the
 /// archived finish seed. Individual timber cuts and sheet offsets use the object seed.
 pub(crate) fn product_seed(o: &IndoorObject) -> u64 {
-    if o.variant == SHARED_ROW_VARIANT {
+    if matches!(o.variant, SHARED_ROW_VARIANT | CLASSROOM_VARIANT) {
         o.finish_seed.unwrap_or(o.seed)
     } else {
         o.seed
@@ -83,6 +89,10 @@ pub struct TableProgram {
     pub bay_rake: f32,
     pub bay_style: u8,
     pub workstation: Option<DeskFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classroom: Option<ClassroomTable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub garden: Option<garden::GardenFurniture>,
 }
 pub fn parameters(o: &IndoorObject) -> TableProgram {
     let product = product_seed(o);
@@ -177,7 +187,25 @@ pub fn parameters(o: &IndoorObject) -> TableProgram {
         bay_rake: conference.random_range(0.0..0.14),
         bay_style: conference.random_range(0..6),
         workstation: DeskFrame::sample(o),
+        classroom: classroom_table(o),
+        garden: garden::GardenFurniture::for_object(o),
     };
+    if let Some(garden) = program.garden {
+        program.top_surface = garden.deck;
+        program.frame_surface = garden.frame;
+        program.top_thickness = garden.thickness_m;
+        program.edge_bevel = 0.0025;
+        program.support = 12;
+    }
+    if let Some(table) = program.classroom {
+        program.top_surface = Surface::Plastic;
+        program.frame_surface = table.frame;
+        program.top_thickness = table.top_thickness;
+        program.edge_bevel = 0.002;
+        program.leg_radius = table.tube_radius;
+        program.leg_inset = table.leg_inset;
+        program.support = 11;
+    }
     if let Some(desk) = &program.workstation {
         program.support = 10;
         program.frame_surface = desk.metal;
@@ -213,6 +241,9 @@ pub(crate) fn row_stock_dimensions(
     (pitch, 1 + rows::joints(o, p).count())
 }
 pub fn outline(o: &IndoorObject) -> Vec<Vec2> {
+    if garden::GardenFurniture::applies(o) {
+        return outline::rectangle(o.size.xz() * 0.5).to_vec();
+    }
     outline::sample(o.size.xz() * 0.5, &parameters(o))
 }
 
@@ -225,7 +256,18 @@ pub(crate) fn perimeter(outline: &[Vec2]) -> f32 {
 }
 
 pub fn supports(o: &IndoorObject, lo: Vec2, hi: Vec2, margin: f32) -> bool {
-    supports_outline(&outline(o), lo, hi, margin)
+    supports_top(o, &outline(o), lo, hi, margin)
+}
+
+pub(crate) fn supports_top(
+    o: &IndoorObject,
+    outline: &[Vec2],
+    lo: Vec2,
+    hi: Vec2,
+    margin: f32,
+) -> bool {
+    supports_outline(outline, lo, hi, margin)
+        && garden::GardenFurniture::for_object(o).is_none_or(|deck| deck.bears(o.size, lo.y, hi.y))
 }
 pub(crate) fn supports_outline(outline: &[Vec2], lo: Vec2, hi: Vec2, margin: f32) -> bool {
     if !lo.is_finite() || !hi.is_finite() {
@@ -245,6 +287,10 @@ pub(crate) fn supports_outline(outline: &[Vec2], lo: Vec2, hi: Vec2, margin: f32
     })
 }
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    if let Some(garden) = garden::GardenFurniture::for_object(o) {
+        garden.build(a, o);
+        return;
+    }
     let s = o.size;
     let p = parameters(o);
     let outline = outline::sample(s.xz() * 0.5, &p);
@@ -263,6 +309,10 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         let tf = Transform::from_xyz(0., s.y - p.top_thickness * 0.5, 0.);
         stock.build(a, o, &p, &outline, tf, 0);
     }
+    if p.classroom.is_some() {
+        build_structure(a, o, &p, &outline, version);
+        return;
+    }
     let edge: Vec<_> = outline.iter().map(|p| *p * 0.985).collect();
     stock.backing(a, o, &edge, underside, p.top_surface, version);
     build_structure(a, o, &p, &outline, version);
@@ -278,6 +328,10 @@ fn build_structure(
 ) {
     let s = o.size;
     let label = o.kind.class_name();
+    if let Some(table) = p.classroom {
+        table.frame(a, o, s.y - p.top_thickness);
+        return;
+    }
     let underside = s.y - p.top_thickness - 0.012;
     let frame = p.frame_surface;
     if let Some(desk) = &p.workstation {

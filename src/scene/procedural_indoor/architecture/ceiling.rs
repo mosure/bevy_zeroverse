@@ -6,6 +6,8 @@ pub(crate) use field::build as build_room_grid;
 pub use field::{AirPattern, AirTerminal, CeilingGrid, RecessedLight};
 pub mod framing;
 mod legacy;
+mod pipe;
+pub use pipe::{PipeFinish, UtilityPipe};
 mod profile;
 mod register;
 mod sampling;
@@ -22,6 +24,7 @@ use serde::{Deserialize, Serialize};
 pub use tile::{CeilingTile, TileEdge, TileFacing};
 
 const MIN_HEADROOM_M: f32 = 2.35;
+const MAX_MODULES: usize = 96;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CeilingSystem {
@@ -38,6 +41,7 @@ pub enum CeilingSystem {
     CableTray,
     Coffers,
     Ventilation,
+    UtilityPipe,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,7 +151,7 @@ impl CeilingInstallation {
             grid.validate(scene)?;
             return Ok(None);
         }
-        if self.modules.len() > 96 {
+        if self.modules.len() > MAX_MODULES {
             return Err("unbounded ceiling installation".into());
         }
         if let Some(frame) = &self.framing {
@@ -175,6 +179,7 @@ impl CeilingInstallation {
                             | CeilingSystem::Conduit
                             | CeilingSystem::CableTray
                             | CeilingSystem::Coffers
+                            | CeilingSystem::UtilityPipe
                             | CeilingSystem::Ventilation
                     ))
             {

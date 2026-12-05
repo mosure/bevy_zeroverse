@@ -98,3 +98,69 @@ fn stools_at_workstations_and_cafe_tables_keep_their_installed_support() {
     assert_eq!(found, [true; 3]);
     assert!(witnessed_seated);
 }
+
+#[test]
+fn backed_stool_stays_pass_around_the_seat_and_enter_the_lower_back_rim() {
+    use super::super::tests::vertical_intersections;
+    let mut old_clipped = 0;
+    let mut cases = 0;
+    for seed in 0..64 {
+        let mut o = audit::fixture(ObjectKind::Chair, seed);
+        o.variant = 7;
+        if is_backless(&o) {
+            continue;
+        }
+        let span = super::super::footprint(o.variant, seed, seed);
+        o.size = Vec3::new(span.x, fitted_envelope(&o, None), span.y);
+        let p = parameters(&o);
+        for version in [back::FITTED_FRAME_VERSION - 1, back::FITTED_FRAME_VERSION] {
+            let mut a = Assembly::default();
+            build(&mut a, &o, version);
+            let skin = a.parts.get(&(p.cover, "chair".to_owned())).unwrap();
+            let frame = a.parts.get(&(p.frame, "chair".to_owned())).unwrap();
+            let mut pierced = false;
+            let mut crossed = [false; 2];
+            let level = p.seat_height_m;
+            for tri in frame.indices.as_chunks::<3>().0 {
+                let v = tri.map(|i| Vec3::from_array(frame.positions[i as usize]));
+                for (a, b) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
+                    if (a.y < level) == (b.y < level) {
+                        continue;
+                    }
+                    let point = a.lerp(b, (level - a.y) / (b.y - a.y));
+                    crossed[usize::from(point.x > 0.)] = true;
+                    pierced |= vertical_intersections([skin], point.xz())
+                        .iter()
+                        .any(|h| (*h - level).abs() < 0.010);
+                }
+            }
+            assert_eq!(crossed, [true, true]);
+            if version == back::FITTED_FRAME_VERSION {
+                assert!(!pierced, "support emerges through stool {seed}");
+                let rim = level + p.back_gap_m;
+                for side in [-1., 1.] {
+                    let top = frame
+                        .positions
+                        .iter()
+                        .map(|v| Vec3::from_array(*v))
+                        .filter(|p| p.x * side > 0.)
+                        .max_by(|a, b| a.y.total_cmp(&b.y))
+                        .unwrap();
+                    let hits = vertical_intersections([skin], top.xz());
+                    assert!(
+                        (top.y - rim).abs() < 0.010
+                            && hits.iter().any(|v| (*v - rim).abs() < 0.005),
+                        "back socket {seed} {top} / {hits:?}"
+                    );
+                }
+            } else {
+                old_clipped += usize::from(pierced);
+            }
+        }
+        cases += 1;
+    }
+    assert!(cases > 10 && old_clipped == cases, "{old_clipped}/{cases}");
+    println!(
+        "Seated surface penetrations in {cases} backed stools: {old_clipped} prior, zero fitted."
+    );
+}

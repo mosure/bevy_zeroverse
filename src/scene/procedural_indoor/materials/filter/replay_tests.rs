@@ -53,7 +53,7 @@ fn reference(mut normals: Vec<u8>, mut data: Vec<u8>, mut size: usize) -> (Vec<u
 
 #[test]
 fn reused_moment_buffer_preserves_every_pbr_mip_byte() {
-    for size in [1, 2, 8, 64, 256, 512] {
+    for size in [1, 2, 3, 7, 8, 64, 256, 512] {
         for seed in [0, 202, 43_084_584] {
             for field in 0..3 {
                 let mut normals = Vec::with_capacity(size * size * 4);
@@ -86,5 +86,40 @@ fn reused_moment_buffer_preserves_every_pbr_mip_byte() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn planar_roughness_mips_replay_the_full_resolution_float_reducer() {
+    for size in [1usize, 2, 3, 8, 63, 256] {
+        let data: Vec<_> = (0..size * size)
+            .flat_map(|i| [255, (i * 31 + (i / size) * 53) as u8, 0, 255])
+            .collect();
+        let mut expected = data.clone();
+        let mut moments: Vec<_> = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| (p[1] as f32 / 255.).powi(4))
+            .collect();
+        let mut n = size;
+        while n > 1 {
+            let mut next = Vec::new();
+            for y in 0..n / 2 {
+                for x in 0..n / 2 {
+                    let i = 2 * y * n + 2 * x;
+                    let m =
+                        (moments[i] + moments[i + 1] + moments[i + n] + moments[i + n + 1]) * 0.25;
+                    next.push(m);
+                    expected.extend([255, (m.sqrt().sqrt() * 255.).round() as u8, 0, 255]);
+                }
+            }
+            moments = next;
+            n /= 2;
+        }
+        assert_eq!(
+            flat_roughness(data, size as u32).data.as_deref(),
+            Some(expected.as_slice())
+        );
     }
 }

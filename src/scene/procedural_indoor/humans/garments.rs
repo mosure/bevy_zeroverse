@@ -1,11 +1,22 @@
 //! Clothing regions live in the rest body, then follow the full Anny skinning.
 //! Anatomical heights define waist/cuffs/necklines; rig ownership alone does not.
+mod collar;
 pub(super) mod details;
+pub use collar::{CollarStyle, ShirtCollar};
 mod fastenings;
 pub(super) mod fit;
 pub(super) mod legs;
+mod legwear;
+pub use legwear::{LegCut, Legwear, Socks};
+mod panels;
+mod pocket;
+pub use panels::{PanelCut, UpperPanels};
+pub use pocket::{PocketCut, PocketShape};
 mod program;
-pub use program::GarmentProgram;
+mod tailoring;
+mod turnup;
+pub use program::{GarmentProgram, NecklineShape, ShirtHem, ShirtTuck};
+pub use tailoring::OuterFront;
 pub(super) mod drape;
 
 use super::{HumanAssembly, HumanSurface, IndoorHuman};
@@ -16,23 +27,106 @@ pub(super) struct GarmentCut {
     pub neck: f32,
     pub chest: f32,
     pub depth_center: f32,
+    pub lap_rise: [f32; 2],
     pub fit: fit::TorsoFit,
     pub legs: [legs::LegFit; 2],
     pub shoe_top: f32,
     pub cuffs: [(Vec3, Vec3); 2],
     pub leg_cuffs: [(Vec3, Vec3); 2],
+    pub sock_tops: Option<[(Vec3, Vec3); 2]>,
     pub program: GarmentProgram,
 }
 impl GarmentCut {
+    fn front_hem(&self) -> f32 {
+        self.waist - self.hem_field(Vec3::new(0., self.waist, self.depth_center - 0.10))
+    }
+
+    // Split a dyed binding out of the cloth itself. The ordinary top and its
+    // binding keep exactly the same posed boundary, UVs and skin weights.
+    fn emit_top(&self, poly: &[GarmentVertex], mesh: &mut HumanAssembly) {
+        let fabric = |piece: &[GarmentVertex], mesh: &mut HumanAssembly| {
+            if let Some(panels) = self.program.upper_panels {
+                panels.emit(piece, self, mesh);
+            } else {
+                emit(piece, HumanSurface::Top, mesh);
+            }
+        };
+        if let Some(ShirtCollar::Band { height_m }) = self.program.collar {
+            if poly
+                .iter()
+                .all(|v| v.rest.y > self.neck - 0.10 && v.rest.x.abs() < 0.16)
+                && poly.iter().any(|v| v.skin_field > -height_m)
+            {
+                let band = if self.program.binding_width_m.is_some() {
+                    HumanSurface::Shirt
+                } else {
+                    HumanSurface::Seam
+                };
+                if poly.iter().all(|v| v.skin_field >= -height_m) {
+                    emit(poly, band, mesh);
+                    return;
+                }
+                let (torso, stand) = split_values(poly, |v| v.skin_field + height_m, None);
+                fabric(&torso, mesh);
+                emit(&stand, band, mesh);
+                return;
+            }
+        }
+        if let Some(w) = self.program.binding_width_m {
+            if poly.iter().all(|v| v.skin_field >= -w) {
+                emit(poly, HumanSurface::Shirt, mesh);
+                return;
+            }
+            if poly.iter().any(|v| v.skin_field > -w) {
+                let (body, binding) = split_values(poly, |v| v.skin_field + w, None);
+                fabric(&body, mesh);
+                emit(&binding, HumanSurface::Shirt, mesh);
+                return;
+            }
+        }
+        fabric(poly, mesh);
+    }
+    fn hem_field(&self, p: Vec3) -> f32 {
+        let y = p.y - self.waist;
+        let z = p.z - self.depth_center;
+        // Square cosine of the azimuth on a fitted torso ellipse. This meets
+        // the side seam at zero slope for both front and rear pattern pieces.
+        let tail = self.program.hem.map_or(0., |hem| {
+            let drop = if z < 0. {
+                // Cloth over each thigh draws up at the hip crease. Fade into
+                // the hanging side seams and leave the back at its sewn length.
+                let rise = self.lap_rise[0].lerp(self.lap_rise[1], fit::smooth(-0.08, 0.08, p.x));
+                hem.front_drop_m - rise
+            } else {
+                hem.back_drop_m
+            };
+            let z2 = (1.45 * z).powi(2);
+            drop * z2 / (z2 + p.x * p.x).max(0.000001)
+        });
+        y + self
+            .program
+            .tuck
+            .map_or(tail, |tuck| tail.lerp(-tuck.rise_m, tuck.coverage(p.x, z)))
+    }
     fn opening_half_width(&self, height: f32) -> f32 {
         let y = ((height - self.waist) / (self.neck - self.waist)).clamp(0., 1.);
-        self.program.placket_width + y * y * self.program.collar_width
+        self.program.outer_front.map_or(
+            self.program.placket_width + y * y * self.program.collar_width,
+            |f| f.half_width(y),
+        )
     }
     pub fn surface(&self, h: &IndoorHuman, p: Vec3, bone: &str) -> HumanSurface {
-        if bone.starts_with("eye.") {
-            return HumanSurface::Eye;
-        }
-        self.surface_with_skin_field(h, p, self.skin_field(p, bone))
+        self.vertex_cut(h, p, bone).1
+    }
+
+    pub fn vertex_cut(&self, h: &IndoorHuman, p: Vec3, bone: &str) -> (f32, HumanSurface) {
+        let field = self.skin_field(p, bone);
+        let surface = if bone.starts_with("eye.") {
+            HumanSurface::Eye
+        } else {
+            self.surface_with_skin_field(h, p, field)
+        };
+        (field, surface)
     }
 
     pub fn skin_field(&self, p: Vec3, bone: &str) -> f32 {
@@ -56,9 +150,24 @@ impl GarmentCut {
         if p.y < self.shoe_top {
             return HumanSurface::Shoes;
         }
-        if p.y < self.waist {
+        let top_of_waist = self.waist
+            + self
+                .program
+                .tuck
+                .map_or(0., |t| t.rise_m)
+                .max(self.lap_rise[0])
+                .max(self.lap_rise[1]);
+        if p.y < top_of_waist && (p.y < self.waist - 0.075 || self.hem_field(p) < 0.) {
             return if self.leg_field(p) > 0.0 {
-                HumanSurface::Skin
+                if self
+                    .sock_tops
+                    .as_ref()
+                    .is_some_and(|tops| self.sock_field(p, tops) <= 0.)
+                {
+                    HumanSurface::Socks
+                } else {
+                    HumanSurface::Skin
+                }
             } else {
                 HumanSurface::Trousers
             };
@@ -94,19 +203,36 @@ impl GarmentCut {
             .all(|v| self.surface_with_skin_field(h, v.rest, v.skin_field) == surface)
             && self.surface_with_skin_field(h, center, center_field) == surface
         {
-            emit(&triangle, surface, mesh);
+            if surface == HumanSurface::Top {
+                self.emit_top(&triangle, mesh);
+            } else if surface == HumanSurface::Trousers {
+                self.emit_trousers(&triangle, mesh);
+            } else {
+                emit(&triangle, surface, mesh);
+            }
             return;
         }
         // Each source vertex owns its skin field. Adjacent triangles share that
         // value even when their first corner belongs to a different rig bone.
         let (below_neck, skin) = split_values(&triangle, |v| v.skin_field, Some((mesh, 0.0022)));
         emit(&skin, HumanSurface::Skin, mesh);
-        let (legs, top) = split(&below_neck, |p| p.y - self.waist, Some((mesh, 0.0011)));
+        let (legs, top) = split(&below_neck, |p| self.hem_field(p), Some((mesh, 0.0011)));
         let (shoes, legs) = split(&legs, |p| p.y - self.shoe_top, None);
-        let (trousers, bare_legs) = split(&legs, |p| self.leg_field(p), Some((mesh, 0.0014)));
-        emit(&bare_legs, HumanSurface::Skin, mesh);
+        let seam = self
+            .program
+            .legwear
+            .is_none()
+            .then_some((&mut *mesh, 0.0014));
+        let (trousers, exposed) = split(&legs, |p| self.leg_field(p), seam);
+        if let Some(tops) = &self.sock_tops {
+            let (socks, skin) = split(&exposed, |p| self.sock_field(p, tops), None);
+            emit(&socks, HumanSurface::Socks, mesh);
+            emit(&skin, HumanSurface::Skin, mesh);
+        } else {
+            emit(&exposed, HumanSurface::Skin, mesh);
+        }
         emit(&shoes, HumanSurface::Shoes, mesh);
-        emit(&trousers, HumanSurface::Trousers, mesh);
+        self.emit_trousers(&trousers, mesh);
         if h.outfit.open_front() {
             let (shirt, jacket) = split(
                 &top,
@@ -114,9 +240,9 @@ impl GarmentCut {
                 Some((mesh, 0.0011)),
             );
             emit(&shirt, HumanSurface::Shirt, mesh);
-            emit(&jacket, HumanSurface::Top, mesh);
+            self.emit_top(&jacket, mesh);
         } else {
-            emit(&top, HumanSurface::Top, mesh);
+            self.emit_top(&top, mesh);
         }
     }
 
@@ -125,11 +251,30 @@ impl GarmentCut {
         (p - point).dot(normal)
     }
 
+    fn sock_field(&self, p: Vec3, tops: &[(Vec3, Vec3); 2]) -> f32 {
+        let (top, up) = tops[usize::from(p.x > 0.)];
+        (p - top).dot(up)
+    }
+
     /// Ease smooths anatomical contours into a hanging torso silhouette. It is
     /// evaluated before skinning, so it also works on leaning/seated people.
     pub fn ease(&self, p: Vec3, surface: HumanSurface) -> Vec3 {
         if matches!(surface, HumanSurface::Top | HumanSurface::Shirt) {
-            self.fit.delta(p, self.waist, self.chest + 0.03, self.neck)
+            let fit = self.fit.delta(p, self.waist, self.chest + 0.03, self.neck);
+            if let Some(tuck) = self.program.tuck {
+                if p.y < self.waist + tuck.rise_m + 0.09 {
+                    let z = p.z - self.depth_center;
+                    let coverage = tuck.coverage(p.x, z);
+                    let above = self.hem_field(p);
+                    let release = fit::smooth(0., 0.075, above);
+                    // A tucked shirt gathers above the waistband, then opens
+                    // out into the original fitted chest. Work in rest space.
+                    let blouse = 4. * release * (1. - release) * self.program.torso_ease_m;
+                    let outward = Vec3::new(p.x, 0., z).normalize_or_zero();
+                    return fit * (1. - coverage * (1. - release)) + outward * (coverage * blouse);
+                }
+            }
+            fit
         } else if surface == HumanSurface::Trousers {
             let side = usize::from(p.x > 0.0);
             self.legs[side].delta(p, self.leg_cuffs[side], self.waist)
@@ -158,6 +303,7 @@ pub(super) struct GarmentVertex {
     pub normal: Vec3,
     pub uv: Vec2,
     pub skin_field: f32,
+    pub binding: Option<super::activity::binding::Binding>,
 }
 
 pub(super) fn split(
@@ -173,9 +319,12 @@ fn split_values(
     field: impl Fn(GarmentVertex) -> f32,
     seam: Option<(&mut HumanAssembly, f32)>,
 ) -> (Vec<GarmentVertex>, Vec<GarmentVertex>) {
+    if poly.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
     let mut inside = Vec::with_capacity(6);
     let mut outside = Vec::with_capacity(6);
-    let mut crossings = Vec::with_capacity(2);
+    let mut crossings = Vec::new();
     for i in 0..poly.len() {
         let a = poly[i];
         let b = poly[(i + 1) % poly.len()];
@@ -202,23 +351,61 @@ fn split_values(
                 normal: a.normal.lerp(b.normal, t).normalize_or(a.normal),
                 uv: a.uv.lerp(b.uv, t),
                 skin_field: a.skin_field + (b.skin_field - a.skin_field) * t,
+                binding: a
+                    .binding
+                    .zip(b.binding)
+                    .map(|(a, b)| super::activity::binding::Binding::blend([(a, 1. - t), (b, t)])),
             };
             inside.push(v);
             outside.push(v);
-            crossings.push(v);
+            if seam.is_some() {
+                crossings.push(v);
+            }
         }
     }
     if let (Some((mesh, radius)), [a, b]) = (seam, crossings.as_slice()) {
-        mesh.part(HumanSurface::Seam).rod(
-            a.position + a.normal * 0.0012,
-            b.position + b.normal * 0.0012,
-            radius,
-        );
+        let p = a.position + a.normal * 0.0012;
+        let q = b.position + b.normal * 0.0012;
+        let seam = mesh.part(HumanSurface::Seam);
+        let start = seam.positions.len();
+        seam.rod(p, q, radius);
+        if let Some((a, b)) = a.binding.zip(b.binding) {
+            // The capped cylinder has rings only at its two endpoints.
+            let seam = &mesh.parts[&HumanSurface::Seam];
+            let part = mesh
+                .fitted_surfaces
+                .as_mut()
+                .unwrap()
+                .entry(HumanSurface::Seam)
+                .or_default();
+            debug_assert_eq!(part.len(), start);
+            part.extend(seam.positions[start..].iter().map(|v| {
+                let v = Vec3::from_array(*v);
+                Some(if v.distance_squared(p) <= v.distance_squared(q) {
+                    a
+                } else {
+                    b
+                })
+            }));
+        }
     }
     (inside, outside)
 }
 
 pub(super) fn emit(poly: &[GarmentVertex], surface: HumanSurface, mesh: &mut HumanAssembly) {
+    let mapping = mesh.skin_mapping.filter(|_| surface == HumanSurface::Skin);
+    let facial = mapping.is_some_and(|m| poly.iter().all(|v| m.facial(v.rest)));
+    emit_with_uv(poly, surface, mesh, |v| {
+        mapping.map_or(v.uv, |m| m.uv(v.rest, v.uv, facial))
+    });
+}
+
+pub(super) fn emit_with_uv(
+    poly: &[GarmentVertex],
+    surface: HumanSurface,
+    mesh: &mut HumanAssembly,
+    uv: impl Fn(&GarmentVertex) -> Vec2,
+) {
     if poly.len() < 3 {
         return;
     }
@@ -227,7 +414,7 @@ pub(super) fn emit(poly: &[GarmentVertex], surface: HumanSurface, mesh: &mut Hum
     for v in poly {
         g.positions.push(v.position.to_array());
         g.normals.push(v.normal.to_array());
-        g.uvs.push(v.uv.to_array());
+        g.uvs.push(uv(v).to_array());
     }
     for i in 1..poly.len() as u32 - 1 {
         let a = poly[0].position;
@@ -237,6 +424,19 @@ pub(super) fn emit(poly: &[GarmentVertex], surface: HumanSurface, mesh: &mut Hum
             g.indices.extend([base, base + i, base + i + 1]);
         }
     }
+    if poly[0].binding.is_some()
+        && matches!(
+            surface,
+            HumanSurface::Skin
+                | HumanSurface::Top
+                | HumanSurface::Shirt
+                | HumanSurface::Trousers
+                | HumanSurface::Socks
+                | HumanSurface::Seam
+        )
+    {
+        mesh.record_bindings(surface, base as usize, poly.iter().map(|v| v.binding));
+    }
 }
 
 #[cfg(test)]
@@ -244,12 +444,13 @@ mod tests {
     use super::super::{finishes::LayerFinishes, HumanOutfit};
     use super::*;
 
-    fn test_cut() -> GarmentCut {
+    pub(super) fn test_cut() -> GarmentCut {
         GarmentCut {
             legs: std::array::from_fn(|_| {
                 legs::LegFit::new(&[], Vec3::Y, Vec3::ZERO, &GarmentProgram::default())
             }),
             waist: 1.0,
+            lap_rise: [0.; 2],
             neck: 1.5,
             chest: 1.4,
             depth_center: 0.0,
@@ -257,8 +458,245 @@ mod tests {
             shoe_top: 0.15,
             cuffs: [(Vec3::ZERO, Vec3::X); 2],
             leg_cuffs: [(Vec3::ZERO, Vec3::NEG_Y); 2],
+            sock_tops: None,
             program: GarmentProgram::default(),
         }
+    }
+
+    #[test]
+    fn casual_necklines_have_distinct_cut_profiles_and_sample_all_three() {
+        let mut counts = [0; 3];
+        for seed in 0..512 {
+            let p = GarmentProgram::sample_for(seed, HumanOutfit::Tee);
+            let cut = |x| p.neckline(Vec3::new(x * p.neckline_width, 1.5, -0.12), 1.5, 0.);
+            let depth = cut(0.);
+            assert!((depth - p.neckline_depth).abs() < 1e-6);
+            assert_eq!(cut(1.), 0.);
+            let (slot, mid) = match p.neckline_shape.unwrap() {
+                NecklineShape::Crew => (0, 0.5625),
+                NecklineShape::Scoop => (1, 0.75),
+                NecklineShape::V => (2, 0.5),
+            };
+            assert!((cut(0.5) / depth - mid).abs() < 1e-5);
+            counts[slot] += 1;
+        }
+        assert!(
+            counts[0] > 240 && counts[1] > 65 && counts[2] > 65,
+            "{counts:?}"
+        );
+    }
+
+    #[test]
+    fn contrasting_binding_partitions_the_same_cloth_under_skinning() {
+        let mut cut = test_cut();
+        cut.program.binding_width_m = Some(0.016);
+        let triangle = [(-0.015, -0.04), (0.019, -0.04), (0.012, 0.)].map(|(x, y)| {
+            let p = Vec3::new(x, 1.4 + y, -0.12);
+            GarmentVertex {
+                rest: p,
+                position: Quat::from_rotation_x(0.4) * p,
+                normal: Vec3::NEG_Z,
+                uv: p.xy(),
+                skin_field: y,
+                binding: None,
+            }
+        });
+        let mut mesh = HumanAssembly::default();
+        cut.emit_top(&triangle, &mut mesh);
+        let a = &mesh.parts[&HumanSurface::Top];
+        let b = &mesh.parts[&HumanSurface::Shirt];
+        let area = |a: Vec3, b: Vec3, c: Vec3| (b - a).cross(c - a).length();
+        let total = [a, b]
+            .iter()
+            .flat_map(|g| {
+                g.indices.as_chunks::<3>().0.iter().map(|tri| {
+                    let [a, b, c] = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
+                    area(a, b, c)
+                })
+            })
+            .sum::<f32>();
+        assert!(
+            (total
+                - area(
+                    triangle[0].position,
+                    triangle[1].position,
+                    triangle[2].position
+                ))
+            .abs()
+                < 1e-8
+        );
+        assert_eq!(
+            a.positions
+                .iter()
+                .filter(|p| b.positions.contains(p))
+                .count(),
+            2
+        );
+        assert_eq!(a.uvs.iter().filter(|uv| b.uvs.contains(uv)).count(), 2);
+    }
+
+    #[test]
+    fn a_seated_shirt_rises_over_the_loaded_thigh_and_keeps_its_back_length() {
+        use super::super::{sample_person, HumanPoseKind};
+        let mut cut = test_cut();
+        let hem = ShirtHem {
+            front_drop_m: 0.014,
+            back_drop_m: 0.028,
+            lap_allowance_m: 0.075,
+        };
+        cut.program.hem = Some(hem);
+        let mut p = sample_person(
+            51,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        assert_eq!(hem.seated_rise(&p), [0., 0.]);
+        p.pose = HumanPoseKind::SeatedListening;
+        p.joints[14] = p.joints[13] + Vec3::NEG_Z * 0.39;
+        p.joints[18] = p.joints[17] + Vec3::NEG_Y * 0.39;
+        cut.lap_rise = hem.seated_rise(&p);
+        assert_eq!(cut.lap_rise, [0.075, 0.]);
+        let field = |x, z| cut.hem_field(Vec3::new(x, cut.waist, z));
+        assert!(field(-0.075, -0.12) < -0.035 && field(0.075, -0.12) > 0.01);
+        assert!((field(0., 0.1) - hem.back_drop_m).abs() < 1e-6);
+        assert_eq!(field(0.12, 0.), 0.);
+    }
+
+    #[test]
+    fn full_and_front_tucks_cut_the_dressed_surface_at_the_actual_waist() {
+        let mut cut = test_cut();
+        cut.program.hem = Some(ShirtHem {
+            front_drop_m: 0.030,
+            back_drop_m: 0.046,
+            lap_allowance_m: 0.,
+        });
+        let mut person = super::super::sample_person(
+            12,
+            0,
+            Vec3::ZERO,
+            0.,
+            super::super::HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        person.outfit = HumanOutfit::Tee;
+        let (waist, z) = (cut.waist, cut.depth_center);
+        let front = Vec3::new(0., waist + 0.02, z - 0.10);
+        let back = front.with_z(z + 0.10);
+        let tilt = Quat::from_rotation_x(0.45);
+        for offset in [None, Some(0.019)] {
+            cut.program.tuck = Some(ShirtTuck {
+                rise_m: 0.065,
+                front_offset_m: offset,
+            });
+            assert_eq!(
+                cut.surface(&person, front, "spine01"),
+                HumanSurface::Trousers
+            );
+            assert_eq!(
+                cut.surface(&person, back, "spine01"),
+                if offset.is_some() {
+                    HumanSurface::Top
+                } else {
+                    HumanSurface::Trousers
+                }
+            );
+            assert!((cut.front_hem() - (waist + 0.065)).abs() < 1e-6);
+            let triangle = [(-0.018, 0.020), (0.018, 0.020), (0., 0.095)].map(|(x, y)| {
+                let p = Vec3::new(x, waist + y, front.z);
+                GarmentVertex {
+                    rest: p,
+                    position: tilt * p,
+                    normal: tilt * Vec3::NEG_Z,
+                    uv: p.xy(),
+                    skin_field: cut.skin_field(p, "spine01"),
+                    binding: None,
+                }
+            });
+            let mut mesh = HumanAssembly::default();
+            cut.append(&person, "spine01", triangle, &mut mesh);
+            let top = &mesh.parts[&HumanSurface::Top];
+            let trousers = &mesh.parts[&HumanSurface::Trousers];
+            assert_eq!(
+                top.positions
+                    .iter()
+                    .filter(|p| trousers.positions.contains(p))
+                    .count(),
+                2
+            );
+            let area = |a: Vec3, b: Vec3, c: Vec3| (b - a).cross(c - a).length();
+            let sum: f32 = [top, trousers]
+                .into_iter()
+                .flat_map(|g| {
+                    g.indices.as_chunks::<3>().0.iter().map(|t| {
+                        let [a, b, c] = t.map(|i| Vec3::from_array(g.positions[i as usize]));
+                        area(a, b, c)
+                    })
+                })
+                .sum();
+            let [a, b, c] = triangle.map(|v| v.position);
+            assert!((sum - area(a, b, c)).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn shirt_tails_join_at_the_sides_and_share_the_cut_across_both_triangles() {
+        let mut cut = test_cut();
+        cut.program.hem = Some(ShirtHem {
+            front_drop_m: 0.035,
+            back_drop_m: 0.06,
+            lap_allowance_m: 0.,
+        });
+        let at = |x, y, z| Vec3::new(x, cut.waist + y, z);
+        assert!(cut.hem_field(at(0., -0.035, -0.1)).abs() < 1e-6);
+        assert!(cut.hem_field(at(0., -0.060, 0.1)).abs() < 1e-6);
+        assert_eq!(cut.hem_field(at(0.15, 0., 0.)), 0.);
+        let mut person = super::super::sample_person(
+            0,
+            0,
+            Vec3::ZERO,
+            0.,
+            super::super::HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        person.outfit = HumanOutfit::Tee;
+        let vertex = |p| GarmentVertex {
+            rest: p,
+            position: p,
+            normal: Vec3::NEG_Z,
+            uv: Vec2::ZERO,
+            skin_field: -1.,
+            binding: None,
+        };
+        let [a, b, c, d] = [
+            at(-0.06, -0.09, -0.10),
+            at(-0.06, 0.03, -0.10),
+            at(0.06, 0.03, -0.10),
+            at(0.06, -0.09, -0.10),
+        ]
+        .map(vertex);
+        let mut assembly = HumanAssembly::default();
+        for tri in [[a, b, c], [a, c, d]] {
+            cut.append(&person, "spine01", tri, &mut assembly);
+        }
+        let top = &assembly.parts[&HumanSurface::Top];
+        let leg = &assembly.parts[&HumanSurface::Trousers];
+        let mut seam: Vec<_> = top
+            .positions
+            .iter()
+            .filter(|p| leg.positions.contains(p))
+            .collect();
+        seam.sort_by(|p, q| p[0].total_cmp(&q[0]));
+        seam.dedup();
+        assert_eq!(seam.len(), 3);
+        assert!(seam
+            .iter()
+            .all(|p| p[1] < cut.waist - 0.02 && p[1] > cut.waist - 0.036));
     }
 
     #[test]
@@ -317,6 +755,7 @@ mod tests {
                     normal: Vec3::Z,
                     uv: p.truncate(),
                     skin_field: cut.skin_field(p, &bone),
+                    binding: None,
                 });
                 let mut mesh = HumanAssembly::default();
                 cut.append(&h, &bone, tri, &mut mesh);
@@ -346,6 +785,7 @@ mod tests {
                 legs::LegFit::new(&[], Vec3::Y, Vec3::ZERO, &GarmentProgram::default())
             }),
             waist: 1.0,
+            lap_rise: [0.; 2],
             neck: 1.5,
             chest: 1.4,
             depth_center: 0.,
@@ -356,6 +796,7 @@ mod tests {
                 (Vec3::new(0.45, 1.2, 0.), Vec3::X),
             ],
             leg_cuffs: [(Vec3::ZERO, Vec3::NEG_Y); 2],
+            sock_tops: None,
             program: GarmentProgram::default(),
         };
         let triangle = [
@@ -369,6 +810,7 @@ mod tests {
             normal: Vec3::Z,
             uv: p.truncate(),
             skin_field: cut.skin_field(p, "upperarm01.R"),
+            binding: None,
         });
         let mut expected = HumanAssembly::default();
         cut.append(&h, "upperarm01.R", triangle, &mut expected);
@@ -396,6 +838,7 @@ mod tests {
             normal: Vec3::Z,
             uv: Vec2::new(x, y),
             skin_field: 0.0,
+            binding: None,
         };
         let vertices = [v(0.0, 0.0), v(1.0, 0.0), v(1.0, 1.0), v(0.0, 1.0)];
         let mut boundary = Vec::new();

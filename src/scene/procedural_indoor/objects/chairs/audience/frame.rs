@@ -3,17 +3,18 @@ use super::*;
 
 pub(super) fn build(a: &mut Assembly, p: &TeachingSeat) {
     let s = p.frame_stock;
+    let lift = p.seat_height_metres - UPRIGHT_SEAT_HEIGHT;
     let z = p.hinge.z;
     let x = p.seat_width * 0.5 + 0.022;
     let y = p.hinge.y;
-    let beam_y = if p.tablet.is_some() {
+    let beam_y = if !p.floor_mounted {
         y - p.pad * 0.5
     } else {
         y * 0.53
     };
     for side in [-1., 1.] {
         let post = Vec3::new(side * x, y, z);
-        if p.tablet.is_none() {
+        if p.floor_mounted {
             let foot = post.with_y(0.008);
             a.box_part(s, "chair", foot, Vec3::new(0.067, 0.016, 0.170), 0.006);
             for offset in [-0.061, 0.061] {
@@ -63,29 +64,42 @@ pub(super) fn build(a: &mut Assembly, p: &TeachingSeat) {
         }
         // Outside the seat sweep until the stay is behind the back, where its
         // two ends are captured by the upright and the moulded back insert.
-        let (root, bend_z, end) = if p.tablet.is_some() {
+        let (root, bend_z, end) = if p.rear_stay_plates {
             let (plate, size, end) = p.back.stay_plate(side);
             a.part(s, "chair").cuboid(size, 0.003, plate);
-            (post.with_y(beam_y), end.z + 0.004, end)
+            (
+                if p.floor_mounted {
+                    post
+                } else {
+                    post.with_y(beam_y)
+                },
+                end.z + 0.004,
+                end,
+            )
         } else {
             (post, p.back.z + 0.012, p.back.mount(side))
         };
-        a.part(s, "chair")
-            .tube(&[root, Vec3::new(side * x, 0.491, bend_z), end], 0.012, 10);
+        a.part(s, "chair").tube(
+            &[root, Vec3::new(side * x, 0.491 + lift, bend_z), end],
+            0.012,
+            10,
+        );
     }
     a.part(s, "chair")
         .rod(Vec3::new(-x, beam_y, z), Vec3::new(x, beam_y, z), 0.014);
-    if let Some(t) = p.tablet {
-        let side = t.side();
+    let front = -p.seat_depth * 0.28;
+    if !p.floor_mounted {
         // The forward cross-tube bears against the underside of the seat.
-        let front = -p.seat_depth * 0.28;
         a.part(s, "chair").rod(
             Vec3::new(-x, beam_y, front),
             Vec3::new(x, beam_y, front),
             0.014,
         );
+    }
+    if let Some(t) = p.tablet {
+        let side = t.side();
         let (plate, size) = t.mounting_plate();
-        let bend = Vec3::new(side * x, 0.49, plate.translation.z + 0.025);
+        let bend = Vec3::new(side * x, 0.49 + lift, plate.translation.z + 0.025);
         a.part(s, "chair").tube(
             &[Vec3::new(side * x, beam_y, front), bend, plate.translation],
             0.013,

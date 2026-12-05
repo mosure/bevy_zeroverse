@@ -7,11 +7,17 @@ mod frontage_layout;
 mod frontages;
 mod ground;
 mod midground;
+mod patio;
 mod pergola;
+mod planting;
 mod plinth;
 mod program;
 #[cfg(test)]
 mod qualification;
+mod seating;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sky_tests;
+mod trees;
 use program::{Building, District};
 mod streets;
 
@@ -131,28 +137,30 @@ struct WindowView {
 
 fn window_openings(scene: &IndoorManifest) -> Vec<WindowView> {
     let mut windows = Vec::new();
-    let mut collect = |tf: Transform, facade: &super::facade::Facade| {
+    let mut collect = |tf: Transform, min: Vec2, max: Vec2| {
         let normal = (tf.rotation * Vec3::NEG_Z).xz();
-        for opening in &facade.openings {
-            let x = (opening.min.x + opening.max.x) * 0.5;
-            windows.push(WindowView {
-                center: tf.transform_point(Vec3::new(x, 0., 0.)).xz(),
-                normal,
-                width: opening.max.x - opening.min.x,
-                sill: opening.min.y,
-                head: opening.max.y,
-            });
-        }
+        let x = (min.x + max.x) * 0.5;
+        windows.push(WindowView {
+            center: tf.transform_point(Vec3::new(x, 0., 0.)).xz(),
+            normal,
+            width: max.x - min.x,
+            sill: min.y,
+            head: max.y,
+        });
     };
     if let Some(e) = &scene.envelope {
         for wall in &e.walls {
-            if let Some(f) = &wall.facade {
-                collect(e.wall_transform(wall.edge), f);
+            let tf = e.wall_transform(wall.edge);
+            for (min, max) in wall.aperture_bounds() {
+                collect(tf, min, max);
             }
         }
     } else if let Some(exterior) = &scene.exterior {
         for f in &exterior.facades {
-            collect(f.side.transform(scene.room_size), f);
+            let tf = f.side.transform(scene.room_size);
+            for o in &f.openings {
+                collect(tf, o.min, o.max);
+            }
         }
     }
     if let Some(w) = scene
@@ -161,7 +169,10 @@ fn window_openings(scene: &IndoorManifest) -> Vec<WindowView> {
         .and_then(|p| p.windows.as_ref())
     {
         if let Some((a, b)) = w.endpoints(scene) {
-            collect(super::super::envelope::polygon::wall_frame(a, b), &w.facade);
+            let tf = super::super::envelope::polygon::wall_frame(a, b);
+            for o in &w.facade.openings {
+                collect(tf, o.min, o.max);
+            }
         }
     }
     windows
@@ -306,61 +317,13 @@ fn box_at(
     );
 }
 fn garden_plants(scene: &IndoorManifest, p: &Parcel) -> Vec<IndoorObject> {
-    let Some(template) = scene.objects.first() else {
-        return Vec::new();
-    };
-    let mut rng = stream(p.seed, 2);
-    let count: i32 = if p.kind == 3 {
-        2
-    } else {
-        rng.random_range(1..=4)
-    };
-    let pergola_plant_height = (p.kind == 3).then(|| pergola::Program::sample(p).headroom() - 0.12);
-    let mut plants = Vec::with_capacity(count as usize);
-    for i in 0..count {
-        let mut plant: IndoorObject = template.clone();
-        plant.kind = ObjectKind::Plant;
-        plant.seed = rng.random();
-        plant.size = Vec3::new(
-            p.size.x * 0.26,
-            rng.random_range(1.0..pergola_plant_height.unwrap_or(3.4)),
-            p.size.y * 0.40,
-        );
-        plant.variant = plants::sample_species(plant.size, &mut rng);
-        if p.kind != 3 {
-            let width = (p.size.x / count as f32 * rng.random_range(0.70..0.95))
-                .min(p.size.y * if p.kind == 2 { 0.40 } else { 0.70 });
-            plant.size = Vec3::new(width, rng.random_range(1.1..4.5), width);
-            // Temperate branching trees/shrubs and bamboo, instead of a row of
-            // identical tropical indoor pots. Each keeps the existing leaf mesh.
-            plant.variant = [6, 10, 13][rng.random_range(0..3)];
-            if plant.size.y / width > 5.5 {
-                plant.variant = 10;
-            }
-        }
-        plant.position = Vec3::new(p.center.x, 0.03, p.center.y)
-            + Quat::from_rotation_y(p.yaw)
-                * Vec3::X
-                * ((i as f32 - (count - 1) as f32 * 0.5) * p.size.x * 0.30);
-        if p.kind != 3 {
-            let x = (i as f32 + rng.random_range(0.25..0.75)) / count as f32 - 0.5;
-            let z = if p.kind == 2 {
-                rng.random_range(-0.22..-0.12)
-            } else {
-                rng.random_range(-0.15..0.05)
-            };
-            plant.position = Vec3::new(p.center.x, 0.025, p.center.y)
-                + Quat::from_rotation_y(p.yaw) * Vec3::new(x * p.size.x * 0.8, 0., z * p.size.y);
-        }
-        plant.yaw = p.yaw
-            + if p.kind == 3 {
-                0.
-            } else {
-                rng.random_range(-std::f32::consts::PI..std::f32::consts::PI)
-            };
-        plants.push(plant);
+    if scene.generator_version < plants::LANDSCAPE_VERSION {
+        return scene
+            .objects
+            .first()
+            .map_or_else(Vec::new, |template| planting::historical(p, template));
     }
-    plants
+    planting::sample(scene.seed, p)
 }
 
 /// Potted exterior vegetation for callers building a palette without a list of mesh parts.
@@ -372,12 +335,46 @@ pub(crate) fn pergola_plants(scene: &IndoorManifest) -> impl Iterator<Item = Ind
         .flat_map(move |p| garden_plants(scene, &p))
 }
 
-fn garden(a: &mut Assembly, p: &Parcel, vegetation: &[IndoorObject], version: u32) {
-    for plant in vegetation {
+fn garden_stock(
+    scene: &IndoorManifest,
+    p: &Parcel,
+    tree_site: bool,
+) -> (Vec<IndoorObject>, Option<trees::Tree>) {
+    let mut plants = garden_plants(scene, p);
+    let tree = if tree_site {
+        trees::Tree::fit(scene, p, &mut plants)
+    } else {
+        None
+    };
+    (plants, tree)
+}
+
+fn garden(
+    a: &mut Assembly,
+    p: &Parcel,
+    vegetation: &[IndoorObject],
+    version: u32,
+    tree: Option<&trees::Tree>,
+) {
+    for (i, plant) in vegetation.iter().enumerate() {
+        if let Some(tree) = tree.filter(|t| t.stem == i) {
+            // Paved patios sink their soil below the deck after placing plants.
+            let mut canopy = tree.canopy;
+            canopy.root = plant.position;
+            canopy.build(a);
+            continue;
+        }
         let tf = plant.transform();
         let mut parts = Assembly::default();
         let rooted = if p.kind != 3 {
             plants::build_in_ground(&mut parts, plant, version);
+            if version >= plants::LANDSCAPE_VERSION {
+                for ((surface, _), g) in parts.parts {
+                    a.part(surface, "plant")
+                        .append_rigid(&g, tf.rotation, tf.translation);
+                }
+                continue;
+            }
             parts.parts.retain(|(s, _), _| {
                 matches!(
                     s,
@@ -428,9 +425,10 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
     ground::grade(a, scene, &windows, &district);
     let sides = frontages::viewed_sides(&sites, &windows);
     for row in &rows {
-        buildings::terrace::build(a, row);
+        buildings::terrace::build(a, row, scene.generator_version);
     }
     let mut entrances = Vec::new();
+    let tree_sites = trees::sites(scene, &sites);
     for (index, (p, side)) in sites.iter().zip(sides).enumerate() {
         if p.kind == 0 {
             if let Some(entry) = buildings::build(
@@ -443,9 +441,20 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
             }
             continue;
         }
-        let mut vegetation = garden_plants(scene, p);
-        if scene.generator_version >= ground::FIRST_VERSION && matches!(p.kind, 2 | 3) {
-            ground::patio(a, p, &mut vegetation);
+        let p = &seating::patio_frame(p, scene.generator_version);
+        let dining = patio::Dining::fit(p, scene.generator_version);
+        let (mut vegetation, tree) = if dining.is_some() {
+            (Vec::new(), None)
+        } else {
+            garden_stock(scene, p, tree_sites.contains(&index))
+        };
+        let bed = if scene.generator_version >= ground::FIRST_VERSION && matches!(p.kind, 2 | 3) {
+            ground::patio(a, p, &mut vegetation, scene.generator_version)
+        } else if scene.generator_version >= super::super::materials::exterior::ground::VERSION
+            && p.kind == 1
+        {
+            ground::planting_bed::build(a, p, &vegetation);
+            None
         } else {
             box_at(
                 a,
@@ -460,55 +469,18 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
                 Vec3::new(p.size.x, 0.11, p.size.y),
                 0.012,
             );
-        }
-        garden(a, p, &vegetation, scene.generator_version);
-        if p.kind == 2 {
-            // Courtyard bench, backrest and two legs, kept inside its parcel.
-            for z in [-0.22, 0., 0.22] {
-                box_at(
-                    a,
-                    p,
-                    Surface::Wood,
-                    "chair",
-                    Vec3::new(0., 0.47, p.size.y * 0.32 + z * 0.35),
-                    Vec3::new(p.size.x * 0.72, 0.045, 0.064),
-                    0.004,
-                );
-            }
-            let supports = (p.size.x * 0.60 / 1.6).ceil().max(1.) as usize;
-            for i in 0..=supports {
-                let x = (i as f32 / supports as f32 - 0.5) * 0.60;
-                box_at(
-                    a,
-                    p,
-                    Surface::Metal,
-                    "chair",
-                    Vec3::new(p.size.x * x, 0.25, p.size.y * 0.32),
-                    Vec3::new(0.055, 0.44, 0.32),
-                    0.006,
-                );
-            }
-            box_at(
-                a,
-                p,
-                Surface::Wood,
-                "chair",
-                Vec3::new(0., 0.76, p.size.y * 0.32 + 0.12),
-                Vec3::new(p.size.x * 0.72, 0.27, 0.055),
-                0.005,
-            );
-            let supports = (p.size.x * 0.60 / 1.6).ceil().max(1.) as usize;
-            for i in 0..=supports {
-                let x = (i as f32 / supports as f32 - 0.5) * 0.60;
-                box_at(
-                    a,
-                    p,
-                    Surface::Metal,
-                    "chair",
-                    Vec3::new(p.size.x * x, 0.60, p.size.y * 0.32 + 0.12),
-                    Vec3::new(0.045, 0.60, 0.045),
-                    0.004,
-                );
+            None
+        };
+        garden(a, p, &vegetation, scene.generator_version, tree.as_ref());
+        if let Some(dining) = dining {
+            dining.build(a, p, scene.generator_version);
+        } else if p.kind == 2 {
+            if scene.generator_version >= seating::FIRST_VERSION {
+                for seat in seating::plan(p, bed, &vegetation).into_iter().flatten() {
+                    seat.build(a, scene.generator_version);
+                }
+            } else {
+                seating::legacy(a, p);
             }
         } else if p.kind == 3 {
             pergola::build(a, p);
@@ -585,10 +557,11 @@ mod tests {
                             || v.z < -h.y - 0.3
                             || v.z > h.y + scene.adjoining_space().max_depth() + 0.3
                             || (label.split('#').next() == Some("floor")
-                                && scene.adjoining_space().recess(scene.room_size).is_some_and(
-                                    |(lo, hi)| v.xz().cmpge(lo - Vec2::splat(0.001)).all()
-                                        && v.xz().cmple(hi + Vec2::splat(0.001)).all()
-                                )),
+                                && scene
+                                    .adjoining_space()
+                                    .recesses(scene.room_size)
+                                    .any(|(lo, hi)| v.xz().cmpge(lo - Vec2::splat(0.001)).all()
+                                        && v.xz().cmple(hi + Vec2::splat(0.001)).all())),
                         "seed {seed}: exterior enters room at {v}"
                     );
                 }

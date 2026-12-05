@@ -120,6 +120,9 @@ fn audit(job: &Job, args: &Args) -> Result<Value> {
         "room_services": manifest.objects.iter().filter(|o| matches!(o.kind,
             bevy_zeroverse::scene::procedural_indoor::layout::ObjectKind::FireAlarm
             | bevy_zeroverse::scene::procedural_indoor::layout::ObjectKind::FireDetector
+            | bevy_zeroverse::scene::procedural_indoor::layout::ObjectKind::SecurityCamera
+            | bevy_zeroverse::scene::procedural_indoor::layout::ObjectKind::WirelessAccessPoint
+            | bevy_zeroverse::scene::procedural_indoor::layout::ObjectKind::CeilingMicrophoneArray
             | bevy_zeroverse::scene::procedural_indoor::layout::ObjectKind::FirePullStation
             | bevy_zeroverse::scene::procedural_indoor::layout::ObjectKind::StringLights))
             .map(|o| json!({"id":o.id,"kind":o.kind,"seed":o.seed,"size":o.size,

@@ -374,6 +374,10 @@ fn render_visibility(
     mut context: RenderContext,
     cameras: Query<&GroundTruthCamera>,
 ) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::sample::render_settling::defer_camera_render(world) {
+        return;
+    }
     let Some(atlas) = world.resource::<Prepared>().0.as_ref() else {
         return;
     };

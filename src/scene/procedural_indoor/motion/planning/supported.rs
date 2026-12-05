@@ -1,0 +1,255 @@
+use super::super::super::humans::{
+    activity::{Clip, SupportedAction},
+    exercise::ExerciseSupport,
+};
+use super::*;
+
+pub(super) struct Rider {
+    pub index: usize,
+    pub chair: usize,
+    pub chair_local: Bounds,
+    pub can_swivel: bool,
+}
+
+/// Admit moving skin in the person's fitted frame. Every influenced vertex
+/// stays inside its group's clip envelope for all interpolated timesteps.
+pub(super) fn admit(
+    scene: &mut IndoorManifest,
+    g: &mut SceneGeometry,
+    tree: &mut Tree,
+    cameras: &[Bounds],
+    people: &mut [Bounds],
+) -> Vec<Rider> {
+    let mut riders = Vec::new();
+    for mut a in std::mem::take(&mut scene.supported_activities) {
+        let Some(i) = scene.humans.iter().position(|h| h.id == a.actor_id) else {
+            continue;
+        };
+        let h = &scene.humans[i];
+        if !a.fits_actor(h)
+            || a.support_id >= scene.objects.len()
+            || scene
+                .supported_activities
+                .iter()
+                .any(|other| other.actor_id == h.id)
+        {
+            continue;
+        }
+        let body = &g.humans[i];
+        let Some(skin) = &body.activity_skin else {
+            continue;
+        };
+        if !super::super::super::humans::activity::fit_pedals(&mut a, h, &body.local_joints) {
+            continue;
+        }
+        let tf = h.transform();
+        // Respect the authored hand contacts even if only the head can move.
+        let mut allowed = None;
+        // A blocked cardio user can keep the fitted pedal/stride without upper-body
+        // movement. Seated retries shorten at least one gesture from arm to wrist to still.
+        // Recheck all remaining weighted skin, including shoulder seams.
+        for _ in 0..5 {
+            let clip = Clip::new(&a, h, body);
+            let (full, moved) = skin.envelopes(&clip);
+            let ignore = if h.exercise_support().is_some() {
+                std::slice::from_ref(&a.support_id)
+            } else {
+                &[]
+            };
+            let mut blocked = [false; 2];
+            let mut has_motion = false;
+            for (bone, local) in moved
+                .into_iter()
+                .enumerate()
+                .filter(|(_, b)| b.0.is_finite())
+            {
+                has_motion = true;
+                let shape = Sweep {
+                    frame: tf,
+                    local,
+                    shape: SweepShape::Box,
+                };
+                let bb = shape.world();
+                if cameras.iter().any(|&b| overlaps(b, bb))
+                    || people
+                        .iter()
+                        .enumerate()
+                        .any(|(idx, &b)| idx != i && overlaps(b, bb))
+                    || tree.hits_context(
+                        shape,
+                        bb,
+                        None,
+                        &[],
+                        None,
+                        Some(h.position.y),
+                        None,
+                        ignore,
+                    )
+                {
+                    if matches!(a.action, SupportedAction::Seated { .. }) && (5..13).contains(&bone)
+                    {
+                        blocked[(bone - 5) / 4] = true;
+                    } else {
+                        blocked = [true; 2];
+                        break;
+                    }
+                }
+            }
+            if !has_motion {
+                break;
+            }
+            if blocked == [false; 2] {
+                allowed = Some((full, clip));
+                break;
+            }
+            if a.cardio_form.take().is_some() {
+                continue;
+            }
+            let SupportedAction::Seated { hands } = a.action else {
+                break;
+            };
+            let remaining = std::array::from_fn(|i| {
+                if blocked[i] {
+                    hands[i].smaller()
+                } else {
+                    hands[i]
+                }
+            });
+            if remaining == hands {
+                break;
+            }
+            a.action = SupportedAction::Seated { hands: remaining };
+        }
+        let Some((full, clip)) = allowed else {
+            continue;
+        };
+        let mut bb = transformed(full, tf);
+        if matches!(a.action, SupportedAction::Pedal { .. }) {
+            use super::super::super::objects::public::cardio;
+            let o = &scene.objects[a.support_id];
+            let cardio::Equipment::Cycle(fit) = cardio::parameters(o) else {
+                continue;
+            };
+            let equipment = o.transform();
+            let drive = fit.moving_bounds(o.size);
+            if drive.iter().any(|&local| {
+                let shape = Sweep {
+                    local,
+                    frame: equipment,
+                    shape: SweepShape::Box,
+                };
+                let b = shape.world();
+                cameras.iter().any(|&c| overlaps(c, b))
+                    || people
+                        .iter()
+                        .enumerate()
+                        .any(|(idx, &other)| idx != i && overlaps(other, b))
+                    || tree.hits_context(
+                        shape,
+                        b,
+                        None,
+                        &[],
+                        None,
+                        Some(o.position.y),
+                        None,
+                        &[o.id],
+                    )
+            }) {
+                continue;
+            }
+            bb = drive
+                .into_iter()
+                .fold(bb, |b, v| union(b, transformed(v, equipment)));
+        }
+        if let Some(ExerciseSupport::Treadmill { usable_m, .. }) = h.exercise_support() {
+            // Feet and their swing clearance must fit between stationary deck rails.
+            let scale = h.stature / 1.75;
+            // Reversal in the airborne phase overshoots each contact by at
+            // most 4.44% of the step length (extrema of the cubic swing).
+            let swing_margin = 0.045 * (body.local_joints[15].z - body.local_joints[19].z).abs();
+            if [15, 19].iter().any(|&k| {
+                let foot = body.local_joints[k];
+                foot.x.abs() + 0.083 * scale >= usable_m.x * 0.5
+                    || foot.z.abs() + swing_margin + 0.26 * scale >= usable_m.y * 0.5
+            }) {
+                continue;
+            }
+        }
+        if h.chair == Some(a.support_id)
+            && h.waiting_seat().is_none()
+            && h.worktop_contact.is_none()
+        {
+            let o = &scene.objects[a.support_id];
+            if o.kind == super::super::super::layout::ObjectKind::Chair
+                && super::super::super::objects::chairs::parameters_at(o, scene.generator_version)
+                    .casters
+            {
+                let rel =
+                    Transform::from_matrix(o.transform().to_matrix().inverse() * tf.to_matrix());
+                riders.push(Rider {
+                    index: i,
+                    chair: o.id,
+                    chair_local: transformed(full, rel),
+                    can_swivel: swivel_clear(&g.objects[o.id], body, rel),
+                });
+            }
+        }
+        g.humans[i].fast_clip = Some(clip);
+        a.swept_bounds = Some(bb);
+        people[i] = union(people[i], bb);
+        scene.supported_activities.push(a);
+    }
+    riders
+}
+
+/// A caster base translates with the seat but does not yaw with the pan.
+/// Bound its radial reach in horizontal slices. If a shin or shoe enters the
+/// possible spindle sweep, keep the authored relative pose during rolling.
+fn swivel_clear(
+    chair: &Assembly,
+    body: &super::super::super::humans::HumanAssembly,
+    rel: Transform,
+) -> bool {
+    let Some(base) = chair.joints.get(1) else {
+        return false;
+    };
+    let mut radii = [0.0_f32; 12];
+    let height = base
+        .parts
+        .iter()
+        .flat_map(|key| &chair.parts[key].positions)
+        .map(|p| p[1])
+        .fold(0.0_f32, f32::max)
+        + 0.002;
+    let scale = radii.len() as f32 / height;
+    let layer = |y: f32| (y.max(0.) * scale) as usize;
+    for key in &base.parts {
+        let g = &chair.parts[key];
+        for tri in g.indices.as_chunks::<3>().0 {
+            let p = tri.map(|v| Vec3::from(g.positions[v as usize]));
+            let (lo, hi) = bounds(p.into_iter());
+            let high = layer(hi.y).min(radii.len() - 1);
+            let low = layer(lo.y).min(high);
+            let r = p.into_iter().map(|p| p.xz().length()).fold(0., f32::max) + 0.002;
+            for slot in &mut radii[low..=high] {
+                *slot = slot.max(r);
+            }
+        }
+    }
+    for g in body.parts.values() {
+        for tri in g.indices.as_chunks::<3>().0 {
+            let p = tri.map(|v| rel.transform_point(Vec3::from(g.positions[v as usize])));
+            let (lo, hi) = bounds(p.into_iter());
+            let low = layer(lo.y);
+            if low >= radii.len() {
+                continue;
+            }
+            let high = layer(hi.y).min(radii.len() - 1);
+            let closest = Vec2::ZERO.clamp(lo.xz(), hi.xz()).length();
+            if radii[low..=high].iter().any(|&r| r > 0. && closest <= r) {
+                return false;
+            }
+        }
+    }
+    true
+}

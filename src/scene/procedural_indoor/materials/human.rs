@@ -2,8 +2,39 @@
 use super::*;
 use crate::scene::procedural_indoor::preparation::AssetStore;
 mod coiled;
+pub(super) mod complexion;
 pub(super) mod eyes;
-pub(super) use coiled::material as coiled_hair;
+pub(super) mod mouth;
+mod scalp;
+pub(super) mod stubble;
+pub(super) use coiled::templates as coiled_templates;
+
+/// Optical charts are owned by the room and keyed by wearer, including when
+/// two instances have the same actor seed but different saved appearances.
+pub(crate) struct PortraitMaps {
+    pub(crate) stubble: std::collections::BTreeMap<usize, Handle<Image>>,
+    pub(crate) complexions: std::collections::BTreeMap<usize, complexion::SkinMaps>,
+    pub(crate) mouths: std::collections::BTreeMap<usize, mouth::MouthMaps>,
+    pub(crate) skin_film: Option<Handle<Image>>,
+    pub(crate) eyes: std::collections::BTreeMap<usize, Handle<Image>>,
+    pub(crate) scalps: std::collections::BTreeMap<usize, Handle<Image>>,
+}
+
+impl PortraitMaps {
+    pub(super) fn install(
+        scene: &IndoorManifest,
+        images: &mut impl AssetStore<Image>,
+    ) -> Box<Self> {
+        Box::new(Self {
+            stubble: stubble::install(scene, images),
+            complexions: complexion::install(scene, images),
+            mouths: mouth::install(scene, images),
+            skin_film: complexion::shared_film(scene, images),
+            eyes: eyes::install(scene, images),
+            scalps: scalp::install(scene, images),
+        })
+    }
+}
 
 /// One neutral loop-knit atlas shared by the room's jersey/knit garments.
 pub(super) fn knit(

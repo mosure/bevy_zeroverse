@@ -26,6 +26,7 @@ pub(super) fn cabinet(
     o: &IndoorObject,
     d: CheckoutStation,
     cuts: &mut TimberCuts,
+    version: u32,
 ) {
     let s = o.size;
     let [(cx, core), (wx, work)] = d.bays(s.x);
@@ -81,13 +82,23 @@ pub(super) fn cabinet(
         2
     };
     let pitch = height / rows as f32;
+    let till = till::CashDrawer::sample(o, d, version);
     for i in 0..rows {
-        let y = bottom + (i as f32 + 0.5) * pitch;
+        let row_bottom = bottom + i as f32 * pitch;
+        let mut row_height = pitch;
+        let mut y = bottom + (i as f32 + 0.5) * pitch;
+        if i == rows - 1 {
+            if let Some(till) = till {
+                till.install(a, o, d.cabinet);
+                row_height = till.front.y - till.height * 0.5 - row_bottom;
+                y = row_bottom + row_height * 0.5;
+            }
+        }
         a.board(
             cuts,
             panel,
             Vec3::new(cx - cx.signum() * 0.008, y, face_z),
-            Vec3::new(core - 0.059, pitch - 0.008, 0.020),
+            Vec3::new(core - 0.059, row_height - 0.008, 0.020),
             0.002,
             GrainAxis::X,
         );
@@ -95,7 +106,7 @@ pub(super) fn cabinet(
             a,
             Surface::Metal,
             COUNTER,
-            Vec3::new(cx, y + pitch * 0.27, face_z - 0.016),
+            Vec3::new(cx, y + row_height * 0.27, face_z - 0.016),
             Vec3::new((core * 0.34).min(0.151), 0.012, 0.012),
         );
     }

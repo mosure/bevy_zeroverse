@@ -407,14 +407,11 @@ mod bay_tests {
 
     #[test]
     fn archived_dense_lecture_hall_replays_its_installed_mounts() {
-        let mut hall = IndoorManifest::generate_with_humans(
-            75155,
-            super::super::super::layout::IndoorLayout::Mixed,
-            0.65,
-            0,
-            0.25,
-        )
-        .unwrap();
+        let mut hall = IndoorManifest::initial_mixed_fixture(75155, 0.65, 0, 0.25).unwrap();
+        assert_eq!(
+            hall.layout,
+            super::super::super::layout::IndoorLayout::LectureHall
+        );
         let current = positions(&hall);
         assert_eq!(current, positions(&hall));
         let current_primary = super::super::primary_fixture_count(&hall, &current);

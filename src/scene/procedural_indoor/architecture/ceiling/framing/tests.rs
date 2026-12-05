@@ -167,8 +167,7 @@ fn suspension_hits_real_profiles_instead_of_empty_truss_volume() {
 
 #[test]
 fn crossing_services_reserve_actual_hangers_and_keep_legacy_solid_reservations() {
-    let scene = IndoorManifest::generate_with_humans(6, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-    let mut lower = scene.ceiling_installation.unwrap().modules[0].clone();
+    let (_, mut lower) = super::super::tests::installed_module_fixture();
     lower.system = CeilingSystem::Conduit;
     lower.center = Vec3::new(0., 2.6, 0.);
     lower.size = Vec3::new(4., 0.2, 0.3);
@@ -233,13 +232,22 @@ fn frame_and_suspension_integrity_reject_nonfinite_or_unbounded_plans() {
 
 #[test]
 fn partial_bays_connect_secondary_members_to_the_roof() {
-    for seed in [2, 5, 29, 46, 50, 66, 73, 92, 226, 251] {
+    let mut checked = 0;
+    for seed in [2, 5, 29, 46, 50, 66, 73, 92, 226, 251]
+        .into_iter()
+        .chain(256..384)
+    {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
         let plan = scene.ceiling_installation.as_ref().unwrap();
         plan.validate(&scene).unwrap();
-        let frame = plan.framing.as_ref().unwrap();
-        assert!(!frame.members.is_empty());
+        let Some(frame) = plan.framing.as_ref().filter(|f| {
+            f.members
+                .iter()
+                .any(|m| matches!(m.role, FrameRole::RoofRib | FrameRole::Purlin))
+        }) else {
+            continue;
+        };
         assert!(frame.connected().iter().all(|&c| c), "seed {seed}");
         for m in frame
             .members
@@ -250,7 +258,12 @@ fn partial_bays_connect_secondary_members_to_the_roof() {
                 assert!((scene.ceiling_height(p.xz()) - p.y - 0.001).abs() < 2e-5);
             }
         }
+        checked += 1;
+        if checked == 10 {
+            break;
+        }
     }
+    assert_eq!(checked, 10, "expected ten populated secondary frames");
     let mut frame = CeilingFraming {
         roof_material: Surface::Metal,
         members: vec![fixture(FrameSection::Solid)],

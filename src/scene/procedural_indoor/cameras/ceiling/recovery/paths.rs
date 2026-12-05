@@ -115,7 +115,7 @@ pub(super) fn reuse(
             let mut camera = source.clone();
             scene
                 .camera_settings
-                .bind_room_roll(scene.seed, index, &mut camera);
+                .bind_room_slot(scene.seed, index, &mut camera);
             camera.fisheye = prototype.lens;
             camera.fov_degrees = prototype.fov_degrees;
             if pools[index].iter().any(|c| c.camera == camera) {
@@ -219,7 +219,7 @@ pub(super) fn resample_intrinsics(
             let mut camera = sources[rng.random_range(0..sources.len())].clone();
             scene
                 .camera_settings
-                .bind_room_roll(scene.seed, index, &mut camera);
+                .bind_room_slot(scene.seed, index, &mut camera);
             camera.fisheye = None;
             camera.fov_degrees = pdf.sample(&mut rng);
             scene.camera_diagnostics.recovery_intrinsic_draws += 1;
@@ -291,7 +291,7 @@ pub(super) fn acceptable(
         && scene
             .camera_settings
             .accepts_motion(scene.seed, index, camera)
-        && scene.camera_curve_clear(camera)
+        && coverage.clearance.curve_clear(scene, camera)
         && coverage.suitable(
             camera,
             super::super::super::sampling::requires_person(scene, index),

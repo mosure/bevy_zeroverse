@@ -1,6 +1,8 @@
 use super::{geometry::Geometry, layout::*, validation::*};
 use bevy::prelude::*;
 
+mod metric_scale;
+
 #[test]
 fn sampled_niches_keep_wall_mounts_on_solid_wall_and_reject_invalid_fields() {
     let mut niche_widths = std::collections::BTreeSet::new();
@@ -156,8 +158,8 @@ fn procedural_texture_uploads_have_complete_mips_and_correct_color_spaces() {
         .id();
     let sky_descriptor = &images.get(sky).unwrap().texture_descriptor;
     assert_eq!(sky_descriptor.format, TextureFormat::Rgba8UnormSrgb);
-    assert_eq!(sky_descriptor.size.width, super::sky::SIZE as u32);
-    assert_eq!(sky_descriptor.size.height, super::sky::SIZE as u32);
+    assert_eq!(sky_descriptor.size.width, generated.sky_field.size as u32);
+    assert_eq!(sky_descriptor.size.height, generated.sky_field.size as u32);
     for (id, image) in images.iter() {
         let size = image.width();
         let descriptor = &image.texture_descriptor;
@@ -583,7 +585,11 @@ fn loaded_manifests_reject_pillars_neighbor_overlaps_and_bad_supports() {
     );
     let (furnished_bay, neighbor) = (0..16)
         .find_map(|seed| {
-            let scene = IndoorManifest::generate(seed, IndoorLayout::Conference, 0.65, 0).unwrap();
+            // Inserting an object into an occupied archive also shifts the disjoint
+            // human ID range. Isolate the intended neighboring-furniture violation.
+            let scene =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Conference, 0.65, 0, 0.)
+                    .unwrap();
             let id = scene.objects.iter().find(|o| o.solid && o.neighbor)?.id;
             Some((scene, id))
         })
@@ -593,12 +599,8 @@ fn loaded_manifests_reject_pillars_neighbor_overlaps_and_bad_supports() {
     let mut duplicate = scene.objects[neighbor].clone();
     duplicate.id = scene.objects.len();
     scene.objects.push(duplicate);
-    assert!(
-        validate_layout(&scene)
-            .unwrap_err()
-            .contains("neighbor furniture overlap"),
-        "loaded neighboring furniture overlaps"
-    );
+    let error = validate_layout(&scene).unwrap_err();
+    assert!(error.contains("neighbor furniture overlap"), "{error}");
     let mut scene = furnished_bay;
     scene.objects[neighbor].position.z =
         scene.room_size.z * 0.5 + scene.adjoining_space().max_depth();
@@ -1059,8 +1061,13 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                         match o.kind {
                             ObjectKind::Cable
                             | ObjectKind::FloorOutlet
-                            | ObjectKind::Thermostat => false,
-                            ObjectKind::Rug => s.rug_supports.iter().any(|rug| rug.object == o.id),
+                            | ObjectKind::Thermostat
+                            | ObjectKind::VideoBar
+                            | ObjectKind::FireExtinguisher => false,
+                            ObjectKind::Rug => {
+                                super::objects::floor::rug::entry::Stock::of(o).is_none()
+                                    && s.rug_supports.iter().any(|rug| rug.object == o.id)
+                            }
                             ObjectKind::Flatware => o
                                 .support
                                 .is_none_or(|id| s.objects[id].kind != ObjectKind::KitchenCounter),
@@ -1071,7 +1078,20 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                     .collect::<Vec<_>>()
             };
             let (actual_furniture, original_furniture) = (furniture(&scene), furniture(&empty));
-            assert_eq!(actual_furniture.len(), original_furniture.len());
+            if actual_furniture.len() != original_furniture.len() {
+                let missing = |from: &[IndoorObject], other: &[IndoorObject]| {
+                    from.iter()
+                        .filter(|o| !other.iter().any(|p| (p.kind, p.seed) == (o.kind, o.seed)))
+                        .map(|o| (o.kind, o.seed))
+                        .collect::<Vec<_>>()
+                };
+                panic!(
+                    "seed {seed}, {:?}, people {density}: added {:?}, omitted {:?}",
+                    scene.layout,
+                    missing(&actual_furniture, &original_furniture),
+                    missing(&original_furniture, &actual_furniture)
+                );
+            }
             for (actual, original) in actual_furniture.iter().zip(&original_furniture) {
                 let mut actual = actual.clone();
                 // Occupancy changes insertion clearance and the screen's user
@@ -1094,8 +1114,21 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                     "seed {seed}, people {density}: occupancy perturbed unrelated furnishings"
                 );
             }
-            // A wall controller can move or lose its mounting site when the
-            // operating position is occupied. Its sampled product stays fixed.
+            // These installations use the final room. The camera bar needs a
+            // sightline to the seated audience, and the extinguisher needs an
+            // accessible operating position. Their sampled products stay fixed.
+            for kind in [ObjectKind::VideoBar, ObjectKind::FireExtinguisher] {
+                let product = |s: &IndoorManifest| {
+                    s.objects
+                        .iter()
+                        .find(|o| o.kind == kind)
+                        .map(|o| (o.seed, o.size, o.finish_seed))
+                };
+                if let (Some(actual), Some(original)) = (product(&scene), product(&empty)) {
+                    assert_eq!(actual, original, "seed {seed}, people {density}, {kind:?}");
+                }
+            }
+            // A wall controller can also lose its standing position.
             let thermostat = |s: &IndoorManifest| {
                 s.objects
                     .iter()
@@ -1119,7 +1152,12 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                 skin.insert(human.skin_tone);
                 hair.insert(human.hairstyle);
                 neighbor_count += usize::from(human.neighbor);
-                assert_eq!(human.pose.seated(), human.chair.is_some());
+                let saddle = matches!(
+                    human.exercise_support(),
+                    Some(super::humans::exercise::ExerciseSupport::Cycle { .. })
+                );
+                assert_eq!(human.pose.seated(), human.chair.is_some() || saddle);
+                assert!(!(human.chair.is_some() && saddle));
                 let (lo, hi) = build_human(human).bounds();
                 assert!(
                     lo.cmpge(human.bounds_min - Vec3::splat(0.001)).all()
@@ -1153,7 +1191,8 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
         HumanPoseKind::StandingWalking,
         HumanPoseKind::StandingPreparing,
     ];
-    assert_eq!(poses.len(), expected_poses.len(), "{poses:?}");
+    // Mixed includes recreation programs. Their exercise poses have their own
+    // station/contact checks and may appear alongside the everyday poses.
     assert!(
         expected_poses.iter().all(|pose| poses.contains(pose)),
         "{poses:?}"

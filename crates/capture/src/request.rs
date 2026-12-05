@@ -11,6 +11,9 @@ pub struct CaptureRequest {
     pub sequence: usize,
     /// All timesteps and cameras in this request share this room seed.
     pub seed: u64,
+    /// Optional exact room-local bank, indexed by stable logical camera ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_extents: Option<Vec<crate::formats::CameraExtent>>,
     /// Omission permits all cameras. Eligibility never resamples the camera's optics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgb_artifact_eligible_cameras_by_timestep: Option<CameraRows>,
@@ -21,11 +24,20 @@ impl CaptureRequest {
         Self {
             sequence,
             seed,
+            camera_extents: None,
             rgb_artifact_eligible_cameras_by_timestep: None,
         }
     }
 
     pub fn validate(&self, cameras: usize, steps: usize) -> Result<(), String> {
+        if let Some(extents) = &self.camera_extents {
+            if extents.len() != cameras {
+                return Err("camera_extents requires one native extent per logical camera".into());
+            }
+            for extent in extents {
+                extent.validate()?;
+            }
+        }
         validate_eligibility(
             self.rgb_artifact_eligible_cameras_by_timestep.as_deref(),
             cameras,
@@ -41,12 +53,16 @@ pub fn validate_eligibility(
 ) -> Result<(), String> {
     let Some(rows) = rows else { return Ok(()) };
     if steps == 0 || cameras == 0 || rows.len() != steps {
-        return Err(format!("RGB artifact eligibility requires one row per captured timestep ({steps}) and a nonempty rig"));
+        return Err(format!(
+            "RGB artifact eligibility requires one row per captured timestep ({steps}) and a nonempty rig"
+        ));
     }
     for (step, row) in rows.iter().enumerate() {
         for (i, &camera) in row.iter().enumerate() {
             if camera >= cameras {
-                return Err(format!("RGB artifact eligibility timestep {step}: camera {camera} outside 0..{cameras}"));
+                return Err(format!(
+                    "RGB artifact eligibility timestep {step}: camera {camera} outside 0..{cameras}"
+                ));
             }
             if row[..i].contains(&camera) {
                 return Err(format!(

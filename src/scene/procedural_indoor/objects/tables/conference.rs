@@ -79,6 +79,9 @@ pub(super) fn cut_leaves(
 
 pub(crate) fn bay_count(o: &IndoorObject, p: &TableProgram) -> usize {
     let size = o.size.xz();
+    if let Some(garden) = p.garden {
+        return garden.stations;
+    }
     if o.variant == SHARED_ROW_VARIANT {
         return rows::stations(size.max_element(), p);
     }

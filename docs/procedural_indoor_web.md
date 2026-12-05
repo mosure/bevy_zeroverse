@@ -30,10 +30,7 @@ Open:
 http://localhost:8765/?scene_type=procedural-indoor&indoor_seed=6&num_cameras=4&camera_grid=true&regenerate_ms=0&indoor_quality=auto
 ```
 
-The `human_motion` feature enables ARDY controls and browser model loading; motion
-models are only initialized when requested. Omit the feature for a smaller static
-viewer. See the [motion guide](human_motion.md) for cached weights, inference
-settings, waypoint planning and model limitations.
+The standard viewer includes **People → Human motion → Fast procedural** for CPU-authored clips. Enabling the `human_motion` Cargo feature also provides ARDY text-conditioned inference on WebGPU. Browser URLs can share the choice with `human_motion.engine=procedural`. See the [motion guide](human_motion.md).
 
 Open `?kiosk` for a fullscreen presentation with one moving camera and a new room every 30 seconds. Click once to let the browser enter fullscreen.
 

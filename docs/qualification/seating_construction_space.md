@@ -24,6 +24,19 @@ include formed shells, oval pads and split pads. Continuous parameters control
 curvature, width, taper, crown, lumbar shaping, recline, rib pitch, front-bolster
 depth and spoke arch height.
 
+Panel backrests attach through their rear surfaces. Horizontal pads have paired
+mounts, split backs have two attachment heights per lobe, and vertical slats
+share two crossbars. The headrest rods enter the upper rim of the back and the
+lower edge of the head pad. Backed stools carry their stays around the seat
+edge, and fixed auditorium seats use plates behind the back shell. These
+fittings follow the sampled geometry in generator revision 355 and later.
+
+The chair regression tests project the cover and hardware triangles separately
+from the occupant side. They check the depth of each support against the
+front surface, verify contact with every separate panel, and check that the
+stiles sit behind slats. Complete back assemblies, including their connections
+to the seat pan, are also checked straight on and at 32° to either side.
+
 Armchairs, loveseats, sofas and sectionals combine track, rolled, swept,
 open-bentwood, flared or absent arms; tapered feet, hairpins, sleds, plinths,
 pedestals/bridge frames or block feet; loose, lumbar-split, channel, bolster-crest
@@ -40,8 +53,12 @@ a reclined leg/torso support fit. This feature does not add animated reclining.
 
 ## Contracts and qualification
 
-The shared 0.47 m chair seating datum, semantic classes, object IDs and annotation
-ownership are retained. A recliner's complete posed envelope is reserved before
+The revision 56 samples measured here used a shared 0.47 m chair seating datum
+and preserved semantic classes, object IDs and annotation ownership.
+Current chairs use the installed seat height for pose fitting and clearance.
+[Seat heights and working clearances](indoor_metric_scale.md#seats-and-working-surfaces)
+
+A recliner's complete posed envelope is reserved before
 placement, human population and camera selection. New structural controls are
 available through `objects::audit::program`, `chairs::parameters`,
 `seating::parameters` and the dataset distribution metrics. Generator revision

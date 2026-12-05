@@ -11,9 +11,10 @@ pub(super) fn build(
     swivel: Option<&SwivelPedestal>,
 ) {
     let (width, depth) = (pan.x, pan.y);
+    let lift = p.seat_height_m - UPRIGHT_SEAT_HEIGHT;
     if let Some(stock) = p.runner_stock(o, version) {
         let mounting = if p.formed_seat.is_some() {
-            formed::carrier_underside(p.base_style)
+            formed::carrier_underside(p.base_style) + lift
         } else {
             pan_bottom
         };
@@ -123,7 +124,7 @@ pub(super) fn build(
             4 => {
                 for end in [-1., 1.] {
                     let foot = Vec3::new(x * (1. + p.leg_splay), 0.010, end * z);
-                    let top = Vec3::new(x, 0.435, end * depth * 0.38);
+                    let top = Vec3::new(x, 0.435 + lift, end * depth * 0.38);
                     if o.variant % FAMILIES == 3 {
                         a.part(frame, label).housing(
                             &[
@@ -143,10 +144,10 @@ pub(super) fn build(
             5 => {
                 a.part(frame, label).tube(
                     &[
-                        Vec3::new(x, 0.43, -z),
+                        Vec3::new(x, 0.43 + lift, -z),
                         Vec3::new(x, 0.025, -z),
                         Vec3::new(x, 0.025, z),
-                        Vec3::new(x, 0.43, z),
+                        Vec3::new(x, 0.43 + lift, z),
                     ],
                     0.016,
                     8,
@@ -163,26 +164,32 @@ pub(super) fn build(
                         -z + bend * (1. - t.sin()),
                     ));
                 }
-                path.push(Vec3::new(x, 0.42 - bend, -z));
+                path.push(Vec3::new(x, 0.42 + lift - bend, -z));
                 for i in 1..=6 {
                     let t = i as f32 / 6. * FRAC_PI_2;
                     path.push(Vec3::new(
                         x,
-                        0.42 - bend + bend * t.sin(),
+                        0.42 + lift - bend + bend * t.sin(),
                         -z + bend * (1. - t.cos()),
                     ));
                 }
-                path.push(Vec3::new(x, 0.42, z));
+                path.push(Vec3::new(x, 0.42 + lift, z));
                 a.part(frame, label).tube(&path, 0.017, 10);
             }
             _ => {
                 // Trestle feet carry a central upright and an under-seat rail.
                 a.part(frame, label)
                     .rod(Vec3::new(x, 0.024, -z), Vec3::new(x, 0.024, z), 0.022);
-                a.part(frame, label)
-                    .rod(Vec3::new(x, 0.024, 0.), Vec3::new(x, 0.42, 0.), 0.024);
-                a.part(frame, label)
-                    .rod(Vec3::new(x, 0.42, -z), Vec3::new(x, 0.42, z), 0.018);
+                a.part(frame, label).rod(
+                    Vec3::new(x, 0.024, 0.),
+                    Vec3::new(x, 0.42 + lift, 0.),
+                    0.024,
+                );
+                a.part(frame, label).rod(
+                    Vec3::new(x, 0.42 + lift, -z),
+                    Vec3::new(x, 0.42 + lift, z),
+                    0.018,
+                );
             }
         }
         for end in [-1., 1.] {

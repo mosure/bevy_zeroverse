@@ -29,6 +29,7 @@ pub enum SpaceRole {
     Exercise,
     Retail,
     Work,
+    Changing,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReservationRole {
@@ -41,6 +42,7 @@ pub enum ReservationRole {
     Browsing,
     FittingAccess,
     PlayingArea,
+    SeatingAccess,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reservation {
@@ -156,7 +158,30 @@ pub enum CapacityUnit {
     /// One stocked fixture accessible from the sales floor.
     MerchandisingFixtures,
     PlayingCourts,
+    /// One independently installed cabinet. Stacked dryers have two drum pockets.
+    LaundryMachines,
+    /// Installed, usable banks. Each bank can contain multiple individual compartments.
+    LockerBanks,
 }
+/// Both stations must face into the same class even after a local placement offset.
+fn class_stations_face(
+    activity: IndoorLayout,
+    instructor: &IndoorObject,
+    participant: &IndoorObject,
+) -> bool {
+    let heading = |yaw: f32| Vec2::new(yaw.sin(), yaw.cos());
+    let toward = (instructor.position - participant.position)
+        .xz()
+        .normalize_or_zero();
+    let alignment = if activity == IndoorLayout::YogaStudio {
+        0.22
+    } else {
+        0.55
+    };
+    toward.dot(heading(participant.yaw)) >= alignment
+        && (-toward).dot(heading(instructor.yaw)) >= 0.18
+}
+
 impl ProgramAssembly {
     /// The accepted instructor bike at the focus of an instructor-led class.
     /// Its local +Z faces the participants. Capacity includes this station.
@@ -164,13 +189,20 @@ impl ProgramAssembly {
         if self.activity != IndoorLayout::CyclingStudio {
             return None;
         }
+        self.class_instructor(objects)
+    }
+
+    /// Instructor station at the class focus, facing the participants along local +Z.
+    pub fn class_instructor<'a>(&self, objects: &'a [IndoorObject]) -> Option<&'a IndoorObject> {
+        let kind = match self.activity {
+            IndoorLayout::CyclingStudio => ObjectKind::StationaryBike,
+            IndoorLayout::YogaStudio => ObjectKind::ExerciseMat,
+            _ => return None,
+        };
         self.members
             .iter()
             .filter_map(|&id| objects.get(id))
-            .find(|o| {
-                o.kind == ObjectKind::StationaryBike
-                    && o.position.xz().distance_squared(self.focus.xz()) < 1e-6
-            })
+            .find(|o| o.kind == kind && o.position.xz().distance_squared(self.focus.xz()) < 1e-6)
     }
 
     /// The longitudinal public aisle separates the two dining areas. A suite
@@ -189,14 +221,21 @@ impl ProgramAssembly {
 
     fn counts_toward_capacity(&self, object: &IndoorObject) -> bool {
         match self.capacity_unit {
-            CapacityUnit::PlayingCourts => object.kind == ObjectKind::VolleyballNet,
+            CapacityUnit::LockerBanks => object.kind == ObjectKind::Locker,
+            CapacityUnit::LaundryMachines => matches!(
+                object.kind,
+                ObjectKind::WashingMachine | ObjectKind::TumbleDryer
+            ),
+            CapacityUnit::PlayingCourts => false, // Count the reserved playing surfaces.
             CapacityUnit::ChairStations => object.kind == ObjectKind::Chair,
             CapacityUnit::SeatingStations => {
-                matches!(object.kind, ObjectKind::Chair | ObjectKind::Banquette)
-                    || (matches!(
-                        self.activity,
-                        IndoorLayout::StairHall | IndoorLayout::Courtyard
-                    ) && object.kind == ObjectKind::Bench)
+                matches!(
+                    object.kind,
+                    ObjectKind::Chair | ObjectKind::Banquette | ObjectKind::BeamSeating
+                ) || (matches!(
+                    self.activity,
+                    IndoorLayout::StairHall | IndoorLayout::Courtyard
+                ) && object.kind == ObjectKind::Bench)
             }
             CapacityUnit::DisplayStations => matches!(
                 object.kind,
@@ -218,17 +257,20 @@ impl ProgramAssembly {
         }
     }
 
-    /// A fitted locker belongs to the teaching zone's perimeter. Its teaching
-    /// floor rectangle is inset for desks and rows and need not reach that wall.
+    /// Fitted wall equipment can occupy the perimeter of its architectural zone.
+    /// The interior rectangle for loose furnishings may be inset from that wall.
     pub(crate) fn member_region(
         &self,
         scene: &IndoorManifest,
         object: &IndoorObject,
     ) -> (Vec2, Vec2) {
         use super::super::objects::public::education;
-        if object.kind == ObjectKind::Locker
-            && object.variant == education::WALL_BANK
-            && scene.generator_version >= education::FITTED_VERSION
+        if matches!(
+            object.kind,
+            ObjectKind::DrinkingFountain | ObjectKind::HandwashBasin
+        ) || (object.kind == ObjectKind::Locker
+            && education::wall_bank(object)
+            && scene.generator_version >= education::FITTED_VERSION)
         {
             if let Some(z) = scene.program.as_ref().and_then(|p| p.zones.get(self.zone)) {
                 return (z.min, z.max);
@@ -238,6 +280,13 @@ impl ProgramAssembly {
     }
 
     pub fn realized_capacity(&self, objects: &[IndoorObject]) -> usize {
+        if self.capacity_unit == CapacityUnit::PlayingCourts {
+            return self
+                .reservations
+                .iter()
+                .filter(|r| r.role == ReservationRole::PlayingArea)
+                .count();
+        }
         self.members
             .iter()
             .filter_map(|&id| objects.get(id))
@@ -259,6 +308,8 @@ pub struct SupportRegion {
     pub overhead: bool,
 }
 fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
+    use super::super::envelope::polygon;
+    const MARGIN: f32 = 0.35;
     let lo = zone.min + Vec2::splat(0.55);
     let hi = zone.max - Vec2::splat(0.55);
     let Some(e) = &scene.envelope else {
@@ -271,6 +322,17 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
     for a in 0..5 {
         for b in 0..5 {
             let min = lo + step * Vec2::new(a as f32, b as f32);
+            if best
+                .as_ref()
+                .is_some_and(|(score, _, _)| *score >= (hi - min).element_product())
+            {
+                break; // Larger b only shortens the available depth.
+            }
+            // This corner is shared by every upper-right candidate. If it is
+            // outside the clearance envelope, none of those boxes can fit.
+            if !polygon::contains(&e.footprint, min, MARGIN) {
+                continue;
+            }
             for c in 0..5 {
                 for d in 0..5 {
                     let max = hi - step * Vec2::new(c as f32, d as f32);
@@ -279,7 +341,7 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
                     if best.as_ref().is_some_and(|(score, _, _)| *score >= area) {
                         break;
                     }
-                    if super::super::envelope::polygon::box_inside(&e.footprint, min, max, 0.35) {
+                    if polygon::box_from_inside_corner(&e.footprint, min, max, MARGIN) {
                         if min == lo && max == hi {
                             return (min, max);
                         }
@@ -294,8 +356,8 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
 }
 
 impl ProgramAssembly {
-    /// The installed net occupies the centreline of its own reserved court.
-    /// Every other object, and every other kind of reservation, uses ordinary clearance.
+    /// The installed net occupies its own playing area. A low mat at the fitted
+    /// hallway entrance can be walked on; equipment and side-door passages stay clear.
     pub(super) fn space_clear_for(
         &self,
         scene: &IndoorManifest,
@@ -305,14 +367,22 @@ impl ProgramAssembly {
     ) -> bool {
         self.reservations.iter().all(|r| {
             !r.overlaps(lo, hi)
+                || (self.activity == IndoorLayout::Hallway
+                    && matches!(
+                        r.role,
+                        ReservationRole::Circulation | ReservationRole::DoorApproach
+                    )
+                    && floor::entry::walkable_at_entry(scene, o, lo, hi))
                 || (r.role == ReservationRole::PlayingArea
                     && self.activity == IndoorLayout::Gymnasium
-                    && self.members.contains(&o.id)
-                    && scene
-                        .program
-                        .as_ref()
-                        .and_then(|p| p.volleyball)
-                        .is_some_and(|c| furnishing::gymnasium::matches_net(o, c)))
+                    && scene.program.as_ref().is_some_and(|p| {
+                        p.volleyball.is_some_and(|c| {
+                            (self.members.contains(&o.id)
+                                && furnishing::gymnasium::matches_net(o, c))
+                                || ((o.id == scene.objects.len() || self.members.contains(&o.id))
+                                    && furnishing::gymnasium::class_mat(p.gym_use, c, o))
+                        })
+                    }))
         })
     }
 }

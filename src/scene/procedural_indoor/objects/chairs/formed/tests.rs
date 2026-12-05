@@ -10,6 +10,7 @@ fn back_stays_pass_behind_the_sitting_surface() {
                 &mut g,
                 0.48,
                 depth,
+                0.,
                 [-1., 1.].map(|side| Vec3::new(side * 0.15, 0.57, socket_z)),
             );
             for tri in g.indices.as_chunks::<3>().0 {
@@ -92,7 +93,7 @@ fn finished_shells_are_closed_metric_surfaces_at_the_pelvis_datum() {
         styles.insert(p.seat_style);
         let half = Vec2::new(0.245, 0.21);
         let mut a = Assembly::default();
-        seat.shell(&mut a, p.seat_surface, half);
+        seat.shell(&mut a, p.seat_surface, half, p.seat_height_m);
         crate::scene::procedural_indoor::objects::audit::check(&o, &a).unwrap();
         let mut edges = BTreeMap::new();
         for g in a.parts.values() {
@@ -115,13 +116,13 @@ fn finished_shells_are_closed_metric_surfaces_at_the_pelvis_datum() {
         );
         let center = ordinates(&a, Vec2::ZERO);
         assert_eq!(center.len(), 2);
-        assert!((center[1] - SEAT_Y).abs() < 1e-5);
+        assert!((center[1] - p.seat_height_m).abs() < 1e-5);
         assert!((center[1] - center[0] - seat.gauge_m).abs() < 1e-5);
         let nose = ordinates(&a, Vec2::new(0., -half.y * 0.94));
         let wing = ordinates(&a, Vec2::new(half.x * 0.82, half.y * 0.11));
         assert_eq!((nose.len(), wing.len()), (2, 2));
-        assert!(nose[1] < SEAT_Y - 0.003 && wing[1] > SEAT_Y + 0.002);
-        assert!(wing[1] < 0.50 && nose[0] < nose[1]);
+        assert!(nose[1] < p.seat_height_m - 0.003 && wing[1] > p.seat_height_m + 0.002);
+        assert!(wing[1] < p.seat_height_m + 0.03 && nose[0] < nose[1]);
         let wing_gauge = wing[1] - wing[0];
         if seat.stock == SeatStock::CarvedTimber {
             assert!(wing_gauge > seat.gauge_m + 0.002);
@@ -150,7 +151,12 @@ fn all_frames_carry_the_shell_at_four_bearings_without_a_full_width_pan() {
         combinations.insert((p.seat_style, p.base_style));
         let (width, depth) = (0.49, 0.43);
         let mut skins = Assembly::default();
-        seat.shell(&mut skins, p.seat_surface, Vec2::new(width, depth) * 0.5);
+        seat.shell(
+            &mut skins,
+            p.seat_surface,
+            Vec2::new(width, depth) * 0.5,
+            p.seat_height_m,
+        );
         let mut a = Assembly::default();
         seat.build(&mut a, &p, width, depth);
         let center = ordinates(&a, Vec2::ZERO);
@@ -161,18 +167,25 @@ fn all_frames_carry_the_shell_at_four_bearings_without_a_full_width_pan() {
             for end in [-1., 1.] {
                 let bearing = Vec2::new(side * width * 0.29, end * depth * 0.25);
                 let hits = ordinates(&a, bearing);
+                let lift = p.seat_height_m - UPRIGHT_SEAT_HEIGHT;
                 let shell = ordinates(&skins, bearing);
                 // Lower and upper crossbar faces, bearing, then the two seat
                 // skins. Their ranges overlap at each interface.
                 assert_eq!(hits.len(), 6, "{seed} {hits:?}");
-                assert!((hits[1] - 0.431).abs() < 1e-5 && (hits[2] - 0.432).abs() < 1e-5);
+                assert!(
+                    (hits[1] - (0.431 + lift)).abs() < 1e-5
+                        && (hits[2] - (0.432 + lift)).abs() < 1e-5
+                );
                 assert_eq!(shell.len(), 2);
                 assert!((shell[0] - hits[3]).abs() < 1e-5 && (shell[1] - hits[5]).abs() < 1e-5);
                 assert!(
                     hits[4] > shell[0] && hits[4] < shell[1] - 0.0005,
                     "{seed} {hits:?}"
                 );
-                let rail = ordinates(&a, Vec2::new(side * width * 0.429, end * depth * 0.25));
+                let rail = ordinates(&a, Vec2::new(side * width * 0.429, end * depth * 0.25))
+                    .into_iter()
+                    .map(|y| y - lift)
+                    .collect::<Vec<_>>();
                 assert!(rail.iter().any(|y| (0.39..0.417).contains(y)));
                 if p.base_style == 6 {
                     let stock = p.runner_stock(&o, version).unwrap();

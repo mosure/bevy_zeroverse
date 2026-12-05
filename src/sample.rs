@@ -73,6 +73,12 @@ pub struct View {
     pub time: f32,
 }
 
+impl View {
+    pub fn image_size(&self, legacy: [u32; 2]) -> [u32; 2] {
+        self.calibration.as_ref().map_or(legacy, |c| c.image_size)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ObjectObbSample {
     /// Indoor manifest instance ID; absent for legacy untracked identities.
@@ -167,6 +173,9 @@ pub struct Sample {
 #[derive(Debug, Resource, Reflect)]
 #[reflect(Resource)]
 pub struct SamplerState {
+    /// Seeded clip address and its single metric cadence for capture provenance.
+    #[reflect(ignore)]
+    pub temporal_clip: Option<(bevy_zeroverse_capture::temporal::ClipKey, f64)>,
     /// Canonical, request-scoped eligibility indexed by captured timestep and logical camera.
     pub rgb_artifact_eligible_cameras_by_timestep:
         Option<bevy_zeroverse_capture::request::CameraRows>,
@@ -388,6 +397,7 @@ fn camera_metadata_matches(
 // Sampling owns trajectory time until the entire multimodal sequence is complete.
 // Legacy animated human poses read this same Playback during PreUpdate.
 fn prepare_sampling_motion(
+    config: Option<Res<BevyZeroverseConfig>>,
     mut state: ResMut<SamplerState>,
     mut capture: ResMut<CaptureProgress>,
     mut playback: ResMut<Playback>,
@@ -409,7 +419,10 @@ fn prepare_sampling_motion(
         capture.ovoxel_wait_started = None;
         *sample = Sample::default();
     }
-    playback.mode = PlaybackMode::Still;
+    playback.mode = config
+        .as_deref()
+        .filter(|c| c.temporal_clip.is_some())
+        .map_or(PlaybackMode::Still, |c| c.playback_mode);
     playback.speed = 0.0;
     playback.progress = capture.progress;
 }
@@ -540,7 +553,23 @@ impl SamplerState {
 
     pub fn for_request(
         config: &BevyZeroverseConfig,
+        rows: Option<bevy_zeroverse_capture::request::CameraRows>,
+    ) -> Result<Self, String> {
+        Self::for_sample(
+            config,
+            rows,
+            bevy_zeroverse_capture::temporal::ClipKey {
+                dataset_seed: config.indoor_seed.unwrap_or_default(),
+                sequence: 0,
+            },
+        )
+    }
+
+    /// Bind an immutable dataset address to the exposure schedule before the first draw.
+    pub fn for_sample(
+        config: &BevyZeroverseConfig,
         mut rows: Option<bevy_zeroverse_capture::request::CameraRows>,
+        key: bevy_zeroverse_capture::temporal::ClipKey,
     ) -> Result<Self, String> {
         if rows.is_some() && config.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor
         {
@@ -556,9 +585,41 @@ impl SamplerState {
                 row.sort_unstable();
             }
         }
+        let (start_progress, timesteps, temporal_clip) = if let (Some(clip), Some(duration)) =
+            (config.temporal_clip, config.temporal_clip_duration()?)
+        {
+            let schedule = clip.sample(key, config.playback_steps, duration)?;
+            let mut times = schedule.positions();
+            (
+                times.next().expect("validated exposure count"),
+                times.collect(),
+                Some((key, schedule.interval_ms())),
+            )
+        } else {
+            (
+                0.,
+                (1..config.playback_steps)
+                    .map(|i| i as f32 * config.playback_step)
+                    .collect(),
+                None,
+            )
+        };
         Ok(Self {
+            temporal_clip,
+            enabled: true,
+            regenerate_scene: true,
             rgb_artifact_eligible_cameras_by_timestep: rows,
-            ..Self::from_config(config)
+            frames: Self::FRAME_DELAY,
+            render_modes: if config.render_modes.is_empty() {
+                vec![config.render_mode.clone()]
+            } else {
+                config.render_modes.clone()
+            },
+            step: 0,
+            start_progress,
+            timesteps,
+            warmup_frames: Self::WARMUP_FRAME_DELAY,
+            ovoxel_wait_frames: 0,
         })
     }
 
@@ -573,24 +634,7 @@ impl SamplerState {
 
     /// Construct a complete timestep schedule for a concrete dataset configuration.
     pub fn from_config(config: &BevyZeroverseConfig) -> Self {
-        Self {
-            enabled: true,
-            regenerate_scene: true,
-            rgb_artifact_eligible_cameras_by_timestep: None,
-            frames: Self::FRAME_DELAY,
-            render_modes: if config.render_modes.is_empty() {
-                vec![config.render_mode.clone()]
-            } else {
-                config.render_modes.clone()
-            },
-            step: 0,
-            start_progress: 0.,
-            timesteps: (1..config.playback_steps)
-                .map(|i| i as f32 * config.playback_step)
-                .collect(),
-            warmup_frames: Self::WARMUP_FRAME_DELAY,
-            ovoxel_wait_frames: 0,
-        }
+        Self::for_request(config, None).expect("invalid dataset schedule")
     }
 
     pub fn inference_only() -> Self {
@@ -903,6 +947,17 @@ pub fn sample_stream(
         ordered_cameras.sort_by_key(|(entity, index, ..)| {
             (index.map_or(usize::MAX, |i| i.0), entity.to_bits())
         });
+        if state.temporal_clip.is_some()
+            && ordered_cameras
+                .iter()
+                .enumerate()
+                .any(|(id, (_, index, ..))| index.map(|index| index.0) != Some(id))
+        {
+            failure.0 =
+                Some("temporal_clip requires one stable logical ID for every camera".into());
+            state.enabled = false;
+            return;
+        }
         for (i, (_, _, transform, projection, _, lens, _)) in ordered_cameras.iter().enumerate() {
             let view_idx = i + camera_count * state.step as usize;
             if let Some(view) = buffered_sample.views.get(view_idx) {
@@ -1080,14 +1135,15 @@ pub fn sample_stream(
                 });
                 view.near = lens.map_or(perspective.near, |l| l.near);
                 view.far = lens.map_or(perspective.far, |l| l.far);
+                let size = indoor
+                    .as_ref()
+                    .and_then(|s| s.cameras.get(i))
+                    .and_then(|c| c.output_extent)
+                    .map_or([args.width as u32, args.height as u32], |e| e.size());
                 view.calibration = lens.map(|l| l.calibration.clone()).or_else(|| {
                     Some(
-                        crate::camera::pinhole::calibration(
-                            projection,
-                            args.width as u32,
-                            args.height as u32,
-                        )
-                        .expect("validated capture projection"),
+                        crate::camera::pinhole::calibration(projection, size[0], size[1])
+                            .expect("validated capture projection"),
                     )
                 });
 
@@ -1168,6 +1224,7 @@ pub fn sample_stream(
             if float32_geometry {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
+                    let size = view.image_size([args.width as u32, args.height as u32]);
                     let mut planes = packet.planes;
                     if requested_modes.contains(&RenderMode::CoVisibility) {
                         let Some(plane) = planes.pop() else {
@@ -1177,7 +1234,7 @@ pub fn sample_stream(
                         };
                         if let Err(error) = crate::render::co_visibility::validate_plane(
                             &plane,
-                            args.width as usize * args.height as usize,
+                            size[0] as usize * size[1] as usize,
                             camera_count,
                             i,
                         ) {
@@ -1201,16 +1258,14 @@ pub fn sample_stream(
                     if let Some(flow) = flow {
                         // The pair rendered at step N describes pixels in source N-1.
                         // The terminal source has no successor and stays explicitly invalid.
-                        initialize_flow(view, flow.len(), &requested_modes);
+                        if state.timesteps.is_empty() {
+                            initialize_flow(view, flow.len(), &requested_modes);
+                        }
                         if state.step > 0 {
                             let previous = &mut buffered_sample.views[view_idx - camera_count];
-                            if let Err(message) = unpack_flow(
-                                previous,
-                                &flow,
-                                &requested_modes,
-                                args.width as u32,
-                                args.height as u32,
-                            ) {
+                            if let Err(message) =
+                                unpack_flow(previous, flow, &requested_modes, size[0], size[1])
+                            {
                                 failure.0 = Some(message);
                                 state.enabled = false;
                                 return;
@@ -1362,7 +1417,25 @@ pub fn sample_stream(
     }));
     let human_pose_steps = std::mem::take(&mut buffered_sample.human_pose_steps);
     let views = std::mem::take(&mut buffered_sample.views);
-    let ssaa_factor = if args.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor {
+    let native_factors = indoor
+        .as_ref()
+        .filter(|m| m.cameras.iter().any(|c| c.output_extent.is_some()))
+        .map(|_| {
+            let mut factors = vec![1; camera_count];
+            for (_, index, _, _, _, _, ssaa) in &cameras {
+                if let Some(factor) = index.and_then(|id| factors.get_mut(id.0)) {
+                    *factor = ssaa.map_or(1, |s| s.factor);
+                }
+            }
+            factors
+        });
+    let ssaa_factor = if let Some(factors) = &native_factors {
+        factors
+            .first()
+            .copied()
+            .filter(|first| factors.iter().all(|v| v == first))
+            .unwrap_or(1)
+    } else if args.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor {
         cameras
             .iter()
             .next()
@@ -1404,7 +1477,7 @@ pub fn sample_stream(
             "region_topology": indoor.as_ref().filter(|s|s.layout.is_public()).map(|s| s.room_topology()),
             "quality": args.indoor_quality,
             "material_synthesis": {"gpu_requested": args.indoor_gpu_materials, "gpu": capture_status.material_bake.as_deref(), "policy": "qualified GPU programs; original CPU recipes for other programs or unsupported devices"},
-            "exposure": {"ev100": indoor.as_ref().map(|s| s.ev100()), "scope": "all capture cameras; RGB only; geometry annotations unchanged"},
+            "exposure": {"ev100": indoor.as_ref().map(|s| s.ev100()), "auto_sdr_highlight_gamma": indoor.as_ref().map(|s| if args.tonemapping == crate::render::color::RgbTonemapping::Auto && !args.hdr {s.daylight_highlight_gamma(args.indoor_quality)} else {1.}), "scope": "all capture cameras; RGB only; geometry annotations unchanged"},
             "exterior_background": {"semantic_label": "sky", "semantic_id": crate::render::ground_truth::semantic_id(&crate::render::semantic::SemanticLabel::Sky), "proxy_radius_metres": indoor.as_ref().map(|s| crate::scene::procedural_indoor::architecture::background::radius(s)), "depth": "metric distance to finite proxy geometry; not physical astronomical sky distance", "primary_room_voxels": false},
             "ovoxel": ovoxel_metadata,
             "diffuse_gi_supported": args.indoor_quality.diffuse_gi(),
@@ -1449,8 +1522,36 @@ pub fn sample_stream(
         human_bone_parents: buffered_sample.human_bone_parents.clone(),
         ovoxel,
     };
+    if let (Some(factors), Some(scene), Some(meta)) = (
+        native_factors,
+        sample.indoor.as_ref(),
+        sample.indoor_render_metadata.as_mut(),
+    ) {
+        let bank: Vec<_> = scene
+            .cameras
+            .iter()
+            .filter_map(|c| c.output_extent)
+            .collect();
+        let pixels: u64 = bank
+            .iter()
+            .map(|e| u64::from(e.width) * u64::from(e.height))
+            .sum();
+        meta["camera_formats"] = serde_json::json!({"schema_version":1,"policy":scene.camera_settings.formats,
+            "extents_by_camera":bank,"rgba32f_bytes_per_row_by_camera":bank.iter().map(|e|e.padded_width()*16).collect::<Vec<_>>(),"native_pixels_per_timestep":pixels,"ssaa_factor_by_camera":factors,
+            "pinhole_fov":"vertical","fisheye_fov":"angular_diameter","pixel_coordinates":"calibration.image_size"});
+        if !factors.iter().all(|v| *v == ssaa_factor) {
+            meta["ssaa"]["linear_factor"] = serde_json::Value::Null;
+        }
+    }
 
     if let Some(metadata) = sample.indoor_render_metadata.as_mut() {
+        if let Some((key, interval)) = state.temporal_clip {
+            metadata["temporal_clip"] = serde_json::json!({
+                "schema_version": 1, "dataset_seed": key.dataset_seed, "sequence": key.sequence,
+                "policy": args.temporal_clip, "interval_ms": interval,
+                "logical_camera_ids": (0..camera_count).collect::<Vec<_>>()
+            });
+        }
         let rows = state.rgb_artifact_eligible_cameras_by_timestep.as_deref();
         if let Some(rows) = rows {
             metadata["rgb_artifact_eligibility_sha256"] = bevy_zeroverse_capture::provenance::sha(
@@ -1526,17 +1627,25 @@ fn initialize_flow(view: &mut View, bytes: usize, modes: &[RenderMode]) {
 #[cfg(not(target_arch = "wasm32"))]
 fn unpack_flow(
     view: &mut View,
-    data: &[u8],
+    mut data: Vec<u8>,
     modes: &[RenderMode],
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    if data.len() != width as usize * height as usize * 16 {
+    if (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(16))
+        != Some(data.len())
+    {
         return Err("malformed flow attachment".into());
     }
-    let mut normalized = Vec::new();
-    for pixel in data.as_chunks::<16>().0.iter() {
-        let mut p: [f32; 4] = bytemuck::pod_read_unaligned(pixel);
+    let optical = modes.contains(&RenderMode::OpticalFlow);
+    let motion = modes.contains(&RenderMode::MotionVectors);
+    // Keep the incoming allocation as one requested output. Only a second
+    // representation needs separate storage. Publish both after validation.
+    let mut normalized = Vec::with_capacity(if motion && optical { data.len() } else { 0 });
+    for pixel in data.as_chunks_mut::<16>().0 {
+        let mut p: [f32; 4] = bytemuck::cast(*pixel);
         if p.iter().any(|v| !v.is_finite())
             || ![0.0, 1.0].contains(&p[2])
             || ![0.0, 1.0].contains(&p[3])
@@ -1544,16 +1653,22 @@ fn unpack_flow(
         {
             return Err("nonfinite flow or invalid correspondence masks".into());
         }
-        if modes.contains(&RenderMode::MotionVectors) {
+        if motion {
             p[0] /= width as f32;
             p[1] /= height as f32;
-            normalized.extend_from_slice(bytemuck::bytes_of(&p));
+            if optical {
+                normalized.extend_from_slice(bytemuck::bytes_of(&p));
+            } else {
+                *pixel = bytemuck::cast(p);
+            }
         }
     }
-    if modes.contains(&RenderMode::OpticalFlow) {
-        view.optical_flow = data.to_vec();
+    if optical {
+        view.optical_flow = data;
+    } else if motion {
+        view.motion_vectors = data;
     }
-    if modes.contains(&RenderMode::MotionVectors) {
+    if optical && motion {
         view.motion_vectors = normalized;
     }
     Ok(())
@@ -1787,7 +1902,10 @@ mod capture_motion_tests {
         let modes = [RenderMode::OpticalFlow, RenderMode::MotionVectors];
         let values = [[-2.5_f32, 3.25, 1.0, 0.0], [0.0, 0.0, 1.0, 1.0]];
         let mut view = View::default();
-        unpack_flow(&mut view, bytemuck::cast_slice(&values), &modes, 2, 1).unwrap();
+        let raw = bytemuck::cast_slice(&values).to_vec();
+        let base = raw.as_ptr();
+        unpack_flow(&mut view, raw, &modes, 2, 1).unwrap();
+        assert_eq!(view.optical_flow.as_ptr(), base);
         assert_eq!(view.optical_flow, bytemuck::cast_slice::<_, u8>(&values));
         assert_eq!(
             bytemuck::cast_slice::<u8, f32>(&view.motion_vectors),
@@ -1799,6 +1917,39 @@ mod capture_motion_tests {
             .iter()
             .chain(&view.motion_vectors)
             .all(|v| *v == 0));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn single_flow_output_reuses_the_plane_and_invalid_packets_are_atomic() {
+        let values = [[-0.0f32, 0.375, 1.0, 0.0], [2.5, -1.25, 1.0, 1.0]];
+        for mode in [RenderMode::OpticalFlow, RenderMode::MotionVectors] {
+            let mut view = View::default();
+            let raw = bytemuck::cast_slice(&values).to_vec();
+            let base = raw.as_ptr();
+            unpack_flow(&mut view, raw, std::slice::from_ref(&mode), 1, 2).unwrap();
+            let mut expected = values;
+            let output = if mode == RenderMode::MotionVectors {
+                for pixel in &mut expected {
+                    pixel[1] /= 2.;
+                }
+                assert!(view.optical_flow.is_empty());
+                &view.motion_vectors
+            } else {
+                assert!(view.motion_vectors.is_empty());
+                &view.optical_flow
+            };
+            assert_eq!(output.as_ptr(), base);
+            assert_eq!(output.as_slice(), bytemuck::cast_slice::<_, u8>(&expected));
+            let original = (view.optical_flow.clone(), view.motion_vectors.clone());
+            for invalid in [[1., f32::NAN, 1., 0.], [0., 0., 0., 1.], [0., 0., 1., 0.5]] {
+                let bytes = bytemuck::cast_slice(&[values[0], invalid]).to_vec();
+                assert!(unpack_flow(&mut view, bytes, std::slice::from_ref(&mode), 1, 2).is_err());
+                assert_eq!(view.optical_flow, original.0);
+                assert_eq!(view.motion_vectors, original.1);
+            }
+            assert!(unpack_flow(&mut view, vec![0; 15], &[mode], 1, 1).is_err());
+        }
     }
 
     #[test]

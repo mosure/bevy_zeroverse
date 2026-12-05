@@ -23,7 +23,7 @@ impl Mezzanine {
             let beam_depth = r.random_range(0.11..0.24_f32.min(height - thickness - 2.2));
             let steps = (height / r.random_range(0.145..0.179)).ceil() as u32;
             let tread = r.random_range(0.275..0.35);
-            let width = r.random_range(0.95..1.65);
+            let width = r.random_range(1.14..1.65);
             let landing = r.random_bool(0.35).then(|| Landing {
                 after_riser: r.random_range(steps / 3..=steps * 2 / 3),
                 extra_run: r.random_range(0.85..1.55),
@@ -87,7 +87,8 @@ impl Mezzanine {
             {
                 continue;
             }
-            let c = Construction::sample(scene.seed, ascending_positive, landing, beam_depth);
+            let mut c = Construction::sample(scene.seed, ascending_positive, landing, beam_depth);
+            c.fit_tread_edge(scene.seed, scene.generator_version);
             let m = Self {
                 construction: Some(c),
                 ..m
@@ -126,6 +127,7 @@ impl Construction {
             },
             tread_thickness: detail.random_range(0.035..0.075),
             nosing_depth: detail.random_range(0.018..0.060),
+            tread_edge: None,
             frame_surface,
             deck_surface: [Surface::Wood, Surface::Floor, Surface::Concrete]
                 [detail.random_range(0..3)],
@@ -149,6 +151,7 @@ impl Construction {
             support_pitch: detail.random_range(2.0..3.5),
             beam_depth,
             wall_abutment: None,
+            stair_grip: Some(StairGrip::sample(seed)),
             guard: super::super::guardrail::GuardSection::sample(seed.wrapping_add(4129)),
         }
     }

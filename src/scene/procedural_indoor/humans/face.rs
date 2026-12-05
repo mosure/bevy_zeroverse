@@ -44,6 +44,7 @@ pub(super) fn iris(seed: u64, eye: Vec3, rotation: Quat, scale: f32, mesh: &mut 
                 normal: Vec3::from_array(sclera.normals[i]),
                 uv: Vec2::from_array(sclera.uvs[i]),
                 skin_field: 0.,
+                binding: None,
             }
         });
         // The other eye and triangles outside the iris bounds need no cutting.
@@ -81,14 +82,19 @@ pub(super) fn append(
     let mut rng = super::stream(h.seed, 0xface);
     let brow_width = program.brow_width * scale;
     let brow_thickness = program.brow_thickness * scale;
-    let brow_rise = rng.random_range(0.022..0.028) * scale;
+    let legacy_rise = rng.random_range(0.022..0.028);
+    let brow_rise = program.brow_rise_m.unwrap_or(legacy_rise) * scale;
+    let action = h.pose_program.as_ref().and_then(|p| p.expression?.eyes);
     // Bound the forehead probes first. Only fitted spectacles need the wider
     // cheek and temple surfaces.
     let extent = (program.brow_arch.abs() + 0.008) * scale + brow_thickness.abs();
     let (mut low, mut high) = (Vec2::Y * 0.006 * scale, Vec2::Y * 0.006 * scale);
-    for eye in eyes {
+    for (side, eye) in eyes.iter().enumerate() {
         let centre = (inverse * (*eye - origin)).truncate() + Vec2::Y * brow_rise;
-        let half = Vec2::new(brow_width.abs() * 0.5, extent) + Vec2::splat(1e-5);
+        let travel = action.map_or(0., |a| {
+            a.brow_lift(side, 0.).abs().max(a.brow_lift(side, 1.).abs())
+        });
+        let half = Vec2::new(brow_width.abs() * 0.5, extent + travel * scale) + Vec2::splat(1e-5);
         low = low.min(centre - half);
         high = high.max(centre + half);
     }
@@ -113,7 +119,8 @@ pub(super) fn append(
             .unwrap_or((-0.014 * scale, Vec3::NEG_Z))
     };
     let world = |p: Vec3| origin + rotation * p;
-    for &eye in eyes {
+    let pigmented = h.face_pigment().is_some();
+    for (eye_index, &eye) in eyes.iter().enumerate() {
         let eye = inverse * (eye - origin);
         let g = mesh.part(HumanSurface::Brow);
         let base = g.positions.len() as u32;
@@ -123,6 +130,7 @@ pub(super) fn append(
             let t = i as f32 / 16.0;
             let x = eye.x + (t - 0.5) * brow_width;
             let outward = if eye.x < 0. { 1. - t } else { t };
+            let expression_rise = action.map_or(0., |a| a.brow_lift(eye_index, outward)) * scale;
             let (rise, width) = if let Some(c) = &program.complexion {
                 let t_peak = if outward < c.brow_peak {
                     outward / c.brow_peak
@@ -143,14 +151,19 @@ pub(super) fn append(
             let rounded = program.complexion.is_some();
             let sides: &[f32] = if rounded { &[-1., 0., 1.] } else { &[-1., 1.] };
             for &side in sides {
-                let y = eye.y + brow_rise + rise + side * brow_thickness * width * 0.5;
+                let y = eye.y
+                    + brow_rise
+                    + expression_rise
+                    + rise
+                    + side * brow_thickness * width * 0.5;
                 let (z, n) = front(x, y);
-                let lift = 0.0015 * scale
-                    + if rounded {
-                        (1. - side.abs()) * width * 0.0012 * scale
-                    } else {
-                        0.
-                    };
+                let lift = if pigmented {
+                    0.00045 * scale + (1. - side.abs()) * width * 0.00050 * scale
+                } else if rounded {
+                    (0.0015 + (1. - side.abs()) * width * 0.0012) * scale
+                } else {
+                    0.0015 * scale
+                };
                 let p = Vec3::new(x, y, z - lift);
                 g.positions.push(world(p).to_array());
                 let normal = if rounded {
@@ -159,7 +172,15 @@ pub(super) fn append(
                     Vec3::NEG_Z
                 };
                 g.normals.push((rotation * normal).to_array());
-                g.uvs.push([t, (side + 1.0) * 0.5]);
+                let across = (side + 1.) * 0.5;
+                let uv = if h.face_pigment().is_some_and(|p| p.finish.is_some()) {
+                    super::complexion::paired_brow_uv(eye_index, outward, across)
+                } else if pigmented {
+                    super::complexion::brow_uv(outward, across)
+                } else {
+                    Vec2::new(t, across)
+                };
+                g.uvs.push(uv.to_array());
             }
         }
         let cols = if program.complexion.is_some() { 3 } else { 2 };
@@ -235,50 +256,8 @@ pub(super) fn append(
     g.rod(world(mid), world(inner[1]), thickness * 0.8);
 }
 
-/// A fitted rest-space lower-face region. The nose exclusion is tied to the
-/// actual vermilion edge, not deformation bone weights or a horizontal eye band.
-pub(super) struct BeardRegion {
-    eye: Vec3,
-    scale: f32,
-    upper_lip: f32,
-}
-impl BeardRegion {
-    pub fn new(vertices: &[Vec3], faces: &[i64], eyes: [Vec3; 2]) -> Self {
-        let eye = (eyes[0] + eyes[1]) * 0.5;
-        let scale = (eyes[0].distance(eyes[1]) / 0.064).clamp(0.65, 1.55);
-        let upper_lip = faces
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| super::anatomy::lip_face(*i))
-            .flat_map(|(_, q)| q.iter().map(|&i| vertices[i as usize].y))
-            .fold(f32::NEG_INFINITY, f32::max);
-        Self {
-            eye,
-            scale,
-            upper_lip,
-        }
-    }
-    fn field(&self, point: Vec3) -> f32 {
-        let p = (point - self.eye) / self.scale;
-        // A cheek line rises smoothly from the moustache toward the sideburns.
-        // A rectangular nose cutout produces an equally artificial square beard.
-        let side = ((p.x.abs() - 0.026) / 0.049).clamp(0., 1.);
-        let lip = (self.upper_lip - self.eye.y) / self.scale;
-        let top = p.y - (lip + 0.006 + 0.054 * side * side * (3. - 2. * side));
-        let nose = (0.027 - p.x.abs()).min((point.y - self.upper_lip) / self.scale - 0.007);
-        top.max(-0.125 - p.y)
-            .max(p.z - 0.025)
-            .max(p.x.abs() - 0.075)
-            .max(nose)
-    }
-    pub fn append(&self, triangle: [super::garments::GarmentVertex; 3], mesh: &mut HumanAssembly) {
-        let (hair, skin) = super::garments::split(&triangle, |p| self.field(p), None);
-        super::garments::emit(&skin, HumanSurface::Skin, mesh);
-        super::garments::emit(&hair, HumanSurface::FacialHair, mesh);
-    }
-}
+mod beard;
+pub(super) use beard::BeardRegion;
 
 #[cfg(test)]
 mod tests {
@@ -322,7 +301,7 @@ mod tests {
             for p in patch {
                 let q = rot.inverse() * (Vec3::from_array(*p) - origin);
                 let gap = forehead(q.x, q.y) - q.z;
-                assert!((0.0013..0.0029).contains(&gap), "forehead gap {gap}");
+                assert!((0.00043..0.0010).contains(&gap), "fitted brow gap {gap}");
             }
         }
     }
@@ -410,11 +389,7 @@ mod tests {
     #[test]
     fn beard_excludes_nose_but_retains_cheek_chin_and_moustache() {
         for scale in [0.65, 1.0, 1.55] {
-            let mask = BeardRegion {
-                eye: Vec3::ZERO,
-                scale,
-                upper_lip: -0.070 * scale,
-            };
+            let mask = BeardRegion::legacy_fixture(scale);
             for x in [-0.024, 0., 0.024] {
                 for y in [-0.025, -0.045, -0.060] {
                     assert!(mask.field(Vec3::new(x, y, -0.04) * scale) > 0.);

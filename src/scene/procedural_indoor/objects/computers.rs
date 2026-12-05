@@ -1,12 +1,16 @@
 //! Laptops are hinged assemblies with keyboards, bezels, ports and rubber feet.
 use super::super::materials::input_housing::Housing;
 use super::*;
+pub mod exterior;
 pub mod io;
 pub mod lid;
 mod palmrest;
 pub mod speakers;
 
 pub const LAPTOP_FAMILIES: u32 = 4;
+pub(crate) const CASE_VERSION: u32 = 346;
+const FITTED_CASE: u32 = 1 << 9;
+pub(crate) const FAMILY_MASK: u32 = !(FITTED_CASE | io::FITTED_IO);
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LaptopProgram {
@@ -41,6 +45,18 @@ pub fn parameters(o: &IndoorObject) -> LaptopProgram {
     if o.variant & io::FITTED_IO != 0 {
         program.port_count += rng.random_range(0..3);
     }
+    if o.variant & FITTED_CASE != 0 {
+        // Active panels come in manufactured formats. The case, lid bezel,
+        // keyboard, hinge and palm rest retain their independent dimensions.
+        let format = super::super::domain::seed_unit(o.seed ^ u64::from_le_bytes(*b"PanelFmt"));
+        program.aspect_ratio = match format {
+            v if v < 0.40 => 16. / 9.,
+            v if v < 0.84 => 16. / 10.,
+            v if v < 0.96 => 3. / 2.,
+            v if v < 0.985 => 4. / 3.,
+            _ => 5. / 3.,
+        };
+    }
     program.keyboard_columns = super::keyboard::columns(
         o.size.x * program.keyboard_fraction,
         program.keyboard_columns as usize,
@@ -49,6 +65,11 @@ pub fn parameters(o: &IndoorObject) -> LaptopProgram {
     program
 }
 impl LaptopProgram {
+    /// Physical depth of the base, excluding the open lid's rear overhang.
+    pub fn chassis_depth_m(&self, o: &IndoorObject) -> f32 {
+        Deck::fit(o, self).depth
+    }
+
     /// Fitted device sockets, including the primary charge/dock receptacle.
     pub fn io_bank(&self, o: &IndoorObject) -> Option<io::Bank> {
         if o.kind != ObjectKind::Laptop || o.variant & io::FITTED_IO == 0 {
@@ -69,16 +90,47 @@ struct Deck {
     rear: f32,
 }
 
+/// Reserve the opened product before surface admission. The lid must cover the
+/// keyboard when closed. Hinge angle changes the reservation, not the case depth.
+pub(crate) fn install_case(o: &mut IndoorObject) {
+    o.variant |= FITTED_CASE;
+    let p = parameters(o);
+    let height = lid::product_height(o, &p);
+    let depth = closed_depth(o, height);
+    let (sin, cos) = (p.hinge_radians - FRAC_PI_2).sin_cos();
+    o.size.y = p.chassis_m + 0.008 + height * cos;
+    o.size.z = 0.014 + depth + height * sin.max(0.);
+}
+
+fn closed_depth(o: &IndoorObject, height: f32) -> f32 {
+    height
+        + super::super::domain::metric_quantile(
+            super::super::domain::seed_unit(o.seed ^ u64::from_le_bytes(*b"Lid2Deck")) as f32,
+            [0.002, 0.003, 0.008, 0.018, 0.028],
+        )
+}
+
 impl Deck {
     fn fit(o: &IndoorObject, p: &LaptopProgram) -> Self {
         let tilt = p.hinge_radians - FRAC_PI_2;
-        let height = (o.size.x / p.aspect_ratio)
+        let fitted = o.variant & FITTED_CASE != 0;
+        let nominal = if fitted {
+            lid::product_height(o, p)
+        } else {
+            o.size.x / p.aspect_ratio
+        };
+        let height = nominal
             .min((o.size.y - p.chassis_m - 0.008) / tilt.cos())
             .min((o.size.z - 0.114) / tilt.sin().max(0.001));
         let sweep = tilt.sin().max(0.) * height;
+        let depth = (o.size.z - sweep - 0.014).max(0.10);
         Self {
             height,
-            depth: (o.size.z - sweep - 0.014).max(0.10),
+            depth: if fitted {
+                depth.min(closed_depth(o, nominal))
+            } else {
+                depth
+            },
             rear: -o.size.z * 0.5 + sweep + 0.008,
         }
     }
@@ -94,6 +146,8 @@ pub(super) fn laptop(a: &mut Assembly, o: &IndoorObject, version: u32) {
     // Envelope includes the backward lid sweep; base stays fully on its support.
     let tilt = angle - FRAC_PI_2;
     let deck = Deck::fit(o, &program);
+    let enclosure = (version >= exterior::INTRODUCED)
+        .then(|| exterior::Enclosure::fit(o, &program, &stock, deck));
     let screen_height = deck.height;
     let base_depth = deck.depth;
     let hinge_z = deck.rear;
@@ -109,7 +163,8 @@ pub(super) fn laptop(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let mut leaf = Assembly::default();
     let dest = if moving { &mut leaf } else { &mut *a };
     if version >= lid::INTRODUCED {
-        lid::build(dest, o, &program, &stock, deck, lid);
+        let rear = enclosure.map_or(exterior::RearCover::PLAIN, |e| e.rear_cover);
+        lid::build(dest, o, &program, &stock, deck, lid, rear);
     } else {
         legacy_lid(dest, o, &program, &stock, screen_height, lid);
     }
@@ -127,15 +182,21 @@ pub(super) fn laptop(a: &mut Assembly, o: &IndoorObject, version: u32) {
         joint.attachment = Some("contact_laptop_hinge".into());
         a.articulated(leaf, joint);
     }
-    let hinge_label = moving.then(|| format!("{label}#contact_laptop_hinge"));
-    for side in [-1.0, 1.0] {
-        a.part(Surface::Chrome, hinge_label.as_deref().unwrap_or(label))
-            .cylinder(
+    if let Some(e) = enclosure {
+        e.hinge.build(a, o, &stock, hinge, moving);
+    } else {
+        let hinge_label = moving.then(|| format!("{label}#contact_laptop_hinge"));
+        let mesh = a.part(Surface::Chrome, hinge_label.as_deref().unwrap_or(label));
+        for side in [-1., 1.] {
+            mesh.cylinder(
                 0.006,
                 0.037,
                 Transform::from_translation(hinge + Vec3::X * side * width * 0.33)
                     .with_rotation(Quat::from_rotation_z(FRAC_PI_2)),
             );
+        }
+    }
+    for side in [-1., 1.] {
         for end in [0.08, 0.87] {
             a.part(Surface::Rubber, label).cylinder(
                 0.008,

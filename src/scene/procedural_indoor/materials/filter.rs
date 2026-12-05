@@ -1,25 +1,36 @@
 //! Joint normal / GGX roughness filtering. Subpixel relief becomes a broader
 //! specular lobe instead of vanishing when unit normals are averaged into mips.
-use super::{mip_chain_image, mip_image, MapType, TextureMaps};
+use super::{mip_chain_image, mip_image, mipmaps::mip_bytes, MapType, TextureMaps};
 use bevy::prelude::*;
+
+fn roughness_moments() -> &'static [f32; 256] {
+    static VALUES: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    VALUES.get_or_init(|| std::array::from_fn(|r| (r as f32 / 255.).powi(4)))
+}
 
 /// Planar cover glass/enamel: reduce GGX moments without allocating a normal map.
 pub(super) fn flat_roughness(mut data: Vec<u8>, size: u32) -> Image {
-    let mut moments: Vec<_> = data
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| (p[1] as f32 / 255.).powi(4))
-        .collect();
     let mut n = size as usize;
+    data.reserve(mip_bytes(n));
+    let mut moments = Vec::with_capacity((n / 2).pow(2));
+    let table = roughness_moments();
     while n > 1 {
         let m = n / 2;
         for y in 0..m {
             for x in 0..m {
                 let i = y * 2 * n + x * 2;
-                let moment =
-                    (moments[i] + moments[i + 1] + moments[i + n] + moments[i + n + 1]) * 0.25;
-                moments[y * m + x] = moment;
+                let indices = [i, i + 1, i + n, i + n + 1];
+                let [a, b, c, d] = if n == size as usize {
+                    indices.map(|j| table[data[j * 4 + 1] as usize])
+                } else {
+                    indices.map(|j| moments[j])
+                };
+                let moment = (a + b + c + d) * 0.25;
+                if n == size as usize {
+                    moments.push(moment);
+                } else {
+                    moments[y * m + x] = moment;
+                }
                 data.extend([255, (moment.sqrt().sqrt() * 255.).round() as u8, 0, 255]);
             }
         }
@@ -51,26 +62,13 @@ struct Moment {
 }
 
 fn filter(mut normals: Vec<u8>, mut data: Vec<u8>, mut size: usize) -> (Vec<u8>, Vec<u8>) {
-    let mut mip_bytes = 0;
-    let mut level = size;
-    while level > 1 {
-        level /= 2;
-        mip_bytes += level * level * 4;
-    }
+    let mip_bytes = mip_bytes(size);
     normals.reserve(mip_bytes);
     data.reserve(mip_bytes);
-    let mut moments: Vec<_> = normals
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(data.as_chunks::<4>().0)
-        .map(|(n, r)| Moment {
-            normal: decode(n).normalize_or(Vec3::Z),
-            // Bevy uses perceptual roughness r; GGX alpha = r^2. Mix alpha^2,
-            // not r, to keep a rough patch from filtering into a mirror.
-            roughness4: (r[1] as f32 / 255.).powi(4),
-        })
-        .collect();
+    // Decode each base texel directly into its 2x2 reduction. Only the
+    // first reduced level needs persistent floating-point moments.
+    let table = roughness_moments();
+    let mut moments: Vec<Moment> = Vec::with_capacity((size / 2).pow(2));
     let mut offset = 0;
     while size > 1 {
         let next_size = size / 2;
@@ -80,8 +78,17 @@ fn filter(mut normals: Vec<u8>, mut data: Vec<u8>, mut size: usize) -> (Vec<u8>,
                 let mut channels = [0_u32; 2];
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let i = (y * 2 + dy) * size + x * 2 + dx;
-                    m.normal += moments[i].normal * 0.25;
-                    m.roughness4 += moments[i].roughness4 * 0.25;
+                    let texel = if offset == 0 {
+                        Moment {
+                            normal: decode(&normals.as_chunks::<4>().0[i]).normalize_or(Vec3::Z),
+                            // Bevy's perceptual roughness r gives GGX alpha² = r⁴.
+                            roughness4: table[data[i * 4 + 1] as usize],
+                        }
+                    } else {
+                        moments[i]
+                    };
+                    m.normal += texel.normal * 0.25;
+                    m.roughness4 += texel.roughness4 * 0.25;
                     channels[0] += data[offset + i * 4] as u32;
                     channels[1] += data[offset + i * 4 + 2] as u32;
                 }
@@ -100,7 +107,11 @@ fn filter(mut normals: Vec<u8>, mut data: Vec<u8>, mut size: usize) -> (Vec<u8>,
                 // A row-major 2x2 reduction has consumed every source at or
                 // before this destination. Reuse the prefix without changing
                 // the unnormalized moment or floating-point reduction order.
-                moments[y * next_size + x] = m;
+                if offset == 0 {
+                    moments.push(m);
+                } else {
+                    moments[y * next_size + x] = m;
+                }
             }
         }
         offset += size * size * 4;

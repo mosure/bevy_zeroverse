@@ -85,7 +85,7 @@ impl Section {
         }
     }
 
-    pub fn flight(self, seed: u64) -> Mezzanine {
+    pub fn flight(self, seed: u64, generator_version: u32) -> Mezzanine {
         let mut r = stream(seed, u64::from_le_bytes(*b"StairFrm"));
         let beam = r.random_range(0.12..0.23);
         let mut construction =
@@ -106,6 +106,7 @@ impl Section {
             construction.nosing_depth = 0.; // Integral edge, uninterrupted by a rubber insert.
         }
         construction.wall_abutment = Some(self.abutment);
+        construction.fit_tread_edge(seed, generator_version);
         Mezzanine {
             deck: self.deck,
             thickness: r.random_range(0.17..0.28),

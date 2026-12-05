@@ -23,6 +23,62 @@ fn front(mesh: &Assembly, p: Vec2) -> f32 {
 }
 
 #[test]
+fn installed_plate_stock_fits_its_wall_boxes_and_gives_plugs_fixed_pin_spacing() {
+    let mut covered = std::collections::BTreeSet::new();
+    for seed in 0..36 {
+        for standard in 0..3 {
+            let trim = (seed % 5) as f32 * 0.25;
+            let stock = plate::stock(standard, trim);
+            for slots in 1..=3 {
+                for kind in [ObjectKind::WallOutlet, ObjectKind::LightSwitch] {
+                    let mut o = audit::fixture(kind, seed);
+                    if kind == ObjectKind::LightSwitch {
+                        switches::install(&mut o, seed, standard);
+                    } else {
+                        o.variant = installed_variant(standard);
+                    }
+                    o.variant = plate::record(o.variant, slots);
+                    o.size.x = plate::case_width(standard, kind, stock.x, slots);
+                    o.size.y = stock.y;
+                    let spec = parameters(&o);
+                    let mesh = build_object(&o);
+                    let (lo, hi) = mesh.bounds();
+                    audit::check(&o, &mesh).unwrap();
+                    assert!((hi - lo - o.size).xy().abs().max_element() < 2e-6);
+                    let pitch = if standard == 2 && kind == ObjectKind::LightSwitch {
+                        assert_eq!(o.size.x, stock.x);
+                        stock.x / slots as f32
+                    } else {
+                        plate::box_pitch(standard)
+                    };
+                    if let Some(bank) = spec.bank {
+                        assert_eq!(bank.plate_slots(), slots);
+                        assert_eq!(bank.contact_scale, 1.);
+                        assert!((bank.module_pitch_m - pitch).abs() < 1e-6);
+                        let pin = match bank.face {
+                            OutletFace::Polarized => Vec2::new(-0.00635, 0.003),
+                            OutletFace::RoundWell => Vec2::new(0.0093, 0.),
+                            OutletFace::ThreePin => Vec2::new(0.0111, -0.004),
+                        };
+                        for i in 0..bank.socket_count() {
+                            let contact = bank.socket_local(i).unwrap();
+                            assert!((contact.z - front(&mesh, contact.xy())).abs() < 2e-6);
+                            assert!(front(&mesh, contact.xy() + pin) < contact.z - 0.0015);
+                        }
+                        covered.insert((standard, slots, bank.blank_slot.is_some()));
+                    } else {
+                        let switches = spec.switch_bank.unwrap();
+                        assert_eq!(switches.modules.len(), slots);
+                        assert!((switches.module_pitch_m - pitch).abs() < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(covered.len(), 15);
+}
+
+#[test]
 fn installed_contacts_meet_the_rendered_face_and_open_into_real_pockets() {
     let mut blank_positions = std::collections::BTreeSet::new();
     let mut counts = std::collections::BTreeSet::new();

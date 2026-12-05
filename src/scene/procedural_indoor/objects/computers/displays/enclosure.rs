@@ -101,7 +101,7 @@ pub(super) fn build(
     let edge = section.edge_bevel_m;
     let chin = d.height_m * p.chin_fraction * 0.5;
     let optical = Rim {
-        half: half - Vec2::new(d.bezel_m, d.bezel_m + chin),
+        half: d.active_half_size_m(p),
         center_y: chin,
         z: front + section.glass_offset_m,
         corner: section.corner_m.min(d.bezel_m * 0.16),

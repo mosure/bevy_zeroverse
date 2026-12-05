@@ -54,7 +54,7 @@ fn canonical(key: &str) -> &str {
         _ => key,
     }
 }
-fn is_open(id: &str, default_open: bool, view: &ViewState) -> bool {
+pub(super) fn is_open(id: &str, default_open: bool, view: &ViewState) -> bool {
     !view.closed_sections.contains(id)
         && (default_open || view.expanded.iter().any(|key| canonical(key) == id))
 }

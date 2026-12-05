@@ -248,7 +248,8 @@ pub(crate) fn retire_rejected_capture(world: &mut World, seed: u64) -> Result<()
 }
 
 #[derive(Resource)]
-struct IndoorEnvironment {
+pub(crate) struct IndoorEnvironment {
+    pub(crate) daylight_highlight_gamma: f32,
     map: EnvironmentMapLight,
     ev100: f32,
     has_gi: bool,
@@ -398,10 +399,11 @@ fn regenerate(
         #[cfg(not(target_arch = "wasm32"))]
         if pending.prefetched.len() != prefetch.depth.min(preparation::pipeline::MAX_DEPTH) {
             if let Some(key) = pending.key.clone() {
-                let (started, discarded) = pending.prefetched.fill_seeds(
+                let (started, discarded) = pending.prefetched.fill_plan(
                     &key,
                     prefetch.depth,
                     prefetch.explicit_seeds.as_deref(),
+                    &prefetch.planned_camera_extents,
                     |next| next.spawn(&images, &materials, &meshes),
                 );
                 prefetch.started += started as u64;
@@ -484,7 +486,12 @@ fn regenerate(
     if waiting_for_humans {
         return;
     }
-    let key = preparation::pipeline::Request::new(seed, &args, &settings, gi_settings);
+    let mut key = preparation::pipeline::Request::new(seed, &args, &settings, gi_settings);
+    key.camera_extents = prefetch
+        .active_camera_extents
+        .as_ref()
+        .filter(|(s, _)| *s == seed)
+        .map(|(_, bank)| bank.clone());
     if pending.key.as_ref() != Some(&key) {
         pending.key = Some(key.clone());
         pending.task = None;
@@ -510,22 +517,16 @@ fn regenerate(
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let policy = preparation::wait::WaitPolicy {
-        // Single-threaded native task pools must yield to the main executor.
-        threaded: cfg!(feature = "multi_threaded"),
-        headless: args.headless,
-        image_copiers: args.image_copiers,
-        editor: args.editor,
-        sampler_enabled: sampler.as_ref().is_some_and(|state| state.enabled),
+    let policy = preparation::wait::WaitPolicy::for_capture(
+        &args,
+        sampler.as_deref(),
+        capture.as_deref(),
         current_indoor,
-        request_matches: pending.key.as_ref() == Some(&key),
-        readback_in_flight: capture
-            .as_ref()
-            .is_some_and(|capture| capture.readback_in_flight()),
-    };
+        pending.key.as_ref() == Some(&key),
+    );
     let job = pending.task.as_mut().unwrap();
     #[cfg(not(target_arch = "wasm32"))]
-    let result = preparation::wait::poll_current(policy, || job.take_ready());
+    let result = job.take_for_capture(policy);
     #[cfg(target_arch = "wasm32")]
     let result = job.take_ready();
     let Some(result) = result else {
@@ -575,6 +576,12 @@ fn regenerate(
         commands.entity(entity).despawn();
     }
     let manifest = &prepared.manifest;
+    if let Some(fast) = &manifest.fast_human_motion {
+        commands.insert_resource(fast.report(manifest));
+    } else {
+        #[cfg(not(feature = "human_motion"))]
+        commands.remove_resource::<crate::human_motion::HumanMotionReport>();
+    }
     let material_set = &prepared.material_set;
     commands.insert_resource(material_set.gpu_bakes.statistics());
     commands.insert_resource(material_set.gpu_bakes.clone());
@@ -585,13 +592,19 @@ fn regenerate(
         map: material_set.environment.clone(),
         has_gi: prepared.probes.is_some(),
         ev100: manifest.ev100(),
+        daylight_highlight_gamma: manifest.daylight_highlight_gamma(args.indoor_quality),
     });
     let root = commands
         .spawn((
             Name::new(format!("procedural_indoor_{seed}")),
             ZeroverseScene,
             ZeroverseSceneRoot,
-            crate::human_motion::SceneMotionPolicy(args.human_motion.clone()),
+            crate::human_motion::SceneMotionPolicy(if manifest.fast_human_motion.is_some() {
+                // Give successive procedural rooms distinct root epochs in model-enabled builds.
+                Some(r#"{"engine":"procedural"}"#.into())
+            } else {
+                prepared.model_motion.take()
+            }),
             Transform::from_rotation(Quat::from_rotation_y(manifest.world_yaw)),
             SceneAabbNode,
             OvoxelTracked,
@@ -665,6 +678,7 @@ fn regenerate(
         let mut entity = commands.spawn((
             crate::camera::CaptureCameraIndex(index),
             ZeroverseCamera {
+                resolution: camera.output_extent.map(|e| UVec2::from_array(e.size())),
                 fisheye: camera.fisheye,
                 perspective_sampler: PerspectiveSampler::exact(camera.fov_degrees),
                 principal_point_offset: camera.principal_point_offset.unwrap_or_default(),
@@ -677,7 +691,7 @@ fn regenerate(
             .appearance
             .as_ref()
             .filter(|_| !args.headless || crate::render::sensor::captures_rgb(&args))
-            .and_then(|a| a.sensor.profile(seed, index))
+            .and_then(|a| a.sensor.profile_for_camera(seed, index, camera))
         {
             entity.insert(profile);
         }
@@ -708,12 +722,13 @@ fn regenerate(
     } else {
         0
     };
-    let (started, discarded) =
-        pending
-            .prefetched
-            .fill_seeds(&key, depth, prefetch.explicit_seeds.as_deref(), |next| {
-                next.spawn(&images, &materials, &meshes)
-            });
+    let (started, discarded) = pending.prefetched.fill_plan(
+        &key,
+        depth,
+        prefetch.explicit_seeds.as_deref(),
+        &prefetch.planned_camera_extents,
+        |next| next.spawn(&images, &materials, &meshes),
+    );
     prefetch.started += started as u64;
     prefetch.discarded += discarded as u64;
 }

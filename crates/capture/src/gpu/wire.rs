@@ -44,6 +44,11 @@ impl Allocation {
 pub struct ViewRange {
     pub camera: u32,
     pub timestep: u32,
+    /// Native RGBA32F plane layout. Legacy uniform peers infer it from the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<crate::formats::CameraExtent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_per_row: Option<u32>,
     pub offset: u64,
     pub bytes: u64,
 }
@@ -55,14 +60,48 @@ pub fn validate_views(
     view_bytes: u64,
     allocation: u64,
 ) -> Result<(), &'static str> {
+    validate_ranges(views, cameras, steps, allocation, |_, v| {
+        v.bytes == view_bytes
+    })
+}
+/// A native extent determines both the 256-byte row pitch and the byte offset
+/// between successive copied RGBA32F planes in this view.
+pub fn validate_native_views(
+    views: &[ViewRange],
+    extents: &[crate::formats::CameraExtent],
+    steps: usize,
+    planes: usize,
+    allocation: u64,
+    require_extent: bool,
+) -> Result<(), &'static str> {
+    validate_ranges(views, extents.len(), steps, allocation, |slot, v| {
+        let expected = extents[slot];
+        expected.validate().is_ok()
+            && planes > 0
+            && expected.plane_bytes().checked_mul(planes as u64) == Some(v.bytes)
+            && v.extent
+                .map_or(!require_extent, |extent| extent == expected)
+            && v.bytes_per_row.map_or(!require_extent, |pitch| {
+                pitch == expected.padded_width() * 16
+            })
+    })
+}
+fn validate_ranges(
+    views: &[ViewRange],
+    cameras: usize,
+    steps: usize,
+    allocation: u64,
+    valid: impl Fn(usize, &ViewRange) -> bool,
+) -> Result<(), &'static str> {
     if cameras.checked_mul(steps) != Some(views.len()) || views.is_empty() {
         return Err("view count mismatch");
     }
-    let mut ranges = Vec::with_capacity(views.len());
+    let mut previous_end = 0;
+    let mut ordered = true;
     for (index, view) in views.iter().enumerate() {
         if view.camera as usize != index % cameras
             || view.timestep as usize != index / cameras
-            || view.bytes != view_bytes
+            || !valid(index % cameras, view)
             || !view.offset.is_multiple_of(16)
         {
             return Err("view identity/stride mismatch");
@@ -74,8 +113,16 @@ pub fn validate_views(
         if end > allocation {
             return Err("view outside allocation");
         }
-        ranges.push((view.offset, end));
+        ordered &= previous_end <= view.offset;
+        previous_end = end;
     }
+    if ordered {
+        return Ok(());
+    }
+    let mut ranges: Vec<_> = views
+        .iter()
+        .map(|v| (v.offset, v.offset + v.bytes))
+        .collect();
     ranges.sort_unstable();
     if ranges.windows(2).any(|w| w[0].1 > w[1].0) {
         return Err("overlapping view ranges");
@@ -174,6 +221,8 @@ mod tests {
             let bytes = ((side as u64).div_ceil(16) * 16) * side as u64 * 16;
             let views: Vec<_> = (0..cameras * steps)
                 .map(|i| ViewRange {
+                    extent: None,
+                    bytes_per_row: None,
                     camera: (i % cameras) as u32,
                     timestep: (i / cameras) as u32,
                     offset: i as u64 * bytes,
@@ -182,14 +231,75 @@ mod tests {
                 .collect();
             let size = views.len() as u64 * bytes;
             assert!(validate_views(&views, cameras, steps, bytes, size).is_ok());
+            let mut reversed = views.clone();
+            for (slot, original) in reversed.iter_mut().zip(views.iter().rev()) {
+                slot.offset = original.offset;
+            }
+            assert!(validate_views(&reversed, cameras, steps, bytes, size).is_ok());
             let mut bad = views.clone();
-            bad[0].offset = u64::MAX;
-            assert!(validate_views(&bad, cameras, steps, bytes, size).is_err());
+            bad[0].offset = u64::MAX - 15;
+            assert_eq!(
+                validate_views(&bad, cameras, steps, bytes, u64::MAX),
+                Err("view range overflow")
+            );
             if views.len() > 1 {
                 let mut bad = views.clone();
                 bad[1].offset = 0;
                 assert!(validate_views(&bad, cameras, steps, bytes, size).is_err());
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    use crate::formats::CameraExtent;
+    #[test]
+    fn native_layout_validates_pitch_shape_range_and_logical_order() {
+        let bank = [
+            CameraExtent {
+                width: 513,
+                height: 384,
+            },
+            CameraExtent {
+                width: 384,
+                height: 512,
+            },
+            CameraExtent {
+                width: 256,
+                height: 256,
+            },
+        ];
+        let mut offset = 0;
+        let ranges: Vec<_> = (0..6)
+            .map(|i| {
+                let e = bank[i % 3];
+                let bytes = e.plane_bytes() * 2;
+                let r = ViewRange {
+                    camera: (i % 3) as u32,
+                    timestep: (i / 3) as u32,
+                    offset,
+                    bytes,
+                    extent: Some(e),
+                    bytes_per_row: Some(e.padded_width() * 16),
+                };
+                offset += bytes;
+                r
+            })
+            .collect();
+        let check = |v: &[ViewRange]| validate_native_views(v, &bank, 2, 2, offset, true);
+        check(&ranges).unwrap();
+        for i in 0..5 {
+            let mut bad = ranges.clone();
+            match i {
+                0 => bad[0].bytes -= 256,
+                1 => bad[0].extent = Some(bank[1]),
+                2 => bad[2].offset = 0,
+                3 => bad[0].bytes_per_row = Some(513 * 16),
+                _ => bad[3].extent = None,
+            };
+            assert!(check(&bad).is_err());
         }
     }
 }

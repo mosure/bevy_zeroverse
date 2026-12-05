@@ -55,6 +55,13 @@ pub(super) fn record(
         ] {
             numeric.push(key, value as f64)?;
         }
+        if let Some(edge) = c.tread_edge {
+            category(report, "mezzanine_tread_edge", &format!("{:?}", edge.kind));
+            numeric.push(
+                "mezzanine_edged_treads",
+                (0..m.steps).filter(|&i| edge.on_tread(i, m)).count() as f64,
+            )?;
+        }
         for (key, value) in [
             (
                 "mezzanine_stair_structure",

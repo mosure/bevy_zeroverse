@@ -25,6 +25,7 @@ use bevy_args::{Deserialize, Parser, Serialize, ValueEnum};
 #[cfg(feature = "viewer")]
 mod camera_grid;
 pub(crate) mod display;
+pub(crate) mod dynamics;
 #[cfg(feature = "viewer")]
 pub mod editor;
 #[cfg(feature = "viewer")]
@@ -33,6 +34,8 @@ mod presentation;
 #[cfg(not(target_arch = "wasm32"))]
 pub use presentation::run_native_viewer;
 mod settings;
+#[cfg(feature = "viewer")]
+mod studio_shadows;
 #[cfg(feature = "viewer")]
 use bevy::camera_controller::pan_orbit_camera::{
     controller::MinimalPanOrbitCameraPlugin, prelude::PanOrbitCamera,
@@ -84,48 +87,63 @@ fn default_ssaa_factor() -> u32 {
     0
 }
 
-fn deserialize_human_motion<'de, D: serde::Deserializer<'de>>(
+/// Apply sparse settings recursively. Arrays and explicit nulls replace the entire field.
+fn merge_config_fields(target: &mut serde_json::Value, patch: &serde_json::Value) {
+    if let (Some(target), Some(patch)) = (target.as_object_mut(), patch.as_object()) {
+        for (key, value) in patch {
+            merge_config_fields(
+                target.entry(key.clone()).or_insert(serde_json::Value::Null),
+                value,
+            );
+        }
+    } else {
+        *target = patch.clone();
+    }
+}
+
+fn deserialize_motion_policy<'de, D: serde::Deserializer<'de>, T>(
     deserializer: D,
+    name: &str,
+    parse: impl Fn(&str) -> Result<T, String>,
 ) -> Result<Option<String>, D::Error> {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    value
+    Option::<serde_json::Value>::deserialize(deserializer)?
         .map(|value| {
             let json = match value {
-                serde_json::Value::String(json) => json,
+                serde_json::Value::String(s) => s,
+                serde_json::Value::Bool(false) => return Ok("false".into()),
                 value if value.is_object() => value.to_string(),
                 _ => {
-                    return Err(serde::de::Error::custom(
-                        "human_motion must be a JSON object or JSON string",
-                    ))
+                    return Err(serde::de::Error::custom(format!(
+                        "{name} must be a JSON policy or false"
+                    )))
                 }
             };
-            crate::human_motion::HumanMotionConfig::parse(&json)
-                .map_err(serde::de::Error::custom)?;
+            if json.trim() != "false" {
+                parse(&json).map_err(serde::de::Error::custom)?;
+            }
             Ok(json)
         })
         .transpose()
 }
 
+fn deserialize_human_motion<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    deserialize_motion_policy(
+        deserializer,
+        "human_motion",
+        crate::human_motion::HumanMotionConfig::parse,
+    )
+}
+
 fn deserialize_indoor_motion<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    value
-        .map(|value| {
-            let json = match value {
-                serde_json::Value::String(json) => json,
-                value if value.is_object() => value.to_string(),
-                _ => {
-                    return Err(serde::de::Error::custom(
-                        "indoor_motion must be a JSON object or JSON string",
-                    ))
-                }
-            };
-            crate::scene::procedural_indoor::motion::IndoorMotionConfig::parse(&json)
-                .map_err(serde::de::Error::custom)?;
-            Ok(json)
-        })
-        .transpose()
+    deserialize_motion_policy(
+        deserializer,
+        "indoor_motion",
+        crate::scene::procedural_indoor::motion::IndoorMotionConfig::parse,
+    )
 }
 
 fn deserialize_indoor_camera<'de, D: serde::Deserializer<'de>>(
@@ -467,7 +485,8 @@ pub struct BevyZeroverseConfig {
     #[serde(default)]
     pub indoor_seed: Option<u64>,
 
-    /// Indoor room program; mixed (alias all) samples every supported program uniformly.
+    /// Choose an indoor room program. Mixed (alias all) samples every program
+    /// with a preference for open offices, conference rooms and coworking spaces.
     #[pyo3(get, set)]
     #[arg(long, value_enum, default_value_t = IndoorLayout::Mixed)]
     #[serde(default)]
@@ -479,13 +498,19 @@ pub struct BevyZeroverseConfig {
     #[serde(default = "default_indoor_density")]
     pub indoor_density: f32,
 
-    /// Fraction of chairs occupied, with sparse standing adults (0 disables people).
+    /// Mean attendance in gathering rooms. Seeds range from empty to busy. 0 disables people. 1 requests every offered place in a gathering.
     #[pyo3(get, set)]
     #[arg(long, default_value = "0.25")]
     #[serde(default = "default_indoor_human_density")]
     pub indoor_human_density: f32,
 
-    /// Camera policy JSON for motion_fraction (0=fixed, 1=moving), roll {max_degrees, spread, wide_probability}, lens intrinsics, baseline, path length and multi-view constraints.
+    /// Enable fast people, moving furnishings, changing screens/lights and per-camera RGB artifacts.
+    #[pyo3(get, set)]
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false)]
+    #[serde(default)]
+    pub dynamic_scene: bool,
+
+    /// Camera policy JSON for native sensor formats, lens intrinsics, baseline, roll, motion_fraction, path length and multi-view constraints.
     #[pyo3(get, set)]
     #[arg(long)]
     #[serde(default, deserialize_with = "deserialize_indoor_camera")]
@@ -503,7 +528,7 @@ pub struct BevyZeroverseConfig {
     #[serde(default, deserialize_with = "deserialize_indoor_clutter")]
     pub indoor_clutter: Option<String>,
 
-    /// Opt-in motion policy as JSON; requires the human_motion Cargo feature.
+    /// Opt-in human motion JSON. Use engine "procedural" for CPU animation or "ardy" for the optional model.
     #[pyo3(get, set)]
     #[arg(long)]
     #[serde(default, deserialize_with = "deserialize_human_motion")]
@@ -559,6 +584,12 @@ pub struct BevyZeroverseConfig {
     #[pyo3(get, set)]
     #[arg(long, default_value = "5")]
     pub playback_steps: u32,
+
+    /// Seeded metric clip schedule for dataset captures (JSON).
+    #[arg(long, value_parser = parse_temporal_clip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(ignore)]
+    pub temporal_clip: Option<bevy_zeroverse_capture::temporal::TemporalClip>,
 
     /// enable animation for animated scene elements (e.g. base room humans)
     #[pyo3(get, set)]
@@ -793,7 +824,8 @@ pub struct BevyZeroverseConfig {
     #[serde(default)]
     pub indoor_seed: Option<u64>,
 
-    /// Indoor room program; mixed (alias all) samples every supported program uniformly.
+    /// Choose an indoor room program. Mixed (alias all) samples every program
+    /// with a preference for open offices, conference rooms and coworking spaces.
     #[arg(long, value_enum, default_value_t = IndoorLayout::Mixed)]
     #[serde(default)]
     pub indoor_layout: IndoorLayout,
@@ -803,12 +835,17 @@ pub struct BevyZeroverseConfig {
     #[serde(default = "default_indoor_density")]
     pub indoor_density: f32,
 
-    /// Fraction of chairs occupied, with sparse standing adults (0 disables people).
+    /// Mean attendance in gathering rooms. Seeds range from empty to busy. 0 disables people. 1 requests every offered place in a gathering.
     #[arg(long, default_value = "0.25")]
     #[serde(default = "default_indoor_human_density")]
     pub indoor_human_density: f32,
 
-    /// Camera policy JSON for motion_fraction (0=fixed, 1=moving), roll {max_degrees, spread, wide_probability}, lens intrinsics, baseline, path length and multi-view constraints.
+    /// Enable fast people, moving furnishings, changing screens/lights and per-camera RGB artifacts.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false)]
+    #[serde(default)]
+    pub dynamic_scene: bool,
+
+    /// Camera policy JSON for native sensor formats, lens intrinsics, baseline, roll, motion_fraction, path length and multi-view constraints.
     #[arg(long)]
     #[serde(default, deserialize_with = "deserialize_indoor_camera")]
     pub indoor_camera: Option<String>,
@@ -823,7 +860,7 @@ pub struct BevyZeroverseConfig {
     #[serde(default, deserialize_with = "deserialize_indoor_clutter")]
     pub indoor_clutter: Option<String>,
 
-    /// Opt-in motion policy as JSON; requires the human_motion Cargo feature.
+    /// Opt-in human motion JSON. Use engine "procedural" for CPU animation or "ardy" for the optional model.
     #[arg(long)]
     #[serde(default, deserialize_with = "deserialize_human_motion")]
     pub human_motion: Option<String>,
@@ -869,6 +906,12 @@ pub struct BevyZeroverseConfig {
     #[arg(long, default_value = "5")]
     pub playback_steps: u32,
 
+    /// Seeded metric clip schedule for dataset captures (JSON).
+    #[arg(long, value_parser = parse_temporal_clip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(ignore)]
+    pub temporal_clip: Option<bevy_zeroverse_capture::temporal::TemporalClip>,
+
     /// enable animation for animated scene elements (e.g. base room humans)
     #[arg(long, default_value = "false")]
     pub animated: bool,
@@ -910,6 +953,39 @@ pub struct BevyZeroverseConfig {
     /// O-Voxel generation mode
     #[arg(long, value_enum, default_value_t = OvoxelMode::Disabled)]
     pub ovoxel_mode: OvoxelMode,
+}
+
+pub fn parse_temporal_clip(
+    json: &str,
+) -> Result<bevy_zeroverse_capture::temporal::TemporalClip, String> {
+    serde_json::from_str(json).map_err(|error| format!("temporal_clip: {error}"))
+}
+
+impl BevyZeroverseConfig {
+    /// Resolve the metric clock used by the indoor manifest before admitting capture work.
+    pub fn temporal_clip_duration(&self) -> Result<Option<f64>, String> {
+        let Some(clip) = self.temporal_clip else {
+            return Ok(None);
+        };
+        if self.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor {
+            return Err("temporal_clip requires procedural_indoor".into());
+        }
+        // Range-check the configured metric duration before rounding to the f32 exposure clock.
+        #[derive(Deserialize)]
+        struct Timeline {
+            duration_seconds: Option<f64>,
+        }
+        let duration = self
+            .indoor_camera
+            .as_deref()
+            .map(serde_json::from_str::<Timeline>)
+            .transpose()
+            .map_err(|err| format!("indoor_camera: {err}"))?
+            .and_then(|timeline| timeline.duration_seconds)
+            .ok_or("temporal_clip requires indoor_camera.duration_seconds")?;
+        clip.validate(self.playback_steps, duration)?;
+        Ok(Some(duration))
+    }
 }
 
 impl Default for BevyZeroverseConfig {
@@ -954,6 +1030,7 @@ impl Default for BevyZeroverseConfig {
             indoor_layout: IndoorLayout::Mixed,
             indoor_density: 0.65,
             indoor_human_density: 0.25,
+            dynamic_scene: false,
             indoor_camera: None,
             indoor_appearance: None,
             indoor_clutter: None,
@@ -968,6 +1045,7 @@ impl Default for BevyZeroverseConfig {
             playback_speed: 0.2,
             playback_step: 0.05,
             playback_steps: 5,
+            temporal_clip: None,
             animated: false,
             keybinds: true,
             initialize_scene: true,
@@ -1411,7 +1489,9 @@ fn try_viewer_app(
         && args.scene_type == ZeroverseSceneType::ProceduralIndoor
         && args.indoor_quality == crate::scene::procedural_indoor::IndoorQuality::Portable
     {
-        warn!("Portable indoor capture explicitly disables shadows, GI, SSAO, bloom and refraction; use the default Auto quality for full-quality datasets");
+        warn!(
+            "Portable indoor capture explicitly disables shadows, GI, SSAO, bloom and refraction; use the default Auto quality for full-quality datasets"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1486,6 +1566,7 @@ fn try_viewer_app(
         );
         if !args.headless {
             camera_grid::install(&mut app);
+            studio_shadows::install(&mut app);
         }
     }
 
@@ -1631,6 +1712,10 @@ fn setup_camera(
                 ..default()
             },
             bevy::render::view::Msaa::Off,
+            // UI nodes target this camera independently of world render layers.
+            // A window-sized orthographic view otherwise sees the whole room.
+            bevy::camera::visibility::RenderLayers::none(),
+            studio_shadows::Studio2dCamera,
             MaterialGridCameraMarker,
             bevy::ui::IsDefaultUiCamera,
             Name::new("viewer_ui_camera"),

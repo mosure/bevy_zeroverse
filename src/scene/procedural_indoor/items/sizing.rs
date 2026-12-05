@@ -25,10 +25,11 @@ pub(crate) fn loose(kind: ObjectKind, r: &mut impl Rng) -> Option<Vec3> {
             Vec3::new(depth * aspect, height, depth)
         }
         Mug => {
-            let d = r.random_range(0.065..0.115);
+            let d = r.random_range(0.065..0.112);
             Vec3::new(
                 d * r.random_range(1.22..1.40),
-                d * r.random_range(0.65..1.60),
+                // Compact espresso cups through taller everyday mugs.
+                0.052 + (d - 0.065) * 0.65 + r.random_range(0.0..0.057),
                 d,
             )
         }
@@ -48,15 +49,32 @@ pub(crate) fn loose(kind: ObjectKind, r: &mut impl Rng) -> Option<Vec3> {
         }
         CoffeeCup => {
             let d = r.random_range(0.060..0.100);
-            Vec3::new(d, d * r.random_range(1.12..1.90), d)
+            Vec3::new(
+                d,
+                0.073 + (d - 0.060) * 1.40 + r.random_range(0.0..0.041),
+                d,
+            )
         }
         WaterBottle => {
-            let d = r.random_range(0.050..0.100);
-            Vec3::new(d, d * r.random_range(1.9..4.4), d)
+            let (diameter, height) = match r.random_range(0..100) {
+                0..19 => (0.052..0.071, 0.135..0.193),
+                19..84 => (0.060..0.085, 0.181..0.258),
+                _ => (0.075..0.100, 0.230..0.325),
+            };
+            let d = r.random_range(diameter);
+            Vec3::new(d, r.random_range(height), d)
         }
         SodaCan => {
-            let d = r.random_range(0.049..0.078);
-            Vec3::new(d, d * r.random_range(1.2..3.15), d)
+            // Short, slim, standard and tall drawn-can stock. Diameter and
+            // height belong to a common package family before placement.
+            let (diameter, height) = match r.random_range(0..100) {
+                0..14 => (0.056..0.066, 0.086..0.107),
+                14..38 => (0.052..0.059, 0.111..0.147),
+                38..84 => (0.063..0.068, 0.112..0.130),
+                _ => (0.062..0.069, 0.148..0.175),
+            };
+            let d = r.random_range(diameter);
+            Vec3::new(d, r.random_range(height), d)
         }
         PenHolder => {
             let d = r.random_range(0.065..0.115);
@@ -88,12 +106,12 @@ pub(crate) fn loose(kind: ObjectKind, r: &mut impl Rng) -> Option<Vec3> {
             )
         }
         Phone => {
-            let w = r.random_range(0.058..0.086);
-            Vec3::new(
-                w,
-                r.random_range(0.007..0.016),
-                w * r.random_range(1.85..2.18),
-            )
+            use super::super::domain::metric_quantiles;
+            // The fitted shell and camera island occupy only part of this
+            // placement reserve. Calibrate against their constructed spans.
+            let width = metric_quantiles(r, [0.062, 0.069, 0.076, 0.084, 0.090]);
+            let thickness = metric_quantiles(r, [0.0075, 0.0080, 0.0098, 0.0133, 0.0165]);
+            Vec3::new(width, thickness, width * r.random_range(1.95..2.18))
         }
         Keyboard => Vec3::new(
             r.random_range(0.28..0.46),

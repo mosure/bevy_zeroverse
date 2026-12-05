@@ -232,11 +232,15 @@ fn fixture(root: &Path) -> (GeneratorIdentity, Protocol) {
     let mut rows = String::new();
     for seed in 0..4 {
         let envelope = json!({"footprint":[[-2,-2],[2,-2],[2,2],[-2,2]],"ceiling_drop":[0,0],"floor_patches":[],"pillars":[],"walls":[],"mezzanine":null});
-        let row = json!({"seed":seed,"room_size":[4,3,4],"envelope":envelope,"partitions":[]});
+        let depth = if seed % 2 == 0 { 3.2 } else { 2.8 };
+        let adjoining = json!({"depth_m":depth,"side_return":null,"floor":"Continuous"});
+        let outline = json!([[-2, 2], [2, 2], [2, 2.0 + depth], [-2, 2.0 + depth]]);
+        let elevation = json!({"continue_skirting":false});
+        let row = json!({"seed":seed,"room_size":[4,3,4],"envelope":envelope,"adjoining":adjoining,"adjoining_elevation":elevation,"adjoining_footprint":outline,"doors":[{"id":0,"center":[0,0,2],"width":1.1}],"partitions":[]});
         rows.push_str(&format!("{row}\n"));
         let folder = root.join(format!("seed_{seed:06}"));
         fs::create_dir_all(&folder).unwrap();
-        io::write(&folder.join("manifest.json"),&json!({"seed":seed,"generator_version":GENERATOR_VERSION,"world_yaw":0.0,"room_size":[4,3,4],"envelope":envelope,"cameras":[0,1,2,3],"objects":[],"humans":[],"layout":"Conference"})).unwrap();
+        io::write(&folder.join("manifest.json"),&json!({"seed":seed,"generator_version":GENERATOR_VERSION,"world_yaw":0.0,"room_size":[4,3,4],"envelope":envelope,"adjoining":adjoining,"adjoining_elevation":elevation,"cameras":[0,1,2,3],"objects":[],"humans":[],"layout":"Conference"})).unwrap();
         let mut views = Vec::new();
         for step in 0..2 {
             for camera in 0..4 {
@@ -279,7 +283,11 @@ fn fixture(root: &Path) -> (GeneratorIdentity, Protocol) {
 fn complete_capture_fixture_passes_and_stale_completion_fails() {
     let temp = tempfile::tempdir().unwrap();
     let (id, p) = fixture(temp.path());
-    assert_eq!(Dataset::load(temp.path(), &id, &p).unwrap().scenes.len(), 4);
+    let dataset = Dataset::load(temp.path(), &id, &p).unwrap();
+    assert_eq!(dataset.scenes.len(), 4);
+    assert_eq!(dataset.summary["quantized_structural_signatures"], 2);
+    let plan = bevy_zeroverse_publication::graphics::plan(&dataset.rows[0], None, &[]);
+    assert!(plan.contains("#f3dfae") && plan.contains("#08796d"));
     io::write(
         &temp.path().join("run_complete.json"),
         &json!({"run_id":"different-run"}),
@@ -544,6 +552,21 @@ fn geometry_mismatch_and_source_upgrade_cannot_relabel_captures() {
     assert!(Dataset::load(temp.path(), &next, &p).is_err());
     let path = temp.path().join("seed_000000/manifest.json");
     let mut m: Value = io::read(&path).unwrap();
+    let original = m.clone();
+    for (field, key, other) in [
+        ("adjoining", "depth_m", json!(4.1)),
+        ("adjoining_elevation", "continue_skirting", json!(true)),
+    ] {
+        m[field][key] = other;
+        io::write(&path, &m).unwrap();
+        let err = Dataset::load(temp.path(), &id, &p).err().unwrap();
+        assert!(
+            err.to_string()
+                .contains(&format!("capture/audit {field} mismatch")),
+            "{err}"
+        );
+        m = original.clone();
+    }
     m["envelope"]["footprint"][0][0] = json!(-1);
     io::write(&path, &m).unwrap();
     assert!(Dataset::load(temp.path(), &id, &p).is_err());
