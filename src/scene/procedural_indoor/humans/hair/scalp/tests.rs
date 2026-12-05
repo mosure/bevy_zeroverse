@@ -37,6 +37,9 @@ fn scale_and_rotation_carry_the_crown_and_clipped_rims_with_the_head() {
         feather: 0.09,
     };
     for (style, coverage) in [
+        (HairStyle::WavyLong, None),
+        (HairStyle::Buzz, None),
+        (HairStyle::Buzz, Some(receded)),
         (HairStyle::SidePart, None),
         (HairStyle::SidePart, Some(receded)),
         (HairStyle::Afro, None),
@@ -60,7 +63,7 @@ fn scale_and_rotation_carry_the_crown_and_clipped_rims_with_the_head() {
                 &faces,
                 |_| true,
                 rotation,
-                scale,
+                Mat4::from_scale_rotation_translation(Vec3::splat(scale), rotation, translation),
                 &mut g,
             );
             g
@@ -71,6 +74,15 @@ fn scale_and_rotation_carry_the_crown_and_clipped_rims_with_the_head() {
             let turn = Quat::from_euler(EulerRot::YXZ, 0.85, -0.32, 0.13);
             let shift = Vec3::new(0.54, 1.23, -0.38);
             let posed = build(scale, turn, shift);
+            if style == HairStyle::Buzz {
+                let max_texels = posed
+                    .uvs
+                    .iter()
+                    .zip(&control.uvs)
+                    .map(|(a, b)| Vec2::from_array(*a).distance(Vec2::from_array(*b)) * 128.)
+                    .fold(0_f32, f32::max);
+                assert!(max_texels < 0.0001, "scalp chart moved {max_texels} texels");
+            }
             assert!(
                 posed.indices == control.indices,
                 "{style:?}: topology changed at head scale {scale}"

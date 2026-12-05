@@ -45,10 +45,18 @@ fn paced_walking_arms_clear_the_dressed_chest_through_swing_and_greeting() {
 }
 
 #[test]
-fn coiled_crowns_and_expressive_brows_stay_on_the_head_during_a_turn() {
+fn coiled_and_clippered_crowns_and_brows_stay_on_the_head_during_a_turn() {
     use crate::scene::procedural_indoor::humans::{body::build_for_scene, hair::HairStyle};
     let mut room = IndoorManifest::generate(543, IndoorLayout::Coworking, 0.52, 0).unwrap();
-    for style in [HairStyle::TightCurls, HairStyle::Afro] {
+    for style in [
+        HairStyle::TightCurls,
+        HairStyle::Afro,
+        HairStyle::Buzz,
+        HairStyle::SidePart,
+        HairStyle::Swept,
+        HairStyle::Pixie,
+    ] {
+        let coiled = matches!(style, HairStyle::TightCurls | HairStyle::Afro);
         let h = (0..2048)
             .map(|seed| {
                 sample_person(
@@ -61,7 +69,7 @@ fn coiled_crowns_and_expressive_brows_stay_on_the_head_during_a_turn() {
                     false,
                 )
             })
-            .find(|h| h.hairstyle == style as u8)
+            .find(|h| h.hairstyle == style as u8 && (coiled || h.worn_clipper().is_some()))
             .unwrap();
         let mut look = take(Action::Look);
         look.actor_id = h.id;
@@ -76,7 +84,9 @@ fn coiled_crowns_and_expressive_brows_stay_on_the_head_during_a_turn() {
         let body = build_for_scene(&room, &h);
         let skin = body.activity_skin.as_ref().unwrap();
         let mut old = h.clone();
-        old.appearance.as_mut().unwrap().hair_program.coil_groups = None;
+        let cut = &mut old.appearance.as_mut().unwrap().hair_program;
+        cut.coil_groups = None;
+        cut.clipper = None;
         old.pose_program
             .as_mut()
             .unwrap()
@@ -92,10 +102,14 @@ fn coiled_crowns_and_expressive_brows_stay_on_the_head_during_a_turn() {
         );
         let extra = body.parts[&HumanSurface::Hair].indices.len() as isize
             - control.parts[&HumanSurface::Hair].indices.len() as isize;
-        assert!(
-            (80 * 3..=160 * 80 * 3).contains(&extra),
-            "{style:?} extra indices {extra}"
-        );
+        if coiled {
+            assert!(
+                (80 * 3..=160 * 80 * 3).contains(&extra),
+                "{style:?} extra indices {extra}"
+            );
+        } else {
+            assert!(extra <= 0, "{style:?} clipper taper added triangles");
+        }
         let clip = look.clip(160, &h, &body);
         assert!(clip
             .0
@@ -114,6 +128,134 @@ fn coiled_crowns_and_expressive_brows_stay_on_the_head_during_a_turn() {
             }
         }
     }
+}
+
+#[test]
+fn exposed_fringe_tucked_buns_and_spectacles_follow_the_turning_head() {
+    use crate::scene::procedural_indoor::humans::{body::build_gesturing, hair::HairStyle};
+    for (seed, style) in [
+        (38, HairStyle::Bob),
+        (119, HairStyle::Pixie),
+        (423, HairStyle::WavyLong),
+        (21, HairStyle::Bun),
+        (52, HairStyle::Bun),
+    ] {
+        let mut h = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        h.set_hairstyle(style);
+        h.glasses = true;
+        let p = &mut h.appearance.as_mut().unwrap().hair_program;
+        p.bangs = 0.88;
+        p.fit_style(h.seed, style);
+        let body = build_gesturing(&h);
+        let hair = &body.parts[&HumanSurface::Hair];
+        let fall = &body.groom_binding.fall_indices;
+        let ids = if style == HairStyle::Bun {
+            &hair.indices[fall.clone()]
+        } else {
+            &hair.indices[fall.end..]
+        };
+        assert!(!ids.is_empty());
+        let skin = body.activity_skin.as_ref().unwrap();
+        let mut look = take(Action::Look);
+        look.actor_id = h.id;
+        let clip = look.clip(160, &h, &body);
+        assert!(clip
+            .0
+            .iter()
+            .any(|f| f.head.angle_between(clip.0[0].head) > 0.15));
+        for surface in [
+            HumanSurface::Hair,
+            HumanSurface::Brow,
+            HumanSurface::Eyewear,
+        ] {
+            let part = &body.parts[&surface];
+            let indices = if surface == HumanSurface::Hair {
+                ids
+            } else {
+                &part.indices
+            };
+            for f in clip.0.iter().step_by(17) {
+                for &i in indices.iter().step_by(7) {
+                    let p = Vec3::from_array(part.positions[i as usize]);
+                    let binding = skin.parts[&surface][i as usize] as usize;
+                    let p_moved = skin.palette[binding].matrix(f).transform_point3(p);
+                    assert!(p_moved.distance(f.bones[4].transform_point3(p)) < 1e-5);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn loc_roots_follow_the_head_and_rear_lengths_clear_moving_clothing() {
+    use crate::scene::procedural_indoor::humans::{body::build_gesturing, hair::HairStyle};
+    let mut peak = 0_f32;
+    let mut frames = 0;
+    for (seed, pose, length) in [
+        (52, HumanPoseKind::StandingWalking, 0.88),
+        (79, HumanPoseKind::SeatedTalking, 0.18),
+        (132, HumanPoseKind::SeatedTalking, 1.),
+    ] {
+        let mut h = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            pose,
+            pose.seated().then_some(0),
+            false,
+        );
+        h.set_hairstyle(HairStyle::Locs);
+        let cut = &mut h.appearance.as_mut().unwrap().hair_program;
+        cut.drop_m = 0.43;
+        cut.loc_cut.as_mut().unwrap().length_fraction = length;
+        let body = build_gesturing(&h);
+        let clip = if pose.seated() {
+            let activity = SupportedActivity::sample(&h, 1.).unwrap();
+            Clip::new(&activity, &h, &body).0
+        } else {
+            walking::walk_version(&h, seed, 402).clip(160, &h, &body).0
+        };
+        let skin = body.activity_skin.as_ref().unwrap();
+        let hair = &body.parts[&HumanSurface::Hair];
+        let roots: std::collections::BTreeSet<_> = hair.indices
+            [body.groom_binding.fall_indices.clone()]
+        .iter()
+        .map(|&i| i as usize)
+        .filter(|&i| hair.uvs[i][1] == 0.)
+        .collect();
+        assert!(roots.len() >= 160);
+        let back = contact::RibCage::hair(&body);
+        let mut local_peak = 0.0_f32;
+        for f in clip.iter().step_by(4) {
+            for &i in &roots {
+                let rest = Vec3::from(hair.positions[i]);
+                let binding = skin.parts[&HumanSurface::Hair][i] as usize;
+                let at = skin.palette[binding].matrix(f).transform_point3(rest);
+                assert!(at.distance(f.bones[4].transform_point3(rest)) < 1e-5);
+            }
+            local_peak = local_peak.max(back.depth(&body, f)[3]);
+            frames += 1;
+        }
+        println!(
+            "actor {seed} {pose:?}, posterior intrusion {:.3} mm",
+            local_peak * 1000.
+        );
+        peak = peak.max(local_peak);
+    }
+    println!(
+        "seated and walking locs, {frames} poses, maximum posterior garment intrusion {:.3} mm",
+        peak * 1000.
+    );
+    assert!(frames >= 55 && peak < 0.003);
 }
 
 /// Check the dressed surface in the coordinate frame of the exported chest.

@@ -2,7 +2,17 @@
 //! than expanding radially into a cape around the shoulders.
 use super::{groom::Groom, strands, Geometry, HairStyle, IndoorHuman};
 use bevy::prelude::*;
+use rand::Rng;
 use std::f32::consts::{PI, TAU};
+
+mod contact;
+pub(super) use contact::blend as blend_root_normals;
+mod crown;
+mod fibres;
+mod locs;
+mod sections;
+mod surface;
+pub(super) use fibres::Fibres;
 
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
@@ -21,10 +31,41 @@ fn ear_edges(groom: &Groom, side: f32) -> (f32, f32, f32) {
     (rear, temple, fringe)
 }
 
+struct Hem {
+    rise: f32,
+    roundness: f32,
+    diagonal: f32,
+}
+
+impl Hem {
+    fn sample(groom: &Groom, style: HairStyle, drop: f32) -> Self {
+        let mut rng = crate::scene::procedural_indoor::layout::stream(
+            groom.seed,
+            u64::from_le_bytes(*b"CutEdges"),
+        );
+        let bow = rng.random::<f32>();
+        let rise = (drop * (0.12 + 0.42 * groom.program.layers)).min(0.115) * bow * bow;
+        Self {
+            rise,
+            roundness: rng.random(),
+            diagonal: if style == HairStyle::AsymmetricBob {
+                rng.random_range(0.045..0.105) * if rng.random_bool(0.5) { 1. } else { -1. }
+            } else {
+                0.
+            },
+        }
+    }
+
+    fn lift(&self, angle: f32, side: f32) -> f32 {
+        self.rise * side.abs().lerp(side * side, self.roundness) + self.diagonal * angle / PI
+    }
+}
+
 pub(super) fn append(
     h: &IndoorHuman,
     groom: &Groom,
     rest: &[Vec3],
+    faces: &[i64],
     dominant: &[usize],
     labels: &[String],
     g: &mut Geometry,
@@ -37,7 +78,7 @@ pub(super) fn append(
         groom.program.drop_m
     };
     let lo = groom.centre.y - groom.size.y * 0.5;
-    let top = groom.centre.y + groom.size.y * 0.475;
+    let crown = crown::Crown::fit(groom, rest, faces, |i| labels[dominant[i]] == "head");
     let bottom = lo - drop;
     const BANDS: usize = 18;
     let mut support = [Vec2::new(-0.025, 0.035); BANDS];
@@ -58,13 +99,19 @@ pub(super) fn append(
             }
         }
     }
+    // Once a length clears a shoulder it hangs toward the floor. The lower
+    // back narrowing at the waist should not pull the free ends back inward.
+    let slack = 0.12 * (lo - bottom) / (BANDS - 1) as f32;
+    for row in (0..BANDS - 1).rev() {
+        support[row].x = support[row].x.min(support[row + 1].x + slack);
+        support[row].y = support[row].y.max(support[row + 1].y - slack);
+    }
     let profile = |y: f32| {
         let f = ((y - bottom) / (lo - bottom) * (BANDS - 1) as f32).clamp(0., (BANDS - 1) as f32);
         let i = (f.floor() as usize).min(BANDS - 2);
         support[i].lerp(support[i + 1], smooth(0., 1., f - i as f32))
     };
-    let count = ((groom.size.x * 1.8 / groom.program.clump_width_m) as usize).clamp(18, 32);
-    // Only build a backing inside each section, never across the ear opening.
+    // Keep the temple sections separate from any opening over the ear.
     let (rear_l, temple_l, fringe_l) = ear_edges(groom, -1.);
     let (rear_r, temple_r, fringe_r) = ear_edges(groom, 1.);
     let front_sections = groom
@@ -72,77 +119,198 @@ pub(super) fn append(
         .front_sections
         .unwrap_or([4, 4])
         .map(usize::from);
+    if let Some(cut) = groom.program.loc_cut.filter(|_| style == HairStyle::Locs) {
+        return locs::append(
+            g,
+            groom,
+            &crown,
+            cut,
+            [
+                (-rear_l, rear_r),
+                (-fringe_l, -temple_l),
+                (temple_r, fringe_r),
+            ],
+            front_sections,
+            profile,
+        );
+    }
+    let hem = Hem::sample(groom, style, drop);
+    let count = ((groom.size.x * 1.8 / groom.program.clump_width_m) as usize).clamp(18, 32);
     // Combed-back sections join the rear curtain. Keep the existing ear
     // openings and scalp roots; no guide has to cross the face or shoulder.
     let count = count + front_sections.iter().filter(|&&n| n == 0).count() * 2;
     let mut rear_end = g.positions.len();
-    for (a_lo, a_hi, locks, front) in [
+    for (region, (a_lo, a_hi, locks, front)) in [
         (-rear_l, rear_r, count, false),
         (-fringe_l, -temple_l, front_sections[0], true),
         (temple_r, fringe_r, front_sections[1], true),
-    ] {
-        let mut backing = Vec::with_capacity(locks);
-        for i in 0..locks {
-            let angle = a_lo + (a_hi - a_lo) * (i as f32 + 0.5) / locks as f32;
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if locks == 0 {
+            continue;
+        }
+        let locs = style == HairStyle::Locs;
+        let mut loc_rng = locs.then(|| {
+            crate::scene::procedural_indoor::layout::stream(
+                groom.seed,
+                u64::from_le_bytes(*b"LocCombs") + region as u64,
+            )
+        });
+        let rings = if style == HairStyle::CurlyLong {
+            44
+        } else {
+            32
+        };
+        let mut guides = Vec::with_capacity(if locs { 0 } else { locks + 1 });
+        for i in 0..locks + usize::from(!locs) {
+            let u = (i as f32 + if locs { 0.5 } else { 0. }) / locks as f32;
+            let angle = a_lo.lerp(a_hi, u);
             let cluster = groom.noise(Vec3::new(angle * 3., 0.2, 0.5), 2.);
-            let angle = angle + cluster * (a_hi - a_lo) / locks as f32 * 0.13;
+            let lock = groom.noise(Vec3::new(angle * 7.9, 1.72, -3.2), 2.);
+            let (loc_turn, loc_length, loc_width) = loc_rng.as_mut().map_or((0., 0., 1.), |r| {
+                (
+                    r.random_range(-PI..PI),
+                    r.random_range(-1.0..1.0),
+                    r.random_range(0.83..1.15),
+                )
+            });
+            let angle = angle + cluster * (a_hi - a_lo) / locks as f32 * 0.24 * (4. * u * (1. - u));
+            let (side, back) = angle.sin_cos();
+            let outline = crown.meridian(angle, groom);
+            // Comb the upper lengths out from the crown. Their free lengths
+            // keep their own azimuth once they pass the temple.
+            let lead = side * (if front { 0.47 } else { 0.24 } + 0.11 * groom.program.part_curve)
+                + groom.program.sweep * 0.12;
+            let root_angle = angle + lead;
+            let root_outline = crown.meridian(root_angle, groom);
+            let top = groom.centre.y
+                + groom.size.y
+                    * (0.382 + 0.048 * back + 0.024 * side * groom.part + 0.026 * cluster);
+            // The scalp can stand several millimetres above the skin. Follow
+            // that particular cut through the crown-to-temple transition.
+            let temple_y = groom.centre.y + 0.10 * groom.size.y;
+            let loft = |y, r, a: f32| {
+                let (s, c) = a.sin_cos();
+                let p = Vec3::new(groom.centre.x + s * r, y, groom.centre.z + c * r);
+                let (height, field, _) = groom.sample(p);
+                height * smooth(0., 0.012, field)
+            };
+            let upper_loft = loft(top, root_outline.radius(top), root_angle);
+            let lower_loft = loft(temple_y, outline.radius(temple_y), angle);
             let cut_layer = if style == HairStyle::LayeredLong {
                 0.16
             } else {
                 0.075
             };
             let tip = bottom
-                + (0.5 + cluster * 0.5) * groom.program.layers * cut_layer
-                + if style == HairStyle::AsymmetricBob {
-                    angle / PI * 0.10
-                } else {
-                    0.
-                };
+                + groom.program.layers * cut_layer * (0.46 + 0.30 * cluster + 0.38 * side * side)
+                + lock
+                    * if locs {
+                        0.022 + 0.045 * groom.program.layers
+                    } else {
+                        0.003 + 0.010 * groom.program.layers
+                    }
+                + hem.lift(angle, side);
             // Graduate from the longer hair beside the ear towards the cheek.
             // Preserve the rear curtain's support and each lock's scalp root.
-            let tip = if front {
+            let tip = tip + loc_length * (0.011 + 0.030 * groom.program.layers);
+            let from_ear = if front {
                 let fringe = if angle < 0. { fringe_l } else { fringe_r };
                 let temple = if angle < 0. { temple_l } else { temple_r };
-                let graduation = 0.22 + 0.78 * smooth(temple, fringe, angle.abs());
+                smooth(temple, fringe, angle.abs())
+            } else {
+                0.
+            };
+            let tip = if front {
+                let graduation = 0.30 + 0.70 * from_ear;
                 let lift = (lo + groom.size.y * 0.20 - tip).max(0.);
                 tip + lift * groom.program.face_frame[usize::from(angle > 0.)] * graduation
             } else {
                 tip
             };
-            // Neighbouring locks share a wave envelope. Independent phases
-            // produced rope lattices with large holes instead of dense hair.
             let loc = if style == HairStyle::Locs {
                 groom.program.loc_relief
             } else {
                 0.
             };
-            let phase = angle * 0.15 + groom.part * 2. + cluster * (0.10 + 2.1 * loc);
+            // Only a slight common sway. Each loose section takes its own
+            // turns below the crown, and each loc has its own centreline.
+            let phase = angle * 0.46 + groom.part * 2. + cluster * 0.32;
+            let below_nape = |y| smooth(lo + 0.025, lo - 0.085, y);
+            // At the collar the hair beside the ear drapes farther across the
+            // shoulder than the shorter inside layers framing the cheek.
+            let shoulder = if front {
+                side.signum()
+                    * groom.size.x
+                    * (0.17 + 0.09 * groom.program.layers)
+                    * (1. - from_ear)
+            } else {
+                0.
+            };
             let curl = match style {
-                HairStyle::WavyLong => groom.program.curl_radius_m * 0.8,
-                HairStyle::CurlyLong => groom.program.curl_radius_m * 1.5,
-                HairStyle::Locs => 0.001 + loc * (0.0025 + 0.0025 * cluster),
+                HairStyle::WavyLong | HairStyle::CurlyLong => groom.program.curl_radius_m * 0.19,
+                HairStyle::Locs => 0.0015 + loc * (0.006 + 0.003 * cluster),
                 _ => 0.001,
             };
             let centre = |t: f32| {
                 let y = top + (tip - top) * t;
-                let head_y = ((y - groom.centre.y) / (groom.size.y * 0.5)).clamp(0., 0.99);
-                let head_radius = (1. - head_y * head_y).sqrt();
-                let neck = smooth(lo + 0.015, lo - 0.15, y);
-                let body = profile(y);
-                let wave = (top - y) / groom.program.wave_length_m * TAU + phase;
-                let fade = smooth(0.08, 0.32, t);
-                let x = groom.centre.x
-                    + angle.sin()
-                        * (groom.size.x * 0.5 * head_radius + 0.005)
-                        * (1. + neck * (groom.program.spread - 1.) * 0.3)
-                    + neck * groom.program.sweep * 0.008
-                    + curl * fade * wave.sin();
-                let z_head =
-                    groom.centre.z + angle.cos() * (groom.size.z * 0.5 * head_radius + 0.005);
-                let z_body = if front {
-                    body.x - 0.046
+                // Start beneath the skin, follow the actual upper skull and
+                // let the hair fall away from the sides of the head below it.
+                let comb = smooth(top, temple_y, y);
+                let emerge = smooth(0., 0.069 + 0.016 * cluster, top - y);
+                // Jaw-length bobs turn under the nape before reaching the
+                // shoulders. Fit any actual collar contact on the posed body.
+                let neck = if bob {
+                    smooth(lo - 0.025, lo - 0.19, y)
                 } else {
-                    body.y + 0.046
+                    smooth(lo + 0.015, lo - 0.15, y)
+                };
+                let shell = upper_loft.lerp(lower_loft, comb) * (1. - neck);
+                let tuck = if bob {
+                    (0.004 + 0.009 * groom.program.layers) * smooth(0.50, 1., t)
+                } else {
+                    0.
+                };
+                let head_radius = root_outline.radius(y).lerp(outline.radius(y), comb) - 0.0045
+                    + (0.0075 + shell) * emerge
+                    - tuck;
+                let mut direction = root_angle.lerp(angle, comb);
+                if front && !locs {
+                    direction = direction.lerp(
+                        (a_lo + a_hi) * 0.5,
+                        smooth(0.18, 0.96, t) * (0.21 + 0.23 * groom.program.layers),
+                    );
+                }
+                let (side, back) = direction.sin_cos();
+                let body = profile(y);
+                // Locs follow their planted rows down the scalp. Let their
+                // independent bends develop only as they clear the nape.
+                let free_turn = if locs {
+                    (loc_turn + loc * lock * 3.) * below_nape(y)
+                } else {
+                    0.
+                };
+                let wave =
+                    (groom.centre.y - y) / groom.program.wave_length_m * TAU + phase + free_turn;
+                let fade = smooth(
+                    groom.size.y * 0.15,
+                    -groom.size.y * 0.36,
+                    y - groom.centre.y,
+                );
+                let x = groom.centre.x
+                    + side * head_radius * (1. + neck * (groom.program.spread - 1.) * 0.3)
+                    + neck * groom.program.sweep * 0.018
+                    + neck * shoulder
+                    + curl * fade * wave.sin() * (0.78 + 0.18 * back);
+                let z_head = groom.centre.z + back * head_radius;
+                let z_body = if front {
+                    body.x - 0.025 - 0.017 * from_ear - 0.010 * back * back
+                } else {
+                    // Preserve the rounded fall. Final clearance is fitted
+                    // against the wearer's posed garment.
+                    body.y + 0.012 + 0.023 * back - 0.010 * side * side
                 };
                 let z = z_head * (1. - neck)
                     + z_body * neck
@@ -153,62 +321,42 @@ pub(super) fn append(
             // ribbon collapses edge-on beside either ear in a side view.
             let across = Vec3::new(groom.size.x * angle.cos(), 0., -groom.size.z * angle.sin());
             let pitch = 0.5 * across.length() * (a_hi - a_lo) / locks as f32;
-            let section = if style == HairStyle::Locs {
-                groom.program.clump_width_m
-                    * 0.48
-                    * Vec2::new(
-                        1. + loc * cluster * 0.30,
-                        1. - loc * (0.16 + cluster * 0.14),
-                    )
-            } else {
-                Vec2::new(pitch * 0.66, 0.0030 + groom.volume * 0.0015)
-            };
-            let rings = if style == HairStyle::CurlyLong {
-                44
-            } else {
-                32
-            };
             let path: Vec<_> = (0..=rings)
                 .map(|row| centre(row as f32 / rings as f32))
                 .collect();
-            strands::loose_lock(
-                g,
-                &path,
-                section,
-                across.normalize(),
-                |t| {
-                    // Retain a dense fall. Tapering over the last fifth of the
-                    // entire length left long, isolated needles at the hem.
-                    let end_zone = (0.022 + groom.program.layers * 0.014) / (top - tip);
-                    (0.4 + 0.6 * smooth(0., 0.16, t)) * (1. - 0.65 * smooth(1. - end_zone, 1., t))
-                },
-                phase * 0.01,
-            );
-            if style != HairStyle::Locs {
-                backing.push(path);
-            }
-            if style == HairStyle::CurlyLong && i % 6 == 0 {
-                strands::tube(
+            if locs {
+                let width =
+                    (groom.program.clump_width_m * 0.48).min(pitch * 0.60) * (0.90 + 0.22 * lock);
+                let section = width
+                    * Vec2::new(
+                        1. + loc * cluster * 0.30,
+                        1. - loc * (0.16 + cluster * 0.14),
+                    );
+                strands::loose_lock(
                     g,
-                    44,
-                    8,
-                    0.00065 + groom.program.flyaways * 0.0007,
+                    &path,
+                    section,
+                    across.normalize(),
                     |t| {
-                        let p = centre(t);
-                        let r = (groom.program.curl_radius_m * groom.program.flyaways).min(0.003)
-                            * smooth(0.15, 0.60, t)
-                            * (PI * t).sin();
-                        let theta = phase + t * (top - tip) / groom.program.wave_length_m * TAU;
-                        p + Vec3::new(r * theta.sin(), 0., r * theta.cos())
+                        let end_zone = (0.022 + groom.program.layers * 0.014) / (top - tip);
+                        (0.31 + 0.69 * smooth(0., 0.15, t))
+                            * (1. + (loc_width - 1.) * below_nape(top.lerp(tip, t)))
+                            * (1. - 0.53 * smooth(1. - end_zone, 1., t))
                     },
-                    |t| 1. - 0.75 * t.powi(5),
-                    phase * 0.013,
+                    (phase + loc_turn) * 0.01,
                 );
+            } else {
+                guides.push(surface::Guide {
+                    path,
+                    ridge: 0.0010 + 0.0011 * (0.5 + cluster * 0.5),
+                    tip: (0.0007 + 0.0026 * groom.program.layers) * (0.74 + 0.26 * lock),
+                });
             }
         }
-        // A narrow closed inner layer fills gaps in loose hair, without widening
-        // around shoulders. Locs deliberately retain individually separated locks.
-        strands::backing(g, &backing);
+        if let Some(fibres) = &groom.loose_fibres {
+            let sections = sections::Section::sample(groom, style, region, locks, rings + 1);
+            surface::append(g, &guides, &sections, fibres);
+        }
         if !front {
             rear_end = g.positions.len();
         }
@@ -220,6 +368,40 @@ pub(super) fn append(
 mod tests {
     use super::*;
     use crate::scene::procedural_indoor::humans::{sample_person, HumanPoseKind};
+
+    #[test]
+    fn cut_lines_include_blunt_and_graduated_lengths_and_either_longer_side() {
+        let mut h = sample_person(
+            49,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        let mut left = 0;
+        let mut blunt = 0;
+        let mut graduated = 0;
+        for seed in 0..256 {
+            h.seed = seed;
+            let groom = Groom::new(&h, Vec3::ZERO, Vec3::new(0.16, 0.25, 0.21));
+            let bob = Hem::sample(&groom, HairStyle::AsymmetricBob, 0.046);
+            let side = std::f32::consts::FRAC_PI_2;
+            let difference = bob.lift(side, 1.) - bob.lift(-side, -1.);
+            assert!((0.044..0.106).contains(&difference.abs()));
+            left += usize::from(difference > 0.);
+            let long = Hem::sample(&groom, HairStyle::WavyLong, 0.45);
+            assert_eq!(long.lift(0., 0.), 0.);
+            assert_eq!(long.lift(-side, -1.), long.lift(side, 1.));
+            let rise = long.lift(side, 1.);
+            assert!((0.0..=0.115).contains(&rise));
+            blunt += usize::from(rise < 0.006);
+            graduated += usize::from(rise > 0.045);
+        }
+        assert!((90..166).contains(&left) && blunt > 30 && graduated > 30);
+        println!("cut lines on 256 seeds: {left} one-sided bobs longer on the left, {blunt} near-blunt and {graduated} graduated long hems");
+    }
 
     #[test]
     fn loose_cuts_can_wear_either_both_or_neither_section_forward() {

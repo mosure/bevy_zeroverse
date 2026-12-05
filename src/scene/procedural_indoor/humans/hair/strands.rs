@@ -1,10 +1,13 @@
 //! Closed elliptical tresses, plaits, fringe and silhouette wisps. No alpha cards.
-use super::{groom::Groom, Geometry, HairStyle, IndoorHuman};
+use super::{groom::Groom, Geometry, HairStyle, HairTie, IndoorHuman};
 use bevy::prelude::*;
 use rand::Rng;
 use std::f32::consts::{PI, TAU};
 
+mod bun;
 mod feather;
+mod gather;
+mod plait;
 
 pub(super) fn tube(
     g: &mut Geometry,
@@ -47,7 +50,7 @@ pub(super) fn tress(
         sides,
         section,
         |_, _| Vec3::X,
-        radius,
+        |_, t| radius(t),
         uv_offset,
     );
 }
@@ -66,7 +69,15 @@ pub(super) fn loose_lock(
         let tangent = path[(i + 1).min(path.len() - 1)] - path[i.saturating_sub(1)];
         (p, tangent.normalize_or(Vec3::NEG_Y))
     });
-    sweep(g, samples, 10, section, |_, _| across, radius, uv_offset);
+    sweep(
+        g,
+        samples,
+        10,
+        section,
+        |_, _| across,
+        |_, t| radius(t),
+        uv_offset,
+    );
 }
 
 fn sweep(
@@ -74,8 +85,8 @@ fn sweep(
     samples: impl ExactSizeIterator<Item = (Vec3, Vec3)>,
     sides: u32,
     section: Vec2,
-    across: impl Fn(Vec3, Vec3) -> Vec3,
-    radius: impl Fn(f32) -> f32,
+    mut across: impl FnMut(Vec3, Vec3) -> Vec3,
+    radius: impl Fn(usize, f32) -> f32,
     uv_offset: f32,
 ) {
     let rings = samples.len() as u32 - 1;
@@ -96,7 +107,7 @@ fn sweep(
             .try_normalize()
             .unwrap_or_else(|| tangent.any_orthonormal_vector());
         let y = tangent.cross(x);
-        let taper = radius(t);
+        let taper = radius(row, t);
         for side in 0..=sides {
             let a = if side == sides {
                 0.
@@ -133,62 +144,6 @@ fn sweep(
                 g.indices.extend([cap, ring + side + 1, ring + side]);
             } else {
                 g.indices.extend([cap, ring + side, ring + side + 1]);
-            }
-        }
-    }
-}
-
-/// Closed, thin backing fitted to the same paths as the outer loose locks.
-/// It stays behind those locks and shares their metre-based fibre coordinates.
-pub(super) fn backing(g: &mut Geometry, paths: &[Vec<Vec3>]) {
-    if paths.len() < 2 {
-        return;
-    }
-    let rows = paths[0].len();
-    let layer = (rows * paths.len()) as u32;
-    let base = g.positions.len() as u32;
-    for offset in [-0.0045, -0.0020] {
-        let mut cross_arc = vec![0.; rows];
-        for (col, path) in paths.iter().enumerate() {
-            let mut arc = 0.;
-            for (row, &p) in path.iter().enumerate() {
-                let prev = paths[col.saturating_sub(1)][row];
-                let across = paths[(col + 1).min(paths.len() - 1)][row] - prev;
-                let down = path[(row + 1).min(rows - 1)] - path[row.saturating_sub(1)];
-                let outward = down.cross(across).normalize_or(Vec3::Z);
-                arc += p.distance(path[row.saturating_sub(1)]);
-                cross_arc[row] += p.distance(prev);
-                g.positions.push((p + outward * offset).to_array());
-                g.normals.push(outward.to_array());
-                g.uvs.push([cross_arc[row], arc]);
-            }
-        }
-    }
-    let mut quad = |a, b, c, d| g.indices.extend([a, b, c, a, c, d]);
-    for col in 0..paths.len() - 1 {
-        for row in 0..rows - 1 {
-            let a = base + (col * rows + row) as u32;
-            let b = a + rows as u32;
-            quad(a, b, b + 1, a + 1);
-            quad(a + layer, a + layer + 1, b + layer + 1, b + layer);
-        }
-        for row in [0, rows - 1] {
-            let a = base + (col * rows + row) as u32;
-            let b = a + rows as u32;
-            if row == 0 {
-                quad(a, a + layer, b + layer, b);
-            } else {
-                quad(a, b, b + layer, a + layer);
-            }
-        }
-    }
-    for col in [0, paths.len() - 1] {
-        for row in 0..rows - 1 {
-            let a = base + (col * rows + row) as u32;
-            if col == 0 {
-                quad(a, a + 1, a + layer + 1, a + layer);
-            } else {
-                quad(a, a + layer, a + layer + 1, a + 1);
             }
         }
     }
@@ -257,6 +212,32 @@ pub(super) fn tied(h: &IndoorHuman, groom: &Groom, roots: &[Root], g: &mut Geome
     let program = &groom.program;
     let length = program.drop_m + groom.size.y * 0.38;
     let width = (groom.size.x * 0.14 * groom.volume.sqrt()).clamp(0.018, 0.037);
+    if !matches!(style, HairStyle::Braid | HairStyle::TwinBraids) {
+        if let Some(root) = roots.first() {
+            if style == HairStyle::Bun {
+                gather::bun(g, groom, root, width);
+            } else {
+                gather::ponytail(g, groom, root, width, style == HairStyle::HighPonytail);
+            }
+        }
+        return;
+    }
+    if let Some(HairTie {
+        braid: Some(pattern),
+        braid_pitch_m,
+        ..
+    }) = program.tie
+    {
+        for root in roots {
+            let side = if style == HairStyle::TwinBraids {
+                (root.point.x - groom.centre.x).signum()
+            } else {
+                0.
+            };
+            plait::build(g, groom, root, side, width, braid_pitch_m, pattern);
+        }
+        return;
+    }
     for root in roots {
         tube(
             g,
@@ -268,30 +249,9 @@ pub(super) fn tied(h: &IndoorHuman, groom: &Groom, roots: &[Root], g: &mut Geome
             0.,
         );
     }
-    if style == HairStyle::Bun {
-        let Some(root) = roots.first() else { return };
-        let origin = root.point;
-        for k in 0..3 {
-            tube(
-                g,
-                40,
-                12,
-                width * 0.38,
-                |t| {
-                    let a = t * TAU * 1.8 + k as f32 * TAU / 3.;
-                    let r = width * (0.8 + 0.22 * (PI * t).sin());
-                    origin + Vec3::new(r * a.sin(), r * a.cos(), width * 0.6 + t * width * 0.7)
-                },
-                |t| 1. - 0.55 * t.powi(8),
-                k as f32 * 0.017,
-            );
-        }
-        return;
-    }
     for root in roots {
         let start = root.point;
-        let braided = matches!(style, HairStyle::Braid | HairStyle::TwinBraids);
-        let plait = program.tie.filter(|_| braided);
+        let plait = program.tie;
         let splay = if style == HairStyle::TwinBraids && plait.is_some() {
             (start.x - groom.centre.x).signum() * width
         } else {
@@ -302,33 +262,20 @@ pub(super) fn tied(h: &IndoorHuman, groom: &Groom, roots: &[Root], g: &mut Geome
             start
                 + Vec3::new(
                     program.sweep * 0.038 * t * t + splay * fall,
-                    -length * t
-                        + if style == HairStyle::HighPonytail {
-                            0.065 * (PI * t).sin()
-                        } else {
-                            0.
-                        },
+                    -length * t,
                     (0.06 + width) * fall,
                 )
         };
-        let strands = if braided { 3 } else { 7 };
+        let strands = 3;
         let turns = plait.map_or(length / 0.07, |tie| length / (2. * tie.braid_pitch_m));
         let steps = if plait.is_some() {
             (turns * 16.).ceil().clamp(26., 120.) as u32
-        } else if braided {
+        } else {
             72
-        } else {
-            40
         };
-        let strand_width = if plait.is_some() {
-            0.46
-        } else if braided {
-            0.48
-        } else {
-            0.33
-        };
+        let strand_width = if plait.is_some() { 0.46 } else { 0.48 };
         // Gather the three centres a little faster than the tufts taper, so
-        // their tips still meet. Free ponytail locks retain their spread.
+        // their tips still meet.
         let taper = if plait.is_some() { 0.73 } else { 0.65 };
         for k in 0..strands {
             let phase = k as f32 * TAU / strands as f32;
@@ -339,14 +286,10 @@ pub(super) fn tied(h: &IndoorHuman, groom: &Groom, roots: &[Root], g: &mut Geome
                 width * strand_width,
                 |t| {
                     let a = phase
-                        + if braided {
-                            if plait.is_some() {
-                                t * turns * TAU
-                            } else {
-                                t * length / 0.07 * TAU
-                            }
+                        + if plait.is_some() {
+                            t * turns * TAU
                         } else {
-                            t * groom.curl * TAU * 0.65
+                            t * length / 0.07 * TAU
                         };
                     let gather = (t * length / 0.045).clamp(0., 1.);
                     let gather = gather * gather * (3. - 2. * gather);
@@ -520,7 +463,7 @@ pub(super) fn fringe(h: &IndoorHuman, groom: &Groom, triangles: &[[Vec3; 3]], g:
                         .cross((p - groom.centre) / radii_sq)
                         .normalize_or(Vec3::X)
                 },
-                |t| {
+                |_, t| {
                     let gather = 0.16 + 0.84 * super::cut::smooth(t / 0.38);
                     gather * (0.92 - 0.86 * t.powf(1.15 + 0.20 * variation))
                 },
@@ -557,22 +500,27 @@ pub(super) fn fringe(h: &IndoorHuman, groom: &Groom, triangles: &[[Vec3; 3]], g:
     }
 }
 
-/// Adjacent locks cast their own silhouettes, but their exposed fibres share
-/// the crown's broad shading lobe. Keep the underside and the rim normals.
-pub(super) fn blend_fringe_normals(
+/// Outer fibres emerging through the scalp share its broad shading normal.
+/// Strength depends on rest height, so tilting the head preserves the join.
+pub(super) fn blend_scalp_normals(
     g: &mut Geometry,
-    start: usize,
+    range: std::ops::Range<usize>,
     groom: &Groom,
     head: Mat4,
     rotation: Quat,
+    strength: impl Fn(f32) -> f32,
 ) {
     let inverse = head.inverse();
     let inv_radii = (groom.size * groom.size).recip();
-    for (p, n) in g.positions[start..].iter().zip(&mut g.normals[start..]) {
+    for (p, n) in g.positions[range.clone()].iter().zip(&mut g.normals[range]) {
         let rest = inverse.transform_point3(Vec3::from_array(*p));
+        let strength = strength((rest.y - groom.centre.y) / groom.size.y);
+        if strength == 0. {
+            continue;
+        }
         let outward = rotation * ((rest - groom.centre) * inv_radii).normalize_or(Vec3::Y);
         let geometric = Vec3::from_array(*n);
-        let blend = 0.76 * super::cut::smooth((geometric.dot(outward) + 0.20) / 0.65);
+        let blend = strength * super::cut::smooth((geometric.dot(outward) + 0.20) / 0.65);
         *n = geometric
             .lerp(outward, blend)
             .normalize_or(geometric)
@@ -699,8 +647,16 @@ mod tests {
                 *p = head.transform_point3(Vec3::from_array(*p)).to_array();
                 *n = (rotation * Vec3::from_array(*n)).to_array();
             }
-            blend_fringe_normals(&mut g, 0, &groom, Mat4::IDENTITY, Quat::IDENTITY);
-            blend_fringe_normals(&mut posed, 0, &groom, head, rotation);
+            let vertices = 0..g.positions.len();
+            blend_scalp_normals(
+                &mut g,
+                vertices.clone(),
+                &groom,
+                Mat4::IDENTITY,
+                Quat::IDENTITY,
+                |_| 0.76,
+            );
+            blend_scalp_normals(&mut posed, vertices, &groom, head, rotation, |_| 0.76);
             for (&rest, &n) in g.normals.iter().zip(&posed.normals) {
                 let n = Vec3::from_array(n);
                 assert!(n.is_normalized() && (rotation * Vec3::from_array(rest)).dot(n) > 0.9999);
@@ -772,19 +728,16 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_lock_and_its_backing_have_width_along_the_temple() {
-        let path = |z| {
-            vec![
-                Vec3::new(0.09, 0.12, z),
-                Vec3::new(0.09, 0.05, z),
-                Vec3::new(0.09, -0.02, z),
-            ]
-        };
-        let paths = [path(0.013), path(0.), path(-0.013)];
+    fn a_profile_lock_has_width_along_the_temple() {
+        let path = [
+            Vec3::new(0.09, 0.12, 0.),
+            Vec3::new(0.09, 0.05, 0.),
+            Vec3::new(0.09, -0.02, 0.),
+        ];
         let mut lock = Geometry::default();
         loose_lock(
             &mut lock,
-            &paths[1],
+            &path,
             Vec2::new(0.009, 0.003),
             Vec3::NEG_Z,
             |_| 1.,
@@ -796,20 +749,6 @@ mod tests {
         );
         let span = span.1 - span.0;
         assert!(span.z > 0.017 && span.x < 0.0061);
-        let mut base = Geometry::default();
-        backing(&mut base, &paths);
-        for layer in 0..2 {
-            for (col, path) in paths.iter().enumerate() {
-                for (row, vertex) in path.iter().enumerate() {
-                    let i = layer * 9 + col * 3 + row;
-                    let p = Vec3::from_array(base.positions[i]);
-                    assert!(p.x < 0.089 && p.x > 0.085);
-                    assert!((p.z - vertex.z).abs() < 1e-7);
-                    assert!((base.uvs[i][0] - col as f32 * 0.013).abs() < 1e-7);
-                    assert!((base.uvs[i][1] - row as f32 * 0.07).abs() < 1e-7);
-                }
-            }
-        }
     }
 
     #[test]

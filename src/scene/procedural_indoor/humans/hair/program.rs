@@ -1,5 +1,9 @@
 //! Continuous cut, fall and grooming controls, independent of phenotype/palette.
 use crate::scene::procedural_indoor::layout::stream;
+mod bun;
+pub use bun::{BunPattern, BunShape};
+mod locs;
+pub use locs::LocCut;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +103,51 @@ pub struct HairTie {
     /// Crown combing dimensions. Unrecorded grooms retain the earlier relief.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combing: Option<TieCombing>,
+    /// Construction of a worn plait. Older saved ties use their original strands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub braid: Option<BraidPattern>,
+    /// Dressing of a wound or folded bun. Missing on earlier saved ties.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bun: Option<BunPattern>,
+}
+
+/// The two sides of a divided groom share hair volume. All distances are in
+/// the nominal wearer's rest frame, like the length and pitch of the cut.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BraidPattern {
+    pub fullness: f32,
+    pub left_share: f32,
+    pub loose_end_m: f32,
+    /// Opposing length adjustment for the left and right plaits.
+    pub twin_stagger: f32,
+    /// Fractional change in crossing frequency from the middle to the ends.
+    pub pitch_gradient: f32,
+    pub starting_angle: f32,
+    pub reverse: bool,
+}
+
+impl BraidPattern {
+    fn sample(seed: u64) -> Self {
+        let mut r = stream(seed, u64::from_le_bytes(*b"PlaitCut"));
+        Self {
+            fullness: r.random_range(0.78..1.14),
+            left_share: r.random_range(0.42..0.58),
+            loose_end_m: r.random_range(0.022..0.075),
+            twin_stagger: r.random_range(-0.048..0.048),
+            pitch_gradient: r.random_range(-0.13..0.32),
+            starting_angle: r.random_range(0.0..std::f32::consts::TAU),
+            reverse: r.random(),
+        }
+    }
+
+    fn valid(self) -> bool {
+        (0.75..=1.2).contains(&self.fullness)
+            && (0.40..=0.60).contains(&self.left_share)
+            && (0.018..=0.080).contains(&self.loose_end_m)
+            && (-0.05..=0.05).contains(&self.twin_stagger)
+            && (-0.15..=0.35).contains(&self.pitch_gradient)
+            && (0.0..=std::f32::consts::TAU).contains(&self.starting_angle)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -125,6 +174,9 @@ impl HairTie {
                 twin_half_span: rng.random_range(0.235..0.36),
                 twin_rise: rng.random_range(-0.025..0.025),
                 braid_pitch_m: rng.random_range(0.048..0.104),
+                braid: matches!(style, HairStyle::Braid | HairStyle::TwinBraids)
+                    .then(|| BraidPattern::sample(seed)),
+                bun: (style == HairStyle::Bun).then(|| BunPattern::sample(seed)),
                 combing: Some(TieCombing {
                     sections: crown.random_range(17..=32),
                     relief_m: crown.random_range(0.0013..0.0048),
@@ -144,6 +196,8 @@ impl HairTie {
             && (0.22..=0.38).contains(&self.twin_half_span)
             && (-0.04..=0.04).contains(&self.twin_rise)
             && (0.042..=0.115).contains(&self.braid_pitch_m)
+            && self.braid.is_none_or(BraidPattern::valid)
+            && self.bun.is_none_or(BunPattern::valid)
             && self.combing.is_none_or(|c| {
                 (16..=34).contains(&c.sections)
                     && (0.001..=0.006).contains(&c.relief_m)
@@ -237,6 +291,9 @@ pub struct HairProgram {
     /// How far the shorter tip of each combed section can finish above its neighbour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fringe_graduation: Option<f32>,
+    /// Shape of the visible fringe between this wearer's crown and brows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fringe_hem: Option<super::FringeHem>,
     /// Direction of the straight fibre nap across the crown (radians).
     /// Saved cuts without this field retain their original texture coordinates.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,6 +302,12 @@ pub struct HairProgram {
     pub tie: Option<HairTie>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scalp_cut: Option<super::ScalpCut>,
+    /// Guard progression around the sides and nape of a close cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipper: Option<super::ClipperTaper>,
+    /// Short-cut edge fitted to each ear. Absent in earlier saved grooms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temple_cut: Option<super::TempleCut>,
     /// Receded frontal hair, a thinning vertex, or both on a short cut.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage: Option<super::ScalpCoverage>,
@@ -261,6 +324,9 @@ pub struct HairProgram {
     pub front_sections: Option<[u8; 2]>,
     /// Variation in loc section, bend and crown root relief.
     pub loc_relief: f32,
+    /// Diameter, worn length and layering of individually rooted locs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loc_cut: Option<LocCut>,
     /// Number of overlapping combed sections when a fringe is worn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fringe_groups: Option<u8>,
@@ -286,9 +352,12 @@ impl Default for HairProgram {
             scale_with_head: false,
             fringe_lay: None,
             fringe_graduation: None,
+            fringe_hem: None,
             comb_angle_rad: None,
             tie: None,
             scalp_cut: None,
+            clipper: None,
+            temple_cut: None,
             coverage: None,
             part_curve: 0.15,
             crown_whorl: 0.25,
@@ -297,6 +366,7 @@ impl Default for HairProgram {
             face_frame: [0.; 2],
             front_sections: None,
             loc_relief: 0.,
+            loc_cut: None,
             fringe_groups: None,
             coil_loft_m: None,
             coil_profile: None,
@@ -333,11 +403,14 @@ impl HairProgram {
             scale_with_head: true,
             fringe_lay: Some(FringeLay::sample(seed)),
             fringe_graduation: None,
+            fringe_hem: None,
             comb_angle_rad: Some(
                 stream(seed, u64::from_le_bytes(*b"ScalpNap")).random_range(-0.48..0.48),
             ),
             tie: None,
             scalp_cut: Some(super::ScalpCut::sample(seed)),
+            clipper: None,
+            temple_cut: None,
             coverage: None,
             part_curve: guides.random_range(-0.65..0.65),
             crown_whorl: guides.random_range(-0.8..0.8),
@@ -346,6 +419,7 @@ impl HairProgram {
             front_sections: Some(front_sections),
             face_frame: [length - part, length + part].map(|v: f32| v.clamp(0., 0.95)),
             loc_relief: framing.random_range(0.25..1.0),
+            loc_cut: None,
             fringe_groups: Some(framing.random_range(6..=11)),
             coil_loft_m: Some(0.020 + 0.098 * framing.random::<f32>().powf(1.6)),
             coil_profile: Some(CoilProfile {
@@ -387,6 +461,8 @@ impl HairProgram {
     }
 
     pub(crate) fn fit_style(&mut self, seed: u64, style: HairStyle) {
+        self.loc_cut = (style == HairStyle::Locs).then(|| LocCut::sample(seed));
+        self.temple_cut = super::TempleCut::sample(seed, style);
         self.tie = HairTie::sample(seed, style);
         self.coil_groups = style.coiled().then(|| CoilGroups::sample(seed));
         if matches!(style, HairStyle::Pixie | HairStyle::Swept) && self.bangs == 0. {
@@ -398,11 +474,30 @@ impl HairProgram {
         self.fringe_graduation = self
             .wears_fringe(style)
             .then(|| stream(seed, u64::from_le_bytes(*b"TipsGrad")).random_range(0.09..0.39));
-        self.coverage = if self.wears_fringe(style) {
-            None
+        self.fringe_hem = self
+            .wears_fringe(style)
+            .then(|| super::FringeHem::sample(seed));
+        (self.coverage, self.clipper) = if self.wears_fringe(style) {
+            (None, None)
         } else {
-            super::ScalpCoverage::sample(seed, style)
+            (
+                super::ScalpCoverage::sample(seed, style),
+                super::ClipperTaper::sample(seed, style),
+            )
         };
+    }
+
+    pub(crate) fn worn_clipper(&self, style: HairStyle) -> Option<super::ClipperTaper> {
+        self.clipper.filter(|_| {
+            self.scalp_cut.is_some()
+                && super::ClipperTaper::supports(style)
+                && !self.wears_fringe(style)
+        })
+    }
+
+    pub(crate) fn worn_temple_cut(&self, style: HairStyle) -> Option<super::TempleCut> {
+        self.temple_cut
+            .filter(|_| super::TempleCut::supports(style))
     }
 
     pub(crate) fn worn_coverage(&self, style: HairStyle) -> Option<super::ScalpCoverage> {
@@ -411,6 +506,12 @@ impl HairProgram {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.loc_cut.is_some_and(|c| !c.valid()) {
+            return Err("invalid loc diameter, worn length, layering or tip taper".into());
+        }
+        if self.fringe_hem.is_some_and(|hem| !hem.valid()) {
+            return Err("invalid fringe fullness, end width, arch or loft".into());
+        }
         if self
             .fringe_graduation
             .is_some_and(|v| !(0.0..=0.42).contains(&v))
@@ -432,10 +533,19 @@ impl HairProgram {
             return Err("invalid scalp comb angle".into());
         }
         if self.tie.is_some_and(|tie| !tie.valid()) {
-            return Err("invalid scalp gather or braid pitch".into());
+            return Err("invalid scalp gather, braid or bun construction".into());
         }
         if self.scalp_cut.is_some_and(|cut| !cut.valid()) {
             return Err("invalid fitted scalp cut".into());
+        }
+        if self.temple_cut.is_some_and(|cut| !cut.valid()) {
+            return Err("invalid sideburn or ear rim cut".into());
+        }
+        if self
+            .clipper
+            .is_some_and(|c| !c.valid() || self.scalp_cut.is_none())
+        {
+            return Err("invalid clipper taper or missing scalp cut".into());
         }
         if self.coverage.is_some_and(|c| !c.valid()) {
             return Err("invalid frontal or crown hair coverage".into());

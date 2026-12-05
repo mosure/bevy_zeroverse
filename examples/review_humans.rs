@@ -4,6 +4,8 @@
 //! --fit-review stages short, muscular bodies across all six garment cuts.
 //! --beard-review cycles through the five fitted short facial-hair cuts.
 //! --portraits-only --people 4 captures just the four face views.
+//! --hair-views captures front, profile and rear with anatomical framing.
+//! Add --hair-start to cycle from a specific cut on the same seeded wearers.
 //! --size sets the square output size (default 640).
 use bevy::prelude::*;
 use bevy_zeroverse::{
@@ -12,9 +14,9 @@ use bevy_zeroverse::{
         ExtrinsicsSampler, ExtrinsicsSamplerType, LookingAtSampler, PerspectiveSampler,
         TrajectorySampler, ZeroverseCamera,
     },
-    headless::{create_app, setup_globals},
+    headless::{create_app, setup_globals, try_update_capture},
     render::RenderMode,
-    sample::SamplerState,
+    sample::{CaptureFailure, CaptureReadiness, SamplerState, StartupDelay},
     scene::{
         procedural_indoor::{
             humans,
@@ -47,6 +49,7 @@ fn main() {
         .find(|p| p[0] == "--hair-start")
         .map_or(0, |p| p[1].parse().expect("--hair-start integer"));
     let hair_review = args.iter().any(|p| p == "--hair-start");
+    let hair_views = args.iter().any(|p| p == "--hair-views");
     let body_review = args.iter().any(|p| p == "--body-review");
     let fit_review = args.iter().any(|p| p == "--fit-review");
     std::fs::write(
@@ -64,20 +67,26 @@ fn main() {
         .map_or(8, |p| p[1].parse().expect("--people integer"));
     assert!((1..=8).contains(&people), "--people must be in 1..=8");
     for seed in 0..people as u64 {
-        let mut source = IndoorManifest::generate_with_humans(
+        let first = if body_review || fit_review || args.iter().any(|a| a == "--same-person") {
             first_seed
-                + if body_review || fit_review || args.iter().any(|a| a == "--same-person") {
-                    0
-                } else {
-                    seed
-                },
-            IndoorLayout::Mixed,
-            0.35,
-            0,
-            1.0,
-        )
-        .unwrap();
-        let mut h = source.humans.remove(0);
+        } else {
+            first_seed.wrapping_add(seed)
+        };
+        let mut h = (0..64)
+            .find_map(|i| {
+                IndoorManifest::generate_with_humans(
+                    first.wrapping_add(i),
+                    IndoorLayout::Mixed,
+                    0.35,
+                    0,
+                    1.,
+                )
+                .ok()?
+                .humans
+                .into_iter()
+                .next()
+            })
+            .expect("portrait cohort contains an occupied room");
         if std::env::args().any(|a| a == "--standing") {
             h.pose = humans::HumanPoseKind::StandingRelaxed;
             let program = humans::poses::PoseProgram::sample(h.seed, h.pose);
@@ -85,16 +94,23 @@ fn main() {
             h.pose_program = Some(program);
         }
         h.position = Vec3::new(
-            seed as f32 * if body_review || fit_review { 3.0 } else { 1.5 },
+            seed as f32
+                * if body_review || fit_review || hair_views {
+                    3.0
+                } else {
+                    1.5
+                },
             0.0,
             0.0,
         );
         h.yaw = 0.0;
-        h.glasses = seed % 2 == 0;
-        h.hairstyle = (hair_start + seed as u8) % humans::hair::HairStyle::ALL.len() as u8;
-        let style = humans::hair::HairStyle::from_id(h.hairstyle).unwrap();
-        h.appearance.as_mut().unwrap().hair_program.tie =
-            humans::hair::HairTie::sample(h.seed, style);
+        if !hair_views {
+            h.glasses = seed % 2 == 0;
+        }
+        if hair_review || !hair_views {
+            let styles = humans::hair::HairStyle::ALL;
+            h.set_hairstyle(styles[(hair_start as usize + seed as usize) % styles.len()]);
+        }
         if args.iter().any(|a| a == "--female") {
             h.appearance.as_mut().unwrap().body_gender = Some(0.95);
         }
@@ -172,7 +188,14 @@ fn main() {
             gizmos: false,
             keybinds: false,
             image_copiers: true,
-            num_cameras: if portraits_only { people } else { people * 4 },
+            num_cameras: people
+                * if hair_views {
+                    3
+                } else if portraits_only {
+                    1
+                } else {
+                    4
+                },
             width: size as f32,
             height: size as f32,
             render_modes: vec![RenderMode::Color, RenderMode::Semantic],
@@ -181,13 +204,21 @@ fn main() {
         }),
         false,
     );
+    let mesh_report = output.join("hair-mesh.json");
+    if hair_views {
+        app.insert_resource(bevy::light::GlobalAmbientLight {
+            brightness: 18.,
+            ..default()
+        });
+        app.insert_resource(ClearColor(Color::srgb(0.22, 0.24, 0.25)));
+    }
     app.add_systems(
         Startup,
         move |mut commands: Commands,
               mut meshes: ResMut<Assets<Mesh>>,
               mut images: ResMut<Assets<Image>>,
               mut materials: ResMut<Assets<StandardMaterial>>| {
-            let set = IndoorMaterials::build(&scene, &mut *images, &mut *materials);
+            let set = IndoorMaterials::build_for_parts(&scene, &mut *images, &mut *materials, []);
             let root = commands
                 .spawn((
                     ZeroverseSceneRoot,
@@ -206,7 +237,7 @@ fn main() {
             );
             commands.spawn((
                 DirectionalLight {
-                    illuminance: 850.0,
+                    illuminance: if hair_views { 320. } else { 850. },
                     shadow_maps_enabled: true,
                     ..default()
                 },
@@ -214,14 +245,75 @@ fn main() {
             ));
             commands.spawn((
                 DirectionalLight {
-                    illuminance: 250.0,
+                    illuminance: if hair_views { 80. } else { 250. },
                     shadow_maps_enabled: false,
                     ..default()
                 },
                 Transform::from_xyz(5.0, 2.0, -1.0).looking_at(Vec3::ZERO, Vec3::Y),
             ));
+            let mut counts = Vec::new();
             for (index, h) in scene.humans.iter().enumerate() {
                 let dressed = humans::build_human(h);
+                if hair_views {
+                    // Anatomical framing keeps the cameras identical when a
+                    // geometry revision changes the silhouette of the same cut.
+                    let eyes = &dressed.parts[&humans::HumanSurface::Eye].positions;
+                    let eye =
+                        eyes.iter().map(|&p| Vec3::from_array(p)).sum::<Vec3>() / eyes.len() as f32;
+                    let cut = humans::hair::HairStyle::from_id(h.hairstyle).unwrap();
+                    let hair = dressed.parts.get(&humans::HumanSurface::Hair);
+                    counts.push(serde_json::json!({
+                        "seed": h.seed, "style": cut, "vertices": hair.map_or(0, |g| g.positions.len()),
+                        "triangles": hair.map_or(0, |g| g.indices.len() / 3),
+                    }));
+                    let drop = if cut.falls()
+                        && !matches!(
+                            cut,
+                            humans::hair::HairStyle::Bob | humans::hair::HairStyle::AsymmetricBob
+                        ) {
+                        h.appearance.as_ref().unwrap().hair_program.drop_m
+                    } else {
+                        0.04
+                    };
+                    let target = h.transform().transform_point(eye)
+                        + dressed.local_head_rotation * Vec3::new(0., 0.03, 0.065)
+                        - Vec3::Y * (drop * 0.42);
+                    let distance = (0.39 + drop * 0.94) / (2. * 16_f32.to_radians().tan());
+                    for (angle, view) in [
+                        Vec3::new(0.12, 0.03, -1.),
+                        Vec3::new(1., 0.06, -0.08),
+                        Vec3::new(-0.16, 0.12, 1.),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let from =
+                            target + dressed.local_head_rotation * view.normalize() * distance;
+                        commands.spawn((
+                            bevy_zeroverse::camera::CaptureCameraIndex(angle * people + index),
+                            ZeroverseCamera {
+                                perspective_sampler: PerspectiveSampler::exact(32.0),
+                                trajectory: TrajectorySampler::Static {
+                                    start: ExtrinsicsSampler {
+                                        looking_at: LookingAtSampler::Exact(target),
+                                        position: ExtrinsicsSamplerType::Transform(
+                                            Transform::from_translation(from),
+                                        ),
+                                        ..default()
+                                    },
+                                },
+                                ..default()
+                            },
+                            bevy::light::EnvironmentMapLight {
+                                // The environment maps already store luminance in cd/m².
+                                intensity: 0.32,
+                                ..set.environment.clone()
+                            },
+                            ChildOf(root),
+                        ));
+                    }
+                    continue;
+                }
                 let hair_points: Vec<_> = dressed
                     .parts
                     .get(&humans::HumanSurface::Hair)
@@ -366,25 +458,38 @@ fn main() {
                     ));
                 }
             }
+            if hair_views {
+                std::fs::write(&mesh_report, serde_json::to_vec_pretty(&counts).unwrap()).unwrap();
+            }
         },
     );
     app.finish();
     app.cleanup();
+    app.insert_resource(StartupDelay {
+        frames: 3,
+        done: false,
+    });
     app.insert_resource(SamplerState {
         enabled: true,
         regenerate_scene: false,
         render_modes: vec![RenderMode::Color, RenderMode::Semantic],
-        warmup_frames: 20,
+        warmup_frames: 3,
         frames: 3,
         timesteps: vec![],
         ..default()
     });
     let start = Instant::now();
     loop {
-        app.update();
+        try_update_capture(&mut app).expect("portrait renderer exited");
+        if let Some(error) = &app.world().resource::<CaptureFailure>().0 {
+            panic!("portrait capture failed: {error}");
+        }
         assert!(
             start.elapsed() < Duration::from_secs(180),
-            "portrait capture timeout"
+            "portrait capture timed out: {:?}, {:?}, {:?}",
+            app.world().resource::<CaptureReadiness>(),
+            app.world().resource::<StartupDelay>(),
+            app.world().resource::<SamplerState>()
         );
         if let Ok(sample) = bevy_zeroverse::io::channels::sample_receiver()
             .unwrap()
@@ -393,6 +498,7 @@ fn main() {
             .try_recv()
         {
             assert_eq!(sample.object_obbs.len(), people);
+            let mut cameras = Vec::new();
             for (i, view) in sample.views.iter().enumerate() {
                 let values: &[f32] = bytemuck::cast_slice(&view.color);
                 let rgb: Vec<u8> = values
@@ -410,7 +516,9 @@ fn main() {
                     .unwrap()
                     .save(output.join(format!(
                         "{}_{index}.png",
-                        if i < people {
+                        if hair_views {
+                            ["front", "profile", "rear"][i / people]
+                        } else if i < people {
                             "portrait"
                         } else if i < people * 2 {
                             "body"
@@ -426,8 +534,27 @@ fn main() {
                         }
                     )))
                     .unwrap();
-                assert!(!view.semantic.is_empty());
+                let semantics: &[[f32; 4]] = bytemuck::cast_slice(&view.semantic);
+                let person = bevy_zeroverse::render::semantic::SemanticLabel::Person
+                    .color()
+                    .to_linear()
+                    .to_f32_array();
+                let visible = semantics
+                    .iter()
+                    .filter(|p| (0..3).all(|axis| (p[axis] - person[axis]).abs() < 0.012))
+                    .count();
+                assert!(visible > 0, "no visible person in portrait {i}");
+                cameras.push(serde_json::json!({
+                    "world_from_view": view.world_from_view,
+                    "calibration": view.calibration,
+                    "person_pixels": visible
+                }));
             }
+            std::fs::write(
+                output.join("cameras.json"),
+                serde_json::to_vec_pretty(&cameras).unwrap(),
+            )
+            .unwrap();
             println!(
                 "saved {} portraits; {} person boxes",
                 sample.views.len(),

@@ -47,7 +47,10 @@ impl RibCage {
             ) {
                 for ids in part.indices.as_chunks::<3>().0 {
                     let tri = ids.map(|i| vertex(i as usize));
-                    if tri.iter().all(|v| skin.palette[v.1].bones[0] <= 3) {
+                    if tri.iter().all(|v| {
+                        let bone = skin.palette[v.1].bones[0];
+                        bone <= 3 || (hair && matches!(bone, 4 | 5 | 9))
+                    }) {
                         let c =
                             rest_from_actor.transform_point3((tri[0].0 + tri[1].0 + tri[2].0) / 3.);
                         if c.x.abs() < 0.74 * width
@@ -58,16 +61,23 @@ impl RibCage {
                     }
                 }
             }
-            for i in (0..part.positions.len()).step_by(23) {
+            if hair && surface != HumanSurface::Hair {
+                continue;
+            }
+            // The loose fall has two thin surfaces and graduated tips. Sample
+            // both across the garment as the head and torso change direction.
+            let sampled = if hair {
+                body.groom_binding.rear_locks.clone()
+            } else {
+                0..part.positions.len()
+            };
+            for i in sampled.step_by(if hair { 1 } else { 23 }) {
                 let v = vertex(i);
                 let k = skin.palette[v.1].bones[0];
                 if hair {
                     let p = rest_from_actor.transform_point3(v.0);
                     let neck = rest_from_actor.transform_point3(j[3]);
-                    if surface == HumanSurface::Hair
-                        && body.groom_binding.rear_locks.contains(&i)
-                        && p.y < neck.y + 0.012
-                    {
+                    if p.y < neck.y + 0.012 {
                         points.push((3, v));
                     }
                     continue;
@@ -162,6 +172,11 @@ impl RibCage {
         }
         for (group, p, front, back) in candidates {
             let intrusion = if group == 3 {
+                // A lone collar/neck face also intersects rays outside the
+                // silhouette. A point is inside only between distinct hits.
+                if !(front < p.z && p.z < back) {
+                    continue;
+                }
                 back - p.z
             } else {
                 (p.z - front).min(back - p.z)
@@ -203,12 +218,14 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
         HairStyle::CurlyLong,
         HairStyle::LayeredLong,
         HairStyle::Locs,
+        HairStyle::Bob,
+        HairStyle::AsymmetricBob,
     ]
     .into_iter()
     .enumerate()
     {
         let mut h = sample_person(
-            [3010, 3011, 104, 227, 422, 29, 51, 147, 313][i],
+            [3010, 3011, 104, 227, 422, 29, 51, 147, 313, 33, 84][i],
             0,
             Vec3::ZERO,
             0.,
@@ -220,7 +237,7 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
             None,
             false,
         );
-        h.hairstyle = style as u8;
+        h.set_hairstyle(style);
         h.appearance.as_mut().unwrap().hair_program.drop_m = [0.32, 0.46, 0.58][i % 3];
         fixtures.push(h);
     }
@@ -261,6 +278,7 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
                 .rest_from_actor
                 .inverse()
                 .transform_vector3(0.02 * Vec3::Z);
+            let outer_triangle = *triangle;
             let v = Vertex(center(triangle) - behind, triangle[0].1);
             let original = std::mem::replace(&mut back.points, vec![(3, v)]);
             let bind = Frame {
@@ -274,6 +292,13 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
                 injected > 0.019,
                 "back-surface positive control: {injected}"
             );
+            let saved = std::mem::replace(&mut back.triangles, vec![outer_triangle]);
+            assert_eq!(
+                back.depth(&body, &bind)[3],
+                0.,
+                "an isolated face encloses no cloth volume"
+            );
+            back.triangles = saved;
             eprintln!("HAIR_CONTROL injected_depth_m={injected:.5}");
             back.points = original;
         }

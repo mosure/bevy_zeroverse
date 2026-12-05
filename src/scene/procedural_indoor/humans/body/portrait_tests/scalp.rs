@@ -1,5 +1,5 @@
 use super::*;
-use crate::scene::procedural_indoor::humans::hair::ScalpCoverage;
+use crate::scene::procedural_indoor::humans::hair::{HairStyle, ScalpCoverage};
 
 #[test]
 fn scalp_openings_are_present_on_the_fitted_mesh_and_follow_the_head() {
@@ -87,12 +87,78 @@ fn benchmark_partial_scalp_coverage() {
     for p in &mut controls {
         p.appearance.as_mut().unwrap().hair_program.coverage = None;
     }
+    benchmark_cuts(&controls, &people);
+}
+
+#[test]
+#[ignore = "paired uncached CPU timing on actors wearing a fringe"]
+fn benchmark_forehead_fitted_fringe() {
+    let people: Vec<_> = (0..512)
+        .map(actor)
+        .filter(|h| {
+            h.appearance
+                .as_ref()
+                .unwrap()
+                .hair_program
+                .fringe_hem
+                .is_some()
+        })
+        .take(8)
+        .collect();
+    assert_eq!(people.len(), 8);
+    let mut controls = people.clone();
+    for h in &mut controls {
+        h.appearance.as_mut().unwrap().hair_program.fringe_hem = None;
+    }
+    benchmark_cuts(&controls, &people);
+}
+
+#[test]
+#[ignore = "paired uncached CPU timing on adults with a worn bun"]
+fn benchmark_dressed_buns() {
+    let people: Vec<_> = (0..1024)
+        .map(actor)
+        .filter(|h| h.hairstyle == HairStyle::Bun as u8)
+        .take(8)
+        .collect();
+    assert_eq!(people.len(), 8);
+    let mut controls = people.clone();
+    for h in &mut controls {
+        h.appearance
+            .as_mut()
+            .unwrap()
+            .hair_program
+            .tie
+            .as_mut()
+            .unwrap()
+            .bun = None;
+    }
+    benchmark_cuts(&controls, &people);
+}
+
+#[test]
+#[ignore = "paired uncached CPU timing on adults with locs"]
+fn benchmark_sectioned_locs() {
+    let people: Vec<_> = (0..1024)
+        .map(actor)
+        .filter(|h| h.hairstyle == HairStyle::Locs as u8)
+        .take(8)
+        .collect();
+    assert_eq!(people.len(), 8);
+    let mut controls = people.clone();
+    for h in &mut controls {
+        h.appearance.as_mut().unwrap().hair_program.loc_cut = None;
+    }
+    benchmark_cuts(&controls, &people);
+}
+
+fn benchmark_cuts(controls: &[IndoorHuman], people: &[IndoorHuman]) {
     let mut times: [Vec<f64>; 2] = Default::default();
     let mut triangles = [0; 2];
     for rep in 0..8 {
         for j in 0..2 {
             let arm = (rep + j) % 2;
-            let cohort = [&controls, &people][arm];
+            let cohort = [controls, people][arm];
             let start = std::time::Instant::now();
             triangles[arm] = cohort
                 .iter()

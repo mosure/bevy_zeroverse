@@ -1175,6 +1175,16 @@ fn build_impl(
             }
         }
     }
+    let posed_from_head = Mat4::from_translation(-Vec3::Y * floor) * neck;
+    let forehead = h.appearance.as_ref().and_then(|a| {
+        let style = super::hair::HairStyle::from_id(h.hairstyle)?;
+        (a.hair_program.fringe_hem.is_some() && a.hair_program.wears_fringe(style)).then(|| {
+            (
+                super::hair::ForeheadLandmarks::new(fitted_eyes, &mesh, posed_from_head),
+                facial_topology,
+            )
+        })
+    });
     let mut groom_binding = super::hair::append(
         h,
         &vertices,
@@ -1187,7 +1197,9 @@ fn build_impl(
         head_rotation,
         super::hair::HairFrame {
             groom_bounds,
-            head: Mat4::from_translation(-Vec3::Y * floor) * neck,
+            forehead,
+            animated: motion_rest || bind_activity,
+            head: posed_from_head,
             torso: Mat4::from_translation(-Vec3::Y * floor) * torso,
             head_origin: head("head"),
         },
@@ -1228,6 +1240,11 @@ fn build_impl(
                 }
             }
         }
+    }
+    #[cfg(test)]
+    {
+        mesh.groom_binding.fall_indices = groom_binding.fall_indices.clone();
+        mesh.groom_binding.fringe_vertices = groom_binding.fringe_vertices.clone();
     }
     if bind_activity || motion_rest {
         mesh.groom_binding = groom_binding;

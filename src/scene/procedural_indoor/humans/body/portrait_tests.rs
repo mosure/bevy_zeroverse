@@ -221,6 +221,7 @@ fn benchmark_fitted_people() {
         let a = p.appearance.as_mut().unwrap();
         a.garment.front_fall = None;
         a.hair_program.fringe_graduation = None;
+        a.hair_program.fringe_hem = None;
         a.face
             .complexion
             .as_mut()

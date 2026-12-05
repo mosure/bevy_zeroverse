@@ -170,6 +170,17 @@ pub struct IndoorHuman {
 }
 
 impl IndoorHuman {
+    /// Change the cut while retaining the wearer. Rebuild style-specific guides
+    /// from the person's seed and include the new silhouette in placement bounds.
+    pub fn set_hairstyle(&mut self, style: hair::HairStyle) {
+        self.hairstyle = style as u8;
+        if let Some(a) = &mut self.appearance {
+            a.hair_program = hair::HairProgram::sample(self.seed);
+            a.hair_program.fit_style(self.seed, style);
+        }
+        update_bounds(self);
+    }
+
     pub fn exercise_support(&self) -> Option<&exercise::ExerciseSupport> {
         self.pose_program.as_ref()?.exercise.as_ref()
     }
@@ -225,6 +236,12 @@ impl IndoorHuman {
             .as_ref()?
             .hair_program
             .worn_coverage(hair::HairStyle::from_id(self.hairstyle)?)
+    }
+    pub(crate) fn worn_clipper(&self) -> Option<hair::ClipperTaper> {
+        self.appearance
+            .as_ref()?
+            .hair_program
+            .worn_clipper(hair::HairStyle::from_id(self.hairstyle)?)
     }
     pub(crate) fn uses_knit(&self, surface: HumanSurface) -> bool {
         if surface == HumanSurface::Socks {
@@ -540,6 +557,7 @@ pub(crate) fn person_material(
         }
     }
     let cloth = surface.is_cloth();
+    let clippered = surface == HumanSurface::Hair && person.worn_clipper().is_some();
     let mut material = if cloth {
         let mut mat = if person.uses_knit(surface) {
             materials.get(&indoor_materials.knit).unwrap().clone()
@@ -555,6 +573,10 @@ pub(crate) fn person_material(
         };
         mat.perceptual_roughness = 1.;
         mat
+    } else if clippered {
+        // A close-cut scalp has its own chart. The UVs, long-fibre normal
+        // map and anisotropy of the shared straight-hair material do not fit.
+        StandardMaterial::default()
     } else if surface == HumanSurface::Hair {
         let hair = if person.worn_curl_groups().is_some() {
             &indoor_materials.curl_groups
@@ -710,6 +732,9 @@ pub(crate) fn person_material(
             // Short fibres over visible scalp have a broader, less directional highlight.
             material.perceptual_roughness = material.perceptual_roughness.max(0.83);
             material.anisotropy_strength *= 0.30;
+            if clippered {
+                material.anisotropy_strength = 0.;
+            }
         }
     }
     if surface == HumanSurface::Eyewear {

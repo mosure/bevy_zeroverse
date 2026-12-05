@@ -8,6 +8,16 @@ pub(super) fn surface_depth(
     view: &View,
     stride: usize,
 ) -> Vec<f32> {
+    indexed_depth(g, &g.indices, actor, view, stride)
+}
+
+pub(super) fn indexed_depth(
+    g: &Geometry,
+    indices: &[u32],
+    actor: &IndoorHuman,
+    view: &View,
+    stride: usize,
+) -> Vec<f32> {
     let k = view.calibration.as_ref().unwrap();
     let [w, h] = k.image_size.map(|n| n as usize / stride);
     let mut depth = vec![f32::INFINITY; w * h];
@@ -26,7 +36,7 @@ pub(super) fn surface_depth(
             })
         })
         .collect();
-    for f in g.indices.as_chunks::<3>().0 {
+    for f in indices.as_chunks::<3>().0 {
         let [Some((a, za)), Some((b, zb)), Some((c, zc))] = f.map(|i| vertices[i as usize]) else {
             continue;
         };

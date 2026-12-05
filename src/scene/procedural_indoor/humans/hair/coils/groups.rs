@@ -37,6 +37,7 @@ impl Group {
 pub(in super::super) struct Field {
     groups: Vec<Group>,
     cells: HashMap<IVec3, Vec<u8>>,
+    relief_limit_m: f32,
 }
 
 fn cell(p: Vec3) -> IVec3 {
@@ -74,6 +75,7 @@ impl Field {
         let mut field = Self {
             groups: Vec::with_capacity(count),
             cells: HashMap::default(),
+            relief_limit_m: (1.5 * cut.turn_radius_m).min(MAX_RELIEF_M),
         };
         let mut rng = stream(groom.seed, u64::from_le_bytes(*b"CurlRoot"));
         let mut index = 0;
@@ -137,7 +139,7 @@ impl Field {
         }
         // Overlapping clumps merge into one surface. The smooth bound prevents
         // spikes where several sampled turns meet.
-        height * (MAX_RELIEF_M / (MAX_RELIEF_M + height))
+        height * (self.relief_limit_m / (self.relief_limit_m + height))
     }
 }
 
@@ -195,9 +197,10 @@ mod tests {
                     -0.11 + (i / 25) as f32 * 0.013,
                 );
                 let raw = field.groups.iter().map(|g| g.height(p)).sum::<f32>();
-                let reference = raw * (MAX_RELIEF_M / (MAX_RELIEF_M + raw));
+                let limit = (cut.turn_radius_m * 1.5).min(MAX_RELIEF_M);
+                let reference = raw * (limit / (limit + raw));
                 let height = field.height(p);
-                assert!((height - reference).abs() < 1e-7 && (0.0..MAX_RELIEF_M).contains(&height));
+                assert!((height - reference).abs() < 1e-7 && (0.0..limit).contains(&height));
                 if p.x.abs() < 0.07 && p.z.abs() < 0.09 {
                     measured.push(height);
                 }

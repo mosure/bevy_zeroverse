@@ -15,7 +15,7 @@ pub(super) struct Back {
 
 impl Back {
     pub(super) fn fit(
-        frame: &HairFrame,
+        frame: &HairFrame<'_>,
         garment: &[Vec3],
         faces: &[i64],
         dominant: &[usize],
@@ -102,12 +102,12 @@ impl Back {
         )
     }
 
-    /// Fit the back sections together at a given height so locks, braided
-    /// strands and their inner backing retain their thickness and winding.
-    pub(super) fn route(&self, points: &mut [[f32; 3]], weights: &[u8], frame: &HairFrame) {
+    /// Fit neighbouring fibres together. One raised shoulder can support its
+    /// own side of the fall while the opposite side still follows the nape.
+    pub(super) fn route(&self, points: &mut [[f32; 3]], weights: &[u8], frame: &HairFrame<'_>) {
         let local = frame.torso.inverse();
         let back = frame.torso.transform_vector3(Vec3::Z);
-        let mut offsets = [0.0_f32; H];
+        let mut offsets = [[0.0_f32; W]; H];
         for (v, &w) in points.iter().zip(weights) {
             if w == 0 {
                 continue;
@@ -120,29 +120,88 @@ impl Back {
                 continue;
             };
             // The sampled back can round away from the grid between nodes.
-            // Keep a sub-cell gap for folded cloth; the head/torso blend
-            // needs additional clearance when the neck tilts.
+            // A moving collar can reach one grid cell farther during a turn.
+            // The head/torso blend needs additional clearance at the neck.
             let support = f32::from(w) / 255.;
-            let margin = 0.75 * STEP + (1. - support) * 0.028;
+            // In a moving groom the neck and the garment rotate on different
+            // bones. Reserve extra clearance where the influences cross over.
+            // An already posed static groom only needs the local cloth offset.
+            let margin = if frame.animated {
+                let crossover = 4. * support * (1. - support);
+                // Relative head and shoulder rotation is largest for a
+                // shared influence. Reserve two fitted cells at the midpoint.
+                STEP + (1. - support) * 0.028 + 2. * STEP * crossover
+            } else {
+                0.5 * STEP
+            };
             let delta = (z + margin - p.z).max(0.);
-            offsets[y] = offsets[y].max(delta);
-            offsets[y + 1] = offsets[y + 1].max(delta);
+            for row in &mut offsets[y..=y + 1] {
+                row[x] = row[x].max(delta);
+                row[x + 1] = row[x + 1].max(delta);
+            }
         }
-        for y in 1..H {
-            offsets[y] = offsets[y].max(offsets[y - 1] - 0.47 * STEP);
+        // Continuous support across a lock and down its length. The maximum
+        // preserves measured clearance at the contact instead of averaging it away.
+        for row in &mut offsets {
+            for x in 1..W {
+                row[x] = row[x].max(row[x - 1] - 0.64 * STEP);
+            }
+            for x in (0..W - 1).rev() {
+                row[x] = row[x].max(row[x + 1] - 0.64 * STEP);
+            }
         }
-        for y in (0..H - 1).rev() {
-            offsets[y] = offsets[y].max(offsets[y + 1] - 0.47 * STEP);
+        for x in 0..W {
+            for y in 1..H {
+                offsets[y][x] = offsets[y][x].max(offsets[y - 1][x] - 0.47 * STEP);
+            }
+            for y in (0..H - 1).rev() {
+                // Below the contact the free lengths hang almost vertically.
+                offsets[y][x] = offsets[y][x].max(offsets[y + 1][x] - 0.14 * STEP);
+            }
         }
         for (v, &w) in points.iter_mut().zip(weights) {
             if w == 0 {
                 continue;
             }
             let p = Vec3::from(*v);
-            if let Some((_, y, f)) = self.position(local.transform_point3(p)) {
-                let root_blend = (f32::from(w) / 32.).min(1.);
-                *v = (p + back * (offsets[y].lerp(offsets[y + 1], f.y) * root_blend)).to_array();
+            if let Some((x, y, f)) = self.position(local.transform_point3(p)) {
+                let at = |row: usize| offsets[row][x].lerp(offsets[row][x + 1], f.x);
+                let root_blend = super::cut::smooth(f32::from(w) / 96.);
+                *v = (p + back * (at(y).lerp(at(y + 1), f.y) * root_blend)).to_array();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_raised_shoulder_only_lifts_the_fibres_it_supports() {
+        let mut field = Back {
+            lower: Vec2::new(-0.224, 0.),
+            z: [[0.; W]; H],
+        };
+        for row in &mut field.z {
+            row[5..=7].fill(0.065);
+        }
+        let frame = HairFrame {
+            head: Mat4::IDENTITY,
+            torso: Mat4::IDENTITY,
+            head_origin: Vec3::ZERO,
+            groom_bounds: None,
+            forehead: None,
+            animated: true,
+        };
+        let mut points = [
+            [-0.128, 0.14, 0.010],
+            [0.128, 0.14, 0.018],
+            [-0.128, 0.15, 0.01],
+        ];
+        field.route(&mut points, &[255, 255, 0], &frame);
+        assert!(points[0][2] >= 0.065 + STEP * 0.74);
+        assert_eq!(points[1], [0.128, 0.14, 0.018]);
+        assert_eq!(points[2], [-0.128, 0.15, 0.01]);
     }
 }

@@ -652,17 +652,17 @@ impl IndoorMaterials {
             .iter()
             .any(|h| h.coiled_fibre_style().is_some() && h.worn_curl_groups().is_none());
         let needs_coils = needs_groups || legacy_coils;
-        let only_coils = selection.is_some()
-            && needs_coils
-            && scene.humans.iter().all(|h| {
-                h.coiled_fibre_style().is_some()
-                    || h.hairstyle == super::super::humans::hair::HairStyle::Bald as u8
+        let needs_straight = selection.is_none()
+            || scene.humans.iter().any(|h| {
+                h.hairstyle != super::super::humans::hair::HairStyle::Bald as u8
+                    && h.coiled_fibre_style().is_none()
+                    && h.worn_clipper().is_none()
             });
         let [cloth, skin, straight_hair] = if selection.is_none() || !scene.humans.is_empty() {
             human::maps(
                 scene.material_seed(),
                 cloth_template,
-                !only_coils,
+                needs_straight,
                 images,
                 materials,
             )
@@ -679,7 +679,7 @@ impl IndoorMaterials {
             images,
             materials,
         );
-        let hair = if only_coils {
+        let hair = if needs_coils && !needs_straight {
             coiled_hair.clone()
         } else {
             straight_hair

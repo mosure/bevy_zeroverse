@@ -112,7 +112,9 @@ fn material(
         }
     }
     let mut maps: [Vec<u8>; 3] = std::array::from_fn(|_| Vec::with_capacity(SIZE * SIZE * 4));
-    let fibre_height_m = if defined_turns { 0.00105 } else { 0.00016 };
+    // The resolved clumps already displace the scalp. The tangent map models
+    // submillimetre fibre relief within that volume.
+    let fibre_height_m = if defined_turns { 0.00046 } else { 0.00016 };
     let slope = fibre_height_m * SIZE as f32 / (2. * f.period);
     let byte = |n: f32| (255. * n.clamp(0., 1.)).round() as u8;
     for y in 0..SIZE {

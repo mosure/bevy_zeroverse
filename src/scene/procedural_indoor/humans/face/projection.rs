@@ -117,14 +117,14 @@ pub(crate) struct Patch {
     bins: [Vec<Triangle>; NX * NY],
 }
 impl Patch {
-    fn new(bounds: Rect) -> Self {
+    pub(in super::super) fn new(bounds: Rect) -> Self {
         Self {
             bounds,
             bins_per_metre: Vec2::new(NX as f32, NY as f32) / bounds.size().max(Vec2::splat(1e-5)),
             bins: Default::default(),
         }
     }
-    fn insert(&mut self, [a, b, c]: [Vec3; 3]) {
+    pub(in super::super) fn insert(&mut self, [a, b, c]: [Vec3; 3]) {
         let lower = a.min(b).min(c).truncate();
         let upper = a.max(b).max(c).truncate();
         if lower.cmpgt(self.bounds.max).any() || upper.cmplt(self.bounds.min).any() {

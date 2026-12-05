@@ -8,8 +8,10 @@ use crate::{
     render::{depth::DepthFormat, semantic::SemanticLabel, RenderMode},
     scene::{
         procedural_indoor::{
+            cameras::CameraSettings,
             layout::IndoorLayout,
             motion::capture_tests::{aim, capture, load, SAMPLER},
+            validation::validate_layout,
         },
         ZeroverseSceneType,
     },
@@ -82,6 +84,42 @@ fn gathered_crowns_render_from_above_and_behind() {
 }
 
 #[test]
+#[ignore = "native braid surfaces and person depth in a furnished room"]
+fn single_and_twin_plaits_match_the_captured_person_depth() {
+    capture_coworkers(CoworkerPortrait::Plaits);
+}
+
+#[test]
+#[ignore = "native four-view RGB, person semantics and depth on a naturally tied bun"]
+fn dressed_bun_matches_the_captured_person_depth() {
+    capture_coworkers(CoworkerPortrait::Bun);
+}
+
+#[test]
+#[ignore = "native calibrated RGB, person semantics and depth of individually rooted locs"]
+fn sectioned_locs_match_the_captured_person_depth() {
+    capture_coworkers(CoworkerPortrait::Locs);
+}
+
+#[test]
+#[ignore = "native calibrated front and oblique views of the worn forehead fringe"]
+fn combed_and_parted_fringes_match_the_captured_person_depth() {
+    capture_coworkers(CoworkerPortrait::Fringe);
+}
+
+#[test]
+#[ignore = "native fitted loose and tied hair in a furnished room"]
+fn loose_and_gathered_hair_surfaces_match_the_captured_person_depth() {
+    capture_coworkers(CoworkerPortrait::Fall);
+}
+
+#[test]
+#[ignore = "native RGB, person semantics and depth of the separated curl and bob surfaces"]
+fn parted_curls_and_bob_ends_match_the_captured_person_depth() {
+    capture_coworkers(CoworkerPortrait::CurlAndBob);
+}
+
+#[test]
 #[ignore = "native four-view fitted groom and person depth"]
 fn coiled_groom_renders_from_multiple_directions() {
     capture_coworkers(CoworkerPortrait::Groom);
@@ -91,6 +129,12 @@ fn coiled_groom_renders_from_multiple_directions() {
 #[ignore = "native RGB, person semantics and metric depth on naturally thinning scalps"]
 fn receding_hair_and_exposed_crowns_render_from_multiple_directions() {
     capture_coworkers(CoworkerPortrait::Coverage);
+}
+
+#[test]
+#[ignore = "native calibrated RGB, depth and person labels in a furnished room"]
+fn clipper_tapers_match_the_captured_head_from_the_side_and_rear() {
+    capture_coworkers(CoworkerPortrait::Clipper);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,8 +148,15 @@ enum CoworkerPortrait {
     Collars,
     Hands,
     Gathered,
+    Plaits,
+    Bun,
+    Locs,
+    Fringe,
+    Fall,
+    CurlAndBob,
     Groom,
     Coverage,
+    Clipper,
 }
 
 fn coverage_subjects(people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
@@ -119,6 +170,60 @@ fn coverage_subjects(people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
                 .is_some_and(|c| c.front_depth > 0.67)
     })?;
     Some([front, front, crown, crown])
+}
+
+fn hair_subjects(kind: CoworkerPortrait, people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
+    use crate::scene::procedural_indoor::humans::hair::HairStyle;
+    let find = |style: HairStyle| people.iter().find(|h| h.hairstyle == style as u8);
+    match kind {
+        CoworkerPortrait::Fringe => {
+            let find_lay = |parted| {
+                people.iter().find(|h| {
+                    h.appearance.as_ref().is_some_and(|a| {
+                        let p = &a.hair_program;
+                        p.fringe_hem.is_some()
+                            && p.bangs > 0.45
+                            && p.fringe_lay.is_some_and(|l| (l.opening > 0.) == parted)
+                    })
+                })
+            };
+            let combed = find_lay(false)?;
+            let parted = find_lay(true)?;
+            Some([combed, parted, combed, parted])
+        }
+        CoworkerPortrait::Coverage => coverage_subjects(people),
+        CoworkerPortrait::Bun => Some([find(HairStyle::Bun)?; 4]),
+        CoworkerPortrait::Locs => Some([find(HairStyle::Locs)?; 4]),
+        CoworkerPortrait::Clipper => {
+            let buzz = find(HairStyle::Buzz)?;
+            let combed = people
+                .iter()
+                .find(|h| h.hairstyle != HairStyle::Buzz as u8 && h.worn_clipper().is_some())?;
+            Some([buzz, combed, buzz, combed])
+        }
+        CoworkerPortrait::Groom => Some([find(HairStyle::Afro)?; 4]),
+        CoworkerPortrait::CurlAndBob => {
+            let curly = find(HairStyle::CurlyLong)?;
+            let bob = find(HairStyle::Bob).or_else(|| find(HairStyle::AsymmetricBob))?;
+            Some([curly, bob, curly, bob])
+        }
+        CoworkerPortrait::Fall => {
+            let loose = people.iter().find(|h| {
+                matches!(
+                    HairStyle::from_id(h.hairstyle),
+                    Some(HairStyle::WavyLong | HairStyle::LayeredLong | HairStyle::StraightLong)
+                )
+            })?;
+            let tied = find(HairStyle::Ponytail).or_else(|| find(HairStyle::HighPonytail))?;
+            Some([loose, tied, loose, tied])
+        }
+        CoworkerPortrait::Gathered | CoworkerPortrait::Plaits => {
+            let twin = find(HairStyle::TwinBraids)?;
+            let braid = find(HairStyle::Braid)?;
+            Some([twin, braid, twin, braid])
+        }
+        _ => None,
+    }
 }
 
 fn collar_subjects(people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
@@ -166,16 +271,43 @@ fn capture_coworkers(kind: CoworkerPortrait) {
     );
     let _guard = SAMPLER.lock().unwrap();
     let layout = IndoorLayout::Coworking;
-    // These two furnished rooms contain the subjects and accept the four-view
-    // rig. Keep the actual rendered identities stable across comparisons.
-    let seed = if matches!(
-        kind,
-        CoworkerPortrait::Coverage | CoworkerPortrait::Panels | CoworkerPortrait::Collars
-    ) {
+    let fall = matches!(kind, CoworkerPortrait::Fall | CoworkerPortrait::CurlAndBob);
+    // Find the worn cut in a bounded, deterministic cohort. A room number
+    // alone does not guarantee a particular occupant after a generator change.
+    let hair = fall
+        || matches!(
+            kind,
+            CoworkerPortrait::Gathered
+                | CoworkerPortrait::Fringe
+                | CoworkerPortrait::Plaits
+                | CoworkerPortrait::Bun
+                | CoworkerPortrait::Locs
+                | CoworkerPortrait::Groom
+                | CoworkerPortrait::Coverage
+                | CoworkerPortrait::Clipper
+        );
+    const PORTRAIT_RIG: &str =
+        r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#;
+    let seed = if hair {
+        let rig = CameraSettings::parse(PORTRAIT_RIG).unwrap();
+        (543..799)
+            .find(|&seed| {
+                super::super::super::IndoorManifest::generate_with_humans(seed, layout, 0.52, 0, 1.)
+                    .is_ok_and(|mut room| {
+                        hair_subjects(kind, &room.humans).is_some()
+                            && room.resample_cameras(4, rig.clone(), 1.).is_ok()
+                            && validate_layout(&room).is_ok()
+                    })
+            })
+            .expect(
+                "furnished portrait cohort contains the requested hairstyles and an admitted rig",
+            )
+    } else if matches!(kind, CoworkerPortrait::Panels | CoworkerPortrait::Collars) {
         550
     } else {
         543
     };
+    println!("capturing furnished portrait fixture in room {seed}");
     let modes = vec![RenderMode::Color, RenderMode::Semantic, RenderMode::Depth];
     let (mut app, mut scene) = load(BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
@@ -193,10 +325,7 @@ fn capture_coworkers(kind: CoworkerPortrait) {
         playback_steps: 1,
         width: 320.,
         height: 320.,
-        indoor_camera: Some(
-            r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
-                .into(),
-        ),
+        indoor_camera: Some(PORTRAIT_RIG.into()),
         depth_format: DepthFormat::Linear,
         render_modes: modes.clone(),
         ..default()
@@ -204,36 +333,12 @@ fn capture_coworkers(kind: CoworkerPortrait) {
     // These are targeted portraits. Occupants of a furnished subroom may be
     // outside the region the ordinary reconstruction rig is allowed to use.
     scene.camera_settings.primary_room = false;
-    let people = if kind == CoworkerPortrait::Coverage {
-        coverage_subjects(&scene.humans).unwrap()
+    let people = if hair {
+        hair_subjects(kind, &scene.humans).unwrap()
     } else if kind == CoworkerPortrait::Panels {
         panel_subjects(&scene.humans).expect("regenerated room has the same panel samples")
     } else if kind == CoworkerPortrait::Collars {
         collar_subjects(&scene.humans).expect("regenerated room has all four collar cuts")
-    } else if kind == CoworkerPortrait::Gathered {
-        use crate::scene::procedural_indoor::humans::hair::HairStyle;
-        [
-            HairStyle::TwinBraids,
-            HairStyle::Braid,
-            HairStyle::TwinBraids,
-            HairStyle::Braid,
-        ]
-        .map(|style| {
-            scene
-                .humans
-                .iter()
-                .find(|h| h.hairstyle == style as u8)
-                .unwrap()
-        })
-    } else if kind == CoworkerPortrait::Groom {
-        let h = scene
-            .humans
-            .iter()
-            .find(|h| {
-                h.hairstyle == crate::scene::procedural_indoor::humans::hair::HairStyle::Afro as u8
-            })
-            .expect("reference room includes a naturally sampled coiled cut");
-        [h; 4]
     } else if kind == CoworkerPortrait::Orbits {
         // Two unobstructed pairs of eyes, each viewed frontally and obliquely.
         [0, 0, 3, 3].map(|i| &scene.humans[i])
@@ -257,9 +362,47 @@ fn capture_coworkers(kind: CoworkerPortrait) {
             let hand = |j| h.transform().transform_point(mesh.local_joints[j]);
             let target = if kind == CoworkerPortrait::Hands {
                 hand(palm) + (hand(palm) - hand(palm - 1)).normalize_or_zero() * 0.022
+            } else if kind == CoworkerPortrait::Fringe {
+                eye + head * Vec3::new(0., 0.047, 0.010)
             } else if kind == CoworkerPortrait::Coverage {
                 eye + head * Vec3::new(0., 0.062, 0.055)
-            } else if matches!(kind, CoworkerPortrait::Gathered | CoworkerPortrait::Groom) {
+            } else if matches!(
+                kind,
+                CoworkerPortrait::Plaits | CoworkerPortrait::Bun | CoworkerPortrait::Locs
+            ) {
+                let hair = &mesh.parts[&HumanSurface::Hair];
+                let drawn = &hair.indices[mesh.groom_binding.fall_indices.clone()];
+                assert!(
+                    !drawn.is_empty(),
+                    "actor {} has no hair length triangles",
+                    h.id
+                );
+                let (lo, hi) = drawn
+                    .iter()
+                    .map(|&j| Vec3::from_array(hair.positions[j as usize]))
+                    .fold(
+                        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                        |(lo, hi), p| (lo.min(p), hi.max(p)),
+                    );
+                assert!(
+                    lo.is_finite() && hi.is_finite(),
+                    "invalid hair length bounds"
+                );
+                let mut centre = (lo + hi) * 0.5;
+                if kind == CoworkerPortrait::Plaits && i == 2 {
+                    // A close view shows the twin weave above the chair back.
+                    centre.y = lo.y.lerp(hi.y, 0.76);
+                }
+                if kind == CoworkerPortrait::Locs {
+                    centre.y = lo.y.lerp(hi.y, [0.50, 0.64, 0.72, 0.85][i]);
+                }
+                h.transform().transform_point(centre)
+            } else if fall {
+                eye + head * Vec3::new(0., -0.070, 0.074)
+            } else if matches!(
+                kind,
+                CoworkerPortrait::Gathered | CoworkerPortrait::Groom | CoworkerPortrait::Clipper
+            ) {
                 eye + head * Vec3::new(0., 0.035, 0.02)
             } else if kind == CoworkerPortrait::Orbits {
                 eye
@@ -302,6 +445,19 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                             Vec3::new(0.20, 0.42, 0.16),
                             Vec3::new(0.29, 0.17, -0.29),
                         ][i]
+            } else if kind == CoworkerPortrait::Fringe {
+                target
+                    + head
+                        * (Quat::from_rotation_y([0.02, -0.04, -0.64, 0.68][i])
+                            * Vec3::new(0., 0.022, -0.30))
+            } else if fall || kind == CoworkerPortrait::Clipper {
+                let view = [
+                    Vec3::new(0.40, 0.07, -0.28),
+                    Vec3::new(-0.43, 0.07, 0.16),
+                    Vec3::new(-0.18, 0.08, 0.46),
+                    Vec3::new(0.15, 0.13, 0.48),
+                ][i];
+                target + head * view
             } else if kind == CoworkerPortrait::Orbits {
                 let yaw = [0.04, -0.48, -0.05, 0.50][i];
                 target + head * (Quat::from_rotation_y(yaw) * Vec3::new(0., 0.008, -0.245))
@@ -313,6 +469,24 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                         } else {
                             Vec3::new(-0.11, 0.26, 0.39)
                         }
+            } else if kind == CoworkerPortrait::Bun {
+                let view = [
+                    Vec3::new(0.00, 0.04, 0.34),
+                    Vec3::new(-0.25, 0.05, 0.25),
+                    Vec3::new(0.31, 0.04, 0.10),
+                    Vec3::new(0.10, 0.24, 0.26),
+                ][i];
+                target + head * view
+            } else if kind == CoworkerPortrait::Locs {
+                let orbit = Quat::from_rotation_y([0., -0.82, 1.28, 0.50][i]);
+                target + head * (orbit * Vec3::new(0., [0.06, 0.08, 0.07, 0.25][i], 0.51))
+            } else if kind == CoworkerPortrait::Plaits {
+                let view = match i {
+                    2 => Vec3::new(-0.17, 0.15, 0.34),
+                    3 => Vec3::new(-0.38, 0.09, 0.57),
+                    _ => Vec3::new(0.12, 0.09, 0.57),
+                };
+                target + head * view
             } else if kind == CoworkerPortrait::Groom {
                 let orbit = Quat::from_rotation_y([0., 0.9, -1.35, 2.80][i]);
                 target + head * (orbit * Vec3::new(0., 0.045, -0.57))
@@ -381,6 +555,20 @@ fn capture_coworkers(kind: CoworkerPortrait) {
     assert_eq!(sample.views.len(), 4);
     if kind == CoworkerPortrait::Coverage {
         scalp::verify(&sample, people);
+    } else if fall
+        || matches!(
+            kind,
+            CoworkerPortrait::Clipper
+                | CoworkerPortrait::Plaits
+                | CoworkerPortrait::Bun
+                | CoworkerPortrait::Locs
+                | CoworkerPortrait::Fringe
+        )
+    {
+        scalp::verify_visible_hair(&sample, people, kind);
+        if kind == CoworkerPortrait::Clipper {
+            scalp::verify_clipper_pigment(&mut app, &sample, modes.clone());
+        }
     } else if kind == CoworkerPortrait::Orbits {
         orbits::verify(&sample, people);
         orbits::verify_pigment(&mut app, &sample, modes.clone());
@@ -437,8 +625,15 @@ fn capture_coworkers(kind: CoworkerPortrait) {
         CoworkerPortrait::Collars => "ZEROVERSE_COLLARS_PNG",
         CoworkerPortrait::Hands => "ZEROVERSE_HANDS_PNG",
         CoworkerPortrait::Gathered => "ZEROVERSE_GATHERED_PNG",
+        CoworkerPortrait::Plaits => "ZEROVERSE_PLAITS_PNG",
+        CoworkerPortrait::Bun => "ZEROVERSE_BUN_PNG",
+        CoworkerPortrait::Locs => "ZEROVERSE_LOCS_PNG",
+        CoworkerPortrait::Fringe => "ZEROVERSE_FRINGE_PNG",
+        CoworkerPortrait::Fall => "ZEROVERSE_FALL_PNG",
+        CoworkerPortrait::CurlAndBob => "ZEROVERSE_CURL_BOB_PNG",
         CoworkerPortrait::Groom => "ZEROVERSE_GROOM_PNG",
         CoworkerPortrait::Coverage => "ZEROVERSE_SCALP_PNG",
+        CoworkerPortrait::Clipper => "ZEROVERSE_CLIPPER_PNG",
     };
     if let Some(path) = std::env::var_os(output) {
         sheet.save(path).unwrap();

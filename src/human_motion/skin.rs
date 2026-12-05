@@ -669,9 +669,37 @@ mod tests {
             .unwrap()
             .humans
             .remove(0);
-        person.hairstyle = HairStyle::CurlyLong as u8;
-        person.appearance.as_mut().unwrap().hair_program.drop_m = 0.42;
-        let (mut assembly, rest) = humans::body::build_rest(&person);
+        for style in [HairStyle::CurlyLong, HairStyle::Locs] {
+            person.set_hairstyle(style);
+            let program = &mut person.appearance.as_mut().unwrap().hair_program;
+            program.drop_m = 0.42;
+            if let Some(cut) = &mut program.loc_cut {
+                cut.length_fraction = 1.;
+            }
+            assert_roots_stay_on_scalp(&person, None);
+        }
+    }
+
+    #[test]
+    fn braided_roots_track_the_fitted_head_at_high_and_low_gathers() {
+        use humans::hair::HairStyle;
+        let mut person = IndoorManifest::generate_with_humans(3011, default(), 0.65, 0, 0.85)
+            .unwrap()
+            .humans
+            .remove(0);
+        for (style, roots) in [(HairStyle::Braid, 1), (HairStyle::TwinBraids, 2)] {
+            person.set_hairstyle(style);
+            for height in [0.06, 0.5, 0.91] {
+                let p = &mut person.appearance.as_mut().unwrap().hair_program;
+                p.tie_height = height;
+                p.drop_m = 0.44;
+                assert_roots_stay_on_scalp(&person, Some(roots));
+            }
+        }
+    }
+
+    fn assert_roots_stay_on_scalp(person: &IndoorHuman, braids: Option<usize>) {
+        let (mut assembly, rest) = humans::body::build_rest(person);
         let body = humans::body::installed().unwrap();
         let (labels, _) = body.bone_hierarchy();
         let index = |name| labels.iter().position(|label| label == name).unwrap();
@@ -679,17 +707,57 @@ mod tests {
         let torso = index("spine01");
         let pivot = rest.bones[head].transform_point3(Vec3::ZERO);
         let g = assembly.parts.remove(&HumanSurface::Hair).unwrap();
-        // Only the closing faces at the start of a lock have zero fibre length
-        // at every corner. The scalp itself uses a different, signed UV chart.
-        let roots: std::collections::BTreeSet<_> = g
-            .indices
-            .as_chunks::<3>()
-            .0
+        // Loose-cut UVs continue the crown chart. On plaits and individual
+        // locs, V is metric distance and identifies every buried root ring.
+        let fall = &g.indices[assembly.groom_binding.fall_indices.clone()];
+        let top = fall
             .iter()
-            .filter(|tri| tri.iter().all(|&i| g.uvs[i as usize][1] == 0.))
-            .map(|tri| tri[0] as usize)
+            .map(|&i| g.positions[i as usize][1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let roots: std::collections::BTreeSet<_> = fall
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| {
+                if braids.is_some() || person.hairstyle == humans::hair::HairStyle::Locs as u8 {
+                    g.uvs[i][1] == 0.
+                } else {
+                    g.positions[i][1] > top - 0.037 * person.stature / 1.75
+                }
+            })
             .collect();
-        assert!(roots.len() >= 18, "expected closed roots around the crown");
+        let width = roots
+            .iter()
+            .map(|&i| g.positions[i][0])
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        if let Some(count) = braids {
+            // The fitted mesh duplicates vertices at UV seams and sharp caps.
+            // Each lock has eight distinct perimeter points and its cap centre.
+            let points: std::collections::BTreeSet<_> = roots
+                .iter()
+                .map(|&i| g.positions[i].map(f32::to_bits))
+                .collect();
+            assert_eq!(points.len(), count * 3 * 9, "missing a braided root");
+            if count == 2 {
+                assert!(width.1 - width.0 > 0.045, "twin roots overlap");
+            }
+        } else {
+            assert!(
+                roots.len() >= 60 && width.1 - width.0 > 0.075,
+                "expected roots on both sides of the crown"
+            );
+            if person.hairstyle == humans::hair::HairStyle::Locs as u8 {
+                let min_y = roots
+                    .iter()
+                    .map(|&i| g.positions[i][1])
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    top - min_y > 0.044 * person.stature / 1.75,
+                    "loc roots collapsed to one row"
+                );
+            }
+        }
         let mut skin = SkinVertices {
             positions: g.positions.iter().copied().map(Vec3::from_array).collect(),
             normals: g.normals.iter().copied().map(Vec3::from_array).collect(),
@@ -724,6 +792,7 @@ mod tests {
             })
             .collect();
         let turn = Quat::from_rotation_y(1.1) * Quat::from_rotation_x(-0.55);
+        let mut max_drift = 0.0_f32;
         for t in [0., 0.25, 0.5, 0.75, 1.] {
             let translate = Mat4::from_translation(Vec3::new(0.8, -0.45, 0.65) * t);
             let mut matrices = vec![translate; rest.bones.len()];
@@ -738,12 +807,24 @@ mod tests {
                 let gap = Vec3::from_array(moved.positions[i]).distance(
                     blend(&matrices, rest.indices[j], rest.weights[j]).transform_point3(p),
                 );
+                max_drift = max_drift.max((gap - skin.positions[i].distance(p)).abs());
                 assert!(
                     gap < 0.025,
                     "lock root {i} at {:?} is {gap:.3} m from the shaped head at {p:?}",
                     skin.positions[i]
                 );
             }
+        }
+        assert!(
+            max_drift < 0.002,
+            "motion changed the root-to-scalp gap by {max_drift:.5} m"
+        );
+        if braids.is_some() {
+            println!(
+                "braid roots: {} probes, max gap change {:.3} mm",
+                roots.len(),
+                max_drift * 1000.
+            );
         }
     }
     #[test]

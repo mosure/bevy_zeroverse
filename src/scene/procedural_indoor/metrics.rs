@@ -1925,23 +1925,61 @@ fn export_inner(
                 }
             }
             if let Some(a) = &human.appearance {
-                use super::humans::hair::HairStyle;
+                use super::humans::hair::{HairStyle, HairTie};
                 if let Some(style) = HairStyle::from_id(human.hairstyle) {
-                    if let Some(lay) = a
+                    if let Some(cut) = a.hair_program.loc_cut.filter(|_| style == HairStyle::Locs) {
+                        numeric.push("human_loc_diameter_rest_m", cut.diameter_m.into())?;
+                        numeric.push(
+                            "human_loc_nape_length_rest_m",
+                            cut.nape_length_m(a.hair_program.drop_m).into(),
+                        )?;
+                        numeric.push("human_loc_layering", cut.layering.into())?;
+                        numeric.push("human_loc_tip_diameters", cut.tip_diameters.into())?;
+                    }
+                    if let Some(cut) = a
                         .hair_program
-                        .fringe_lay
-                        .filter(|_| a.hair_program.wears_fringe(style))
+                        .tie
+                        .and_then(|tie| tie.bun)
+                        .filter(|_| style == HairStyle::Bun)
                     {
-                        numeric.push("human_fringe_sweep_head_widths", lay.sweep.into())?;
-                        numeric.push("human_fringe_opening_head_widths", lay.opening.into())?;
+                        use super::humans::hair::BunShape;
+                        let shape = match cut.shape {
+                            BunShape::Wound { turns } => {
+                                numeric.push("human_bun_turns", turns.into())?;
+                                "wound"
+                            }
+                            BunShape::Folded { crossover } => {
+                                numeric.push("human_bun_crossover_fraction", crossover.into())?;
+                                "folded"
+                            }
+                        };
+                        *report
+                            .categories
+                            .entry("human_bun_shape".into())
+                            .or_default()
+                            .entry(shape.into())
+                            .or_default() += 1;
+                        numeric.push("human_bun_fullness", cut.fullness.into())?;
+                        numeric.push("human_bun_aspect", cut.aspect.into())?;
+                    }
+                    let wears_fringe = a.hair_program.wears_fringe(style);
+                    if wears_fringe {
+                        if let Some(lay) = a.hair_program.fringe_lay {
+                            numeric.push("human_fringe_sweep_head_widths", lay.sweep.into())?;
+                            numeric.push("human_fringe_opening_head_widths", lay.opening.into())?;
+                        }
                         if let Some(graduation) = a.hair_program.fringe_graduation {
                             numeric.push("human_fringe_tip_graduation", graduation.into())?;
                         }
+                        if let Some(hem) = a.hair_program.fringe_hem {
+                            numeric.push("human_fringe_section_fullness", hem.fullness.into())?;
+                            numeric
+                                .push("human_fringe_end_width_fraction", hem.end_width.into())?;
+                            numeric.push("human_fringe_arch", hem.arch.into())?;
+                            numeric.push("human_fringe_loft_rest_m", hem.loft_m.into())?;
+                        }
                     }
-                    numeric.push(
-                        "human_worn_fringe",
-                        f64::from(u8::from(a.hair_program.wears_fringe(style))),
-                    )?;
+                    numeric.push("human_worn_fringe", f64::from(u8::from(wears_fringe)))?;
                     if let Some(comb) = a.hair_program.tie.and_then(|t| t.combing) {
                         numeric.push("human_gather_sections", comb.sections.into())?;
                         numeric.push("human_gather_relief_m", comb.relief_m.into())?;
@@ -2082,6 +2120,53 @@ fn export_inner(
                     if style == HairStyle::Buzz {
                         numeric.push("human_clipper_length_rest_m", cut.clip_length_m.into())?;
                         numeric.push("human_buzz_fibre_coverage", cut.buzz_coverage().into())?;
+                    }
+                    if let Some(taper) = a.hair_program.worn_clipper(style) {
+                        numeric.push("human_clipper_rise_head_radii", taper.rise.into())?;
+                        numeric.push("human_clipper_blend_head_radii", taper.blend.into())?;
+                        numeric
+                            .push("human_clipper_nape_drop_head_radii", taper.nape_drop.into())?;
+                        numeric.push(
+                            "human_clipper_edge_guard_fraction",
+                            taper.edge_fraction.into(),
+                        )?;
+                    }
+                }
+                if let Some(temple) = HairStyle::from_id(human.hairstyle)
+                    .and_then(|style| a.hair_program.worn_temple_cut(style))
+                {
+                    numeric.push(
+                        "human_sideburn_drop_ear_heights",
+                        temple.sideburn_drop.into(),
+                    )?;
+                    numeric.push(
+                        "human_sideburn_width_rest_m",
+                        temple.sideburn_width_m.into(),
+                    )?;
+                    numeric.push("human_ear_rim_gap_rest_m", temple.rim_gap_m.into())?;
+                }
+                if let Some(HairTie {
+                    braid: Some(pattern),
+                    braid_pitch_m,
+                    ..
+                }) = a.hair_program.tie.filter(|_| {
+                    matches!(
+                        HairStyle::from_id(human.hairstyle),
+                        Some(HairStyle::Braid | HairStyle::TwinBraids)
+                    )
+                }) {
+                    numeric.push(
+                        "human_braid_nominal_half_pitch_rest_m",
+                        braid_pitch_m.into(),
+                    )?;
+                    numeric.push(
+                        "human_braid_nominal_loose_end_rest_m",
+                        pattern.loose_end_m.into(),
+                    )?;
+                    numeric.push("human_braid_fullness", pattern.fullness.into())?;
+                    if human.hairstyle == HairStyle::TwinBraids as u8 {
+                        numeric
+                            .push("human_braid_left_area_fraction", pattern.left_share.into())?;
                     }
                 }
                 if let Some(frame) = a.face.eyewear.filter(|_| human.glasses) {
@@ -2758,8 +2843,50 @@ mod tests {
         assert_eq!(worn.count, people);
         let fringes = (worn.mean * people as f64).round() as usize;
         assert!(fringes > 0 && fringes < people);
-        assert_eq!(count("human_fringe_sweep_head_widths"), fringes);
-        assert_eq!(count("human_fringe_opening_head_widths"), fringes);
+        for key in [
+            "human_fringe_sweep_head_widths",
+            "human_fringe_opening_head_widths",
+            "human_fringe_section_fullness",
+            "human_fringe_end_width_fraction",
+            "human_fringe_arch",
+            "human_fringe_loft_rest_m",
+        ] {
+            assert_eq!(count(key), fringes, "{key}");
+        }
+        let styles = &report.categories["human_hair_style"];
+        let short_cuts: usize = ["Buzz", "SidePart", "Swept", "Pixie", "TightCurls"]
+            .iter()
+            .map(|&name| styles.get(name).copied().unwrap_or(0))
+            .sum();
+        for key in [
+            "human_sideburn_drop_ear_heights",
+            "human_sideburn_width_rest_m",
+            "human_ear_rim_gap_rest_m",
+        ] {
+            assert_eq!(count(key), short_cuts, "{key}");
+        }
+        let twins = styles.get("TwinBraids").copied().unwrap_or_default();
+        let locs = styles.get("Locs").copied().unwrap_or_default();
+        for key in [
+            "human_loc_diameter_rest_m",
+            "human_loc_nape_length_rest_m",
+            "human_loc_layering",
+            "human_loc_tip_diameters",
+        ] {
+            assert_eq!(count(key), locs, "{key}");
+        }
+        let buns = styles.get("Bun").copied().unwrap_or_default();
+        assert_eq!(count("human_bun_fullness"), buns);
+        assert_eq!(count("human_bun_aspect"), buns);
+        assert_eq!(
+            count("human_bun_turns") + count("human_bun_crossover_fraction"),
+            buns
+        );
+        let all_braids = twins + styles.get("Braid").copied().unwrap_or_default();
+        assert_eq!(count("human_braid_fullness"), all_braids);
+        assert_eq!(count("human_braid_nominal_half_pitch_rest_m"), all_braids);
+        assert_eq!(count("human_braid_nominal_loose_end_rest_m"), all_braids);
+        assert_eq!(count("human_braid_left_area_fraction"), twins);
     }
     #[test]
     fn display_dimensions_and_glass_fits_count_each_installed_unit_once() {

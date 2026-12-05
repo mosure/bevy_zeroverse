@@ -6,6 +6,7 @@ use std::f32::consts::TAU;
 
 pub(super) struct Groom {
     pub(super) seed: u64,
+    pub(super) loose_fibres: Option<super::curtain::Fibres>,
     pub centre: Vec3,
     pub size: Vec3,
     pub(super) length: f32,
@@ -16,6 +17,8 @@ pub(super) struct Groom {
     pub(super) program: HairProgram,
     pub(super) parting: Option<super::cut::Part>,
     pub(super) coverage: Option<super::ScalpCoverage>,
+    pub(super) clipper: Option<super::ClipperTaper>,
+    temples: Option<[super::temple::TempleLine; 2]>,
     gathered: Option<super::tied::CombedCrown>,
     // sin and cos of the comb heading, shared by all samples on this scalp.
     comb: Option<(f32, f32)>,
@@ -48,20 +51,25 @@ impl Groom {
                 curve: program.part_curve,
             })
         });
+        let centre = (lo + hi) * 0.5;
+        let size = hi - lo;
         Self {
             seed: h.seed,
+            loose_fibres: super::curtain::Fibres::for_cut(style, centre, size, part, &program),
             gathered: program.tie.and_then(|t| {
                 super::tied::CombedCrown::new(style, t, program.tie_height, program.sweep)
             }),
             comb: program.comb_heading(style).map(f32::sin_cos),
-            centre: (lo + hi) * 0.5,
-            size: hi - lo,
+            centre,
+            size,
             length: h.appearance.as_ref().map_or(0.015, |a| a.hair_length),
             part,
             curl: h.appearance.as_ref().map_or(0.0, |a| a.hair_curl / 0.06),
             style,
             volume: h.appearance.as_ref().map_or(1.0, |a| a.hair_volume),
             coverage: program.worn_coverage(style),
+            clipper: program.worn_clipper(style),
+            temples: None,
             program,
             parting,
             hairline: h.appearance.as_ref().map_or(0.0, |a| a.hairline_raise),
@@ -70,6 +78,11 @@ impl Groom {
     }
     pub fn uv_period(&self) -> f32 {
         TAU * self.size.x * 0.5
+    }
+    pub(super) fn fit_temples(&mut self, rest: &[Vec3]) {
+        self.temples = self.program.worn_temple_cut(self.style).and_then(|cut| {
+            super::temple::TempleLine::fit(rest, self.centre, self.size, cut, self.style)
+        });
     }
     pub(super) fn gathered(&self) -> bool {
         self.gathered.is_some()
@@ -105,12 +118,17 @@ impl Groom {
     fn hairline_height(&self, local: Vec3, front: f32, side: f32) -> f32 {
         let phi = local.x.atan2(local.z);
         let irregular = self.noise(Vec3::new(phi.sin(), 0.2, phi.cos()), 7.) * 0.003;
-        // Lower nape, recessed temples and a shallow widow's peak instead of a
-        // horizontal boundary across the occiput.
-        self.centre.y
+        // Modern cuts sample their own frontal peak in metres. Adding the
+        // older universal peak underneath it made even flat hairlines pointed.
+        let legacy_peak = if self.program.scalp_cut.is_none() {
+            0.05 * front * (1. - side).powi(4)
+        } else {
+            0.
+        };
+        let original = self.centre.y
             + self.size.y
                 * (-0.20 + front * front * 0.55 + side * side * 0.24 + 0.075 * side * front
-                    - 0.05 * front * (1.0 - side).powi(4))
+                    - legacy_peak)
             + irregular
             + self.hairline * (0.35 + front * 0.65)
             + if self.style == HairStyle::Pixie {
@@ -122,7 +140,10 @@ impl Groom {
             + self
                 .program
                 .scalp_cut
-                .map_or(0., |cut| cut.hairline_offset(local, front, side))
+                .map_or(0., |cut| cut.hairline_offset(local, front, side));
+        self.temples.as_ref().map_or(original, |ears| {
+            ears[usize::from(local.x > 0.)].height(local.z, side, original)
+        })
     }
 
     /// Offset in metres, signed hairline distance, and fibre-aligned metric UVs.
@@ -132,17 +153,20 @@ impl Groom {
         let side = local.x.abs().clamp(0.0, 1.0);
         let field = p.y - self.hairline_height(local, front, side);
         let (height, field, uv) = self.sample_cut(p, local, front, field);
-        if let Some(c) = self.coverage {
-            let chart = super::ScalpCoverage::project(local);
-            let distance = c.distance(chart);
-            let density = c.density(distance);
-            return (
-                0.00055 + (height - 0.00055) * density,
-                field.min(self.coverage_edge(c, distance)),
-                super::ScalpCoverage::uv(chart),
-            );
+        if self.coverage.is_none() && self.clipper.is_none() {
+            return (height, field, uv);
         }
-        (height, field, uv)
+        let chart = super::ScalpCoverage::project(local);
+        let (density, field) = self.coverage.map_or((1., field), |c| {
+            let d = c.distance(chart);
+            (c.density(d), field.min(self.coverage_edge(c, d)))
+        });
+        let length = density * self.clipper.map_or(1., |t| t.guard(chart));
+        (
+            0.00055 + (height - 0.00055) * length,
+            field,
+            super::ScalpCoverage::uv(chart),
+        )
     }
 
     fn sample_cut(&self, p: Vec3, local: Vec3, front: f32, field: f32) -> (f32, f32, Vec2) {
@@ -345,6 +369,31 @@ impl Groom {
 mod fibre_tests {
     use super::*;
     use crate::scene::procedural_indoor::humans::{sample_person, HumanPoseKind};
+
+    #[test]
+    fn frontal_peak_depth_is_applied_once_at_its_sampled_size() {
+        let h = sample_person(
+            57,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        let ext = Vec3::new(0.079, 0.116, 0.097);
+        let mut groom = Groom::new(&h, -ext, ext);
+        let local = Vec3::new(0., 0.45, -0.87);
+        let y = |g: &Groom| g.hairline_height(local, -local.z, 0.);
+        let fitted = groom.program.scalp_cut.as_mut().unwrap();
+        fitted.temple_recession_m = 0.;
+        fitted.peak_depth_m = 0.;
+        let level = y(&groom);
+        groom.program.scalp_cut.as_mut().unwrap().peak_depth_m = 0.012;
+        assert!((level - y(&groom) - 0.012 * -local.z).abs() < 1e-6);
+        groom.program.scalp_cut = None;
+        assert!((level - y(&groom) - 0.05 * groom.size.y * -local.z).abs() < 1e-6);
+    }
 
     #[test]
     fn the_individual_curl_hairline_survives_wearing_a_partial_cut() {

@@ -63,7 +63,7 @@ pub(super) fn append(
                     .cross((p - groom.centre) / radii_sq)
                     .normalize_or(Vec3::X)
             },
-            |t| {
+            |_, t| {
                 (0.16 + 0.84 * super::super::cut::smooth(t / 0.38))
                     * (1. - 0.965 * super::super::cut::smooth((t - 0.38) / 0.62))
             },

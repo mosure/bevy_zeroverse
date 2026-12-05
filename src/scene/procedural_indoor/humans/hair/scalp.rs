@@ -24,10 +24,15 @@ pub(super) fn append(
     faces: &[i64],
     head: impl Fn(usize) -> bool,
     rotation: Quat,
-    head_scale: f32,
+    head_transform: Mat4,
     g: &mut Geometry,
 ) {
     let inv_rotation = rotation.inverse();
+    let head_scale = head_transform.x_axis.truncate().length();
+    let fibres = groom
+        .loose_fibres
+        .as_ref()
+        .map(|f| (f, head_transform.inverse()));
     let scale = if groom.program.scale_with_head {
         head_scale
     } else {
@@ -56,10 +61,15 @@ pub(super) fn append(
     } else {
         2
     };
-    let axis = groom.periodic_axis();
+    let axis = if fibres.is_some() {
+        0
+    } else {
+        groom.periodic_axis()
+    };
     let first_vertex = g.positions.len();
     let first_index = g.indices.len();
-    let period = groom.uv_period();
+    let scalp_chart = groom.coverage.is_some() || groom.clipper.is_some();
+    let period = fibres.map_or_else(|| groom.uv_period(), |(f, _)| f.period());
     let mut samples =
         bevy::platform::collections::HashMap::<(usize, usize, usize), Vertex>::default();
     let mut grid = Vec::with_capacity((steps + 1) * (steps + 1));
@@ -109,7 +119,7 @@ pub(super) fn append(
                     let (height, normal) = if let Some(curls) = &curls {
                         let t = (field / 0.021).clamp(0., 1.);
                         (height + t * t * (3. - 2. * t) * curls.height(p), n)
-                    } else if groom.gathered() || groom.coverage.is_some() {
+                    } else if groom.gathered() || scalp_chart {
                         (height, n)
                     } else {
                         let rn = inv_rotation * n;
@@ -135,9 +145,12 @@ pub(super) fn append(
                         outer + n * (0.0004 * scale)
                     };
                     let mut surface = outer + n * (height * scale);
-                    if groom.coverage.is_some() && field < 0.012 {
+                    if scalp_chart && field < 0.012 {
                         surface = inner.lerp(surface, super::cut::smooth(field / 0.012));
                     }
+                    let uv = fibres.map_or(uv, |(f, inverse)| {
+                        f.crown(inverse.transform_point3(surface))
+                    });
                     Vertex {
                         p: surface,
                         inner,
@@ -162,7 +175,7 @@ pub(super) fn append(
                 let i = y * (steps + 1) + x;
                 let cells = [i, i + 1, i + steps + 2, i + steps + 1];
                 let mut quad = cells.map(|i| grid[i]);
-                let seam = groom.coverage.is_none() && curls.is_none() && {
+                let seam = !scalp_chart && curls.is_none() && {
                     let (min, max) = quad
                         .iter()
                         .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
@@ -202,7 +215,7 @@ pub(super) fn append(
                         cut_triangle(
                             tri.map(|i| quad[i]),
                             touches_part,
-                            groom.coverage.is_some(),
+                            scalp_chart,
                             min_area_squared,
                             g,
                         );
@@ -211,12 +224,29 @@ pub(super) fn append(
             }
         }
     }
-    if let Some(c) = groom.coverage {
+    // A tuft's outer fibres scatter light across neighbouring turns. Keep the
+    // silhouette, while letting the fibre atlas supply the finer normal detail.
+    let tuft_normal = if curls.is_some() {
+        groom
+            .program
+            .coil_profile
+            .map_or(0.60, |c| 0.45 + 0.25 * c.definition)
+    } else {
+        1.
+    };
+    if scalp_chart {
         super::strands::shade_normals(g, first_vertex, first_index, |skin, shell, uv| {
-            let d = c.distance(super::ScalpCoverage::point(uv));
-            skin.lerp(shell, c.density(d)).normalize_or(skin)
+            let p = super::ScalpCoverage::point(uv);
+            let density = groom.coverage.map_or(1., |c| c.density(c.distance(p)));
+            let guard = groom.clipper.map_or(1., |t| t.guard(p));
+            skin.lerp(shell, tuft_normal * density * guard)
+                .normalize_or(skin)
         });
-    } else if curls.is_some() || groom.gathered() {
+    } else if curls.is_some() {
+        super::strands::shade_normals(g, first_vertex, first_index, |skin, shell, _| {
+            skin.lerp(shell, tuft_normal).normalize_or(skin)
+        });
+    } else if groom.gathered() {
         super::strands::recompute_normals(g, first_vertex, first_index);
     }
 }
