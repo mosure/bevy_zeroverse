@@ -6,6 +6,11 @@ use crate::{
     render::anti_alias::PreviewAa,
     scene::procedural_indoor::cameras::{CameraSettings, RollDistribution},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::{
+    prelude::{Camera, Local, MessageReader, Query, Window, With},
+    window::{PrimaryWindow, WindowCloseRequested},
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod watchdog;
@@ -22,6 +27,29 @@ pub fn run_native_viewer() -> bevy::app::AppExit {
     let mut app = watchdog::open_window(config, failures);
     watch.install(&mut app);
     app.run()
+}
+
+/// The primary close is terminal for the native kiosk. Withdraw its window
+/// before renderer teardown, and stop offscreen grid views from drawing more
+/// frames while Bevy releases the surface and finishes already submitted work.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn finish_closing_window(
+    mut requests: MessageReader<WindowCloseRequested>,
+    mut primary: Query<&mut Window, With<PrimaryWindow>>,
+    mut cameras: Query<&mut Camera>,
+    mut closing: Local<bool>,
+) {
+    for request in requests.read() {
+        if let Ok(mut window) = primary.get_mut(request.window) {
+            window.visible = false;
+            *closing = true;
+        }
+    }
+    if *closing {
+        for mut camera in &mut cameras {
+            camera.is_active = false;
+        }
+    }
 }
 
 const SCENE_SECONDS: u32 = 30;

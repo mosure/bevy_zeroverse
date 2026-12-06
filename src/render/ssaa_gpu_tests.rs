@@ -110,13 +110,19 @@ fn wait_for(app: &mut App, copiers: &[&ImageCopier], request: u64) {
 
 #[test]
 #[ignore = "requires a native adapter; exercises optical depth at an occlusion edge"]
-fn defocus_softens_both_sides_of_a_blurred_edge_and_preserves_a_sharp_occluder() {
+fn defocus_integrates_fine_detail_and_preserves_a_sharp_occluder() {
+    for side in [256, 512] {
+        check_defocus_chart(side);
+    }
+}
+
+fn check_defocus_chart(side: u32) {
     use bevy::camera::{Hdr, RenderTarget};
     use bevy::core_pipeline::tonemapping::Tonemapping;
 
-    const SIDE: u32 = 256;
+    let shift = (side as usize - 256) / 2;
     let mut app = test_app();
-    let size = UVec2::splat(SIDE);
+    let size = UVec2::splat(side);
     let focus_at = |distance| {
         SensorArtifactSettings {
             probability: 1.,
@@ -138,18 +144,18 @@ fn defocus_softens_both_sides_of_a_blurred_edge_and_preserves_a_sharp_occluder()
     };
     let world = app.world_mut();
     let mut images = world.resource_mut::<Assets<Image>>();
-    let mut target = || {
-        let mut image = Image::new_target_texture(SIDE, SIDE, TextureFormat::Rgba32Float, None);
+    let mut target = |extent| {
+        let mut image = Image::new_target_texture(extent, extent, TextureFormat::Rgba32Float, None);
         image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         images.add(image)
     };
-    let source = target();
-    let output = target();
+    let source = target(side * 2);
+    let output = target(side);
     let copy = ImageCopier::for_targets(
         vec![output.clone()],
         Extent3d {
-            width: SIDE,
-            height: SIDE,
+            width: side,
+            height: side,
             depth_or_array_layers: 1,
         },
         TextureFormat::Rgba32Float,
@@ -166,7 +172,7 @@ fn defocus_softens_both_sides_of_a_blurred_edge_and_preserves_a_sharp_occluder()
             Msaa::Off,
             Tonemapping::None,
             RenderTarget::Image(source.clone().into()),
-            SsaaCamera::new(source, output, size, 1),
+            SsaaCamera::new(source, output, size, 2),
             copy.clone(),
         ))
         .id();
@@ -192,31 +198,106 @@ fn defocus_softens_both_sides_of_a_blurred_edge_and_preserves_a_sharp_occluder()
             Transform::from_xyz(x, 0., z),
         ));
     }
+    // One-pixel slats and an isolated highlight on the blue background expose
+    // repeated edges and separated copies of point lights from a sparse kernel.
+    let chart_depth = 5.98;
+    let pixel_m = 2. * chart_depth * 22.5_f32.to_radians().tan() / side as f32;
+    let mark = world.resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+    let ink = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color: Color::linear_rgb(0., 1., 1.),
+            unlit: true,
+            ..default()
+        });
+    let mut stripe = |x: f32, y: f32, height: f32| {
+        world.spawn((
+            Mesh3d(mark.clone()),
+            MeshMaterial3d(ink.clone()),
+            Transform::from_xyz((x - 128.) * pixel_m, (128. - y) * pixel_m, -chart_depth)
+                .with_scale(Vec3::new(pixel_m, height * pixel_m, 0.002)),
+        ));
+    };
+    for x in (152..222).step_by(3) {
+        stripe(x as f32 + 0.5, 130., 22.);
+    }
+    stripe(195.5, 92.5, 1.);
+
+    // Half a pixel of in-focus foreground covers only the *first* horizontal
+    // SSAA subpixel. Picking a single depth would blur away its red coverage.
+    let pixel_m = 2. * 2. * 22.5_f32.to_radians().tan() / side as f32;
+    let red = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color: Color::linear_rgb(1., 0., 0.),
+            unlit: true,
+            ..default()
+        });
+    world.spawn((
+        Mesh3d(mark),
+        MeshMaterial3d(red),
+        Transform::from_xyz((178.25 - 128.) * pixel_m, (128. - 64.5) * pixel_m, -2.001)
+            .with_scale(Vec3::new(0.5 * pixel_m, 11. * pixel_m, 0.002)),
+    ));
+    let mut sharp_sliver = 0.;
+    let mut sharp = Vec::new();
     let mut request = 0;
     for distance in [None, Some(0.4), Some(2.)] {
         if let Some(s) = distance {
             app.world_mut().entity_mut(camera).insert(focus_at(s));
         }
         let start = Instant::now();
-        let (left, right) = loop {
+        let (left, right, sliver, green) = loop {
             request += 1;
             copy.request(request);
             wait_for(&mut app, &[&copy], request);
             let packet = copy.take(request).unwrap();
             let rgba: &[f32] = bytemuck::cast_slice(&packet.planes[0]);
             let blue_fraction = |x: usize| {
-                let i = 4 * ((SIDE * SIDE / 2) as usize + x);
+                let i = 4 * ((side * side / 2) as usize + x + shift);
                 rgba[i + 2] / (rgba[i] + rgba[i + 2])
             };
             if blue_fraction(64) < 0.01 && blue_fraction(192) > 0.99 {
-                break (blue_fraction(127), blue_fraction(128));
+                let green: Vec<_> = rgba
+                    .as_chunks::<4>()
+                    .0
+                    .chunks_exact(side as usize)
+                    .skip(shift)
+                    .take(256)
+                    .flat_map(|row| row[shift..shift + 256].iter().map(|c| c[1]))
+                    .collect();
+                if green[92 * 256 + 195] > 0.005 || distance.is_some() {
+                    let i = 4 * ((shift + 64) * side as usize + shift + 178);
+                    let sliver = rgba[i] / (rgba[i] + rgba[i + 2]);
+                    break (blue_fraction(127), blue_fraction(128), sliver, green);
+                }
             }
             assert!(
                 start.elapsed() < Duration::from_secs(30),
                 "slabs did not draw"
             );
         };
+        if distance.is_none() {
+            sharp_sliver = sliver;
+            assert!(
+                (0.30..0.70).contains(&sharp_sliver),
+                "foreground coverage {sharp_sliver}"
+            );
+            sharp.clone_from(&green);
+        }
+        if distance == Some(2.) {
+            assert!(
+                (sliver - sharp_sliver).abs() < 1e-5,
+                "in-focus SSAA silhouette: {sliver} vs {sharp_sliver}"
+            );
+        }
         if distance == Some(0.4) {
+            assert_aperture_chart(
+                &sharp,
+                &green,
+                side as usize / 64,
+                focus_at(0.4).depth_of_field.unwrap(),
+            );
             assert!(
                 left > 0.05 && right < 0.95,
                 "both defocused: {left}, {right}"
@@ -228,6 +309,58 @@ fn defocus_softens_both_sides_of_a_blurred_edge_and_preserves_a_sharp_occluder()
             );
         }
     }
+}
+
+/// Independent reference: integrate uniformly over a regular polygon in polar
+/// half-planes, binning aperture area into the already resolved sharp pixels.
+fn assert_aperture_chart(
+    sharp: &[f32],
+    blurred: &[f32],
+    radius: usize,
+    lens: crate::render::sensor::DepthOfFieldProfile,
+) {
+    let side = 256; // central crop at both image extents
+    let diameter = 2 * radius + 1;
+    const GRID: i32 = 512;
+    let half = std::f64::consts::PI / lens.aperture_blades as f64;
+    let mut weights = vec![vec![0_u32; diameter]; diameter];
+    let mut total = 0;
+    for j in 0..GRID {
+        for i in 0..GRID {
+            let unit = |v| 2. * (f64::from(v) + 0.5) / f64::from(GRID) - 1.;
+            let (x, y) = (unit(i), unit(j));
+            let angle = y.atan2(x) - f64::from(lens.aperture_rotation_rad);
+            let local = (angle + half).rem_euclid(2. * half) - half;
+            if x.hypot(y) * local.cos() <= half.cos() {
+                let bin = |v: f64| ((v * radius as f64).round() as i32 + radius as i32) as usize;
+                weights[bin(y)][bin(x)] += 1;
+                total += 1;
+            }
+        }
+    }
+    let contrast = sharp[92 * side + 195] - sharp[92 * side + 183];
+    assert!(contrast > 0.1);
+    let mut worst = 0_f32;
+    let mut point_error = 0.;
+    for y in 84..145 {
+        for x in 144..230 {
+            let mut expected = 0.;
+            for (j, row) in weights.iter().enumerate() {
+                for (i, &weight) in row.iter().enumerate() {
+                    expected += weight as f32 * sharp[(y + j - radius) * side + x + i - radius];
+                }
+            }
+            let error = (blurred[y * side + x] - expected / total as f32).abs() / contrast;
+            worst = worst.max(error);
+            if y.abs_diff(92) <= radius && x.abs_diff(195) <= radius {
+                point_error += error;
+            }
+        }
+    }
+    assert!(
+        worst < 0.018 && point_error < 0.04,
+        "peak error {worst}, highlight L1 error {point_error}"
+    );
 }
 
 #[test]

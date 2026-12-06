@@ -15,6 +15,8 @@ Scene Studio uses the same validated policies as native generation and the brows
 
 **F11** toggles fullscreen independently of F1. The same setting is in **View & playback → Viewport & annotation**. Start the native viewer with `--fullscreen` or open the browser with `?fullscreen=true`. A browser needs a click or keypress to enter fullscreen from a link.
 
+In a native `--kiosk` session, press **Escape** once to close the viewer, even when a Studio control has focus. Use **F11** to leave fullscreen and keep watching. Start with `--press-esc-close=false` to disable the Escape shortcut.
+
 **View & playback → RGB display & anti-aliasing** offers **RGB tone mapping** and **HDR RGB output**. Automatic uses Tony McMapface for SDR and Bevy’s linear curve for HDR. You can also pick any of Bevy’s ten curves. **Linear** retains grading and exposure, while **None** bypasses the tone-mapping stage. Changes apply immediately to the editor and capture grid, including fisheye views. Numeric annotations keep their own rendering path.
 
 Native builds with `--features solari` also offer **RGB preview lighting** in this section. Select **Solari · experimental** to preview ray-traced opaque surfaces, or launch with `--preview-lighting solari`. Raster PBR is the default for Studio and dataset generation. [Lighting support and costs](procedural_indoor_gi.md#experimental-solari-preview).

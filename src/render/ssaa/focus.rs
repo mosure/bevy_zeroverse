@@ -58,28 +58,55 @@ struct Params {
     regions: [[f32; 4]; 5],
     // near (physical depth attachment), face scale, 1/focus, max blur radius
     optics: [f32; 4],
-    // thin-lens gains x/y and SSAA factor
+    // thin-lens gains x/y, SSAA factor and wide-aperture row sums
     gains: [f32; 4],
-    // Two aperture samples per vector, already rotated into sensor coordinates.
-    disk: [[f32; 4]; 8],
+    aperture: Aperture,
 }
 
-fn aperture(profile: DepthOfFieldProfile) -> [[f32; 4]; 8] {
-    let blades = profile.aperture_blades.clamp(3, 16) as f32;
-    let half = std::f32::consts::PI / blades;
-    let point = |angle: f32, r: f32| {
-        let local = (angle + half).rem_euclid(2. * half) - half;
-        let radius = r * half.cos() / local.cos();
-        let (s, c) = (angle + profile.aperture_rotation_rad).sin_cos();
-        [radius * c, radius * s]
+/// Horizontal chords of a unit-radius polygon. At height y the left edge is
+/// the maximum of its left supporting lines, the right edge the minimum of
+/// its right lines. Preparing them once avoids polygon tests on every texel.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct Aperture {
+    // Minimum/maximum vertex y, number of paired edge equations, padding.
+    bounds: [f32; 4],
+    // Each pair stores x-intercept and dx/dy for the left and right sides.
+    edges: [[f32; 4]; 8],
+}
+
+fn aperture(profile: DepthOfFieldProfile) -> Aperture {
+    let blades = profile.aperture_blades.clamp(3, 16);
+    let step = std::f32::consts::TAU / blades as f32;
+    let vertex = |i: u32| {
+        let (y, x) = (profile.aperture_rotation_rad + (i as f32 + 0.5) * step).sin_cos();
+        Vec2::new(x, y)
     };
-    std::array::from_fn(|i| {
-        let angle = i as f32 * 2.399_963_1;
-        let r = ((i as f32 + 0.5) / 8.).sqrt();
-        let a = point(angle, r);
-        let b = point(angle + std::f32::consts::PI, r);
-        [a[0], a[1], b[0], b[1]]
-    })
+    let mut aperture = Aperture {
+        bounds: [1., -1., 0., 0.],
+        edges: [[-1., 0., 1., 0.]; 8],
+    };
+    let mut count = [0; 2];
+    let mut a = vertex(blades - 1);
+    for i in 0..blades {
+        let b = vertex(i);
+        aperture.bounds[0] = aperture.bounds[0].min(b.y);
+        aperture.bounds[1] = aperture.bounds[1].max(b.y);
+        let delta = b - a;
+        // The vertical bounds already clip horizontal edges. This also avoids
+        // unstable intercepts for rotations within a tiny fraction of a pixel.
+        if delta.y.abs() > 1e-5 {
+            let side = usize::from(delta.y > 0.);
+            let slope = delta.x / delta.y;
+            let pair = &mut aperture.edges[count[side]];
+            pair[side * 2] = a.x - a.y * slope;
+            pair[side * 2 + 1] = slope;
+            count[side] += 1;
+        }
+        a = b;
+    }
+    aperture.bounds[2] = count[0].max(count[1]) as f32;
+    aperture
 }
 
 pub(super) struct Job {
@@ -129,6 +156,9 @@ impl Plan {
         if subpixel(gains, profile.focus_distance_m, perspective.near) {
             return Self::Sharp;
         }
+        let radius_cap = (8. * camera.output_size.min_element() as f32 / 512.).clamp(1., 12.);
+        // Far-background defocus predicts views where row sums can accelerate wide apertures.
+        let row_sums = radius_cap >= 8. && gains[0] / profile.focus_distance_m >= 8.;
         Self::Draw(Box::new(Job {
             targets: std::array::from_fn(|i| lens.map_or(camera.source.id(), |l| l.faces[i].id())),
             params: Params {
@@ -144,10 +174,15 @@ impl Plan {
                     perspective.near,
                     lens.map_or(1., |l| l.face_scale()),
                     profile.focus_distance_m.recip(),
-                    (8. * camera.output_size.min_element() as f32 / 512.).clamp(1., 12.),
+                    radius_cap,
                 ],
-                gains: [gains[0], gains[1], camera.factor as f32, 0.],
-                disk: aperture(profile),
+                gains: [
+                    gains[0],
+                    gains[1],
+                    camera.factor as f32,
+                    if row_sums { 1. } else { 0. },
+                ],
+                aperture: aperture(profile),
             },
         }))
     }
@@ -175,11 +210,22 @@ struct Binding {
     // The regular sensor pass immediately consumes this shared resolution slot.
     sensor: Option<(TextureView, BindGroup)>,
 }
+struct Packed {
+    frame: TextureView,
+    gather: BindGroup,
+    rows: Option<RowSums>,
+}
+struct RowSums {
+    target: TextureView,
+    source: BindGroup,
+    gather: BindGroup,
+}
 #[derive(Resource, Default)]
 pub(super) struct State {
     pipelines: [Option<Pipeline>; 2],
     scratch: HashMap<UVec2, TextureView>,
-    packed: HashMap<UVec2, (TextureView, BindGroup)>,
+    packed: HashMap<UVec2, Packed>,
+    summarize: Option<CachedRenderPipelineId>,
     bindings: HashMap<TextureId, Binding>,
 }
 impl State {
@@ -203,16 +249,39 @@ impl State {
         let pipe = self.pipelines[usize::from(b.multisampled)].as_ref()?;
         let pack = cache.get_render_pipeline(pipe.pack)?;
         let gather = cache.get_render_pipeline(pipe.id)?;
-        let (intermediate, ready) = self.packed.get(&b.size)?;
+        let packed = self.packed.get(&b.size)?;
+        // Require every pipeline before encoding the first pass of an exposure.
+        let indexed = if b.params.gains[3] != 0. {
+            Some((
+                packed.rows.as_ref()?,
+                cache.get_render_pipeline(self.summarize?)?,
+            ))
+        } else {
+            None
+        };
         draw(
             cmd,
             "rgb_focus_depth_and_color",
-            intermediate,
+            &packed.frame,
             pack,
             &b.group,
             None,
             None,
         );
+        let ready = if let Some((rows, pipeline)) = indexed {
+            draw(
+                cmd,
+                "rgb_focus_aperture_rows",
+                &rows.target,
+                pipeline,
+                &rows.source,
+                None,
+                None,
+            );
+            &rows.gather
+        } else {
+            &packed.gather
+        };
         draw(
             cmd,
             "rgb_depth_of_field",
@@ -233,6 +302,27 @@ fn packed_layout() -> BindGroupLayoutDescriptor {
             ShaderStages::FRAGMENT,
             texture_2d(TextureSampleType::Float { filterable: false }),
         ),
+    )
+}
+
+fn gather_layout() -> BindGroupLayoutDescriptor {
+    let texture = || texture_2d(TextureSampleType::Float { filterable: false });
+    BindGroupLayoutDescriptor::new(
+        "rgb_focus_gather",
+        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture(), texture())),
+    )
+}
+
+fn gather_group(
+    device: &RenderDevice,
+    cache: &PipelineCache,
+    frame: &TextureView,
+    rows: &TextureView,
+) -> BindGroup {
+    device.create_bind_group(
+        "rgb_focus_gather",
+        &cache.get_bind_group_layout(&gather_layout()),
+        &BindGroupEntries::sequential((frame, rows)),
     )
 }
 
@@ -364,22 +454,48 @@ fn prepare(
                     "rgb_depth_of_field",
                     shader,
                     "defocus",
-                    vec![layout.clone(), packed_layout()],
+                    vec![layout.clone(), gather_layout()],
                 ),
                 layout: cache.get_bind_group_layout(&layout),
             }
         });
         let size = j.camera.output_size;
         sizes.insert(size);
-        state.packed.entry(size).or_insert_with(|| {
-            let view = intermediate(&device, size, "rgb_focus_color_and_inverse_range");
-            let group = device.create_bind_group(
-                "rgb_focus_packed",
-                &cache.get_bind_group_layout(&packed_layout()),
-                &BindGroupEntries::single(&view),
-            );
-            (view, group)
+        let packed = state.packed.entry(size).or_insert_with(|| {
+            let frame = intermediate(&device, size, "rgb_focus_color_and_inverse_range");
+            let gather = gather_group(&device, &cache, &frame, &frame);
+            Packed {
+                frame,
+                gather,
+                rows: None,
+            }
         });
+        if focus.params.gains[3] != 0. {
+            state.summarize.get_or_insert_with(|| {
+                queue_fragment(
+                    &cache,
+                    "rgb_focus_aperture_rows",
+                    SINGLE,
+                    "summarize_rows",
+                    vec![packed_layout()],
+                )
+            });
+            packed.rows.get_or_insert_with(|| {
+                let row_size = UVec2::new(size.x.div_ceil(2), size.y);
+                let target = intermediate(&device, row_size, "rgb_focus_aperture_rows");
+                let source = device.create_bind_group(
+                    "rgb_focus_packed",
+                    &cache.get_bind_group_layout(&packed_layout()),
+                    &BindGroupEntries::single(&packed.frame),
+                );
+                let gather = gather_group(&device, &cache, &packed.frame, &target);
+                RowSums {
+                    target,
+                    source,
+                    gather,
+                }
+            });
+        }
         let scratch = regular.map(|binding| {
             let view = state
                 .scratch
@@ -455,6 +571,51 @@ mod tests {
         assert!(!subpixel([0.01, 0.12], 4., 0.1));
         assert!(!subpixel([0.24, 0.26], 0.5, 0.4));
     }
+    #[test]
+    fn scanline_areas_match_the_rotated_blades_including_horizontal_edges() {
+        for blades in 3..=16 {
+            for rotation in [0., 1e-6, 0.38, std::f32::consts::FRAC_PI_2] {
+                let polygon = aperture(DepthOfFieldProfile {
+                    focus_distance_m: 2.,
+                    f_number: 1.4,
+                    sensor_short_edge_mm: 24.,
+                    aperture_blades: blades,
+                    aperture_rotation_rad: rotation,
+                });
+                let [low, high, count, _] = polygon.bounds;
+                let step = std::f64::consts::TAU / f64::from(blades);
+                let mut heights: Vec<_> = (0..blades)
+                    .map(|i| (f64::from(rotation) + (f64::from(i) + 0.5) * step).sin())
+                    .collect();
+                heights.sort_by(f64::total_cmp);
+                assert!((f64::from(low) - heights[0]).abs() < 2e-6);
+                assert!((f64::from(high) - heights[heights.len() - 1]).abs() < 2e-6);
+                let mut area = 0.;
+                // A convex polygon's chord width is linear between vertex heights.
+                // Its midpoint gives the exact integral on each such interval.
+                for interval in heights.windows(2) {
+                    let height = interval[1] - interval[0];
+                    if height < 1e-6 {
+                        continue;
+                    }
+                    let y = (interval[0] + interval[1]) * 0.5;
+                    let (mut left, mut right) = (-1_f64, 1_f64);
+                    for &[x0, slope0, x1, slope1] in &polygon.edges[..count as usize] {
+                        left = left.max(f64::from(x0) + f64::from(slope0) * y);
+                        right = right.min(f64::from(x1) + f64::from(slope1) * y);
+                    }
+                    assert!(right >= left);
+                    area += (right - left) * height;
+                }
+                let expected = 0.5 * f64::from(blades) * step.sin();
+                assert!(
+                    (area - expected).abs() < 1e-4,
+                    "blades {blades}, angle {rotation}: {area} vs {expected}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn single_and_multisample_shaders_validate_on_core_webgpu() {
         for multi in [false, true] {

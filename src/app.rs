@@ -1483,6 +1483,13 @@ fn try_viewer_app(
     crate::render::lighting::install_preview(&mut app, &args);
     if !args.headless {
         app.add_plugins(display::DisplayPlugin);
+        #[cfg(not(target_arch = "wasm32"))]
+        if args.kiosk {
+            app.add_systems(
+                PostUpdate,
+                presentation::finish_closing_window.after(bevy::camera::CameraUpdateSystems),
+            );
+        }
     }
 
     if args.image_copiers
@@ -1619,6 +1626,107 @@ mod window_lifecycle_tests {
         assert!(app.world().get_entity(primary).is_err());
         assert!(app.world().get::<Window>(auxiliary).is_some());
         assert_eq!(app.should_exit(), Some(AppExit::Success));
+    }
+
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    mod native_escape {
+        use super::*;
+        use bevy::input_focus::{FocusCause, InputFocus, InputFocusPlugin};
+        use bevy::window::ClosingWindow;
+
+        fn viewer(config: BevyZeroverseConfig) -> (App, Entity) {
+            let mut app = App::new();
+            if config.kiosk {
+                app.add_systems(PostUpdate, presentation::finish_closing_window);
+            }
+            app.add_plugins((
+                viewer_window_plugin(Some(Window::default())),
+                InputFocusPlugin,
+            ))
+            .insert_resource(config)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, press_esc_close);
+            let primary = app
+                .world_mut()
+                .query_filtered::<Entity, With<PrimaryWindow>>()
+                .single(app.world())
+                .unwrap();
+            app.update();
+            assert_eq!(app.world().resource::<InputFocus>().get(), Some(primary));
+            (app, primary)
+        }
+
+        fn escape(app: &mut App) {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset(KeyCode::Escape);
+            keys.press(KeyCode::Escape);
+            app.update();
+        }
+
+        #[test]
+        fn one_press_closes_the_kiosk_via_the_window_lifecycle() {
+            for fullscreen in [true, false] {
+                let mut config = presentation::parse_cli(["viewer", "--kiosk"]).unwrap();
+                config.fullscreen = fullscreen;
+                let (mut app, primary) = viewer(config);
+                let other = app.world_mut().spawn(Window::default()).id();
+                let camera = app.world_mut().spawn(Camera::default()).id();
+                let popup = app.world_mut().spawn(Window::default()).id();
+                app.world_mut()
+                    .write_message(WindowCloseRequested { window: popup });
+                app.update();
+                assert!(app.world().get::<Window>(primary).unwrap().visible);
+                assert!(app.world().get::<Camera>(camera).unwrap().is_active);
+                if !fullscreen {
+                    let widget = app.world_mut().spawn_empty().id();
+                    app.world_mut()
+                        .resource_mut::<InputFocus>()
+                        .set(widget, FocusCause::Navigated);
+                }
+                escape(&mut app);
+                assert!(app.world().get::<ClosingWindow>(primary).is_some());
+                assert!(!app.world().get::<Window>(primary).unwrap().visible);
+                assert!(!app.world().get::<Camera>(camera).unwrap().is_active);
+                assert!(app.world().get::<ClosingWindow>(other).is_none());
+                assert_eq!(
+                    app.world().resource::<BevyZeroverseConfig>().fullscreen,
+                    fullscreen
+                );
+                assert!(app.should_exit().is_none());
+
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .clear();
+                let late_camera = app.world_mut().spawn(Camera::default()).id();
+                app.update();
+                assert!(app.world().get_entity(primary).is_err());
+                assert!(!app.world().get::<Camera>(late_camera).unwrap().is_active);
+                assert!(app.world().get::<Window>(other).is_some());
+                assert_eq!(app.should_exit(), Some(AppExit::Success));
+            }
+        }
+
+        #[test]
+        fn ordinary_studio_keeps_widget_and_fullscreen_escape_before_closing() {
+            let (mut app, primary) =
+                viewer(presentation::parse_cli(["viewer", "--fullscreen"]).unwrap());
+            let widget = app.world_mut().spawn_empty().id();
+            app.world_mut()
+                .resource_mut::<InputFocus>()
+                .set(widget, FocusCause::Navigated);
+            escape(&mut app);
+            assert!(app.world().resource::<BevyZeroverseConfig>().fullscreen);
+            assert!(app.world().get::<ClosingWindow>(primary).is_none());
+
+            app.world_mut()
+                .resource_mut::<InputFocus>()
+                .set(primary, FocusCause::Navigated);
+            escape(&mut app);
+            assert!(!app.world().resource::<BevyZeroverseConfig>().fullscreen);
+            assert!(app.world().get::<ClosingWindow>(primary).is_none());
+            escape(&mut app);
+            assert!(app.world().get::<ClosingWindow>(primary).is_some());
+        }
     }
 
     #[test]
@@ -1929,17 +2037,36 @@ fn press_esc_close(
     keys: Res<ButtonInput<KeyCode>>,
     mut config: ResMut<BevyZeroverseConfig>,
     #[cfg(feature = "viewer")] focus: Option<Res<bevy::input_focus::InputFocus>>,
+    primary: Query<Entity, With<bevy::window::PrimaryWindow>>,
+    mut close: MessageWriter<bevy::window::WindowCloseRequested>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    #[cfg(feature = "viewer")]
-    if focus.is_some_and(|f| f.get().is_some()) {
+    if !keys.just_pressed(KeyCode::Escape) {
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) {
+    let native_window = if !cfg!(target_arch = "wasm32") && !config.headless {
+        primary.single().ok()
+    } else {
+        None
+    };
+    // Escape ends a native kiosk presentation. In the ordinary Studio, a
+    // widget can own Escape, and fullscreen gets the first press.
+    if !config.kiosk || native_window.is_none() {
+        #[cfg(feature = "viewer")]
+        if focus
+            .and_then(|focus| focus.get())
+            .is_some_and(|entity| Some(entity) != native_window)
+        {
+            return;
+        }
         if config.fullscreen {
             config.fullscreen = false;
             return;
         }
+    }
+    if let Some(window) = native_window {
+        close.write(bevy::window::WindowCloseRequested { window });
+    } else {
         exit.write(AppExit::Success);
     }
 }
