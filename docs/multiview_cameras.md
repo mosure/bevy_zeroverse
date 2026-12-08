@@ -241,7 +241,7 @@ hits visible to the reference camera. The probability of proposing a new target
 increases with camera count; the aim interpolates by the selected variation.
 Every candidate still passes its declared overlap contract, semantic-content, complete
 path and group-geometry gates. Feasible candidates are ranked for nearest-peer
-spacing, nearest optical-axis angle and additional primary-room surface cells.
+spacing, nearest optical-axis angle and additional visible interior surface cells.
 Preferred spacing scales with room diagonal divided by the square root of camera
 count. This is a preference, not an additional infeasible packing constraint.
 Selection uses at most 2/3/4 feasible candidates for 2–4/5–8/9+ views, within a
@@ -276,27 +276,37 @@ travel more than 1 cm from start to end. `room_peer_reference_target_angle_degre
 measures the angle from each room peer's starting optical axis to the room
 anchor's look target when the anchor uses a look-at pose.
 
-Camera zero anchors a reference graph. From generator 431 onward, a separate
-room-seeded draw selects a preferred logical camera when a person is eligible.
-A mixed mounted/walkthrough rig chooses among its room cameras. If the only
-eligible people are in adjoining bays, an exact connected rig can use another
-room camera that frames a person and preserves the requested graph. For mixed
-rigs of 4–24 cameras, an additional free camera can share a clear view of the
-occupant. The sampler checks the person's visibility through the doorway,
-path clearance, calibrated overlap and rig spacing before accepting a change.
-A fully mounted rig chooses among its mounts when the mounting room has an
-occupant. The manifest records the assignment in
-`camera_diagnostics.person_framing_camera`. Camera order, lens assignments and
-per-timestep RGB artifact masks retain their logical indices. For a particular
-context/target split, use the captured co-visibility mask to measure the
-support each target received at that exposure.
+Camera zero anchors a reference graph. From generator 434, a separate seeded draw
+assigns person framing among eligible logical camera IDs, including camera zero.
+When the primary room has an occupant, both room cameras and ceiling mounts
+are eligible. With occupants only in adjoining rooms, unrestricted room cameras
+are eligible. Background neighbors are excluded. A shared-target rig can use a
+person as its reference landmark while a different logical camera holds the role.
+Placement checks the sampled body landmarks through the designated camera’s
+calibrated optics along its path. Walls, glazing and door leaves can occlude
+those landmarks. A person who moves after placement can leave the frame.
 
-In a subdivided room, a room camera can frame furnishings through a real
-opening. The proposal checks the first obstacle up to the furnishing. Camera
-admission still checks collision clearance and calibrated overlap along the
-trajectory. Set `indoor_camera.reconstruction_scope` to `"main_envelope"` to
-include the adjoining interior zones in normalized position and voxel targets.
-The default is `"primary_room"`. [Indoor position and voxel bounds](ovoxel_indoor.md)
+An exact connected rig with an off-primary occupant may try another eligible room
+camera if its initial choice cannot satisfy the graph. The realized assignment is
+recorded in `camera_diagnostics.person_framing_camera`. For mixed rigs of 4–24
+cameras, a peer may share the view from a different bearing. It retains its
+sampled starting distance and height relative to the person-framing camera.
+Its gaze adjustment follows `target_variation`. Zero variation keeps its pose.
+Camera order, calibrations and per-exposure artifact masks use logical indices.
+For a particular training split or exposure, measure support using that exposure’s
+co-visibility and semantic planes.
+
+In a subdivided room, a camera can look through an opening from its sampled
+position. From generator 434, visible furnishings across the opening compete
+with local targets. Peers follow the configured baseline, target variation and
+overlap graph. A tight shared-target rig can legitimately frame the same
+doorway in every view. Independent cameras choose their own targets. Generators
+430–433 retain their original doorway proposals when replaying archived rigs.
+
+`indoor_camera.primary_room` controls where the camera can travel.
+`indoor_camera.reconstruction_scope` controls the bounds used for normalized
+positions and voxel targets. Select `"main_envelope"` to include adjoining
+interior zones. The default is `"primary_room"`. [Indoor position and voxel bounds](ovoxel_indoor.md)
 
 Expand **Advanced multi-view constraints** to edit individual fields. Editing any
 one switches to **Custom** mode; moving the baseline slider replaces all seven

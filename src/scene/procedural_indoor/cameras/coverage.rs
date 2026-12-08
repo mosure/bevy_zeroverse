@@ -53,6 +53,8 @@ pub(crate) struct Coverage {
     colliders: Vec<Collider>,
     index: Option<index::Index>,
     body_points: Vec<Vec3>,
+    // Current rigs place mounting-room landmarks first. Archived rigs keep their original order.
+    primary_body_point_count: Option<usize>,
     shell: Option<(EnvelopeProgram, Vec3, f32, f32, f32)>,
 }
 
@@ -67,13 +69,18 @@ pub(super) struct VisibilityView {
     pixel_count: usize,
 }
 
+fn calibrated_in_frame(
+    lens: &bevy_zeroverse_capture::calibration::CameraCalibration,
+    local: Vec3,
+) -> bool {
+    let p = local.to_array();
+    (0.1..=50.).contains(&lens.depth(p)) && lens.project(p).is_some_and(|uv| lens.in_image(uv))
+}
+
 impl VisibilityView {
     fn in_frame(&self, local: Vec3) -> bool {
         if let Some(lens) = &self.lens {
-            (0.1..=50.).contains(&lens.depth(local.to_array()))
-                && lens
-                    .project(local.to_array())
-                    .is_some_and(|p| lens.in_image(p))
+            calibrated_in_frame(lens, local)
         } else {
             -local.z >= 0.1
                 && -local.z <= 50.
@@ -619,15 +626,33 @@ impl Coverage {
         if detailed_ceiling {
             triangles::append_ceiling(scene, &mut colliders);
         }
-        let body_points = scene
-            .humans
-            .iter()
-            .filter(|h| !h.neighbor)
-            .flat_map(|h| {
-                [h.joints[2], h.joints[4], h.joints[4] + Vec3::Y * 0.08]
-                    .map(|p| h.transform().transform_point(p))
-            })
-            .collect();
+        let mut body_points = Vec::new();
+        let mut other_body_points = Vec::new();
+        let scope = (scene.generator_version >= super::POLICY_FRAMING_VERSION)
+            .then(|| scene.primary_region());
+        for human in scene.humans.iter().filter(|h| !h.neighbor) {
+            let points = if scope
+                .as_ref()
+                .is_none_or(|room| room.contains_projection(human.position.xz(), 0.))
+            {
+                &mut body_points
+            } else if !scene.camera_settings.primary_room {
+                &mut other_body_points
+            } else {
+                continue;
+            };
+            let transform = human.transform();
+            points.extend(
+                [
+                    human.joints[2],
+                    human.joints[4],
+                    human.joints[4] + Vec3::Y * 0.08,
+                ]
+                .map(|p| transform.transform_point(p)),
+            );
+        }
+        let primary_body_point_count = scope.map(|_| body_points.len());
+        body_points.append(&mut other_body_points);
         Self {
             seed: scene.seed,
             subjects: Default::default(),
@@ -640,6 +665,7 @@ impl Coverage {
             index: Some(index::Index::new(&colliders)),
             colliders,
             body_points,
+            primary_body_point_count,
             shell: scene.envelope.clone().map(|e| {
                 (
                     e,
@@ -683,12 +709,26 @@ impl Coverage {
             )
     }
 
+    fn calibrated_body_visible(
+        &self,
+        points: &[Vec3],
+        pose: Transform,
+        in_frame: impl Fn(Vec3) -> bool,
+    ) -> bool {
+        let inverse = pose.rotation.inverse();
+        points.iter().any(|&point| {
+            in_frame(inverse * (point - pose.translation))
+                && self.body_unobstructed(pose.translation, point)
+        })
+    }
+
     pub(super) fn mounted_person_visible(&self, views: &[VisibilityView]) -> bool {
+        let end = self
+            .primary_body_point_count
+            .unwrap_or(self.body_points.len());
         views.iter().all(|view| {
-            let inverse = view.pose.rotation.inverse();
-            self.body_points.iter().any(|&point| {
-                view.in_frame(inverse * (point - view.pose.translation))
-                    && self.body_unobstructed(view.pose.translation, point)
+            self.calibrated_body_visible(&self.body_points[..end], view.pose, |local| {
+                view.in_frame(local)
             })
         })
     }
@@ -728,8 +768,18 @@ impl Coverage {
         times.iter().copied().all(|t| {
             let pose = path.sample(t);
             let required_subject = if t == 0. { subject } else { None };
-            if require_person && lens.is_none() && !self.body_visible(pose, scale, offset, aspect) {
-                return false;
+            if require_person {
+                let visible = match &lens {
+                    None => self.body_visible(pose, scale, offset, aspect),
+                    Some(grid) if self.primary_body_point_count.is_some() => self
+                        .calibrated_body_visible(&self.body_points, pose, |local| {
+                            calibrated_in_frame(&grid.calibration, local)
+                        }),
+                    Some(_) => true, // Archived fisheye roles used the proxy ray count alone.
+                };
+                if !visible {
+                    return false;
+                }
             }
             let mut counts = BTreeMap::new();
             // Central square stays within standard landscape captures, so the
@@ -941,6 +991,7 @@ mod tests {
             aspect: 1.,
             index: None,
             body_points: vec![],
+            primary_body_point_count: Some(0),
             shell: None,
             colliders: vec![super::Collider {
                 triangle: None,
@@ -1058,6 +1109,7 @@ mod tests {
                 label: "wall",
             }],
             body_points: Vec::new(),
+            primary_body_point_count: Some(0),
             shell: None,
         };
         let (fraction, angle) = coverage.shared(&a, &b);
@@ -1105,14 +1157,72 @@ mod tests {
                 label: "window",
             }],
             body_points: vec![Vec3::new(0.0, 1.5, -3.0)],
+            primary_body_point_count: Some(1),
             shell: None,
         };
         let pose = Transform::from_xyz(0.0, 1.5, 0.0);
         assert!(!coverage.body_visible(pose, 1.0, Vec2::ZERO, coverage.aspect));
+        // The free fisheye and the downward-mounted role use the same calibrated
+        // sensor support. Only landmarks in the mounting room qualify a mount.
+        let lens = crate::calibration::Fisheye {
+            coefficients: [0.; 4],
+            max_angle: 1.8,
+        }
+        .calibration(
+            [224, 176],
+            crate::calibration::FisheyeFit::Circular,
+            [0.08, -0.03],
+            1.,
+        )
+        .unwrap();
+        let view = super::VisibilityView {
+            lens: Some(lens.clone()),
+            pose,
+            scale: Vec2::ONE,
+            offset: Vec2::ZERO,
+            points: vec![],
+            pixel_count: 0,
+        };
+        coverage.body_points.push(Vec3::new(0., 1.5, -1.));
+        assert!(
+            coverage.calibrated_body_visible(&coverage.body_points, pose, |p| {
+                super::calibrated_in_frame(&lens, p)
+            })
+        );
+        assert!(!coverage.mounted_person_visible(std::slice::from_ref(&view)));
+        coverage.body_points.pop();
+        assert!(
+            !coverage.calibrated_body_visible(&coverage.body_points, pose, |p| {
+                super::calibrated_in_frame(&lens, p)
+            })
+        );
+        assert!(!super::calibrated_in_frame(&lens, Vec3::Z));
+        assert!(super::calibrated_in_frame(&lens, Vec3::NEG_Z));
         coverage.body_points[0].z = -1.0;
         assert!(coverage.body_visible(pose, 1.0, Vec2::ZERO, coverage.aspect));
         coverage.body_points[0].x = 2.0;
         assert!(!coverage.body_visible(pose, 1.0, Vec2::ZERO, coverage.aspect));
+    }
+
+    #[test]
+    fn a_free_circular_fisheye_needs_visible_anatomy_as_well_as_person_proxy_hits() {
+        use super::super::{super::layout::IndoorLayout, CameraSettings};
+        let mut scene =
+            IndoorManifest::generate_with_humans(109429, IndoorLayout::Mixed, 0.65, 0, 1.).unwrap();
+        let settings = CameraSettings::parse(r#"{"primary_room":false,"multiview":null,"motion_fraction":0,"lenses":{"probability":1,"circular_probability":1,"fov_degrees":[150,150]}}"#).unwrap();
+        scene.resample_cameras(1, settings, 224. / 176.).unwrap();
+        assert_eq!(scene.camera_diagnostics.person_framing_camera, Some(0));
+        let camera = &scene.cameras[0];
+        assert!(camera.fisheye.is_some() && !camera.is_ceiling_mounted());
+        let mut coverage = Coverage::new(&scene);
+        assert!(coverage.suitable(camera, true));
+        // Keep every rendered proxy and every coarse ray unchanged. A visible
+        // proxy alone used to qualify this role, even without visible anatomy.
+        let behind = camera.transform_at(0.).transform_point(Vec3::Z);
+        coverage.body_points.fill(behind);
+        assert!(!coverage.suitable(camera, true));
+        coverage.primary_body_point_count = None;
+        assert!(coverage.suitable(camera, true));
     }
 
     #[test]

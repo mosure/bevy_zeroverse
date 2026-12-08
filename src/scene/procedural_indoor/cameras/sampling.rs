@@ -12,29 +12,54 @@ mod tests;
 
 const PERSON_FALLBACK_PROPOSALS: usize = 1536;
 
-/// Draw the assignment once for the requested rig. Free cameras can seek a
-/// person throughout the permitted space. An all-mounted rig can frame only
-/// occupants of its mounting room.
+/// Draw once over logical slots that can frame an eligible occupant. A mount
+/// can frame a person in its mounting room; free cameras obey the room scope.
 pub(super) fn person_slot(scene: &IndoorManifest, count: usize) -> Option<usize> {
-    if count == 0 || scene.humans.is_empty() {
+    if count == 0 || !scene.humans.iter().any(|h| !h.neighbor) {
         return None;
     }
     let mut rng = super::super::layout::stream(scene.seed, u64::from_le_bytes(*b"HumanCam"));
-    let mut room = (0..count).filter(|&i| !scene.camera_settings.ceiling_mounted(scene.seed, i));
-    let free = room.clone().count();
-    let primary = scene.camera_settings.primary_room || free == 0;
-    if !scene
+    let in_mounting_room = scene
         .humans
         .iter()
-        .any(|h| !h.neighbor && (!primary || scene.in_primary_room(h.position, 0.)))
-    {
+        .any(|h| !h.neighbor && scene.in_primary_room(h.position, 0.));
+    if scene.camera_settings.primary_room && !in_mounting_room {
         return None;
     }
-    if free == 0 {
-        Some(rng.random_range(0..count))
-    } else {
-        room.nth(rng.random_range(0..free))
+    if scene.generator_version >= super::POLICY_FRAMING_VERSION && in_mounting_room {
+        return Some(rng.random_range(0..count));
     }
+    let mut room = (0..count).filter(|&i| !scene.camera_settings.ceiling_mounted(scene.seed, i));
+    let free = room.clone().count();
+    if free > 0 {
+        room.nth(rng.random_range(0..free))
+    } else {
+        in_mounting_room.then(|| rng.random_range(0..count))
+    }
+}
+
+// A shared landmark can guide the reference without assigning it the logical
+// person role. Its designated peer still has to see a person from its own pose.
+pub(super) fn shared_person_landmark(scene: &IndoorManifest) -> bool {
+    scene.generator_version >= super::POLICY_FRAMING_VERSION
+        && scene.camera_settings.overlap_mixture.is_none()
+        && scene.camera_settings.handheld.is_none()
+        && scene
+            .camera_settings
+            .multiview
+            .as_ref()
+            .is_some_and(|p| p.target_variation == 0.)
+        && scene
+            .camera_diagnostics
+            .person_framing_camera
+            .is_some_and(|slot| {
+                !scene.camera_settings.ceiling_mounted(scene.seed, 0)
+                    && !scene.camera_settings.ceiling_mounted(scene.seed, slot)
+            })
+}
+
+pub(super) fn guides_person(scene: &IndoorManifest, index: usize) -> bool {
+    requires_person(scene, index) || (index == 0 && shared_person_landmark(scene))
 }
 
 pub(super) fn requires_person(scene: &IndoorManifest, index: usize) -> bool {
@@ -52,6 +77,9 @@ pub(super) fn requires_person(scene: &IndoorManifest, index: usize) -> bool {
 /// requested motion, clearance, overlap and content gates still apply.
 pub(super) fn aim_person(scene: &IndoorManifest, camera: &mut IndoorCamera, rng: &mut impl Rng) {
     use rand::seq::IteratorRandom;
+    if shared_person_landmark(scene) {
+        return;
+    }
     if let Some(h) = scene
         .humans
         .iter()
@@ -242,15 +270,15 @@ impl IndoorManifest {
             self.camera_diagnostics.long_reference_requests += usize::from(long_path);
             let edge = rng.random_range(0..4);
             let require_person = requires_person(self, index);
+            let guide_person = guides_person(self, index);
             let mut kitchen = kitchen::KitchenFraming::for_slot(self, index);
             let mut found = None;
             let mut rejected = [0usize; 5];
-            // Give an opening several consecutive opportunities. Otherwise an
-            // easy along-corridor view usually wins before a doorway view fits.
-            // A short search supplies a single candidate to an outer joint
-            // solver. Its retries must not repeatedly scan every doorway.
-            let frame_adjoining = attempts >= 2048
-                && !require_person
+            // Archived rigs reserved consecutive early proposals for an opening
+            // and could move the eye to frame it. Replay that proposal order.
+            let frame_adjoining = self.generator_version < super::POLICY_FRAMING_VERSION
+                && attempts >= 2048
+                && !guide_person
                 && self.generator_version >= super::super::program::LOCAL_ACTIVITY_VERSION
                 && self
                     .program
@@ -306,7 +334,7 @@ impl IndoorManifest {
                         _ => p.x = half.x - inset,
                     }
                 }
-                let composition = if require_person && attempt < attempts / 2 {
+                let composition = if guide_person && attempt < attempts / 2 {
                     kitchen
                         .as_mut()
                         .and_then(|framing| framing.composition(self, &people))
@@ -318,14 +346,14 @@ impl IndoorManifest {
                     p.z = pair.eye.y;
                 }
                 let stair_view = stairs
-                    .filter(|_| rng.random_bool(if require_person { 0.62 } else { 0.68 }))
+                    .filter(|_| rng.random_bool(if guide_person { 0.62 } else { 0.68 }))
                     .map(|m| stair_view::propose(m, rng));
                 if let Some((eye, _, _)) = stair_view {
                     p.x = eye.x;
                     p.z = eye.y;
                 }
                 let court_view = court.filter(|_| rng.random_bool(0.68)).map(|court| {
-                    let person = require_person.then(|| {
+                    let person = guide_person.then(|| {
                         let h = people[rng.random_range(0..people.len())];
                         h.transform().transform_point(h.joints[2])
                     });
@@ -362,7 +390,7 @@ impl IndoorManifest {
                 }
                 // Propose relative to the actual local floor and slanted roof.
                 // A room-seeded continuous mixture replaces seed%5 height bands.
-                let doorway_person = if require_person
+                let doorway_person = if guide_person
                     && self.generator_version >= 431
                     && !self.camera_settings.primary_room
                     && composition.is_none()
@@ -418,7 +446,7 @@ impl IndoorManifest {
                 };
                 // Difficult human framing still gets the full safe interval;
                 // changing its proposal never weakens the visibility predicate.
-                p.y = if require_person && attempt >= 256 {
+                p.y = if guide_person && attempt >= 256 {
                     rng.random_range(floor + 0.78..upper)
                 } else {
                     height
@@ -445,7 +473,7 @@ impl IndoorManifest {
                 });
                 let purpose_target = purpose
                     .filter(|p| rng.random_bool(if p.activity.is_exercise() { 0.58 } else { 0.28 }))
-                    .map(|program| program_focus(self, program, p, require_person, rng));
+                    .map(|program| program_focus(self, program, p, guide_person, rng));
                 let target = if let Some(view) = portal {
                     if !coverage.portal_subject_visible(self, p, view) {
                         rejected[1] += 1;
@@ -458,7 +486,7 @@ impl IndoorManifest {
                     })
                 } else if let Some(point) = doorway_person {
                     point
-                } else if require_person {
+                } else if guide_person {
                     let human = people[rng.random_range(0..people.len())];
                     let subject = human.transform().transform_point(human.joints[2]);
                     stair_view.map_or(subject, |(_, _, tread)| {
@@ -486,13 +514,8 @@ impl IndoorManifest {
                     Vec3::new(at.x, rng.random_range(0.78..1.64), at.y)
                 } else if let Some(focus) = purpose_target {
                     focus
-                } else if let Some(object) = coverage.sample_subject(self, zone_index, rng) {
-                    object.position
-                        + Vec3::new(
-                            rng.random_range(-0.18..0.18),
-                            (object.size.y * rng.random_range(0.7..1.15)).clamp(0.75, 1.55),
-                            rng.random_range(-0.18..0.18),
-                        )
+                } else if let Some(point) = coverage.subject_aim(self, zone_index, p, rng) {
+                    point
                 } else {
                     Vec3::new(
                         rng.random_range(-half.x * 0.28..half.x * 0.28),
@@ -504,7 +527,7 @@ impl IndoorManifest {
                     pair.target(p)
                 } else if attempt < attempts / 2 {
                     if let (Some(framing), Some(zone)) = (&mut kitchen, zone_index) {
-                        let Some(target) = framing.target(zone, p, target, require_person) else {
+                        let Some(target) = framing.target(zone, p, target, guide_person) else {
                             rejected[1] += 1;
                             continue;
                         };

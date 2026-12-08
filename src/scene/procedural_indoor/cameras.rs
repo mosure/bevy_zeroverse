@@ -19,6 +19,9 @@ pub use roll::{horizon_roll_radians, RollDistribution};
 /// Maximum number of logical cameras supported by one procedural indoor room.
 pub const MAX_INDOOR_CAMERAS: usize = 256;
 
+/// First generator where furnishing a side room cannot relocate a peer camera.
+const POLICY_FRAMING_VERSION: u32 = 434;
+
 mod sampling;
 #[cfg(test)]
 mod stage41_tests;

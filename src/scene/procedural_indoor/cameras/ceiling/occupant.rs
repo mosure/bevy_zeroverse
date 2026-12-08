@@ -78,6 +78,10 @@ pub(super) fn share_occupant(
     let Some(policy) = scene.camera_settings.multiview.as_ref() else {
         return;
     };
+    let sampled_baseline = scene.generator_version >= super::super::POLICY_FRAMING_VERSION;
+    if sampled_baseline && policy.target_variation == 0. {
+        return;
+    }
     let origin = scene.cameras[slot].start;
     let mut peers: Vec<_> = (1..scene.cameras.len())
         .filter(|&i| {
@@ -113,15 +117,22 @@ pub(super) fn share_occupant(
             if trial > 0 {
                 // Translate a slot's own route to another bearing on the opening.
                 // Rotate the horizontal travel direction while preserving its arc length.
-                let separation =
-                    rng.random_range(policy.min_baseline.max(0.45)..=policy.min_baseline.max(1.9));
+                // Keep the sampled distance and height to the subject camera.
+                // The earlier proposal radius is part of archived rig replay.
+                let offset = camera.start - origin;
+                let separation = if sampled_baseline {
+                    offset.xz().length()
+                } else {
+                    rng.random_range(policy.min_baseline.max(0.45)..=policy.min_baseline.max(1.9))
+                };
                 let sign = if rng.random_bool(0.5) { 1. } else { -1. };
-                let eye = origin
-                    + Quat::from_rotation_y(rng.random_range(-0.72..0.72))
-                        * direction
-                        * separation
-                        * sign
-                    + Vec3::Y * rng.random_range(-0.18..0.18);
+                let bearing = Quat::from_rotation_y(rng.random_range(-0.72..0.72)) * direction;
+                let height = if sampled_baseline {
+                    offset.y
+                } else {
+                    rng.random_range(-0.18..0.18)
+                };
+                let eye = origin + bearing * separation * sign + Vec3::Y * height;
                 place_route(&mut camera, eye, direction, &mut rng);
                 if scene
                     .cameras
@@ -132,9 +143,16 @@ pub(super) fn share_occupant(
                     continue;
                 }
             }
-            camera.aim_at(point);
-            if let Some(m) = &mut camera.motion {
-                m.target_end = point;
+            if sampled_baseline {
+                camera.target = camera.target.lerp(point, policy.target_variation);
+                if let Some(m) = &mut camera.motion {
+                    m.target_end = m.target_end.lerp(point, policy.target_variation);
+                }
+            } else {
+                camera.aim_at(point);
+                if let Some(m) = &mut camera.motion {
+                    m.target_end = point;
+                }
             }
             if ![0, 2, 4]
                 .into_iter()

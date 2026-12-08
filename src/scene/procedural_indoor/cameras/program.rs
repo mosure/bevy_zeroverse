@@ -5,6 +5,16 @@ use bevy::prelude::*;
 use rand::Rng;
 use std::collections::BTreeSet;
 
+fn visible_region(scene: &IndoorManifest) -> super::super::program::region::RoomRegion<'_> {
+    if scene.generator_version >= super::POLICY_FRAMING_VERSION
+        && scene.program.as_ref().is_some_and(|p| p.zones.len() > 1)
+    {
+        scene.main_envelope_region()
+    } else {
+        scene.primary_region()
+    }
+}
+
 pub(super) struct ViewSummary {
     origin: Vec3,
     forward: Vec3,
@@ -13,7 +23,7 @@ pub(super) struct ViewSummary {
 impl ViewSummary {
     pub fn new(view: &VisibilityView, scene: &IndoorManifest) -> Self {
         let pose = view.pose;
-        let region = scene.primary_region();
+        let region = visible_region(scene);
         let cell = ((region.max - region.min).length() / 24.).max(0.15);
         Self {
             origin: pose.translation,
@@ -28,8 +38,7 @@ impl ViewSummary {
 
     pub fn score(&self, peers: &[Self], count: usize, scene: &IndoorManifest) -> f32 {
         // With no peers, distance/angle/novelty all saturated to the same score.
-        // Prefer anchors exposing more distinct primary-room surfaces instead
-        // of an arbitrary first view into a disconnected neighboring room.
+        // Rank anchors by the distinct interior surfaces they can see.
         if peers.is_empty() {
             return self.cells.len() as f32;
         }
@@ -95,7 +104,9 @@ pub(super) fn retarget(
     if !rng.random_bool(probability as f64) {
         return;
     }
-    let region = scene.primary_region();
+    // A surface seen through a real opening competes with every other
+    // first hit under the same configured target variation.
+    let region = visible_region(scene);
     let points: Vec<_> = reference_views[0]
         .surfaces()
         .filter(|p| region.contains_projection(p.xz(), 0.) && p.distance(camera.start) >= 1.6)

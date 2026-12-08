@@ -226,6 +226,40 @@ impl Coverage {
             .get_or_init(|| Self::collect_portal_subjects(scene))
     }
 
+    pub(super) fn adjoining_aim(
+        &self,
+        scene: &IndoorManifest,
+        eye: Vec3,
+        local_count: usize,
+        rng: &mut impl Rng,
+    ) -> Option<Vec3> {
+        let subjects = &self.portal_targets(scene).subjects;
+        if subjects.is_empty() {
+            return None;
+        }
+        let start = rng
+            .random_range(0..local_count + subjects.len())
+            .checked_sub(local_count)?;
+        // A corridor can have several furnished bays. The first randomly
+        // drawn bay is often behind the wall from this particular eye.
+        let mut rays = 0;
+        for offset in 0..subjects.len().min(12) {
+            let subject = &subjects[(start + offset) % subjects.len()];
+            let point = subject.target(rng);
+            if !subject.passage.crosses(eye, point) {
+                continue;
+            }
+            if subject.seen_from(self, &scene.objects[subject.object], eye, point) {
+                return Some(point);
+            }
+            rays += 1;
+            if rays == 3 {
+                break;
+            }
+        }
+        None
+    }
+
     /// Keep projected area and occlusion tied to the same physical subject. A ray
     /// through the doorway hitting the back wall cannot qualify a desk or screen.
     pub(in super::super) fn foreground_framing(

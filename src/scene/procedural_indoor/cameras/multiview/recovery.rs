@@ -109,8 +109,9 @@ fn alternate_reference(
     coverage: &Coverage,
     retain_source_frame: bool,
 ) -> (Option<IndoorCamera>, usize) {
-    let person_anchor =
+    let require_person =
         scene.generator_version < 431 || scene.camera_diagnostics.person_framing_camera == Some(0);
+    let person_anchor = require_person || super::super::sampling::shared_person_landmark(scene);
     let (head, body_delta) = if person_anchor {
         let Some(human) = scene
             .humans
@@ -235,7 +236,7 @@ fn alternate_reference(
                 .view_clear(scene, camera.start, camera.target)
             || !scene.camera_settings.accepts_motion(scene.seed, 0, &camera)
             || !coverage.clearance.curve_clear(scene, &camera)
-            || !coverage.suitable(&camera, person_anchor)
+            || !coverage.suitable(&camera, require_person)
         {
             continue;
         }

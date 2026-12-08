@@ -244,7 +244,10 @@ pub(super) fn sample(
                 let mut paired_surface = false;
                 if require_person && rng.random_bool(0.75) {
                     super::super::sampling::aim_person(scene, &mut candidate, rng);
-                } else if !require_person && attempt < 12 {
+                } else if !require_person
+                    && attempt < 12
+                    && scene.generator_version < super::super::POLICY_FRAMING_VERSION
+                {
                     paired_surface = coverage.shared_portal_aim(
                         scene,
                         &views[parent][0],

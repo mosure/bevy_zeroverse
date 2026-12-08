@@ -515,6 +515,7 @@ impl IndoorManifest {
             let mut tracks = vec![Track::new(&reference)];
             let views = checkpoint_views(&coverage, &reference, self.camera_aspect_ratio);
             let adjoining = self.generator_version >= 431
+                && self.generator_version < super::POLICY_FRAMING_VERSION
                 && self.program.as_ref().is_some_and(|p| p.zones.len() > 1)
                 && coverage.has_portal_subjects(self);
             let mut peer_views = if peers || adjoining {

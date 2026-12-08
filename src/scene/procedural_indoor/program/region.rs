@@ -130,14 +130,16 @@ impl IndoorManifest {
     pub fn reconstruction_region(&self) -> RoomRegion<'_> {
         match self.camera_settings.reconstruction_scope {
             ReconstructionScope::PrimaryRoom => self.primary_region(),
-            ReconstructionScope::MainEnvelope => {
-                let half = self.room_size.xz() * 0.5;
-                RoomRegion {
-                    scene: self,
-                    min: -half,
-                    max: half,
-                }
-            }
+            ReconstructionScope::MainEnvelope => self.main_envelope_region(),
+        }
+    }
+
+    pub(crate) fn main_envelope_region(&self) -> RoomRegion<'_> {
+        let half = self.room_size.xz() * 0.5;
+        RoomRegion {
+            scene: self,
+            min: -half,
+            max: half,
         }
     }
 

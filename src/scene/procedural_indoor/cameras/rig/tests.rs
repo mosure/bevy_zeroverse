@@ -102,6 +102,56 @@ fn reference_content_eligibility_is_restricted_to_the_requested_room() {
 }
 
 #[test]
+fn logical_person_roles_follow_eligible_slots_across_mounts_and_shared_targets() {
+    use super::super::sampling::{person_slot, shared_person_landmark};
+    let mut scene =
+        IndoorManifest::generate_with_humans(5, IndoorLayout::Mixed, 0.65, 0, 0.25).unwrap();
+    let (lo, hi) = scene.primary_room_bounds();
+    let center = lo.lerp(hi, 0.5);
+    for h in &mut scene.humans {
+        h.position = Vec3::new(center.x, 0., center.y);
+    }
+    assert!(scene.humans.iter().any(|h| !h.neighbor));
+    let shared = CameraSettings::parse(r#"{"baseline":0}"#).unwrap();
+    let mixed =
+        CameraSettings::parse(r#"{"baseline":0,"ceiling_mount":{"probability":0.5}}"#).unwrap();
+    let mut assignments = [0; 8];
+    let mut mounted = 0;
+    for seed in 0..256 {
+        scene.seed = seed;
+        scene.camera_settings = shared.clone();
+        let role = person_slot(&scene, 8).unwrap();
+        scene.camera_diagnostics.person_framing_camera = Some(role);
+        assert!(shared_person_landmark(&scene));
+        assignments[role] += 1;
+        scene.camera_settings = mixed.clone();
+        assert_eq!(person_slot(&scene, 8), Some(role));
+        mounted += usize::from(mixed.ceiling_mounted(seed, role));
+    }
+    assert!(
+        assignments.iter().all(|&n| (12..=54).contains(&n)),
+        "{assignments:?}"
+    );
+    assert!((90..=166).contains(&mounted), "{mounted}");
+    for h in &mut scene.humans {
+        h.position = Vec3::new(hi.x + 1., 0., hi.y + 1.);
+    }
+    assert_eq!(person_slot(&scene, 8), None);
+    scene.camera_settings.primary_room = false;
+    for seed in 0..64 {
+        scene.seed = seed;
+        let role = person_slot(&scene, 8);
+        assert_eq!(
+            role.is_some(),
+            (0..8).any(|i| !mixed.ceiling_mounted(seed, i))
+        );
+        if let Some(role) = role {
+            assert!(!mixed.ceiling_mounted(seed, role));
+        }
+    }
+}
+
+#[test]
 fn legacy_custom_and_stratified_contracts_remain_exact() {
     for baseline in [0., 0.25, 0.5, 0.75, 1.] {
         let policy = MultiViewSettings::from_baseline(baseline).unwrap();

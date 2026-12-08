@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CameraSamplingDiagnostics {
-    /// Logical slot that met the seeded person-framing assignment. A connected
-    /// mixed rig may use another feasible free slot for a side-room occupant.
+    /// Zero-based logical slot admitted for person framing, after any search recovery.
+    /// A ceiling camera is eligible when the mounting room has an occupant. A
+    /// connected mixed rig can switch free slots to frame a side-room occupant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person_framing_camera: Option<usize>,
     /// Bounded redraws from the configured pinhole PDF after fixed-lens recovery.

@@ -214,7 +214,12 @@ Counts sum pixels over the sixteen target views. A target pixel qualifies
 when its person label and first surface are valid and the co-visibility mask
 includes a different camera. Multiple views of the same body surface can
 contribute. This test used a stationary person, moving cameras and portable
-lighting on software Vulkan.
+lighting on software Vulkan. Reprojecting the generator 433 position plane
+through each indicated peer’s calibration confirmed the person label and a
+first surface within 12 cm for all 284, 226 and 203 target pixels. Logical
+camera 2 held the person-framing role. It contributed 127, 102 and 86 of
+those pixels, respectively. Camera 11 supplied most of its support. These
+counts describe the whole rig before any training context/target split.
 
 Repeating the two hallway panels and this 16-camera clip reproduced all
 672 lossless RGB, depth, normal, position, semantic and co-visibility planes
@@ -342,3 +347,60 @@ Four-camera CPU preparation on the shared two-core host had a median of
 249 ms and 752 ms on those seeds, using the same order statistic. This
 comparison measures local scene preparation. End-to-end training throughput
 and downstream reconstruction quality were outside this qualification.
+
+## Doorway framing and the camera baseline
+
+Generator 434 lets furnishings across an opening compete for the gaze from a sampled camera position. Peers use the requested baseline, target variation and overlap graph. A narrow rig can share one doorway. A camera can also include the adjoining room at the edge of its image while looking along the hall.
+
+The following first-exposure measurements use the same 24 furnished hallways, four cameras, baseline 0.5 and native 224 × 176 lossless captures with 2× SSAA. A sightline counts only when its first visible surface lies beyond the divider. Door leaves, hardware and frames are excluded. The image center follows each camera’s calibration.
+
+| Measurement | Generator 433 | Generator 434 |
+| --- | ---: | ---: |
+| All four image centers see through the same opening | 6/24 | 2/24 |
+| The same opening fills most of the central 20%-by-20% crop in all four views | 6/24 | 1/24 |
+| At least two cameras each have 48 shared pixels inside adjoining rooms | 21/24 | 15/24 |
+| Median fraction of valid target pixels supported by any other camera | 80.8% | 86.6% |
+
+Across eight matched hallways, the median horizontal span between the furthest cameras was 0.33 m at baseline 0, 3.63 m at 0.5 and 4.71 m at 1. Independent cameras had an 8.71 m median span. An explicit reference-graph policy with zero target variation and a 6 m maximum baseline produced a 2.81 m median span. Every peer aimed within 3.5 cm of its reference target under that policy.
+
+A separate sweep checked five trajectory positions in 256 consecutive Mixed rooms at the default baseline. All 256 rigs were admitted by both generators. All four axes crossed one partition opening on five seeds with generator 433 and one seed with generator 434. Rendering the latter room, 910051, showed three cameras looking through the passage at the start and four at the end. Individual rooms and exposure times can differ from the panel averages.
+
+### Person-framing role in a mixed rig
+
+Room 910093 has one stationary person in a hallway side office. We rendered
+the 16-camera connected rig at 224 × 176 with 2× SSAA on native software
+Vulkan. For each supported person pixel, we projected its exported world
+position into the indicated peer cameras. A match required the person label
+and a first surface within 12 cm at the projected pixel. Each target pixel
+counts once, regardless of how many peers confirmed it.
+
+| Exposure | 0.86.0, all views | 0.86.0, camera 2 | 0.86.1, all views | 0.86.1, camera 12 |
+| --- | ---: | ---: | ---: | ---: |
+| Start | 284 | 127 | 610 | 230 |
+| Middle | 226 | 102 | 499 | 180 |
+| End | 203 | 86 | 257 | 56 |
+
+Every mask-supported person pixel in this fixture passed the reprojection
+check in both versions. Cameras 7 and 8 confirmed pixels from camera 12
+at all three exposures in 0.86.1. Training splits that omit those peers can
+have different support.
+
+A separate 32-room cohort used the same furnishings and people under six
+four-camera configurations spanning baselines 0, 0.5 and 1, independent cameras, a
+50% ceiling-mount prior, and all ceiling mounts. All 192 rigs passed clearance
+and their configured geometry and overlap checks. With the 50% mount prior, 17
+rooms had an eligible occupant. Eight assigned a ceiling camera and nine
+assigned a room camera. Logical indices 0–3 received 5, 2, 5 and 5 assignments.
+The shared-target profile retained the same seeded assignments.
+
+Two mixed-rig optical fixtures used circular fisheyes. In room 910065, free
+camera 2 saw 124, 136 and 102 person pixels across the three exposures.
+In room 910072, ceiling camera 1 saw 309 at each exposure. Reprojection
+confirmed shared person pixels at all three instants for both cameras.
+
+Seed 4 exercises the distinction between guidance and admission. Its tight
+eight-camera rig has three ceiling mounts. Logical camera 2 can meet the
+person-framing requirement from its sampled pose. Requiring camera 0 to pass
+the same person-content test as well exhausted the search at five cameras.
+Using the shared landmark to guide camera 0 admitted all eight with their
+original spacing, motion, and lens rules.

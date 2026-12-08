@@ -47,7 +47,7 @@ pub(super) fn propose(
     let primary = scene.camera_settings.primary_room;
     if !primary
         && policy.prefer_primary
-        && (scene.generator_version < 431 || !super::super::sampling::requires_person(scene, index))
+        && (scene.generator_version < 431 || !super::super::sampling::guides_person(scene, index))
         && rng.random_bool(0.5)
     {
         scene.camera_settings.primary_room = true;
