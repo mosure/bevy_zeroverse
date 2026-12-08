@@ -355,6 +355,11 @@ impl IndoorObject {
         Transform::from_translation(self.position).with_rotation(Quat::from_rotation_y(self.yaw))
     }
 
+    pub(super) fn screen_faces_user(&self, user: Vec3) -> bool {
+        let direction = (user - self.position).with_y(0.).normalize_or_zero();
+        (Quat::from_rotation_y(self.yaw) * Vec3::Z).dot(direction) >= 0.98
+    }
+
     pub fn bounds(&self) -> (Vec3, Vec3) {
         super::footprint::oriented_bounds(self.position, self.size, self.yaw)
     }
@@ -836,6 +841,8 @@ impl IndoorManifest {
         ));
         scene.envelope = Some(super::envelope::EnvelopeProgram::sample(&mut scene));
         functional::prepare_architecture(&mut scene);
+        let refit = super::materials::flooring::refit::FloorRefit::sample(&scene);
+        scene.program.as_mut().unwrap().floor_refit = refit;
         scene.adjoining_elevation = Some(AdjoiningElevation::sample(&scene));
         super::architecture::doors::sample_partitions(&mut scene);
         super::architecture::doors::fit_floor_states(&mut scene);
@@ -881,6 +888,7 @@ impl IndoorManifest {
             human.id = scene.objects.len() + index;
         }
         super::program::room_signs::install(&mut scene);
+        super::materials::flooring::refit::finish_workshop_floors(&mut scene);
         scene.meter_indoor_lighting();
         scene.sample_cameras(cameras)?;
         Ok(scene)

@@ -12,6 +12,22 @@ impl Partition {
         self.access != PartitionAccess::Solid
     }
 
+    /// Fit a shared opening between the finished wall ends before choosing any leaf.
+    pub(in super::super) fn fit_shared_opening(&mut self, height: f32, rng: &mut impl Rng) {
+        let length = self.end - self.start;
+        let max_width = (length - 1.1).min(0.70 * length).min(3.6);
+        if max_width <= 1.8 || height < 2.45 {
+            return;
+        }
+        self.access = PartitionAccess::OpenPassage;
+        self.door_width = rng.random_range(1.8..max_width);
+        let margin = self.door_width * 0.5 + 0.52;
+        self.door_center = self
+            .door_center
+            .clamp(self.start + margin, self.end - margin);
+        self.door_height = rng.random_range(2.16..2.76_f32.min(height - 0.19));
+    }
+
     pub(in super::super) fn solid(
         axis: usize,
         coordinate: f32,
@@ -103,19 +119,10 @@ impl IndoorProgram {
             let [Some(left), Some(right)] = neighbors else {
                 continue;
             };
-            let length = wall.end - wall.start;
-            let max_width = (length - 1.1).min(0.70 * length).min(3.6);
             let mut rng = stream(seed, u64::from_le_bytes(*b"OpenBays") ^ i as u64);
-            if max_width <= 1.8 || height < 2.45 || !rng.random_bool((left + right) * 0.5) {
-                continue;
+            if rng.random_bool((left + right) * 0.5) {
+                wall.fit_shared_opening(height, &mut rng);
             }
-            wall.access = PartitionAccess::OpenPassage;
-            wall.door_width = rng.random_range(1.8..max_width);
-            let margin = wall.door_width * 0.5 + 0.52;
-            wall.door_center = wall
-                .door_center
-                .clamp(wall.start + margin, wall.end - margin);
-            wall.door_height = rng.random_range(2.16..2.76_f32.min(height - 0.19));
         }
     }
 }

@@ -32,7 +32,7 @@ impl IndoorManifest {
             0
         };
         bank.variant = use_flag | geometry::education::WALL_BANK;
-        bank.finish_seed = Some(self.seed.wrapping_add(index as u64));
+        bank.finish_seed = Some(self.program_finish_lot(index));
         let program = &self.assembly_diagnostics.programs[index];
         let floor = (program.min, program.max);
         let region = program.member_region(self, &bank);

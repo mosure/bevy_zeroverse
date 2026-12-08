@@ -608,7 +608,7 @@ fn regenerate(
             Transform::from_rotation(Quat::from_rotation_y(manifest.world_yaw)),
             SceneAabbNode,
             OvoxelTracked,
-            crate::ovoxel::OvoxelRegion::primary_room(manifest),
+            crate::ovoxel::OvoxelRegion::for_capture(manifest),
         ))
         .id();
     #[cfg(not(target_arch = "wasm32"))]

@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 fn hallway_ports_routes_camera_paths_and_furniture_describe_one_building() {
     let mut arrangements = BTreeSet::new();
     let mut mechanisms = BTreeSet::new();
+    let mut open_fronts = 0;
     let mut glazing = [false; 2];
     let mut banks_with_seats = 0;
     let mut bay_count = 0;
@@ -72,7 +73,14 @@ fn hallway_ports_routes_camera_paths_and_furniture_describe_one_building() {
             sides[usize::from(n > 0.)] = true;
             assert!(reached.insert(*portal.regions.iter().find(|&&i| i != 0).unwrap()));
             glazing[usize::from(w.glazing_fraction > 0.)] = true;
-            let d = doors.iter().find(|d| d.id == portal.partition + 1).unwrap();
+            let door = doors.iter().find(|d| d.id == portal.partition + 1);
+            if w.access == crate::scene::procedural_indoor::program::PartitionAccess::OpenPassage {
+                assert!(door.is_none());
+                assert!((1.8..=3.6).contains(&portal.width_m));
+                open_fronts += 1;
+                continue;
+            }
+            let d = door.unwrap();
             mechanisms.insert(format!("{:?}", d.program.mechanism));
             if matches!(
                 d.program.mechanism,
@@ -165,6 +173,7 @@ fn hallway_ports_routes_camera_paths_and_furniture_describe_one_building() {
     assert!(private_rooms >= 6 && connected_pairs >= 6);
     assert!(regular_wings >= 6 && unequal_wings >= 6);
     assert_eq!(mechanisms.len(), 4);
+    assert!(open_fronts > 0 && open_fronts < bay_count);
     assert!((3..34).contains(&banks_with_seats));
     assert!(
         furnished * 100 > bay_count * 85,

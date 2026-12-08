@@ -239,6 +239,20 @@ pub(super) fn sample(
                 if policy.target_variation > 0. {
                     viewpoint.level_gaze(&mut candidate, rng);
                 }
+                let require_person =
+                    super::super::sampling::requires_person(scene, scene.cameras.len());
+                let mut paired_surface = false;
+                if require_person && rng.random_bool(0.75) {
+                    super::super::sampling::aim_person(scene, &mut candidate, rng);
+                } else if !require_person && attempt < 12 {
+                    paired_surface = coverage.shared_portal_aim(
+                        scene,
+                        &views[parent][0],
+                        &mut candidate,
+                        attempt,
+                        rng,
+                    );
+                }
                 scene.camera_settings.prepare_motion(
                     scene.seed,
                     scene.cameras.len(),
@@ -263,7 +277,7 @@ pub(super) fn sample(
                         Some(2)
                     } else if !coverage.clearance.curve_clear(scene, &candidate) {
                         Some(3)
-                    } else if !coverage.suitable(&candidate, false) {
+                    } else if !coverage.suitable(&candidate, require_person) {
                         Some(4)
                     } else {
                         None
@@ -286,7 +300,8 @@ pub(super) fn sample(
                     continue;
                 }
                 let summary = ViewSummary::new(&candidate_views[0], scene);
-                let score = summary.score(&summaries, count, scene);
+                let score = summary.score(&summaries, count, scene)
+                    + if paired_surface { 1.0 } else { 0.0 };
                 accepted += 1;
                 first.get_or_insert(attempt);
                 if best.as_ref().is_none_or(|(_, _, _, _, s)| score > *s) {

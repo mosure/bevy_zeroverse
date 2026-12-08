@@ -68,7 +68,7 @@ pub fn obstacles(scene: &IndoorManifest) -> Vec<(Vec3, Vec3)> {
                 scene
                     .door_installations()
                     .into_iter()
-                    .flat_map(|d| d.obstacles()),
+                    .flat_map(|d| d.obstacles_for(scene.generator_version)),
             )
             .collect();
     }
@@ -79,7 +79,12 @@ pub fn obstacles(scene: &IndoorManifest) -> Vec<(Vec3, Vec3)> {
     nominal_volumes(scene)
         .into_iter()
         .map(|(lo, hi)| (lo - trim, hi + trim))
-        .chain(scene.entry_door.iter().flat_map(|d| d.obstacles()))
+        .chain(
+            scene
+                .entry_door
+                .iter()
+                .flat_map(|d| d.obstacles_for(scene.generator_version)),
+        )
         .collect()
 }
 

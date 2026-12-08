@@ -27,6 +27,19 @@ impl Default for TableRowSeating {
     }
 }
 impl TableRowSeating {
+    const EDGE_ALLOWANCE: f32 = 0.22;
+    const LENGTH_JITTER: f32 = 0.04;
+
+    pub(super) fn minimum_shared_bank_width(&self, seat_pitch: f32) -> f32 {
+        Self::EDGE_ALLOWANCE + 2. * seat_pitch / (self.length_fraction - Self::LENGTH_JITTER)
+    }
+
+    pub(super) fn table_span(&self, bank_width: f32, r: &mut ChaCha8Rng) -> f32 {
+        (bank_width - Self::EDGE_ALLOWANCE)
+            * (self.length_fraction + r.random_range(-Self::LENGTH_JITTER..Self::LENGTH_JITTER))
+                .min(1.)
+    }
+
     pub(super) fn sample(seed: u64, zone: usize) -> Self {
         let mut r = stream(seed, 0x5441424c45524f57 + zone as u64);
         Self {

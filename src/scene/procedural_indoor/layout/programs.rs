@@ -16,7 +16,13 @@ mod workshop;
 
 /// Position on a rectangular activity-zone edge and heading of its inward normal.
 /// Shelf openings and cabinet handles are on local +Z.
-fn zone_edge(min: Vec2, max: Vec2, side: usize, along: f32, setback: f32) -> (Vec2, f32) {
+pub(super) fn zone_edge(
+    min: Vec2,
+    max: Vec2,
+    side: usize,
+    along: f32,
+    setback: f32,
+) -> (Vec2, f32) {
     let p = min + (max - min) * along;
     match side {
         0 => (Vec2::new(min.x + setback, p.y), std::f32::consts::FRAC_PI_2),
@@ -81,7 +87,20 @@ impl IndoorManifest {
                 (usable.x, usable.y)
             };
             let point = |x, y, z| tf.transform_point(Vec3::new(x, y, z));
-            if workshop_zone == Some(zone_index) {
+            let local_shop = self.generator_version >= 432
+                && workshop_zone != Some(zone_index)
+                && zone.activity == IndoorLayout::Workshop
+                && (self.layout != IndoorLayout::Workshop
+                    || self.activity_room_bounds() != (zone.min, zone.max))
+                && {
+                    let mut shop = stream(
+                        self.seed,
+                        u64::from_le_bytes(*b"MakerBay") ^ zone_index as u64,
+                    );
+                    shop.random_bool(0.48)
+                        && self.fit_workbenches(&zone, zone.min, zone.max, &mut shop, 2)
+                };
+            if workshop_zone == Some(zone_index) || local_shop {
                 self.shop_storage(&zone);
             } else if let Some(plan) = boardroom {
                 self.furnish_boardroom(plan);

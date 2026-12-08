@@ -98,10 +98,17 @@ table-aligned rectangle enclosing the tabletop and settled chairs. At density
 5.81 × 1.94 m ten-seat board. Seed 1057 has a 14.86 × 3.69 m thirty-seat
 flagship board with 40.4% tabletop floor coverage and a 66.9% seating envelope.
 
-Kitchen profiles create connected service
-stations and supported cooking/storage accessories; see
-[procedural kitchens](procedural_kitchens.md). The other profiles bias continuous activity mixtures; they are not fixed room
-templates. Density accepts `[0, 1]`. `--indoor-human-density` controls occupancy independently (default 0.25, zero disables people). Invalid density values fail generation.
+Kitchen profiles create connected service stations with supported cooking and storage accessories. [Procedural kitchens](procedural_kitchens.md)
+
+Workplace zones sample a furnishing pattern from a continuous activity mixture.
+A café, restaurant, cafeteria, shop, gallery or showroom can keep its public
+entrance and main activity while using a side bay for storage, work or seating.
+A workshop bay can fit a workbench with room to use it. Some enclosed suites
+have two working doorways. An enclosed room can also have its own floor finish
+and laying direction. The manifest records the fitted zone, material and
+metric texture origin in `program.floor_refit`. [Room composition and variation](room_program_composition_plan.md) · [Measured room use](qualification/local_room_use.md)
+
+Density accepts `[0, 1]`. `--indoor-human-density` controls occupancy independently (default 0.25, zero disables people). Invalid density values fail generation.
 
 ## Generation contract
 
@@ -429,12 +436,12 @@ invalid semantic palette sizes and inconsistent geometric/camera annotations.
 | RGB PNG / indoor dataset exports | Fixed linear-to-sRGB transfer; no second tone map or image/channel min/max scaling |
 | Linear depth | Positive camera z depth in metres; depth PNG is only a `/15 m` visualization |
 | Normal | View-space geometric normal encoded as `0.5 * normal + 0.5` |
-| Position | World position affine-normalized to the primary-room AABB; decode with `min + value * (max - min)`. Visible context can lie outside `[0, 1]`. |
+| Position | World position normalized to the selected reconstruction AABB. Decode with `min + value * (max - min)`. Visible context can lie outside `[0, 1]`. |
 | Semantic | Existing semantic palette; PNG applies sRGB encoding, raw/tensor colors are linear |
-| OBB / AABB | Constructed object bounds and the primary-room reconstruction region |
+| OBB / AABB | Constructed object bounds and the selected reconstruction region |
 | Optical flow / motion vectors | Forward correspondence to the next captured timestep, with validity and visibility masks; see [conventions](optical_flow.md) |
 | Co-visibility | Per-pixel U16 membership in up to 16 capture cameras; see [numeric contract](co_visibility.md) |
-| O-voxel | Primary-room surface geometry and semantic labels; [one timestep, human motion disabled](ovoxel_indoor.md) |
+| O-voxel | Surface geometry and semantic labels in the selected region. [Static capture contract](ovoxel_indoor.md) |
 
 The native/WebGPU studio exposes **View & playback → Depth visualization**.
 The web viewer defaults to Turbo. Native/CLI and dataset defaults stay unchanged
@@ -454,11 +461,12 @@ semantic passes even though RGB sees through it. This policy is intentional and
 must be considered when training cross-modal tasks. Labels are not transparent-layer
 ground truth or pixel-level object-instance IDs.
 
-The scene AABB annotation and viewer gizmo enclose the primary reconstruction
-room with its structural shell, matching the default [O-voxel region](ovoxel_indoor.md).
-Exterior backdrops and neighboring rooms remain visible but do not expand this
-box. This scope also applies when voxel export is disabled. Position values are
-not clamped to the box, so the visible context still decodes correctly.
+The scene AABB annotation and viewer gizmo enclose the primary room and its
+structural shell by default. Set `indoor_camera.reconstruction_scope` to
+`"main_envelope"` to include adjoining interior program zones. Both settings
+use the same bounds for position and O-voxel export. Visible exterior context
+still decodes to world coordinates, including when voxel export is disabled.
+[Reconstruction scope and examples](ovoxel_indoor.md)
 
 **Precision:** native indoor dataset capture uses a dedicated geometry pass with
 its own depth test and two RGBA32F attachments. World position/linear depth and

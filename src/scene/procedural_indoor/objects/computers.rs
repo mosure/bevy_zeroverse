@@ -136,6 +136,21 @@ impl Deck {
     }
 }
 
+impl Deck {
+    fn lid_transform(self, program: &LaptopProgram) -> Transform {
+        Transform::from_xyz(0., program.chassis_m + 0.004, self.rear)
+            .with_rotation(Quat::from_rotation_x(FRAC_PI_2 - program.hinge_radians))
+    }
+}
+
+/// Centre of the open panel, shared by the front glass and rear enclosure.
+pub(crate) fn laptop_screen_center(o: &IndoorObject) -> Vec3 {
+    let p = parameters(o);
+    let deck = Deck::fit(o, &p);
+    let lid = deck.lid_transform(&p);
+    lid.transform_point(Vec3::Y * (deck.height * 0.5))
+}
+
 pub(super) fn laptop(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let label = o.kind.class_name();
     let program = parameters(o);
@@ -153,8 +168,8 @@ pub(super) fn laptop(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let hinge_z = deck.rear;
     let bank = io::Bank::fit(o, &program, deck);
     palmrest::build(a, o, &program, &stock, deck, bank.as_ref(), version);
-    let hinge = Vec3::new(0.0, chassis + 0.004, hinge_z);
-    let lid = Transform::from_translation(hinge).with_rotation(Quat::from_rotation_x(-tilt));
+    let lid = deck.lid_transform(&program);
+    let hinge = lid.translation;
     use super::super::motion::{construction as motion, MotionKind};
     let moving = a.motion_selected(MotionKind::Prop, o.seed)
         && a.motion_policy

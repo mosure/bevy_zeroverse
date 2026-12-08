@@ -56,11 +56,12 @@ pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
         }
     }
     for door in scene.door_installations() {
-        if door
-            .id
-            .checked_sub(1)
-            .and_then(|i| program.partitions.get(i))
-            .is_some_and(|w| w.door_overlight.is_some())
+        if (scene.generator_version >= 433 && program.has_public_side_room())
+            || door
+                .id
+                .checked_sub(1)
+                .and_then(|i| program.partitions.get(i))
+                .is_some_and(|w| w.door_overlight.is_some())
         {
             let tf = door.transform();
             for (center, size, _) in door.frame_members() {

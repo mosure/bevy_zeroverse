@@ -14,6 +14,41 @@ struct Receipt {
     rejection: Option<String>,
 }
 
+#[test]
+#[ignore = "full 16-camera connected rig with an occupant behind a hallway door"]
+fn side_office_occupant_keeps_connected_mixed_calibrations() {
+    use super::super::{layout::IndoorLayout, validation::validate_layout};
+    use super::coverage::Coverage;
+    let bytes = include_bytes!("../../../../tests/fixtures/stage41_camera_admission_g293.json.zst");
+    let reader = ruzstd::decoding::StreamingDecoder::new(&bytes[..]).unwrap();
+    let fixture: Fixture = serde_json::from_reader(reader).unwrap();
+    let settings = CameraSettings::parse(&fixture.policy.to_string()).unwrap();
+    let seed = 910093;
+    let scene =
+        IndoorManifest::generate_with_humans(seed, IndoorLayout::Hallway, 0.65, 0, 0.25).unwrap();
+    assert!(scene.humans.iter().any(|h| !h.neighbor));
+    assert!(scene
+        .humans
+        .iter()
+        .all(|h| h.neighbor || !scene.in_primary_room(h.position, 0.)));
+    let mut rig = scene.clone();
+    rig.resample_cameras(16, settings.clone(), 224. / 176.)
+        .unwrap();
+    let slot = rig.camera_diagnostics.person_framing_camera.unwrap();
+    assert!(rig.cameras[0].is_ceiling_mounted());
+    assert!(!rig.cameras[slot].is_ceiling_mounted());
+    assert!(Coverage::for_ceiling_search(&rig).suitable(&rig.cameras[slot], true));
+    assert!(rig.accepts_camera_geometry() && rig.accepts_camera_visibility());
+    for (index, camera) in rig.cameras.iter().enumerate() {
+        assert_eq!(camera.fisheye, settings.lens_for(seed, index));
+        assert!(settings.accepts_motion(seed, index, camera));
+        assert!(rig.camera_curve_clear(camera));
+    }
+    assert_eq!(scene.objects, rig.objects);
+    assert_eq!(scene.humans, rig.humans);
+    validate_layout(&rig).unwrap();
+}
+
 /// Frozen 0.75.0 training rooms include the original furniture, people and
 /// optics. Regenerating just their seeds would test a different furnished room.
 #[test]

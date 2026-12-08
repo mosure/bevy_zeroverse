@@ -101,6 +101,79 @@ pub(crate) fn workspace_parameters(support: &IndoorObject) -> WorkspaceProgram {
 }
 
 impl IndoorManifest {
+    /// A portable computer belongs to a particular chair. Use the installed
+    /// top, the ordinary optical facing convention, and the caller's area budget.
+    pub(super) fn place_study_laptop(
+        &mut self,
+        table: &IndoorObject,
+        seat_id: usize,
+        available_area: f32,
+        rng: &mut ChaCha8Rng,
+    ) -> bool {
+        use super::super::{objects::tables, placement::rotated_half};
+        use super::dining_places::{nearest_edge, MAX_DINING_REACH_M};
+        let seat = &self.objects[seat_id];
+        if seat.kind != ObjectKind::Chair || seat.interaction_target != Some(table.id) {
+            return false;
+        }
+        let width = rng.random_range(0.27..0.38);
+        let size = Vec3::new(
+            width,
+            width * rng.random_range(0.61..0.79),
+            width * rng.random_range(0.71..0.92),
+        );
+        if size.x * size.z > available_area {
+            return false;
+        }
+
+        let top = table.transform();
+        let operator = seat.position;
+        let local = top
+            .compute_affine()
+            .inverse()
+            .transform_point3(operator)
+            .xz();
+        let outline = tables::outline(table);
+        let Some((edge, tangent)) = nearest_edge(&outline, local) else {
+            return false;
+        };
+        let inward = tangent.perp();
+        let mut laptop = self.candidate(ObjectKind::Laptop, table.position, size, table.yaw, rng);
+        laptop.interaction_target = Some(seat_id);
+        let id = laptop.id;
+        let jitter = rng.random_range(-0.06..0.06);
+        let setback = rng.random_range(0.035..0.075);
+        // Use the edge at the operator, including on long rows or tapered tops.
+        // Try either hand if an installed fitting occupies their first choice.
+        let placed = [jitter, jitter + 0.13, jitter - 0.13]
+            .into_iter()
+            .any(|side| {
+                let mut center = edge + tangent * side + inward * (size.z * 0.5 + setback);
+                let world = |p: Vec2| top.transform_point(Vec3::new(p.x, table.size.y, p.y));
+                laptop.position = world(center);
+                let yaw = screen_facing_yaw(&laptop, operator) - table.yaw;
+                let half = rotated_half(size.xz(), yaw);
+                center += inward * (inward.abs().dot(half) - size.z * 0.5);
+                laptop.position = world(center);
+                if local.distance_squared(center) > MAX_DINING_REACH_M.powi(2) {
+                    return false;
+                }
+                self.admit_supported_prop_with_outline(table, laptop.clone(), Some(&outline))
+            });
+        if !placed {
+            return false;
+        }
+        if let Some(program) = self
+            .assembly_diagnostics
+            .programs
+            .iter_mut()
+            .find(|p| p.members.contains(&table.id))
+        {
+            program.members.push(id);
+        }
+        true
+    }
+
     fn admit_monitor(
         &mut self,
         support: &IndoorObject,

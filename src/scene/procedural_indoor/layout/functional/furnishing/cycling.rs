@@ -21,7 +21,7 @@ impl IndoorManifest {
         };
         let mut instructor = None;
         let bike = ObjectKind::StationaryBike;
-        let room_lot = self.seed.wrapping_add(index as u64);
+        let room_lot = self.program_finish_lot(index);
         let stock_size = |station| geometry::dimensions(bike, cardio::cycle_lot(room_lot, station));
         let fleet = stock_size(self.objects.len());
         let mut use_rng = stream(room_lot, u64::from_le_bytes(*b"CycleUse"));

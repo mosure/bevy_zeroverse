@@ -7,6 +7,7 @@ mod courtyard;
 mod gymnasium;
 mod hallway;
 mod laundry;
+mod local_activity;
 mod presenter;
 mod rehearsal;
 mod retail;
@@ -188,15 +189,19 @@ fn functional_receipts_reject_missing_anchors_and_blocked_routes() {
 }
 #[test]
 fn lecture_supports_match_floor_query_and_keep_headroom() {
-    for seed in 0..32 {
+    let (mut compact, mut tall) = (false, false);
+    for seed in 0..64 {
         let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::LectureHall, 0.65, 0, 0.)
             .unwrap();
         for p in support_regions(&s).into_iter().skip(1) {
             let center = (p.min + p.max) * 0.5;
             assert_eq!(s.floor_height(center), p.elevation_metres);
-            assert!(s.ceiling_height(center) - p.elevation_metres >= 2.2);
+            assert!(s.minimum_ceiling_height(p.min, p.max) - p.elevation_metres >= 2.2);
         }
+        compact |= s.room_size.y < 5.0;
+        tall |= s.room_size.y > 6.0;
     }
+    assert!(compact && tall);
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use super::*;
 mod court;
 use crate::scene::procedural_indoor::envelope::steps::{StepInstallation, StepNosing};
+use crate::scene::procedural_indoor::materials::flooring::refit::FloorRefit;
 use crate::scene::procedural_indoor::program::court::{FreeThrowMark, VolleyballCourt};
 
 #[derive(Clone, Copy)]
@@ -93,11 +94,12 @@ fn build_top(
     footprint: Option<&[[Vec2; 3]]>,
     rect: Rect,
     y: f32,
+    surface: Surface,
     finish: Option<&StepInstallation>,
     bands: &[Band],
 ) {
     let Some(finish) = finish.filter(|_| !bands.is_empty()) else {
-        floor_top(a.part(Surface::Floor, "floor"), footprint, rect, y);
+        floor_top(a.part(surface, "floor"), footprint, rect, y);
         return;
     };
     let k = finish.run_axis.index();
@@ -120,7 +122,7 @@ fn build_top(
         let start = cursor.max(b.along.x);
         if start > cursor {
             floor_top(
-                a.part(Surface::Floor, "floor"),
+                a.part(surface, "floor"),
                 footprint,
                 interval(cursor, start),
                 y,
@@ -140,7 +142,7 @@ fn build_top(
     }
     if cursor < end {
         floor_top(
-            a.part(Surface::Floor, "floor"),
+            a.part(surface, "floor"),
             footprint,
             interval(cursor, end),
             y,
@@ -152,6 +154,29 @@ pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifes
     let size = scene.room_size;
     let mut xs = vec![-size.x * 0.5, size.x * 0.5];
     let mut zs = vec![-size.z * 0.5, size.z * 0.5];
+    let refit = scene.program.as_ref().and_then(|program| {
+        let refit = program.floor_refit?;
+        let zone = program.zones.get(refit.zone)?;
+        Some((refit, Rect::from_corners(zone.min, zone.max)))
+    });
+    if let Some((_, rect)) = refit {
+        xs.extend([rect.min.x, rect.max.x]);
+        zs.extend([rect.min.y, rect.max.y]);
+    }
+    let work_zones: Vec<_> = scene
+        .program
+        .iter()
+        .flat_map(|p| {
+            p.workshop_floor_zones
+                .iter()
+                .filter_map(|&i| p.zones.get(i))
+        })
+        .map(|z| Rect::from_corners(z.min, z.max))
+        .collect();
+    for r in &work_zones {
+        xs.extend([r.min.x, r.max.x]);
+        zs.extend([r.min.y, r.max.y]);
+    }
     for f in &e.floor_patches {
         xs.extend([f.min.x, f.max.x]);
         zs.extend([f.min.y, f.max.y]);
@@ -223,11 +248,25 @@ pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifes
                 } else {
                     Some(triangles.as_slice())
                 };
+                if let Some((stock, _)) = refit.filter(|(_, r)| r.contains(rect.center())) {
+                    floor_top(
+                        a.part(stock.surface, FloorRefit::LABEL),
+                        clip,
+                        rect,
+                        patch.map_or(0., |p| p.height),
+                    );
+                    continue;
+                }
                 build_top(
                     a,
                     clip,
                     rect,
                     patch.map_or(0., |p| p.height),
+                    if work_zones.iter().any(|r| r.contains(rect.center())) {
+                        Surface::Concrete
+                    } else {
+                        Surface::Floor
+                    },
                     finish,
                     &bands,
                 );

@@ -129,7 +129,7 @@ impl IndoorManifest {
         for (i, o) in pair.iter_mut().enumerate() {
             o.id = first + i;
             o.variant = geometry::education::ISLAND_BANK;
-            o.finish_seed = Some(self.seed.wrapping_add(index as u64));
+            o.finish_seed = Some(self.program_finish_lot(index));
             o.interaction_target = Some(first + (1 - i));
         }
         let phase = rng.random_range(0..2);

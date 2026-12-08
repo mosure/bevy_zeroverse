@@ -15,11 +15,23 @@ impl IndoorManifest {
         }
         let (lo, hi) = self.activity_room_bounds();
         let index = zones.iter().position(|z| z.min == lo && z.max == hi)?;
+        self.fit_workbenches(&zones[index], lo, hi, &mut r, 4)
+            .then_some(index)
+    }
+
+    pub(in crate::scene::procedural_indoor::layout) fn fit_workbenches(
+        &mut self,
+        zone: &Zone,
+        lo: Vec2,
+        hi: Vec2,
+        r: &mut ChaCha8Rng,
+        maximum: usize,
+    ) -> bool {
         let extent = hi - lo;
-        let area = extent.element_product();
-        let capacity = (area * (0.65 + self.density * 0.5) / r.random_range(6.5..10.))
-            .floor()
-            .clamp(1., 4.) as usize;
+        let capacity = (extent.element_product() * (0.65 + self.density * 0.5)
+            / r.random_range(6.5..10.))
+        .floor()
+        .clamp(1., maximum as f32) as usize;
         let count = r.random_range(1..=capacity);
         let kit: u64 = r.random();
         let share = r.random_bool(0.55);
@@ -32,7 +44,7 @@ impl IndoorManifest {
                 Vec3::ZERO,
                 public::dimensions(ObjectKind::Workbench, r.random()),
                 0.,
-                &mut r,
+                r,
             );
             if share && r.random_bool(0.8) {
                 bench.finish_seed = Some(kit);
@@ -57,7 +69,7 @@ impl IndoorManifest {
                     (
                         lo + extent
                             * Vec2::new(r.random_range(0.10..0.90), r.random_range(0.10..0.90)),
-                        zones[index].orientation
+                        zone.orientation
                             + r.random_range(-std::f32::consts::PI..std::f32::consts::PI),
                     )
                 };
@@ -75,11 +87,7 @@ impl IndoorManifest {
                 break;
             }
         }
-        if admitted {
-            Some(index)
-        } else {
-            None
-        }
+        admitted
     }
 
     pub(super) fn shop_storage(&mut self, zone: &Zone) {

@@ -376,13 +376,9 @@ fn validate_layout_integrity(
             if matches!(
                 object.kind,
                 super::layout::ObjectKind::Laptop | super::layout::ObjectKind::Monitor
-            ) {
-                let direction = (other.position - object.position)
-                    .with_y(0.0)
-                    .normalize_or_zero();
-                if (Quat::from_rotation_y(object.yaw) * Vec3::Z).dot(direction) < 0.98 {
-                    return fail("screen faces away from intended user");
-                }
+            ) && !object.screen_faces_user(other.position)
+            {
+                return fail("screen faces away from intended user");
             }
         }
         if !object.neighbor

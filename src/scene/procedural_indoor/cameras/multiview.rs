@@ -388,7 +388,12 @@ impl IndoorManifest {
         count: usize,
         peers: bool,
     ) -> Result<(), String> {
-        self.camera_diagnostics = default();
+        self.camera_diagnostics = super::diagnostics::CameraSamplingDiagnostics {
+            person_framing_camera: (self.generator_version >= 431)
+                .then(|| super::sampling::person_slot(self, count))
+                .flatten(),
+            ..default()
+        };
         if (0..count).any(|i| self.camera_settings.ceiling_mounted(self.seed, i))
             || (count > 1
                 && self.camera_settings.overlap_mixture.is_none()
@@ -453,7 +458,7 @@ impl IndoorManifest {
             .map_or_else(Vec::new, |m| m.targets(self.seed, count));
         // Reserve constrained shared-content views before placing negatives.
         // Class assignments and final camera indices remain fixed for this seed.
-        let placement_order = super::mixture::placement_order(&targets, count);
+        let placement_order = placement_order(self, &targets, count, policy.graph);
         let coherence = peers
             .then(|| super::coherence::CameraCoherencePolicy::new(&self.camera_settings, count))
             .flatten();
@@ -509,7 +514,10 @@ impl IndoorManifest {
                 .max(0.001);
             let mut tracks = vec![Track::new(&reference)];
             let views = checkpoint_views(&coverage, &reference, self.camera_aspect_ratio);
-            let mut peer_views = if peers {
+            let adjoining = self.generator_version >= 431
+                && self.program.as_ref().is_some_and(|p| p.zones.len() > 1)
+                && coverage.has_portal_subjects(self);
+            let mut peer_views = if peers || adjoining {
                 vec![views.clone()]
             } else {
                 Vec::new()
@@ -648,6 +656,28 @@ impl IndoorManifest {
                     if policy.target_variation > 0. {
                         viewpoint.level_gaze(&mut candidate, &mut rng);
                     }
+                    let require_person = super::sampling::requires_person(self, camera_index);
+                    let mut paired_surface = false;
+                    if require_person && rng.random_bool(0.75) {
+                        super::sampling::aim_person(self, &mut candidate, &mut rng);
+                    } else if adjoining
+                        && !require_person
+                        && attempt < 12
+                        && target.is_none_or(|t| t.class == super::mixture::OverlapClass::High)
+                    {
+                        let parent = if attempt % 3 == 1 {
+                            rng.random_range(0..peer_views.len())
+                        } else {
+                            0
+                        };
+                        paired_surface = coverage.shared_portal_aim(
+                            self,
+                            &peer_views[parent][0],
+                            &mut candidate,
+                            attempt,
+                            &mut rng,
+                        );
+                    }
                     self.camera_settings.prepare_motion(
                         self.seed,
                         camera_index,
@@ -676,7 +706,7 @@ impl IndoorManifest {
                         Some(2)
                     } else if !coverage.clearance.curve_clear(self, &candidate) {
                         Some(3)
-                    } else if !coverage.suitable(&candidate, false) {
+                    } else if !coverage.suitable(&candidate, require_person) {
                         Some(4)
                     } else {
                         None
@@ -721,7 +751,8 @@ impl IndoorManifest {
                         })
                     }) {
                         let summary = super::program::ViewSummary::new(&candidate_views[0], self);
-                        let score = summary.score(&summaries, count, self);
+                        let score = summary.score(&summaries, count, self)
+                            + if paired_surface { 1.0 } else { 0.0 };
                         accepted += 1;
                         first_valid.get_or_insert(attempt);
                         if found
@@ -742,7 +773,7 @@ impl IndoorManifest {
                     self.cameras.push(camera);
                     tracks.push(track);
                     summaries.push(summary);
-                    if peers {
+                    if peers || adjoining {
                         peer_views.push(views);
                     }
                 } else {
@@ -750,7 +781,7 @@ impl IndoorManifest {
                 }
             }
             if self.cameras.len() == count {
-                if !targets.is_empty() {
+                if !placement_order.is_sorted() {
                     restore_camera_order(&mut self.cameras, &placement_order);
                 }
                 return Ok(());
@@ -776,7 +807,7 @@ impl IndoorManifest {
         );
         most_placed = most_placed.max(recovered);
         if recovered == count {
-            if !targets.is_empty() {
+            if !placement_order.is_sorted() {
                 restore_camera_order(&mut self.cameras, &placement_order);
             }
             return Ok(());
@@ -836,7 +867,8 @@ impl IndoorManifest {
                         self.camera_settings
                             .bind_room_slot(self.seed, index, camera);
                         coverage.clearance.curve_clear(self, camera)
-                            && coverage.suitable(camera, false)
+                            && coverage
+                                .suitable(camera, super::sampling::requires_person(self, index))
                             && policy.accepts(&pair_samples(
                                 &coverage,
                                 &complete[0],
@@ -868,6 +900,26 @@ impl IndoorManifest {
             policy.trajectory_variation
         ))
     }
+}
+
+fn placement_order(
+    scene: &IndoorManifest,
+    targets: &[super::mixture::PairTarget],
+    count: usize,
+    graph: OverlapGraph,
+) -> Vec<usize> {
+    let mut order = super::mixture::placement_order(targets, count);
+    if graph == OverlapGraph::Reference && targets.is_empty() {
+        if let Some(i) = scene
+            .camera_diagnostics
+            .person_framing_camera
+            .filter(|&i| i > 1 && i < count)
+        {
+            // Fail an impossible reference/person edge before solving the other peers.
+            order[..i].rotate_right(1);
+        }
+    }
+    order
 }
 
 fn restore_camera_order(cameras: &mut Vec<IndoorCamera>, placement_order: &[usize]) {
@@ -1143,7 +1195,10 @@ mod tests {
         for (index, camera) in scene.cameras.iter().enumerate() {
             assert!(scene.camera_clear(camera.start));
             assert!(scene.camera_curve_clear(camera));
-            assert!(coverage.suitable(camera, index == 0));
+            assert!(coverage.suitable(
+                camera,
+                super::super::sampling::requires_person(&scene, index)
+            ));
             assert!(camera.path_length() + 1e-4 >= settings.path_length_min);
             assert!(camera.path_length() <= settings.path_length_max + 1e-4);
         }
@@ -1177,14 +1232,13 @@ mod tests {
             .iter()
             .all(|p| policy.accepts(&p.samples)));
         let coverage = Coverage::new(&scene);
-        let primary_person = scene
-            .humans
-            .iter()
-            .any(|h| !h.neighbor && scene.in_primary_room(h.position, 0.));
         for (index, camera) in scene.cameras.iter().enumerate() {
             assert!(scene.camera_clear(camera.start));
             assert!(scene.camera_curve_clear(camera));
-            assert!(coverage.suitable(camera, index == 0 && primary_person));
+            assert!(coverage.suitable(
+                camera,
+                super::super::sampling::requires_person(&scene, index)
+            ));
             assert!(camera.path_length() + 1e-4 >= scene.camera_settings.path_length_min);
             assert!(camera.path_length() <= scene.camera_settings.path_length_max + 1e-4);
         }

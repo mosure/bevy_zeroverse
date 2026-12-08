@@ -39,7 +39,8 @@ impl Section {
         Vec3::new(floor.x, self.height, floor.y)
     }
 
-    pub(super) fn subdivide(&self, seed: u64, size: Vec2, p: &mut IndoorProgram) {
+    pub(super) fn subdivide(&self, seed: u64, room_size: Vec3, p: &mut IndoorProgram) {
+        let size = room_size.xz();
         let mut r = stream(seed, u64::from_le_bytes(*b"HallBays"));
         let a = self.across;
         let along = 1 - a;
@@ -63,6 +64,14 @@ impl Section {
         let glass = r.random_range(0.16..0.85);
         let sill = r.random_range(0.16..1.22);
         let mut access = stream(seed, u64::from_le_bytes(*b"HallPeer"));
+        let mut frontage = stream(seed, u64::from_le_bytes(*b"HallOpen"));
+        // Entirely private corridors coexist with open meeting alcoves and
+        // shared work bays. The choice precedes door hardware and furnishing.
+        let openness = if frontage.random_bool(0.32) {
+            0.
+        } else {
+            frontage.random_range(0.26..0.80)
+        };
         // Some buildings let related suites communicate internally. Independent
         // suites still have full circulation through their individual hall doors.
         let peer_probability = if access.random_bool(0.42) {
@@ -106,13 +115,14 @@ impl Section {
                 zone.min[along] = front;
                 zone.max[along] = end;
                 zone.orientation = r.random_range(0.0..std::f32::consts::TAU);
+                let lounge = zone.activity == IndoorLayout::Lounge;
                 p.zones.push(zone);
                 let glazing = if r.random_bool(glass) {
                     r.random_range(0.35..0.94)
                 } else {
                     0.
                 };
-                p.partitions.push(Partition::sample_frontage(
+                let mut wall = Partition::sample_frontage(
                     &mut r,
                     a,
                     boundary,
@@ -120,7 +130,11 @@ impl Section {
                     thickness,
                     sill,
                     glazing,
-                ));
+                );
+                if frontage.random_bool(openness * if lounge { 1. } else { 0.65 }) {
+                    wall.fit_shared_opening(room_size.y, &mut frontage);
+                }
+                p.partitions.push(wall);
                 if i > 0 {
                     // A suite divider butts into the room-side face of the
                     // continuous frontage.
@@ -133,6 +147,50 @@ impl Section {
                     });
                 }
                 front = end;
+            }
+        }
+        // A corridor with open meeting alcoves may also serve a shared team bay.
+        // Retain closed private-office corridors and the intervening wall returns.
+        if p.partitions
+            .iter()
+            .any(|w| w.access == PartitionAccess::OpenPassage)
+        {
+            use rand::seq::IteratorRandom;
+            let mut fit = stream(seed, u64::from_le_bytes(*b"TeamBay "));
+            if fit.random_bool(0.72) {
+                let team_front = |w: &Partition| {
+                    front_normal(&hall, w).is_some()
+                        && p.zones.iter().skip(1).any(|z| {
+                            z.activity == IndoorLayout::OpenOffice
+                                && (z.min[a] == w.coordinate || z.max[a] == w.coordinate)
+                                && w.door_center > z.min[along]
+                                && w.door_center < z.max[along]
+                        })
+                };
+                // A broad existing team entrance already serves this function.
+                if p.partitions.iter().any(|w| {
+                    team_front(w) && w.access == PartitionAccess::OpenPassage && w.door_width >= 2.
+                }) {
+                    return;
+                }
+                let candidate = p
+                    .partitions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| team_front(w) && w.end - w.start >= 4.6)
+                    .map(|(i, _)| i)
+                    .choose(&mut fit);
+                if let Some(i) = candidate {
+                    let w = &mut p.partitions[i];
+                    w.fit_shared_opening(room_size.y, &mut fit);
+                    if w.access == PartitionAccess::OpenPassage {
+                        let span = w.end - w.start;
+                        w.door_width = fit.random_range(0.55..0.77) * span;
+                        w.door_width = w.door_width.clamp(1.8, 3.6).min(span - 1.1);
+                        let margin = w.door_width * 0.5 + 0.52;
+                        w.door_center = w.door_center.clamp(w.start + margin, w.end - margin);
+                    }
+                }
             }
         }
     }
@@ -223,7 +281,7 @@ pub(super) fn connected(p: &IndoorProgram) -> bool {
             }
             if let Some(n) = front_normal(hall, w) {
                 let face = if n > 0. { room.max[a] } else { room.min[a] };
-                if w.access == PartitionAccess::Doorway
+                if w.has_portal()
                     && (face - w.coordinate).abs() < 0.001
                     && w.door_center - w.door_width * 0.5 >= room.min[along]
                     && w.door_center + w.door_width * 0.5 <= room.max[along]

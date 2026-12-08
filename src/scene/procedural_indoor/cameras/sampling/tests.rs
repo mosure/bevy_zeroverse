@@ -274,6 +274,8 @@ fn continuous_independent_proposals_replay_and_preserve_all_acceptance_gates() {
                 IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, density, 0, 0.25)
                     .unwrap();
             scene.camera_settings = CameraSettings::independent();
+            let subject_slot = super::person_slot(&scene, 4);
+            scene.camera_diagnostics.person_framing_camera = subject_slot;
             let mut replay = scene.clone();
             let coverage = Coverage::new(&scene);
             let mut rng = stream(seed, 3);
@@ -296,8 +298,9 @@ fn continuous_independent_proposals_replay_and_preserve_all_acceptance_gates() {
             );
             assert_eq!(scene.objects, replay.objects);
             assert_eq!(scene.humans, replay.humans);
-            if !people(&scene).is_empty() {
-                assert_accepted(&scene, &scene.cameras[0], &coverage);
+            assert_eq!(subject_slot.is_some(), !people(&scene).is_empty());
+            if let Some(slot) = subject_slot {
+                assert_accepted(&scene, &scene.cameras[slot], &coverage);
             }
             for camera in &scene.cameras {
                 assert!(scene.camera_view_clear(camera.start, camera.target));
@@ -324,7 +327,7 @@ fn sparse_failed_seed_anchors_keep_primary_room_coverage_and_deterministic_motio
         // that seed as a negative fixture; a person-free room must not invent one.
         if people(&scene).is_empty() {
             assert!(scene
-                .person_camera_fallback(&[], &mut original_rng, &coverage)
+                .person_camera_fallback(0, &[], &mut original_rng, &coverage)
                 .is_none());
             scene
                 .resample_cameras(1, CameraSettings::default(), 1.)
@@ -336,11 +339,11 @@ fn sparse_failed_seed_anchors_keep_primary_room_coverage_and_deterministic_motio
         positive_cases += 1;
         let mut replay_rng = original_rng.clone();
         let fallback = scene
-            .person_camera_fallback(&people(&scene), &mut original_rng, &coverage)
+            .person_camera_fallback(0, &people(&scene), &mut original_rng, &coverage)
             .unwrap();
         assert_accepted(&scene, &fallback, &coverage);
         let fallback_replay = scene
-            .person_camera_fallback(&people(&scene), &mut replay_rng, &coverage)
+            .person_camera_fallback(0, &people(&scene), &mut replay_rng, &coverage)
             .unwrap();
         assert_eq!(fallback, fallback_replay);
         assert_eq!(original_rng.random::<u64>(), replay_rng.random::<u64>());
@@ -379,7 +382,7 @@ fn person_fallback_preserves_requested_motion_and_rejects_impossible_paths() {
         scene.camera_settings.path_length_min = min;
         scene.camera_settings.path_length_max = max;
         let camera = scene
-            .person_camera_fallback(&people(&scene), &mut stream(2342, 3), &coverage)
+            .person_camera_fallback(0, &people(&scene), &mut stream(2342, 3), &coverage)
             .unwrap();
         assert_accepted(&scene, &camera, &coverage);
         if max == 0.0 {
@@ -392,10 +395,10 @@ fn person_fallback_preserves_requested_motion_and_rejects_impossible_paths() {
     scene.camera_settings.path_length_min = 100.0;
     scene.camera_settings.path_length_max = 100.0;
     assert!(scene
-        .person_camera_fallback(&people(&scene), &mut stream(2342, 3), &coverage)
+        .person_camera_fallback(0, &people(&scene), &mut stream(2342, 3), &coverage)
         .is_none());
     assert!(scene
-        .person_camera_fallback(&[], &mut stream(2342, 3), &coverage)
+        .person_camera_fallback(0, &[], &mut stream(2342, 3), &coverage)
         .is_none());
 }
 
@@ -423,7 +426,7 @@ fn person_fallback_keeps_authored_handheld_orientations_reversal_and_duration() 
     let settings = scene.camera_settings.clone();
     let coverage = Coverage::new(&scene);
     let camera = scene
-        .person_camera_fallback(&people(&scene), &mut stream(2342, 3), &coverage)
+        .person_camera_fallback(0, &people(&scene), &mut stream(2342, 3), &coverage)
         .unwrap();
     assert_accepted(&scene, &camera, &coverage);
     assert_eq!(scene.camera_settings, settings);
@@ -475,10 +478,10 @@ fn person_fallback_accepts_authored_rotation_only_handheld_with_zero_minimum_pat
     let mut rng = stream(2342, 3);
     let mut replay_rng = rng.clone();
     let camera = scene
-        .person_camera_fallback(&people(&scene), &mut rng, &coverage)
+        .person_camera_fallback(0, &people(&scene), &mut rng, &coverage)
         .unwrap();
     let replay = scene
-        .person_camera_fallback(&people(&scene), &mut replay_rng, &coverage)
+        .person_camera_fallback(0, &people(&scene), &mut replay_rng, &coverage)
         .unwrap();
     assert_eq!(camera, replay);
     assert_eq!(rng.random::<u64>(), replay_rng.random::<u64>());

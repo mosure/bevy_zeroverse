@@ -46,7 +46,7 @@ impl IndoorManifest {
         let mut station = self.candidate(ObjectKind::Lectern, Vec3::ZERO, size, 0., &mut r);
         let level = self.clutter.sample(station.seed);
         lectern::install(&mut station, level);
-        station.finish_seed = Some(self.seed.wrapping_add(index as u64));
+        station.finish_seed = Some(self.program_finish_lot(index));
         let p = &self.assembly_diagnostics.programs[index];
         let (min, max, focus) = (p.min, p.max, audience(p));
         let span = max - min;

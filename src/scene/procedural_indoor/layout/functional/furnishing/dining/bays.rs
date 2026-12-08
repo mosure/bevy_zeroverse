@@ -28,7 +28,12 @@ pub(super) fn dining_bays(p: &ProgramAssembly, objects: &[IndoorObject]) -> Opti
             if r.max.x <= bay.min.x || r.min.x >= bay.max.x {
                 continue;
             }
-            if r.role == ReservationRole::Circulation && r.max.y >= p.max.y {
+            // A narrow entry stem at the back of a dogleg only occupies part
+            // of this bank. Tables beside it still go through the ordinary
+            // footprint/aisle clearance checks.
+            let closes_bank =
+                aisle.max.y >= p.max.y || (r.min.x <= bay.min.x && r.max.x >= bay.max.x);
+            if r.role == ReservationRole::Circulation && r.max.y >= p.max.y && closes_bank {
                 bay.max.y = bay.max.y.min(r.min.y);
             } else if (r.role == ReservationRole::Circulation && r.min.y <= p.min.y)
                 || (matches!(

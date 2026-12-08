@@ -90,6 +90,43 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
     let prototypes: Vec<_> = (0..count)
         .map(|index| Prototype::sample(scene, index, &mounting))
         .collect();
+    // A mounted anchor sees the corridor floor. A free camera looking into a
+    // side office can share that surface only near the relevant doorway.
+    let side_room_slot = scene
+        .camera_diagnostics
+        .person_framing_camera
+        .filter(|&slot| {
+            mounted
+                && !scene.camera_settings.primary_room
+                && scene.camera_settings.handheld.is_none()
+                && !scene.camera_settings.ceiling_mounted(scene.seed, slot)
+                && contract.is_none()
+                && policy.is_some_and(|p| p.graph == OverlapGraph::Connected)
+                && scene.camera_settings.overlap_mixture.is_none()
+                && !scene
+                    .humans
+                    .iter()
+                    .any(|h| !h.neighbor && scene.in_primary_room(h.position, 0.))
+        });
+    let free_slots: Vec<_> = side_room_slot
+        .into_iter()
+        .flat_map(|first| (0..count).map(move |i| (first + i) % count))
+        .filter(|&i| !scene.camera_settings.ceiling_mounted(scene.seed, i))
+        .collect();
+    let mut mounted_subjects = Vec::new();
+    if scene
+        .camera_diagnostics
+        .person_framing_camera
+        .is_some_and(|i| scene.camera_settings.ceiling_mounted(scene.seed, i))
+    {
+        mounted_subjects.extend(
+            scene
+                .humans
+                .iter()
+                .filter(|h| !h.neighbor && scene.in_primary_room(h.position, 0.))
+                .map(|h| h.transform().transform_point(h.joints[2])),
+        );
+    }
     let narrowest_room_fov = prototypes
         .iter()
         .enumerate()
@@ -119,12 +156,37 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
         32
     };
     let mut recovered = false;
-    for restart in 0..restarts {
+    let original_diagnostics = side_room_slot.map(|_| scene.camera_diagnostics.clone());
+    let constrained_occupant = scene.generator_version >= 432
+        && side_room_slot.is_some()
+        && !peers
+        && (4..=24).contains(&count);
+    for pass in 0_u64..restarts {
+        let guided_doorway = side_room_slot.is_some() && pass == 0;
+        let restart = if side_room_slot.is_some() {
+            pass.saturating_sub(1)
+        } else {
+            pass
+        };
+        if let Some(original) = original_diagnostics.as_ref().filter(|_| pass == 1) {
+            let spent = std::mem::replace(&mut scene.camera_diagnostics, original.clone());
+            scene
+                .camera_diagnostics
+                .peer_search_discarded_reference_proposals += spent.reference_proposals;
+            scene.camera_diagnostics.peer_search_discarded_proposals += spent.peer_proposals;
+            rng = stream(scene.seed, 0x4343_5456);
+        }
         if peers
             && (scene.camera_diagnostics.peer_proposals >= 1536
                 || scene.camera_diagnostics.reference_proposals >= 8192)
         {
             break;
+        }
+        if !free_slots.is_empty() {
+            // If the first search fails, another allowed lens and path may
+            // have a clear view. The logical slot keeps its own calibration.
+            scene.camera_diagnostics.person_framing_camera =
+                Some(free_slots[restart.saturating_sub(3) as usize % free_slots.len()]);
         }
         let mut order: Vec<_> = (0..count).collect();
         // Different constrained slots can block each other. Retry order, never
@@ -152,6 +214,15 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
                     .then_with(|| angle(a).total_cmp(&angle(b)))
             });
         }
+        if let Some(slot) = scene
+            .camera_diagnostics
+            .person_framing_camera
+            .filter(|&i| i != 0 && policy.is_some_and(|p| p.graph == OverlapGraph::Reference))
+        {
+            if let Some(i) = order.iter().position(|&candidate| candidate == slot) {
+                order[1..=i].rotate_right(1);
+            }
+        }
         scene.cameras.clear();
         let mut tracks = Vec::with_capacity(count);
         let mut views: Vec<Vec<_>> = Vec::with_capacity(count);
@@ -161,7 +232,14 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
         // All attempts share the original worst-case per-restart budget.
         let mut alternatives: Vec<Vec<Candidate>> = Vec::with_capacity(count);
         let mut proposals = 0;
-        while scene.cameras.len() < count && proposals < 384 * count {
+        // A sightline through a side door has few possible origins. Bound this
+        // specialized pass and spend the remaining restarts on other eligible optics.
+        let pass_budget = if constrained_occupant && guided_doorway {
+            240 * count
+        } else {
+            384 * count
+        };
+        while scene.cameras.len() < count && proposals < pass_budget {
             let stage = scene.cameras.len();
             let index = order[stage];
             let prototype = prototypes[index];
@@ -169,7 +247,7 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
             let mut pool: Vec<Candidate> = Vec::with_capacity(4);
             let mut first = None;
             for attempt in 0..384 {
-                if proposals >= 384 * count
+                if proposals >= pass_budget
                     || (peers && scene.camera_diagnostics.peer_proposals >= 1536)
                     || (!recovered
                         && contract.is_some()
@@ -199,8 +277,11 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
                             &mut rng,
                             &coverage,
                             contract.filter(|_| index != 0).map(|_| fov),
-                            contract.is_some() && stage > 0 && attempt >= 64,
-                            mounted && contract.is_some(),
+                            super::room::RoomProposal {
+                                independent: contract.is_some() && stage > 0 && attempt >= 64,
+                                prefer_primary: mounted && contract.is_some(),
+                                guide_occupant: guided_doorway,
+                            },
                         )
                     };
                     let Some(mut camera) = proposed else {
@@ -277,7 +358,35 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
                     }
                     camera
                 } else {
-                    let guided = if contract.is_some() && stage > 0 && attempt % 4 == 0 {
+                    let guided = if scene.camera_diagnostics.person_framing_camera == Some(index)
+                        && !mounted_subjects.is_empty()
+                        && attempt % 2 == 0
+                    {
+                        let subject = mounted_subjects[rng.random_range(0..mounted_subjects.len())];
+                        let offset = Vec2::from_angle(rng.random_range(0.0..std::f32::consts::TAU))
+                            * rng.random_range(0.25..1.65);
+                        prototype.overlooking(scene, subject + Vec3::new(offset.x, 0., offset.y))
+                    } else if stage == 0 && guided_doorway && attempt % 3 != 2 {
+                        use rand::seq::IteratorRandom;
+                        scene
+                            .humans
+                            .iter()
+                            .filter(|h| !h.neighbor)
+                            .choose(&mut rng)
+                            .and_then(|h| {
+                                coverage.person_doorway_eye(
+                                    scene,
+                                    h.transform().transform_point(h.joints[2]),
+                                    &mut rng,
+                                )
+                            })
+                            .and_then(|eye| {
+                                prototype.overlooking(
+                                    scene,
+                                    Vec3::new(eye.x, scene.floor_height(eye) + 0.25, eye.y),
+                                )
+                            })
+                    } else if contract.is_some() && stage > 0 && attempt % 4 == 0 {
                         views.first().and_then(|v| v.first()).and_then(|view| {
                             super::coherent::mounted_point(scene, prototype, view, &mut rng)
                         })
@@ -373,7 +482,13 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
                 // ceiling context in >180-degree lenses. Pair visibility below
                 // still uses the complete calibrated sensor at every time.
                 if camera.is_ceiling_mounted()
-                    && !super::overview::suitable(scene, &camera, &candidate_views)
+                    && !super::overview::accepts_slot(
+                        scene,
+                        index,
+                        &camera,
+                        &candidate_views,
+                        &coverage,
+                    )
                 {
                     rejected[2] += 1;
                     continue;
@@ -525,6 +640,14 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
             summaries.push(candidate.summary);
         }
         if scene.cameras.len() == count {
+            if constrained_occupant {
+                if let Some(subject) = order
+                    .iter()
+                    .position(|&i| Some(i) == scene.camera_diagnostics.person_framing_camera)
+                {
+                    super::occupant::share_occupant(scene, subject, &coverage, &mut views);
+                }
+            }
             let mut ordered: Vec<_> = std::mem::take(&mut scene.cameras)
                 .into_iter()
                 .zip(&order)

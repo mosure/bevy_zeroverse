@@ -326,3 +326,135 @@ fn courtyard_fields_partition_the_floor_once_and_keep_walks_and_diners_on_paving
         "excessive field tessellation: {most_tiles}"
     );
 }
+
+#[test]
+fn workshop_floor_replaces_carpet_once_inside_the_working_bay() {
+    use crate::scene::procedural_indoor::materials::flooring::refit::finish_workshop_floors;
+    let mut scene = [
+        910115, 910118, 910143, 910201, 910287, 910346, 910401, 910442,
+    ]
+    .into_iter()
+    .map(|s| IndoorManifest::generate(s, IndoorLayout::Mixed, 0.65, 0).unwrap())
+    .find(|s| {
+        !s.program.as_ref().unwrap().workshop_floor_zones.is_empty()
+            && s.envelope.as_ref().unwrap().floor_patches.is_empty()
+    })
+    .unwrap();
+    let zones = scene.program.as_ref().unwrap().workshop_floor_zones.clone();
+    finish_workshop_floors(&mut scene);
+    let program = scene.program.as_ref().unwrap();
+    assert_eq!(program.workshop_floor_zones, zones);
+    assert_eq!(scene.floor_style, 1);
+    let topology = scene.room_topology();
+    let design_area: f32 = zones
+        .iter()
+        .map(|id| {
+            topology
+                .regions
+                .iter()
+                .find(|r| r.zone == *id)
+                .unwrap()
+                .area_m2
+        })
+        .sum();
+    let built = super::super::build(&scene);
+    let area = |g: &Geometry| {
+        g.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let p = |i| Vec3::from_array(g.positions[t[i] as usize]);
+                ((p(1) - p(0)).cross(p(2) - p(0)).y * 0.5).max(0.)
+            })
+            .sum::<f32>()
+    };
+    let hard = &built.parts[&(Surface::Concrete, "floor".into())];
+    assert!((area(hard) - design_area).abs() < 0.005);
+    for triangle in hard.indices.as_chunks::<3>().0 {
+        let center = triangle
+            .iter()
+            .map(|&i| Vec3::from_array(hard.positions[i as usize]))
+            .sum::<Vec3>()
+            / 3.;
+        assert!(zones.iter().any(|&i| {
+            let z = &program.zones[i];
+            center.xz().cmpge(z.min - 1e-5).all() && center.xz().cmple(z.max + 1e-5).all()
+        }));
+        assert!((center.y - scene.floor_height(center.xz())).abs() < 1e-5);
+    }
+    let mut original = scene.clone();
+    original
+        .program
+        .as_mut()
+        .unwrap()
+        .workshop_floor_zones
+        .clear();
+    let original = super::super::build(&original);
+    let key = (Surface::Floor, "floor".to_string());
+    assert!((area(&original.parts[&key]) - area(&built.parts[&key]) - area(hard)).abs() < 0.005);
+}
+
+#[test]
+fn enclosed_floor_refit_replaces_exactly_its_region_at_the_original_elevation() {
+    use crate::scene::procedural_indoor::{
+        layout::IndoorLayout, materials::flooring::refit::FloorRefit, objects::part_label,
+    };
+    for seed in [910004, 910005, 910011] {
+        let scene = IndoorManifest::generate(seed, IndoorLayout::Mixed, 0.65, 0).unwrap();
+        let program = scene.program.as_ref().unwrap();
+        let fit = program.floor_refit.unwrap();
+        let zone = &program.zones[fit.zone];
+        let mut original = scene.clone();
+        original.program.as_mut().unwrap().floor_refit = None;
+        let floor_area = |g: &Geometry| {
+            g.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| {
+                    let p = |i| Vec3::from_array(g.positions[tri[i] as usize]);
+                    if (0..3).any(|i| p(i).y.abs() > 0.00001) {
+                        return 0.;
+                    }
+                    ((p(1) - p(0)).cross(p(2) - p(0)).y * 0.5).max(0.)
+                })
+                .sum::<f32>()
+        };
+        let bare = super::super::build(&original);
+        let base_area = floor_area(&bare.parts[&(Surface::Floor, "floor".into())]);
+        let built = super::super::build(&scene);
+        let patch = &built.parts[&(fit.surface, FloorRefit::LABEL.into())];
+        let retained = &built.parts[&(Surface::Floor, "floor".into())];
+        let area = floor_area(patch);
+        assert_eq!(part_label(FloorRefit::LABEL), "floor");
+        assert!(area > 1. && (area + floor_area(retained) - base_area).abs() < 0.003);
+        for (xyz, uv) in patch.positions.iter().zip(&patch.uvs) {
+            let p = Vec3::from_array(*xyz);
+            assert!(
+                p.y.abs() < 1e-5
+                    && p.xz().cmpge(zone.min - 0.0001).all()
+                    && p.xz().cmple(zone.max + 0.0001).all()
+            );
+            assert!(Vec2::from_array(*uv)
+                .abs_diff_eq(fit.mapping().transform_point2(Vec2::new(p.x, -p.z)), 0.0001));
+        }
+        let json = serde_json::to_value(&original).unwrap();
+        assert!(json["program"].get("floor_refit").is_none());
+        let mut invalid = scene.clone();
+        invalid
+            .program
+            .as_mut()
+            .unwrap()
+            .floor_refit
+            .as_mut()
+            .unwrap()
+            .zone = usize::MAX;
+        assert!(invalid
+            .program
+            .as_ref()
+            .unwrap()
+            .validate(&invalid)
+            .is_err());
+    }
+}

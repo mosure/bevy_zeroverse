@@ -48,7 +48,12 @@ pub fn size_room(seed: u64, activity: IndoorLayout, size: &mut Vec3) {
         ) {
             r.random_range(2.9..3.85)
         } else if activity == IndoorLayout::LectureHall {
-            r.random_range(5.5..6.2)
+            // Clear height above the highest planned tier. The same seating
+            // program below determines how much additional rise the shell needs.
+            crate::scene::procedural_indoor::domain::metric_quantiles(
+                &mut r,
+                [3.08, 3.32, 3.98, 5.02, 5.48],
+            )
         } else if activity == IndoorLayout::Classroom {
             crate::scene::procedural_indoor::domain::metric_quantiles(
                 &mut r,
@@ -64,6 +69,13 @@ pub fn size_room(seed: u64, activity: IndoorLayout, size: &mut Vec3) {
         },
         r.random_range(d.0..d.1),
     );
+    if activity == IndoorLayout::LectureHall {
+        // Start with the rectangular usable depth. Clipping a corner can only
+        // shorten these tiers. Occupancy has no bearing on their dimensions.
+        let seats = ProgramParameters::sample(seed, 0, 0.);
+        let rows = seats.lecture_rows(0., size.z - 2. * 0.55 - 3. - 1.);
+        size.y += rows.len().saturating_sub(1) as f32 * seats.tier_rise_metres;
+    }
 }
 pub fn prepare_architecture(scene: &mut IndoorManifest) {
     if !scene.layout.is_public() {
@@ -134,13 +146,31 @@ pub fn prepare_architecture(scene: &mut IndoorManifest) {
     let p = ProgramParameters::sample(scene.seed, 0, scene.density);
     let rows = p.lecture_rows(lo.y + 3., hi.y - 1.);
     let half_aisle = p.aisle_metres * 0.5;
-    let center = (lo.x + hi.x) * 0.5;
+    let route = super::circulation::side_entry(scene, 0, lo, hi, &p);
+    let aisle = route.as_ref().map_or_else(
+        || super::circulation::longitudinal_aisle(scene, 0, lo, hi, &p),
+        |route| route.spine.clone(),
+    );
+    let center = (aisle.min.x + aisle.max.x) * 0.5;
+    // Leave the side entrance route at grade. The return at the front reaches
+    // the first step, so nobody needs to come down from the back of a high tier.
+    let mut bank_edges = Vec2::new(lo.x, hi.x);
+    if let Some(edge) = route.as_ref().and_then(|r| r.arrival.as_ref()) {
+        if edge.max.x < center {
+            bank_edges.x = edge.max.x + 0.14;
+        } else {
+            bank_edges.y = edge.min.x - 0.14;
+        }
+    }
     let e = scene.envelope.as_mut().unwrap();
     let mut steps = StepInstallation::sample(scene.seed, scene.floor_style, StepAxis::Z);
     for (row, &[front, back]) in rows.iter().enumerate().skip(1) {
         // The shared plan reuses each boundary exactly, avoiding one-ULP cracks.
         let height = row as f32 * p.tier_rise_metres;
-        for (x0, x1) in [(lo.x, center - half_aisle), (center + half_aisle, hi.x)] {
+        for (x0, x1) in [
+            (bank_edges.x, center - half_aisle),
+            (center + half_aisle, bank_edges.y),
+        ] {
             e.floor_patches.push(FloorPatch {
                 min: Vec2::new(x0, front),
                 max: Vec2::new(x1, back),

@@ -147,6 +147,34 @@ fn standing_candidate(
             return (position, board.yaw + PI + rng.random_range(-0.65..0.65));
         }
     }
+    if attendance::has_browsing_floor(scene) && rng.random_bool(0.75) {
+        if let Some(display) = scene
+            .objects
+            .iter()
+            .filter(|o| {
+                !o.neighbor
+                    && matches!(
+                        o.kind,
+                        ObjectKind::GroceryDisplay
+                            | ObjectKind::ApparelDisplay
+                            | ObjectKind::ExhibitPlinth
+                            | ObjectKind::ExhibitionPanel
+                            | ObjectKind::DisplayCase
+                    )
+            })
+            .choose(rng)
+        {
+            let offset = Vec3::new(
+                display.size.x * rng.random_range(-0.38..0.38),
+                0.,
+                display.size.z * 0.5 + rng.random_range(0.68..1.45),
+            );
+            let mut p = display.transform().transform_point(offset);
+            p.y = scene.floor_height(p.xz());
+            let away = p - display.position;
+            return (p, away.x.atan2(away.z) + rng.random_range(-0.36..0.36));
+        }
+    }
     if scene.layout.is_public() && rng.random_bool(0.60) {
         if let Some(anchor) = scene
             .objects
@@ -412,6 +440,17 @@ fn chair_occupant(
         update_bounds(&mut person);
         if placement_clear_with_columns(scene, &person, &room.columns) {
             return Some(person);
+        }
+        // A desk crossbar can occupy the first foot position even when the
+        // seat is usable. Try the same supported pose as chair settling.
+        if scene.generator_version
+            >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
+            && scene.layout == IndoorLayout::LectureHall
+        {
+            let tucked = drawn_feet_at_worktop(&person, surface?)?;
+            return (drawn_feet_clear_chair(&tucked, chair, scene.generator_version)
+                && placement_clear_with_columns(scene, &tucked, &room.columns))
+            .then_some(tucked);
         }
     }
     None

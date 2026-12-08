@@ -514,6 +514,10 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
         // all follow the actual installation, including across slab cuts.
         super::super::materials::flooring::laying::apply(a.part(Surface::Floor, "floor"), frame);
     }
+    if let Some(refit) = scene.program.as_ref().and_then(|p| p.floor_refit) {
+        use super::super::materials::flooring::{laying, refit::FloorRefit};
+        laying::apply(a.part(refit.surface, FloorRefit::LABEL), refit.mapping());
+    }
     let mut exterior = Assembly::default();
     yield_if_due().await;
     architecture::facade::backdrop(&mut exterior, scene);

@@ -6,6 +6,7 @@ use crate::scene::procedural_indoor::cameras::CameraMotion;
 impl IndoorManifest {
     pub(super) fn person_free_space_fallback(
         &self,
+        index: usize,
         people: &[&super::super::super::humans::IndoorHuman],
         rng: &mut rand_chacha::ChaCha8Rng,
         coverage: &super::super::coverage::Coverage,
@@ -15,7 +16,7 @@ impl IndoorManifest {
         } else {
             (-self.room_size.xz() * 0.5, self.room_size.xz() * 0.5)
         };
-        let distance = self.camera_settings.minimum_travel(self.seed, 0);
+        let distance = self.camera_settings.minimum_travel(self.seed, index);
         // A deterministic metric grid covers free space missed by fixed-radius
         // rings. It runs only after both original proposal budgets are exhausted.
         // Floor-relative low views also retain head visibility past furniture.
@@ -45,7 +46,7 @@ impl IndoorManifest {
                                         .camera_settings
                                         .lenses
                                         .as_ref()
-                                        .and_then(|l| l.sample(self.seed, 0)),
+                                        .and_then(|l| l.sample(self.seed, index)),
                                     principal_point_offset: None,
                                     start,
                                     end: start,
@@ -54,7 +55,7 @@ impl IndoorManifest {
                                     motion: None,
                                 };
                                 self.camera_settings
-                                    .bind_room_slot(self.seed, 0, &mut still);
+                                    .bind_room_slot(self.seed, index, &mut still);
                                 if !coverage.suitable(&still, true) {
                                     continue;
                                 }
@@ -76,11 +77,13 @@ impl IndoorManifest {
                                     };
                                     self.camera_settings.prepare_motion(
                                         self.seed,
-                                        0,
+                                        index,
                                         &mut camera,
                                         rng,
                                     );
-                                    if self.camera_settings.accepts_motion(self.seed, 0, &camera)
+                                    if self
+                                        .camera_settings
+                                        .accepts_motion(self.seed, index, &camera)
                                         && coverage.clearance.curve_clear(self, &camera)
                                         && coverage.suitable(&camera, true)
                                         && !self.cameras.iter().any(|c| {

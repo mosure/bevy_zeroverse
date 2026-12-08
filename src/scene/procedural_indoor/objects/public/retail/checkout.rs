@@ -153,6 +153,16 @@ pub fn checkout_station(o: &IndoorObject) -> Option<CheckoutStation> {
 }
 
 impl CheckoutStation {
+    pub(crate) fn task_point(self, width: f32) -> Vec3 {
+        let [(register, _), (work, _)] = self.bays(width);
+        let x = if self.form == CheckoutForm::SelfCheckout {
+            register
+        } else {
+            work
+        };
+        Vec3::new(x, self.worktop_height_m, 0.)
+    }
+
     fn bays(self, width: f32) -> [(f32, f32); 2] {
         let hand = if self.terminal_on_right { 1. } else { -1. };
         let core = width * self.terminal_fraction;

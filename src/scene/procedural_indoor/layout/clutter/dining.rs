@@ -4,7 +4,7 @@ use super::*;
 use crate::scene::procedural_indoor::{
     clutter::beverages::glassware::{Form, Stock},
     clutter::napkin::Fold,
-    layout::dining_places::MAX_DINING_REACH_M,
+    layout::dining_places::{nearest_edge, MAX_DINING_REACH_M},
     objects::{kitchen::dishware, tables},
     placement::rotated_half,
 };
@@ -144,6 +144,42 @@ impl IndoorManifest {
             .map(|(activity, venue)| TableService::new(activity, venue, table.seed))
     }
 
+    /// Choose a working place before loose decorations occupy its writing surface.
+    pub(in crate::scene::procedural_indoor::layout) fn fit_cafe_workplace(
+        &mut self,
+        table: &IndoorObject,
+    ) {
+        if self.generator_version < crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
+            || !self.clutter.active(table.seed)
+            || self
+                .dining_venue(table)
+                .is_none_or(|(layout, _)| layout != IndoorLayout::Cafe)
+        {
+            return;
+        }
+        let mut work = stream(table.seed, u64::from_le_bytes(*b"CafeWork"));
+        if !work.random_bool(0.32) {
+            return;
+        }
+        let plan = composition::parameters(self, table);
+        let budget = SurfaceBudget::on_table(self, table, &plan);
+        if budget.full() {
+            return;
+        }
+        let mut seats: Vec<_> = self
+            .objects
+            .iter()
+            .filter(|s| s.kind == ObjectKind::Chair && s.interaction_target == Some(table.id))
+            .map(|s| s.id)
+            .collect();
+        seats.shuffle(&mut work);
+        for id in seats.into_iter().take(2) {
+            if self.place_study_laptop(table, id, budget.limit - budget.area, &mut work) {
+                break;
+            }
+        }
+    }
+
     pub(super) fn dress_meal(
         &mut self,
         table: &IndoorObject,
@@ -172,6 +208,16 @@ impl IndoorManifest {
                 budget.drink_limit += 1 + usize::from(beverages.random_bool(second));
             }
         }
+        // A working diner keeps their place while the remaining seats can be served.
+        if service.activity == IndoorLayout::Cafe && budget.kinds.contains(&ObjectKind::Laptop) {
+            for laptop in self
+                .objects
+                .iter()
+                .filter(|o| o.kind == ObjectKind::Laptop && o.support == Some(table.id))
+            {
+                seats.retain(|s| Some(s.seat_id) != laptop.interaction_target);
+            }
+        }
         if !r.random_bool(if self.layout == IndoorLayout::Restaurant {
             0.88
         } else {
@@ -197,7 +243,9 @@ impl IndoorManifest {
             if !r.random_bool(served_fraction) {
                 continue;
             }
-            let Some((edge, tangent)) = seat.booth_edge.or_else(|| station(outline, seat.position))
+            let Some((edge, tangent)) = seat
+                .booth_edge
+                .or_else(|| nearest_edge(outline, seat.position))
             else {
                 continue;
             };
@@ -321,24 +369,4 @@ impl IndoorManifest {
             }
         }
     }
-}
-
-/// Closest point and CCW tangent on the admitted top, in the table's own frame.
-fn station(outline: &[Vec2], seat: Vec2) -> Option<(Vec2, Vec2)> {
-    outline
-        .iter()
-        .zip(outline.iter().cycle().skip(1))
-        .filter_map(|(&a, &b)| {
-            let edge = b - a;
-            let squared = edge.length_squared();
-            (squared > 1e-12).then(|| {
-                let point = a + edge * ((seat - a).dot(edge) / squared).clamp(0., 1.);
-                (point, edge)
-            })
-        })
-        .min_by(|(a, _), (b, _)| {
-            a.distance_squared(seat)
-                .total_cmp(&b.distance_squared(seat))
-        })
-        .map(|(point, edge)| (point, edge.normalize()))
 }

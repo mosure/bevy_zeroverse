@@ -156,7 +156,7 @@ impl IndoorManifest {
         }
         let aisle = p.parameters.aisle_metres * 0.5;
         let (lo, hi) = (p.min, p.max);
-        let axis = (lo.x + hi.x) * 0.5;
+        let axis = p.longitudinal_axis();
         let product = r.random();
         let width = r.random_range(1.18..1.66);
         let size = Vec3::new(
@@ -247,12 +247,20 @@ impl IndoorManifest {
             .filter(|o| o.kind == ObjectKind::Chair && o.interaction_target == Some(table.id))
             .map(|o| {
                 (
+                    o.id,
                     (rotation * (o.position - table.position)).xz(),
                     o.yaw - table.yaw,
                 )
             })
             .collect();
-        for (position, yaw) in seats {
+        for (seat, position, yaw) in seats {
+            if self.generator_version
+                >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
+                && r.random_bool((0.08 + 0.18 * clutter) as f64)
+                && self.place_study_laptop(table, seat, table.size.x * table.size.z, r)
+            {
+                continue;
+            }
             let outward = Vec2::new(yaw.sin(), yaw.cos());
             let work = position - outward * r.random_range(0.64..0.78);
             let right = Vec2::new(yaw.cos(), -yaw.sin());

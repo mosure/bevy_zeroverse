@@ -12,14 +12,66 @@ mod tests;
 
 const PERSON_FALLBACK_PROPOSALS: usize = 1536;
 
-/// A primary-room rig must not be required to see a person in a different room.
-/// Shared by ordinary, mixed and recovered proposals before content admission.
+/// Draw the assignment once for the requested rig. Free cameras can seek a
+/// person throughout the permitted space. An all-mounted rig can frame only
+/// occupants of its mounting room.
+pub(super) fn person_slot(scene: &IndoorManifest, count: usize) -> Option<usize> {
+    if count == 0 || scene.humans.is_empty() {
+        return None;
+    }
+    let mut rng = super::super::layout::stream(scene.seed, u64::from_le_bytes(*b"HumanCam"));
+    let mut room = (0..count).filter(|&i| !scene.camera_settings.ceiling_mounted(scene.seed, i));
+    let free = room.clone().count();
+    let primary = scene.camera_settings.primary_room || free == 0;
+    if !scene
+        .humans
+        .iter()
+        .any(|h| !h.neighbor && (!primary || scene.in_primary_room(h.position, 0.)))
+    {
+        return None;
+    }
+    if free == 0 {
+        Some(rng.random_range(0..count))
+    } else {
+        room.nth(rng.random_range(0..free))
+    }
+}
+
 pub(super) fn requires_person(scene: &IndoorManifest, index: usize) -> bool {
+    if scene.generator_version >= 431 {
+        return scene.camera_diagnostics.person_framing_camera == Some(index);
+    }
     index == 0
         && scene.humans.iter().any(|h| {
             !h.neighbor
                 && (!scene.camera_settings.primary_room || scene.in_primary_room(h.position, 0.))
         })
+}
+
+/// Give a constrained peer a reachable anatomical aim. Its original calibration,
+/// requested motion, clearance, overlap and content gates still apply.
+pub(super) fn aim_person(scene: &IndoorManifest, camera: &mut IndoorCamera, rng: &mut impl Rng) {
+    use rand::seq::IteratorRandom;
+    if let Some(h) = scene
+        .humans
+        .iter()
+        .filter(|h| {
+            !h.neighbor
+                && (!scene.camera_settings.primary_room || scene.in_primary_room(h.position, 0.))
+        })
+        .choose(rng)
+    {
+        let aim = h.transform().transform_point(h.joints[2]);
+        if rng.random_bool(0.55) {
+            let angle = rng.random_range(0.0..std::f32::consts::TAU);
+            let xz = aim.xz() + Vec2::from_angle(angle) * rng.random_range(1.65..4.0);
+            let floor = scene.floor_height(xz);
+            let lift = (camera.start.y - scene.floor_height(camera.start.xz()))
+                .clamp(0.78, MAX_EYE_HEIGHT_M);
+            camera.offset_path(Vec3::new(xz.x, floor + lift, xz.y) - camera.start);
+        }
+        camera.aim_at(aim);
+    }
 }
 
 /// Facility equipment is often below eye level. Vary the admitted station and
@@ -193,6 +245,40 @@ impl IndoorManifest {
             let mut kitchen = kitchen::KitchenFraming::for_slot(self, index);
             let mut found = None;
             let mut rejected = [0usize; 5];
+            // Give an opening several consecutive opportunities. Otherwise an
+            // easy along-corridor view usually wins before a doorway view fits.
+            // A short search supplies a single candidate to an outer joint
+            // solver. Its retries must not repeatedly scan every doorway.
+            let frame_adjoining = attempts >= 2048
+                && !require_person
+                && self.generator_version >= super::super::program::LOCAL_ACTIVITY_VERSION
+                && self
+                    .program
+                    .as_ref()
+                    .is_some_and(|plan| plan.zones.len() > 1)
+                && (super::super::layout::stream(
+                    self.seed,
+                    u64::from_le_bytes(*b"BayFrame") ^ index as u64,
+                )
+                .random_bool({
+                    let span = primary_hi - primary_lo;
+                    let aspect = span.max_element() / span.min_element().max(0.1);
+                    (0.55 + 0.10 * (aspect - 1.)).min(0.86) as f64
+                }) || (self.generator_version >= 433
+                    && index == 0
+                    && coverage.only_small_portal_subjects(self)))
+                && coverage.has_portal_subjects(self);
+            let parent = if frame_adjoining
+                && self.generator_version >= 432
+                && !self.cameras.is_empty()
+                && self.camera_settings.multiview.is_none()
+            {
+                Some(
+                    coverage.frustum_at(&self.cameras[rng.random_range(0..self.cameras.len())], 0.),
+                )
+            } else {
+                None
+            };
             for attempt in 0..attempts {
                 self.camera_diagnostics.reference_proposals += 1;
                 // Mounted views are in the primary room. A mixed rig's room
@@ -249,8 +335,51 @@ impl IndoorManifest {
                     p.x = view.eye.x;
                     p.z = view.eye.y;
                 }
+                let try_portal = frame_adjoining
+                    && attempt < 32
+                    && composition.is_none()
+                    && stair_view.is_none()
+                    && court_view.is_none();
+                let portal = if try_portal {
+                    let view = parent
+                        .as_ref()
+                        .filter(|_| attempt < 12)
+                        .and_then(|v| coverage.foreground_framing(self, Some(v), rng))
+                        .or_else(|| {
+                            coverage.portal_framing(self, attempt >= 8 && attempt % 2 == 0, rng)
+                        });
+                    if view.is_none() {
+                        rejected[1] += 1;
+                        continue;
+                    }
+                    view
+                } else {
+                    None
+                };
+                if let Some(view) = portal {
+                    p.x = view.eye.x;
+                    p.z = view.eye.y;
+                }
                 // Propose relative to the actual local floor and slanted roof.
                 // A room-seeded continuous mixture replaces seed%5 height bands.
+                let doorway_person = if require_person
+                    && self.generator_version >= 431
+                    && !self.camera_settings.primary_room
+                    && composition.is_none()
+                    && stair_view.is_none()
+                    && court_view.is_none()
+                    && attempt % 3 != 2
+                {
+                    let h = people[rng.random_range(0..people.len())];
+                    let point = h.transform().transform_point(h.joints[2]);
+                    coverage.person_doorway_eye(self, point, rng).map(|eye| {
+                        p.x = eye.x;
+                        p.z = eye.y;
+                        point
+                    })
+                } else {
+                    None
+                };
                 let mut floor = self.floor_height(p.xz());
                 // A joint rig may need an upper-level corridor. The world-space
                 // 3.25 m cap otherwise excludes every eye position on a mezzanine.
@@ -317,10 +446,18 @@ impl IndoorManifest {
                 let purpose_target = purpose
                     .filter(|p| rng.random_bool(if p.activity.is_exercise() { 0.58 } else { 0.28 }))
                     .map(|program| program_focus(self, program, p, require_person, rng));
-                let target = if let Some(view) = court_view {
+                let target = if let Some(view) = portal {
+                    if !coverage.portal_subject_visible(self, p, view) {
+                        rejected[1] += 1;
+                        continue;
+                    }
+                    view.target
+                } else if let Some(view) = court_view {
                     view.person.map_or(view.target, |subject| {
                         frame_person(p, subject, view.target, frame_scale)
                     })
+                } else if let Some(point) = doorway_person {
+                    point
                 } else if require_person {
                     let human = people[rng.random_range(0..people.len())];
                     let subject = human.transform().transform_point(human.joints[2]);
@@ -378,7 +515,9 @@ impl IndoorManifest {
                 } else {
                     target
                 };
-                let level_pitch = viewpoint.level_pitch(rng);
+                let level_pitch = (portal.is_none() && doorway_person.is_none())
+                    .then(|| viewpoint.level_pitch(rng))
+                    .flatten();
                 let target = level_pitch.map_or(target, |pitch| {
                     super::viewpoint::ViewpointProgram::aim_at_pitch(p, target, pitch)
                 });
@@ -468,18 +607,33 @@ impl IndoorManifest {
                 }
                 self.camera_settings
                     .prepare_motion(self.seed, index, &mut camera, rng);
+                let subject = composition
+                    .as_ref()
+                    .map(|_| kitchen::fixture_label as fn(&str) -> bool);
                 if !self
                     .camera_settings
                     .accepts_motion(self.seed, index, &camera)
-                    || !coverage.clearance.curve_clear(self, &camera)
                 {
                     rejected[3] += 1;
                     continue;
                 }
-                let subject = composition
-                    .as_ref()
-                    .map(|_| kitchen::fixture_label as fn(&str) -> bool);
-                if !coverage.suitable_with_subject(&camera, require_person, subject) {
+                // A required occupant is often behind a jamb or partition. A
+                // failed optical test saves sweeping the lens along the whole path.
+                let screen_person_first = require_person
+                    && self.generator_version >= 432
+                    && !self.camera_settings.primary_room
+                    && attempts < 2048;
+                if screen_person_first && !coverage.suitable_with_subject(&camera, true, subject) {
+                    rejected[4] += 1;
+                    continue;
+                }
+                if !coverage.clearance.curve_clear(self, &camera) {
+                    rejected[3] += 1;
+                    continue;
+                }
+                if !screen_person_first
+                    && !coverage.suitable_with_subject(&camera, require_person, subject)
+                {
                     rejected[4] += 1;
                     continue;
                 }
@@ -494,7 +648,7 @@ impl IndoorManifest {
                 break;
             }
             if found.is_none() && require_person && attempts >= 2048 {
-                found = self.person_camera_fallback(&people, rng, coverage);
+                found = self.person_camera_fallback(index, &people, rng, coverage);
             }
             for (total, n) in self
                 .camera_diagnostics
@@ -525,6 +679,7 @@ impl IndoorManifest {
     /// Every result retains the same complete path and coverage predicates.
     fn person_camera_fallback(
         &self,
+        index: usize,
         people: &[&super::super::humans::IndoorHuman],
         rng: &mut rand_chacha::ChaCha8Rng,
         coverage: &super::coverage::Coverage,
@@ -571,7 +726,7 @@ impl IndoorManifest {
             {
                 continue;
             }
-            let distance = if !self.camera_settings.camera_moves(self.seed, 0)
+            let distance = if !self.camera_settings.camera_moves(self.seed, index)
                 || self.camera_settings.path_length_max == 0.0
             {
                 0.0
@@ -601,8 +756,10 @@ impl IndoorManifest {
                 }),
             };
             self.camera_settings
-                .prepare_motion(self.seed, 0, &mut camera, rng);
-            if !self.camera_settings.accepts_motion(self.seed, 0, &camera)
+                .prepare_motion(self.seed, index, &mut camera, rng);
+            if !self
+                .camera_settings
+                .accepts_motion(self.seed, index, &camera)
                 || !coverage.clearance.curve_clear(self, &camera)
                 || !coverage.suitable(&camera, true)
                 || self.cameras.iter().any(|existing| {
@@ -614,6 +771,6 @@ impl IndoorManifest {
             }
             return Some(camera);
         }
-        self.person_free_space_fallback(people, rng, coverage)
+        self.person_free_space_fallback(index, people, rng, coverage)
     }
 }

@@ -11,18 +11,28 @@ impl IndoorManifest {
         let groups = self.classroom_groups(index, &collection);
         let p = &self.assembly_diagnostics.programs[index];
         let center = (p.min + p.max) * 0.5;
+        let axis = p.longitudinal_axis();
         let (min, max, parameters) = (p.min, p.max, p.parameters.clone());
         let aisle_setback = r.random_range(0.48..0.61);
         let disorder = r.random_range(0.02..0.14);
         let row_pitch = parameters.row_pitch_metres + 1.;
         let seat_pitch = parameters.seat_pitch_metres + 0.60;
         let rows = ((max.y - min.y - 4.0) / row_pitch).floor().clamp(1., 7.) as usize;
-        let cols = (((max.x - min.x) - parameters.aisle_metres - 0.8) / seat_pitch * 0.5)
-            .floor()
-            .max(1.) as usize;
+        let cols = [axis - min.x, max.x - axis].map(|span| {
+            ((span - parameters.aisle_metres * 0.5 - 0.4) / seat_pitch)
+                .floor()
+                .max(1.) as usize
+        });
         self.assembly_diagnostics.programs[index].requested_capacity = groups
             .iter()
-            .map(|&capacity| if capacity == 0 { rows * cols } else { capacity })
+            .enumerate()
+            .map(|(bank, &capacity)| {
+                if capacity == 0 {
+                    rows * cols[bank]
+                } else {
+                    capacity
+                }
+            })
             .sum();
         for row in 0..rows {
             for (bank, side) in [-1., 1.].into_iter().enumerate() {
@@ -31,11 +41,11 @@ impl IndoorManifest {
                 }
                 let cluster_turn = r.random_range(-0.72..0.72) * parameters.collaborative_fraction;
                 let row_shift = r.random_range(-0.18..0.18);
-                for col in 0..cols {
+                for col in 0..cols[bank] {
                     if row + col > 0 && !r.random_bool(parameters.occupancy as f64) {
                         continue;
                     }
-                    let x = center.x
+                    let x = axis
                         + side
                             * (parameters.aisle_metres * 0.5
                                 + aisle_setback

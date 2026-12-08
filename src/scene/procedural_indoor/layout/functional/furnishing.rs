@@ -24,6 +24,7 @@ mod queue;
 mod recovery;
 pub(super) mod rehearsal;
 pub(super) mod retail;
+mod side_room;
 pub(super) mod stair_hall;
 mod table_rows;
 mod teaching;
@@ -42,6 +43,13 @@ struct FloorProposal {
 }
 
 impl IndoorManifest {
+    fn program_finish_lot(&self, index: usize) -> u64 {
+        self.functional_programs()[index]
+            .parameters
+            .finish_lot
+            .unwrap_or_else(|| self.seed.wrapping_add(index as u64))
+    }
+
     /// Admit functional contents through the ordinary exact support/overlap gate.
     /// Loose table belongings also honor the shared per-table selection policy.
     pub(super) fn program_prop(
@@ -74,10 +82,29 @@ impl IndoorManifest {
         }
         o.solid = false;
         o.support = Some(support.id);
-        // A visitor's belongings are independent of the purchased garden set.
-        if support.variant != crate::scene::procedural_indoor::objects::tables::garden::VARIANT
-            || support.kind != ObjectKind::Table
-        {
+        let garden = support.kind == ObjectKind::Table
+            && support.variant == crate::scene::procedural_indoor::objects::tables::garden::VARIANT;
+        let personal = matches!(
+            kind,
+            ObjectKind::Phone
+                | ObjectKind::Laptop
+                | ObjectKind::WaterBottle
+                | ObjectKind::Notebook
+                | ObjectKind::Notepad
+                | ObjectKind::Pencil
+                | ObjectKind::Bag
+        );
+        let visitor_item = personal
+            && matches!(
+                support.kind,
+                ObjectKind::Desk
+                    | ObjectKind::Table
+                    | ObjectKind::CoffeeTable
+                    | ObjectKind::SideTable
+            )
+            && self.generator_version
+                >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION;
+        if !garden && !visitor_item {
             o.finish_seed = support.finish_seed;
         }
         if !self.orient_and_check_prop(&mut o, support, None) {
@@ -159,6 +186,8 @@ impl IndoorManifest {
                     SpaceRole::Demonstration,
                     vec![ObjectKind::ExhibitPlinth, ObjectKind::InformationStand],
                 ),
+                IndoorLayout::Workshop => (SpaceRole::Work, vec![]),
+                IndoorLayout::Lounge => (SpaceRole::Waiting, vec![]),
                 _ => unreachable!("public zone is explicitly typed"),
             };
             let aisle = parameters.aisle_metres * 0.5;
@@ -181,6 +210,7 @@ impl IndoorManifest {
                 )
             });
             let across_x = match zone.activity {
+                IndoorLayout::Workshop | IndoorLayout::Lounge => (max - min).x > (max - min).y,
                 IndoorLayout::RehearsalRoom => rehearsal::across_x(self.seed, min, max),
                 IndoorLayout::LockerRoom => {
                     let size = max - min;
@@ -189,29 +219,47 @@ impl IndoorManifest {
                 _ => false,
             };
             let axis_index = usize::from(across_x);
-            let axis = venue_rng.as_mut().map_or(center.x, |r| {
+            let axis = venue_rng.as_mut().map_or(center[axis_index], |r| {
                 center[axis_index]
                     + (max[axis_index] - min[axis_index]) * r.random_range(-0.115..0.115)
             });
+            let axis = if zone.activity == IndoorLayout::Workshop {
+                super::circulation::stock_aisle(self, zone_index, min, max, axis_index, axis, aisle)
+            } else {
+                axis
+            };
             let cross_aisles =
                 zone.activity.is_retail() || zone.activity == IndoorLayout::Laundromat;
             let axis = if cross_aisles
                 || matches!(
                     zone.activity,
-                    IndoorLayout::RehearsalRoom | IndoorLayout::LockerRoom
+                    IndoorLayout::RehearsalRoom
+                        | IndoorLayout::LockerRoom
+                        | IndoorLayout::Workshop
+                        | IndoorLayout::Lounge
                 ) {
-                frontage::aisle_coordinate(self, min, max, axis_index, axis, aisle)
+                super::circulation::aisle_coordinate(self, min, max, axis_index, axis, aisle)
             } else {
                 axis
             };
-            let spine = if across_x {
+            let side_entry =
+                super::circulation::side_entry(self, zone_index, min, max, &parameters);
+            let spine = if let Some(route) = &side_entry {
+                (route.spine.min, route.spine.max)
+            } else if !venue
+                && !matches!(zone.activity, IndoorLayout::Workshop | IndoorLayout::Lounge)
+            {
+                let spine =
+                    super::circulation::longitudinal_aisle(self, zone_index, min, max, &parameters);
+                (spine.min, spine.max)
+            } else if across_x {
                 (
                     Vec2::new(min.x, axis - aisle),
                     Vec2::new(max.x, axis + aisle),
                 )
             } else {
                 (
-                    Vec2::new(axis - aisle, if venue { min.y } else { min.y + 2.7 }),
+                    Vec2::new(axis - aisle, min.y),
                     Vec2::new(axis + aisle, max.y),
                 )
             };
@@ -220,6 +268,16 @@ impl IndoorManifest {
                 min: spine.0,
                 max: spine.1,
             }];
+            if let Some((cross, approach)) = matches!(
+                zone.activity,
+                IndoorLayout::Gallery | IndoorLayout::Showroom
+            )
+            .then(|| super::circulation::exhibition_cross_aisle(self, zone_index, min, max, aisle))
+            .flatten()
+            {
+                reservations[0] = cross;
+                reservations.push(approach);
+            }
             if let Some(r) = venue_rng
                 .as_mut()
                 .filter(|_| zone.activity == IndoorLayout::Restaurant)
@@ -232,7 +290,7 @@ impl IndoorManifest {
             }
             if let Some(r) = venue_rng.as_mut().filter(|_| cross_aisles) {
                 let mid = min.y + (max.y - min.y) * r.random_range(0.34..0.66);
-                let mid = frontage::aisle_coordinate(self, min, max, 1, mid, aisle);
+                let mid = super::circulation::aisle_coordinate(self, min, max, 1, mid, aisle);
                 reservations.push(Reservation {
                     role: ReservationRole::Circulation,
                     min: Vec2::new(min.x, mid - aisle),
@@ -246,11 +304,19 @@ impl IndoorManifest {
                     max,
                 });
             }
+            if let Some(route) = side_entry {
+                reservations.push(route.turn);
+                reservations.extend(route.arrival);
+                reservations.extend(route.foot);
+            }
             let index = self.assembly_diagnostics.programs.len();
             // Keep the through aisle inside the inscribed floor rectangle. A
             // changing station can also use the wings alongside a chamfer or
             // recess. Each cabinet, seat and working front tests the real slab.
-            let (min, max) = if zone.activity == IndoorLayout::LockerRoom {
+            let (min, max) = if matches!(
+                zone.activity,
+                IndoorLayout::LockerRoom | IndoorLayout::Lounge | IndoorLayout::Workshop
+            ) {
                 (zone.min, zone.max)
             } else {
                 (min, max)
@@ -260,6 +326,10 @@ impl IndoorManifest {
                 activity: zone.activity,
                 role,
                 capacity_unit: match role {
+                    SpaceRole::Work => CapacityUnit::StockStations,
+                    SpaceRole::Waiting if zone.activity == IndoorLayout::Lounge => {
+                        CapacityUnit::SeatingStations
+                    }
                     _ if zone.activity == IndoorLayout::Laundromat => CapacityUnit::LaundryMachines,
                     SpaceRole::Changing => CapacityUnit::LockerBanks,
                     SpaceRole::Transit => CapacityUnit::ElevatorCars,
@@ -424,6 +494,9 @@ impl IndoorManifest {
                 IndoorLayout::Classroom | IndoorLayout::LectureHall => {
                     self.teaching_program(index, &mut r)
                 }
+                IndoorLayout::Workshop | IndoorLayout::Lounge => {
+                    self.furnish_public_side(index, &zone, &mut r)
+                }
                 IndoorLayout::Gallery | IndoorLayout::Showroom => {
                     self.exhibition_program(index, &mut r)
                 }
@@ -575,7 +648,7 @@ impl IndoorManifest {
         // Deterministic local alternatives, all subject to the same floor/portal,
         // physical-occupancy and circulation constraints as the rest of the engine.
         let core_passes = if kind == ObjectKind::Elevator { 2 } else { 1 };
-        let room_lot = self.seed.wrapping_add(index as u64);
+        let room_lot = self.program_finish_lot(index);
         let cycle_stock = (kind == ObjectKind::StationaryBike && self.generator_version >= 349)
             .then(|| {
                 use crate::scene::procedural_indoor::objects::public::cardio;

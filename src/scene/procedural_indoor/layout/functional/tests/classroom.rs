@@ -25,7 +25,7 @@ fn classroom_groups_share_worktops_and_keep_writing_places_out_of_the_aisle() {
                     o.kind == ObjectKind::Desk || (o.kind == ObjectKind::Chair && o.variant == 10)
                 }),
         );
-        let axis = (p.min.x + p.max.x) * 0.5;
+        let aisle = &p.reservations[0];
         for &table in &tables {
             let mate = tables
                 .iter()
@@ -44,10 +44,7 @@ fn classroom_groups_share_worktops_and_keep_writing_places_out_of_the_aisle() {
             }
             for &o in chairs.iter().chain([&table]) {
                 let (a, b) = o.bounds();
-                assert!(
-                    b.x <= axis - p.parameters.aisle_metres * 0.5
-                        || a.x >= axis + p.parameters.aisle_metres * 0.5
-                );
+                assert!(b.x <= aisle.min.x || a.x >= aisle.max.x);
                 assert!(a.z >= p.min.y + 2.64);
             }
             for chair in chairs {
@@ -56,17 +53,40 @@ fn classroom_groups_share_worktops_and_keep_writing_places_out_of_the_aisle() {
                 assert!(direction.dot(forward) > 0.75);
             }
             for piece in scene.objects.iter().filter(|o| o.support == Some(table.id)) {
-                assert!(matches!(
-                    piece.kind,
-                    ObjectKind::Notebook
-                        | ObjectKind::Notepad
-                        | ObjectKind::Pencil
-                        | ObjectKind::Phone
-                        | ObjectKind::WaterBottle
-                ));
-                assert!(p.members.contains(&piece.id));
+                // A student's computer can have a routed power lead. It belongs
+                // to the device and the wire may leave the top on the way to power.
+                if piece.kind == ObjectKind::Cable {
+                    assert_eq!(
+                        scene.objects[piece.interaction_target.unwrap()].kind,
+                        ObjectKind::Laptop
+                    );
+                    assert!(scene.prop_clear(piece, table, 0.));
+                    continue;
+                }
                 assert!(scene.prop_clear(piece, table, 0.));
                 assert!((piece.position.y - table.position.y - table.size.y).abs() < 0.004);
+                if piece.kind == ObjectKind::TableMicrophoneArray {
+                    assert!(scene.clutter.active(table.seed));
+                    continue;
+                }
+                assert!(
+                    matches!(
+                        piece.kind,
+                        ObjectKind::Notebook
+                            | ObjectKind::Notepad
+                            | ObjectKind::Pencil
+                            | ObjectKind::Phone
+                            | ObjectKind::WaterBottle
+                            | ObjectKind::Laptop
+                    ),
+                    "unexpected student desk item {:?} in seed {seed}",
+                    piece.kind
+                );
+                assert!(p.members.contains(&piece.id));
+                assert!(
+                    piece.finish_seed.is_none(),
+                    "student belongings inherited furniture stock"
+                );
                 props += 1;
             }
         }

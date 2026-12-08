@@ -1,6 +1,7 @@
 //! Capacity-aware spatial programs. These are not aliases for the office activity
 //! mixture. Geometry, reserved routes, support levels and receipts share one plan.
 mod architecture;
+mod circulation;
 mod furnishing;
 mod seating;
 mod services;
@@ -77,6 +78,9 @@ pub struct ServiceConnection {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProgramParameters {
+    /// Shared stock for this furnished zone. Older assemblies stored only the realized object finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_lot: Option<u64>,
     #[serde(default)]
     pub lecture_seating: LectureSeating,
     #[serde(default)]
@@ -96,6 +100,7 @@ impl ProgramParameters {
     pub fn sample(seed: u64, zone: usize, density: f32) -> Self {
         let mut r = stream(seed, 8230 + zone as u64);
         Self {
+            finish_lot: Some(stream(seed, u64::from_le_bytes(*b"ZoneLots") ^ zone as u64).random()),
             lecture_seating: LectureSeating::sample(seed, zone),
             table_rows: TableRowSeating::sample(seed, zone),
             aisle_metres: r.random_range(1.10..1.50),
@@ -160,6 +165,8 @@ pub enum CapacityUnit {
     PlayingCourts,
     /// One independently installed cabinet. Stacked dryers have two drum pockets.
     LaundryMachines,
+    /// A packing bench or an accessible stock unit in a service room.
+    StockStations,
     /// Installed, usable banks. Each bank can contain multiple individual compartments.
     LockerBanks,
 }
@@ -183,6 +190,11 @@ fn class_stations_face(
 }
 
 impl ProgramAssembly {
+    fn longitudinal_axis(&self) -> f32 {
+        let aisle = &self.reservations[0];
+        (aisle.min.x + aisle.max.x) * 0.5
+    }
+
     /// The accepted instructor bike at the focus of an instructor-led class.
     /// Its local +Z faces the participants. Capacity includes this station.
     pub fn cycling_instructor<'a>(&self, objects: &'a [IndoorObject]) -> Option<&'a IndoorObject> {
@@ -221,6 +233,10 @@ impl ProgramAssembly {
 
     fn counts_toward_capacity(&self, object: &IndoorObject) -> bool {
         match self.capacity_unit {
+            CapacityUnit::StockStations => matches!(
+                object.kind,
+                ObjectKind::Workbench | ObjectKind::StorageBox | ObjectKind::Locker
+            ),
             CapacityUnit::LockerBanks => object.kind == ObjectKind::Locker,
             CapacityUnit::LaundryMachines => matches!(
                 object.kind,
@@ -309,9 +325,20 @@ pub struct SupportRegion {
 }
 fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
     use super::super::envelope::polygon;
-    const MARGIN: f32 = 0.35;
-    let lo = zone.min + Vec2::splat(0.55);
-    let hi = zone.max - Vec2::splat(0.55);
+    // Staff shelving and packing benches use the perimeter of a back room.
+    // Every actual piece still checks the finished shell and operating clearance.
+    let (inset, margin) = if zone.activity == IndoorLayout::Workshop
+        && scene
+            .program
+            .as_ref()
+            .is_some_and(|p| p.has_public_side_room())
+    {
+        (0.25, 0.20)
+    } else {
+        (0.55, 0.35)
+    };
+    let lo = zone.min + Vec2::splat(inset);
+    let hi = zone.max - Vec2::splat(inset);
     let Some(e) = &scene.envelope else {
         return (lo, hi);
     };
@@ -330,7 +357,7 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
             }
             // This corner is shared by every upper-right candidate. If it is
             // outside the clearance envelope, none of those boxes can fit.
-            if !polygon::contains(&e.footprint, min, MARGIN) {
+            if !polygon::contains(&e.footprint, min, margin) {
                 continue;
             }
             for c in 0..5 {
@@ -341,7 +368,7 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
                     if best.as_ref().is_some_and(|(score, _, _)| *score >= area) {
                         break;
                     }
-                    if polygon::box_from_inside_corner(&e.footprint, min, max, MARGIN) {
+                    if polygon::box_from_inside_corner(&e.footprint, min, max, margin) {
                         if min == lo && max == hi {
                             return (min, max);
                         }

@@ -814,3 +814,34 @@ fn adjoining_shell_rays_match_clear_floor_rear_walls_and_roof() {
         }
     }
 }
+
+#[test]
+fn raised_offices_include_intermediate_heights_and_partitioned_lofts_with_clear_stairs() {
+    let mut heights = [0; 3];
+    let mut tall = [0; 2];
+    let mut split_decks = 0;
+    for seed in 0..128 {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::OpenOffice, 0.65, 0, 0.)
+                .unwrap();
+        let h = scene.room_size.y;
+        heights[usize::from(h > 4.8) + usize::from(h > 5.8)] += 1;
+        if h <= 5.8 {
+            continue;
+        }
+        let split = scene.program.as_ref().unwrap().zones.len() > 1;
+        tall[usize::from(split)] += 1;
+        let envelope = scene.envelope.as_ref().unwrap();
+        if let Some(m) = &envelope.mezzanine {
+            m.validate(envelope, scene.room_size).unwrap();
+            assert!(envelope.ground_feature_clear(&scene, m.stair_min, m.stair_max, 0.25));
+            assert!(envelope.ground_feature_clear(&scene, m.deck.min, m.deck.max, 0.30));
+            split_decks += usize::from(split);
+        }
+    }
+    assert!(heights.into_iter().all(|n| n > 1), "{heights:?}");
+    assert!(
+        tall.into_iter().all(|n| n > 1) && split_decks > 0,
+        "{tall:?} {split_decks}"
+    );
+}

@@ -637,6 +637,7 @@ impl PreparedIndoor {
         }
         self.material_set.spawn_reflections(parent, commands);
         let mut annotation_order = 0u64;
+        let region = self.manifest.reconstruction_region();
         for group in self.groups.drain(..) {
             let mut root = commands.spawn((
                 Name::new(group.name),
@@ -660,7 +661,7 @@ impl PreparedIndoor {
                 }) {
                     root.insert(lift);
                 }
-                if object.neighbor || !self.manifest.in_primary_room(object.position, 0.0) {
+                if object.neighbor || !region.contains_projection(object.position.xz(), 0.0) {
                     root.insert(OvoxelExcluded);
                 }
                 root.insert((
@@ -678,7 +679,7 @@ impl PreparedIndoor {
                     .iter()
                     .find(|person| person.id == id)
                     .expect("prepared human instance belongs to manifest");
-                if person.neighbor || !self.manifest.in_primary_room(person.position, 0.0) {
+                if person.neighbor || !region.contains_projection(person.position.xz(), 0.0) {
                     root.insert(OvoxelExcluded);
                 }
                 if let Some(actor) = self.participants.remove(&id) {

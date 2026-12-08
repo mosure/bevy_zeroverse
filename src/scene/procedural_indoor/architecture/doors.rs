@@ -335,25 +335,37 @@ impl DoorInstallation {
     /// Conservative static collision volumes, split along the leaf to avoid one
     /// huge diagonal AABB blocking an otherwise usable passage. No mesh build.
     pub fn obstacles(&self) -> Vec<(Vec3, Vec3)> {
+        self.obstacles_with_lining(true)
+    }
+
+    pub(crate) fn obstacles_for(&self, generator_version: u32) -> Vec<(Vec3, Vec3)> {
+        // The 0.76 archives used leaf, track and rotor reserves. Separate jamb
+        // and head reserves were introduced after its last generator (327).
+        self.obstacles_with_lining(generator_version > 327)
+    }
+
+    fn obstacles_with_lining(&self, include_lining: bool) -> Vec<(Vec3, Vec3)> {
         let mut result = Vec::with_capacity(20);
         let tf = self.transform();
-        let frame_axes = Mat3::from_quat(tf.rotation).abs();
-        let stop = self
-            .program
-            .swing_hanging
-            .map_or(0., |h| h.stop_projection_m);
-        result.extend(self.frame_members().map(|(center, size, _)| {
-            // Enclose the fixed lining and its stop on the opening side. Keep
-            // each jamb separate so an open door retains its clear passage.
-            let inward = if center.x == 0. {
-                Vec3::NEG_Y
-            } else {
-                -center.x.signum() * Vec3::X
-            };
-            let center = tf.transform_point(center + inward * (stop * 0.5));
-            let extent = frame_axes * ((size + inward.abs() * stop) * 0.5);
-            (center - extent, center + extent)
-        }));
+        if include_lining {
+            let frame_axes = Mat3::from_quat(tf.rotation).abs();
+            let stop = self
+                .program
+                .swing_hanging
+                .map_or(0., |h| h.stop_projection_m);
+            result.extend(self.frame_members().map(|(center, size, _)| {
+                // Enclose the fixed lining and its stop on the opening side. Keep
+                // each jamb separate so an open door retains its clear passage.
+                let inward = if center.x == 0. {
+                    Vec3::NEG_Y
+                } else {
+                    -center.x.signum() * Vec3::X
+                };
+                let center = tf.transform_point(center + inward * (stop * 0.5));
+                let extent = frame_axes * ((size + inward.abs() * stop) * 0.5);
+                (center - extent, center + extent)
+            }));
+        }
         for leaf in self.leaves() {
             let section = Vec3::new(leaf.size.x / 4., leaf.size.y, leaf.size.z);
             let extent = Mat3::from_quat(leaf.transform.rotation).abs()
@@ -689,6 +701,7 @@ pub(crate) fn sample_partitions(scene: &mut IndoorManifest) {
         return;
     };
     let teaching_divider = program.has_teaching_suite_divider(scene.layout);
+    let paired_entrances = program.two_door_divider();
     for (i, p) in program.partitions.iter_mut().enumerate() {
         if p.access != super::super::program::PartitionAccess::Doorway {
             continue;
@@ -698,7 +711,12 @@ pub(crate) fn sample_partitions(scene: &mut IndoorManifest) {
             == crate::scene::procedural_indoor::layout::IndoorLayout::Hallway)
             .then(|| super::super::program::hallway::front_normal(&program.zones[0], p))
             .flatten();
-        if p.arch_rise > 0. || (r.random_bool(0.12) && hall_normal.is_none() && !teaching_divider) {
+        if p.arch_rise > 0.
+            || (r.random_bool(0.12)
+                && hall_normal.is_none()
+                && !teaching_divider
+                && !paired_entrances)
+        {
             continue;
         }
         let available = [

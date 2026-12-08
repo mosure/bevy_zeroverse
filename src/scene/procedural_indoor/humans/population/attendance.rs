@@ -43,8 +43,22 @@ impl RoomAttendance {
     }
 }
 
+fn browsing(layout: IndoorLayout) -> bool {
+    layout.is_retail() || matches!(layout, IndoorLayout::Gallery | IndoorLayout::Showroom)
+}
+
+pub(super) fn has_browsing_floor(scene: &IndoorManifest) -> bool {
+    scene.generator_version >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
+        && (browsing(scene.layout)
+            || scene.layout == IndoorLayout::PublicSuite
+                && scene
+                    .functional_programs()
+                    .iter()
+                    .any(|p| browsing(p.activity)))
+}
+
 pub(super) fn gathering(scene: &IndoorManifest) -> bool {
-    fn hosts(layout: IndoorLayout) -> bool {
+    let hosts = |layout| {
         matches!(
             layout,
             IndoorLayout::Conference
@@ -57,8 +71,10 @@ pub(super) fn gathering(scene: &IndoorManifest) -> bool {
                 | IndoorLayout::Cafeteria
                 | IndoorLayout::Cafe
                 | IndoorLayout::Restaurant
-        )
-    }
+        ) || (scene.generator_version
+            >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
+            && browsing(layout))
+    };
     scene.generator_version >= VERSION
         && (hosts(scene.layout)
             || scene.layout == IndoorLayout::PublicSuite
@@ -129,7 +145,7 @@ pub(super) fn pull_back_chair(
             return None;
         }
         if o.interaction_target == Some(id) {
-            if !scene.valid_place_setting(o, &chair) {
+            if !scene.chair_item_in_reach(o, &chair) {
                 return None;
             }
             settings.push(o.id);
@@ -137,13 +153,33 @@ pub(super) fn pull_back_chair(
     }
     let mut fit_rng = stream(chair.seed, u64::from_le_bytes(*b"SeatBack"));
     let pitch = fit_rng.random_range(0.09..0.125);
-    for step in 1..=3 {
+    let desk_row = scene.layout == IndoorLayout::LectureHall
+        && table.kind == ObjectKind::Desk
+        && scene.generator_version
+            >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION;
+    let sideways = desk_row.then(|| {
+        let right = chair.transform().rotation * Vec3::X;
+        right
+            * if fit_rng.random_bool(0.5) {
+                pitch
+            } else {
+                -pitch
+            }
+    });
+    // A desk leg or a neighboring elbow can be beside the user's midline.
+    // A loose chair can move across its own station without backing into the aisle.
+    let offsets = (1..=3).map(|step| away * (pitch * step as f32)).chain(
+        sideways
+            .into_iter()
+            .flat_map(|side| [away * (pitch * 0.5) + side, away * (pitch * 0.5) - side]),
+    );
+    for offset in offsets {
         let mut moved = chair.clone();
-        moved.position += away * (pitch * step as f32);
+        moved.position += offset;
         if !scene.placement_clear_with_structure(&moved, 0.014, false, &room.columns)
             || settings
                 .iter()
-                .any(|&i| !scene.valid_place_setting(&scene.objects[i], &moved))
+                .any(|&i| !scene.chair_item_in_reach(&scene.objects[i], &moved))
         {
             continue;
         }
@@ -185,7 +221,7 @@ fn standing_positions(
         scene.layout,
         IndoorLayout::Cafeteria | IndoorLayout::Cafe | IndoorLayout::Restaurant
     );
-    let pitch = if dining {
+    let pitch = if dining || has_browsing_floor(scene) {
         rng.random_range(2.5..3.6)
     } else {
         rng.random_range(3.5..5.0)

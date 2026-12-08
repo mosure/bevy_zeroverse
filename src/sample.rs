@@ -146,8 +146,7 @@ pub struct Sample {
 
     pub view_dim: u32,
 
-    /// World-space min/max reconstruction bounds. Indoor scenes use the primary
-    /// room's O-voxel region, including its enclosing structural shell.
+    /// World-space reconstruction bounds for the selected region and enclosing shell.
     pub aabb: [[f32; 3]; 2],
 
     pub object_obbs: Vec<ObjectObbSample>,
@@ -1404,8 +1403,13 @@ pub fn sample_stream(
     };
 
     let ovoxel_metadata = ovoxel.as_ref().map(|volume| serde_json::json!({
-        "scope": "primary camera room plus 0.20m enclosing architecture shell; objects/static people selected by unpadded room membership; neighboring/outdoor geometry excluded",
-        "local_region": indoor.as_ref().map(|s| crate::ovoxel::OvoxelRegion::primary_room(s)),
+        "scope": if indoor.as_ref().is_some_and(|s| s.camera_settings.reconstruction_scope == crate::scene::procedural_indoor::program::region::ReconstructionScope::MainEnvelope) {
+            "main indoor envelope including enclosing wall and slab thickness; objects/static people selected by unpadded envelope membership; neighboring/outdoor geometry excluded"
+        } else {
+            "primary camera room plus 0.20m enclosing architecture shell; objects/static people selected by unpadded room membership; neighboring/outdoor geometry excluded"
+        },
+        "reconstruction_scope": indoor.as_ref().map(|s| s.camera_settings.reconstruction_scope),
+        "local_region": indoor.as_ref().map(|s| crate::ovoxel::OvoxelRegion::for_capture(s)),
         "world_aabb": volume.aabb,
         "wait_updates": state.ovoxel_wait_frames,
         "completed_capture_requests": capture.completed_requests,
@@ -1464,6 +1468,7 @@ pub fn sample_stream(
         },
         sampling: (ssaa_factor > 1).then_some(crate::render::ssaa::CaptureSampling { schema_version: 1, ssaa_factor }),
         indoor_render_metadata: (args.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor).then(|| serde_json::json!({
+            "reconstruction_scope": indoor.as_ref().map(|s| s.camera_settings.reconstruction_scope),
             "ssaa": {"configured_factor": args.ssaa_factor, "linear_factor": ssaa_factor, "rgb_filter": "linear_light_box_after_tonemapping", "annotation_filter": "final_pixel_center"},
             "rgb_gizmos": (crate::render::sensor::captures_rgb(&args) && args.rgb_gizmos.enabled()).then_some(args.rgb_gizmos),
             "camera_sensor": indoor.as_ref().filter(|_| crate::render::sensor::captures_rgb(&args))
@@ -1474,7 +1479,7 @@ pub fn sample_stream(
             "camera_qualification": indoor.as_ref().map(|scene| qualification::metadata(scene, &views, camera_count, buffered_sample.aabb)),
             "functional_programs": indoor.as_ref().map(|s| s.functional_programs()),
             "support_regions": indoor.as_ref().filter(|s|s.layout.is_public()||s.layout.is_kitchen()).map(|s| crate::scene::procedural_indoor::layout::functional::support_regions(s)),
-            "region_topology": indoor.as_ref().filter(|s|s.layout.is_public()).map(|s| s.room_topology()),
+            "region_topology": indoor.as_ref().filter(|s| s.program.is_some()).map(|s| s.room_topology()),
             "quality": args.indoor_quality,
             "material_synthesis": {"gpu_requested": args.indoor_gpu_materials, "gpu": capture_status.material_bake.as_deref(), "policy": "qualified GPU programs; original CPU recipes for other programs or unsupported devices"},
             "exposure": {"ev100": indoor.as_ref().map(|s| s.ev100()), "auto_sdr_highlight_gamma": indoor.as_ref().map(|s| if args.tonemapping == crate::render::color::RgbTonemapping::Auto && !args.hdr {s.daylight_highlight_gamma(args.indoor_quality)} else {1.}), "scope": "all capture cameras; RGB only; geometry annotations unchanged"},

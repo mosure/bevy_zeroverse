@@ -276,11 +276,27 @@ travel more than 1 cm from start to end. `room_peer_reference_target_angle_degre
 measures the angle from each room peer's starting optical axis to the room
 anchor's look target when the anchor uses a look-at pose.
 
-Camera zero has a deliberate role in the reference graph and preferentially
-frames an eligible person when one is present. Camera IDs therefore carry
-information about how the rig was built. A training client can rotate context
-and target assignments across logical IDs and use the captured directed
-co-visibility graph to determine how much support each target actually has.
+Camera zero anchors a reference graph. From generator 431 onward, a separate
+room-seeded draw selects a preferred logical camera when a person is eligible.
+A mixed mounted/walkthrough rig chooses among its room cameras. If the only
+eligible people are in adjoining bays, an exact connected rig can use another
+room camera that frames a person and preserves the requested graph. For mixed
+rigs of 4–24 cameras, an additional free camera can share a clear view of the
+occupant. The sampler checks the person's visibility through the doorway,
+path clearance, calibrated overlap and rig spacing before accepting a change.
+A fully mounted rig chooses among its mounts when the mounting room has an
+occupant. The manifest records the assignment in
+`camera_diagnostics.person_framing_camera`. Camera order, lens assignments and
+per-timestep RGB artifact masks retain their logical indices. For a particular
+context/target split, use the captured co-visibility mask to measure the
+support each target received at that exposure.
+
+In a subdivided room, a room camera can frame furnishings through a real
+opening. The proposal checks the first obstacle up to the furnishing. Camera
+admission still checks collision clearance and calibrated overlap along the
+trajectory. Set `indoor_camera.reconstruction_scope` to `"main_envelope"` to
+include the adjoining interior zones in normalized position and voxel targets.
+The default is `"primary_room"`. [Indoor position and voxel bounds](ovoxel_indoor.md)
 
 Expand **Advanced multi-view constraints** to edit individual fields. Editing any
 one switches to **Custom** mode; moving the baseline slider replaces all seven
@@ -458,6 +474,13 @@ schema version 1. Pixel coordinates increase right/down, with the top-left pixel
 center at **(0.5, 0.5)**. `world_from_view` retains its column-major Bevy axes
 (right/up, forward −Z) and metres. For axial depth `d = −view.z`, projection is
 `u = fx*x/d − skew*y/d + cx`, `v = −fy*y/d + cy`.
+
+Indoor captures with a construction program export its floor-plan graph in
+`indoor_render_metadata.region_topology`. Region triangles use room-local X/Z
+metres. Portal and open-connection endpoints reference those regions. The
+manifest records floor elevations and mezzanines, and `world_from_scene` maps
+room coordinates into the capture frame. Older archives can omit the graph or
+store a null value.
 
 Rust FS/chunk exports and the Python dataloader preserve `intrinsics[...,3,3]`,
 `image_size[...,2]` and the shared UTF-8 JSON `camera_calibration` tensor. The

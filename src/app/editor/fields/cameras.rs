@@ -83,7 +83,8 @@ pub(super) fn append(state: &EditorState, page: Page, v: &mut Vec<Item>) {
             num("/indoor_camera/path_length_min","Minimum travel (m)",0.,20.,0.05,"Minimum path length for moving cameras. Use Moving cameras = 0% to freeze poses without losing travel settings."),
             num("/indoor_camera/path_length_max","Maximum travel (m)",0.,30.,0.05,"Swept collision checks always apply."),
             num("/indoor_camera/long_path_fraction","Long-route probability",0.,1.,0.01,"Fraction of proposals that explore farther through the room."),
-            toggle("/indoor_camera/primary_room","Stay in primary room","Bounds capture trajectories to the reconstruction target."),
+            choices("/indoor_camera/reconstruction_scope","Reconstruction bounds",&[("Primary room","primary_room"),("Main envelope","main_envelope")],"Use the primary room or all interior program zones for position and voxel targets."),
+            toggle("/indoor_camera/primary_room","Stay in primary room","Bounds camera trajectories to the selected room."),
             toggle("@handheld","Independent handheld increments","Translation and yaw/pitch/roll sampled independently from the shared look target."),
             text("/indoor_camera/duration_seconds","Room trajectory duration (seconds)","Duration of one full camera and world-motion trajectory. Fast human motion fits this duration by default. Leave empty for normalized time."),
         ]);

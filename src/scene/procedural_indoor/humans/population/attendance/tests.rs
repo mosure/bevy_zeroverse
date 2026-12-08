@@ -211,14 +211,15 @@ fn full_audience_survives_color_semantic_and_pose_capture() {
     };
     let _lock = SAMPLER.lock().unwrap();
     let layout = IndoorLayout::LectureHall;
-    // This ordinary seed fills all 19 offered seats at the default density.
-    let seed = 22;
+    // This lecture hall has seats in both the main hall and the adjoining room.
+    // Request full attendance explicitly so the fixture exercises every seat.
+    let seed = 86;
     let modes = vec![RenderMode::Color, RenderMode::Semantic];
     let (mut app, room) = load(BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
         indoor_layout: layout,
         indoor_seed: Some(seed),
-        indoor_human_density: 0.25,
+        indoor_human_density: 1.,
         num_cameras: 1,
         width: 640.,
         height: 384.,
@@ -242,7 +243,11 @@ fn full_audience_survives_color_semantic_and_pose_capture() {
         .iter()
         .filter(|h| !h.neighbor && h.pose.seated())
         .collect();
-    assert!(audience.len() > 16);
+    assert!(
+        audience.len() > 16,
+        "{} people seated in the hall",
+        audience.len()
+    );
     assert_eq!(
         room.humans.iter().filter(|h| h.pose.seated()).count(),
         room.attendance.unwrap().seated_positions
@@ -292,4 +297,33 @@ fn full_audience_survives_color_semantic_and_pose_capture() {
         "seed {seed}: {in_view} in view, {pixels} person pixels"
     );
     eprintln!("Lecture hall {seed}, {} seated in the main hall, {} annotated people, {in_view} in frustum, {pixels} person pixels", audience.len(), expected.len());
+}
+#[test]
+fn browsing_rooms_admit_both_quiet_and_busy_floor_use() {
+    for layout in [
+        IndoorLayout::Gallery,
+        IndoorLayout::Showroom,
+        IndoorLayout::GroceryStore,
+        IndoorLayout::ClothingStore,
+    ] {
+        let (mut quiet, mut busy) = (false, false);
+        for seed in 0..28 {
+            let scene = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.25).unwrap();
+            crate::scene::procedural_indoor::validation::validate_layout(&scene).unwrap();
+            let demand = scene.attendance.unwrap();
+            let standing: Vec<_> = scene
+                .humans
+                .iter()
+                .filter(|h| !h.neighbor && h.chair.is_none())
+                .collect();
+            assert!(standing.len() <= demand.requested_standing);
+            for h in &standing {
+                let (lo, hi) = h.bounds();
+                assert!(standing_access(&scene, lo, hi));
+            }
+            quiet |= standing.is_empty();
+            busy |= standing.len() >= 3;
+        }
+        assert!(quiet && busy, "{layout:?} quiet={quiet} busy={busy}");
+    }
 }

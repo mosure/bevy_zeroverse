@@ -55,6 +55,9 @@ pub struct CameraSettings {
     pub overlap_mixture: Option<mixture::OverlapMixture>,
     /// Keep every capture in the recorded primary reconstruction room, including its full path.
     pub primary_room: bool,
+    /// Spatial bounds for position normalization and O-voxels, independent of the camera path.
+    #[serde(skip_serializing_if = "super::program::region::ReconstructionScope::is_primary")]
+    pub reconstruction_scope: super::program::region::ReconstructionScope,
     /// Probability that each camera moves through time. Zero fixes every pose;
     /// intrinsics are fixed for every camera regardless of this setting.
     pub motion_fraction: f32,
@@ -81,6 +84,7 @@ impl Default for CameraSettings {
             handheld: None,
             overlap_mixture: None,
             primary_room: true,
+            reconstruction_scope: default(),
             motion_fraction: 1.0,
             roll: RollDistribution::default(),
             path_length_min: 0.03,
@@ -107,6 +111,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
         handheld: Option<handheld::HandheldSettings>,
         overlap_mixture: Option<mixture::OverlapMixture>,
         primary_room: bool,
+        reconstruction_scope: super::program::region::ReconstructionScope,
         motion_fraction: f32,
         roll: RollDistribution,
         path_length_min: f32,
@@ -129,6 +134,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
                 handheld: None,
                 overlap_mixture: None,
                 primary_room: independent.primary_room,
+                reconstruction_scope: independent.reconstruction_scope,
                 motion_fraction: independent.motion_fraction,
                 roll: RollDistribution::level(),
                 path_length_min: independent.path_length_min,
@@ -149,6 +155,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
         handheld: archived.handheld,
         overlap_mixture: archived.overlap_mixture,
         primary_room: archived.primary_room,
+        reconstruction_scope: archived.reconstruction_scope,
         motion_fraction: archived.motion_fraction,
         roll: archived.roll,
         path_length_min: archived.path_length_min,
@@ -264,6 +271,25 @@ pub struct CameraMotion {
     pub route: Vec<Vec3>,
 }
 impl IndoorCamera {
+    /// Move the camera path while retaining the proposed world-space look targets.
+    fn offset_path(&mut self, delta: Vec3) {
+        self.start += delta;
+        self.end += delta;
+        if let Some(motion) = &mut self.motion {
+            for p in motion.control.iter_mut().chain(&mut motion.route) {
+                *p += delta;
+            }
+        }
+    }
+
+    fn aim_at(&mut self, point: Vec3) {
+        let delta = point - self.target;
+        self.target = point;
+        if let Some(motion) = &mut self.motion {
+            motion.target_end += delta;
+        }
+    }
+
     pub fn aspect(&self, fallback: f32) -> f32 {
         self.output_extent.map_or(fallback, |e| e.aspect())
     }

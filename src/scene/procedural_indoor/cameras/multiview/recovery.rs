@@ -109,28 +109,39 @@ fn alternate_reference(
     coverage: &Coverage,
     retain_source_frame: bool,
 ) -> (Option<IndoorCamera>, usize) {
-    let Some(human) = scene
-        .humans
-        .iter()
-        .filter(|h| {
-            !h.neighbor
-                && (!scene.camera_settings.primary_room || scene.in_primary_room(h.position, 0.))
-        })
-        .min_by(|a, b| {
-            a.transform()
-                .transform_point(a.joints[2])
-                .distance_squared(source.target)
-                .total_cmp(
-                    &b.transform()
-                        .transform_point(b.joints[2])
-                        .distance_squared(source.target),
-                )
-        })
-    else {
+    let person_anchor =
+        scene.generator_version < 431 || scene.camera_diagnostics.person_framing_camera == Some(0);
+    let (head, body_delta) = if person_anchor {
+        let Some(human) = scene
+            .humans
+            .iter()
+            .filter(|h| {
+                !h.neighbor
+                    && (!scene.camera_settings.primary_room
+                        || scene.in_primary_room(h.position, 0.))
+            })
+            .min_by(|a, b| {
+                a.transform()
+                    .transform_point(a.joints[2])
+                    .distance_squared(source.target)
+                    .total_cmp(
+                        &b.transform()
+                            .transform_point(b.joints[2])
+                            .distance_squared(source.target),
+                    )
+            })
+        else {
+            return (None, 0);
+        };
+        (
+            human.transform().transform_point(human.joints[4]),
+            human.transform().transform_point(human.joints[2]) - source.start,
+        )
+    } else if scene.camera_diagnostics.person_framing_camera.is_some() {
+        (source.target, source.target - source.start)
+    } else {
         return (None, 0);
     };
-    let head = human.transform().transform_point(human.joints[4]);
-    let body_delta = human.transform().transform_point(human.joints[2]) - source.start;
     let body_forward = if body_delta.x.abs() > body_delta.z.abs() {
         Vec3::X * body_delta.x.signum()
     } else {
@@ -224,7 +235,7 @@ fn alternate_reference(
                 .view_clear(scene, camera.start, camera.target)
             || !scene.camera_settings.accepts_motion(scene.seed, 0, &camera)
             || !coverage.clearance.curve_clear(scene, &camera)
-            || !coverage.suitable(&camera, true)
+            || !coverage.suitable(&camera, person_anchor)
         {
             continue;
         }
@@ -248,7 +259,7 @@ pub(super) fn complete(
         .overlap_mixture
         .as_ref()
         .map_or_else(Vec::new, |m| m.targets(scene.seed, count));
-    let placement_order = super::super::mixture::placement_order(&targets, count);
+    let placement_order = super::placement_order(scene, &targets, count, policy.graph);
     let (lo, hi) = if scene.camera_settings.primary_room {
         scene.primary_room_bounds()
     } else {
@@ -720,6 +731,11 @@ pub(super) fn complete(
                             motion.target_end += delta;
                         }
                     }
+                    let require_person =
+                        super::super::sampling::requires_person(scene, camera_index);
+                    if require_person && !saved && rng.random_bool(0.75) {
+                        super::super::sampling::aim_person(scene, &mut camera, rng);
+                    }
                     if !targets.is_empty()
                         || !saved
                         || !scene.camera_settings.camera_moves(scene.seed, camera_index)
@@ -762,7 +778,7 @@ pub(super) fn complete(
                         Some(2)
                     } else if !coverage.clearance.curve_clear(scene, &camera) {
                         Some(3)
-                    } else if !coverage.suitable(&camera, false) {
+                    } else if !coverage.suitable(&camera, require_person) {
                         Some(4)
                     } else if !(if policy.graph == OverlapGraph::Connected {
                         connected::candidate_links(scene, coverage, &camera, policy)

@@ -72,10 +72,23 @@ fn reference_content_eligibility_is_restricted_to_the_requested_room() {
     for human in &mut scene.humans {
         human.position = outside;
     }
-    assert!(!super::super::sampling::requires_person(&scene, 0));
+    assert_eq!(super::super::sampling::person_slot(&scene, 4), None);
     scene.camera_settings.primary_room = false;
-    assert!(super::super::sampling::requires_person(&scene, 0));
-    assert!(!super::super::sampling::requires_person(&scene, 1));
+    assert_eq!(super::super::sampling::person_slot(&scene, 1), Some(0));
+    let mut slots = [0; 4];
+    for seed in 0..128 {
+        scene.seed = seed;
+        let slot = super::super::sampling::person_slot(&scene, 4).unwrap();
+        slots[slot] += 1;
+        scene.camera_diagnostics.person_framing_camera = Some(slot);
+        for i in 0..4 {
+            assert_eq!(
+                super::super::sampling::requires_person(&scene, i),
+                i == slot
+            );
+        }
+    }
+    assert!(slots.into_iter().all(|n| (13..=52).contains(&n)));
     scene.camera_settings.primary_room = true;
     let p = lo.lerp(hi, 0.5);
     let floor = scene.floor_height(p);
@@ -85,7 +98,7 @@ fn reference_content_eligibility_is_restricted_to_the_requested_room() {
         .find(|h| !h.neighbor)
         .unwrap()
         .position = Vec3::new(p.x, floor, p.y);
-    assert!(super::super::sampling::requires_person(&scene, 0));
+    assert_eq!(super::super::sampling::person_slot(&scene, 1), Some(0));
 }
 
 #[test]

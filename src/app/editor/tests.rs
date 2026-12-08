@@ -610,7 +610,7 @@ fn share_query_roundtrips_nested_policies_seed_and_view_state() {
         camera_grid: false,
         room_schematic: true,
         render_mode: RenderMode::CoVisibility,
-        indoor_camera: Some(r#"{"baseline":0.8}"#.into()),
+        indoor_camera: Some(r#"{"baseline":0.8,"reconstruction_scope":"main_envelope"}"#.into()),
         ..default()
     };
     let view = model::ViewState {
@@ -621,6 +621,7 @@ fn share_query_roundtrips_nested_policies_seed_and_view_state() {
     let query = share::query(&config, &view);
     let pairs = decode_query(&query);
     assert!(query.contains("depth_format=Normalized"));
+    assert!(query.contains("camera.reconstruction_scope=main_envelope"));
     let parsed =
         super::super::config_with_query(super::super::web_viewer_defaults(), pairs).unwrap();
     assert_eq!(model::expand(&config), model::expand(&parsed));

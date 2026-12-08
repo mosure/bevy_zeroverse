@@ -11,6 +11,9 @@ impl EnvelopeProgram {
         let mut r = stream(seed, 4100);
         if size.xz().min_element() > 7.5 && r.random_bool(0.25) {
             r.random_range(5.9..7.4)
+        } else if size.xz().min_element() > 6.5 && r.random_bool(0.16) {
+            // Raised commercial ceilings also occur below the height of a full loft.
+            r.random_range(4.35..6.05)
         } else {
             size.y
         }
@@ -72,7 +75,19 @@ impl EnvelopeProgram {
         // Fit the existing functional partition program to the actual outline.
         // Zones remain proposal domains; their accepted contents are clipped by
         // this envelope. Solid walls span their full retained interval.
+        let entry_span = scene.entry_door.as_ref().map(|door| {
+            let (a, b) = door.reservation();
+            let (c, d) = scene.entry_approach();
+            Vec2::new(a.x.min(c.x), b.x.max(d.x))
+        });
         if let Some(program) = &mut scene.program {
+            program.fit_public_side_room(
+                scene.seed,
+                scene.layout,
+                size,
+                &result.footprint,
+                entry_span,
+            );
             program.arrange_workplace(
                 scene.seed,
                 scene.layout,
@@ -131,6 +146,9 @@ impl EnvelopeProgram {
                 true
             });
             program.open_workplace_fronts(scene.seed, scene.layout, &result.footprint);
+            program.fit_second_door(scene.seed, |lo, hi| {
+                result.minimum_ceiling_height(size, lo, hi)
+            });
         }
         let (zone_lo, zone_hi) = scene.primary_room_bounds();
         let zone = zone_hi - zone_lo;

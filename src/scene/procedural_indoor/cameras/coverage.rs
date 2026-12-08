@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use std::collections::BTreeMap;
 mod index;
 mod partitions;
+mod portals;
 mod rays;
 mod subjects;
 mod triangles;
@@ -44,6 +45,9 @@ pub(crate) struct Coverage {
     pub(super) clearance: super::clearance::Clearance,
     seed: u64,
     subjects: std::sync::OnceLock<Vec<Vec<usize>>>,
+    portal_subjects: std::sync::OnceLock<portals::PortalTargets>,
+    // Sorted starts of furnishing proxy ranges. A None entry closes a range.
+    portal_owners: Vec<(usize, Option<usize>)>,
     jitter: Vec2,
     aspect: f32,
     colliders: Vec<Collider>,
@@ -64,6 +68,20 @@ pub(super) struct VisibilityView {
 }
 
 impl VisibilityView {
+    fn in_frame(&self, local: Vec3) -> bool {
+        if let Some(lens) = &self.lens {
+            (0.1..=50.).contains(&lens.depth(local.to_array()))
+                && lens
+                    .project(local.to_array())
+                    .is_some_and(|p| lens.in_image(p))
+        } else {
+            -local.z >= 0.1
+                && -local.z <= 50.
+                && (local.x / (-local.z * self.scale.x) + 2. * self.offset.x).abs() < 1.
+                && (local.y / (-local.z * self.scale.y) - 2. * self.offset.y).abs() < 1.
+        }
+    }
+
     pub(super) fn surfaces(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.points.iter().copied()
     }
@@ -142,6 +160,26 @@ impl Coverage {
         self.view_at_pose(camera, aspect, camera.transform_at(t))
     }
 
+    pub(super) fn checkpoints(&self, camera: &IndoorCamera) -> Vec<VisibilityView> {
+        super::multiview::checkpoint_views(self, camera, self.aspect)
+    }
+
+    /// Calibrated frustum without tracing the overlap grid, for bounded foreground proposals.
+    pub(super) fn frustum_at(&self, camera: &IndoorCamera, t: f32) -> VisibilityView {
+        let offset = self.optical_center(camera);
+        VisibilityView {
+            lens: self
+                .angular_grid(camera, offset)
+                .map(|g| g.calibration.clone()),
+            pose: camera.transform_at(t),
+            scale: Vec2::new(camera.aspect(self.aspect), 1.)
+                * (camera.fov_degrees.to_radians() * 0.5).tan(),
+            offset,
+            points: Vec::new(),
+            pixel_count: 0,
+        }
+    }
+
     pub(super) fn view_at_pose(
         &self,
         camera: &IndoorCamera,
@@ -201,18 +239,7 @@ impl Coverage {
     ) -> Option<Vec3> {
         let delta = point - target.pose.translation;
         let local = inverse * delta;
-        let in_frame = if let Some(lens) = &target.lens {
-            (0.1..=50.).contains(&lens.depth(local.to_array()))
-                && lens
-                    .project(local.to_array())
-                    .is_some_and(|p| lens.in_image(p))
-        } else {
-            -local.z >= 0.1
-                && -local.z <= 50.
-                && (local.x / (-local.z * target.scale.x) + 2. * target.offset.x).abs() < 1.
-                && (local.y / (-local.z * target.scale.y) - 2. * target.offset.y).abs() < 1.
-        };
-        if !in_frame {
+        if !target.in_frame(local) {
             return None;
         }
         let distance = delta.length();
@@ -328,6 +355,7 @@ impl Coverage {
         // reserves, but treating their empty space as walls biases view overlap.
         let optical_partitions = scene.program.as_ref().is_some_and(|program| {
             scene.layout == super::super::layout::IndoorLayout::Hallway
+                || (scene.generator_version >= 433 && program.has_public_side_room())
                 || program.partitions.iter().any(|wall| {
                     wall.door_overlight.is_some()
                         || wall.access == bevy_zeroverse_capture::PartitionAccess::OpenPassage
@@ -387,7 +415,18 @@ impl Coverage {
         if optical_partitions || (stair_envelope.is_some() && scene.program.is_some()) {
             partitions::append(scene, &mut colliders);
         }
+        let track_portals = scene.generator_version >= 430
+            && scene.program.as_ref().is_some_and(|p| p.zones.len() > 1);
+        let mut portal_owners = Vec::new();
+        let mut owner = None;
         for o in scene.objects.iter().filter(|o| !o.neighbor) {
+            if track_portals {
+                let next = portals::is_subject(o.kind, scene.generator_version).then_some(o.id);
+                if next != owner {
+                    portal_owners.push((colliders.len(), next));
+                    owner = next;
+                }
+            }
             if matches!(
                 o.kind,
                 super::super::layout::ObjectKind::Cable
@@ -574,6 +613,9 @@ impl Coverage {
                 label: o.kind.class_name(),
             });
         }
+        if owner.is_some() {
+            portal_owners.push((colliders.len(), None));
+        }
         if detailed_ceiling {
             triangles::append_ceiling(scene, &mut colliders);
         }
@@ -589,6 +631,8 @@ impl Coverage {
         Self {
             seed: scene.seed,
             subjects: Default::default(),
+            portal_subjects: Default::default(),
+            portal_owners,
             rays: Default::default(),
             clearance: Default::default(),
             jitter: scene.camera_settings.principal_point_jitter,
@@ -623,18 +667,29 @@ impl Coverage {
             {
                 return false;
             }
-            let displacement = *point - pose.translation;
-            let distance = displacement.length();
-            let ray = displacement / distance;
-            let limit = distance - 0.06;
-            self.shell_hit(pose.translation, ray, limit).is_none()
-                && !self.index.as_ref().map_or_else(
-                    || {
-                        self.closest_collider(pose.translation, ray, limit, true)
-                            .is_some()
-                    },
-                    |index| index.occluded(&self.colliders, pose.translation, ray, limit),
-                )
+            self.body_unobstructed(pose.translation, *point)
+        })
+    }
+
+    fn body_unobstructed(&self, eye: Vec3, point: Vec3) -> bool {
+        let displacement = point - eye;
+        let distance = displacement.length();
+        let ray = displacement / distance;
+        let limit = distance - 0.06;
+        self.shell_hit(eye, ray, limit).is_none()
+            && !self.index.as_ref().map_or_else(
+                || self.closest_collider(eye, ray, limit, true).is_some(),
+                |index| index.occluded(&self.colliders, eye, ray, limit),
+            )
+    }
+
+    pub(super) fn mounted_person_visible(&self, views: &[VisibilityView]) -> bool {
+        views.iter().all(|view| {
+            let inverse = view.pose.rotation.inverse();
+            self.body_points.iter().any(|&point| {
+                view.in_frame(inverse * (point - view.pose.translation))
+                    && self.body_unobstructed(view.pose.translation, point)
+            })
         })
     }
 
@@ -878,6 +933,8 @@ mod tests {
         let coverage = super::Coverage {
             seed: 0,
             subjects: Default::default(),
+            portal_subjects: Default::default(),
+            portal_owners: Vec::new(),
             rays: Default::default(),
             clearance: Default::default(),
             jitter: Vec2::ZERO,
@@ -986,6 +1043,8 @@ mod tests {
         let mut coverage = Coverage {
             seed: 0,
             subjects: Default::default(),
+            portal_subjects: Default::default(),
+            portal_owners: Vec::new(),
             rays: Default::default(),
             clearance: Default::default(),
             jitter: Vec2::ZERO,
@@ -1031,6 +1090,8 @@ mod tests {
         let mut coverage = Coverage {
             seed: 0,
             subjects: Default::default(),
+            portal_subjects: Default::default(),
+            portal_owners: Vec::new(),
             rays: Default::default(),
             clearance: Default::default(),
             jitter: Vec2::ZERO,

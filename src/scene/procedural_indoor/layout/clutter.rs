@@ -28,6 +28,29 @@ fn is_drink(kind: ObjectKind) -> bool {
 }
 
 impl SurfaceBudget {
+    fn on_table(
+        scene: &IndoorManifest,
+        support: &IndoorObject,
+        composition: &composition::ClutterProgram,
+    ) -> Self {
+        let mut budget = Self {
+            kinds: Vec::new(),
+            area: 0.,
+            limit: composition.target_coverage * support.size.x * support.size.z,
+            count_limit: composition.target_items,
+            drinks: 0,
+            drink_limit: usize::MAX,
+        };
+        for o in scene
+            .objects
+            .iter()
+            .filter(|o| o.support == Some(support.id) && o.kind != ObjectKind::Cable)
+        {
+            budget.record(o.kind, o.size);
+        }
+        budget
+    }
+
     fn full(&self) -> bool {
         self.kinds.len() >= self.count_limit || self.area >= self.limit
     }
@@ -78,21 +101,7 @@ impl IndoorManifest {
         if composition.target_items == 0 {
             return;
         }
-        let mut budget = SurfaceBudget {
-            kinds: Vec::new(),
-            area: 0.,
-            limit: composition.target_coverage * support.size.x * support.size.z,
-            count_limit: composition.target_items,
-            drinks: 0,
-            drink_limit: usize::MAX,
-        };
-        for o in self
-            .objects
-            .iter()
-            .filter(|o| o.support == Some(support.id) && o.kind != ObjectKind::Cable)
-        {
-            budget.record(o.kind, o.size);
-        }
+        let mut budget = SurfaceBudget::on_table(self, support, &composition);
         let mut service = self.table_service(support);
         if let Some(service) = &mut service {
             self.dress_meal(support, &composition, &mut budget, service);

@@ -15,47 +15,6 @@ pub(super) fn access_depth(kind: ObjectKind) -> Option<f32> {
     }
 }
 
-/// Move a proposed straight aisle just far enough to clear structural
-/// obstacles below head height. The nearest legal center to the original draw
-/// preserves its continuous distribution and room-specific left/right bias.
-pub(super) fn aisle_coordinate(
-    scene: &IndoorManifest,
-    min: Vec2,
-    max: Vec2,
-    axis: usize,
-    proposed: f32,
-    half: f32,
-) -> f32 {
-    let along = 1 - axis;
-    let mut intervals: Vec<_> = scene
-        .columns()
-        .into_iter()
-        .filter_map(|(a, b)| {
-            let (l, h) = (a.xz(), b.xz());
-            (a.y < 1.94 && b.y > 0.001 && l[along] < max[along] && h[along] > min[along])
-                .then_some((l[axis] - half - 0.025, h[axis] + half + 0.025))
-        })
-        .collect();
-    intervals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let mut first = min[axis] + half + 0.10;
-    let last = max[axis] - half - 0.10;
-    let mut nearest = None::<f32>;
-    let mut consider = |l: f32, h: f32| {
-        if l <= h {
-            let v = proposed.clamp(l, h);
-            if nearest.is_none_or(|n| (v - proposed).abs() < (n - proposed).abs()) {
-                nearest = Some(v);
-            }
-        }
-    };
-    for (l, h) in intervals {
-        consider(first, last.min(l));
-        first = first.max(h);
-    }
-    consider(first, last);
-    nearest.unwrap_or(proposed)
-}
-
 impl IndoorManifest {
     pub(super) fn clear_front(
         &self,
