@@ -7,6 +7,7 @@ mod encounters;
 mod gestures;
 mod hands;
 mod lowering;
+mod meeting;
 mod phrasing;
 mod qualification;
 mod stations;
@@ -34,6 +35,7 @@ fn take(action: Action) -> Take {
         gaze_lead_seconds: 0.,
         walking_form: None,
         gestures: None,
+        facial_motion: None,
         floor_motion: None,
         route: vec![],
         pickup: None,

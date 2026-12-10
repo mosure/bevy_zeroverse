@@ -69,6 +69,9 @@ pub struct Take {
     /// Ground-referenced bends and one-handed reaches on a fixed stance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor_motion: Option<FloorMotion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facial_motion: Option<FacialMotion>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route: Vec<RouteKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,6 +146,7 @@ impl FastHumanMotion {
                 || take.lead.abs() != 1.
                 || !(0.0..=1.).contains(&take.amplitude)
                 || !(0.01..=2.).contains(&take.frequency_hz)
+                || take.facial_motion.is_some_and(|p| !p.valid())
                 || !take.phase.is_finite()
                 || !(0.0..=1.).contains(&take.gaze_lead_seconds)
                 || (take.action != Action::Walk && take.gaze_lead_seconds != 0.)
@@ -282,6 +286,14 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
     // Independently enabled furnishing motion can own additional supported actors.
     scene.supported_activities.clear();
     super::select(scene, &selected, None);
+    let seconds = (policy.frames - 1) as f32 / crate::human_motion::POSE_HZ;
+    // Furniture-selected sitters share the fast cast's source clock. Otherwise
+    // one short conversational gesture could stretch across a 30-second take.
+    for support in &mut scene.supported_activities {
+        if let Some(face) = support.facial_motion {
+            support.cycles = seconds / face.seconds;
+        }
+    }
     let mut actors = Vec::new();
     for &id in &selected {
         let h = scene.humans.iter().find(|h| h.id == id).unwrap();
@@ -289,8 +301,8 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
             h.seed ^ scene.seed.rotate_left(17),
             u64::from_le_bytes(*b"FastTake"),
         );
-        let seconds = (policy.frames - 1) as f32 / crate::human_motion::POSE_HZ;
         if let Some(mut support) = SupportedActivity::sample(h, 1.) {
+            support.table_attention = TableAttention::sample(scene, h);
             let hz = match support.action {
                 SupportedAction::Seated { .. } => rng.random_range(0.15..0.45),
                 SupportedAction::Stretch => rng.random_range(0.08..0.23),
@@ -362,6 +374,11 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
                 support.cardio_form = Some(form);
                 support.cycles = seconds * cadence;
             }
+            if let SupportedAction::Seated { hands } = support.action {
+                support.facial_motion =
+                    FacialMotion::sample(h, scene, seconds / support.cycles, false);
+                support.fit_seated_hands(hands, h.meeting_table(scene).is_some());
+            }
             scene.supported_activities.push(support);
             continue;
         }
@@ -423,6 +440,7 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
         let mut take = Take {
             actor_id: id,
             gestures: None,
+            facial_motion: FacialMotion::sample(h, scene, seconds, action == Action::Converse),
             floor_motion: None,
             walking_form: (scene.generator_version >= 374 && action == Action::Walk).then(|| {
                 let mut form_rng = stream(
@@ -506,6 +524,14 @@ impl Take {
     }
 
     pub(crate) fn clip(&self, frames: usize, h: &IndoorHuman, body: &HumanAssembly) -> Clip {
+        let mut clip = self.body_clip(frames, h, body);
+        if let Some(face) = self.facial_motion {
+            face.animate(&mut clip, body);
+        }
+        clip
+    }
+
+    fn body_clip(&self, frames: usize, h: &IndoorHuman, body: &HumanAssembly) -> Clip {
         let rig = skeleton::Rig::fit(body);
         if let Some(gestures) = self
             .gestures

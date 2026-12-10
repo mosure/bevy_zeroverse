@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 pub(crate) const BODY_BONES: usize = 21;
 pub(crate) const HAND_BONES: usize = 10;
-pub(crate) const SKIN_BONES: usize = BODY_BONES + 2 * HAND_BONES;
+pub(crate) const SKIN_BONES: usize = super::facial::START + super::facial::COUNT;
 pub(crate) type HandMatrices = [Mat4; HAND_BONES];
 
 pub(super) fn source_bone(label: &str) -> Option<u8> {
@@ -21,7 +21,9 @@ pub(super) fn source_bone(label: &str) -> Option<u8> {
 }
 
 pub(crate) fn body_bone(index: usize) -> usize {
-    if index < BODY_BONES {
+    if index >= super::facial::START {
+        4
+    } else if index < BODY_BONES {
         index
     } else {
         7 + 4 * ((index - BODY_BONES) / HAND_BONES)

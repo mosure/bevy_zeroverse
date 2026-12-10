@@ -37,7 +37,10 @@ fn lash_root_pigment_preserves_existing_geometry_and_only_remaps_lid_skin() {
                     && g.normals == base.normals,
                 "{s:?}"
             );
-            for (uv, original) in g.uvs.iter().zip(&base.uvs) {
+            // Shading-crease splits can leave unused originals in the vertex
+            // array. Count the actual drawn corners of the expected lid quads.
+            for &index in &g.indices {
+                let (uv, original) = (&g.uvs[index as usize], &base.uvs[index as usize]);
                 if uv != original {
                     assert_eq!(*s, HumanSurface::Skin);
                     assert!((0.05..0.30).contains(&uv[0]) && (1.51..1.55).contains(&uv[1]));

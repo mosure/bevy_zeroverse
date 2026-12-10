@@ -24,23 +24,30 @@ fn reference() -> &'static AnnyBody {
         .body
 }
 
-/// Cache the body and optional finger bindings separately on first use. Fitted
+/// Cache each required combination of body, hand and facial bindings on first use. Fitted
 /// positions, garment transfers and swept bounds remain specific to the actor.
-pub(super) fn activity_bindings(fingers: bool) -> &'static [super::activity::binding::Binding] {
+pub(super) fn activity_bindings(
+    fingers: bool,
+    face: bool,
+) -> &'static [super::activity::binding::Binding] {
     use super::activity::binding;
-    static BINDINGS: OnceLock<Box<[binding::Binding]>> = OnceLock::new();
-    static FINGERS: OnceLock<Box<[binding::Binding]>> = OnceLock::new();
-    (if fingers { &FINGERS } else { &BINDINGS }).get_or_init(|| {
+    static BINDINGS: [OnceLock<Box<[binding::Binding]>>; 4] = [const { OnceLock::new() }; 4];
+    BINDINGS[usize::from(fingers) + 2 * usize::from(face)].get_or_init(|| {
         let body = reference();
         let (labels, parents) = body.bone_hierarchy();
-        let map = binding::bone_map(labels, parents, fingers);
+        let map = binding::bone_map(labels, parents, fingers, face);
         let (ids, weights) = body.skinning_bindings();
         let influences = *ids.shape.last().unwrap();
-        ids.data
+        let mut sources: Box<[_]> = ids
+            .data
             .chunks_exact(influences)
             .zip(weights.data.chunks_exact(influences))
             .map(|(ids, weights)| binding::source(ids, weights, &map))
-            .collect()
+            .collect();
+        if face {
+            eyelids::anchor_corners(body, &mut sources);
+        }
+        sources
     })
 }
 
@@ -53,9 +60,9 @@ fn shared_activity_weights_match_every_reference_vertex() {
     let (indices, weights) = body.skinning_bindings();
     let n = *indices.shape.last().unwrap();
     for fingers in [false, true] {
-        let cached = activity_bindings(fingers);
-        assert!(std::ptr::eq(cached, activity_bindings(fingers)));
-        let map = binding::bone_map(labels, parents, fingers);
+        let cached = activity_bindings(fingers, false);
+        assert!(std::ptr::eq(cached, activity_bindings(fingers, false)));
+        let map = binding::bone_map(labels, parents, fingers, false);
         assert_eq!(cached.len() * n, indices.data.len());
         assert_eq!(indices.data.len(), weights.data.len());
         for ((cached, ids), ws) in cached
@@ -169,11 +176,16 @@ pub(crate) fn build_for_scene(scene: &super::IndoorManifest, h: &IndoorHuman) ->
                                     .contains(&super::activity::fast::Action::Converse))
                     })
             });
-        let rig = if fingers {
-            ActivityRig::Fingers
-        } else {
-            ActivityRig::Body
-        };
+        let face = scene
+            .supported_activities
+            .iter()
+            .any(|a| a.actor_id == h.id && a.facial_motion.is_some())
+            || scene.fast_human_motion.as_ref().is_some_and(|m| {
+                m.actors
+                    .iter()
+                    .any(|a| a.actor_id == h.id && a.facial_motion.is_some())
+            });
+        let rig = ActivityRig::new(fingers, face);
         build_impl(h, reference(), false, Some(rig)).0
     } else {
         build(h)
@@ -185,6 +197,11 @@ pub(crate) fn build_gesturing(h: &IndoorHuman) -> HumanAssembly {
     build_impl(h, reference(), false, Some(ActivityRig::Fingers)).0
 }
 
+#[cfg(test)]
+pub(crate) fn build_expressive(h: &IndoorHuman) -> HumanAssembly {
+    build_impl(h, reference(), false, Some(ActivityRig::Face)).0
+}
+
 /// Motion-only rest preparation; static people take the original cached path.
 #[cfg(feature = "human_motion")]
 pub(crate) fn build_rest(h: &IndoorHuman) -> (HumanAssembly, RestSkin) {
@@ -194,6 +211,7 @@ pub(crate) fn build_rest(h: &IndoorHuman) -> (HumanAssembly, RestSkin) {
 
 #[cfg_attr(not(feature = "human_motion"), allow(dead_code))]
 pub(crate) struct RestSkin {
+    pub dental_starts: Option<[usize; 2]>,
     pub phenotype: Vec<f64>,
     pub bones: Vec<Mat4>,
     pub positions: Vec<Vec3>,
@@ -206,6 +224,25 @@ pub(crate) struct RestSkin {
 enum ActivityRig {
     Body,
     Fingers,
+    Face,
+    FaceAndFingers,
+}
+
+impl ActivityRig {
+    fn new(fingers: bool, face: bool) -> Self {
+        match (fingers, face) {
+            (false, false) => Self::Body,
+            (true, false) => Self::Fingers,
+            (false, true) => Self::Face,
+            (true, true) => Self::FaceAndFingers,
+        }
+    }
+    fn face(self) -> bool {
+        matches!(self, Self::Face | Self::FaceAndFingers)
+    }
+    fn fingers(self) -> bool {
+        matches!(self, Self::Fingers | Self::FaceAndFingers)
+    }
 }
 
 fn build_impl(
@@ -215,7 +252,7 @@ fn build_impl(
     activity_rig: Option<ActivityRig>,
 ) -> (HumanAssembly, Option<RestSkin>) {
     let bind_activity = activity_rig.is_some();
-    let fingers = activity_rig == Some(ActivityRig::Fingers);
+    let fingers = activity_rig.is_some_and(ActivityRig::fingers);
     let shape = super::morphology::phenotype(h);
     let phenotype: Vec<_> = body
         .metadata()
@@ -601,9 +638,21 @@ fn build_impl(
         *n = n.normalize_or(Vec3::Y);
     }
     let uv = &body.metadata().static_data.texture_coordinates.data;
-    let activity_sources = activity_rig.map(|rig| activity_bindings(rig == ActivityRig::Fingers));
+    let activity_sources = activity_rig.map(|rig| activity_bindings(rig.fingers(), rig.face()));
     let mut mesh = HumanAssembly {
         fitted_surfaces: bind_activity.then(Default::default),
+        facial_rig: activity_rig.filter(|rig| rig.face()).map(|_| {
+            let fitted = |p| neck.transform_point3(p) - Vec3::Y * floor;
+            let eyes = fitted_eyes.map(fitted);
+            let closure = eyelids::blink_angles(&posed, eyes, head_rotation);
+            Box::new(super::activity::facial::Rig {
+                eyes,
+                closure,
+                head: head_rotation,
+                jaw: fitted(head("jaw")),
+                scale,
+            })
+        }),
         hand_rig: fingers.then(|| {
             let hands = hand_bones.as_ref().expect("fitted digit chains");
             Box::new(std::array::from_fn(|side| {
@@ -959,7 +1008,11 @@ fn build_impl(
         super::eyes::EyeCharts::new(optics, target, eye_bones, fitted_eyes, scale)
     });
     static LIP_UVS: OnceLock<Vec<[Vec2; 4]>> = OnceLock::new();
-    let lip_uvs = h.face_pigment().and_then(|p| p.lips).map(|_| {
+    let pigment = h.face_pigment().and_then(|p| p.lips);
+    let mouth = pigment
+        .and_then(|p| p.oral)
+        .map(|oral| super::oral::Mouth::fit(&vertices, oral));
+    let lip_uvs = pigment.map(|_| {
         LIP_UVS.get_or_init(|| {
             super::anatomy::lip_uvs(faces, &body.metadata().static_data.template_vertices.data)
         })
@@ -987,9 +1040,12 @@ fn build_impl(
         .enumerate()
     {
         use super::anatomy::MouthRegion;
+        use super::oral::Tissue;
         let region = super::anatomy::mouth_region(i);
+        let tongue = mouth.is_some() && super::oral::TONGUE_QUADS.contains(&i);
         let lip = matches!(region, MouthRegion::Lip(_))
-            || (region == MouthRegion::Lining && lip_uvs.is_some());
+            || (region == MouthRegion::Lining && lip_uvs.is_some())
+            || tongue;
         let mut corners: [_; 4] = std::array::from_fn(|k| {
             let i = q[k] as usize;
             let t = texture_indices[k] as usize;
@@ -1034,8 +1090,15 @@ fn build_impl(
         }
         if let Some(uvs) = lip_uvs.filter(|_| lip) {
             for (k, corner) in corners.iter_mut().enumerate() {
-                corner.uv = match region {
-                    MouthRegion::Lip(slot) => uvs[slot as usize][k],
+                corner.uv = match (region, &mouth) {
+                    (MouthRegion::Lip(slot), _) => uvs[slot as usize][k],
+                    (_, Some(m)) if tongue => {
+                        if mesh.facial_rig.is_some() {
+                            corner.binding = Some(m.tongue_binding(corner.rest));
+                        }
+                        m.tissue_uv(Tissue::Tongue, corner.rest)
+                    }
+                    (_, Some(m)) => m.tissue_uv(Tissue::Lining, corner.rest),
                     _ => Vec2::new(0.025 + 0.034 * corner.uv.x, 0.1 + 0.8 * corner.uv.y),
                 };
             }
@@ -1131,6 +1194,7 @@ fn build_impl(
         h,
         &posed,
         facial_topology,
+        activity_sources.filter(|_| mesh.facial_rig.is_some()),
         &eyes,
         face_rotation,
         scale,
@@ -1249,6 +1313,15 @@ fn build_impl(
     if bind_activity || motion_rest {
         mesh.groom_binding = groom_binding;
     }
+    // Append the constructed teeth after source crease splitting. Each rigid arch
+    // stays contiguous, including in the learned rig's rest-weight transfer.
+    let dental_starts = mouth.as_ref().map(|mouth| {
+        mouth.append(
+            &mut mesh,
+            Mat4::from_translation(-Vec3::Y * floor) * neck,
+            h.seed,
+        )
+    });
     if let Some(sources) = activity_sources {
         use super::activity::binding;
         let fitted = mesh.fitted_surfaces.take().unwrap();
@@ -1298,6 +1371,7 @@ fn build_impl(
             sparse_weights.push(std::array::from_fn(|k| values[k].1 / sum.max(1e-8)));
         }
         RestSkin {
+            dental_starts,
             phenotype,
             bones,
             positions: garment_positions,

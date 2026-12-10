@@ -53,6 +53,7 @@ pub(super) fn admit(
         .into_iter()
         .flatten()
         {
+            let before = take.action;
             if matches!(attempt, Attempt::FreeSwing) {
                 take.gestures = None;
             } else if matches!(attempt, Attempt::Smaller) {
@@ -90,6 +91,17 @@ pub(super) fn admit(
                 take.gestures = None;
                 take.floor_motion = None;
                 take.amplitude = 0.42;
+            }
+            if take.action != before {
+                if let Some(face) = take.facial_motion {
+                    take.facial_motion =
+                        super::super::super::humans::activity::FacialMotion::sample(
+                            h,
+                            scene,
+                            face.seconds,
+                            take.action == Action::Converse,
+                        );
+                }
             }
             let clip = take.clip(frames, h, body);
             if take

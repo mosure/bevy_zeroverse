@@ -295,6 +295,7 @@ impl Rig<'_> {
                 continue;
             }
             let mut frame = Frame {
+                face: None,
                 fingers: Default::default(),
                 bones: [Mat4::IDENTITY; 21],
                 joints: *j,

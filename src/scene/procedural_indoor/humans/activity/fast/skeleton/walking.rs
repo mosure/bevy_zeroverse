@@ -162,6 +162,7 @@ impl Rig<'_> {
             let waist = hips.transform_point3(j[1]);
             let chest = around(upper, j[1], waist);
             let mut frame = Frame {
+                face: None,
                 fingers: Default::default(),
                 bones: [chest; 21],
                 joints: *j,

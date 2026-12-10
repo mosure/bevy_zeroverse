@@ -109,6 +109,30 @@ pub(super) fn margins(body: &AnnyBody) -> &'static [(usize, [f32; 4])] {
     })
 }
 
+fn corner_freedom(relative_x: f32) -> f32 {
+    let t = ((0.22 - relative_x.abs()) / 0.14).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Lash roots retain their head attachment at the canthi through a full blink.
+/// The reference topology is shared by all phenotypes, just like the skin weights.
+pub(super) fn anchor_corners(
+    body: &AnnyBody,
+    bindings: &mut [super::super::activity::binding::Binding],
+) {
+    let data = &body.metadata().static_data;
+    let points = data.template_vertices.data.as_chunks::<3>().0;
+    let heads = data.template_bone_heads.data.as_chunks::<3>().0;
+    let labels = body.bone_hierarchy().0;
+    let eyes =
+        ["eye.L", "eye.R"].map(|n| heads[labels.iter().position(|s| s == n).unwrap()][0] as f32);
+    let span = (eyes[0] - eyes[1]).abs();
+    for lid in lids(body) {
+        let d = (points[lid.index][0] as f32 - eyes[lid.side]) / span;
+        bindings[lid.index] = bindings[lid.index].with_lid_freedom(corner_freedom(d), lid.side);
+    }
+}
+
 pub(super) fn fit(body: &AnnyBody, points: &mut [Vec3], eyes: [Vec3; 2], aperture: [[f32; 2]; 2]) {
     let rotations = aperture
         .map(|[upper, lower]| [Quat::from_rotation_x(-upper), Quat::from_rotation_x(lower)]);
@@ -119,9 +143,28 @@ pub(super) fn fit(body: &AnnyBody, points: &mut [Vec3], eyes: [Vec3; 2], apertur
         let radial = *v - eyes[lid.side];
         // Both lids attach at the inner and outer canthi. Rotating their tiny
         // shared corner triangles through the full aperture can invert them.
-        let t = ((0.22 - radial.x.abs() / span) / 0.14).clamp(0., 1.);
-        let bend = t * t * (3. - 2. * t);
+        let bend = corner_freedom(radial.x / span);
         *v +=
             ((upper * radial - radial) * lid.upper + (lower * radial - radial) * lid.lower) * bend;
     }
+}
+
+/// Neutral lash-margin separation measured around the actual fitted globe.
+/// The upper lid supplies most of the travel; the lower lid rises to meet it.
+pub(super) fn blink_angles(posed: &[Vec3], eyes: [Vec3; 2], head_rotation: Quat) -> [[f32; 2]; 2] {
+    std::array::from_fn(|side| {
+        let eye = eyes[side];
+        let offset = if eye.distance_squared(posed[6768]) < eye.distance_squared(posed[0]) {
+            6768
+        } else {
+            0
+        };
+        let angle = |index: usize| {
+            let d = head_rotation.inverse() * (posed[offset + index] - eye);
+            d.y.atan2(-d.z)
+        };
+        let gap = ((angle(0) - angle(41)) + (angle(6) - angle(36))) * 0.5;
+        let arc = gap.clamp(0.15, 1.30);
+        [0.90 * arc, 0.23 * arc]
+    })
 }

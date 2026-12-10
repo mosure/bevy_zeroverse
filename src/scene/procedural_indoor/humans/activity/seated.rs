@@ -2,11 +2,14 @@
 //! identity at the cycle seam. Admission can shorten either arm independently.
 use super::*;
 use rand::seq::IndexedRandom;
+mod attention;
+mod forearm;
+pub use attention::TableAttention;
 
 /// A gesture can extend a lowered arm into the thigh. Raise the whole arm at
 /// the shoulder, retaining the gesture's elbow bend and wrist articulation.
 /// This runs while forming clip keys and uses the fitted resting hand as datum.
-pub(super) fn lift_from_lap(f: &mut pose::Frame, rest: &[Vec3; 21], k: usize, scale: f32) {
+pub(super) fn lift_from_lap(f: &mut pose::Frame, rest: &[Vec3], k: usize, scale: f32) {
     let wrist = k + 2;
     let m = f.bones[wrist];
     let vertical_change = Vec3::new(m.x_axis.y, m.y_axis.y, m.z_axis.y) - Vec3::Y;
@@ -33,6 +36,11 @@ pub(super) fn lift_from_lap(f: &mut pose::Frame, rest: &[Vec3; 21], k: usize, sc
     }
     for p in &mut f.joints[k + 1..=k + 3] {
         *p = lift.transform_point3(*p);
+    }
+    if let Some(digits) = &mut f.fingers[(k - 5) / 4] {
+        for bone in digits.iter_mut() {
+            *bone = lift * *bone;
+        }
     }
 }
 

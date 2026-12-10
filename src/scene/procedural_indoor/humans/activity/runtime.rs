@@ -52,6 +52,14 @@ impl Participant {
         self.last = f32::NAN;
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn hold_face_at_rest(&mut self) {
+        for f in &mut self.clip.0 {
+            f.face = None;
+        }
+        self.last = f32::NAN;
+    }
+
     pub fn new(
         action: SupportedActivity,
         body: &mut HumanAssembly,

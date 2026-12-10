@@ -34,6 +34,7 @@ fn walking_restart_rewinds_rgb_depth_flow_and_projected_pose() {
 }
 
 mod hand;
+mod oral_pixels;
 mod seated;
 
 #[test]

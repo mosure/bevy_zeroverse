@@ -48,6 +48,9 @@ pub struct LipPigment {
     pub border_softness: f32,
     pub upper_shade: f32,
     pub lower_flush: f32,
+    /// Fitted intraoral geometry and tissue colours. Older portraits omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oral: Option<super::oral::OralAppearance>,
 }
 
 fn smooth_lip(x: f32) -> f32 {
@@ -62,6 +65,7 @@ impl LipPigment {
             border_softness: r.random_range(0.034..0.084),
             upper_shade: r.random_range(0.02..0.19),
             lower_flush: r.random_range(0.04..0.34),
+            oral: Some(super::oral::OralAppearance::sample(seed)),
         }
     }
 
@@ -81,6 +85,7 @@ impl LipPigment {
         (0.03..=0.09).contains(&self.border_softness)
             && (0.0..=0.20).contains(&self.upper_shade)
             && (0.0..=0.35).contains(&self.lower_flush)
+            && self.oral.is_none_or(super::oral::OralAppearance::valid)
     }
 }
 

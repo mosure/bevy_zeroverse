@@ -1,0 +1,174 @@
+use super::*;
+use crate::scene::procedural_indoor::humans::rig::cranial_rotation;
+
+impl HumanAssembly {
+    /// A sleeve or palm already touching the front of the shirt must keep its
+    /// fitted shape when the shoulder is fixed. Joint centres alone miss this
+    /// on folded arms and thick garments. Measure the dressed body once.
+    pub(crate) fn tucked_forearms(&self) -> [bool; 2] {
+        *self.tucked_forearms.get_or_init(|| {
+            let Some(skin) = &self.activity_skin else {
+                return [false; 2];
+            };
+            let j = &self.local_joints;
+            let width = j[5].distance(j[9]);
+            let height = j[0].distance(j[2]);
+            let chest = cranial_rotation(j, 0.).inverse();
+            let sites = || {
+                self.parts
+                    .iter()
+                    .filter(|(s, _)| {
+                        matches!(
+                            s,
+                            HumanSurface::Skin | HumanSurface::Top | HumanSurface::Shirt
+                        )
+                    })
+                    .flat_map(|(s, part)| part.positions.iter().zip(&skin.parts[s]))
+                    .map(|(&p, &b)| {
+                        (
+                            skin.palette[b as usize].bones[0],
+                            chest * (Vec3::from(p) - j[0]),
+                        )
+                    })
+                    .filter(|(_, p)| {
+                        p.x.abs() < 0.46 * width && (0.33 * height..1.08 * height).contains(&p.y)
+                    })
+            };
+            let (front, back) = sites()
+                .filter(|(b, _)| *b <= 3)
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), (_, p)| {
+                    (lo.min(p.z), hi.max(p.z))
+                });
+            let margin = 0.025 * width;
+            let mut tucked = [false; 2];
+            for (b, p) in sites() {
+                let b = digits::body_bone(b as usize);
+                if matches!(b, 6 | 7 | 10 | 11) && (front - margin..=back + margin).contains(&p.z) {
+                    tucked[usize::from(b >= 10)] = true;
+                }
+            }
+            tucked
+        })
+    }
+}
+
+impl SupportedActivity {
+    /// When the chair or table rules out a shoulder-length reach, let the
+    /// person acknowledge or explain from a planted elbow. Fit the available
+    /// bend once, preserving their arm plane and the lengths of both segments.
+    pub(in super::super) fn elbow_gesture(
+        &self,
+        clip: &mut Clip,
+        h: &IndoorHuman,
+        body: &HumanAssembly,
+        side: usize,
+    ) {
+        let j = &body.local_joints;
+        let k = 5 + 4 * side;
+        let elbow = j[k + 1];
+        let hinge = ElbowHinge::fitted(j[k], elbow, j[k + 2]);
+        let scale = h.stature / 1.75;
+        let lap = poses::lap::palm_down(h, j, side);
+        let lower = j[k + 2] - elbow;
+        let palm = j[k + 3] - elbow;
+        let probes = [
+            0.40 * lower,
+            0.72 * lower,
+            lower,
+            palm,
+            palm + (palm - lower),
+        ];
+        // Count the thickness of a tucked sleeve and hand against this person's
+        // ribs. A wrist roll alone can deepen existing garment contact even
+        // when the elbow and wrist landmarks themselves stand still.
+        let chest_from_actor = cranial_rotation(j, 0.).inverse();
+        let height = j[2].distance(j[0]);
+        let sleeve = 0.048 * scale * h.build.sqrt();
+        let width = 0.5 * body.body_measurements.rest_torso_width_metres + sleeve;
+        let depth = 0.65 * body.body_measurements.rest_torso_depth_metres + sleeve;
+        let near_ribs = |p: Vec3| {
+            let p = chest_from_actor * (p - j[0]);
+            (0.38 * height - sleeve..1.02 * height + sleeve).contains(&p.y)
+                && (p.x / width).powi(2) + (p.z / depth).powi(2) < 1.
+        };
+        if body.tucked_forearms()[side] || probes.iter().any(|v| near_ribs(elbow + *v)) {
+            for f in &mut clip.0 {
+                f.bones[k + 2] = Mat4::IDENTITY;
+                f.joints[k + 3] = j[k + 3];
+                f.fingers[side] = None;
+            }
+            return;
+        }
+        let spine = j[2] - j[1];
+        let torso_distance = |p: Vec3| {
+            let t = ((p - j[1]).dot(spine) / spine.length_squared().max(1e-6)).clamp(0., 1.);
+            p.distance(j[1] + t * spine)
+        };
+        let max_bend = hinge.flex.min(0.97);
+        let mut bend = 0.;
+        for i in 1..=10 {
+            let angle = max_bend * i as f32 / 10.;
+            let q = hinge.rotation(angle);
+            if probes.iter().any(|&v| {
+                let rest = elbow + v;
+                let p = elbow + q * v;
+                let clearance = if lap {
+                    0.32 * p.xz().distance(rest.xz())
+                } else {
+                    0.
+                };
+                near_ribs(p)
+                    || p.y < rest.y + clearance - 0.003 * scale
+                    || p.distance(j[4]) < rest.distance(j[4]).min(0.245 * scale) - 0.0001
+                    || torso_distance(p)
+                        < torso_distance(rest).min(0.215 * scale * h.build.sqrt()) - 0.0001
+            }) {
+                break;
+            }
+            bend = angle;
+        }
+        let end = clip.0.len() - 1;
+        for (i, f) in clip.0[1..end].iter_mut().enumerate() {
+            let phase = (i + 1) as f32 / end as f32;
+            let effort = if let Some(p) = &self.seated_phrases {
+                let t = phase * p.period_s;
+                p.strokes
+                    .iter()
+                    .find_map(|s| {
+                        let u = (t - s.start_s) / s.duration_s;
+                        (0.0..1.).contains(&u).then(|| {
+                            let weight = if usize::from(s.right_lead) == side {
+                                1.
+                            } else {
+                                s.other_hand
+                            };
+                            weight * (PI * u).sin().powi(2)
+                        })
+                    })
+                    .unwrap_or(0.)
+            } else {
+                let (sin, cos) = (TAU * phase).sin_cos();
+                let lead = (self.lead > 0.) == (side == 1);
+                0.5 * (1. - cos)
+                    * if lead {
+                        0.91 + 0.09 * sin
+                    } else {
+                        0.52 - 0.27 * sin
+                    }
+            };
+            let rot = hinge.rotation(bend * effort * self.amplitude);
+            let m = pose::around(rot, elbow, elbow);
+            f.bones[k + 1] = m;
+            // Carry the free hand's wrist and finger articulation with the
+            // elbow. A hand resting over the thigh keeps its fitted palm.
+            f.bones[k + 2] = m * f.bones[k + 2];
+            f.joints[k + 2] = elbow + rot * lower;
+            f.joints[k + 3] = m.transform_point3(f.joints[k + 3]);
+            if let Some(digits) = &mut f.fingers[side] {
+                for bone in digits.iter_mut() {
+                    *bone = m * *bone;
+                }
+            }
+        }
+    }
+}

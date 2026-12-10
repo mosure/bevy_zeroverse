@@ -258,7 +258,12 @@ impl IndoorManifest {
                         if self.humans[i].pose != humans::HumanPoseKind::SeatedWorking {
                             if free_gestures.len() == proposal as usize {
                                 let mut h = self.humans[i].clone();
-                                humans::fit_worktop(&mut h, &table, proposal);
+                                humans::fit_worktop(
+                                    &mut h,
+                                    &table,
+                                    proposal,
+                                    self.generator_version,
+                                );
                                 free_gestures.push(h);
                             }
                             let h = &mut free_gestures[proposal as usize];
@@ -270,7 +275,7 @@ impl IndoorManifest {
                         let mut h = self.humans[i].clone();
                         h.position = moved.position;
                         h.yaw = moved.yaw;
-                        humans::fit_worktop(&mut h, &table, proposal);
+                        humans::fit_worktop(&mut h, &table, proposal, self.generator_version);
                         humans::placement_clear_with_columns(self, &h, &structure).then_some(h)
                     });
                     ordinary.or_else(|| {
@@ -281,7 +286,13 @@ impl IndoorManifest {
                             return None;
                         }
                         let mut h = feet_back
-                            .get_or_init(|| humans::drawn_feet_at_worktop(&self.humans[i], &table))
+                            .get_or_init(|| {
+                                humans::drawn_feet_at_worktop(
+                                    &self.humans[i],
+                                    &table,
+                                    self.generator_version,
+                                )
+                            })
                             .clone()?;
                         h.position = moved.position;
                         h.yaw = moved.yaw;

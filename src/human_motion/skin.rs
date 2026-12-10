@@ -42,6 +42,14 @@ impl SkinVertices {
         self.indices = vec![[joint; 4]; self.positions.len()];
         self.weights = vec![[1.0, 0.0, 0.0, 0.0]; self.positions.len()];
     }
+    /// Soft-mouth weights precede the rigid maxillary and mandibular arches.
+    fn attach_dental_arches(&mut self, lower_start: usize, head: usize, jaw: usize) {
+        let [head, jaw] =
+            [head, jaw].map(|i| u16::try_from(i).expect("Anny joint exceeds GPU skin format"));
+        self.indices.resize(lower_start, [head, 0, 0, 0]);
+        self.indices.resize(self.positions.len(), [jaw, 0, 0, 0]);
+        self.weights.resize(self.positions.len(), [1., 0., 0., 0.]);
+    }
     fn attach_groom(&mut self, head: usize, torso: usize, groom_weights: &[u8]) {
         if groom_weights.is_empty() {
             self.attach_to_joint(head);
@@ -432,14 +440,20 @@ pub fn prepare(
                 surface,
                 HumanSurface::Shoes | HumanSurface::Sole | HumanSurface::ShoeDetail
             );
-            let (indices, weights) = if rigid_head || rigid_shoes {
+            let arches = rest.dental_starts.filter(|_| surface == HumanSurface::Lip);
+            let (indices, weights): (Vec<_>, Vec<_>) = if rigid_head || rigid_shoes {
                 (Vec::new(), Vec::new())
             } else {
-                let ids: Vec<_> = positions.iter().map(|&p| nearest(p)).collect();
-                (
-                    ids.iter().map(|&i| rest.indices[i]).collect(),
-                    ids.iter().map(|&i| rest.weights[i]).collect(),
-                )
+                // Soft surfaces inherit Anny's fitted source weights. A tooth
+                // beside the tongue must stay fixed to its own dental arch.
+                let soft = arches.map_or(positions.len(), |[upper, _]| upper);
+                positions[..soft]
+                    .iter()
+                    .map(|&p| {
+                        let i = nearest(p);
+                        (rest.indices[i], rest.weights[i])
+                    })
+                    .unzip()
             };
             let mut skin = SkinVertices {
                 positions,
@@ -448,7 +462,13 @@ pub fn prepare(
                 indices,
                 weights,
             };
-            if surface == HumanSurface::Hair {
+            if let Some([_, lower]) = arches {
+                skin.attach_dental_arches(
+                    lower,
+                    joint_indices[4],
+                    binding.target.index("jaw").expect("Anny mandible"),
+                );
+            } else if surface == HumanSurface::Hair {
                 skin.attach_groom(
                     joint_indices[4],
                     joint_indices[2],
@@ -600,6 +620,64 @@ fn bounds(vertices: &[Vec3]) -> (Vec3, Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_dental_arches_follow_the_learned_rigs_head_and_jaw() {
+        let person = IndoorManifest::generate_with_humans(12, default(), 0.35, 0, 1.)
+            .unwrap()
+            .humans
+            .remove(0);
+        let (assembly, rest) = humans::body::build_rest(&person);
+        let [upper, lower] = rest.dental_starts.expect("new actor has dentition");
+        let body = humans::body::installed().unwrap();
+        let (labels, _) = body.bone_hierarchy();
+        let [head, jaw] =
+            ["head", "jaw"].map(|name| labels.iter().position(|n| n == name).unwrap());
+        let mouth = &assembly.parts[&HumanSurface::Lip];
+        let mut skin = SkinVertices {
+            positions: mouth
+                .positions
+                .iter()
+                .copied()
+                .map(Vec3::from_array)
+                .collect(),
+            normals: mouth
+                .normals
+                .iter()
+                .copied()
+                .map(Vec3::from_array)
+                .collect(),
+            tangents: Vec::new(),
+            indices: vec![[0; 4]; upper],
+            weights: vec![[1., 0., 0., 0.]; upper],
+        };
+        skin.attach_dental_arches(lower, head, jaw);
+        let mut matrices = vec![Mat4::IDENTITY; rest.bones.len()];
+        matrices[head] = Mat4::from_rotation_y(0.28);
+        let jaw_pivot = rest.bones[jaw].transform_point3(Vec3::ZERO);
+        matrices[jaw] = matrices[head]
+            * Mat4::from_translation(jaw_pivot)
+            * Mat4::from_rotation_x(-0.19)
+            * Mat4::from_translation(-jaw_pivot);
+        let deformed = skin.deform(&matrices);
+        assert!(upper > 0 && lower > upper && skin.positions.len() > lower);
+        let mut jaw_travel = 0.0_f32;
+        for (i, (&p, &q)) in skin.positions.iter().zip(&deformed.positions).enumerate() {
+            let id = if i < upper {
+                0
+            } else if i < lower {
+                head
+            } else {
+                jaw
+            };
+            assert!(Vec3::from(q).distance(matrices[id].transform_point3(p)) < 1e-6);
+            if i >= lower {
+                jaw_travel =
+                    jaw_travel.max(Vec3::from(q).distance(matrices[head].transform_point3(p)));
+            }
+        }
+        assert!(jaw_travel > 0.004);
+    }
     #[test]
     fn motion_bind_hair_is_grounded_with_the_skin_and_independent_of_the_static_pose() {
         use crate::scene::procedural_indoor::layout::IndoorLayout;

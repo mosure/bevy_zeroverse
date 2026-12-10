@@ -22,6 +22,7 @@ pub mod garments;
 pub mod grooming;
 pub mod hair;
 pub mod morphology;
+pub mod oral;
 mod population;
 pub mod poses;
 mod rig;
@@ -186,6 +187,22 @@ impl IndoorHuman {
     }
     pub fn waiting_seat(&self) -> Option<poses::WaitingSeat> {
         self.pose_program.as_ref()?.waiting_seat
+    }
+
+    pub(super) fn meeting_table<'a>(
+        &self,
+        scene: &'a IndoorManifest,
+    ) -> Option<&'a super::layout::IndoorObject> {
+        if scene.generator_version < poses::table::VERSION
+            || !self.pose.seated()
+            || self.exercise_support().is_some()
+        {
+            return None;
+        }
+        let table = scene
+            .objects
+            .get(scene.objects.get(self.chair?)?.interaction_target?)?;
+        (table.kind == ObjectKind::Table).then_some(table)
     }
 
     pub(crate) fn fitted_pan_height(&self) -> Option<f32> {
@@ -471,6 +488,7 @@ pub struct HumanAssembly {
     #[doc(hidden)]
     pub activity_skin: Option<activity::SupportedSkin>,
     pub(crate) fast_clip: Option<activity::Clip>,
+    pub(crate) facial_rig: Option<Box<activity::facial::Rig>>,
     /// Fitted knuckles only for actors whose procedural gestures can use them.
     pub(crate) hand_rig: Option<Box<[activity::digits::FittedHand; 2]>>,
     pub parts: BTreeMap<HumanSurface, Geometry>,
@@ -478,6 +496,8 @@ pub struct HumanAssembly {
     pub local_head_rotation: Quat,
     /// Farthest fitted hand surface point from each wrist, in metres.
     pub(crate) hand_radii: [f32; 2],
+    /// Fitted sleeve contact, needed only when a seated arm gesture is shortened.
+    tucked_forearms: std::sync::OnceLock<[bool; 2]>,
     pub(crate) groom_binding: hair::GroomBinding,
     pub body_measurements: morphology::BodyMeasurements,
     /// Realized skin/clothing contact measurements, before world transformation.
@@ -1038,6 +1058,7 @@ pub(super) const FITTED_LISTENER_POSES: u64 = 3;
 pub(super) fn drawn_feet_at_worktop(
     person: &IndoorHuman,
     table: &super::layout::IndoorObject,
+    version: u32,
 ) -> Option<IndoorHuman> {
     let mut h = person.clone();
     let pose = h.pose_program.as_mut()?;
@@ -1047,14 +1068,19 @@ pub(super) fn drawn_feet_at_worktop(
     let mut rng = stream(h.seed, u64::from_le_bytes(*b"FootBack"));
     pose.seated_ankle_setback_m = Some(shin * rng.random_range(0.08..0.29));
     pose.stance = pose.stance.min(scale * rng.random_range(0.145..0.19));
-    fit_worktop(&mut h, table, WORKTOP_POSE_ATTEMPTS);
+    fit_worktop(&mut h, table, WORKTOP_POSE_ATTEMPTS, version);
     Some(h)
 }
 
 /// Keep a working person's wrists above the actual top while retaining sampled
 /// torso, limb lengths and handed asymmetry. Reach is solved by the same IK as
 /// ordinary poses; infeasible or obstructed results still fail placement.
-pub(super) fn fit_worktop(h: &mut IndoorHuman, table: &super::layout::IndoorObject, proposal: u64) {
+pub(super) fn fit_worktop(
+    h: &mut IndoorHuman,
+    table: &super::layout::IndoorObject,
+    proposal: u64,
+    version: u32,
+) {
     let reception = table.kind == super::layout::ObjectKind::ReceptionDesk;
     let working_height = if reception {
         super::objects::public::reception::Counter::sample(table).worktop_m
@@ -1113,9 +1139,17 @@ pub(super) fn fit_worktop(h: &mut IndoorHuman, table: &super::layout::IndoorObje
                 pose.arm_sweep[i] = resting.arm_sweep[i];
                 continue;
             }
+            let low_work_surface = version >= poses::table::VERSION
+                && table.kind == super::layout::ObjectKind::Table
+                && proposal < 4;
             let goal = Vec3::new(
                 (if i == 0 { -1. } else { 1. }) * rng.random_range(0.18..0.32) * h.stature / 1.75,
-                top - h.position.y + rng.random_range(0.14..0.26),
+                top - h.position.y
+                    + if low_work_surface {
+                        rng.random_range(0.05..0.135) * h.stature / 1.75
+                    } else {
+                        rng.random_range(0.14..0.26)
+                    },
                 -rng.random_range(0.26..0.40) * h.stature / 1.75,
             );
             let delta = torso.inverse() * (goal - h.joints[base]);
@@ -1136,7 +1170,14 @@ pub(super) fn fit_worktop(h: &mut IndoorHuman, table: &super::layout::IndoorObje
             pose.aim_wrist(i, delta, h.stature);
         }
     }
-    h.joints = pose.solve(h.stature, h.build, h.shoulder_width, true);
+    if version >= poses::table::VERSION && table.kind == super::layout::ObjectKind::Table {
+        poses::table::rest_hands(h, proposal, version);
+    }
+    h.joints = h
+        .pose_program
+        .as_ref()
+        .unwrap()
+        .solve(h.stature, h.build, h.shoulder_width, true);
     // A mixture of contact and free gestures, independent of body morphology.
     // The generic contact solver models one continuous tabletop. At a split-level
     // reception desk the free wrist targets above already use the lower staff plane.

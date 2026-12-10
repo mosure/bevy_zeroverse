@@ -69,6 +69,7 @@ pub(super) fn append(
     h: &IndoorHuman,
     posed: &[Vec3],
     topology: &projection::Topology,
+    sources: Option<&[super::activity::binding::Binding]>,
     eyes: &[Vec3],
     rotation: Quat,
     scale: f32,
@@ -122,6 +123,7 @@ pub(super) fn append(
     let pigmented = h.face_pigment().is_some();
     for (eye_index, &eye) in eyes.iter().enumerate() {
         let eye = inverse * (eye - origin);
+        let mut bindings = Vec::new();
         let g = mesh.part(HumanSurface::Brow);
         let base = g.positions.len() as u32;
         // One opaque fitted strip per brow. Taper its ends, retain a substantial
@@ -156,7 +158,15 @@ pub(super) fn append(
                     + expression_rise
                     + rise
                     + side * brow_thickness * width * 0.5;
-                let (z, n) = front(x, y);
+                let hit = patch.support(Vec2::new(x, y));
+                if let Some(sources) = sources {
+                    bindings.push(hit.as_ref().map(|hit| {
+                        super::activity::binding::Binding::blend(std::array::from_fn::<_, 3, _>(
+                            |i| (sources[usize::from(hit.source[i])], hit.weights[i].max(0.)),
+                        ))
+                    }));
+                }
+                let (z, n) = hit.map_or((-0.014 * scale, Vec3::NEG_Z), |v| (v.z, v.normal));
                 let lift = if pigmented {
                     0.00045 * scale + (1. - side.abs()) * width * 0.00050 * scale
                 } else if rounded {
@@ -190,6 +200,9 @@ pub(super) fn append(
                 g.indices
                     .extend([a, a + 1, a + cols, a + 1, a + cols + 1, a + cols]);
             }
+        }
+        if sources.is_some() {
+            mesh.record_bindings(HumanSurface::Brow, base as usize, bindings);
         }
     }
     if !h.glasses {
@@ -283,7 +296,7 @@ mod tests {
         let eyes = [-0.032, 0.032].map(|x| world(Vec3::X * x));
         let mut mesh = HumanAssembly::default();
         let topology = projection::Topology::new(&[0, 1, 2, 3], face.len(), |_| true);
-        append(&h, &face, &topology, &eyes, rot, 1., &mut mesh);
+        append(&h, &face, &topology, None, &eyes, rot, 1., &mut mesh);
         let brow = &mesh.parts[&HumanSurface::Brow];
         assert_eq!(brow.positions.len(), 2 * 17 * 3);
         for (i, patch) in brow

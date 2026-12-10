@@ -16,6 +16,7 @@ impl SeatedPhrases {
             joints: *j,
             head: rig.head,
             bones: [Mat4::IDENTITY; 21],
+            face: None,
             fingers: Default::default(),
         };
         let chest = cranial_rotation(j, 0.);
@@ -25,8 +26,7 @@ impl SeatedPhrases {
         let palms = [5, 9].map(|k| (j[k + 3] - j[k + 2]).normalize_or(Vec3::NEG_Z));
         let lift = palms.map(|p| p.cross(Vec3::Y).normalize_or(Vec3::X));
         let neutral = [0, 1].map(|i| direction(palms[i], forearms[i]));
-        let lap =
-            [0, 1].map(|i| hands[i] == SeatedHandMotion::Arm && poses::lap::palm_down(h, j, i));
+        let lap = [0, 1].map(|i| poses::lap::palm_down(h, j, i));
         let steps = (self.period_s * crate::human_motion::POSE_HZ).ceil() as usize;
         let mut frames = Vec::with_capacity(steps + 1);
         for index in 0..steps {
@@ -63,7 +63,9 @@ impl SeatedPhrases {
             if let Some((s, u)) = stroke {
                 let flourish = s.flourish(u);
                 for (i, &mode) in hands.iter().enumerate() {
-                    if mode == SeatedHandMotion::Still {
+                    if mode == SeatedHandMotion::Still
+                        || (mode == SeatedHandMotion::Forearm && lap[i])
+                    {
                         continue;
                     }
                     let k = 5 + 4 * i;
@@ -73,7 +75,7 @@ impl SeatedPhrases {
                     }
                     let sign = [-1., 1.][i];
                     let wrist = k + 2;
-                    if mode == SeatedHandMotion::Wrist {
+                    if matches!(mode, SeatedHandMotion::Wrist | SeatedHandMotion::Forearm) {
                         let q = Quat::from_rotation_y(0.52 * hand.turn)
                             * Quat::from_axis_angle(
                                 lift[i],

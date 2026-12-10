@@ -425,15 +425,17 @@ pub(super) fn emit_with_uv(
         }
     }
     if poly[0].binding.is_some()
-        && matches!(
-            surface,
-            HumanSurface::Skin
-                | HumanSurface::Top
-                | HumanSurface::Shirt
-                | HumanSurface::Trousers
-                | HumanSurface::Socks
-                | HumanSurface::Seam
-        )
+        && ((mesh.facial_rig.is_some()
+            && matches!(surface, HumanSurface::Lip | HumanSurface::FacialHair))
+            || matches!(
+                surface,
+                HumanSurface::Skin
+                    | HumanSurface::Top
+                    | HumanSurface::Shirt
+                    | HumanSurface::Trousers
+                    | HumanSurface::Socks
+                    | HumanSurface::Seam
+            ))
     {
         mesh.record_bindings(surface, base as usize, poly.iter().map(|v| v.binding));
     }

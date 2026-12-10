@@ -282,6 +282,7 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
             let v = Vertex(center(triangle) - behind, triangle[0].1);
             let original = std::mem::replace(&mut back.points, vec![(3, v)]);
             let bind = Frame {
+                face: None,
                 fingers: Default::default(),
                 bones: [Mat4::IDENTITY; 21],
                 joints: body.local_joints.as_slice().try_into().unwrap(),

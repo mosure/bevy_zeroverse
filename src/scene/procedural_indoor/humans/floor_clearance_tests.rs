@@ -19,10 +19,10 @@ fn drawn_feet_keep_metric_leg_lengths_and_respect_installed_chair_frames() {
             Some(0),
             false,
         );
-        assert!(drawn_feet_at_worktop(&h, &table).is_none());
+        assert!(drawn_feet_at_worktop(&h, &table, GENERATOR_VERSION).is_none());
         h.pose_program.as_mut().unwrap().chair_seat_height_m =
             chairs::installed_seat_height(&chair, GENERATOR_VERSION);
-        let h = drawn_feet_at_worktop(&h, &table).unwrap();
+        let h = drawn_feet_at_worktop(&h, &table, GENERATOR_VERSION).unwrap();
         let mut pose = h.pose_program.clone().unwrap();
         let setback = pose.seated_ankle_setback_m.take().unwrap();
         let neutral = pose.solve(h.stature, h.build, h.shoulder_width, true);

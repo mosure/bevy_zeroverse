@@ -2,6 +2,7 @@
 //! Activity labels describe the support context; they are not pose lookup tables.
 use super::*;
 pub(super) mod lap;
+pub(super) mod table;
 /// A zero-based place in an installed waiting bank. The height is measured
 /// from its supporting floor to the top of the seat, in metres.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

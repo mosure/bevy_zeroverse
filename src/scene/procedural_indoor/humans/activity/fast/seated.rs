@@ -13,7 +13,7 @@ pub struct SeatedPhrases {
 }
 
 impl SeatedPhrases {
-    pub(super) fn sample(
+    pub(in crate::scene::procedural_indoor::humans::activity) fn sample(
         h: &IndoorHuman,
         support: &SupportedActivity,
         hz: f32,

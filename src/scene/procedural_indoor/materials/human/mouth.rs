@@ -3,6 +3,7 @@ use super::super::{mip_image, ImageAddressMode, ImageSampler, MapType};
 use crate::scene::procedural_indoor::{
     humans::{
         complexion::{lip_point, LipPigment},
+        oral::{OralAppearance, Tissue},
         HumanSurface, IndoorHuman,
     },
     layout::{stream, IndoorManifest},
@@ -20,6 +21,40 @@ pub(crate) struct MouthMaps {
 fn smooth(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
     t * t * (3. - 2. * t)
+}
+
+struct OralPalette {
+    enamel: Vec3,
+    gum: Vec3,
+    tongue: Vec3,
+    lining: Vec3,
+}
+impl OralPalette {
+    fn new(p: OralAppearance, lip: Vec3) -> Self {
+        let gum = Vec3::new(0.64, 0.33, 0.36).lerp(Vec3::new(0.34, 0.17, 0.21), p.gum_pigment);
+        Self {
+            enamel: p.enamel * Vec3::new(1.0, 0.97 - 0.04 * p.warmth, 0.91 - 0.11 * p.warmth),
+            gum: gum.lerp(lip, 0.12),
+            tongue: Vec3::new(0.61, 0.32, 0.36).lerp(gum, 0.30),
+            lining: gum * Vec3::new(0.76, 0.63, 0.65),
+        }
+    }
+    fn color(&self, tissue: Tissue, q: Vec2) -> Vec3 {
+        match tissue {
+            // Ivory towards the edge, slightly warmer dentine near the neck.
+            Tissue::Enamel => {
+                self.enamel
+                    * Vec3::new(1. - 0.045 * q.y, 1. - 0.071 * q.y, 1. - 0.115 * q.y)
+                    * (0.96 + 0.065 * q.x)
+            }
+            Tissue::Gum => self.gum * (0.94 + 0.09 * q.y),
+            Tissue::Lining => self.lining * (1. - 0.48 * smooth(q.y)),
+            Tissue::Tongue => {
+                let midline = smooth(1. - (q.x - 0.5).abs() / 0.10);
+                self.tongue * (1.02 - 0.22 * q.y - 0.075 * midline)
+            }
+        }
+    }
 }
 
 fn image<const SIDE: usize>(kind: MapType, mut pixel: impl FnMut(Vec2) -> [u8; 4]) -> Image {
@@ -48,6 +83,7 @@ fn charts(person: &IndoorHuman, pigment: LipPigment, moisture: f32) -> [Image; 2
     let lower = lip * (1. + pigment.lower_flush * Vec3::new(0.32, 0.14, 0.20))
         + pigment.lower_flush * Vec3::new(0.023, 0.011, 0.014);
     let oral = lip * Vec3::new(0.41, 0.28, 0.33);
+    let palette = pigment.oral.map(|p| OralPalette::new(p, lip));
     let mut rng = stream(person.seed, u64::from_le_bytes(*b"LipFolds"));
     let folds: [(f32, f32); 11] = std::array::from_fn(|i| {
         (
@@ -58,7 +94,9 @@ fn charts(person: &IndoorHuman, pigment: LipPigment, moisture: f32) -> [Image; 2
     let color = image::<64>(MapType::Color, |uv| {
         let p = lip_point(uv);
         let w = pigment.coverage(p);
-        let c = if uv.x < 0.105 {
+        let c = if let Some((palette, (t, q))) = palette.as_ref().zip(Tissue::chart(uv)) {
+            palette.color(t, q)
+        } else if uv.x < 0.105 {
             oral
         } else if w > 0. {
             let across = smooth(0.5 + p.y / 0.077);
@@ -73,6 +111,15 @@ fn charts(person: &IndoorHuman, pigment: LipPigment, moisture: f32) -> [Image; 2
         [r as u8, g as u8, b as u8, 255]
     });
     let roughness = image::<32>(MapType::Data, |uv| {
+        if let Some((_, (t, q))) = palette.as_ref().zip(Tissue::chart(uv)) {
+            let r = match t {
+                Tissue::Enamel => 0.49 + 0.12 * q.y,
+                Tissue::Gum => 0.64 - 0.08 * moisture,
+                Tissue::Tongue => 0.72 - 0.16 * moisture,
+                Tissue::Lining => 0.62 - 0.12 * moisture,
+            };
+            return [255, (r * 255.).round() as u8, 0, 255];
+        }
         let p = lip_point(uv);
         let wet = if uv.x < 0.105 {
             1.
@@ -116,18 +163,61 @@ mod tests {
     use crate::scene::procedural_indoor::{humans::complexion::lip_uv, layout::IndoorLayout};
     use bevy::render::render_resource::TextureFormat;
 
+    fn texel(im: &Image, uv: Vec2, mip: u32) -> [u8; 4] {
+        let base = (0..mip).map(|i| 4 * (im.width() >> i).pow(2)).sum::<u32>();
+        let n = im.width() >> mip;
+        let p = (uv * n as f32).as_uvec2().min(UVec2::splat(n - 1));
+        let offset = (base + 4 * (p.x + p.y * n)) as usize;
+        im.data.as_ref().unwrap()[offset..offset + 4]
+            .try_into()
+            .unwrap()
+    }
+
+    #[test]
+    fn filtered_mouth_atlas_preserves_ivory_and_distinguishes_oral_tissues() {
+        let room = IndoorManifest::generate_with_humans(543, IndoorLayout::Coworking, 0.52, 0, 1.)
+            .unwrap();
+        let mut shades = std::collections::BTreeSet::new();
+        for person in room.humans.iter().take(6) {
+            let lip = person.face_pigment().unwrap().lips.unwrap();
+            let [color, rough] = charts(person, lip, 0.85);
+            let [archived_color, archived_rough] =
+                charts(person, LipPigment { oral: None, ..lip }, 0.85);
+            for level in 0..=2 {
+                let sample = |t: Tissue, y| texel(&color, t.uv(0.35, y), level);
+                let enamel = sample(Tissue::Enamel, 0.15);
+                let neck = sample(Tissue::Enamel, 0.92);
+                let tongue = sample(Tissue::Tongue, 0.28);
+                let gum = sample(Tissue::Gum, 0.48);
+                let lining = sample(Tissue::Lining, 0.9);
+                assert!(enamel[0] > enamel[1] && enamel[1] > enamel[2]);
+                assert!(enamel[2] >= neck[2] + 5 && enamel[1] >= neck[1] + 2);
+                assert!(enamel[1] > tongue[1] + 35 && enamel[1] > gum[1] + 35);
+                assert!(tongue[0] > tongue[1] + 30 && gum[0] > gum[1] + 20);
+                assert!(lining[0] + 23 < tongue[0] && lining[0] + 16 < gum[0]);
+                assert_ne!(tongue, gum);
+                shades.insert(enamel);
+                for (image, old) in [(&color, &archived_color), (&rough, &archived_rough)] {
+                    let n = image.width() >> level;
+                    for y in n / 4..n {
+                        for x in 0..n {
+                            let uv = (Vec2::new(x as f32, y as f32) + 0.5) / n as f32;
+                            assert_eq!(texel(image, uv, level), texel(old, uv, level));
+                        }
+                    }
+                }
+                let gloss = |t: Tissue| texel(&rough, t.uv(0.35, 0.14), level)[1];
+                assert!(gloss(Tissue::Enamel) < gloss(Tissue::Tongue));
+            }
+        }
+        assert!(shades.len() >= 4);
+    }
+
     #[test]
     fn worn_lips_replay_pigment_and_keep_a_drier_skin_border_and_wetter_lower_lip() {
         let scene = IndoorManifest::generate_with_humans(543, IndoorLayout::Coworking, 0.52, 0, 1.)
             .unwrap();
-        let pixel = |im: &Image, uv: Vec2| -> [u8; 4] {
-            let n = im.width();
-            let p = (uv * n as f32).as_uvec2().min(UVec2::splat(n - 1));
-            let offset = 4 * (p.x + p.y * n) as usize;
-            im.data.as_ref().unwrap()[offset..offset + 4]
-                .try_into()
-                .unwrap()
-        };
+        let pixel = |im: &Image, uv| texel(im, uv, 0);
         let mut distinct = std::collections::BTreeSet::new();
         for p in scene.humans.iter().take(5) {
             let pigment = p.face_pigment().unwrap().lips.unwrap();

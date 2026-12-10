@@ -81,7 +81,7 @@ impl Topology {
             }
             for [i, j, k] in [[0, 1, 2], [0, 2, 3]] {
                 let tri = [i, j, k].map(|i| local[q[i]]);
-                front.insert(tri);
+                front.insert_source(tri, [i, j, k].map(|v| self.sources[q[v]] as u16));
                 if let Some(sides) = &mut temples {
                     for side in [-1., 1.] {
                         if tri.iter().any(|p| p.x * side > 0.042 * scale) {
@@ -105,11 +105,18 @@ const NY: usize = 4;
 
 #[derive(Clone, Copy)]
 struct Triangle {
+    source: [u16; 3],
     a: Vec3,
     ab: Vec3,
     ac: Vec3,
     determinant_inverse: f32,
     normal: Vec3,
+}
+pub(super) struct Support {
+    pub z: f32,
+    pub normal: Vec3,
+    pub source: [u16; 3],
+    pub weights: [f32; 3],
 }
 pub(crate) struct Patch {
     bounds: Rect,
@@ -124,7 +131,10 @@ impl Patch {
             bins: Default::default(),
         }
     }
-    pub(in super::super) fn insert(&mut self, [a, b, c]: [Vec3; 3]) {
+    pub(in super::super) fn insert(&mut self, tri: [Vec3; 3]) {
+        self.insert_source(tri, [0; 3]);
+    }
+    fn insert_source(&mut self, [a, b, c]: [Vec3; 3], source: [u16; 3]) {
         let lower = a.min(b).min(c).truncate();
         let upper = a.max(b).max(c).truncate();
         if lower.cmpgt(self.bounds.max).any() || upper.cmplt(self.bounds.min).any() {
@@ -138,6 +148,7 @@ impl Patch {
         }
         let n = ab.cross(ac).normalize_or(Vec3::NEG_Z);
         let tri = Triangle {
+            source,
             a,
             ab,
             ac,
@@ -158,6 +169,9 @@ impl Patch {
             .as_uvec2()
     }
     pub(crate) fn front(&self, xy: Vec2) -> Option<(f32, Vec3)> {
+        self.support(xy).map(|v| (v.z, v.normal))
+    }
+    pub(super) fn support(&self, xy: Vec2) -> Option<Support> {
         let cell = self.cell(xy);
         self.bins[cell.y as usize * NX + cell.x as usize]
             .iter()
@@ -165,9 +179,13 @@ impl Patch {
                 let p = xy - t.a.truncate();
                 let u = p.perp_dot(t.ac.truncate()) * t.determinant_inverse;
                 let v = t.ab.truncate().perp_dot(p) * t.determinant_inverse;
-                (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001)
-                    .then_some((t.a.z + u * t.ab.z + v * t.ac.z, t.normal))
+                (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001).then_some(Support {
+                    z: t.a.z + u * t.ab.z + v * t.ac.z,
+                    normal: t.normal,
+                    source: t.source,
+                    weights: [1. - u - v, u, v],
+                })
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .min_by(|a, b| a.z.total_cmp(&b.z))
     }
 }

@@ -3,31 +3,38 @@ use super::*;
 pub(crate) mod binding;
 mod cardio_form;
 pub(crate) mod digits;
+pub(crate) mod facial;
 pub use cardio_form::{CardioAttention, CardioForm};
+pub use facial::FacialMotion;
 pub(crate) mod equipment;
 pub mod fast;
 pub use binding::Skin as SupportedSkin;
 mod mat;
 mod pose;
+#[cfg(test)]
+pub(super) use pose::Frame;
 pub(crate) mod runtime;
 mod seated;
 pub(crate) use pose::{fit_pedals, Clip};
-pub use seated::SeatedGesture;
+pub use seated::{SeatedGesture, TableAttention};
 pub(crate) const VERSION: u32 = 353;
 pub(crate) const STEPS: usize = 64;
 
 /// Realized range of a seated gesture after support and collision checks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SeatedHandMotion {
     Still,
     Wrist,
+    /// The upper arm and elbow stay put while the forearm bends.
+    Forearm,
     Arm,
 }
 impl SeatedHandMotion {
-    pub(crate) fn smaller(self) -> Self {
+    pub(crate) fn smaller(self, allow_forearm: bool) -> Self {
         match self {
-            Self::Arm => Self::Wrist,
+            Self::Arm if allow_forearm => Self::Forearm,
+            Self::Arm | Self::Forearm => Self::Wrist,
             Self::Wrist | Self::Still => Self::Still,
         }
     }
@@ -72,12 +79,21 @@ pub struct SupportedActivity {
     pub amplitude: f32,
     pub lead: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facial_motion: Option<FacialMotion>,
+    /// Hold the head at its fitted orientation when the chair obstructs a turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub head_still: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mat_flow: Option<MatFlow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seated_gesture: Option<SeatedGesture>,
     /// Alternating seated strokes, fitted to this chair occupant's available hands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seated_phrases: Option<fast::SeatedPhrases>,
+    /// Realized head and upper-body movement at a shared table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_attention: Option<TableAttention>,
     /// Sampled upper-body effort and attention for a fitted cardio station.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cardio_form: Option<CardioForm>,
@@ -88,6 +104,22 @@ fn steady(v: &f32) -> bool {
     *v == 0.
 }
 impl SupportedActivity {
+    /// Keep a conversational stroke usable if admission shortened its leading
+    /// arm. The next clearance test checks the new handedness and gaze together.
+    pub(crate) fn fit_seated_hands(&mut self, hands: [SeatedHandMotion; 2], can_switch_lead: bool) {
+        self.action = SupportedAction::Seated { hands };
+        if !can_switch_lead || hands[0] == hands[1] {
+            return;
+        }
+        let right = hands[1] > hands[0];
+        if let Some(phrases) = self.seated_phrases.as_mut() {
+            for stroke in &mut phrases.strokes {
+                stroke.right_lead = right;
+            }
+        } else if self.seated_gesture.is_some() {
+            self.lead = if right { 1. } else { -1. };
+        }
+    }
     pub(crate) fn sample(h: &IndoorHuman, probability: f32) -> Option<Self> {
         if probability <= 0. {
             return None;
@@ -140,7 +172,10 @@ impl SupportedActivity {
             lead: if r.random_bool(0.5) { 1. } else { -1. },
             mat_flow: None,
             seated_gesture: None,
+            head_still: false,
+            facial_motion: None,
             seated_phrases: None,
+            table_attention: None,
             cardio_form: None,
             start_cycle: 0.,
             cadence_variation: 0.,
@@ -148,7 +183,25 @@ impl SupportedActivity {
         })
     }
     pub(crate) fn fits_actor(&self, h: &IndoorHuman) -> bool {
-        if (self.mat_flow.is_some() && self.action != SupportedAction::Stretch)
+        if (self.head_still
+            && (self.table_attention.is_some()
+                || !matches!(self.action, SupportedAction::Seated { .. })))
+            || self.facial_motion.is_some_and(|p| {
+                !p.valid() || !matches!(self.action, SupportedAction::Seated { .. })
+            })
+            || self.table_attention.is_some_and(|p| {
+                !p.valid()
+                    || !matches!(self.action, SupportedAction::Seated { .. })
+                    || (p.torso_share > 0.
+                        && (h.worktop_contact.is_some()
+                            || !matches!(
+                                self.action,
+                                SupportedAction::Seated {
+                                    hands: [SeatedHandMotion::Arm, SeatedHandMotion::Arm]
+                                }
+                            )))
+            })
+            || (self.mat_flow.is_some() && self.action != SupportedAction::Stretch)
             || (self.seated_gesture.is_some()
                 && !matches!(self.action, SupportedAction::Seated { .. }))
             || self.seated_phrases.as_ref().is_some_and(|p| {
@@ -255,7 +308,36 @@ pub(crate) fn select(
                 && (indoor.is_some() || h.exercise_support().is_some())
         })
         .filter_map(|h| {
-            SupportedActivity::sample(h, indoor.unwrap_or_else(|| human.unwrap().fraction))
+            let mut activity =
+                SupportedActivity::sample(h, indoor.unwrap_or_else(|| human.unwrap().fraction))?;
+            activity.table_attention = TableAttention::sample(scene, h);
+            if activity.table_attention.is_some() {
+                activity.start_cycle = stream(h.seed, u64::from_le_bytes(*b"SeatTime")).random();
+            }
+            if scene.generator_version >= facial::VERSION
+                && matches!(activity.action, SupportedAction::Seated { .. })
+            {
+                let mut rng = stream(h.seed, u64::from_le_bytes(*b"SeatRole"));
+                let mut seconds = rng.random_range(3.5..6.5);
+                if h.meeting_table(scene).is_some() {
+                    activity.seated_phrases =
+                        fast::SeatedPhrases::sample(h, &activity, 1. / seconds, 0.72, &mut rng);
+                    if let Some(phrases) = &activity.seated_phrases {
+                        seconds = phrases.period_s;
+                    } else {
+                        activity.seated_gesture = Some(SeatedGesture::sample(h.pose, &mut rng));
+                    }
+                    // A furnishing-owned sitter may have no attention target.
+                    // They still enter the conversation at their own phase.
+                    activity.start_cycle =
+                        stream(h.seed, u64::from_le_bytes(*b"SeatTime")).random();
+                    if let SupportedAction::Seated { hands } = activity.action {
+                        activity.fit_seated_hands(hands, true);
+                    }
+                }
+                activity.facial_motion = FacialMotion::sample(h, scene, seconds, false);
+            }
+            Some(activity)
         })
         .collect();
     if indoor.is_none() {

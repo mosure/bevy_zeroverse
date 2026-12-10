@@ -11,8 +11,8 @@ pub(super) enum MouthRegion {
 }
 
 /// The connected inner mouth behind the vermilion. This component ends at
-/// the inner edge loop. Disconnected teeth and the exterior skin keep their
-/// own surfaces. A topology test flood-fills the installed reference independently.
+/// the inner edge loop. The disconnected tongue and exterior skin are separate.
+/// A topology test flood-fills the installed reference independently.
 const INNER_RANGES: &[(usize, usize)] = &[
     (266, 266),
     (270, 270),
@@ -160,6 +160,7 @@ mod tests {
         }
 
         let pigment = LipPigment {
+            oral: None,
             border_softness: 0.03,
             upper_shade: 0.19,
             lower_flush: 0.34,

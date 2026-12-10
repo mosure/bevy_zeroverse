@@ -346,7 +346,7 @@ pub(super) fn seated_speaker(scene: &IndoorManifest) -> Option<(&SupportedActivi
 fn furnished_seated_speakers_keep_full_gestures_after_clearance() {
     use crate::scene::procedural_indoor::{motion, preparation::SceneGeometry};
     let cfg = HumanMotionConfig::parse(SEATED_POLICY).unwrap();
-    for seed in [93000, 93006, 93026] {
+    for seed in [93006, 93026, 93009] {
         let mut scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Conference, 0.65, 0, 0.85)
                 .unwrap();

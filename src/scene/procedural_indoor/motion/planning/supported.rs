@@ -1,5 +1,5 @@
 use super::super::super::humans::{
-    activity::{Clip, SupportedAction},
+    activity::{Clip, SeatedHandMotion, SupportedAction},
     exercise::ExerciseSupport,
 };
 use super::*;
@@ -42,13 +42,25 @@ pub(super) fn admit(
         if !super::super::super::humans::activity::fit_pedals(&mut a, h, &body.local_joints) {
             continue;
         }
+        a.table_attention = a.table_attention.map(|p| p.fit(body));
         let tf = h.transform();
         // Respect the authored hand contacts even if only the head can move.
         let mut allowed = None;
         // A blocked cardio user can keep the fitted pedal/stride without upper-body
-        // movement. Seated retries shorten at least one gesture from arm to wrist to still.
-        // Recheck all remaining weighted skin, including shoulder seams.
-        for _ in 0..5 {
+        // movement. At shared tables try a fixed-elbow gesture before reducing
+        // to wrist motion, even for a sitter who hasn't turned toward a peer.
+        // Each retry rechecks the whole moving skin, including shoulder seams.
+        let elbow_gestures = h.meeting_table(scene).is_some();
+        let shared = elbow_gestures
+            && scene.generator_version >= super::super::super::humans::activity::facial::VERSION;
+        let mut compact_stroke = shared;
+        let mut restore_amplitude = None;
+        let attempts = 5
+            + 3 * usize::from(shared)
+            + 2 * usize::from(elbow_gestures)
+            + usize::from(a.table_attention.is_some())
+            + usize::from(a.table_attention.is_some_and(|p| p.torso_share > 0.));
+        for _ in 0..attempts {
             let clip = Clip::new(&a, h, body);
             let (full, moved) = skin.envelopes(&clip);
             let ignore = if h.exercise_support().is_some() {
@@ -57,6 +69,7 @@ pub(super) fn admit(
                 &[]
             };
             let mut blocked = [false; 2];
+            let mut head_blocked = false;
             let mut has_motion = false;
             for (bone, local) in moved
                 .into_iter()
@@ -90,6 +103,7 @@ pub(super) fn admit(
                     {
                         blocked[(bone - 5) / 4] = true;
                     } else {
+                        head_blocked = bone == 4;
                         blocked = [true; 2];
                         break;
                     }
@@ -105,12 +119,46 @@ pub(super) fn admit(
             if a.cardio_form.take().is_some() {
                 continue;
             }
+            if let Some(attention) = a.table_attention.as_mut().filter(|p| p.torso_share > 0.) {
+                attention.torso_share = 0.;
+                continue;
+            }
+            // A headrest can obstruct a peer-directed turn even when the
+            // original gaze and both arms clear. Retest them before giving up.
+            if head_blocked && a.table_attention.take().is_some() {
+                continue;
+            }
             let SupportedAction::Seated { hands } = a.action else {
                 break;
             };
+            if shared && head_blocked && !a.head_still {
+                a.head_still = true;
+                continue;
+            }
+            if shared && head_blocked && a.head_still && a.facial_motion.take().is_some() {
+                // The face itself is obstructed. Keep a clear arm gesture.
+                continue;
+            }
+            if compact_stroke
+                && !head_blocked
+                && (0..2).any(|i| blocked[i] && hands[i] == SeatedHandMotion::Arm)
+            {
+                compact_stroke = false;
+                restore_amplitude = Some(a.amplitude);
+                a.amplitude *= 0.60;
+                continue;
+            }
+            if let Some(full_amplitude) = restore_amplitude.take() {
+                a.amplitude = full_amplitude;
+            }
             let remaining = std::array::from_fn(|i| {
                 if blocked[i] {
-                    hands[i].smaller()
+                    let next = hands[i].smaller(elbow_gestures);
+                    if next == SeatedHandMotion::Forearm && body.tucked_forearms()[i] {
+                        SeatedHandMotion::Still
+                    } else {
+                        next
+                    }
                 } else {
                     hands[i]
                 }
@@ -118,7 +166,7 @@ pub(super) fn admit(
             if remaining == hands {
                 break;
             }
-            a.action = SupportedAction::Seated { hands: remaining };
+            a.fit_seated_hands(remaining, elbow_gestures);
         }
         let Some((full, clip)) = allowed else {
             continue;

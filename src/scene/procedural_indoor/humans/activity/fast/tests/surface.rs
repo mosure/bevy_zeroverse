@@ -338,7 +338,32 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
     let mut room =
         IndoorManifest::generate_with_humans(93000, IndoorLayout::OpenOffice, 0.65, 0, 0.85)
             .unwrap();
-    let reported = room.humans.iter().find(|h| h.id == 63).unwrap().clone();
+    // The archived 93000/63 desk worker from generator 402. Keep the actual
+    // wearer and chair fit when newer furniture changes the room's object IDs.
+    let mut reported = sample_person(
+        1_786_252_594_154_804_658,
+        63,
+        Vec3::ZERO,
+        0.,
+        HumanPoseKind::SeatedWorking,
+        Some(4),
+        false,
+    );
+    reported.head_yaw = -0.11735908;
+    let fitted = reported.pose_program.as_mut().unwrap();
+    fitted.chair_seat_height_m = Some(0.5090577);
+    fitted.stance = 0.23772189;
+    fitted.stride = 0.0094405385;
+    fitted.arm_reach = [0.61994684, 0.42597094];
+    fitted.arm_elevation = [-0.046873063, -0.27469724];
+    fitted.arm_sweep = [0.36718342, 0.3042533];
+    reported.joints = fitted.solve(
+        reported.stature,
+        reported.build,
+        reported.shoulder_width,
+        true,
+    );
+    crate::scene::procedural_indoor::humans::update_bounds(&mut reported);
     // Use the same dressed worker both at the desk and after rising. The
     // standing squat solver assumes a standing pelvis and two planted feet.
     room.humans = vec![reported.clone()];
@@ -430,6 +455,7 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
             let center = lip.iter().map(|&p| Vec3::from(p)).sum::<Vec3>() / lip.len() as f32;
             let mut bad = Frame {
                 joints: body.local_joints.as_slice().try_into().unwrap(),
+                face: None,
                 fingers: Default::default(),
                 bones: [Mat4::IDENTITY; 21],
                 head: body.local_head_rotation,
@@ -609,6 +635,20 @@ fn raised_wrist_does_not_pull_triangles_out_of_the_jacket_hem() {
         IndoorManifest::generate_with_humans(93003, IndoorLayout::OpenOffice, 0.65, 0, 0.85)
             .unwrap();
     let policy=HumanMotionConfig::parse(r#"{"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":0,"prompt_sampling":{"gesture":1,"exercise":0,"dance":0,"idle":0,"floor":0}}"#).unwrap();
+    // This was wearer 126 in room 93003. Its standing pose and blazer are
+    // defined by the person seed independently of the room's current cast.
+    let mut wearer = sample_person(
+        4_756_809_044_670_362_201,
+        126,
+        Vec3::ZERO,
+        0.,
+        HumanPoseKind::StandingWalking,
+        None,
+        false,
+    );
+    wearer.head_yaw = -0.07780605;
+    assert_eq!(wearer.outfit, HumanOutfit::Blazer);
+    scene.humans = vec![wearer];
     select(&mut scene, &policy);
     let fast = scene.fast_human_motion.as_ref().unwrap();
     let a = fast.actors.iter().find(|a| a.actor_id == 126).unwrap();
@@ -659,6 +699,7 @@ fn seated_gestures_do_not_deepen_forearm_or_face_contact_with_the_dressed_chest(
     let mut peak = [0_f32; 2];
     let mut added = [0_f32; 2];
     let mut keys = 0;
+    let mut failures = Vec::new();
     for seed in [13, 115, 241, 422, 773, 1949] {
         let h = sample_person(
             seed,
@@ -675,30 +716,44 @@ fn seated_gestures_do_not_deepen_forearm_or_face_contact_with_the_dressed_chest(
         let mut phrases = (0..64)
             .find_map(|i| SeatedPhrases::sample(&h, &a, 0.32, 1., &mut stream(seed, i)))
             .unwrap();
-        for kind in [
-            StrokeKind::Greeting,
-            StrokeKind::RaiseHand,
-            StrokeKind::Beckon,
-            StrokeKind::Count,
+        use SeatedHandMotion::{Arm, Forearm, Still, Wrist};
+        for (kind, hands, torso) in [
+            (StrokeKind::Greeting, [Arm; 2], None),
+            (StrokeKind::RaiseHand, [Arm; 2], None),
+            (StrokeKind::Beckon, [Arm; 2], None),
+            (StrokeKind::Count, [Arm; 2], None),
+            (StrokeKind::Count, [Still; 2], Some(0.)),
+            (StrokeKind::Count, [Forearm, Still], Some(0.)),
+            (StrokeKind::RaiseHand, [Wrist, Forearm], Some(0.)),
+            (StrokeKind::Beckon, [Arm; 2], Some(0.45)),
         ] {
             phrases.strokes[0].kind = kind;
             phrases.strokes[0].wave_arc = None;
             a.seated_phrases = Some(phrases.clone());
+            a.fit_seated_hands(hands, true);
+            a.table_attention = torso.map(|torso_share| TableAttention {
+                yaw_rad: if seed % 2 == 0 { 0.80 } else { -0.80 },
+                pitch_rad: -0.23,
+                hold_until: 0.61,
+                torso_share,
+            });
             let clip = Clip::new(&a, &h, &body);
             let base = ribs.depth(&body, &clip.0[0]);
+            let mut first_failure = true;
             for (i, f) in clip.0.iter().enumerate().step_by(5) {
                 let depth = ribs.depth(&body, f);
                 for j in 0..2 {
                     peak[j] = peak[j].max(depth[j]);
                     added[j] = added[j].max(depth[j] - base[j]);
-                    assert!(
-                        depth[j] <= base[j] + 0.003,
-                        "body {seed} {kind:?} key {i} face/forearm {depth:?} bind {base:?}"
-                    );
+                    if first_failure && depth[j] > base[j] + 0.003 {
+                        failures.push(format!("body {seed} {kind:?} {hands:?} key {i} face/forearm {depth:?} bind {base:?}, tucked {:?}, wrist travel {:?}", body.tucked_forearms.get(), [7,11].map(|k| f.joints[k].distance(body.local_joints[k]))));
+                        first_failure = false;
+                    }
                 }
                 keys += 1;
             }
         }
     }
     eprintln!("SEATED_SURFACE sampled_keys={keys} deepest_face_forearm_m={peak:?} increase_over_rest_m={added:?}");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

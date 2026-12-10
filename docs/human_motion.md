@@ -70,6 +70,8 @@ In fast mode, the fitted skin and clothing follow the pelvis, waist and rib cage
 
 Seated people can nod, glance down at a desk, explain with their hands or indicate to one side. The probabilities depend on whether the person is working, talking or listening. The fitted elbow constrains the reach, and supported palms stay planted. Enabling chair motion lets a seated person travel with a rolling chair.
 
+At shared tables, a participant can rest either hand or both hands over their thighs. In an animated meeting, a sitter can turn toward someone at the same table or glance down, hold their gaze, then turn back. The head leads a small turn from the waist when there is space. A planted palm, a tightly folded sleeve or a close chair back can limit the turn to the neck. The room records the fitted movement in `supported_activities[].table_attention` on the same seekable clock as the arms. If a full reach is blocked, the sitter can gesture from a fixed elbow or switch to the free hand. Each alternative goes through the same clearance checks.
+
 Mat users can reach overhead, bend sideways, turn the trunk, lower into a chair pose, hinge at the hips or transfer weight between their feet. The last three movements include a hold and recovery, sized to the fitted leg lengths and stance. Both shoes stay planted. The room records the choice in `supported_activities[].mat_flow`.
 
 Cyclists transfer weight through the shoulders in time with the actual crank stroke. The saddle, both grips and the feet on the pedals stay fitted. A short rocking stroke produces a smaller lean. Treadmill walkers swing the arm opposite the advancing foot and flex the fitted elbow, including on inclined belts. The seeded effort affects cadence and upper-body excursion. A rider or walker can look ahead, down or to one side and hold that sightline across strides. The manifest records effort and attention in `supported_activities[].cardio_form`. When an obstacle blocks the upper body, admission retries the fitted station movement and records the motion that cleared.
@@ -77,6 +79,14 @@ Cyclists transfer weight through the shoulders in time with the actual crank str
 Each selected chair, mat, bike or treadmill user starts at a seeded point in their movement cycle. Even a single-instant capture can sample a person mid-gesture or mid-stride. In the room manifest, `supported_activities[].start_cycle` is a fraction in `[0,1)`. Person and equipment use the same clock at the first exposure and after a seek. Earlier recipes with no `start_cycle` begin at the fitted pose.
 
 Fast-mode chair occupants can use either one seated action (`seated_gesture`) or a pair of gestures with a pause between them (`seated_phrases`). Speakers might beckon with curling fingers and then count or indicate a width. A listener can raise a hand to ask a question. The second gesture can pass to the other hand when it is free. A small, separately sampled head turn and nod continue through the pause while the hands rest. A palm fitted to a desk keeps its contact, and a tight space can limit movement to a wrist and fingers. The paired gestures have a seeded period of 4.5–7.2 seconds. They are more frequent for speakers than for people working at a desk, and their selection responds to `prompt_sampling.gesture`. Standing people can also raise a hand, and both standing people and walkers can beckon.
+
+At shared tables the furnishing-motion sampler also draws from the seated role repertoire. When fast human motion is enabled, these additional sitters use the same source duration as the fast cast. A long take contains more gestures at the sampled cadence. The planner can admit a shorter full-arm stroke before trying an elbow or wrist gesture. A headrest can hold the head still while the free arm continues. Each realized movement is tested against the chair, table and nearby occupants.
+
+With generator 436, procedural standing and walking actors and animated chair occupants record a seeded `facial_motion` program. It layers blinks, independent left and right brow movement, and brief changes of expression on the fitted face. Conversational roles can open the jaw and round or spread their lips in short syllabic bursts with pauses. The eyelids rotate about the individual’s eye centres, and lip colour and facial hair follow their underlying skin. Eye globes and spectacle frames move with the head. Facial deformation shares the body’s playback, clearance and skinned surfaces, so seeking a time recovers the same RGB, depth and body pose. Static people retain their sampled resting expressions.
+
+Generator 437 adds upper and lower incisors, canines and first premolars fitted behind each wearer’s lips. The upper arch follows the skull. The lower arch and tongue follow the jaw, with a separate lift at the tongue tip. New speech tracks blend closed lips, rounded and spread vowels, and tongue-tip gestures between pauses. The shapes are procedural and have no associated audio. Enamel, gum, tongue and lining use distinct regions of the existing lip colour and roughness maps. The portrait records the oral appearance under `complexion.pigment.lips.oral` and the motion records `facial_motion.articulated`.
+
+The nominal upper central incisor, lateral incisor and canine widths are 8.5, 6.7 and 7.5 mm before fitting to the wearer. The sampler varies individual crown proportions, arch curvature, overjet and the amount of upper incisor visible at the lip seam. The nominal widths lie within reported adult measurements. [Maxillary anterior tooth measurements](https://doi.org/10.2147/CCIDE.S551820)
 
 ### Replaying motion in a furnished room
 
@@ -86,7 +96,13 @@ Run `cargo test --lib <test_name> -- --ignored --nocapture` on a native Vulkan a
 | --- | --- | --- |
 | Hallway 93002, stop and restart | `walking_restart_rewinds_rgb_depth_flow_and_projected_pose` | `ZEROVERSE_FAST_STRIDE_PNG` |
 | Cafeteria 93013, passing wrist wave | `passing_greeting_rewinds_rgb_depth_flow_pose_and_social_sightline` | `ZEROVERSE_FAST_GESTURE_PNG` |
+| Conference room 93006, facial motion and matched held-face control | `seated_expressions_change_first_surface_rgb_and_depth` | `ZEROVERSE_FACIAL_PNG` |
 | Conference room 93006, seated exchange | `seated_exchange_skin_and_pose_seek_together` | `ZEROVERSE_SEATED_STRIP` |
+| Conference room 93001, two participants at the same table | `meeting_participants_move_and_rewind_at_the_same_exposures` | `ZEROVERSE_MEETING_STRIP` |
+
+For the facial portrait, set `ZEROVERSE_PORTRAIT_SEED=93009` for a second verified speaker. Set `ZEROVERSE_PORTRAIT_STRIP` to a PNG path and `ZEROVERSE_PORTRAIT_CENTER=speech` to capture a 33-frame sequence around a spoken gesture. The default strip is centred on a blink. For a controlled lighting comparison, `ZEROVERSE_PORTRAIT_FILL=1` adds a fixed neutral lamp to this test.
+
+Set `ZEROVERSE_MEETING_SEED=93009` for a speaker and listener. Each row follows one participant from a fixed camera, with both cameras exposing at the same instants.
 
 ### Configuring capture and clearance
 

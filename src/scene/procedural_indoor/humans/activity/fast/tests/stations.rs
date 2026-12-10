@@ -88,6 +88,9 @@ fn seated_styles_follow_the_fitted_elbow_and_respect_each_hand_contact() {
                                 SeatedHandMotion::Wrist => {
                                     assert_eq!(&f.joints[k..k + 3], &j[k..k + 3])
                                 }
+                                SeatedHandMotion::Forearm => {
+                                    assert_eq!(&f.joints[k..k + 2], &j[k..k + 2])
+                                }
                                 SeatedHandMotion::Arm => {
                                     max_reach[i] =
                                         max_reach[i].max(f.joints[k + 3].distance(j[k + 3]))

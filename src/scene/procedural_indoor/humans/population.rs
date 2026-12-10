@@ -403,6 +403,15 @@ fn chair_occupant(
         update_bounds(&mut person);
     }
     contextual_gaze(scene, &mut person, rng, room);
+    if scene.generator_version >= poses::table::VERSION
+        && surface.is_some_and(|o| o.kind == ObjectKind::Table)
+        && pose != HumanPoseKind::SeatedWorking
+        && poses::table::rest_hands(&mut person, 0, scene.generator_version)
+    {
+        let p = person.pose_program.as_ref().unwrap();
+        person.joints = p.solve(person.stature, person.build, person.shoulder_width, true);
+        update_bounds(&mut person);
+    }
     let attempts = match (working_surface, pose) {
         (true, HumanPoseKind::SeatedListening) if seat.is_some() => FITTED_LISTENER_POSES,
         (true, HumanPoseKind::SeatedTalking | HumanPoseKind::SeatedWorking) => {
@@ -420,7 +429,7 @@ fn chair_occupant(
     if let Some(table) = surface {
         for proposal in first..attempts {
             let mut h = person.clone();
-            fit_worktop(&mut h, table, proposal);
+            fit_worktop(&mut h, table, proposal, scene.generator_version);
             if placement_clear_with_columns(scene, &h, &room.columns) {
                 return Some(h);
             }
@@ -447,7 +456,7 @@ fn chair_occupant(
             >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
             && scene.layout == IndoorLayout::LectureHall
         {
-            let tucked = drawn_feet_at_worktop(&person, surface?)?;
+            let tucked = drawn_feet_at_worktop(&person, surface?, scene.generator_version)?;
             return (drawn_feet_clear_chair(&tucked, chair, scene.generator_version)
                 && placement_clear_with_columns(scene, &tucked, &room.columns))
             .then_some(tucked);

@@ -5,6 +5,7 @@ pub(crate) struct Frame {
     pub joints: [Vec3; 21],
     pub bones: [Mat4; 21],
     pub fingers: [Option<Box<digits::HandMatrices>>; 2],
+    pub face: Option<Box<facial::Matrices>>,
     pub head: Quat,
 }
 
@@ -13,6 +14,12 @@ impl Frame {
     pub(crate) fn skin_bone(&self, i: usize) -> Mat4 {
         if i < digits::BODY_BONES {
             return self.bones[i];
+        }
+        if i >= facial::START {
+            return self
+                .face
+                .as_ref()
+                .map_or(self.bones[4], |face| face[i - facial::START]);
         }
         let digit = i - digits::BODY_BONES;
         let side = digit / digits::HAND_BONES;
@@ -32,6 +39,30 @@ pub(super) fn around(q: Quat, from: Vec3, to: Vec3) -> Mat4 {
 pub(crate) struct Clip(pub Vec<Frame>);
 impl Clip {
     pub fn new(a: &SupportedActivity, h: &IndoorHuman, body: &HumanAssembly) -> Self {
+        let mut clip = Self::fitted_cycle(a, h, body);
+        if let SupportedAction::Seated { hands } = a.action {
+            for (side, hand) in hands.into_iter().enumerate() {
+                if hand == SeatedHandMotion::Forearm {
+                    a.elbow_gesture(&mut clip, h, body, side);
+                }
+            }
+        }
+        if let Some(attention) = a.table_attention {
+            attention.fit(body).apply(&mut clip, h, body);
+        }
+        if a.head_still {
+            for f in &mut clip.0 {
+                f.bones[4] = Mat4::IDENTITY;
+                f.joints[4] = body.local_joints[4];
+                f.head = body.local_head_rotation;
+            }
+        }
+        if let Some(face) = a.facial_motion {
+            face.animate(&mut clip, body);
+        }
+        clip
+    }
+    fn fitted_cycle(a: &SupportedActivity, h: &IndoorHuman, body: &HumanAssembly) -> Self {
         if let (Some(phrases), SupportedAction::Seated { hands }) = (&a.seated_phrases, a.action) {
             return phrases.clip(hands, a.amplitude, h, body);
         }
@@ -50,14 +81,17 @@ impl Clip {
         let cardio = a
             .cardio_form
             .map(|form| cardio_form::FittedForm::new(form, a.lead, rest));
-        let mut frames: Vec<_> = (0..STEPS)
+        let steps = a.facial_motion.filter(|f| f.valid()).map_or(STEPS, |f| {
+            STEPS.max((f.seconds * crate::human_motion::POSE_HZ).ceil() as usize)
+        });
+        let mut frames: Vec<_> = (0..steps)
             .map(|i| {
                 frame(
                     a,
                     h,
                     rest,
                     head,
-                    TAU * i as f32 / STEPS as f32,
+                    TAU * i as f32 / steps as f32,
                     seated.as_ref(),
                     cardio.as_ref(),
                 )
@@ -76,6 +110,8 @@ impl Clip {
             let start = digits::BODY_BONES + side * digits::HAND_BONES;
             moving[start..start + digits::HAND_BONES].fill(active);
         }
+        let face = moving[4] || self.0.iter().any(|f| f.face.is_some());
+        moving[facial::START..].fill(face);
         moving
     }
     pub fn at(&self, phase: f32) -> Frame {
@@ -98,6 +134,12 @@ impl Clip {
                         m + (b.skin_bone(i) - m) * f
                     }))
                 })
+            }),
+            face: (a.face.is_some() || b.face.is_some()).then(|| {
+                Box::new(std::array::from_fn(|i| {
+                    let m = a.skin_bone(facial::START + i);
+                    m + (b.skin_bone(facial::START + i) - m) * f
+                }))
             }),
             head: a.head.slerp(b.head, f),
         }
@@ -178,6 +220,7 @@ fn frame(
 ) -> Frame {
     let mut f = Frame {
         joints: *j,
+        face: None,
         fingers: Default::default(),
         bones: [Mat4::IDENTITY; 21],
         head,
@@ -257,6 +300,7 @@ fn frame(
             }
         }
         if matches!(a.action,SupportedAction::Seated {hands} if hands[i] == SeatedHandMotion::Wrist
+            || hands[i] == SeatedHandMotion::Forearm && !poses::lap::palm_down(h, j, i)
             || a.seated_gesture.is_some() && hands[i] == SeatedHandMotion::Arm)
         {
             // An arm can rest on an armrest while the wrist lifts and waves.

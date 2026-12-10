@@ -42,7 +42,32 @@ impl Binding {
             })
         })[usize::from(weight)]
     }
-    fn rigid(b: u8) -> Self {
+    pub(in crate::scene::procedural_indoor::humans) fn with_lid_freedom(
+        self,
+        bend: f32,
+        side: usize,
+    ) -> Self {
+        if bend == 1. {
+            return self;
+        }
+        Self::from_weights(
+            self.bones
+                .into_iter()
+                .zip(self.weights)
+                .flat_map(|(bone, w)| {
+                    let movable = if facial::lid_bone(bone, side) {
+                        bend
+                    } else {
+                        1.
+                    };
+                    [
+                        (bone, f32::from(w) * movable),
+                        (4, f32::from(w) * (1. - movable)),
+                    ]
+                }),
+        )
+    }
+    pub(in crate::scene::procedural_indoor::humans) fn rigid(b: u8) -> Self {
         Self {
             bones: [b, 0, 0, 0],
             weights: [255, 0, 0, 0],
@@ -112,12 +137,37 @@ impl Skin {
         let mut all = extent();
         let mut moving = [extent(); 21];
         let active = clip.moving_bones();
+        let mut face = [extent(); facial::COUNT + 1];
         for (&b, &(lo, hi)) in self.palette.iter().zip(&self.bounds) {
             all.0 = all.0.min(lo);
             all.1 = all.1.max(hi);
             let Some(bone) = b.first_moving_bone(&active) else {
                 continue;
             };
+            // Every face blend lies in the convex hull of its contributing
+            // bones. Group skin, pigment and brow vertices before visiting keys.
+            if b.bones
+                .iter()
+                .zip(b.weights)
+                .any(|(&i, w)| w != 0 && usize::from(i) >= facial::START)
+                && b.bones
+                    .iter()
+                    .zip(b.weights)
+                    .all(|(&i, w)| w == 0 || i == 4 || usize::from(i) >= facial::START)
+            {
+                for (&i, w) in b.bones.iter().zip(b.weights) {
+                    if w > 0 {
+                        let group = if i == 4 {
+                            facial::COUNT
+                        } else {
+                            usize::from(i) - facial::START
+                        };
+                        face[group].0 = face[group].0.min(lo);
+                        face[group].1 = face[group].1.max(hi);
+                    }
+                }
+                continue;
+            }
             let center = (lo + hi) * 0.5;
             let half = (hi - lo) * 0.5;
             let mut bb = (lo, hi);
@@ -143,10 +193,33 @@ impl Skin {
                 v.1 = v.1.max(bb.1);
             }
         }
+        for (i, (lo, hi)) in face
+            .into_iter()
+            .enumerate()
+            .filter(|(_, b)| b.0.is_finite())
+        {
+            let bone = if i == facial::COUNT {
+                4
+            } else {
+                facial::START + i
+            };
+            let (center, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+            for frame in &clip.0 {
+                let m = frame.skin_bone(bone);
+                let c = m.transform_point3(center);
+                let d = m.x_axis.truncate().abs() * half.x
+                    + m.y_axis.truncate().abs() * half.y
+                    + m.z_axis.truncate().abs() * half.z;
+                moving[4].0 = moving[4].0.min(c - d);
+                moving[4].1 = moving[4].1.max(c + d);
+            }
+        }
+        all.0 = all.0.min(moving[4].0);
+        all.1 = all.1.max(moving[4].1);
         (all, moving)
     }
 }
-pub fn bone_map(names: &[String], parents: &[i64], fingers: bool) -> Vec<u8> {
+pub fn bone_map(names: &[String], parents: &[i64], fingers: bool, face: bool) -> Vec<u8> {
     let mut ids = vec![0; names.len()];
     for (i, n) in names.iter().enumerate() {
         let side = usize::from(n.ends_with(".R")) * 4;
@@ -158,8 +231,13 @@ pub fn bone_map(names: &[String], parents: &[i64], fingers: bool) -> Vec<u8> {
             2
         } else if n == "neck01" {
             3
-        } else if n.starts_with("neck") || n == "head" {
+        } else if n.starts_with("neck")
+            || n == "head"
+            || (face && matches!(n.as_str(), "eye.L" | "eye.R"))
+        {
             4
+        } else if let Some(id) = face.then(|| facial::source_bone(n)).flatten() {
+            id
         } else if n.starts_with("upperarm") {
             (5 + side) as u8
         } else if n.starts_with("lowerarm") {
@@ -215,6 +293,15 @@ pub fn bind(
                         .copied()
                         .unwrap_or(0),
                 ),
+                HumanSurface::Brow | HumanSurface::Lip | HumanSurface::FacialHair
+                    if mesh.facial_rig.is_some() =>
+                {
+                    attached
+                        .get(vertex)
+                        .copied()
+                        .flatten()
+                        .unwrap_or_else(|| Binding::rigid(4))
+                }
                 HumanSurface::Eye
                 | HumanSurface::Iris
                 | HumanSurface::Lip
@@ -360,6 +447,7 @@ mod tests {
                     bones[2] = Mat4::from_translation(shift);
                     bones[5] = Mat4::from_translation(-shift);
                     super::super::pose::Frame {
+                        face: None,
                         fingers: Default::default(),
                         bones,
                         joints: [Vec3::ZERO; 21],

@@ -133,6 +133,7 @@ pub(super) fn frame(
         let pivot = j[4] - head * Vec3::Y * (0.055 * s);
         let mut f = Frame {
             joints: *j,
+            face: None,
             fingers: Default::default(),
             bones: [Mat4::IDENTITY; 21],
             head: q * head,
@@ -264,6 +265,7 @@ pub(super) fn frame(
         joints,
         bones,
         head: upper_rotation * head,
+        face: None,
         fingers: [None, None],
     };
     // At a corner, the gaze can lead the trunk. The person's independent

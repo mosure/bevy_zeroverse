@@ -294,14 +294,16 @@ mod optical;
 
 #[test]
 fn front_fall_relaxes_returning_fabric_on_real_dressed_torsos() {
-    let room = crate::scene::procedural_indoor::layout::IndoorManifest::generate_with_humans(
-        543,
-        crate::scene::procedural_indoor::layout::IndoorLayout::Coworking,
-        0.52,
-        0,
-        1.,
-    )
-    .unwrap();
+    // The four seated actors from the original room-543 drape qualification.
+    // Select their shapes and pose families directly: room occupancy evolves
+    // independently of the cloth solver and changes which bodies are measured.
+    let seated = [
+        (17_741_938_013_245_792_927, HumanPoseKind::SeatedWorking),
+        (8_375_525_988_178_040_988, HumanPoseKind::SeatedListening),
+        (15_607_410_248_569_736_040, HumanPoseKind::SeatedTalking),
+        (10_208_896_358_588_315_558, HumanPoseKind::SeatedListening),
+    ]
+    .map(|(seed, pose)| sample_person(seed, 0, Vec3::ZERO, 0., pose, Some(0), false));
     // Measure downward-facing front cloth. Use the person's actual shoulder
     // frame, excluding sleeves, neckline, waist seam and the chair.
     let folded_area = |mesh: &HumanAssembly| {
@@ -346,13 +348,7 @@ fn front_fall_relaxes_returning_fabric_on_real_dressed_torsos() {
     };
     let mut combined = [0.; 2];
     let mut bands = [[0.; 5]; 2];
-    for mut person in room
-        .humans
-        .iter()
-        .take(4)
-        .cloned()
-        .chain((13..19).map(actor))
-    {
+    for mut person in seated.into_iter().chain((13..19).map(actor)) {
         let next = build_uncached(&person, reference());
         person.appearance.as_mut().unwrap().garment.front_fall = None;
         let old = build_uncached(&person, reference());
@@ -469,7 +465,10 @@ fn vermilion_chart_preserves_the_shaped_static_and_motion_rest_surface() {
                 .as_chunks::<3>()
                 .0
                 .iter()
-                .filter(|q| mapped.uvs[q[0] as usize][0] > 0.12)
+                .filter(|q| {
+                    let uv = Vec2::from(mapped.uvs[q[0] as usize]);
+                    uv.x > 0.12 && super::super::oral::Tissue::chart(uv).is_none()
+                })
                 .flat_map(|q| q.iter().copied())
                 .collect();
             assert_eq!(external.len(), base.indices.len());
