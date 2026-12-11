@@ -261,6 +261,57 @@ pub(super) fn build(
             }
         }
         DoorPanel::Louvered => {
+            if let Some(stock) = p.louver_stock {
+                let bank = stock.fit(hole, leaf.size.z);
+                let finish = if stock.metal_insert {
+                    Surface::Metal
+                } else {
+                    p.finish
+                };
+                // All blades share one milled section. Each timber cut keeps its
+                // own grain origin when the section is repeated along the leaf.
+                let g = a.part(finish, &labels.leaf);
+                if bank.opening != hole {
+                    // The blank already omits the cut. The flush rim replaces that
+                    // strip on each face without overlaying a coplanar polygon.
+                    for side in [-1., 1.] {
+                        ring(
+                            g,
+                            tf,
+                            (hole, side * half),
+                            (bank.opening, side * half),
+                            side,
+                            true,
+                        );
+                    }
+                }
+                ring(g, tf, (bank.opening, -half), (bank.opening, half), 1., true);
+                let mut blank = Geometry::default();
+                blade(
+                    &mut blank,
+                    Transform::from_rotation(tf.rotation * Quat::from_rotation_x(stock.rake_rad)),
+                    bank.opening.width(),
+                    bank.chord,
+                    bank.gauge,
+                    Vec2::ZERO,
+                );
+                let mut cuts = finish
+                    .is_cut_timber()
+                    .then(|| TimberCuts::new(Joinery::stock_seed(p), 1 + index as u64));
+                let count = bank.count();
+                g.positions.reserve(count * blank.positions.len());
+                g.normals.reserve(count * blank.normals.len());
+                g.uvs.reserve(count * blank.uvs.len());
+                g.indices.reserve(count * blank.indices.len());
+                for i in 0..count {
+                    g.append_translated(
+                        &blank,
+                        tf.transform_point(bank.center(i)),
+                        cuts.as_mut().map_or(Vec2::ZERO, TimberCuts::origin),
+                    );
+                }
+                return;
+            }
             ring(g, tf, (hole, -half), (hole, half), 1., true);
             let count = (hole.height() / j.pitch).round().max(1.) as usize;
             let pitch = hole.height() / count as f32;
@@ -292,7 +343,7 @@ pub(super) fn build(
 fn blade(g: &mut Geometry, tf: Transform, width: f32, height: f32, gauge: f32, origin: Vec2) {
     let y = height * 0.5;
     let z = gauge * 0.5;
-    let b = z * 0.57;
+    let b = louver::blade_bevel(gauge);
     let profile = [
         Vec2::new(-y + b, -z),
         Vec2::new(y - b, -z),

@@ -122,6 +122,9 @@ impl Fit {
         let opening = framed.then(|| {
             let extent = half - Vec2::splat(stile);
             let field = Rect::from_corners(Vec2::new(-half.x + heel_stile, -extent.y), extent);
+            if let Some(stock) = p.louver_stock.filter(|_| p.panel == DoorPanel::Louvered) {
+                return stock.opening(field);
+            }
             if p.panel != DoorPanel::VisionLite {
                 return field;
             }
@@ -218,6 +221,27 @@ impl Fit {
                 *uv = chart.transform_point2(Vec2::from(*uv)).to_array();
             }
         }
+    }
+
+    /// Both optical proxies and rendered stock use these two fixing shoes and their crossbar.
+    pub(super) fn panic_bar(&self, leaf: Leaf, j: &Joinery, side: f32) -> [(Vec3, Vec3); 3] {
+        let [left, right] = self.bar_anchors;
+        let shoe = j.rose.min(self.stile * 0.40);
+        let z = side * leaf.size.z * 0.5;
+        let foot = |x| {
+            (
+                Vec3::new(x, self.mount.y, z + side * (j.projection * 0.5)),
+                Vec3::new(shoe * 1.66, shoe * 3.6, j.projection),
+            )
+        };
+        [
+            foot(left),
+            foot(right),
+            (
+                Vec3::new((left + right) * 0.5, self.mount.y, z + side * j.projection),
+                Vec3::new(right - left + shoe, shoe * 2.25, 0.018),
+            ),
+        ]
     }
 
     pub(super) fn handle(p: &DoorProgram, track: usize, face: f32) -> DoorHandle {

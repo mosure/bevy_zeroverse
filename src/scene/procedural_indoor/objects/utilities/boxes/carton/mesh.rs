@@ -43,6 +43,7 @@ pub(super) fn build(
     contrast: &str,
     class: &str,
     tape: (Surface, &str),
+    version: u32,
 ) {
     let h = p.wall_height_m;
     let gauge = p.board_gauge_m;
@@ -210,12 +211,10 @@ pub(super) fn build(
             if i < 2 {
                 handhold(
                     a.part(Surface::Paper, board),
-                    outer,
-                    wall,
-                    inside,
-                    lining,
+                    [(outer, wall), (inside, lining)],
                     Vec2::new(grip_width_m, grip_height_m),
                     grip_center_y_m,
+                    version,
                 );
                 continue;
             }
@@ -260,15 +259,7 @@ pub(super) fn build(
 
 // Eight strips connect each wall perimeter to the die-cut opening. The reveal
 // joins only the cut edges. This leaves a hole through both liners.
-fn handhold(
-    g: &mut Geometry,
-    outside: Face,
-    wall: Rect,
-    inside: Face,
-    lining: Rect,
-    size: Vec2,
-    y: f32,
-) {
+fn handhold(g: &mut Geometry, liners: [(Face, Rect); 2], size: Vec2, y: f32, version: u32) {
     let (x, r) = (0.5 * size.x, 0.5 * size.y);
     let bevel = 0.58 * r;
     let center = Vec2::new(0., y);
@@ -283,18 +274,33 @@ fn handhold(
         (-x, -r + bevel),
     ]
     .map(|(u, v)| center + Vec2::new(u, v));
-    for (face, rect) in [(outside, wall), (inside, lining)] {
+    for (face, rect) in liners {
         let (a, b) = (rect.min, rect.max);
-        let rim = [
-            a,
-            Vec2::new(0., a.y),
-            Vec2::new(b.x, a.y),
-            Vec2::new(b.x, y),
-            b,
-            Vec2::new(0., b.y),
-            Vec2::new(a.x, b.y),
-            Vec2::new(a.x, y),
-        ];
+        let rim = if version >= 440 {
+            // Pair each chamfer with its own quadrant. The long lower and upper
+            // webs stay convex even on shallow cartons with a high handhold.
+            [
+                a,
+                Vec2::new(b.x, a.y),
+                Vec2::new(b.x, hole[2].y),
+                Vec2::new(b.x, hole[3].y),
+                b,
+                Vec2::new(a.x, b.y),
+                Vec2::new(a.x, hole[6].y),
+                Vec2::new(a.x, hole[7].y),
+            ]
+        } else {
+            [
+                a,
+                Vec2::new(0., a.y),
+                Vec2::new(b.x, a.y),
+                Vec2::new(b.x, y),
+                b,
+                Vec2::new(0., b.y),
+                Vec2::new(a.x, b.y),
+                Vec2::new(a.x, y),
+            ]
+        };
         for i in 0..8 {
             let j = (i + 1) % 8;
             g.metric_quad(
@@ -303,6 +309,7 @@ fn handhold(
             );
         }
     }
+    let [(outside, _), (inside, _)] = liners;
     for i in 0..8 {
         let j = (i + 1) % 8;
         g.metric_quad(

@@ -328,7 +328,18 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         Stapler => return serde_json::json!(accessories::stationery::stapler_parameters(o)),
         TapeDispenser => return serde_json::json!(accessories::stationery::tape_parameters(o)),
         Ottoman => return serde_json::json!(services::ottoman::parameters(o)),
-        Bench => return serde_json::json!(services::bench::parameters(o)),
+        Bench => {
+            let p = services::bench::parameters(o);
+            let mut report = serde_json::json!(p);
+            if let Some(back) = services::bench::Backrest::for_version(
+                o,
+                &p,
+                super::super::layout::GENERATOR_VERSION,
+            ) {
+                report["backrest"] = serde_json::json!(back);
+            }
+            return report;
+        }
         DrawerUnit => {
             let p = services::drawers::parameters(o);
             let mut value = serde_json::json!(p);
@@ -386,7 +397,13 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             return report;
         }
         TrashCan => return serde_json::json!(containers::bin_parameters(o)),
-        Projector => return serde_json::json!(equipment::projector::parameters(o)),
+        Projector => {
+            let (body, panels) =
+                equipment::projector::construction(o, super::super::layout::GENERATOR_VERSION);
+            let mut report = serde_json::json!(body);
+            report["panels"] = serde_json::json!(panels);
+            return report;
+        }
         Locker => {
             let mut p = serde_json::json!(public::education::parameters(o));
             if let Some(installation) = public::education::installation(o) {
@@ -584,6 +601,9 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             if let Some(stock) = p.swivel_pedestal(o, super::super::layout::GENERATOR_VERSION) {
                 data["swivel"] = serde_json::json!(stock);
             }
+            if let Some(stock) = p.caster_stock(o, super::super::layout::GENERATOR_VERSION) {
+                data["caster_stock"] = serde_json::json!(stock);
+            }
             if let Some(pad) = p.arm_pad(o, super::super::layout::GENERATOR_VERSION) {
                 data["arm_pad"] = serde_json::json!(pad);
             }
@@ -626,9 +646,10 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         LibraryStack => {
             let stack = storage::library_stack::Stack::sample(o);
             let mut record = serde_json::json!(stack);
-            record["featured_books"] = serde_json::json!(
-                stack.featured_books(o, bevy_zeroverse_capture::GENERATOR_VERSION)
-            );
+            let inventory = stack.inventory(o, bevy_zeroverse_capture::GENERATOR_VERSION);
+            record["featured_books"] = serde_json::json!(inventory.featured_books);
+            record["shelf_faces"] = serde_json::json!(inventory.shelf_faces);
+            record["flat_folios"] = serde_json::json!(inventory.flat_folios);
             record
         }
         PlantingBed
@@ -651,6 +672,13 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
                 "species":super::super::plants::species_name(o.variant)});
             if let Some(habit) = super::super::plants::pinnate::Habit::sample(o, &growth) {
                 data["pinnate_habit"] = serde_json::json!(habit);
+            }
+            if o.variant % super::super::plants::SPECIES == 15 {
+                data["fan_palm_crown"] = serde_json::json!(super::super::plants::FanPalm::sample(
+                    o.seed,
+                    &growth,
+                    bevy_zeroverse_capture::GENERATOR_VERSION
+                ));
             }
             if o.variant % super::super::plants::SPECIES == 3 {
                 data["split_leaf_habit"] =
@@ -679,6 +707,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         Laptop => {
             let p = computers::parameters(o);
             let mut report = serde_json::json!(p);
+            report["keycap_profile"] = serde_json::json!(super::keyboard::Profile::sample(o, 0.));
             report["chassis_depth_m"] = serde_json::json!(p.chassis_depth_m(o));
             report["enclosure"] =
                 serde_json::json!(p.enclosure(o, super::super::layout::GENERATOR_VERSION));
@@ -694,7 +723,15 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         }
         Clock => serde_json::json!(clocks::parameters(o)),
         WallOutlet | LightSwitch => serde_json::json!(wall::parameters(o)),
-        Keyboard => serde_json::json!(desktop::parameters(o)),
+        Keyboard => {
+            let p = desktop::parameters(o);
+            let mut report = serde_json::json!(p);
+            report["keycap_profile"] = serde_json::json!(super::keyboard::Profile::sample(
+                o,
+                o.size.y - o.size.y * p.deck_fraction
+            ));
+            report
+        }
         Mouse => {
             let input = desktop::parameters(o);
             return serde_json::json!({"trackball":input.trackball,"pointer":desktop::pointer::PointerProgram::sample(o,&input)});
@@ -863,6 +900,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             "rear_sockets_m",
         ],
         Keyboard => &[
+            "keycap_profile",
             "keyboard_split",
             "keyboard_rows",
             "keyboard_columns",
@@ -960,7 +998,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         ],
         MobileCart => &["shelf_tops", "wheel_radius", "post_span", "handles"],
         DrawerUnit => &["weights", "banks", "foot", "profile", "handle_width"],
-        Bench => &["slats", "backed", "roundness"],
+        Bench => &["slats", "backed", "roundness", "backrest"],
         Ottoman => &[
             "base",
             "base_height",

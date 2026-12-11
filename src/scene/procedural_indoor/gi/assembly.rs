@@ -158,10 +158,11 @@ impl GeometryTransport {
             if gain == 0. {
                 continue;
             }
-            let (inner, outer) = architecture::fixtures::beam_angles(scene, i, p);
+            let light = architecture::fixtures::light_source(scene, i, p);
+            let (inner, outer) = light.angles;
             result.scene.lights.push(LocalLight {
-                direction: architecture::fixtures::direction(scene, p),
-                position: architecture::fixtures::emitter(scene, p),
+                direction: light.direction,
+                position: light.position,
                 color: linear(source_color(scene, c)),
                 candela: architecture::spot_intensity_for_lumens(lumens, inner, outer) / (4.0 * PI)
                     * gain,

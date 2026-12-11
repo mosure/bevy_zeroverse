@@ -5,12 +5,18 @@ const N: usize = 32;
 pub(crate) fn housing_outline(exponent: f32) -> [Vec2; N] {
     let angles = primitives::tube_angles(N as u32);
     let power = 2. / exponent;
-    std::array::from_fn(|i| {
-        Vec2::new(
-            profile_coordinate(angles[i].cos, power),
-            profile_coordinate(angles[i].sin, power),
-        )
-    })
+    std::array::from_fn(|i| section_point(angles[i], power))
+}
+
+pub(crate) fn housing_station(exponent: f32, station: usize) -> Vec2 {
+    section_point(primitives::tube_angles(N as u32)[station], 2. / exponent)
+}
+
+fn section_point(angle: primitives::LatheAngle, power: f32) -> Vec2 {
+    Vec2::new(
+        profile_coordinate(angle.cos, power),
+        profile_coordinate(angle.sin, power),
+    )
 }
 
 fn profile_coordinate(v: f32, power: f32) -> f32 {
@@ -44,7 +50,9 @@ pub(crate) fn housing_front_z(half: Vec2, exponent: f32, x: f32) -> f32 {
 impl Geometry {
     /// Each ring is (height, half-width/depth). Caps and side normals are separate.
     pub fn housing(&mut self, rings: &[(f32, Vec2)], exponent: f32, tf: Transform) {
-        self.housing_sections(rings, exponent, tf, true, None);
+        self.housing_sections(rings, &housing_outline(exponent), tf, true, None, |_, _| {
+            true
+        });
     }
 
     /// Closed loft with an independently finished top face, e.g. a handset display.
@@ -55,23 +63,39 @@ impl Geometry {
         exponent: f32,
         tf: Transform,
     ) {
-        self.housing_sections(rings, exponent, tf, true, Some(top));
+        self.housing_sections(
+            rings,
+            &housing_outline(exponent),
+            tf,
+            true,
+            Some(top),
+            |_, _| true,
+        );
     }
 
     /// Closed cross-section for a hollow rim. Repeat the first section last;
     /// unlike a solid housing, no disk caps fill or overlap its aperture.
     pub fn housing_loop(&mut self, rings: &[(f32, Vec2)], exponent: f32, tf: Transform) {
         debug_assert_eq!(rings.first(), rings.last());
-        self.housing_sections(rings, exponent, tf, false, None);
+        self.housing_sections(
+            rings,
+            &housing_outline(exponent),
+            tf,
+            false,
+            None,
+            |_, _| true,
+        );
     }
 
-    fn housing_sections(
+    /// Draw only the supplied bands/facets when an inset panel supplies the missing skin.
+    pub(crate) fn housing_sections<const N: usize>(
         &mut self,
         rings: &[(f32, Vec2)],
-        exponent: f32,
+        outline: &[Vec2; N],
         tf: Transform,
         caps: bool,
         mut separate_top: Option<&mut Geometry>,
+        include: impl Fn(usize, usize) -> bool,
     ) {
         if rings.len() < 2 {
             return;
@@ -79,7 +103,6 @@ impl Geometry {
         // Every ring shares its angular profile. Evaluate trig/powers once per
         // side, not again for each vertex, tangent and vertical normal sample.
         // Keep the same arithmetic order when applying metric ring dimensions.
-        let outline = housing_outline(exponent);
         let point = |i: usize, ring: (f32, Vec2)| {
             let unit = outline[i % N];
             Vec3::new(ring.1.x * unit.x, ring.0, ring.1.y * unit.y)
@@ -87,37 +110,53 @@ impl Geometry {
         // Parameterize the patterned stock by metres along its widest section.
         // Equal polar angles are very unequal lengths across a rounded rectangle.
         let span = rings.iter().fold(Vec2::ZERO, |size, ring| size.max(ring.1));
-        let mut along = [0.; N + 1];
-        for i in 0..N {
-            along[i + 1] = along[i] + ((outline[(i + 1) % N] - outline[i]) * span).length();
-        }
+        let mut perimeter = 0.;
+        let along: [f32; N] = std::array::from_fn(|i| {
+            let start = perimeter;
+            perimeter += ((outline[(i + 1) % N] - outline[i]) * span).length();
+            start
+        });
         let mut lower: [Vec3; N] = std::array::from_fn(|i| point(i, rings[0]));
         let mut height = [0.; N];
-        for pair in rings.windows(2) {
+        for (band, pair) in rings.windows(2).enumerate() {
             let planar = pair[0].0 == pair[1].0;
             let upper: [Vec3; N] = std::array::from_fn(|i| point(i, pair[1]));
             let rise: [Vec3; N] = std::array::from_fn(|i| upper[i] - lower[i]);
             let next_height: [f32; N] = std::array::from_fn(|i| height[i] + rise[i].length());
+            // Adjacent faces share both ends of a vertical edge. Keep the
+            // duplicate vertices for upholstery and the UV seam, but compute
+            // their physical positions and shading normals just once per band.
+            let edge = |i: usize| {
+                let normal = |ring: &[Vec3; N]| {
+                    let tangent = ring[(i + 1) % N] - ring[(i + N - 1) % N];
+                    Self::transformed_normal(rise[i].cross(tangent).normalize(), &tf)
+                };
+                (
+                    [tf.transform_point(lower[i]), tf.transform_point(upper[i])],
+                    [normal(&lower), normal(&upper)],
+                )
+            };
+            let first = edge(0);
+            let (mut a, mut na) = first;
             for i in 0..N {
-                let start = self.positions.len() as u32;
-                for (j, ring, distances) in [
-                    (i, &lower, &height),
-                    (i, &upper, &next_height),
-                    (i + 1, &upper, &next_height),
-                    (i + 1, &lower, &height),
-                ] {
-                    let k = j % N;
-                    let p = ring[k];
-                    let tangent = ring[(k + 1) % N] - ring[(k + N - 1) % N];
+                let j = (i + 1) % N;
+                let (b, nb) = if j == 0 { first } else { edge(j) };
+                if include(band, i) {
                     let uv = if planar {
-                        p.xz()
+                        [lower[i], upper[i], upper[j], lower[j]].map(|p| p.xz().to_array())
                     } else {
-                        Vec2::new(along[j], distances[k])
+                        let u = if j == 0 { perimeter } else { along[j] };
+                        [
+                            [along[i], height[i]],
+                            [along[i], next_height[i]],
+                            [u, next_height[j]],
+                            [u, height[j]],
+                        ]
                     };
-                    self.vertex(p, rise[k].cross(tangent).normalize(), uv, &tf);
+                    self.vertex_quad([a[0], a[1], b[1], b[0]], [na[0], na[1], nb[1], nb[0]], uv);
                 }
-                self.indices
-                    .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+                a = b;
+                na = nb;
             }
             lower = upper;
             height = next_height;
@@ -152,11 +191,20 @@ impl Geometry {
     /// field. Keeps hard manufactured lofts in `housing` unchanged. Shared ring
     /// indexing avoids a welding map and extra allocations in the hot path.
     pub fn padded_housing(&mut self, rings: &[(f32, Vec2)], exponent: f32, tf: Transform) {
+        self.padded_housing_outline(rings, &housing_outline(exponent), tf);
+    }
+
+    pub(crate) fn padded_housing_outline<const N: usize>(
+        &mut self,
+        rings: &[(f32, Vec2)],
+        outline: &[Vec2; N],
+        tf: Transform,
+    ) {
         if rings.len() < 2 {
             return;
         }
         let first = self.normals.len();
-        self.housing(rings, exponent, tf);
+        self.housing_sections(rings, outline, tf, true, None, |_, _| true);
         let caps = first + (rings.len() - 1) * N * 4;
         let bottom = self.normals[caps];
         let top = self.normals[caps + N + 1];

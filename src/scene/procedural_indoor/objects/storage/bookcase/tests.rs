@@ -445,3 +445,46 @@ fn shelf_jacket_is_one_outward_chart_across_both_boards_and_rounded_spine() {
         assert_eq!(shelf.bounds(), archive.bounds());
     }
 }
+
+#[test]
+fn embedded_storage_boxes_follow_the_room_version_like_standalone_boxes() {
+    use crate::scene::procedural_indoor::objects::utilities::boxes::{
+        construction, StorageConstruction,
+    };
+
+    let case = audit::fixture(ObjectKind::Bookcase, 91);
+    let cartons = crate::scene::procedural_indoor::materials::paper::packing::VERSION;
+    let box_object = (0..64)
+        .map(|seed| IndoorObject {
+            kind: ObjectKind::StorageBox,
+            finish_seed: None,
+            size: Vec3::new(0.38, 0.24, 0.28),
+            seed,
+            ..case.clone()
+        })
+        .find(|o| matches!(construction(o, cartons), StorageConstruction::Carton(_)))
+        .unwrap();
+    let child = contents::Content {
+        kind: box_object.kind,
+        upright: false,
+        seed: box_object.seed,
+        size: box_object.size,
+        position: Vec3::ZERO,
+        yaw: 0.,
+        lean: 0.,
+        edition: None,
+        bookend: None,
+    };
+    for version in [cartons - 1, cartons, 439, 440] {
+        let mut nested = Assembly::default();
+        contents::build(&mut nested, &case, &child, version);
+        let direct = build_object_at_version(&box_object, None, version);
+        assert!(nested.parts.keys().eq(direct.parts.keys()));
+        for (key, actual) in nested.parts {
+            let expected = &direct.parts[&key];
+            assert_eq!(actual.positions, expected.positions);
+            assert_eq!(actual.indices, expected.indices);
+            assert_eq!(actual.uvs, expected.uvs);
+        }
+    }
+}

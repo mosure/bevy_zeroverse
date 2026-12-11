@@ -1651,6 +1651,9 @@ fn export_inner(
                 if let Some(stock) = p.swivel_pedestal(object, scene.generator_version) {
                     content::record_swivel(&stock, &mut numeric, &mut report.categories)?;
                 }
+                if let Some(stock) = p.caster_stock(object, scene.generator_version) {
+                    content::record_chair_casters(stock, &mut report.categories);
+                }
                 if let Some(seat) = p.formed_seat {
                     *report
                         .categories

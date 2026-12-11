@@ -164,7 +164,7 @@ impl Carton {
         })
     }
 
-    pub(super) fn build(self, a: &mut Assembly, class: &str) {
+    pub(super) fn build(self, a: &mut Assembly, class: &str, version: u32) {
         let kraft = format!("{class}#finish{KRAFT_SLOT}");
         let liner;
         let board = match self.stock {
@@ -194,6 +194,6 @@ impl Carton {
                 },
             )
         };
-        mesh::build(self, a, board, contrast, class, tape);
+        mesh::build(self, a, board, contrast, class, tape, version);
     }
 }

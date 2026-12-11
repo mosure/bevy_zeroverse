@@ -49,8 +49,12 @@ impl LinearFixture {
         let program = scene.program.as_ref()?;
         // A shared purchase commonly covers the whole building. Other fit-outs have
         // a different product in a separate zone; fittings within a zone stay a set.
-        let mut r = stream(scene.seed, u64::from_le_bytes(*b"StripSku"));
-        if r.random_bool(0.48) {
+        let installed = scene.generator_version >= stock::INSTALLATION_VERSION;
+        let seed = at.filter(|_| installed).map_or(scene.seed, |p| {
+            stock::product_seed(scene, stock::zone_at(scene, p.xz()))
+        });
+        let mut r = stream(seed, u64::from_le_bytes(*b"StripSku"));
+        if !installed && r.random_bool(0.48) {
             if let Some(zone) = at.and_then(|p| {
                 program
                     .zones

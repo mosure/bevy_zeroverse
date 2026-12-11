@@ -5,6 +5,7 @@ pub(crate) mod drapery;
 pub use drapery::CurtainHeading;
 mod mesh;
 mod roller_stock;
+mod tilt;
 pub use roller_stock::{RollerDrive, RollerHead, RollerStock};
 pub(crate) mod pleated;
 pub use pleated::{PleatConstruction, PleatedStock};
@@ -71,6 +72,10 @@ pub struct ShadeProgram {
     /// or an archived installation uses the bank's coverage directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_spread: Option<f32>,
+    /// Maximum variation of the tilt wand between openings, in radians. Zero
+    /// links the wands. Fitted blades with this control can tilt and lift independently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt_spread_rad: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<PanelTrack>,
 }
@@ -132,6 +137,7 @@ impl ShadeProgram {
             textile,
             curtain_heading: None,
             deployment_spread: None,
+            tilt_spread_rad: None,
             track,
         };
         if metric_stock && shade == Shade::Curtain {
@@ -163,6 +169,9 @@ impl ShadeProgram {
                 program.deployment_spread = Some(controls.random_range(0.7..2.6));
             }
         }
+        if program.slats.is_some() || program.vertical.is_some() {
+            program.tilt_spread_rad = Some(tilt::spread(seed));
+        }
         (shade, program)
     }
     pub fn validate(&self) -> Result<(), String> {
@@ -185,6 +194,10 @@ impl ShadeProgram {
             || self
                 .deployment_spread
                 .is_some_and(|v| !(0.0..=3.).contains(&v))
+            || self.tilt_spread_rad.is_some_and(|v| {
+                !(0.0..=tilt::MAX_SPREAD).contains(&v)
+                    || (self.slats.is_none() && self.vertical.is_none())
+            })
             || !matches!(
                 self.slat_material,
                 Surface::WoodEdge | Surface::Metal | Surface::Plastic
@@ -273,9 +286,9 @@ pub fn build(a: &mut Assembly, tf: Transform, f: &Facade, o: &WindowOpening) {
         let mut end = motion::endpoint(seed, coverage, 1.);
         // Translate rigid slats without shearing or shrinking them. Tilting and
         // lifting are distinct degrees of freedom; this program opens the stack.
-        let tilt = f.shade_tilt.clamp(-1.2, 1.2);
+        let tilt = f.shade_tilt_at(o).clamp(-1.2, 1.2);
         let angle = match f.shade {
-            Shade::Venetian => Some(tilt * coverage.sqrt()),
+            Shade::Venetian => Some(p.venetian_angle(tilt, coverage)),
             Shade::Vertical if p.vertical.is_none() => Some(
                 if tilt < 0. { -1. } else { 1. }
                     * (tilt.abs().max(0.12) * coverage + 1.50 * (1. - coverage)),

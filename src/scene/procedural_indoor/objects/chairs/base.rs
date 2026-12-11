@@ -63,6 +63,10 @@ pub(super) fn build(
             let casters = p
                 .casters
                 .then(|| super::casters::CasterSet::sample(&mut wheels));
+            let wheel_mesh = casters.as_ref().and_then(|set| {
+                p.caster_stock(o, version)
+                    .map(|stock| set.mesh(stock, frame))
+            });
             let (reach, mount_y) = casters.as_ref().map_or((radius, 0.072), |c| {
                 (
                     radius.min(o.size.x.min(o.size.z) * 0.5 - c.sweep_radius() - 0.001),
@@ -104,7 +108,7 @@ pub(super) fn build(
                     }
                 }
                 if let Some(set) = &casters {
-                    set.build(a, end, &mut wheels);
+                    set.build(a, end, &mut wheels, wheel_mesh.as_ref());
                 } else {
                     a.part(frame, label).rod(end, end.with_y(0.008), 0.012);
                     a.part(Surface::Rubber, label).cylinder(

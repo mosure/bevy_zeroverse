@@ -142,7 +142,7 @@ pub(crate) fn report(o: &IndoorObject) -> serde_json::Value {
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = match construction(o, version) {
         StorageConstruction::Carton(p) => {
-            p.build(a, o.kind.class_name());
+            p.build(a, o.kind.class_name(), version);
             return;
         }
         StorageConstruction::Tote(p) => p,

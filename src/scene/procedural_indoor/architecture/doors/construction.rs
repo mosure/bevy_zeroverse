@@ -8,6 +8,41 @@ mod panel;
 use joinery::{Fit, Joinery};
 
 impl DoorInstallation {
+    /// First-surface geometry for camera admission. Walking and sweep clearance
+    /// continue to use the solid leaf. A panic bar can occlude the grille itself.
+    pub(crate) fn optical_leaves(
+        &self,
+        mut emit: impl FnMut(Leaf, Option<FittedLouver>, &'static str),
+    ) {
+        let program = &self.program;
+        let stock = program
+            .louver_stock
+            .filter(|_| program.panel == DoorPanel::Louvered)
+            .map(|vent| (vent, Joinery::sample(program)));
+        for (i, leaf) in self.leaves().into_iter().enumerate() {
+            let Some((vent, joinery)) = &stock else {
+                emit(leaf, None, "door");
+                continue;
+            };
+            let fit = Fit::new(self, leaf, i, joinery);
+            emit(
+                leaf,
+                fit.opening.map(|hole| vent.fit(hole, leaf.size.z)),
+                "door",
+            );
+            for side in [-1., 1.] {
+                if Fit::handle(program, i, side) == DoorHandle::PanicBar {
+                    for (center, size) in fit.panic_bar(leaf, joinery, side) {
+                        let transform = leaf
+                            .transform
+                            .mul_transform(Transform::from_translation(center));
+                        emit(Leaf { transform, size }, None, "door_hardware");
+                    }
+                }
+            }
+        }
+    }
+
     /// Fitted hand plates at grip height on the push side of each equipped leaf.
     pub fn push_plates(&self) -> Vec<FittedDoorPlate> {
         if self.program.push_pull.is_none() {

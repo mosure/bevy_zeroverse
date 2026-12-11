@@ -7,6 +7,7 @@ pub mod divider;
 pub mod drawers;
 pub mod heater;
 pub mod ottoman;
+mod stock;
 #[cfg(test)]
 mod tests;
 

@@ -115,15 +115,15 @@ fn build_internal(
     };
     let f = Frame::new(m, detail.finish);
     let mut local = Assembly::default();
-    let service_mesh = (!anchors_only).then_some(&mut local);
-    let anchors = match detail.shape {
+    let body_mesh = (!anchors_only).then_some(&mut local);
+    let mut anchors = match detail.shape {
         CeilingShape::Coffer {
             aspect,
             beam_fraction,
             recess_fraction,
             timber,
         } => recesses::coffers(
-            &mut local,
+            body_mesh,
             &f,
             aspect,
             beam_fraction,
@@ -134,12 +134,12 @@ fn build_internal(
             round,
             blades,
             angle,
-        } => recesses::diffuser(&mut local, &f, round, blades, angle),
+        } => recesses::diffuser(body_mesh, &f, round, blades, angle),
         CeilingShape::Panel {
             camber,
             taper,
             phase,
-        } => panels::panels(&mut local, &f, camber, taper, phase),
+        } => panels::build(body_mesh, scene, &f, camber, taper, phase),
         CeilingShape::Grid { aspect, recess_m } => {
             let infill = if m.system == CeilingSystem::OpenCell {
                 grid::Infill::Open
@@ -170,7 +170,7 @@ fn build_internal(
             branches,
             seam_pitch_m,
         } => duct::build(
-            service_mesh,
+            body_mesh,
             &f,
             section,
             end_scale,
@@ -186,7 +186,7 @@ fn build_internal(
             head_pitch_m,
             upright,
         } => services::sprinkler(
-            service_mesh,
+            body_mesh,
             &f,
             radius_m,
             branch_reach,
@@ -200,30 +200,25 @@ fn build_internal(
             bend,
             rise,
             junction_pitch_m,
-        } => services::conduit(
-            service_mesh,
-            &f,
-            count,
-            radius_m,
-            bend,
-            rise,
-            junction_pitch_m,
-        ),
+        } => services::conduit(body_mesh, &f, count, radius_m, bend, rise, junction_pitch_m),
         CeilingShape::Tray {
             cables,
             rung_pitch_m,
             rise,
-        } => services::tray(service_mesh, &f, cables, rung_pitch_m, rise),
-        CeilingShape::UtilityPipe(stock) => pipe::build(service_mesh, scene, &f, stock),
+        } => services::tray(body_mesh, &f, cables, rung_pitch_m, rise),
+        CeilingShape::UtilityPipe(stock) => pipe::build(body_mesh, scene, &f, stock),
         CeilingShape::Truss {
             web,
             chord_radius_m,
             cell_pitch_m,
             taper,
-        } => truss::build(&mut local, &f, web, chord_radius_m, cell_pitch_m, taper),
+        } => truss::build(body_mesh, &f, web, chord_radius_m, cell_pitch_m, taper),
     };
     if anchors_only {
-        return anchors.iter().map(|&p| f.tf.transform_point(p)).collect();
+        for p in &mut anchors {
+            *p = f.tf.transform_point(*p);
+        }
+        return anchors;
     }
     if matches!(detail.shape, CeilingShape::Diffuser { .. }) {
         // A suspended terminal needs an air connection as well as hangers.

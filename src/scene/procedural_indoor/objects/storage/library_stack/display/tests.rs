@@ -8,13 +8,18 @@ fn featured_covers_face_the_aisle_and_rests_bear_the_book_inside_the_reserved_st
     let mut plain_stacks = 0;
     for seed in 0..96 {
         let o = audit::fixture(ObjectKind::LibraryStack, seed);
-        let stack = Stack::sample(&o);
+        let stack = Stack::sample_at(&o, INTRODUCED);
         assert!(stack.featured_books(&o, INTRODUCED - 1).is_empty());
         let titles = stack.featured_books(&o, INTRODUCED);
         assert_eq!(titles, stack.featured_books(&o, INTRODUCED));
         plain_stacks += usize::from(titles.is_empty());
+        let faces = stack.shelf_faces(&o, INTRODUCED);
         for title in titles {
-            let original = stack.cell(o.size, title.bay, title.level, title.side);
+            let original = faces[2 * title.bay + usize::from(title.side > 0)].cell(
+                &stack,
+                o.size,
+                title.level,
+            );
             let mut remaining = original;
             assert_eq!(
                 Selection::for_stack(&o, INTRODUCED).unwrap().fit(
@@ -116,12 +121,14 @@ fn spine_runs_pack_both_ways_and_every_lean_has_an_upright_stop() {
     let mut directions = [0; 2];
     for seed in 0..96 {
         let o = audit::fixture(ObjectKind::LibraryStack, seed);
-        let stack = Stack::sample(&o);
+        let stack = Stack::sample_at(&o, INTRODUCED);
         let displays = Selection::for_stack(&o, INTRODUCED);
+        let faces = stack.shelf_faces(&o, INTRODUCED);
         for bay in 0..stack.bays {
             for level in 0..stack.levels {
-                for side in [-1, 1] {
-                    let mut cell = stack.cell(o.size, bay, level, side);
+                for side in [-1i8, 1] {
+                    let mut cell =
+                        faces[2 * bay + usize::from(side > 0)].cell(&stack, o.size, level);
                     if let Some(displays) = displays {
                         displays.fit(o.seed, bay, level, &mut cell);
                     }

@@ -1,29 +1,83 @@
 //! Bounded, stratified ceiling circuits. Unequal spacing and staggered centres
 //! break repeated room-axis grids while retaining coverage and clear mounts.
 use super::*;
+use fixtures::stock::{self, Stock};
 
-pub(super) fn yaw(scene: &IndoorManifest, position: Vec3) -> f32 {
-    if scene.program.is_none() {
-        return 0.;
-    }
-    let zone = scene
-        .program
-        .as_ref()
-        .unwrap()
-        .zones
-        .iter()
-        .position(|z| position.xz().cmpge(z.min).all() && position.xz().cmple(z.max).all())
-        .map_or(0, |index| index as u64 + 1);
-    let mut circuit = stream(scene.seed, 7593 + zone);
-    let heading = circuit.random_range(-std::f32::consts::PI..std::f32::consts::PI);
-    let spread = circuit.random_range(0.01..0.32);
-    let key = position.x.to_bits() as u64 | (position.z.to_bits() as u64) << 32;
-    let mut item = stream(scene.seed ^ key, 7594);
-    heading + item.random_range(-spread..spread)
+#[derive(Clone, Copy)]
+struct Alignment {
+    heading: f32,
+    spread: f32,
 }
 
-pub(super) fn rotation(scene: &IndoorManifest, position: Vec3) -> Quat {
-    rotation_for(scene, position, fixtures::parameters(scene).shape)
+impl Alignment {
+    fn for_zone(scene: &IndoorManifest, zone: Option<usize>) -> Self {
+        let Some(plan) = &scene.program else {
+            return Self {
+                heading: 0.,
+                spread: 0.,
+            };
+        };
+        let mut circuit = stream(scene.seed, 7593 + zone.map_or(0, |i| i as u64 + 1));
+        let mut heading = circuit.random_range(-std::f32::consts::PI..std::f32::consts::PI);
+        let mut spread = circuit.random_range(0.01..0.32);
+        if scene.generator_version >= stock::INSTALLATION_VERSION && circuit.random_bool(0.72) {
+            // Most installers follow the plan axes. A minority of runs
+            // intentionally cross the room or take an oblique heading.
+            let along_z = zone.is_some_and(|i| {
+                let extent = plan.zones[i].max - plan.zones[i].min;
+                extent.y > extent.x
+            }) ^ circuit.random_bool(0.24);
+            spread = circuit.random_range(0.004..0.065);
+            heading = if along_z {
+                std::f32::consts::FRAC_PI_2
+            } else {
+                0.
+            };
+        }
+        Self { heading, spread }
+    }
+    fn rotation(
+        self,
+        scene: &IndoorManifest,
+        position: Vec3,
+        shape: fixtures::FixtureShape,
+    ) -> Quat {
+        if scene.program.is_none() {
+            return Quat::IDENTITY;
+        }
+        let key = position.x.to_bits() as u64 | (position.z.to_bits() as u64) << 32;
+        let yaw = Quat::from_rotation_y(
+            self.heading + stream(scene.seed ^ key, 7594).random_range(-self.spread..self.spread),
+        );
+        let mut r = stream(scene.seed ^ key, 0x41494d4544464958);
+        if scene.generator_version >= stock::INSTALLATION_VERSION {
+            // Adjustable recessed spots can aim to either side of a run. Suspended
+            // and surface-mounted housings hang close to level.
+            let angle = if shape == fixtures::FixtureShape::Downlight && r.random_bool(0.54) {
+                r.random_range(0.09..0.59)
+            } else {
+                r.random_range(0.0..0.032)
+            };
+            let (z, x) = r.random_range(0.0..std::f32::consts::TAU).sin_cos();
+            return yaw * Quat::from_axis_angle(Vec3::new(x, 0., z), angle);
+        }
+        let directional = matches!(
+            shape,
+            fixtures::FixtureShape::Downlight | fixtures::FixtureShape::Tube
+        );
+        // Pendants may be subtly tilted; adjustable downlights include aimed spots.
+        let angle = if directional && r.random_bool(0.70) {
+            r.random_range(0.08..0.62)
+        } else if r.random_bool(0.35) {
+            r.random_range(0.025..0.15)
+        } else {
+            0.
+        };
+        yaw * Quat::from_axis_angle(
+            Vec3::new(r.random::<f32>(), 0., r.random::<f32>()).normalize(),
+            angle,
+        )
+    }
 }
 
 pub(super) fn rotation_for(
@@ -31,50 +85,18 @@ pub(super) fn rotation_for(
     position: Vec3,
     shape: fixtures::FixtureShape,
 ) -> Quat {
-    let yaw = Quat::from_rotation_y(yaw(scene, position));
-    if scene.program.is_none() {
-        return yaw;
-    }
-    let key = position.x.to_bits() as u64 | (position.z.to_bits() as u64) << 32;
-    let mut r = stream(scene.seed ^ key, 0x41494d4544464958);
-    let directional = matches!(
-        shape,
-        fixtures::FixtureShape::Downlight | fixtures::FixtureShape::Tube
-    );
-    // Pendants may be subtly tilted; adjustable downlights include aimed spots.
-    let angle = if directional && r.random_bool(0.70) {
-        r.random_range(0.08..0.62)
-    } else if r.random_bool(0.35) {
-        r.random_range(0.025..0.15)
-    } else {
-        0.
-    };
-    yaw * Quat::from_axis_angle(
-        Vec3::new(r.random::<f32>(), 0., r.random::<f32>()).normalize(),
-        angle,
-    )
+    Alignment::for_zone(scene, stock::zone_at(scene, position.xz()))
+        .rotation(scene, position, shape)
+}
+
+pub(super) fn rotation(scene: &IndoorManifest, position: Vec3) -> Quat {
+    rotation_for(scene, position, stock::program_at(scene, position).shape)
 }
 
 pub(super) fn half(scene: &IndoorManifest, position: Vec3) -> Vec3 {
-    let size = size(scene, position);
-    Mat3::from_quat(rotation(scene, position)).abs() * (size * 0.5)
-}
-
-/// Realized dimensions are keyed only by x/z, so roof/drop calculation and
-/// final geometry use the same sample. Legacy fixtures retain their sizes.
-pub(super) fn size(scene: &IndoorManifest, position: Vec3) -> Vec3 {
-    size_from(scene, position, super::fixture_size(scene))
-}
-
-fn size_from(scene: &IndoorManifest, position: Vec3, nominal: Vec3) -> Vec3 {
-    if scene.program.is_none() {
-        return nominal;
-    }
-    let key = position.x.to_bits() as u64 | (position.z.to_bits() as u64) << 32;
-    let mut r = stream(scene.seed ^ key, 7596);
-    let scale = r.random_range(0.58..1.42);
-    let aspect = r.random_range(0.80..1.25);
-    nominal * Vec3::new(scale * aspect, r.random_range(0.70..1.40), scale / aspect)
+    let stock = Stock::at(scene, position);
+    Mat3::from_quat(rotation_for(scene, position, stock.program.shape)).abs()
+        * (stock.fitted_size(scene, position) * 0.5)
 }
 
 /// Distance between mounts depends on the throw to the occupied plane. Blend
@@ -156,8 +178,6 @@ pub(super) fn under_mezzanine(scene: &IndoorManifest) -> Vec<Vec3> {
 
 pub(super) fn positions(scene: &IndoorManifest) -> Vec<Vec3> {
     let program = scene.program.as_ref().expect("procedural ceiling program");
-    let fixture = fixtures::parameters(scene);
-    let nominal = super::fixture_size(scene);
     let mut positions: Vec<Vec3> = Vec::new();
     let mut occupied: Vec<(Vec3, Vec3)> = Vec::new();
     let mut obstacles = super::super::floorplan::obstacles(scene);
@@ -165,6 +185,9 @@ pub(super) fn positions(scene: &IndoorManifest) -> Vec<Vec3> {
         obstacles.extend(e.structural_boxes(scene.room_size));
     }
     for (index, zone) in program.zones.iter().enumerate() {
+        let stock = Stock::for_zone(scene, Some(index));
+        let shape = stock.program.shape;
+        let alignment = Alignment::for_zone(scene, Some(index));
         let extent = zone.max - zone.min;
         let legacy = scene.generator_version < 152;
         let center = (zone.min + zone.max) * 0.5;
@@ -180,8 +203,8 @@ pub(super) fn positions(scene: &IndoorManifest) -> Vec<Vec3> {
                     .filter(|m| m.deck.contains(center))
                     .map_or_else(|| e.floor_height(center), |m| m.deck.height)
             });
-            let drop = if fixture.shape == fixtures::FixtureShape::Downlight {
-                nominal.y * 0.5
+            let drop = if shape == fixtures::FixtureShape::Downlight {
+                stock.nominal.y * 0.5
             } else {
                 program.light_drop
             };
@@ -189,13 +212,13 @@ pub(super) fn positions(scene: &IndoorManifest) -> Vec<Vec3> {
                 extent,
                 program.light_spacing,
                 scene.ceiling_height(center) - floor - drop - 0.75,
-                fixture.shape,
+                shape,
             )
         };
         let mut install = |p: Vec2| {
             let mut position = Vec3::new(p.x, 0., p.y);
-            let body_half = Mat3::from_quat(rotation_for(scene, position, fixture.shape)).abs()
-                * (size_from(scene, position, nominal) * 0.5);
+            let body_half = Mat3::from_quat(alignment.rotation(scene, position, shape)).abs()
+                * (stock.fitted_size(scene, position) * 0.5);
             let half = body_half.xz();
             if scene.envelope.as_ref().is_some_and(|e| {
                 e.courtyard
@@ -225,7 +248,7 @@ pub(super) fn positions(scene: &IndoorManifest) -> Vec<Vec3> {
                     }
                 }
             }
-            let drop = if fixture.shape == fixtures::FixtureShape::Downlight {
+            let drop = if shape == fixtures::FixtureShape::Downlight {
                 body_half.y + 0.008
             } else {
                 let key = p.x.to_bits() as u64 | (p.y.to_bits() as u64) << 32;

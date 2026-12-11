@@ -2,6 +2,9 @@
 //! Programs describe rest states; optional room motion supplies kinematic joints.
 mod construction;
 mod facing;
+mod louver;
+pub use louver::DoorLouver;
+pub(crate) use louver::FittedLouver;
 mod passage;
 pub use facing::{
     DoorVeneer, FittedDoorPlate, FittedKickPlate, KickPlateStock, ProtectedFaces, VeneerMatch,
@@ -86,6 +89,9 @@ pub struct DoorProgram {
     /// Shaped vision glazing. An absent specification uses the original rectangular cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision_light: Option<VisionLight>,
+    /// Fitted vent and blade stock. Absent on historic full-field louvered leaves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub louver_stock: Option<DoorLouver>,
     /// Cut of the face veneer. Absence preserves the original leaf coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub veneer: Option<DoorVeneer>,
@@ -188,6 +194,7 @@ impl DoorProgram {
             finish_variant: r.random_range(0..super::super::materials::variants::COUNT) as u8,
             swing_hanging: SwingHanging::sample(seed, mechanism),
             vision_light: VisionLight::sample(seed, panel),
+            louver_stock: DoorLouver::sample(seed, panel, version),
             veneer: None,
             kick_plate: None,
             push_pull: None,
@@ -221,6 +228,9 @@ impl DoorProgram {
             && (0.03..=0.12).contains(&self.stile)
             && (0.85..=1.2).contains(&self.handle_height)
             && (self.finish_variant as usize) < super::super::materials::variants::COUNT
+            && self
+                .louver_stock
+                .is_none_or(|l| self.panel == DoorPanel::Louvered && l.valid())
             && self.veneer.is_none_or(|v| v.valid(self))
             && self.kick_plate.is_none_or(|k| k.valid(self))
             && self.push_pull.is_none_or(|s| s.valid(self))

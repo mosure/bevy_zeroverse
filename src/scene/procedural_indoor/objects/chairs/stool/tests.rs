@@ -53,9 +53,13 @@ fn stools_at_workstations_and_cafe_tables_keep_their_installed_support() {
     };
     let mut found = [false; 3];
     let mut witnessed_seated = false;
-    for seed in [93410, 93456, 93468, 93640] {
-        let mut scene =
-            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.75).unwrap();
+    // Exercise the workstation and high-top programs directly. A Mixed
+    // sample can legitimately choose a room that contains neither.
+    for (seed, layout) in [
+        (93468, IndoorLayout::Coworking),
+        (93456, IndoorLayout::Cafe),
+    ] {
+        let mut scene = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.75).unwrap();
         humans::validate(&scene).unwrap();
         for chair in scene
             .objects
@@ -76,19 +80,13 @@ fn stools_at_workstations_and_cafe_tables_keep_their_installed_support() {
                 1
             }] = true;
         }
-        if let Some(h) = scene
+        if let Some(p) = scene
             .humans
             .iter_mut()
-            .find(|h| h.foot_support_height() > 0.)
+            .filter(|h| h.foot_support_height() > 0.)
+            .find_map(|h| h.pose_program.as_mut()?.stool_support.as_mut())
         {
             witnessed_seated = true;
-            let p = h
-                .pose_program
-                .as_mut()
-                .unwrap()
-                .stool_support
-                .as_mut()
-                .unwrap();
             p.rail_top_m += 0.08;
             assert!(humans::validate(&scene)
                 .unwrap_err()

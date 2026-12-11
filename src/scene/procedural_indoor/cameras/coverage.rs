@@ -32,8 +32,14 @@ fn content_guaranteed(
         })
 }
 
+enum ColliderShape {
+    Box,
+    Triangle([Vec3; 3]),
+    Louver(super::super::architecture::doors::FittedLouver),
+}
+
 struct Collider {
-    triangle: Option<[Vec3; 3]>,
+    shape: ColliderShape,
     center: Vec3,
     half: Vec3,
     inverse: Quat,
@@ -350,7 +356,7 @@ impl Coverage {
         let mut colliders = Vec::new();
         let mut bounds = |lo: Vec3, hi: Vec3, label| {
             colliders.push(Collider {
-                triangle: None,
+                shape: ColliderShape::Box,
                 center: (lo + hi) * 0.5,
                 half: (hi - lo) * 0.5,
                 inverse: Quat::IDENTITY,
@@ -445,7 +451,7 @@ impl Coverage {
                 // around the installation, especially for ceiling cameras.
                 for (lo, hi) in o.obstacle_bounds() {
                     colliders.push(Collider {
-                        triangle: None,
+                        shape: ColliderShape::Box,
                         center: (lo + hi) * 0.5,
                         half: (hi - lo) * 0.5,
                         inverse: Quat::IDENTITY,
@@ -462,7 +468,7 @@ impl Coverage {
                     let tf = o.transform();
                     for (center, half) in well.sight_boxes() {
                         colliders.push(Collider {
-                            triangle: None,
+                            shape: ColliderShape::Box,
                             center: tf.transform_point(center),
                             half,
                             inverse: tf.rotation.inverse(),
@@ -480,7 +486,7 @@ impl Coverage {
                 super::super::objects::public::music::Stand::at_version(o, scene.generator_version)
                     .sight_boxes(o, |part, half, label| {
                         colliders.push(Collider {
-                            triangle: None,
+                            shape: ColliderShape::Box,
                             center: tf.transform_point(part.translation),
                             half,
                             inverse: (tf.rotation * part.rotation).inverse(),
@@ -511,7 +517,7 @@ impl Coverage {
                 let inverse = tf.rotation.inverse();
                 let emit = |center, half| {
                     colliders.push(Collider {
-                        triangle: None,
+                        shape: ColliderShape::Box,
                         center: tf.transform_point(center),
                         half,
                         inverse,
@@ -551,7 +557,7 @@ impl Coverage {
                     o,
                     |center, half| {
                         colliders.push(Collider {
-                            triangle: None,
+                            shape: ColliderShape::Box,
                             center: tf.transform_point(center),
                             half,
                             inverse,
@@ -603,7 +609,7 @@ impl Coverage {
                 }
                 for (center, half) in parts {
                     colliders.push(Collider {
-                        triangle: None,
+                        shape: ColliderShape::Box,
                         center: o.transform().transform_point(center),
                         half,
                         inverse: Quat::from_rotation_y(-o.yaw),
@@ -613,7 +619,7 @@ impl Coverage {
                 continue;
             }
             colliders.push(Collider {
-                triangle: None,
+                shape: ColliderShape::Box,
                 center: o.position + Vec3::Y * o.size.y * 0.5,
                 half: o.size * 0.5,
                 inverse: Quat::from_rotation_y(-o.yaw),
@@ -994,7 +1000,7 @@ mod tests {
             primary_body_point_count: Some(0),
             shell: None,
             colliders: vec![super::Collider {
-                triangle: None,
+                shape: super::ColliderShape::Box,
                 center: Vec3::new(0., 0., -2.05),
                 half: Vec3::new(1., 1., 0.05),
                 inverse: Quat::IDENTITY,
@@ -1102,7 +1108,7 @@ mod tests {
             aspect: 1.,
             index: None,
             colliders: vec![Collider {
-                triangle: None,
+                shape: ColliderShape::Box,
                 center: point - Vec3::Z * 0.01,
                 half: Vec3::new(10.0, 10.0, 0.01),
                 inverse: Quat::IDENTITY,
@@ -1116,7 +1122,7 @@ mod tests {
         assert_eq!(fraction, 1.0);
         assert!((angle - 26.56505).abs() < 0.001);
         coverage.colliders.push(Collider {
-            triangle: None,
+            shape: ColliderShape::Box,
             center: Vec3::new(1.0, 0.0, -2.0),
             half: Vec3::splat(0.2),
             inverse: Quat::IDENTITY,
@@ -1150,7 +1156,7 @@ mod tests {
             aspect: 1.,
             index: None,
             colliders: vec![Collider {
-                triangle: None,
+                shape: ColliderShape::Box,
                 center: Vec3::new(0.0, 1.0, -2.0),
                 half: Vec3::new(2.0, 2.0, 0.01),
                 inverse: Quat::IDENTITY,

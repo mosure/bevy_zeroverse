@@ -104,6 +104,20 @@ and frond counts, leading crown height above soil as a fraction of living
 height, and the offset between leaflet ranks in units of one leaflet pitch.
 The object audit exposes these controls in `pinnate_habit`.
 
+Fan palms grow along a spiral. Lower, older fronds spread on longer petioles
+and their tips bend under gravity. Younger fronds emerge higher with a steeper
+pitch and a narrower fan. Some crowns have a flush of paler new leaves.
+Each leaf has a continuous pleated base, with unequal fingers that split at
+different distances and shorten toward the margins. Chinese fan palms provide
+a reference for the radiating segments and drooping tips. [Botanical description](https://www.mnhn.fr/en/chinese-fan-palm)
+
+The `fan_palm_crown` object audit reports the frond count, pitch endpoints, and
+mature fan span and finger-count parameters. Manifests through generator 442
+replay the original fan geometry. From generator 447, each finger narrows
+from the two edges of its notch to a common tip. Its width limits the height
+of the central fold so even a narrow, drooping finger keeps its faces oriented.
+Manifests from 443 through 446 retain their recorded tip shape.
+
 Planters sample loam, perlite mix, bark chips, expanded clay or mineral gravel.
 The opening and the sampled grain size determine how many coarse pieces appear
 above the fine bed. Each plant keeps a single semantic label. The object audit
@@ -359,9 +373,19 @@ panel gives the original square-cornered opening.
 Exposed masonry replaces the room-side wall face up to its finish line. Fired
 brick and concrete block have metric course pitches, recessed mortar, and
 separate mineral finishes. `wall_lining_stock` and `wall_lining_arrangement`
-count installed walls. The latter distinguishes stacked, alternating, and
-left- or right-advancing third-lap courses. Lining dimensions and joint widths
-and depths are in metres. Both masonry and mortar carry the wall semantic.
+count installed walls. In addition to stacked, alternating and third-lap
+courses, modular fired brick can show short faces (headers). English bond
+alternates rows of short and long faces. Flemish bond alternates them within
+each row and centers headers above the long faces below. The pattern continues
+across openings and around adjoining lined walls. Within modular fired-brick
+installations the sampler chooses English bond 25% of the time and Flemish
+bond 29% of the time. Long-format brick and concrete block use single-width
+courses. The optional manifest field
+`courses.header_bond` selects the pattern. When absent, `bond_offset` describes
+the original single-width courses. `wall_lining_header_face_width_m` measures
+the flat header face between its beveled edges. Lining dimensions, joint widths
+and joint depths are in metres. Both masonry and mortar carry the wall semantic.
+[Brick Industry Association, *Bonds and Patterns in Brickwork*](https://www.gobrick.com/media/file/30-bonds-and-patterns-in-brickwork.pdf)
 
 The `rug_cut` and `rug_binding` distributions describe installed products.
 `rug_binding_width_m` measures the physical edge band. For sink mats,
@@ -397,6 +421,13 @@ front upright leans toward the rear as it rises to the seat. Floor glides
 fit the straight portion of each runner. These parts share the chair instance
 and semantic label in every view.
 
+On rolling office and conference chairs, `chair_caster_construction` counts
+one installed set per chair. An open twin wheel carries its axle on a central
+yoke. A hooded pair has a moulded guard with side skirts. A single broad roller
+runs in a fork around a recessed hub. Chairs at one table can share wheel stock,
+with individual replacements. Each caster retains its own swivel heading.
+The wheel diameter spans 48–72 mm across the three designs.
+
 For upholstered seats, `chair_back_mount` counts one backrest mounting assembly
 per chair. `chair_back_mount_stock_width_m`, `chair_back_mount_section_depth_m`
 and `chair_back_mount_nominal_bend_radius_m` describe the stock before fitting
@@ -430,6 +461,14 @@ expose brushed or bead-blasted aluminium, or carry a dielectric powder coat.
 manufactured finishes. The same finishes are available on laptop, keyboard, mouse,
 tower, printer and thermostat housings. Material seed and detail control their relief.
 
+Laptop and freestanding keyboard audits report `keycap_profile`. Laptops use
+shallow keys. Freestanding boards can also use uniform or sculpted keysets with
+a lower home row and different face angles toward the number and modifier rows.
+Typing keys have finger troughs. Spacebars, including the two halves of split
+keyboards, have flat tops or lengthwise thumb crests. The legends stay on the
+same key atlas for all profiles. Generator 444 introduces this geometry. The row
+shapes follow published keyset profiles. [Signature Plastics family specifications](https://spkeyboards.com/blogs/product-guides/keycap-family-specs)
+
 Face-up phones report their camera mount (bezel, display punch or sensor pill),
 its horizontal position and width. Face-down phones report the optical cluster
 and flash location. The six rear layouts are a corner plate, horizontal bar,
@@ -457,7 +496,12 @@ stowed. Full image height and stock format describe the fully deployed image.
 Placement checks sightlines from the primary viewing area independently of the
 capture cameras. Large teaching and conference rooms can have paired screens
 on a shared mounting line. Standby tabletop projectors require a fully exposed
-screen and a clear optical path to its center.
+screen and a clear optical path to its center. From generator 442, the
+distribution report distinguishes the projector's outer barrel radius from
+`projector_clear_lens_radius_m`. The latter measures the exposed glass.
+`projector_vent_side` and `projector_key_layout` count installed products.
+`projector_slot_orientation` and `projector_vent_depth_m` describe each bank
+of cooling slots, including both banks on a two-sided case.
 
 Open notebooks report their fitted cover width and depth in metres, the fraction
 of pages on the left, and the ruling shared by the two facing leaves. Both
@@ -474,6 +518,20 @@ Banquette backrests report their installed construction. Sewn backs also report
 foam thickness, tuck depth and channel or diamond repeat in metres. Their fabric
 chart follows the padded surface across the seams. Seats, backs and brackets
 share the bench semantic class and the furnishing instance.
+
+Benches in courtyards, sports halls and circulation spaces can have a solid
+panel, a raised rail, horizontal slats, a continuous upholstered back or
+separate back pads. Slats mount to the two rear uprights. A transverse rail
+behind the divided pads supports every section. Individual molded seat cushions
+each receive one pad on a divided back. A continuous seat can carry two to four.
+Seat height, backless models and fitted garden dining sets keep their existing
+sampling. From generator
+448 the object audit exposes the fitted `backrest`, with its rake, width,
+thickness and openings in the local bench frame. `bench_backrest` counts the
+installed designs, including backless benches. `bench_backrest_gap_m` measures
+only openings between separate pieces. The slatted and upholstered families
+draw on examples from [Landscape Forms](https://www.landscapeforms.com/products/rest-bench)
+and [Arper](https://www.arper.com/us_EN/60210-20zinta-20composition-20-233.html).
 
 Perimeter heaters report their installed construction in `heater_construction`.
 Rooms can have a coordinated heating series or independently sourced units.

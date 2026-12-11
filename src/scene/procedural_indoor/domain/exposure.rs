@@ -62,6 +62,9 @@ fn transmitted_opening(facade: &Facade, opening: &WindowOpening, sun_cosine: f32
             architecture::facade::treatments::vertical::visible_area(facade, opening, coverage)
         })
         .or_else(|| {
+            architecture::facade::treatments::slats::visible_area(facade, opening, coverage)
+        })
+        .or_else(|| {
             architecture::facade::treatments::pleated::visible_area(facade, opening, coverage)
         })
         .unwrap_or_else(|| other_covering_area(facade, opening, coverage));

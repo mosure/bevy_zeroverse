@@ -367,6 +367,7 @@ impl IndoorMaterials {
         gpu: bool,
         cooperative: bool,
     ) -> Self {
+        let fixture_positions = super::super::architecture::fixture_positions(scene);
         let mut handles = Vec::new();
         let mut gpu_bakes = gpu::Requests::default();
         for ((surface, rgb, roughness, metallic, period), maps) in
@@ -505,9 +506,10 @@ impl IndoorMaterials {
                 Surface::Light => {
                     let c = scene.illuminant_model().untinted_srgb(scene.light_kelvin);
                     let c = source_color(scene, c).to_linear();
-                    let luminance = super::super::architecture::fixture_lumens(scene)
-                        / (std::f32::consts::PI
-                            * super::super::architecture::fixtures::emitting_area(scene));
+                    let luminance =
+                        super::super::architecture::fixture_lumens(scene, &fixture_positions)
+                            / (std::f32::consts::PI
+                                * super::super::architecture::fixtures::emitting_area(scene));
                     mat.emissive = LinearRgba::new(
                         c.red * luminance,
                         c.green * luminance,
@@ -536,7 +538,6 @@ impl IndoorMaterials {
             ..default()
         };
         // Keep the visible emitter/reference export consistent with each direct-light proxy.
-        let fixture_positions = super::super::architecture::fixture_positions(scene);
         let light_variants = fixture_positions
             .iter()
             .enumerate()

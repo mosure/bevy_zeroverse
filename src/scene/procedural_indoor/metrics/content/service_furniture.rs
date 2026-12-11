@@ -473,6 +473,23 @@ pub(super) fn record(
         }
         Bench => {
             let p = services::bench::parameters(o);
+            if let Some(back) = services::bench::Backrest::for_version(o, &p, version) {
+                category(categories, "bench_backrest", format!("{:?}", back.style));
+                numeric.push("bench_backrest_pieces", back.pieces as f64)?;
+                numeric.push(
+                    "bench_backrest_face_height_m",
+                    f64::from(back.face_height_m),
+                )?;
+                if back.pieces > 1 {
+                    numeric.push("bench_backrest_gap_m", f64::from(back.gap_m))?;
+                }
+            } else {
+                category(
+                    categories,
+                    "bench_backrest",
+                    if p.backed { "Panel" } else { "Backless" },
+                );
+            }
             [p.frame, p.seat]
         }
         RoomDivider if services::divider::desktop::is_desktop(o) => {

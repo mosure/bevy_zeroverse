@@ -51,7 +51,8 @@ fn main() -> Result<()> {
     let mut ceiling = Assembly::default();
     for seed in 0..96 {
         scene.seed = seed;
-        let p = fixtures::parameters(&scene);
+        let position = Vec3::new(0., scene.room_size.y - 0.25, 0.);
+        let p = fixtures::parameters_at(&scene, position);
         if !seen.insert(format!("{:?}", p.shape)) {
             continue;
         }
@@ -59,7 +60,6 @@ fn main() -> Result<()> {
         scene.envelope.as_mut().unwrap().ceiling_drop = Vec2::ZERO;
         scene.envelope.as_mut().unwrap().soffits.clear();
         let x = (seen.len() as f32 - 3.5) * 1.45;
-        let position = Vec3::new(0., scene.room_size.y - 0.25, 0.);
         merge(
             &mut ceiling,
             fixtures::geometry(&scene, seen.len() - 1, position),

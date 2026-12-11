@@ -59,7 +59,7 @@ pub(super) fn append_washbasin(
     });
     p.sight_boxes(o.size, |part, half, label| {
         colliders.push(Collider {
-            triangle: None,
+            shape: ColliderShape::Box,
             center: tf.transform_point(part.translation),
             half,
             inverse: (tf.rotation * part.rotation).inverse(),
@@ -77,17 +77,27 @@ impl Collider {
             half: (hi - lo) * 0.5,
             inverse: Quat::IDENTITY,
             label,
-            triangle: Some(p),
+            shape: ColliderShape::Triangle(p),
         }
     }
 
     pub(super) fn hit(&self, origin: Vec3, ray: Vec3) -> Option<f32> {
-        let Some([a, b, c]) = self.triangle else {
-            return ray_box(
-                self.inverse * (origin - self.center),
-                self.inverse * ray,
-                self.half,
-            );
+        let [a, b, c] = match &self.shape {
+            ColliderShape::Box => {
+                return ray_box(
+                    self.inverse * (origin - self.center),
+                    self.inverse * ray,
+                    self.half,
+                )
+            }
+            ColliderShape::Louver(bank) => {
+                return bank.sight_hit(
+                    self.inverse * (origin - self.center),
+                    self.inverse * ray,
+                    self.half,
+                )
+            }
+            ColliderShape::Triangle(points) => *points,
         };
         let ab = b - a;
         let ac = c - a;

@@ -13,6 +13,7 @@ mod laminate;
 pub use back_mount::{BackMount, BackMountStyle};
 mod base;
 mod casters;
+pub(crate) use casters::CasterStock;
 mod fit;
 mod formed;
 mod runners;

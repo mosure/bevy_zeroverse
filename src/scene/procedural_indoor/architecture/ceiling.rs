@@ -6,6 +6,8 @@ pub(crate) use field::build as build_room_grid;
 pub use field::{AirPattern, AirTerminal, CeilingGrid, RecessedLight};
 pub mod framing;
 mod legacy;
+mod panel;
+pub use panel::{BladeEdge, CloudOutline, PanelCut};
 mod pipe;
 pub use pipe::{PipeFinish, UtilityPipe};
 mod profile;

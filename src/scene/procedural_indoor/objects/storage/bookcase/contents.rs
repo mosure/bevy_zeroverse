@@ -199,7 +199,11 @@ pub(crate) fn build(a: &mut Assembly, parent: &IndoorObject, c: &Content, versio
         child.seed = c.seed;
         child.finish_seed = None;
         child.size = c.size;
-        super::super::super::public::append_at(a, build_object(&child), tf);
+        super::super::super::public::append_at(
+            a,
+            build_object_at_version(&child, None, version),
+            tf,
+        );
         return;
     }
     binding::volume(a, c.seed, c.edition, c.size, tf, version);

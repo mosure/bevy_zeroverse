@@ -1,6 +1,8 @@
 //! Supported bench constructions with ergonomic seat height independent of the back.
+mod backrest;
 use super::*;
 use crate::scene::procedural_indoor::objects::tables::garden::{GardenBase, GardenFurniture};
+pub use backrest::{Backrest, BackrestStyle};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct BenchProgram {
@@ -311,7 +313,6 @@ pub(crate) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     }
     build_seat(a, o, &p, &mut cuts, supported);
     if p.backed {
-        let available = s.y - p.seat_height - 0.045;
         let back = if supported && p.seat == Surface::Concrete {
             let mut finish = stream(
                 o.finish_seed.unwrap_or(o.seed),
@@ -325,36 +326,44 @@ pub(crate) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         } else {
             p.seat
         };
-        let thickness = (s.z * 0.08).min(0.045);
-        let tilt = p.back_tilt.min((s.z * 0.13 / available).atan());
-        let height = (available - thickness * tilt.sin()) / tilt.cos();
-        let center = Vec3::new(0., p.seat_height + 0.025 + available * 0.5, -s.z * 0.34);
-        let tf = Transform::from_translation(center).with_rotation(Quat::from_rotation_x(-tilt));
-        for side in [-1., 1.] {
-            let post_x = side * if supported { span.x } else { s.x * 0.41 };
-            let post_y = if supported {
-                cross_top - p.rail * 0.5
-            } else {
-                underside
-            };
-            a.part(hardware, label).rod(
-                Vec3::new(post_x, post_y, -s.z * 0.34),
-                tf.transform_point(Vec3::new(post_x, height * 0.46, -thickness * 0.3)),
-                if supported && o.variant == OUTDOOR {
-                    p.rail * 0.48
+        if let Some(backrest) = Backrest::for_version(o, &p, version) {
+            // Keep the subsequent arm cuts in the seat's original cutting sequence.
+            let cut = cuts.origin();
+            backrest.build(a, o, &p, (back, hardware), cross_top - p.rail * 0.5, cut);
+        } else {
+            let available = s.y - p.seat_height - 0.045;
+            let thickness = (s.z * 0.08).min(0.045);
+            let tilt = p.back_tilt.min((s.z * 0.13 / available).atan());
+            let height = (available - thickness * tilt.sin()) / tilt.cos();
+            let center = Vec3::new(0., p.seat_height + 0.025 + available * 0.5, -s.z * 0.34);
+            let tf =
+                Transform::from_translation(center).with_rotation(Quat::from_rotation_x(-tilt));
+            for side in [-1., 1.] {
+                let post_x = side * if supported { span.x } else { s.x * 0.41 };
+                let post_y = if supported {
+                    cross_top - p.rail * 0.5
                 } else {
-                    0.012
-                },
+                    underside
+                };
+                a.part(hardware, label).rod(
+                    Vec3::new(post_x, post_y, -s.z * 0.34),
+                    tf.transform_point(Vec3::new(post_x, height * 0.46, -thickness * 0.3)),
+                    if supported && o.variant == OUTDOOR {
+                        p.rail * 0.48
+                    } else {
+                        0.012
+                    },
+                );
+            }
+            cuts.cuboid(
+                a.part(back, label),
+                back,
+                Vec3::new(s.x * 0.92, height, thickness),
+                thickness * 0.20,
+                tf,
+                GrainAxis::X,
             );
         }
-        cuts.cuboid(
-            a.part(back, label),
-            back,
-            Vec3::new(s.x * 0.92, height, thickness),
-            thickness * 0.20,
-            tf,
-            GrainAxis::X,
-        );
     }
     if p.arms {
         let y = (p.seat_height + 0.15).min(s.y - 0.025);

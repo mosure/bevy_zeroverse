@@ -91,3 +91,7 @@ fn library_stacks_fit_both_collections_on_their_decks_and_replay() {
     }
     assert!(forms.len() > 12 && tilts > 100 && mismatched_faces > 300);
 }
+
+mod fitted;
+#[cfg(not(target_arch = "wasm32"))]
+mod optical;

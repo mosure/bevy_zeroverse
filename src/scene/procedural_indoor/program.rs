@@ -190,6 +190,12 @@ pub struct IndoorProgram {
     pub finishes: Option<super::architecture::details::FinishParameters>,
 }
 impl IndoorProgram {
+    pub(crate) fn containing_zone(&self, p: Vec2) -> Option<usize> {
+        self.zones
+            .iter()
+            .position(|z| p.cmpge(z.min).all() && p.cmple(z.max).all())
+    }
+
     pub fn sample(seed: u64, size: Vec3, activity: IndoorLayout, density: f32) -> Self {
         let boardroom = boardroom::BoardroomPlan::sample(seed, activity)
             .and_then(|p| p.fit_existing_floor(size));

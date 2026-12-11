@@ -19,10 +19,14 @@ fn exposed_utility_runs_replay_preserve_ducts_and_reserve_their_roof_penetration
             .unwrap()
             .validate(&scene)
             .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-        let plan = scene.ceiling_installation.take().unwrap();
+        scene.ceiling_installation = None;
         scene.objects.clear();
         scene.rug_supports.clear();
         scene.program.as_mut().unwrap().primary_zone = None;
+        // Compare the two utility policies on the same shell. Later fixture
+        // layouts can legitimately reserve different grid cells for vents.
+        scene.generator_version = VERSION;
+        let plan = CeilingInstallation::sample(&scene);
         scene.generator_version = VERSION - 1;
         let prior = CeilingInstallation::sample(&scene);
         if !plan.exposed_slab || scene.envelope.as_ref().unwrap().courtyard.is_some() {

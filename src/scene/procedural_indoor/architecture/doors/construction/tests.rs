@@ -1,5 +1,6 @@
 use super::*;
 mod facing;
+mod louvers;
 mod passage_sets;
 mod swing;
 mod vision;
@@ -30,6 +31,7 @@ fn wood_louvres_sample_individual_cuts_that_stay_fixed_when_the_door_opens() {
     let make = |finish, opening| {
         let mut d = door(91, DoorMechanism::Hinged);
         d.program.panel = DoorPanel::Louvered;
+        d.program.louver_stock = None; // archived full-field stock
         d.program.finish = finish;
         d.program.opening = opening;
         let j = Joinery::sample(&d.program);

@@ -79,7 +79,14 @@ pub(super) fn append_at(a: &mut Assembly, child: Assembly, tf: Transform) {
         for n in &mut g.normals {
             *n = (tf.rotation * Vec3::from_array(*n)).to_array();
         }
-        match a.parts.entry((surface, label)) {
+        a.append_part(surface, label, g);
+    }
+}
+
+impl Assembly {
+    /// Adopt the first mesh for a finish, then rebase indices for subsequent pieces.
+    pub(super) fn append_part(&mut self, surface: Surface, label: String, g: Geometry) {
+        match self.parts.entry((surface, label)) {
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(g);
             }
@@ -88,9 +95,7 @@ pub(super) fn append_at(a: &mut Assembly, child: Assembly, tf: Transform) {
             }
         }
     }
-}
 
-impl Assembly {
     pub fn part(&mut self, surface: Surface, label: &str) -> &mut Geometry {
         self.parts.entry((surface, label.to_owned())).or_default()
     }

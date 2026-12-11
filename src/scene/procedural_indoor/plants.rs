@@ -11,6 +11,7 @@ pub(super) use leaf::append_patch as append_leaf_patch;
 use leaf::{blade, incline};
 mod habits;
 mod palm;
+pub(super) use palm::crown::FanPalm;
 pub(super) mod pinnate;
 mod pots;
 mod rosette;
@@ -275,6 +276,10 @@ fn build_plant(a: &mut Assembly, o: &IndoorObject, version: u32, roots: Roots) {
     }
     if o.variant % SPECIES == 11 {
         vines::build(a, o, &growth, base, spread, soil_radius, (outer, rim));
+        return;
+    }
+    if o.variant % SPECIES == 15 && version >= palm::crown::VERSION {
+        FanPalm::sample(o.seed, &growth, version).build(a, o, &growth, base, spread, rim);
         return;
     }
     if o.variant % SPECIES >= 14 {

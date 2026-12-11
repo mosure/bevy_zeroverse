@@ -55,6 +55,19 @@ pub(super) fn record_swivel(
     Ok(())
 }
 
+pub(super) fn record_chair_casters(
+    stock: super::super::objects::chairs::CasterStock,
+    categories: &mut Categories,
+) {
+    use super::super::objects::chairs::CasterStock;
+    let family = match stock {
+        CasterStock::OpenTwin { .. } => "open_twin",
+        CasterStock::HoodedTwin { .. } => "hooded_twin",
+        CasterStock::ForkRoller { .. } => "fork_roller",
+    };
+    category(categories, "chair_caster_construction", family);
+}
+
 pub(super) fn record_scene(
     scene: &IndoorManifest,
     numeric: &mut NumericCollector,
@@ -768,7 +781,34 @@ fn record_equipment(
     }
     match o.kind {
         ObjectKind::Projector => {
-            let p = equipment::projector::parameters(o);
+            let (p, panels) = equipment::projector::construction(o, scene.generator_version);
+            if let Some(panels) = panels {
+                let cooling = panels.cooling;
+                let side = match (cooling.left, cooling.right) {
+                    (Some(_), Some(_)) => "Both",
+                    (Some(_), None) => "Left",
+                    _ => "Right",
+                };
+                category(categories, "projector_vent_side", side);
+                for grille in [cooling.left, cooling.right].into_iter().flatten() {
+                    category(
+                        categories,
+                        "projector_slot_orientation",
+                        format!("{:?}", grille.orientation),
+                    );
+                    numeric.push("projector_vent_depth_m", grille.inset.into())?;
+                }
+                category(
+                    categories,
+                    "projector_key_layout",
+                    format!("{:?}", panels.controls.layout),
+                );
+                numeric.push(
+                    "projector_clear_lens_radius_m",
+                    panels.optics.clear_radius.into(),
+                )?;
+                numeric.push("projector_lens_sag_m", panels.optics.sag.into())?;
+            }
             category(categories, "projector_housing", format!("{:?}", p.housing));
             for (name, value) in [
                 ("projector_roundness", p.roundness),
@@ -1106,7 +1146,7 @@ pub(super) fn record_object(
     }
     if o.kind == ObjectKind::LibraryStack {
         use super::super::objects::storage::library_stack;
-        let p = library_stack::Stack::sample(o);
+        let p = library_stack::Stack::sample_at(o, scene.generator_version);
         numeric.push(
             "library_stack_browsing_depth_m",
             library_stack::browsing_depth_m(o).into(),
@@ -1115,9 +1155,28 @@ pub(super) fn record_object(
         numeric.push("library_stack_levels", p.levels as f64)?;
         numeric.push("library_stack_fill_target", p.fill.into())?;
         category(categories, "library_stack_frame", format!("{:?}", p.frame));
-        let featured = p.featured_books(o, scene.generator_version);
-        numeric.push("library_stack_face_out_titles", featured.len() as f64)?;
-        for book in featured {
+        let inventory = p.inventory(o, scene.generator_version);
+        for face in inventory.shelf_faces {
+            numeric.push(
+                "library_stack_installed_levels_per_face",
+                (face.centers_m.len() - 1) as f64,
+            )?;
+            for decks in face.centers_m.windows(2) {
+                numeric.push(
+                    "library_stack_clear_shelf_height_m",
+                    (decks[1] - decks[0] - p.board_m).into(),
+                )?;
+            }
+        }
+        numeric.push(
+            "library_stack_flat_folios",
+            inventory.flat_folios.len() as f64,
+        )?;
+        numeric.push(
+            "library_stack_face_out_titles",
+            inventory.featured_books.len() as f64,
+        )?;
+        for book in inventory.featured_books {
             category(
                 categories,
                 "library_display_rest",
@@ -2950,10 +3009,28 @@ mod tests {
                         }
                     }
                 }
-                // Glass uses 68% of the surrounding optical rim radius.
+                // The outer barrel and the exposed glass have independent radii.
                 assert!(
-                    (values["projector_lens_radius_m"].mean as f32 - (hi - lo) / 1.36).abs() < 1e-5
+                    (values["projector_clear_lens_radius_m"].mean as f32 - (hi - lo) * 0.5).abs()
+                        < 1e-5
                 );
+                assert_eq!(
+                    values["equipment_vent_count"].mean,
+                    equipment::projector::parameters(&o).vents as f64
+                );
+                let current_version = scene.generator_version;
+                scene.generator_version = equipment::projector::PANEL_VERSION - 1;
+                let mut archived = NumericCollector::new(&directory).unwrap();
+                let mut categories = Categories::new();
+                record_equipment(&scene, &o, &mut categories, &mut archived).unwrap();
+                let values = archived.finish().unwrap();
+                assert!(!categories.contains_key("projector_vent_side"));
+                assert!(!values.contains_key("projector_clear_lens_radius_m"));
+                assert_eq!(
+                    values["equipment_vent_count"].mean,
+                    equipment::projector::body_parameters(&o).vents as f64
+                );
+                scene.generator_version = current_version;
             }
             if kind == ObjectKind::PowerStrip {
                 let p = equipment::parameters(&o);

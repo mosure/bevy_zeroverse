@@ -9,7 +9,7 @@ use std::io::{self, Write};
 pub(super) fn header(writer: &mut impl Write) -> io::Result<()> {
     writeln!(
         writer,
-        "seed,side,opening,left_m,bottom_m,right_m,top_m,width_m,height_m,head_clearance_m,columns,transom,operable,frame,frame_width_m,frame_depth_m,recess_m,shade,shade_coverage,full_height,crossbar_count,transom_fractions,facade_shade_coverage,fixed_panes,operating_panes,open_panes,hinges"
+        "seed,side,opening,left_m,bottom_m,right_m,top_m,width_m,height_m,head_clearance_m,columns,transom,operable,frame,frame_width_m,frame_depth_m,recess_m,shade,shade_coverage,full_height,crossbar_count,transom_fractions,facade_shade_coverage,fixed_panes,operating_panes,open_panes,hinges,opening_tilt_control_deg,facade_tilt_control_deg"
     )
 }
 
@@ -209,6 +209,14 @@ pub(super) fn record(
                 }
             }
             let draw = f.shade_coverage_at(o);
+            let tilt =
+                matches!(f.shade, Shade::Venetian | Shade::Vertical).then(|| f.shade_tilt_at(o));
+            if let Some(angle) = tilt {
+                numeric.push(
+                    "window_opening_tilt_control_degrees",
+                    angle.to_degrees() as f64,
+                )?;
+            }
             if let Some(stock) = f
                 .treatment
                 .as_ref()
@@ -243,8 +251,8 @@ pub(super) fn record(
                 numeric.push("window_pleat_installed_pitch_m", (2. * l.rise) as f64)?;
                 numeric.push("window_pleat_crest_depth_m", l.depth as f64)?;
             }
-            if let Some((p, stock)) = vertical {
-                let vanes = stock.layout(p, o, f.shade_tilt, draw);
+            if let (Some((p, stock)), Some(angle)) = (vertical, tilt) {
+                let vanes = stock.layout(p, o, angle, draw);
                 numeric.push("window_treatment_slat_pitch_m", vanes.pitch as f64)?;
                 numeric.push("window_vane_packed_pitch_m", vanes.packed as f64)?;
                 numeric.push("window_vane_count", vanes.count as f64)?;
@@ -285,7 +293,7 @@ pub(super) fn record(
             }
             writeln!(
                 writer,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{:?},{},{},{},{},{},{fixed},{operating},{open},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{:?},{},{},{},{},{},{fixed},{operating},{open},{},{},{}",
                 scene.seed,
                 side,
                 i,
@@ -317,7 +325,9 @@ pub(super) fn record(
                     .iter()
                     .map(|p| format!("{:?}", p.hinge))
                     .collect::<Vec<_>>()
-                    .join(";")
+                    .join(";"),
+                tilt.map(|a| a.to_degrees().to_string()).unwrap_or_default(),
+                tilt.map(|_| f.shade_tilt.to_degrees().to_string()).unwrap_or_default(),
             )?;
         }
         if f.shade != Shade::None && f.openings.len() > 1 {

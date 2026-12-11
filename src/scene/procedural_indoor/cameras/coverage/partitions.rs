@@ -1,7 +1,7 @@
 //! First-surface proxies for interior glazed or corridor frontages. Navigation keeps
 //! its conservative installation volumes. An oblique view of an open leaf sees
 //! the actual opening, and a glazed band contributes the window class.
-use super::{Collider, IndoorManifest};
+use super::{Collider, ColliderShape, IndoorManifest};
 use bevy::prelude::*;
 
 pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
@@ -16,7 +16,7 @@ pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
             let a = w.position(lo, low) - normal * (depth * 0.5);
             let b = w.position(hi, high) + normal * (depth * 0.5);
             colliders.push(Collider {
-                triangle: None,
+                shape: ColliderShape::Box,
                 center: (a + b) * 0.5,
                 half: (b - a) * 0.5,
                 inverse: Quat::IDENTITY,
@@ -40,7 +40,7 @@ pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
         }
         let mut bounds = |a: Vec3, b: Vec3, label| {
             colliders.push(Collider {
-                triangle: None,
+                shape: ColliderShape::Box,
                 center: (a + b) * 0.5,
                 half: (b - a) * 0.5,
                 inverse: Quat::IDENTITY,
@@ -66,7 +66,7 @@ pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
             let tf = door.transform();
             for (center, size, _) in door.frame_members() {
                 colliders.push(Collider {
-                    triangle: None,
+                    shape: ColliderShape::Box,
                     center: tf.transform_point(center),
                     half: size * 0.5,
                     inverse: tf.rotation.inverse(),
@@ -74,15 +74,15 @@ pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
                 });
             }
         }
-        for leaf in door.leaves() {
+        door.optical_leaves(|leaf, bank, label| {
             colliders.push(Collider {
-                triangle: None,
+                shape: bank.map_or(ColliderShape::Box, ColliderShape::Louver),
                 center: leaf.transform.translation,
                 half: leaf.size * 0.5,
                 inverse: leaf.transform.rotation.inverse(),
-                label: "door",
+                label,
             });
-        }
+        });
     }
 }
 
@@ -90,6 +90,83 @@ pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
 mod tests {
     use super::*;
     use crate::scene::procedural_indoor::{layout::IndoorLayout, program::hallway::front_normal};
+
+    #[test]
+    fn fitted_vent_passes_sight_rays_while_the_same_leaf_blocks_travel() {
+        use super::super::Coverage;
+        use crate::scene::procedural_indoor::{envelope::ray_triangle, objects::Assembly};
+
+        let scene =
+            IndoorManifest::generate_with_humans(441035, IndoorLayout::Hallway, 0.65, 0, 0.)
+                .unwrap();
+        let id = 5;
+        let door = scene
+            .door_installations()
+            .into_iter()
+            .find(|d| d.id == id)
+            .unwrap();
+        assert_eq!(door.program.opening, 0.);
+        let leaf = door.leaves()[0];
+        let mut assembly = Assembly::default();
+        door.build(&mut assembly, false);
+        let triangles: Vec<_> = assembly
+            .parts
+            .values()
+            .flat_map(|g| {
+                g.indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|tri| tri.map(|i| Vec3::from(g.positions[i as usize])))
+            })
+            .collect();
+        let mut old_scene = scene.clone();
+        old_scene.program.as_mut().unwrap().partitions[id - 1]
+            .door
+            .as_mut()
+            .unwrap()
+            .louver_stock = None;
+        let current = Coverage::new(&scene);
+        let historic = Coverage::new(&old_scene);
+        let obstacles = door.obstacles();
+        let mut gaps = 0;
+        let mut solids = 0;
+        for side in [-1., 1.] {
+            let direction = leaf.transform.rotation * Vec3::new(0.02, 0.13, side).normalize();
+            for i in 1..300 {
+                let at = leaf.transform.transform_point(Vec3::new(
+                    0.021,
+                    (i as f32 / 300. - 0.5) * leaf.size.y,
+                    0.,
+                ));
+                let from = at - direction * 0.12;
+                let limit = 0.22;
+                let mesh = triangles
+                    .iter()
+                    .filter_map(|&tri| ray_triangle(from, direction, tri))
+                    .filter(|&t| t < limit)
+                    .min_by(f32::total_cmp);
+                let first = current.closest_collider(from, direction, limit, false);
+                if let Some(t) = mesh {
+                    let (index, hit) = first.unwrap();
+                    assert_eq!(current.colliders[index].label, "door");
+                    assert!((hit - t).abs() < 0.00015);
+                    solids += 1;
+                } else {
+                    assert!(first.is_none(), "unexpected blocker at {at:?}");
+                    assert!(historic
+                        .closest_collider(from, direction, limit, false)
+                        .is_some());
+                    assert!(obstacles
+                        .iter()
+                        .any(|(lo, hi)| at.cmpge(*lo).all() && at.cmple(*hi).all()));
+                    gaps += 1;
+                }
+            }
+        }
+        assert!(gaps > 15 && solids > 350);
+        eprintln!("installed door 441035 camera BVH: {solids} blockers, {gaps} open slit rays previously blocked");
+    }
 
     #[test]
     fn suite_walls_and_shared_passages_agree_in_mesh_optics_navigation_and_topology() {

@@ -4,7 +4,7 @@ mod sprinklers;
 use super::{CoverageReport, IndoorLayout, IndoorManifest};
 use crate::scene::procedural_indoor::{
     architecture::doors::{PullForm, VisionShape},
-    envelope::polygon,
+    envelope::{lining::HeaderBond, polygon},
     metrics_sort::NumericCollector,
     plants::bed::tree_well::TreeWell,
 };
@@ -139,17 +139,28 @@ pub(super) fn record(
             None => "Upright",
             Some(c) => {
                 numeric.push("wall_lining_course_height_m", f64::from(c.height_m))?;
-                numeric.push("wall_lining_bond_offset", f64::from(c.bond_offset))?;
-                if c.phase_count(lining.stock) == 3 {
-                    if c.bond_offset > 0. {
-                        "ThirdLapRight"
-                    } else {
-                        "ThirdLapLeft"
+                if let Some(bond) = c.header_bond {
+                    numeric.push(
+                        "wall_lining_header_face_width_m",
+                        f64::from(lining.module_width_m * 0.5 - lining.joint_width_m),
+                    )?;
+                    match bond {
+                        HeaderBond::English => "EnglishBond",
+                        HeaderBond::Flemish => "FlemishBond",
                     }
-                } else if c.bond_offset == 0. {
-                    "Stacked"
                 } else {
-                    "Staggered"
+                    numeric.push("wall_lining_bond_offset", f64::from(c.bond_offset))?;
+                    if c.phase_count(lining.stock) == 3 {
+                        if c.bond_offset > 0. {
+                            "ThirdLapRight"
+                        } else {
+                            "ThirdLapLeft"
+                        }
+                    } else if c.bond_offset == 0. {
+                        "Stacked"
+                    } else {
+                        "Staggered"
+                    }
                 }
             }
         };
@@ -333,8 +344,29 @@ pub(super) fn record(
         (positions.len() - super::super::architecture::primary_fixture_count(scene, &positions))
             as f64,
     )?;
+    let mut installed = std::collections::BTreeSet::new();
+    let mut run_sizes = std::collections::BTreeMap::new();
     for position in positions {
+        let fixture = super::super::architecture::fixtures::parameters_at(scene, position);
+        installed.insert(fixture.shape);
+        *report
+            .categories
+            .entry("installed_luminaire_construction".into())
+            .or_default()
+            .entry(format!("{:?}", fixture.shape))
+            .or_default() += 1;
         let size = super::super::architecture::fixtures::size(scene, position);
+        if let Some(plan) = scene.program.as_ref().filter(|_| {
+            super::super::architecture::ceiling::CeilingGrid::lamp_at(scene, position).is_none()
+        }) {
+            let length = size.x.max(size.z);
+            let (count, lo, hi) = run_sizes
+                .entry((plan.containing_zone(position.xz()), fixture.shape))
+                .or_insert((0usize, length, length));
+            *count += 1;
+            *lo = lo.min(length);
+            *hi = hi.max(length);
+        }
         let linear = super::super::architecture::fixtures::LinearFixture::fit(
             scene,
             fixture.shape,
@@ -369,6 +401,12 @@ pub(super) fn record(
             ) as f64,
         )?;
     }
+    for (count, lo, hi) in run_sizes.into_values() {
+        if count >= 4 {
+            numeric.push("luminaire_run_long_side_ratio", f64::from(hi / lo))?;
+        }
+    }
+    numeric.push("installed_luminaire_family_count", installed.len() as f64)?;
     numeric.push("door_count", doors.len() as f64)?;
     for d in &doors {
         if let Some(veneer) = d.program.veneer {
@@ -634,7 +672,9 @@ pub(super) fn record(
             ] {
                 numeric.push(key, value as f64)?;
             }
-            use crate::scene::procedural_indoor::architecture::ceiling::CeilingShape;
+            use crate::scene::procedural_indoor::architecture::ceiling::{
+                CeilingShape, CeilingSystem, PanelCut,
+            };
             if let Some(detail) = &m.detail {
                 match detail.shape {
                     CeilingShape::Duct {
@@ -685,6 +725,51 @@ pub(super) fn record(
                             ("ceiling_duct_seam_pitch_m", seam_pitch_m),
                         ] {
                             numeric.push(key, value as f64)?;
+                        }
+                    }
+                    CeilingShape::Panel { .. } => {
+                        let category = match m.panel_cut(scene) {
+                            Some(PanelCut::Cloud {
+                                outline,
+                                corner_fraction,
+                            }) => {
+                                if corner_fraction > 0. {
+                                    numeric.push(
+                                        "ceiling_cloud_corner_fraction",
+                                        f64::from(corner_fraction),
+                                    )?;
+                                }
+                                Some(("ceiling_cloud_outline", format!("{outline:?}")))
+                            }
+                            Some(PanelCut::Blades {
+                                edge,
+                                pair_offset,
+                                end_setback,
+                                depth_fraction,
+                            }) => {
+                                for (key, value) in [
+                                    ("ceiling_blade_pair_offset_pitch", pair_offset),
+                                    ("ceiling_blade_end_setback_fraction", end_setback),
+                                    ("ceiling_blade_depth_fraction", depth_fraction),
+                                ] {
+                                    numeric.push(key, f64::from(value))?;
+                                }
+                                let key = if m.system == CeilingSystem::TimberSlats {
+                                    "ceiling_timber_edge"
+                                } else {
+                                    "ceiling_baffle_edge"
+                                };
+                                Some((key, format!("{edge:?}")))
+                            }
+                            None => None,
+                        };
+                        if let Some((key, value)) = category {
+                            *report
+                                .categories
+                                .entry(key.into())
+                                .or_default()
+                                .entry(value)
+                                .or_default() += 1;
                         }
                     }
                     CeilingShape::Grid { aspect, recess_m } => {

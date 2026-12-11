@@ -108,6 +108,62 @@ fn cartons_fit_stock_sizes_have_open_cavities_and_die_cut_file_grips() {
 }
 
 #[test]
+fn high_handholds_on_low_wide_cartons_leave_exactly_one_layer_of_board_around_the_cut() {
+    let mut checked = 0;
+    for (long, short, height) in [(0.53, 0.40, 0.16), (0.38, 0.27, 0.24), (0.67, 0.32, 0.39)] {
+        for seed in 0..96 {
+            let mut o = audit::fixture(ObjectKind::StorageBox, seed);
+            o.size = if seed % 2 == 0 {
+                Vec3::new(long, height, short)
+            } else {
+                Vec3::new(short, height, long)
+            };
+            let Some(p) = Carton::sample(&o) else {
+                continue;
+            };
+            let Closure::FileBox {
+                grip_width_m,
+                grip_height_m,
+                grip_center_y_m,
+                ..
+            } = p.closure
+            else {
+                continue;
+            };
+            let mesh = build_object_at_version(&o, None, 440);
+            audit::check(&o, &mesh).unwrap();
+            // The chamfer cuts four triangles from the bounding rectangle of the hole.
+            let bevel = 0.58 * 0.5 * grip_height_m;
+            let hole_area = grip_width_m * grip_height_m - 2. * bevel * bevel;
+            let expected = 2. * p.half_m.y * p.wall_height_m - hole_area;
+            for sign in [-1., 1.] {
+                let n = p.long_axis * sign;
+                let area: f32 = mesh
+                    .parts
+                    .values()
+                    .flat_map(|g| {
+                        g.indices.as_chunks::<3>().0.iter().filter_map(|ids| {
+                            let t = ids.map(|i| Vec3::from_array(g.positions[i as usize]));
+                            t.iter()
+                                .all(|v| (v.dot(n) - p.half_m.x).abs() < 1e-6)
+                                .then(|| 0.5 * (t[1] - t[0]).cross(t[2] - t[0]).dot(n))
+                        })
+                    })
+                    .sum();
+                assert!(
+                    (area - expected).abs() < 3e-6,
+                    "seed={seed} area={area} expected={expected}"
+                );
+                let eye = n * (p.half_m.x + 0.03) + Vec3::Y * grip_center_y_m;
+                assert!(first_hit(&mesh, eye, -n).is_none());
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 30);
+}
+
+#[test]
 fn archived_cartons_replay_the_tote_geometry_and_material_batches() {
     for seed in 0..64 {
         let o = audit::fixture(ObjectKind::StorageBox, seed);

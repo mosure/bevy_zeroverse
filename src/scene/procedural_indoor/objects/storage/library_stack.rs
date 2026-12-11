@@ -1,8 +1,12 @@
 //! A freestanding collection with shelving on both sides of one structural spine.
 use super::*;
 mod display;
+mod folios;
+mod shelving;
 mod stock;
 pub use display::{BookRest, FeaturedBook};
+pub use folios::FlatFolio;
+pub use shelving::ShelfFace;
 pub(crate) use stock::{Book, Cell};
 #[cfg(test)]
 mod tests;
@@ -33,15 +37,60 @@ pub struct Stack {
     pub fill: f32,
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct StackInventory {
+    pub shelf_faces: Vec<ShelfFace>,
+    pub featured_books: Vec<FeaturedBook>,
+    pub flat_folios: Vec<FlatFolio>,
+}
+
+#[derive(Clone, Copy)]
+struct Stocking {
+    feature: Option<display::Selection>,
+    folio_chance: Option<f64>,
+}
+
+impl Stocking {
+    fn for_stack(o: &IndoorObject, version: u32) -> Self {
+        let mut collection = stream(o.seed, u64::from_le_bytes(*b"ArtBooks"));
+        Self {
+            feature: display::Selection::for_stack(o, version),
+            folio_chance: (version >= shelving::INTRODUCED && collection.random_bool(0.53))
+                .then(|| collection.random_range(0.09..0.28)),
+        }
+    }
+
+    fn fit(
+        self,
+        seed: u64,
+        face: &ShelfFace,
+        level: usize,
+        cell: &mut Cell,
+        emit: impl FnMut(FlatFolio),
+    ) -> Option<FeaturedBook> {
+        let featured = self
+            .feature
+            .and_then(|s| s.fit(seed, face.bay, level, cell));
+        if let Some(chance) = self.folio_chance {
+            folios::fit(seed, cell, face.bay, level, chance, emit);
+        }
+        featured
+    }
+}
+
 impl Stack {
     pub fn sample(o: &IndoorObject) -> Self {
+        Self::sample_at(o, super::super::super::layout::GENERATOR_VERSION)
+    }
+
+    pub fn sample_at(o: &IndoorObject, version: u32) -> Self {
         let mut r = stream(
             o.finish_seed.unwrap_or(o.seed),
             u64::from_le_bytes(*b"LibFrame"),
         );
         let open_ends = r.random_bool(0.48);
         let mut stock = stream(o.seed, u64::from_le_bytes(*b"LibStock"));
-        Self {
+        let mut stack = Self {
             bays: (o.size.x / r.random_range(0.66..0.96))
                 .round()
                 .clamp(1., 3.) as usize,
@@ -62,55 +111,65 @@ impl Stack {
             board_m: r.random_range(0.018..0.032),
             base_m: r.random_range(0.06..0.14),
             fill: stock.random_range(0.48..0.91),
+        };
+        if version >= shelving::INTRODUCED {
+            let mut finish = stream(
+                o.finish_seed.unwrap_or(o.seed),
+                u64::from_le_bytes(*b"RackSkin"),
+            );
+            if finish.random_bool(if open_ends { 0.28 } else { 0.35 }) {
+                stack.frame = if open_ends {
+                    Surface::Wood
+                } else {
+                    Surface::Metal
+                };
+            }
         }
+        stack
     }
-    fn cell(&self, size: Vec3, bay: usize, level: usize, side: i8) -> stock::Cell {
-        let t = self.board_m;
-        let bay_width = (size.x - t) / self.bays as f32;
-        let rise = (size.y - t - self.base_m) / self.levels as f32;
-        let y = self.base_m + t * 0.5 + level as f32 * rise;
-        stock::Cell {
-            left: -size.x * 0.5 + t + bay as f32 * bay_width,
-            width: bay_width - t,
-            floor: y + t * 0.5,
-            height: rise - t,
-            depth: (size.z - t) * 0.5,
-            outer: size.z * 0.5,
-            side,
-            next_edition_probability: 0.48,
+
+    /// Installed decks and the objects that claim shelf space before the spine-out runs.
+    pub fn inventory(&self, o: &IndoorObject, version: u32) -> StackInventory {
+        let shelf_faces = self.shelf_faces(o, version);
+        let stocking = Stocking::for_stack(o, version);
+        let mut featured_books = Vec::new();
+        let mut flat_folios = Vec::new();
+        for face in &shelf_faces {
+            for j in 0..face.centers_m.len() - 1 {
+                let mut cell = face.cell(self, o.size, j);
+                if let Some(book) =
+                    stocking.fit(o.seed, face, j, &mut cell, |f| flat_folios.push(f))
+                {
+                    featured_books.push(book);
+                }
+            }
+        }
+        StackInventory {
+            shelf_faces,
+            featured_books,
+            flat_folios,
         }
     }
 
     /// Face-out titles and their stands in stack-local metres, reconstructed
     /// from an archived object and its room's generator version.
     pub fn featured_books(&self, o: &IndoorObject, version: u32) -> Vec<FeaturedBook> {
-        let Some(stock) = display::Selection::for_stack(o, version) else {
+        if display::Selection::for_stack(o, version).is_none() {
             return Vec::new();
-        };
-        let mut books = Vec::new();
-        for bay in 0..self.bays {
-            for side in [-1, 1] {
-                for level in 0..self.levels {
-                    let mut cell = self.cell(o.size, bay, level, side);
-                    if let Some(book) = stock.fit(o.seed, bay, level, &mut cell) {
-                        books.push(book);
-                    }
-                }
-            }
         }
-        books
+        self.inventory(o, version).featured_books
     }
 }
 
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
-    let p = Stack::sample(o);
-    let displays = display::Selection::for_stack(o, version);
+    let p = Stack::sample_at(o, version);
+    let faces = p.shelf_faces(o, version);
+    let stocking = Stocking::for_stack(o, version);
     let s = o.size;
     let t = p.board_m;
     let l = o.kind.class_name();
     let mut cuts = TimberCuts::new(o.finish_seed.unwrap_or(o.seed), 0);
     let bay_width = (s.x - t) / p.bays as f32;
-    let rise = (s.y - t - p.base_m) / p.levels as f32;
     let depth = (s.z - t) * 0.5;
     a.board(
         &mut cuts,
@@ -124,13 +183,13 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         let x = -s.x * 0.5 + t * 0.5 + i as f32 * bay_width;
         if p.open_ends {
             for sign in [-1., 1.] {
-                a.box_part(
-                    p.frame,
-                    l,
-                    Vec3::new(x, s.y * 0.5, sign * (s.z * 0.5 - t * 0.5)),
-                    Vec3::new(t, s.y, t),
-                    0.002,
-                );
+                let pos = Vec3::new(x, s.y * 0.5, sign * (s.z * 0.5 - t * 0.5));
+                let size = Vec3::new(t, s.y, t);
+                if p.frame.is_cut_timber() {
+                    a.board(&mut cuts, (p.frame, l), pos, size, 0.002, GrainAxis::Y);
+                } else {
+                    a.box_part(p.frame, l, pos, size, 0.002);
+                }
             }
         } else {
             a.board(
@@ -155,22 +214,34 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             0.0015,
             GrainAxis::X,
         );
-        for side in [-1_i8, 1] {
-            let z = side as f32 * (t + depth) * 0.5;
-            for j in 0..=p.levels {
-                let y = p.base_m + t * 0.5 + j as f32 * rise;
-                a.board(
-                    &mut cuts,
-                    (p.deck, l),
-                    Vec3::new(x, y, z),
-                    Vec3::new(width, t, depth),
+        for face in &faces[2 * i..2 * i + 2] {
+            let z = f32::from(face.side) * (t + depth) * 0.5;
+            let size = Vec3::new(width, t, depth);
+            if version >= shelving::INTRODUCED {
+                cuts.repeated_boards(
+                    a.part(p.deck, l),
+                    p.deck,
+                    size,
                     0.0015,
                     GrainAxis::X,
+                    face.centers_m.iter().map(|&y| Vec3::new(x, y, z)),
                 );
-                if j < p.levels {
-                    let mut cell = p.cell(s, i, j, side);
+            }
+            for (j, &y) in face.centers_m.iter().enumerate() {
+                if version < shelving::INTRODUCED {
+                    a.board(
+                        &mut cuts,
+                        (p.deck, l),
+                        Vec3::new(x, y, z),
+                        size,
+                        0.0015,
+                        GrainAxis::X,
+                    );
+                }
+                if j + 1 < face.centers_m.len() {
+                    let mut cell = face.cell(&p, s, j);
                     if let Some(book) =
-                        displays.and_then(|stock| stock.fit(o.seed, i, j, &mut cell))
+                        stocking.fit(o.seed, face, j, &mut cell, |f| f.build(a, version))
                     {
                         book.build(a, version);
                     }

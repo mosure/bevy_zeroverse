@@ -207,6 +207,9 @@ impl Facade {
         let (shade, program) = treatments::ShadeProgram::sample(identity);
         if program.vertical.is_some() {
             self.shade_tilt = treatments::VerticalStock::sample_tilt(identity);
+        } else if program.slats.is_some() {
+            self.shade_tilt =
+                stream(identity, u64::from_le_bytes(*b"SlatWand")).random_range(-1.2..1.2);
         }
         self.shade = shade;
         self.treatment = Some(program);

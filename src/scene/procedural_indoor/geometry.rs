@@ -1,7 +1,7 @@
 //! Small procedural mesh vocabulary. UVs are measured in metres, not object extents.
 mod clipping;
 mod housing;
-pub(crate) use housing::{housing_front_z, housing_outline};
+pub(crate) use housing::{housing_front_z, housing_outline, housing_station};
 #[cfg(test)]
 pub(crate) mod preview;
 mod primitives;
@@ -110,6 +110,28 @@ impl Geometry {
             .extend(blank.indices.iter().map(|&i| i + offset));
     }
 
+    /// Place stock whose bearing axis is vertical. All vertices in a part use
+    /// the same planar rotation, preserving height and the vertical normal component.
+    pub(crate) fn append_yaw(&mut self, blank: &Self, (sin, cos): (f32, f32), translation: Vec3) {
+        let first = self.positions.len() as u32;
+        let [tx, ty, tz] = translation.to_array();
+        self.positions.extend(
+            blank
+                .positions
+                .iter()
+                .map(|&[x, y, z]| [cos * x + sin * z + tx, y + ty, cos * z - sin * x + tz]),
+        );
+        self.normals.extend(
+            blank
+                .normals
+                .iter()
+                .map(|&[x, y, z]| [cos * x + sin * z, y, cos * z - sin * x]),
+        );
+        self.uvs.extend_from_slice(&blank.uvs);
+        self.indices
+            .extend(blank.indices.iter().map(|&i| first + i));
+    }
+
     /// Translate a duplicate part cut from another position on the same material sheet.
     pub(crate) fn append_translated(&mut self, blank: &Self, translation: Vec3, uv_offset: Vec2) {
         let offset = self.positions.len() as u32;
@@ -132,12 +154,13 @@ impl Geometry {
 
     fn vertex(&mut self, p: Vec3, n: Vec3, uv: Vec2, tf: &Transform) {
         self.positions.push(tf.transform_point(p).to_array());
-        self.normals.push(
-            (tf.rotation * (n / tf.scale))
-                .normalize_or_zero()
-                .to_array(),
-        );
+        self.normals
+            .push(Self::transformed_normal(n, tf).to_array());
         self.uvs.push(uv.to_array());
+    }
+
+    fn transformed_normal(n: Vec3, tf: &Transform) -> Vec3 {
+        (tf.rotation * (n / tf.scale)).normalize_or_zero()
     }
 
     /// Rounded edges catch highlights without requiring a high-poly imported mesh.

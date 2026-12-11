@@ -19,7 +19,7 @@ fn passage_sets_vary_independently_and_archived_doors_replay() {
     let mut double_pulls = 0;
     for mechanism in DoorMechanism::ALL {
         for seed in 0..384 {
-            let mut p = DoorProgram::sample(seed, mechanism);
+            let mut p = DoorProgram::sample_at(seed, mechanism, passage::INTRODUCED);
             let old = DoorProgram::sample_at(seed, mechanism, 363);
             assert!(p.validate() && old.validate());
             if let Some(set) = p.push_pull.take() {

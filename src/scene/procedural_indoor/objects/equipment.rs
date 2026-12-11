@@ -75,7 +75,13 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> EquipmentProgram 
         shade_fraction: rng.random_range(0.18..0.48),
         diffuser_fraction: rng.random_range(0.44..0.84),
     };
-    if o.kind == ObjectKind::NoticeBoard && version >= board_section::TACKBOARD_VERSION {
+    if o.kind == ObjectKind::Projector {
+        let (body, _) = projector::construction(o, version);
+        p.housing = body.housing;
+        p.lens_offset = body.lens_x / body.body.x;
+        p.lens_fraction = body.lens_radius / body.body.x.min(body.body.y);
+        p.vent_count = body.vents;
+    } else if o.kind == ObjectKind::NoticeBoard && version >= board_section::TACKBOARD_VERSION {
         p.note_count = pinups::requested_count(o);
     } else if o.kind == ObjectKind::PowerStrip {
         let strip = power_strip::parameters(o);
@@ -115,7 +121,7 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> EquipmentProgram 
 
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
-        ObjectKind::Projector => return projector::build(a, o),
+        ObjectKind::Projector => return projector::build(a, o, version),
         ObjectKind::ConferenceCamera
         | ObjectKind::TableMicrophoneArray
         | ObjectKind::CeilingMicrophoneArray => return conferencing::build(a, o),
@@ -153,7 +159,7 @@ pub(crate) fn power_port(o: &IndoorObject, low_voltage: bool) -> Option<Vec3> {
             super::desktop::ports::tower_local(o, super::desktop::ports::TowerJack::Mains)
         }
         ObjectKind::Monitor if !low_voltage => super::computers::monitor_power_port_local(o).0,
-        ObjectKind::Projector => projector::parameters(o).power_port(),
+        ObjectKind::Projector => projector::body_parameters(o).power_port(),
         ObjectKind::WallOutlet if !low_voltage => super::wall::outlet_port_local(o),
         ObjectKind::FloorOutlet if !low_voltage => super::floor::port_local(o)?,
         ObjectKind::PowerStrip => power_strip::parameters(o).output_port(s, low_voltage),
@@ -172,7 +178,7 @@ pub(crate) fn power_port_normal(o: &IndoorObject, low_voltage: bool) -> Option<V
             super::public::dispenser::power_port(o)?;
             Vec3::NEG_Z
         }
-        ObjectKind::Projector => projector::parameters(o).port_normal(),
+        ObjectKind::Projector => projector::body_parameters(o).port_normal(),
         ObjectKind::Printer | ObjectKind::HotFoodWell if !low_voltage => Vec3::NEG_Z,
         ObjectKind::CoffeeMaker | ObjectKind::CoffeeGrinder | ObjectKind::PcTower => Vec3::NEG_Z,
         ObjectKind::WallOutlet if !low_voltage => Vec3::Z,

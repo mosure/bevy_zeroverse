@@ -176,13 +176,27 @@ fn lowered_ceilings_clear_stairs_without_removing_the_mezzanine() {
         .expect("retain the generated mezzanine");
     validate_layout(&scene).unwrap();
     validate_geometry(&scene).unwrap();
-    // This footprint intersects the top steps but not the deck. The previous
-    // deck-only admission allowed a 4.89021 m soffit over a 2.90788 m tread.
+    // Replay the deck and flight measured in the original 66242909 schematic.
+    // The current generator can place the stair elsewhere in this room.
+    let mut original = e.clone();
+    original.floor_patches.clear();
+    let flight = original.mezzanine.as_mut().unwrap();
+    flight.deck = FloorPatch {
+        min: Vec2::new(-3.0046332, -3.7245536),
+        max: Vec2::new(0.6714511, -0.7114153),
+        height: 2.9078803,
+    };
+    flight.stair_min = Vec2::new(-1.3246729, -0.7114153);
+    flight.stair_max = Vec2::new(0.13032627, 6.0430393);
+    flight.stair_axis = 1;
+    flight.steps = 20;
+    flight.construction = None;
     let lo = Vec2::new(-2.6564257, -0.59188634);
     let hi = Vec2::new(2.6564257, 0.59188634);
-    assert!(!m.deck.overlaps(lo, hi));
-    assert!(!e.soffit_headroom_clear(lo, hi, 4.89021));
-    assert!(e.soffit_headroom_clear(lo, hi, m.deck.height + 2.31));
+    assert!(!flight.deck.overlaps(lo, hi));
+    assert_eq!(flight.stair_highest_in(lo, hi), Some(flight.deck.height));
+    assert!(!original.soffit_headroom_clear(lo, hi, 4.89021));
+    assert!(original.soffit_headroom_clear(lo, hi, 2.9078803 + 2.31));
     for (a, b) in m.treads() {
         assert!(!e.soffit_headroom_clear(
             a.xz() + Vec2::splat(1e-4),

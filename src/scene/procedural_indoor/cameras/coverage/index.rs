@@ -1,6 +1,6 @@
 //! Conservative broad phase only: camera decisions retain the scalar OBB test,
 //! original collider order for ties, and the complete candidate/ray population.
-use super::Collider;
+use super::{Collider, ColliderShape};
 use bevy::{math::Vec3A, prelude::*};
 
 struct Bounds {
@@ -96,7 +96,7 @@ impl Index {
         // indices so ties with earlier fixtures still favor the fixture.
         let split = colliders
             .iter()
-            .rposition(|c| c.triangle.is_none() || c.label != "ceiling")
+            .rposition(|c| c.label != "ceiling" || !matches!(c.shape, ColliderShape::Triangle(_)))
             .map_or(0, |i| i + 1);
         let split = if colliders.len() - split >= 32 {
             split
@@ -289,6 +289,13 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_grilles_keep_collider_storage_inline_and_allocation_free() {
+        assert!(!std::mem::needs_drop::<Collider>());
+        assert!(std::mem::size_of::<ColliderShape>() <= std::mem::size_of::<Option<[Vec3; 3]>>());
+    }
+
     use rand::Rng;
 
     #[test]
@@ -299,14 +306,14 @@ mod tests {
                 center: Vec3::new(0., 0., 3.),
                 half: Vec3::ONE,
                 inverse: Quat::IDENTITY,
-                triangle: None,
+                shape: ColliderShape::Box,
                 label: "person",
             },
             Collider {
                 center: Vec3::new(2., 0., 3.),
                 half: Vec3::ONE,
                 inverse: Quat::IDENTITY,
-                triangle: None,
+                shape: ColliderShape::Box,
                 label: "chair",
             },
         ];
@@ -323,7 +330,7 @@ mod tests {
                 center + Vec3::Y,
             ];
             colliders.push(Collider {
-                triangle: Some(points),
+                shape: ColliderShape::Triangle(points),
                 center,
                 half: Vec3::new(1., 1., 0.),
                 inverse: Quat::IDENTITY,
@@ -376,7 +383,7 @@ mod tests {
         let mut rng = crate::scene::procedural_indoor::layout::stream(202, 999);
         let mut colliders: Vec<_> = (0..256)
             .map(|i| Collider {
-                triangle: None,
+                shape: ColliderShape::Box,
                 center: Vec3::new(
                     rng.random_range(-12.0..12.0),
                     rng.random_range(0.0..4.0),
@@ -395,7 +402,7 @@ mod tests {
             .collect();
         for _ in 0..16 {
             colliders.push(Collider {
-                triangle: None,
+                shape: ColliderShape::Box,
                 center: Vec3::ZERO,
                 half: Vec3::ONE,
                 inverse: Quat::IDENTITY,

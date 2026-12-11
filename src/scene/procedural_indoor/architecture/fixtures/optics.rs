@@ -42,7 +42,13 @@ pub fn optical_insert(scene: &IndoorManifest, p: &FixtureProgram) -> OpticalInse
     {
         return OpticalInsert::Plain;
     }
-    let mut r = stream(scene.seed, u64::from_le_bytes(*b"OpticSku"));
+    let key = if scene.generator_version >= stock::INSTALLATION_VERSION {
+        // Depth is part of the product specification and is invariant under mount tolerances.
+        scene.seed ^ u64::from(p.depth_m.to_bits())
+    } else {
+        scene.seed
+    };
+    let mut r = stream(key, u64::from_le_bytes(*b"OpticSku"));
     match p.shape {
         FixtureShape::Panel if r.random_bool(0.62) => OpticalInsert::Basket {
             width: r.random_range(0.32..0.70),
@@ -68,7 +74,7 @@ pub(super) fn cup_depth(height: f32, rim: f32, recess: f32) -> f32 {
     (height * recess).min(rim * (0.65 + 1.9 * recess))
 }
 
-pub(crate) fn beam_angles(scene: &IndoorManifest, index: usize, position: Vec3) -> (f32, f32) {
+pub(super) fn beam_angles(scene: &IndoorManifest, index: usize, fitting: &Fitting) -> (f32, f32) {
     if scene.generator_version < 128 || scene.program.is_none() {
         let mut r = stream(
             super::super::super::photometry::lighting_seed(scene),
@@ -77,18 +83,17 @@ pub(crate) fn beam_angles(scene: &IndoorManifest, index: usize, position: Vec3) 
         return (r.random_range(0.48..0.90), r.random_range(1.02..1.40));
     }
     let mut r = stream(scene.seed, 192 + index as u64);
-    let p = parameters_at(scene, position);
-    let insert = optical_insert(scene, &p);
+    let p = &fitting.program;
+    let insert = fitting.insert;
+    let s = fitting.size;
     let outer = match insert {
         OpticalInsert::Cup { throat, recess, .. } => {
-            let s = size(scene, position);
             let rim = cells(s).2 * p.opening_fraction;
             // At this angle the near rim hides the far edge of the emitter.
             let cutoff = ((1. + throat) * rim).atan2(cup_depth(s.y, rim, recess));
             cutoff.min(r.random_range(0.94..1.29))
         }
         OpticalInsert::Basket { width, recess, .. } => {
-            let s = size(scene, position);
             let half = s.x.min(s.z) * (0.5 - p.border_fraction);
             // Along the long axis the open well has a broader distribution.
             let across = ((1. + width) * half).atan2(s.y * recess);
@@ -96,7 +101,6 @@ pub(crate) fn beam_angles(scene: &IndoorManifest, index: usize, position: Vec3) 
         }
         _ => match p.shape {
             FixtureShape::Louver => {
-                let s = size(scene, position);
                 let length = s.x.max(s.z);
                 let cells = (length / p.louver_pitch_m).floor().clamp(2., 20.);
                 let spacing = length * (1. - 2. * p.border_fraction) / cells;
@@ -105,7 +109,7 @@ pub(crate) fn beam_angles(scene: &IndoorManifest, index: usize, position: Vec3) 
             }
             FixtureShape::Tube => {
                 let broad = r.random_range(1.28..1.49);
-                fitted_linear_at(scene, position, p.shape).map_or(broad, |l| l.beam(broad))
+                fitting.linear.map_or(broad, |l| l.beam(broad))
             }
             FixtureShape::Ring | FixtureShape::Drum => r.random_range(1.19..1.46),
             _ => r.random_range(1.28..1.49),

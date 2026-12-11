@@ -729,7 +729,7 @@ mod tests {
             center: desk.position + Vec3::Y * desk.size.y * 0.5,
             half: desk.size * 0.5,
             inverse: Quat::IDENTITY,
-            triangle: None,
+            shape: ColliderShape::Box,
             label: "desk",
         }];
         coverage.portal_owners = vec![(0, Some(desk.id)), (1, None)];
@@ -740,7 +740,7 @@ mod tests {
             center: Vec3::new(0., 1., -1.4),
             half: Vec3::splat(0.32),
             inverse: Quat::IDENTITY,
-            triangle: None,
+            shape: ColliderShape::Box,
             label: "desk",
         });
         coverage.index = Some(index::Index::new(&coverage.colliders));

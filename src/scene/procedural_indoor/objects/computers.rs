@@ -235,7 +235,7 @@ pub(super) fn laptop(a: &mut Assembly, o: &IndoorObject, version: u32) {
             }
         }
     }
-    super::keyboard::laptop(a, o, &program, hinge_z, base_depth);
+    super::keyboard::laptop(a, o, &program, hinge_z, base_depth, version);
     if program.speaker_grilles && version < speakers::INTRODUCED {
         for side in [-1., 1.] {
             for row in 0..18 {

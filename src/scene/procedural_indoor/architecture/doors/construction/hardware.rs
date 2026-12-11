@@ -76,26 +76,9 @@ pub(super) fn build(
             DoorHandle::PanicBar => {
                 // Bridge the two stiles. A bar centred on a glass/louver opening
                 // needs both mounting shoes to land on the surrounding frame.
-                let [left, right] = fit.bar_anchors;
-                let shoe = j.rose.min(fit.stile * 0.40);
-                for x in [left, right] {
-                    box_at(
-                        a,
-                        finish,
-                        label,
-                        tf,
-                        Vec3::new(x, at.y, at.z) + into_room * (j.projection * 0.5),
-                        Vec3::new(shoe * 1.66, shoe * 3.6, j.projection),
-                    );
+                for (center, size) in fit.panic_bar(leaf, j, side) {
+                    box_at(a, finish, label, tf, center, size);
                 }
-                box_at(
-                    a,
-                    finish,
-                    label,
-                    tf,
-                    Vec3::new((left + right) * 0.5, at.y, at.z) + into_room * j.projection,
-                    Vec3::new(right - left + shoe, shoe * 2.25, 0.018),
-                );
             }
             DoorHandle::Recessed => panel::finger_cup(a.part(finish, label), leaf, fit, side),
         }

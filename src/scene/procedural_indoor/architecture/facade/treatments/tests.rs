@@ -78,6 +78,8 @@ pub(in crate::scene::procedural_indoor) fn facade(
     );
     program.slats =
         (kind == Shade::Venetian).then(|| SlatStock::sample(&mut rng, program.slat_material));
+    program.tilt_spread_rad =
+        matches!(kind, Shade::Vertical | Shade::Venetian).then(|| tilt::spread(seed));
     program.roller = (kind == Shade::Roller).then(|| RollerStock::sample(seed));
     program.vertical = (kind == Shade::Vertical).then(|| VerticalStock::sample(&mut rng));
     if let Some(stock) = program.slats {
@@ -654,7 +656,9 @@ fn cut_reeds_share_a_gauge_and_fill_the_track_without_a_periodic_grid() {
 fn archived_horizontal_blinds_replay_their_original_uniform_ladder() {
     let mut f = facade(19, Shade::Venetian, Vec2::splat(2.), 0.43);
     let mut old = serde_json::to_value(&f).unwrap();
-    old["treatment"].as_object_mut().unwrap().remove("slats");
+    for field in ["slats", "tilt_spread_rad"] {
+        old["treatment"].as_object_mut().unwrap().remove(field);
+    }
     f = serde_json::from_value(old).unwrap();
     let p = f.treatment.as_ref().unwrap();
     let mut a = Assembly::default();
@@ -680,3 +684,6 @@ mod roller_hardware;
 
 #[path = "playback_tests.rs"]
 mod playback;
+
+#[path = "tilt_tests.rs"]
+mod tilt_controls;

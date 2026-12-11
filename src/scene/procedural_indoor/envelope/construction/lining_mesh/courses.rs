@@ -1,5 +1,7 @@
 //! A single continuous room-side surface. The ceramic grout, panel backing
 //! and bevels share their edges with the stock and are cut at the actual jambs.
+mod row;
+use self::row::{RowGrid, Span};
 use super::*;
 use crate::scene::procedural_indoor::{
     architecture::facade::{solid_cells, solid_rectangles},
@@ -15,6 +17,11 @@ struct Joints {
     trough: f32,
 }
 
+fn sort_cuts(cuts: &mut Vec<f32>) {
+    cuts.sort_unstable_by(f32::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+}
+
 impl Joints {
     fn inset(self, x: f32) -> f32 {
         let u = (x - self.origin) / self.pitch;
@@ -22,9 +29,18 @@ impl Joints {
         ((self.half - distance) / (self.half * (1. - self.trough))).clamp(0., 1.)
     }
 
-    fn cuts(self, lo: f32, hi: f32, ends: &[f32]) -> Vec<f32> {
+    fn cuts(self, lo: f32, hi: f32, ends: &[f32], second: Option<Self>) -> Vec<f32> {
         let mut cuts = vec![lo, hi];
         cuts.extend(ends.iter().copied().filter(|&v| v > lo && v < hi));
+        self.add_cuts(lo, hi, &mut cuts);
+        if let Some(second) = second {
+            second.add_cuts(lo, hi, &mut cuts);
+        }
+        sort_cuts(&mut cuts);
+        cuts
+    }
+
+    fn add_cuts(self, lo: f32, hi: f32, cuts: &mut Vec<f32>) {
         let first = ((lo - self.origin - self.half) / self.pitch).ceil() as i32;
         let last = ((hi - self.origin + self.half) / self.pitch).floor() as i32;
         for i in first..=last {
@@ -36,9 +52,6 @@ impl Joints {
                 }
             }
         }
-        cuts.sort_unstable_by(f32::total_cmp);
-        cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-        cuts
     }
 }
 
@@ -103,13 +116,15 @@ pub(super) fn build(
         // rows; apertures only clip a unit, they never restart the bond.
         let xs: Vec<_> = (0..courses.phase_count(lining.stock))
             .map(|i| {
-                let offset = i as f32 * courses.bond_offset;
-                let joints = Joints {
-                    origin: (lining.phase + offset) * lining.module_width_m,
-                    pitch: lining.module_width_m,
-                    ..y_joint
-                };
-                (joints, joints.cuts(min.x, max.x, &edge_cuts[0]))
+                RowGrid::new(
+                    lining,
+                    courses,
+                    i,
+                    y_joint,
+                    Rect { min, max },
+                    &edge_cuts[0],
+                    field,
+                )
             })
             .collect();
         let mut bed = Vec::new();
@@ -121,26 +136,30 @@ pub(super) fn build(
                     .copied()
                     .filter(|&x| min.x < x && x < max.x),
             );
-            bed.sort_unstable_by(f32::total_cmp);
-            bed.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+            sort_cuts(&mut bed);
         }
-        let ys = y_joint.cuts(min.y, max.y, &edge_cuts[1]);
+        let bed: Vec<_> = bed.array_windows().copied().map(Span::mortar).collect();
+        let ys = y_joint.cuts(min.y, max.y, &edge_cuts[1], None);
         for y in ys.windows(2) {
             let mid_y = (y[0] + y[1]) * 0.5;
             let row = ((mid_y - y_joint.origin) / y_joint.pitch).floor() as i32;
-            let (x_joint, cuts) = &xs[row.rem_euclid(xs.len() as i32) as usize];
+            let grid = &xs[row.rem_euclid(xs.len() as i32) as usize];
             let dy = [y_joint.inset(y[0]), y_joint.inset(y[1])];
             let horizontal_grout = y_joint.inset(mid_y) >= 0.999;
             let y_origin = y_joint.origin + row as f32 * y_joint.pitch;
-            let cuts = if lining.stock.is_masonry() && horizontal_grout {
+            let y_end = y_origin + y_joint.pitch;
+            let center_y = (y_origin + y_end) * 0.5;
+            let full_row =
+                lining.stock.is_masonry() && y_origin >= field.min.y && y_end <= field.max.y;
+            let spans = if lining.stock.is_masonry() && horizontal_grout {
                 &bed
             } else {
-                cuts
+                grid.spans(full_row, y[0] <= center_y && center_y < y[1])
             };
-            for x in cuts.windows(2) {
-                let mid_x = (x[0] + x[1]) * 0.5;
-                let col = ((mid_x - x_joint.origin) / x_joint.pitch).floor();
-                let grout = horizontal_grout || x_joint.inset(mid_x) >= 0.999;
+            for span in spans {
+                let x = span.x;
+                let col = span.column as f32;
+                let grout = horizontal_grout || span.grout;
                 let uv = if grout {
                     Vec2::ZERO
                 } else {
@@ -170,11 +189,9 @@ pub(super) fn build(
                         }
                         continue;
                     }
-                    let pitch = Vec2::new(x_joint.pitch, y_joint.pitch);
-                    let min = Vec2::new(x_joint.origin + col * pitch.x, y_origin);
                     let bounds = Rect {
-                        min,
-                        max: min + pitch,
+                        min: Vec2::new(span.bounds[0], y_origin),
+                        max: Vec2::new(span.bounds[1], y_end),
                     };
                     if bounds.min.cmpge(field.min).all() && bounds.max.cmple(field.max).all() {
                         let center = bounds.center();
@@ -183,7 +200,7 @@ pub(super) fn build(
                             && y[0] <= center.y
                             && center.y < y[1]
                         {
-                            let g = &mut tones[finish::tone_at(col as i32, row, lining.phase)];
+                            let g = &mut tones[finish::tone_at(span.column, row, lining.phase)];
                             masonry::unit(
                                 &tf,
                                 g,
@@ -197,7 +214,7 @@ pub(super) fn build(
                         continue;
                     }
                 }
-                let dx = [x_joint.inset(x[0]), x_joint.inset(x[1])];
+                let dx = span.inset;
                 let at = |i: usize, j: usize| {
                     let p = Vec2::new(x[i], y[j]);
                     let inset = dx[i] + (1. - dx[i]) * dy[j];
@@ -210,7 +227,7 @@ pub(super) fn build(
                 };
                 let p = [at(0, 0), at(1, 0), at(1, 1), at(0, 1)];
                 if lining.stock.is_masonry() {
-                    let g = &mut tones[finish::tone_at(col as i32, row, lining.phase)];
+                    let g = &mut tones[finish::tone_at(span.column, row, lining.phase)];
                     patch(&tf, g, p, uv);
                 } else {
                     skin.patch(p, uv, grout);
@@ -221,18 +238,18 @@ pub(super) fn build(
     if lining.stock.is_masonry() {
         for (tone, g) in tones.into_iter().enumerate() {
             if !g.indices.is_empty() {
-                a.part(
+                a.append_part(
                     lining.stock.surface(),
-                    &finish::label(lining.finish_slot, tone),
-                )
-                .append(g);
+                    finish::label(lining.finish_slot, tone),
+                    g,
+                );
             }
         }
-        a.part(
+        a.append_part(
             Surface::Concrete,
-            &finish::label(lining.finish_slot, finish::MORTAR),
-        )
-        .append(skin.joint);
+            finish::label(lining.finish_slot, finish::MORTAR),
+            skin.joint,
+        );
         return;
     }
     let backing = match lining.stock {
@@ -242,10 +259,10 @@ pub(super) fn build(
         LiningStock::AcousticFabric => Surface::Rubber,
         LiningStock::Veneer => Surface::WoodEdge,
     };
-    a.part(
+    a.append_part(
         lining.stock.surface(),
-        &format!("wall#finish{}", lining.finish_slot),
-    )
-    .append(skin.board);
-    a.part(backing, "wall").append(skin.joint);
+        format!("wall#finish{}", lining.finish_slot),
+        skin.board,
+    );
+    a.append_part(backing, "wall".into(), skin.joint);
 }

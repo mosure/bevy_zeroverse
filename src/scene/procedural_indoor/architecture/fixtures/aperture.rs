@@ -11,9 +11,14 @@ pub(super) struct Fitting {
 impl Fitting {
     pub(super) fn new(scene: &IndoorManifest, position: Option<Vec3>) -> Self {
         let (program, size) = if let Some(p) = position {
-            (parameters_at(scene, p), super::size(scene, p))
+            let batch = stock::Stock::at(scene, p);
+            (
+                mount_program(scene, p, batch.program),
+                batch.installed_size(scene, p),
+            )
         } else {
-            (parameters(scene), super::super::fixture_size(scene))
+            let program = parameters(scene);
+            (program, stock::nominal_size(scene, scene.seed, &program))
         };
         let insert = optical_insert(scene, &program);
         let linear = LinearFixture::fit(scene, program.shape, position, size);
