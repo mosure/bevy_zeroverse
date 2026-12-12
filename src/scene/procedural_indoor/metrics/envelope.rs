@@ -994,7 +994,7 @@ pub(super) fn record(
         }
     }
     if let Some(g) = &e.tier_guard {
-        if !e.tier_guards().is_empty() {
+        if e.tier_guard_spans().next().is_some() {
             numeric.push("tier_guard_height_m", g.height as f64)?;
             mezzanine::guard("tier_guard", &g.section, report, numeric)?;
         }

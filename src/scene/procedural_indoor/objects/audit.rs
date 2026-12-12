@@ -578,6 +578,13 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         Table | Desk | CoffeeTable | SideTable => {
             let program = tables::parameters(o);
             let mut data = serde_json::json!(&program);
+            if let Some(fit) = program
+                .workstation
+                .as_ref()
+                .and_then(|desk| desk.installation(o, bevy_zeroverse_capture::GENERATOR_VERSION))
+            {
+                data["installation"] = serde_json::json!(fit);
+            }
             if let Some(shelf) = program.lounge_shelf(o, bevy_zeroverse_capture::GENERATOR_VERSION)
             {
                 data["lounge_shelf"] = serde_json::json!(shelf);
@@ -609,6 +616,9 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             }
             if let Some(stock) = p.tension_back(o, super::super::layout::GENERATOR_VERSION) {
                 data["tension_back"] = serde_json::json!(stock);
+            }
+            if let Some(stock) = p.underframe(o, super::super::layout::GENERATOR_VERSION) {
+                data["underframe"] = serde_json::json!(stock);
             }
             if let Some(stock) = p.runner_stock(o, super::super::layout::GENERATOR_VERSION) {
                 data["runner_stock"] = serde_json::json!(stock);
@@ -672,6 +682,12 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
                 "species":super::super::plants::species_name(o.variant)});
             if let Some(habit) = super::super::plants::pinnate::Habit::sample(o, &growth) {
                 data["pinnate_habit"] = serde_json::json!(habit);
+            }
+            use super::super::plants::upright::{Bamboo, Sword};
+            match o.variant % super::super::plants::SPECIES {
+                2 => data["snake_plant"] = serde_json::json!(Sword::sample(o.seed, &growth)),
+                10 => data["bamboo"] = serde_json::json!(Bamboo::sample(o.seed, &growth)),
+                _ => {}
             }
             if o.variant % super::super::plants::SPECIES == 15 {
                 data["fan_palm_crown"] = serde_json::json!(super::super::plants::FanPalm::sample(
@@ -781,7 +797,10 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             return serde_json::json!(equipment::signals::fire::detector::parameters(o))
         }
         FireAlarm | FirePullStation => {
-            return serde_json::json!(equipment::signals::fire::program(o));
+            let p = equipment::signals::fire::program(o);
+            let mut data = serde_json::json!(&p);
+            data["face"] = serde_json::json!(equipment::signals::fire::face::sample(o, &p));
+            return data;
         }
         ExitSign => return serde_json::json!(equipment::signals::exit::parameters(o)),
         DeskLamp => return serde_json::json!(accessories::lamp_parameters(o)),

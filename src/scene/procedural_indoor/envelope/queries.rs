@@ -4,32 +4,38 @@ use crate::scene::procedural_indoor::layout::segment_hits_box;
 impl EnvelopeProgram {
     /// Guard exposed level changes using the same geometry in the camera oracle.
     pub fn tier_guards(&self) -> Vec<(Vec3, Vec3)> {
-        let mut segments = Vec::new();
-        for p in &self.floor_patches {
-            if p.height < 0.61 {
-                continue;
-            }
-            let corners = [
-                p.min,
-                Vec2::new(p.max.x, p.min.y),
-                p.max,
-                Vec2::new(p.min.x, p.max.y),
-            ];
-            for (a, b) in polygon::edges(&corners) {
-                let d = b - a;
-                let outside = (a + b) * 0.5 + Vec2::new(d.y, -d.x).normalize() * 0.01;
-                if p.height - self.floor_height(outside) < 0.61 {
-                    continue;
-                }
-                segments.push((Vec3::new(a.x, p.height, a.y), Vec3::new(b.x, p.height, b.y)));
-            }
-        }
-        segments
+        self.tier_guard_spans().collect()
     }
+
+    /// Walk exposed edges without allocating a plan or scanning past the first
+    /// exposed drop when the caller only needs to decide whether to fit stock.
+    pub(in crate::scene::procedural_indoor) fn tier_guard_spans(
+        &self,
+    ) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+        const DROP_M: f32 = 0.61;
+        self.floor_patches
+            .iter()
+            .filter(|p| p.height >= DROP_M)
+            .flat_map(move |p| {
+                let corners = [
+                    p.min,
+                    Vec2::new(p.max.x, p.min.y),
+                    p.max,
+                    Vec2::new(p.min.x, p.max.y),
+                ];
+                (0..4).filter_map(move |i| {
+                    let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                    let d = b - a;
+                    let outside = (a + b) * 0.5 + Vec2::new(d.y, -d.x).normalize() * 0.01;
+                    (p.height - self.floor_height(outside) >= DROP_M)
+                        .then(|| (Vec3::new(a.x, p.height, a.y), Vec3::new(b.x, p.height, b.y)))
+                })
+            })
+    }
+
     pub(crate) fn fixed_structure_boxes(&self, size: Vec3) -> Vec<(Vec3, Vec3)> {
         let mut boxes = self
-            .tier_guards()
-            .into_iter()
+            .tier_guard_spans()
             .map(|(a, b)| {
                 if let Some(g) = &self.tier_guard {
                     return g.section.bounds(g.height, a, b);

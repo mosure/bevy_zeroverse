@@ -88,8 +88,13 @@ impl Section {
     pub fn flight(self, seed: u64, generator_version: u32) -> Mezzanine {
         let mut r = stream(seed, u64::from_le_bytes(*b"StairFrm"));
         let beam = r.random_range(0.12..0.23);
-        let mut construction =
-            Construction::sample(seed, self.ascending_positive, self.landing, beam);
+        let mut construction = Construction::sample(
+            seed,
+            generator_version,
+            self.ascending_positive,
+            self.landing,
+            beam,
+        );
         // Match the walking surface to its substrate. A timber gallery can
         // carry boards or a fitted floor covering. Cast flights can be left
         // concrete or topped, while steel stringers can take metal pans.

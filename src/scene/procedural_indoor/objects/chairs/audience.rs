@@ -8,6 +8,8 @@ use tablet::Tablet;
 #[cfg(test)]
 mod tests;
 
+pub(super) const BEARING_OFFSET: f32 = 0.022;
+
 pub fn is_folded(o: &IndoorObject) -> bool {
     o.variant == 11 && stream(o.seed, 8260).random_bool(0.22)
 }
@@ -35,7 +37,9 @@ pub(crate) struct TeachingSeat {
     pub(crate) tablet: Option<Tablet>,
     face_stock: Surface,
     shell_stock: Surface,
-    frame_stock: Surface,
+    pub(super) frame_stock: Surface,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) underframe: Option<underframe::Underframe>,
 }
 
 impl TeachingSeat {
@@ -44,6 +48,13 @@ impl TeachingSeat {
     }
 
     pub(crate) fn sample_at(o: &IndoorObject, version: u32) -> Self {
+        let mut seat = Self::fit(o, version);
+        seat.underframe = underframe::Underframe::teaching(o, version, seat.seat_width);
+        seat
+    }
+
+    // Clearance queries only need the installed dimensions.
+    fn fit(o: &IndoorObject, version: u32) -> Self {
         let fixed = o.variant == 11;
         let ensemble = o.variant == super::ENSEMBLE_CHAIR;
         let mut r = stream(o.seed, u64::from_le_bytes(*b"TeachFit"));
@@ -143,6 +154,7 @@ impl TeachingSeat {
             face_stock,
             shell_stock,
             frame_stock,
+            underframe: None,
         }
     }
 
@@ -188,7 +200,7 @@ impl TeachingSeat {
 }
 
 pub(super) fn clearance_boxes_at(o: &IndoorObject, version: u32) -> Vec<(Vec3, Vec3)> {
-    let p = TeachingSeat::sample_at(o, version);
+    let p = TeachingSeat::fit(o, version);
     let lift = p.seat_height_metres - UPRIGHT_SEAT_HEIGHT;
     let half = o.size * 0.5;
     let mut boxes = vec![

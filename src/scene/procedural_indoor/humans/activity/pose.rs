@@ -57,8 +57,8 @@ impl Clip {
                 f.head = body.local_head_rotation;
             }
         }
-        if let Some(face) = a.facial_motion {
-            face.animate(&mut clip, body);
+        if let Some(face) = a.facial_motion.filter(|_| a.take_rig(body).is_none()) {
+            face.animate(&mut clip, body, None);
         }
         clip
     }
@@ -81,9 +81,13 @@ impl Clip {
         let cardio = a
             .cardio_form
             .map(|form| cardio_form::FittedForm::new(form, a.lead, rest));
-        let steps = a.facial_motion.filter(|f| f.valid()).map_or(STEPS, |f| {
-            STEPS.max((f.seconds * crate::human_motion::POSE_HZ).ceil() as usize)
-        });
+        // Preserve the original contact samples, including on slow mat flows.
+        let steps = a
+            .facial_motion
+            .filter(|f| matches!(a.action, SupportedAction::Seated { .. }) && f.valid())
+            .map_or(STEPS, |f| {
+                STEPS.max((f.seconds * crate::human_motion::POSE_HZ).ceil() as usize)
+            });
         let mut frames: Vec<_> = (0..steps)
             .map(|i| {
                 frame(
@@ -114,34 +118,62 @@ impl Clip {
         moving[facial::START..].fill(face);
         moving
     }
+    #[cfg(test)]
     pub fn at(&self, phase: f32) -> Frame {
         self.normalized(phase / TAU)
     }
+    #[cfg(test)]
     pub fn normalized(&self, progress: f32) -> Frame {
+        let mut frame = self.0[0].clone();
+        self.sample_into(progress, &mut frame);
+        frame
+    }
+    fn interval(&self, progress: f32) -> (&Frame, &Frame, f32) {
         let last = self.0.len() - 1;
         let t = progress.clamp(0., 1.) * last as f32;
         let i = (t as usize).min(last - 1);
         let (a, b) = (&self.0[i], &self.0[i + 1]);
         let f = t - i as f32;
-        Frame {
-            joints: std::array::from_fn(|j| a.joints[j] + (b.joints[j] - a.joints[j]) * f),
-            bones: std::array::from_fn(|j| a.bones[j] + (b.bones[j] - a.bones[j]) * f),
-            fingers: std::array::from_fn(|side| {
-                (a.fingers[side].is_some() || b.fingers[side].is_some()).then(|| {
-                    Box::new(std::array::from_fn(|j| {
-                        let i = digits::BODY_BONES + side * digits::HAND_BONES + j;
-                        let m = a.skin_bone(i);
-                        m + (b.skin_bone(i) - m) * f
-                    }))
-                })
-            }),
-            face: (a.face.is_some() || b.face.is_some()).then(|| {
-                Box::new(std::array::from_fn(|i| {
-                    let m = a.skin_bone(facial::START + i);
-                    m + (b.skin_bone(facial::START + i) - m) * f
-                }))
-            }),
-            head: a.head.slerp(b.head, f),
+        (a, b, f)
+    }
+
+    pub(super) fn head_at(&self, progress: f32) -> Quat {
+        let (a, b, f) = self.interval(progress);
+        a.head.slerp(b.head, f)
+    }
+
+    /// Keep the participant's palette storage across seeks. A channel can
+    /// disappear during a hold, in which case skin_bone inherits its parent.
+    pub(super) fn sample_into(&self, progress: f32, out: &mut Frame) {
+        let (a, b, f) = self.interval(progress);
+        out.joints = std::array::from_fn(|j| a.joints[j] + (b.joints[j] - a.joints[j]) * f);
+        out.bones = std::array::from_fn(|j| a.bones[j] + (b.bones[j] - a.bones[j]) * f);
+        out.head = a.head.slerp(b.head, f);
+        let fill = |matrices: &mut [Mat4], start: usize| {
+            for (i, dst) in matrices.iter_mut().enumerate() {
+                let m = a.skin_bone(start + i);
+                *dst = m + (b.skin_bone(start + i) - m) * f;
+            }
+        };
+        for (side, hand) in out.fingers.iter_mut().enumerate() {
+            if a.fingers[side].is_some() || b.fingers[side].is_some() {
+                let matrices =
+                    hand.get_or_insert_with(|| Box::new([Mat4::IDENTITY; digits::HAND_BONES]));
+                fill(
+                    matrices.as_mut(),
+                    digits::BODY_BONES + side * digits::HAND_BONES,
+                );
+            } else if let Some(matrices) = hand {
+                matrices.fill(out.bones[7 + 4 * side]);
+            }
+        }
+        if a.face.is_some() || b.face.is_some() {
+            let matrices = out
+                .face
+                .get_or_insert_with(|| Box::new([Mat4::IDENTITY; facial::COUNT]));
+            fill(matrices.as_mut(), facial::START);
+        } else if let Some(matrices) = &mut out.face {
+            matrices.fill(out.bones[4]);
         }
     }
 }
@@ -389,5 +421,46 @@ pub(super) fn align_segments(f: &mut Frame, j: &[Vec3; 21], root: usize) {
             (f.joints[n + 1] - f.joints[n]).normalize(),
         );
         f.bones[n] = around(q, j[n], f.joints[n]);
+    }
+}
+
+#[test]
+fn reused_pose_storage_handles_missing_fingers_and_face_in_both_seek_directions() {
+    let key = |i: usize| {
+        let m = Mat4::from_translation(Vec3::new(i as f32 * 0.04, 0.2, 0.1));
+        let detail = Mat4::from_rotation_x(i as f32 * 0.07);
+        Frame {
+            joints: [Vec3::Y; 21],
+            bones: [m; 21],
+            head: Quat::IDENTITY,
+            fingers: std::array::from_fn(|side| {
+                (i == side + 2).then(|| Box::new([detail; digits::HAND_BONES]))
+            }),
+            face: (i == 2).then(|| Box::new([detail; facial::COUNT])),
+        }
+    };
+    let clip = Clip((0..6).map(key).collect());
+    let mut scratch = key(0);
+    clip.sample_into(0.5, &mut scratch);
+    let pointers = |f: &Frame| {
+        (
+            f.fingers
+                .each_ref()
+                .map(|hand| std::ptr::from_ref(hand.as_deref().unwrap())),
+            std::ptr::from_ref(f.face.as_deref().unwrap()),
+        )
+    };
+    let allocations = pointers(&scratch);
+    for t in [0.3, 0.8, 0., 1., 0.56, 0.23, 0.74, 0.5] {
+        clip.sample_into(t, &mut scratch);
+        assert_eq!(allocations, pointers(&scratch));
+        let (a, b, frac) = clip.interval(t);
+        for i in 0..digits::SKIN_BONES {
+            let start = a.skin_bone(i);
+            assert_eq!(
+                scratch.skin_bone(i),
+                start + (b.skin_bone(i) - start) * frac
+            );
+        }
     }
 }

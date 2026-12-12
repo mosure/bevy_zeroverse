@@ -30,6 +30,14 @@ pub struct ClutterProgram {
 
 pub fn parameters(scene: &IndoorManifest, support: &IndoorObject) -> ClutterProgram {
     let p = super::parameters(scene, support);
+    with_program(scene, support, &p)
+}
+
+pub(crate) fn with_program(
+    scene: &IndoorManifest,
+    support: &IndoorObject,
+    p: &SurfaceProgram,
+) -> ClutterProgram {
     let mut r = stream(support.seed, 5511);
     let area = support.size.x * support.size.z;
     let amount = scene.domain().map_or(0.5, |d| d.clutter) * scene.density * p.occupancy;
@@ -112,14 +120,43 @@ impl ClutterProgram {
                         r.random::<f32>() - r.random::<f32>(),
                     )
         };
-        if center.abs().cmpgt(limit).any()
-            || (center - self.clear_center)
+        self.fits(center, limit, half)
+            .then_some((Vec3::new(center.x, 0., center.y), yaw))
+    }
+
+    fn fits(&self, center: Vec2, limit: Vec2, half: Vec2) -> bool {
+        center.abs().cmple(limit).all()
+            && !(center - self.clear_center)
                 .abs()
                 .cmplt(self.clear_half + half)
                 .all()
-        {
-            return None;
-        }
-        Some((Vec3::new(center.x, 0., center.y), yaw))
+    }
+
+    /// Leave the writing area free and put a pencil *beside* a pad, in
+    /// the pad's frame. The actual edge and sibling checks still follow.
+    pub(crate) fn beside_pad(
+        &self,
+        support: &IndoorObject,
+        pad: &IndoorObject,
+        size: Vec3,
+        handedness: f32,
+        r: &mut ChaCha8Rng,
+    ) -> Option<(Vec3, f32)> {
+        let angle = r.random_range(-0.40..0.40);
+        let side = if r.random_bool(0.78) {
+            handedness
+        } else {
+            -handedness
+        };
+        let gap = r.random_range(0.018..0.076);
+        let shift = side * (pad.size.x * 0.5 + rotated_half(size.xz(), angle).x + gap);
+        let local = Vec3::new(shift, 0., pad.size.z * r.random_range(-0.42..0.42));
+        let offset = support.transform().rotation.inverse()
+            * (pad.transform().transform_point(local) - support.position);
+        let yaw = pad.yaw - support.yaw + angle + if r.random_bool(0.5) { PI } else { 0. };
+        let half = rotated_half(size.xz(), yaw);
+        let limit = support.size.xz() * 0.5 - half - Vec2::splat(0.018);
+        self.fits(offset.xz(), limit, half)
+            .then_some((offset.with_y(0.), yaw))
     }
 }

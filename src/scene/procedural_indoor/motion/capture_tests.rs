@@ -46,8 +46,11 @@ pub(in crate::scene::procedural_indoor) fn load(cfg: BevyZeroverseConfig) -> (Ap
 fn regenerate(app: &mut App) -> IndoorManifest {
     app.world_mut().write_message(RegenerateSceneEvent);
     let started = Instant::now();
+    let deadline = started + Duration::from_secs(180);
+    let mut updates = 0;
     loop {
         app.update();
+        updates += 1;
         assert!(
             app.world().resource::<CaptureFailure>().0.is_none(),
             "{:?}",
@@ -55,13 +58,43 @@ fn regenerate(app: &mut App) -> IndoorManifest {
         );
         if !indoor_generation_pending(app.world()) {
             if let Some(s) = app.world().get_resource::<IndoorManifest>() {
+                eprintln!(
+                    "ROOM_LOAD seed={} updates={updates} seconds={:.3}",
+                    s.seed,
+                    started.elapsed().as_secs_f64()
+                );
                 break s.clone();
             }
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(180),
-            "room load timed out"
-        );
+        assert!(Instant::now() < deadline, "room load timed out");
+        // This test aims the camera before enabling the sampler and its
+        // normal CPU wait. Both native jobs run independently. Avoid replaying
+        // the entire render app while they work, especially on software Vulkan.
+        // Leave the result in the job for the ordinary ECS readiness checks.
+        #[cfg(feature = "multi_threaded")]
+        {
+            let until = (Instant::now() + Duration::from_secs(1)).min(deadline);
+            if let Some(cpu) = app
+                .world()
+                .get_resource::<super::super::lighting::PendingLighting>()
+            {
+                while Instant::now() < until && !cpu.task.is_finished() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                continue;
+            }
+            if let Some(mut pending) = app
+                .world_mut()
+                .get_resource_mut::<super::super::PendingIndoor>()
+            {
+                if let Some(job) = &mut pending.task {
+                    while Instant::now() < until && !job.is_ready() {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    continue;
+                }
+            }
+        }
         std::thread::sleep(Duration::from_millis(2));
     }
 }

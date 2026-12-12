@@ -368,3 +368,257 @@ fn furnished_passing_greetings() {
     eprintln!("PASS_PANEL rooms_walkers_expressive_addressed={counts:?} verified_after_clearance={examples}");
     assert!(counts[1] > counts[2] && counts[2] > counts[3] && examples > 0);
 }
+
+/// Reverse the second route so both people approach on opposite sides of
+/// the aisle. The fitted recipient is moving, never a fixed world point.
+#[test]
+fn walking_recipient_tracks_fitted_head_only_after_clearance() {
+    let (mut room, original) = pass_fixture();
+    room.generator_version = 460;
+    let speaker = &room.humans[0];
+    let body = crate::scene::procedural_indoor::humans::body::build_gesturing(speaker);
+    let mut errors = [0_f32; 3];
+    for side in [-1., 1.] {
+        let other = sample_person(
+            115,
+            1,
+            Vec3::new(1.32 * side, 0., -6.45),
+            PI,
+            HumanPoseKind::StandingWalking,
+            None,
+            false,
+        );
+        let mut walk = walking::walk_version(&other, 115, 460);
+        walk.actor_id = 1;
+        for key in &mut walk.route {
+            key.position = 2. * other.position.xz() - key.position;
+            key.yaw += PI;
+        }
+        let recipient = build_human(&other);
+        let fitted = walk.clip(180, &other, &recipient);
+        let mut scene = room.clone();
+        scene.humans[1] = other;
+        let prepare = |r: &IndoorManifest, clip: &Clip| {
+            let mut t = original.clone();
+            Audience::new(&[walk.clone(), t.clone()]).fit_encounter(
+                r,
+                &r.humans[0],
+                &mut t,
+                std::iter::once((&r.humans[1], clip)),
+            );
+            t
+        };
+        let mut t = prepare(&scene, &fitted);
+        let g = t.gestures.as_ref().unwrap();
+        let cue = g.passing_greeting.unwrap();
+        let s = &g.strokes[cue.stroke];
+        assert!(cue.moving_head_local_m.is_some() && g.valid(&t, 180, &scene));
+        assert_eq!(s.right_lead, side > 0.);
+        assert_eq!(t.route, original.route);
+        let json = serde_json::to_vec(&t).unwrap();
+        let replay: Take = serde_json::from_slice(&json).unwrap();
+        assert_eq!(replay, t);
+        let clip = t.clip(180, speaker, &body);
+        let control = original.clip(180, speaker, &body);
+        let other_tf = scene.humans[1].transform();
+        let mut checks = 0;
+        for (i, f) in clip.0.iter().enumerate() {
+            assert_eq!(f.joints[13..], control.0[i].joints[13..]);
+            let elapsed = i as f32 / crate::human_motion::POSE_HZ - s.start_s;
+            if i > 0 && elapsed.abs() < 0.3 + s.duration_s {
+                errors[2] = errors[2].max(f.head.angle_between(clip.0[i - 1].head).to_degrees());
+            }
+            if !(0.32..=0.64).contains(&(elapsed / s.duration_s)) {
+                continue;
+            }
+            let target = other_tf.transform_point(fitted.0[i].joints[4]);
+            errors[0] = errors[0].max(cue.target(s, elapsed).distance(target));
+            errors[1] = errors[1].max(
+                (f.head * Vec3::NEG_Z)
+                    .angle_between(target - f.joints[4])
+                    .to_degrees(),
+            );
+            checks += 1;
+        }
+        assert!(checks >= 8);
+        let mut m = FastHumanMotion {
+            frames: 180,
+            selected: vec![0, 1],
+            strict: false,
+            actors: vec![walk.clone(), t.clone()],
+            clearance_fallbacks: vec![],
+        };
+        m.validate(&scene).unwrap();
+        m.actors.swap(0, 1);
+        assert!(m.validate(&scene).is_err());
+        let mut invalid = g.clone();
+        invalid
+            .passing_greeting
+            .as_mut()
+            .unwrap()
+            .moving_head_local_m
+            .as_mut()
+            .unwrap()[3]
+            .x = f32::NAN;
+        assert!(!invalid.valid(&t, 180, &scene));
+        scene.generator_version = 459;
+        assert!(!g.valid(&t, 180, &scene));
+        scene.generator_version = 460;
+        // In a new clearance pass a dropped recipient cannot remain a target.
+        t.swept_bounds.push((Vec3::ZERO, Vec3::ONE));
+        let admitted = t.clone();
+        Audience::new(&[]).fit_encounter(
+            &scene,
+            speaker,
+            &mut t,
+            std::iter::once((&scene.humans[1], &fitted)),
+        );
+        assert_eq!(admitted, t);
+        Audience::new(&[]).fit_encounter(&scene, speaker, &mut t, std::iter::empty());
+        assert!(t.gestures.unwrap().passing_greeting.is_none());
+        scene.humans[1].neighbor = true;
+        assert!(prepare(&scene, &fitted)
+            .gestures
+            .unwrap()
+            .passing_greeting
+            .is_none());
+        scene.humans[1].neighbor = false;
+        let mut fixed = fitted.clone();
+        fixed.0.fill(fitted.0[25].clone());
+        assert!(prepare(&scene, &fixed)
+            .gestures
+            .unwrap()
+            .passing_greeting
+            .is_none());
+        let mut wall = IndoorManifest::generate(13, IndoorLayout::Hallway, 0.65, 0)
+            .unwrap()
+            .objects[0]
+            .clone();
+        wall.position = Vec3::new(side * 0.61, 1.5, -3.);
+        wall.size = Vec3::new(0.14, 3., 9.);
+        wall.yaw = 0.;
+        scene.objects.push(wall);
+        assert!(prepare(&scene, &fitted)
+            .gestures
+            .unwrap()
+            .passing_greeting
+            .is_none());
+    }
+    eprintln!("WALK_PAIR max_target_m_gaze_deg_head_step_deg={errors:?}");
+    assert!(
+        errors[0] < 0.085 && errors[1] < 6. && errors[2] < 12.,
+        "{errors:?}"
+    );
+}
+
+#[test]
+#[ignore = "matched 72-room motion and social exposure panel"]
+fn fitted_encounters_panel() {
+    let mut counts = [[0usize; 7]; 2];
+    let mut timing = [Vec::new(), Vec::new()];
+    for (n, layout) in [
+        IndoorLayout::Cafeteria,
+        IndoorLayout::Coworking,
+        IndoorLayout::Gallery,
+        IndoorLayout::LectureHall,
+        IndoorLayout::Hallway,
+        IndoorLayout::OpenOffice,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for seed in (93000..93008).chain(94300..if n < 4 { 94306 } else { 94300 }) {
+            let crowded = seed >= 94300;
+            let cfg = HumanMotionConfig {
+                max_actors: if crowded { 12 } else { 8 },
+                locomotion_fraction: if crowded { 0.92 } else { 0.66 },
+                ..policy()
+            };
+            let mut room =
+                IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.85).unwrap();
+            stage(&mut room, &cfg);
+            select(&mut room, &cfg);
+            let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&room));
+            let mut control = None;
+            for arm in [0, 1].map(|i| (seed as usize + n + i) % 2) {
+                let mut scene = room.clone();
+                scene.generator_version = 459 + arm as u32;
+                let start = std::time::Instant::now();
+                motion::prepare_world(&mut scene, &mut geometry);
+                let us = start.elapsed().as_micros();
+                timing[arm].push(us);
+                let motion = scene.fast_human_motion.as_ref().unwrap();
+                motion.validate(&scene).unwrap();
+                let paths = motion
+                    .actors
+                    .iter()
+                    .map(|t| (t.actor_id, t.action, t.route.clone(), t.walking_form))
+                    .collect::<Vec<_>>();
+                if let Some(first) = &control {
+                    assert_eq!(first, &paths, "{layout:?} {seed}");
+                } else {
+                    control = Some(paths);
+                }
+                let mut row = [0usize; 7];
+                row[0] = motion.actors.len();
+                for t in &motion.actors {
+                    if t.action != Action::Walk {
+                        continue;
+                    }
+                    row[1] += 1;
+                    let Some(g) = &t.gestures else { continue };
+                    row[2] += 1;
+                    for (i, s) in g.strokes.iter().enumerate() {
+                        if let Some(cue) = g.passing_greeting.filter(|p| p.stroke == i) {
+                            row[3] += 1;
+                            if cue.moving_head_local_m.is_some() {
+                                row[4] += 1;
+                                let index =
+                                    |id| scene.humans.iter().position(|h| h.id == id).unwrap();
+                                let mid = (s.start_s + 0.50 * s.duration_s)
+                                    * crate::human_motion::POSE_HZ
+                                    / (motion.frames - 1) as f32;
+                                let at = |i: usize| {
+                                    geometry.humans[i]
+                                        .fast_clip
+                                        .as_ref()
+                                        .unwrap()
+                                        .normalized(mid)
+                                };
+                                let a = index(t.actor_id);
+                                let b = index(cue.listener.actor_id);
+                                let speaker = at(a);
+                                let tf = scene.humans[a].transform();
+                                let relative =
+                                    scene.humans[b].transform().transform_point(at(b).joints[4])
+                                        - tf.transform_point(speaker.joints[4]);
+                                let error = (tf.rotation * speaker.head * Vec3::NEG_Z)
+                                    .angle_between(relative)
+                                    .to_degrees();
+                                eprintln!("MOVING_PAIR {layout:?} seed={seed} actor={} peer={} kind={:?} mid_error_deg={error:.3}",t.actor_id,cue.listener.actor_id,s.kind);
+                                assert!(error < 12.);
+                            }
+                        } else if s.kind.is_wave() || s.kind == StrokeKind::Beckon {
+                            row[5] += 1;
+                        } else if s.kind == StrokeKind::HandStretch {
+                            row[6] += 1;
+                            eprintln!("MOVING_HAND {layout:?} seed={seed} actor={}", t.actor_id);
+                        }
+                    }
+                }
+                eprintln!(
+                    "SOCIAL {layout:?} {seed} {} {row:?} {us}",
+                    scene.generator_version
+                );
+                for (x, y) in counts[arm].iter_mut().zip(row) {
+                    *x += y;
+                }
+            }
+        }
+    }
+    for t in &mut timing {
+        t.sort_unstable();
+    }
+    eprintln!("SOCIAL_PANEL accepted_walks_expressive_addressed_moving_unaimed_flex={counts:?} median_p95_total_us={:?}", timing.map(|v| [v[35].midpoint(v[36]),v[67],v.iter().sum()]));
+    assert!(counts[1][4] > 0 && counts[1][6] > 0 && counts[1][5] * 2 < counts[0][5]);
+}

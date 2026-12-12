@@ -187,7 +187,10 @@ fn all_frames_carry_the_shell_at_four_bearings_without_a_full_width_pan() {
                     .map(|y| y - lift)
                     .collect::<Vec<_>>();
                 assert!(rail.iter().any(|y| (0.39..0.417).contains(y)));
-                if p.base_style == 6 {
+                if p.base_style == 7 {
+                    // Fitted trestles terminate inside the crossbars, below the shell.
+                    assert!(rail.iter().any(|y| (*y - 0.417).abs() < 1e-5));
+                } else if p.base_style == 6 {
                     let stock = p.runner_stock(&o, version).unwrap();
                     // The horizontal runner enters the underside of the crossbar
                     // but stays below the seat shell.

@@ -26,6 +26,7 @@ mod sampling;
 mod seating;
 pub(crate) mod surfaces;
 pub(crate) mod wall_composition;
+mod wall_runs;
 mod waste;
 #[cfg(test)]
 pub(crate) use seating::furniture_overlap;
@@ -889,6 +890,7 @@ impl IndoorManifest {
         }
         super::program::room_signs::install(&mut scene);
         super::materials::flooring::refit::finish_workshop_floors(&mut scene);
+        super::humans::orient_conversations(&mut scene);
         scene.meter_indoor_lighting();
         scene.sample_cameras(cameras)?;
         Ok(scene)

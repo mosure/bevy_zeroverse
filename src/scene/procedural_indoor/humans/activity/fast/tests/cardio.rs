@@ -238,17 +238,36 @@ fn blocked_shoulder_motion_keeps_a_clear_crank_but_rejects_a_blocked_pedal() {
                 .total_cmp(&b.joints[6].distance_squared(body.local_joints[6]))
         })
         .unwrap();
-    let elbow = tf.transform_point(f.joints[6]);
+    // A folded elbow can enter the lower-body envelope even after the
+    // rider drops the shoulder motion. Hit the moving upper sleeve above
+    // that envelope, leaving the fitted drive and leg stroke unobstructed.
+    let mut lower_only = a.clone();
+    lower_only.cardio_form = None;
+    let lower_clip = Clip::new(&lower_only, &room.humans[i], body);
+    let skin = body.activity_skin.as_ref().unwrap();
+    let (_, lower) = skin.envelopes(&lower_clip, None);
+    let shoulder = f.joints[5].lerp(f.joints[6], 0.2);
+    assert!(
+        lower
+            .into_iter()
+            .all(|(lo, hi)| (shoulder + Vec3::splat(0.022)).cmplt(lo).any()
+                || (shoulder - Vec3::splat(0.022)).cmpgt(hi).any()),
+        "shoulder {shoulder:?} lower {lower:?}"
+    );
+    let upper = tf.transform_point(shoulder);
     let foot = tf.transform_point(f.joints[15]);
     let obstruct = |g: &mut SceneGeometry, p| {
         g.architecture
             .part(Surface::Wood, "exercise_clearance_fixture")
             .cuboid(Vec3::splat(0.024), 0., Transform::from_translation(p));
     };
-    obstruct(&mut geometry, elbow);
+    obstruct(&mut geometry, upper);
     room.supported_activities = vec![a.clone()];
     motion::prepare(&mut room, &mut geometry);
-    let fitted = &room.supported_activities[0];
+    let fitted = room
+        .supported_activities
+        .first()
+        .expect("clear lower-body fallback");
     assert_eq!(fitted.actor_id, a.actor_id);
     assert_eq!(fitted.action, a.action);
     assert_eq!(fitted.cycles, a.cycles);

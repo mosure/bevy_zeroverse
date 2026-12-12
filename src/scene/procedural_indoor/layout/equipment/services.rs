@@ -7,6 +7,7 @@ mod exits;
 mod extinguishers;
 mod microphones;
 mod suspended;
+mod wall_audio;
 use crate::scene::procedural_indoor::{architecture, objects::equipment::signals};
 
 pub(crate) const INSTALLATION_GAP: f32 = 0.025;
@@ -146,94 +147,6 @@ impl IndoorManifest {
         );
     }
 
-    pub(in super::super::super) fn furnish_wall_service(
-        &mut self,
-        kind: ObjectKind,
-        structure: &[(Vec3, Vec3)],
-    ) {
-        let domain = match kind {
-            ObjectKind::FireAlarm => sampling::Domain::Alarms,
-            ObjectKind::Speaker => sampling::Domain::Speakers,
-            _ => unreachable!("not a wall service"),
-        };
-        let mut product = domain.rng(self.seed);
-        let meeting = self.generator_version
-            >= crate::scene::procedural_indoor::objects::equipment::conferencing::VERSION
-            && matches!(
-                self.layout,
-                IndoorLayout::Conference
-                    | IndoorLayout::Training
-                    | IndoorLayout::Classroom
-                    | IndoorLayout::LectureHall
-            );
-        if kind == ObjectKind::Speaker && !product.random_bool(if meeting { 0.86 } else { 0.72 }) {
-            return;
-        }
-        let count = if kind == ObjectKind::Speaker {
-            product.random_range(1..=3)
-        } else {
-            1
-        };
-        // Matched speakers are an intentional installation. Neither their
-        // product nor the alarm changes when an unrelated exit sign retries.
-        let size = if kind == ObjectKind::FireAlarm {
-            Vec3::new(
-                product.random_range(0.10..0.18),
-                product.random_range(0.13..0.24),
-                product.random_range(0.035..0.07),
-            )
-        } else if product.random_bool(if meeting { 0.54 } else { 0.35 }) {
-            Vec3::new(
-                product.random_range(0.50..1.10),
-                product.random_range(0.09..0.18),
-                product.random_range(0.07..0.13),
-            )
-        } else {
-            Vec3::new(
-                product.random_range(0.14..0.32),
-                product.random_range(0.23..0.65),
-                product.random_range(0.10..0.25),
-            )
-        };
-        let mut model = self.candidate(kind, Vec3::ZERO, size, 0., &mut product);
-        model.solid = false;
-        if kind == ObjectKind::FireAlarm {
-            model.variant = product.random_range(0..4);
-            if model.variant == 3 {
-                model.size.y = model.size.x;
-            }
-        }
-        for ordinal in 0..count {
-            let mut r = domain.proposal(self.seed, ordinal);
-            for _ in 0..16 {
-                let (tf, span) = self.attachment_wall(&mut r);
-                if size.x + 0.25 >= span {
-                    continue;
-                }
-                let x = r.random_range((-span + size.x) * 0.5 + 0.10..(span - size.x) * 0.5 - 0.10);
-                let mut o = model.clone();
-                o.id = self.objects.len();
-                o.yaw = tf.rotation.to_euler(EulerRot::YXZ).0;
-                let mounting = super::super::super::objects::wall::mount_offset(&o)
-                    .expect("wall service has a mounting plane");
-                o.position = tf.transform_point(Vec3::new(x, 0., mounting));
-                let floor = self.floor_height(o.position.xz());
-                let roof = self.ceiling_height(o.position.xz());
-                let high = (floor + 2.15).min(roof - o.size.y - 0.28);
-                let low = (floor + 1.80).min(high - 0.05).max(floor + 1.55);
-                if high <= low {
-                    continue;
-                }
-                // Sample the feasible interval; clamping used to stack fixtures
-                // at exactly roof - height - 0.28 under lower ceilings.
-                o.position.y = r.random_range(low..high);
-                if mounted_clear_against(self, &o, structure) {
-                    self.objects.push(o);
-                    break;
-                }
-            }
-        }
-    }
     pub(in super::super::super) fn furnish_pull_station(&mut self, structure: &[(Vec3, Vec3)]) {
         let Some(door) = self.entry_door.clone() else {
             return;

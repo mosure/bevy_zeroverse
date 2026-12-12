@@ -53,9 +53,10 @@ fn floor_efforts_sample_independent_replayable_timing_and_targets() {
     old.generator_version = 376;
     select(&mut old, &cfg);
     select(&mut room, &cfg);
-    let mut records = room.fast_human_motion.unwrap();
+    let mut records = room.fast_human_motion.clone().unwrap();
     assert!(records.actors.iter().any(|a| a.floor_motion.is_some()));
     for a in &mut records.actors {
+        verify_and_strip_face(&room, a, records.frames);
         a.floor_motion = None;
     }
     assert_eq!(records, old.fast_human_motion.unwrap());

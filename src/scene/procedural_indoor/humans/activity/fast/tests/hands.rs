@@ -138,7 +138,7 @@ fn furnished_speakers_keep_different_articulated_hands_after_clearance() {
     use crate::scene::procedural_indoor::{motion, preparation::SceneGeometry};
     let cfg = HumanMotionConfig::parse(POINT_POLICY).unwrap();
     let mut missing = vec![StrokeKind::Point, StrokeKind::Count, StrokeKind::TraceLoop];
-    for seed in 93000..93048 {
+    for seed in 93000..93256 {
         let mut scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::OpenOffice, 0.65, 0, 0.85)
                 .unwrap();
@@ -241,7 +241,7 @@ fn fitted_fingers_move_real_skin_during_a_stroke_and_seek_with_the_wrist() {
             .transform_vector3(middle - knuckle)
             .normalize();
         index_direction.push(pointing.dot((f.joints[wrist] - f.joints[wrist - 2]).normalize()));
-        let broad = skin.pose_sweeps(&clip).nth(6).unwrap();
+        let broad = skin.pose_sweeps(&clip, None).nth(6).unwrap();
         let refined = skin.blended_sweep(&clip, 6);
         let palette: Vec<_> = skin
             .palette

@@ -17,16 +17,70 @@ pub struct RoomAttendance {
 
 type StandingSite = (Vec3, f32, HumanPoseKind);
 
+#[derive(Default)]
+pub(super) struct StandingPlan {
+    pub(super) sites: Vec<StandingSite>,
+    missed_presenter: bool,
+}
+
+impl StandingPlan {
+    /// A drawn lectern or board position can fall behind a desk or on a
+    /// circulation route. Reuse one offered patch in view of the audience.
+    /// The seated cast has settled by now and the demand stays unchanged.
+    pub(super) fn recover_presenter(&mut self, scene: &mut IndoorManifest, room: &RoomGeometry) {
+        if !self.missed_presenter || !scene.humans.iter().any(|h| h.pose.seated() && !h.neighbor) {
+            return;
+        }
+        let mut rng = stream(scene.seed, u64::from_le_bytes(*b"FloorMic"));
+        let mut sightlines = sight::Sightlines::default();
+        for (index, &(p, _, _)) in self.sites.iter().take(8).enumerate() {
+            let peer = scene
+                .humans
+                .iter()
+                .filter(|h| {
+                    let range = h.position.xz().distance_squared(p.xz());
+                    h.pose.seated()
+                        && !h.neighbor
+                        && (1.4 * 1.4..=7. * 7.).contains(&range)
+                        && sight::facing(h, p + Vec3::Y * 1.62) > 0.48
+                })
+                .choose(&mut rng);
+            let Some(peer) = peer else { continue };
+            let mut actor = sample_person(
+                rng.random(),
+                scene.objects.len() + scene.humans.len(),
+                p,
+                0.,
+                HumanPoseKind::StandingPresenting,
+                None,
+                false,
+            );
+            let target = sight::head(peer);
+            conversation::turn(&mut actor, target, rng.random_range(-0.51..0.51), &mut rng);
+            let (lo, hi) = actor.bounds();
+            if standing_access(scene, lo, hi)
+                && placement_clear_with_columns(scene, &actor, &room.columns)
+                && sightlines.visible(scene, &actor, peer.id, sight::head(&actor), target)
+            {
+                scene.humans.push(actor);
+                self.sites.remove(index);
+                break;
+            }
+            scene.rejected_human_placements += 1;
+        }
+    }
+}
+
 impl RoomAttendance {
     pub(super) fn sample(
         scene: &IndoorManifest,
         seated_positions: usize,
         density: f32,
         room: &RoomGeometry,
-    ) -> (Self, Vec<StandingSite>) {
+    ) -> (Self, StandingPlan) {
         let mut rng = stream(scene.seed, u64::from_le_bytes(*b"RoomFill"));
         let fraction = fraction(density, &mut rng);
-        let sites = standing_positions(
+        let plan = standing_positions(
             scene,
             &mut stream(scene.seed, u64::from_le_bytes(*b"RoomFeet")),
             room,
@@ -35,10 +89,10 @@ impl RoomAttendance {
             Self {
                 seated_positions,
                 requested_seated: count(seated_positions, fraction, &mut rng),
-                standing_positions: sites.len(),
-                requested_standing: count(sites.len(), fraction, &mut rng),
+                standing_positions: plan.sites.len(),
+                requested_standing: count(plan.sites.len(), fraction, &mut rng),
             },
-            sites,
+            plan,
         )
     }
 }
@@ -216,7 +270,7 @@ fn standing_positions(
     scene: &IndoorManifest,
     rng: &mut ChaCha8Rng,
     room: &RoomGeometry,
-) -> Vec<StandingSite> {
+) -> StandingPlan {
     let dining = matches!(
         scene.layout,
         IndoorLayout::Cafeteria | IndoorLayout::Cafe | IndoorLayout::Restaurant
@@ -313,13 +367,18 @@ fn standing_positions(
     positions.shuffle(rng);
     // An admitted speaker can lead a small class as well as a full one. The
     // location was fitted to this room's lectern, display or free floor above.
-    if let Some(speaker) = positions
+    let speaker = positions
         .iter()
-        .position(|site| site.2 == HumanPoseKind::StandingPresenting)
-    {
+        .position(|site| site.2 == HumanPoseKind::StandingPresenting);
+    if let Some(speaker) = speaker {
         positions.swap(0, speaker);
     }
-    positions
+    StandingPlan {
+        sites: positions,
+        missed_presenter: scene.generator_version >= 458
+            && speaker.is_none()
+            && contextual[0].2 == HumanPoseKind::StandingPresenting,
+    }
 }
 
 #[cfg(test)]

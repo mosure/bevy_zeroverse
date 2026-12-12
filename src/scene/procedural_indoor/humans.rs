@@ -26,6 +26,8 @@ pub mod oral;
 mod population;
 pub mod poses;
 mod rig;
+mod sight;
+pub(super) use population::conversation::orient_conversations;
 pub use population::{populate, RoomAttendance};
 use std::{
     collections::BTreeMap,
@@ -1321,6 +1323,17 @@ fn box_hit(a: Vec3, b: Vec3, r: f32, lo: Vec3, hi: Vec3) -> bool {
     super::layout::segment_hits_box(a, b, lo - Vec3::splat(r), hi + Vec3::splat(r))
 }
 
+/// Body capsule against an object's bottom-centred box, in object coordinates.
+pub(super) fn local_box_hit(a: Vec3, b: Vec3, r: f32, size: Vec3) -> bool {
+    box_hit(
+        a,
+        b,
+        r,
+        Vec3::new(-size.x * 0.5, 0., -size.z * 0.5),
+        Vec3::new(size.x * 0.5, size.y, size.z * 0.5),
+    )
+}
+
 /// The original padded, mesh-containing envelope in the chair's own axes.
 fn seated_footprint(h: &IndoorHuman) -> super::footprint::Footprint {
     let center = (h.bounds_min + h.bounds_max) * 0.5;
@@ -1335,7 +1348,7 @@ pub fn placement_clear(scene: &IndoorManifest, person: &IndoorHuman) -> bool {
     placement_clear_with_columns(scene, person, &PlacementStructure::new())
 }
 
-pub(super) fn placement_clear_with_columns(
+pub(crate) fn placement_clear_with_columns(
     scene: &IndoorManifest,
     person: &IndoorHuman,
     columns: &PlacementStructure,
@@ -1547,13 +1560,7 @@ pub(super) fn placement_clear_with_columns(
             let hit = if let Some(table) = &table {
                 table.hits_capsule(aa, bb, r + 0.008)
             } else {
-                box_hit(
-                    aa,
-                    bb,
-                    r,
-                    Vec3::new(-size.x * 0.5, 0., -size.z * 0.5),
-                    Vec3::new(size.x * 0.5, size.y, size.z * 0.5),
-                )
+                local_box_hit(aa, bb, r, size)
             };
             if hit {
                 return false;

@@ -10,6 +10,14 @@ fn hand_target(stroke: &Stroke, side: f32, t: f32, flourish: f32) -> Vec3 {
     let w = stroke.width;
     let h = stroke.height;
     let (mut out, mut up, mut forward) = match stroke.kind {
+        StrokeKind::HandStretch => {
+            let roll = smooth(t, 0.32, 0.73);
+            (
+                -0.21 + 0.24 * w + 0.08 * roll,
+                0.04 + 0.21 * h,
+                0.59 + 0.09 * w - 0.05 * roll,
+            )
+        }
         StrokeKind::Beat => (0.10 + 0.18 * w, -0.37 + 0.28 * h + 0.08 * flourish, 0.50),
         StrokeKind::OfferPalm => (0.14 + 0.24 * w, -0.28 + 0.25 * h, 0.55 + 0.13 * w),
         StrokeKind::OpenHands => (0.35 + 0.36 * w, -0.29 + 0.28 * h, 0.45),
@@ -144,6 +152,7 @@ impl Stroke {
             * smooth(t, 0.12 + delay, self.peak_fraction + delay)
             * (1. - smooth(t, release + 0.5 * delay, 1.));
         let turn = match self.kind {
+            StrokeKind::HandStretch => 0.17 + 0.68 * smooth(t, 0.30, 0.72),
             StrokeKind::Count => 0.55,
             StrokeKind::RaiseHand => 0.42,
             StrokeKind::Beckon => 0.80 + 0.11 * flourish,
@@ -157,6 +166,7 @@ impl Stroke {
             _ => 0.20,
         };
         let flex = match self.kind {
+            StrokeKind::HandStretch => 0.17 - 0.34 * smooth(t, 0.34, 0.71),
             StrokeKind::WristWave => 0.39 * flourish,
             StrokeKind::Greeting => 0.32 * flourish,
             _ => 0.11 * self.height,
@@ -237,15 +247,26 @@ impl Stroke {
         } else {
             t
         };
-        let curls = self
-            .wave_arc
-            .filter(|w| {
-                i == usize::from(self.right_lead) && w.rhythm.is_some_and(|r| r.finger_roll != 0.)
-            })
-            .and_then(|wave| {
-                let (seconds, span, attack, release) = self.wave_timing(t);
-                wave.finger_curls(seconds, span, attack * release)
-            });
+        let curls = if kind == StrokeKind::HandStretch {
+            // Gently close, then spread the fingers, with the little finger
+            // leading the curl and the index leading the release.
+            Some(std::array::from_fn(|i| {
+                let lag = i as f32 * 0.028;
+                let close = smooth(t + lag, 0.37, 0.57);
+                let open = smooth(t - lag, 0.56, 0.74);
+                (0.32 + self.width * 0.36) * close * (1. - open)
+            }))
+        } else {
+            self.wave_arc
+                .filter(|w| {
+                    i == usize::from(self.right_lead)
+                        && w.rhythm.is_some_and(|r| r.finger_roll != 0.)
+                })
+                .and_then(|wave| {
+                    let (seconds, span, attack, release) = self.wave_timing(t);
+                    wave.finger_curls(seconds, span, attack * release)
+                })
+        };
         frame.fingers[i] = hand.pose(
             frame.bones[wrist],
             kind,
@@ -279,7 +300,7 @@ impl Rig<'_> {
         let audience = program.listener.map_or(program.gaze_yaw_pitch, |l| {
             sightline(inverse_chest * (l.head_local_m - j[4]))
         });
-        let neck = j[4] - self.head * Vec3::Y * (0.055 * stature / 1.75);
+        let neck = super::speech_pivot(j[4], self.head, stature);
         let arm_spans = [
             self.lengths[5] + self.lengths[6],
             self.lengths[9] + self.lengths[10],
@@ -324,20 +345,31 @@ impl Rig<'_> {
             if let Some((s, t)) = active {
                 let lead = usize::from(s.right_lead);
                 let sign = if s.right_lead { 1. } else { -1. };
-                let aim = if s.kind == StrokeKind::Reach
+                let checking_hand = s.kind == StrokeKind::HandStretch;
+                let aim = if checking_hand
+                    || s.kind == StrokeKind::Reach
                     || (matches!(s.kind, StrokeKind::Point | StrokeKind::TraceLoop)
                         && program.listener.is_none())
                 {
                     let peak = inverse_chest * (j[5 + 4 * lead] - j[4])
                         + offsets[lead].lerp(hand_target(s, sign, t, 0.), take.amplitude)
                             * arm_spans[lead];
-                    sightline(peak)
+                    // Aim just beyond the wrist toward the knuckles.
+                    sightline(if checking_hand {
+                        peak + Vec3::Y * (0.11 * arm_spans[lead])
+                    } else {
+                        peak
+                    })
                 } else {
                     audience
                 };
                 // Acquire the sightline before moving the hands, then hold it
                 // through the stroke and ease away on release.
-                let focus = smooth(t, 0., 0.22) * (1. - smooth(t, 0.75, 1.));
+                let focus = if checking_hand {
+                    smooth(t, 0., 0.34) * (1. - smooth(t, 0.68, 1.))
+                } else {
+                    smooth(t, 0., 0.22) * (1. - smooth(t, 0.75, 1.))
+                };
                 gaze = gaze.lerp(aim, focus * take.amplitude.sqrt());
                 let accent = smooth(t, 0.12, 0.48) * (1. - smooth(t, 0.66, 1.)) * take.amplitude;
                 trunk_turn = Vec2::new(

@@ -187,7 +187,9 @@ impl SupportedActivity {
             && (self.table_attention.is_some()
                 || !matches!(self.action, SupportedAction::Seated { .. })))
             || self.facial_motion.is_some_and(|p| {
-                !p.valid() || !matches!(self.action, SupportedAction::Seated { .. })
+                !p.valid()
+                    || ((p.speaking || p.articulated)
+                        && !matches!(self.action, SupportedAction::Seated { .. }))
             })
             || self.table_attention.is_some_and(|p| {
                 !p.valid()

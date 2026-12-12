@@ -270,7 +270,21 @@ impl IndoorManifest {
             self.camera_diagnostics.long_reference_requests += usize::from(long_path);
             let edge = rng.random_range(0..4);
             let require_person = requires_person(self, index);
-            let guide_person = guides_person(self, index);
+            // In a stair hall a reference looking up the flight can have
+            // almost no shared content with a peer framing a visitor on
+            // the approach. After failed groups, alternate ordinary anchors
+            // with the existing visitor/tread composition. Only the peer is
+            // required to see the person. Preserve explicit overlap strata.
+            let restarts = self.camera_diagnostics.group_restarts;
+            let guide_person = guides_person(self, index)
+                || (self.generator_version >= 452
+                    && stairs.is_some()
+                    && index == 0
+                    && restarts >= 4
+                    && restarts.is_multiple_of(2)
+                    && self.camera_settings.overlap_mixture.is_none()
+                    && self.camera_diagnostics.person_framing_camera.is_some()
+                    && !people.is_empty());
             let mut kitchen = kitchen::KitchenFraming::for_slot(self, index);
             let mut found = None;
             let mut rejected = [0usize; 5];

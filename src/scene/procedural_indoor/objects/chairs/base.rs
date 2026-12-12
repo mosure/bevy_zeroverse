@@ -21,6 +21,11 @@ pub(super) fn build(
         stock.build(a, p, width, depth, mounting, o.seed);
         return;
     }
+    let fitted = p.underframe(o, version);
+    if let Some(stock) = fitted.filter(|_| p.base_style >= 4) {
+        stock.support.fixed(a, p, pan, pan_bottom);
+        return;
+    }
     let frame = p.frame_surface;
     let label = "chair";
     if p.base_style < 4 {
@@ -67,12 +72,19 @@ pub(super) fn build(
                 p.caster_stock(o, version)
                     .map(|stock| set.mesh(stock, frame))
             });
-            let (reach, mount_y) = casters.as_ref().map_or((radius, 0.072), |c| {
+            let feet = fitted.and_then(|stock| {
+                underframe::Levelers::fit(stock.support, radius, o.size.x.min(o.size.z))
+            });
+            let (reach, mount_y) = if let Some(feet) = &feet {
+                (feet.reach, feet.mount)
+            } else if let Some(c) = &casters {
                 (
                     radius.min(o.size.x.min(o.size.z) * 0.5 - c.sweep_radius() - 0.001),
                     c.mount_height(),
                 )
-            });
+            } else {
+                (radius, 0.072)
+            };
             for i in 0..p.spoke_count {
                 let angle = phase + i as f32 * TAU / p.spoke_count as f32;
                 let radial = Vec3::new(angle.sin(), 0., angle.cos());
@@ -109,6 +121,8 @@ pub(super) fn build(
                 }
                 if let Some(set) = &casters {
                     set.build(a, end, &mut wheels, wheel_mesh.as_ref());
+                } else if let Some(feet) = &feet {
+                    feet.build(a, frame, end);
                 } else {
                     a.part(frame, label).rod(end, end.with_y(0.008), 0.012);
                     a.part(Surface::Rubber, label).cylinder(

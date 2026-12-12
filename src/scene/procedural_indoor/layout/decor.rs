@@ -146,7 +146,7 @@ impl IndoorManifest {
         self.perimeter_attachment_face(obj).is_some()
     }
 
-    fn perimeter_attachment_face(&self, obj: &IndoorObject) -> Option<(Transform, f32)> {
+    pub(super) fn perimeter_attachment_face(&self, obj: &IndoorObject) -> Option<(Transform, f32)> {
         let offset = super::super::objects::wall::mount_offset(obj)?;
         let normal = Quat::from_rotation_y(obj.yaw) * Vec3::Z;
         let clear = |tf: Transform, span: f32| {

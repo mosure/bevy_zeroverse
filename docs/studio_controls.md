@@ -99,7 +99,9 @@ cargo run --bin bevy_zeroverse -- --scene-type procedural_indoor \
 - `bias`: continuous preference from **−1** (light) to **+1** (busy), default **−0.15**.
 - `spread`: **0** fixes the amount at its median; **1** spans the configured interval, the default.
 
-This is a mixture of empty tables and a continuous logistic-quantile distribution. Each table has a stable seeded draw shared by seated belongings and loose dressing. Area, room furnishing density, physical support, room activity and collision checks affect the realized item count. The amount is a proposal, not a promise to fit a fixed number of objects. Counters and storage retain their functional programs; clear desks may retain installed monitors, laptops and their input devices. A zero probability or zero maximum suppresses loose table belongings without disabling furniture.
+Each table has a stable seeded draw shared by seated belongings and loose dressing. A zero probability or zero maximum suppresses loose table belongings. Clear desks can retain installed monitors, laptops and input devices.
+
+On selected tables, the continuous logistic-quantile distribution controls the amount of clutter to try. Usable area, linked chairs, room activity and clearance determine how much actually fits. A shared table can have several stations with supplies, while an individual desk typically has at most one of each shared tool. Writing implements sometimes lie beside a pad, with varied side, gap and angle. Meal service has its own place settings and drink limits.
 
 The native/Burn generator configuration and `zeroverse_gen --indoor-clutter` expose the same policy. Manifests and metric reports record it. The preparation cache includes it in the exact request identity, preventing reuse of a room prepared with different clutter settings.
 

@@ -24,6 +24,7 @@ mod tension;
 pub use tension::{TensionBack, TensionInfill, WebbingDirection};
 #[cfg(test)]
 mod tests;
+pub(crate) mod underframe;
 mod upper;
 pub use audience::is_folded;
 pub(crate) use audience::TeachingSeat;

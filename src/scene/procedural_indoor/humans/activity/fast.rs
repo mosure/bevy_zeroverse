@@ -15,15 +15,19 @@ pub(crate) use gesture::Audience;
 pub use gesture::{
     GestureSequence, Listener, PassingGreeting, Stroke, StrokeKind, WaveArc, WaveRhythm,
 };
+mod idle;
 mod lowering;
 pub use lowering::{FloorMotion, Lowering};
 pub(crate) mod pickup;
 pub use pickup::Pickup;
 mod seated;
 mod skeleton;
+mod station;
 pub use seated::SeatedPhrases;
 #[cfg(test)]
 mod tests;
+
+const STANDING_VERSION: u32 = 463;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,22 +115,45 @@ impl FastHumanMotion {
             || !self.frames.is_multiple_of(4)
             || selected.len() > 16
             || selected.len() != self.selected.len()
-            || self.clearance_fallbacks.len() > 2
-            || self
-                .clearance_fallbacks
-                .windows(2)
-                .any(|pair| pair[0] == pair[1])
-            || self
-                .clearance_fallbacks
-                .iter()
-                .any(|a| !matches!(a, Action::Look | Action::Converse))
+            || self.clearance_fallbacks.len() > 3
+            || self.clearance_fallbacks.iter().enumerate().any(|(i, a)| {
+                self.clearance_fallbacks[..i].contains(a)
+                    || match a {
+                        Action::Look | Action::Converse => false,
+                        Action::Reach => scene.generator_version < 459,
+                        _ => true,
+                    }
+            })
             || selected
                 .iter()
                 .any(|id| !scene.humans.iter().any(|h| h.id == *id))
         {
             return Err("invalid procedural motion cast or duration".into());
         }
-        for take in &self.actors {
+        for (index, take) in self.actors.iter().enumerate() {
+            if let Some(cue) = take
+                .gestures
+                .as_ref()
+                .and_then(|g| g.passing_greeting.as_ref())
+            {
+                if cue.moving_head_local_m.is_some()
+                    && !self.actors[..index]
+                        .iter()
+                        .any(|p| p.actor_id == cue.listener.actor_id && p.action == Action::Walk)
+                {
+                    return Err("moving greeting needs a previously fitted walker".into());
+                }
+            }
+            if take.rhythmic(scene.generator_version)
+                && scene.humans.iter().any(|h| {
+                    h.id == take.actor_id
+                        && (h.pose.seated()
+                            || h.workstation.is_some()
+                            || h.worktop_contact.is_some())
+                })
+            {
+                return Err("standing exercise needs a free standing actor".into());
+            }
             if matches!(
                 take.action,
                 Action::FloorReach | Action::Bend | Action::PickUp | Action::Walk
@@ -287,112 +314,56 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
     scene.supported_activities.clear();
     super::select(scene, &selected, None);
     let seconds = (policy.frames - 1) as f32 / crate::human_motion::POSE_HZ;
-    // Furniture-selected sitters share the fast cast's source clock. Otherwise
-    // one short conversational gesture could stretch across a 30-second take.
-    for support in &mut scene.supported_activities {
+    // Additional furniture-selected actors share the source duration. Keep
+    // the original seated repertoire, and never stretch a few steps or
+    // revolutions across an arbitrarily long recording.
+    let mut supports = std::mem::take(&mut scene.supported_activities);
+    for support in &mut supports {
         if let Some(face) = support.facial_motion {
             support.cycles = seconds / face.seconds;
+        } else if scene.generator_version >= facial::TAKE_VERSION
+            && !matches!(support.action, SupportedAction::Seated { .. })
+        {
+            let h = scene
+                .humans
+                .iter()
+                .find(|h| h.id == support.actor_id)
+                .unwrap();
+            station::configure(support, h, scene, policy, seconds);
         }
     }
+    scene.supported_activities = supports;
     let mut actors = Vec::new();
+    let mut obstacles = crate::human_motion::planning::WalkingObstacles::default();
     for &id in &selected {
         let h = scene.humans.iter().find(|h| h.id == id).unwrap();
+        if let Some(mut support) = SupportedActivity::sample(h, 1.) {
+            station::configure(&mut support, h, scene, policy, seconds);
+            scene.supported_activities.push(support);
+            continue;
+        }
         let mut rng = stream(
             h.seed ^ scene.seed.rotate_left(17),
             u64::from_le_bytes(*b"FastTake"),
         );
-        if let Some(mut support) = SupportedActivity::sample(h, 1.) {
-            support.table_attention = TableAttention::sample(scene, h);
-            let hz = match support.action {
-                SupportedAction::Seated { .. } => rng.random_range(0.15..0.45),
-                SupportedAction::Stretch => rng.random_range(0.08..0.23),
-                SupportedAction::Pedal { .. } => rng.random_range(0.65..1.25),
-                SupportedAction::BeltWalk => rng.random_range(0.63..1.02),
-            };
-            support.cycles = seconds * hz;
-            support.cadence_variation = match support.action {
-                SupportedAction::BeltWalk => rng.random_range(0.015..0.045),
-                SupportedAction::Pedal { .. } => rng.random_range(0.04..0.12),
-                _ => rng.random_range(0.08..0.22),
-            };
-            if support.action == SupportedAction::Stretch {
-                let count = if scene.generator_version >= 372 { 6 } else { 3 };
-                support.mat_flow = Some(
-                    [
-                        MatFlow::OverheadReach,
-                        MatFlow::SideBend,
-                        MatFlow::TrunkTurn,
-                        MatFlow::ChairPose,
-                        MatFlow::HipHinge,
-                        MatFlow::LateralWeightShift,
-                    ][rng.random_range(0..count)],
-                );
-            }
-            if sample_gesture_timing {
-                support.start_cycle = rng.random();
-                if matches!(support.action, SupportedAction::Seated { .. }) {
-                    support.seated_gesture = Some(SeatedGesture::sample(h.pose, &mut rng));
-                }
-            }
-            if scene.generator_version >= 401
-                && matches!(support.action, SupportedAction::Seated { .. })
-            {
-                let mut speech_rng = stream(
-                    h.seed ^ scene.seed.rotate_left(31),
-                    u64::from_le_bytes(*b"SeatTalk"),
-                );
-                if let Some(mut speech) = SeatedPhrases::sample(
-                    h,
-                    &support,
-                    hz,
-                    policy.prompt_sampling.gesture,
-                    &mut speech_rng,
-                ) {
-                    if scene.generator_version >= 402 {
-                        gesture::vary_waves(
-                            &mut speech.strokes,
-                            h.seed ^ scene.seed.rotate_left(31),
-                        );
-                    }
-                    support.cycles = seconds / speech.period_s;
-                    support.seated_gesture = None;
-                    support.seated_phrases = Some(speech);
-                }
-            }
-            if scene.generator_version >= 373
-                && matches!(
-                    support.action,
-                    SupportedAction::Pedal { .. } | SupportedAction::BeltWalk
-                )
-            {
-                let mut form_rng = stream(
-                    h.seed ^ scene.seed.rotate_left(31),
-                    u64::from_le_bytes(*b"CardForm"),
-                );
-                let (form, cadence) =
-                    CardioForm::sample(support.action, policy.energetic_fraction, &mut form_rng);
-                support.cardio_form = Some(form);
-                support.cycles = seconds * cadence;
-            }
-            if let SupportedAction::Seated { hands } = support.action {
-                support.facial_motion =
-                    FacialMotion::sample(h, scene, seconds / support.cycles, false);
-                support.fit_seated_hands(hands, h.meeting_table(scene).is_some());
-            }
-            scene.supported_activities.push(support);
-            continue;
-        }
         let w = &policy.prompt_sampling;
-        let options: &[(Action, f32)] = &[
-            (Action::Look, w.idle),
-            (Action::Converse, 0.42 * w.gesture),
-            (Action::Wave, 0.28 * w.gesture),
-            (Action::Reach, 0.30 * w.gesture),
-            (Action::Stretch, w.exercise),
-            (Action::Sway, w.dance),
-            (Action::Bend, w.floor * 0.38),
-            (Action::FloorReach, w.floor * 0.62),
-        ];
+        // Someone still assigned to a worktop has no clear exercise area.
+        // Successful staging into an aisle has already released the station.
+        let at_counter = scene.generator_version >= STANDING_VERSION && h.workstation.is_some();
+        let options: &[(Action, f32)] = if at_counter {
+            &[(Action::Look, w.idle), (Action::Reach, w.gesture)]
+        } else {
+            &[
+                (Action::Look, w.idle),
+                (Action::Converse, 0.42 * w.gesture),
+                (Action::Wave, 0.28 * w.gesture),
+                (Action::Reach, 0.30 * w.gesture),
+                (Action::Stretch, w.exercise),
+                (Action::Sway, w.dance),
+                (Action::Bend, w.floor * 0.38),
+                (Action::FloorReach, w.floor * 0.62),
+            ]
+        };
         let pickup = (w.floor > 0.
             && policy.locomotion_fraction < 1.
             && !h.pose.seated()
@@ -406,12 +377,19 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
         });
         let mut route = Vec::new();
         if pickup.is_none()
+            && !at_counter
             && wants_walk(scene.seed, h, policy)
             && h.position.y.abs() < 0.002
             && !h.pose.seated()
             && h.worktop_contact.is_none()
         {
-            route = crate::human_motion::planning::procedural_route(scene, h, policy, &mut rng);
+            route = crate::human_motion::planning::procedural_route(
+                scene,
+                h,
+                policy,
+                &mut obstacles,
+                &mut rng,
+            );
         }
         let action = if pickup.is_some() {
             Action::PickUp
@@ -436,7 +414,13 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
         } else {
             Action::Walk
         };
-        let energetic = rng.random_bool(policy.energetic_fraction.into());
+        // Bernoulli(1) consumes no RNG word. Always draw here so choosing
+        // the fastest cadence cannot re-roll the side, amplitude or phase.
+        let energetic = if scene.generator_version >= STANDING_VERSION {
+            rng.random::<f64>() < f64::from(policy.energetic_fraction)
+        } else {
+            rng.random_bool(policy.energetic_fraction.into())
+        };
         let mut take = Take {
             actor_id: id,
             gestures: None,
@@ -465,6 +449,12 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
                 },
             frequency_hz: match action {
                 Action::PickUp => rng.random_range(0.16..0.24),
+                Action::Stretch if scene.generator_version >= STANDING_VERSION => {
+                    rng.random_range(if energetic { 0.17..0.26 } else { 0.105..0.19 })
+                }
+                Action::Sway if scene.generator_version >= STANDING_VERSION => {
+                    rng.random_range(if energetic { 0.62..0.90 } else { 0.34..0.66 })
+                }
                 Action::FloorReach | Action::Bend | Action::Stretch => rng.random_range(0.10..0.25),
                 Action::Wave | Action::Converse => rng.random_range(0.33..0.70),
                 _ => rng.random_range(0.15..0.41),
@@ -492,17 +482,21 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
     if scene.generator_version >= 376 {
         gesture::assign_listeners(scene, &mut actors);
     }
+    let mut clearance_fallbacks = Vec::new();
+    if policy.prompt_sampling.gesture > 0. {
+        clearance_fallbacks.push(Action::Converse);
+        if scene.generator_version >= 459 && actors.iter().any(|a| a.action == Action::Walk) {
+            clearance_fallbacks.push(Action::Reach);
+        }
+    }
+    if policy.prompt_sampling.idle > 0. {
+        clearance_fallbacks.push(Action::Look);
+    }
     scene.fast_human_motion = Some(FastHumanMotion {
         frames: policy.frames,
         strict: policy.strict,
         selected,
-        clearance_fallbacks: [
-            (Action::Converse, policy.prompt_sampling.gesture),
-            (Action::Look, policy.prompt_sampling.idle),
-        ]
-        .into_iter()
-        .filter_map(|(a, w)| (w > 0.).then_some(a))
-        .collect(),
+        clearance_fallbacks,
         actors,
     });
 }
@@ -523,15 +517,49 @@ impl Take {
             GestureSequence::sample(self, scene_seed ^ h.seed.rotate_left(31), frames, version);
     }
 
+    fn rhythmic(&self, version: u32) -> bool {
+        version >= STANDING_VERSION && matches!(self.action, Action::Stretch | Action::Sway)
+    }
+
+    #[cfg(test)]
     pub(crate) fn clip(&self, frames: usize, h: &IndoorHuman, body: &HumanAssembly) -> Clip {
-        let mut clip = self.body_clip(frames, h, body);
+        self.clip_at_version(frames, h, body, bevy_zeroverse_capture::GENERATOR_VERSION)
+    }
+
+    pub(crate) fn clip_at_version(
+        &self,
+        frames: usize,
+        h: &IndoorHuman,
+        body: &HumanAssembly,
+        version: u32,
+    ) -> Clip {
+        let mut clip = if self.rhythmic(version) {
+            skeleton::Rig::fit(body).rhythm_clip(self, h, frames)
+        } else {
+            self.body_clip(frames, h, body)
+        };
         if let Some(face) = self.facial_motion {
-            face.animate(&mut clip, body);
+            let speaker = (self.action == Action::Converse && self.gestures.is_some()).then(|| {
+                facial::Speaker {
+                    amplitude: self.amplitude,
+                    neck: skeleton::speech_pivot(
+                        body.local_joints[4],
+                        body.local_head_rotation,
+                        h.stature,
+                    ),
+                }
+            });
+            face.animate(&mut clip, body, speaker);
         }
         clip
     }
 
     fn body_clip(&self, frames: usize, h: &IndoorHuman, body: &HumanAssembly) -> Clip {
+        if self.action == Action::Look && body.facial_rig.as_ref().is_some_and(|r| r.attention()) {
+            if let Some(clock) = self.facial_motion {
+                return idle::clip(self, h, body, frames, clock.seed);
+            }
+        }
         let rig = skeleton::Rig::fit(body);
         if let Some(gestures) = self
             .gestures

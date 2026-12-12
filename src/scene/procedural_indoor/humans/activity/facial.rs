@@ -3,6 +3,11 @@
 use super::*;
 
 pub(crate) const VERSION: u32 = 436;
+pub(crate) const TAKE_VERSION: u32 = 461;
+const FREE_TAKE_VERSION: u32 = 462;
+mod timeline;
+pub(super) use timeline::Timeline;
+pub(crate) const ATTENTION_VERSION: u32 = 457;
 pub(crate) const START: usize = digits::BODY_BONES + 2 * digits::HAND_BONES;
 pub(crate) const COUNT: usize = 14;
 pub(crate) type Matrices = [Mat4; COUNT];
@@ -49,7 +54,8 @@ pub(super) fn source_bone(name: &str) -> Option<u8> {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FacialMotion {
     pub seed: u64,
-    /// Source duration of the free take or of one supported gesture cycle.
+    /// Source duration of a free or exercise take. Seated gestures store
+    /// their period here. Fast facial playback uses the full take length.
     pub seconds: f32,
     /// Permit speech articulation between pauses. All roles can blink and react.
     pub speaking: bool,
@@ -156,15 +162,35 @@ struct Blink {
     depth: f32,
 }
 
+/// Sample an ongoing performance without storing any out-of-take body keys.
+/// Keep the recording duration distinct from the padded event horizon.
+pub(super) fn pre_roll(seed: u64) -> f32 {
+    stream(seed, u64::from_le_bytes(*b"FaceLead")).random_range(2.5..6.5)
+}
+
 pub(crate) struct Track {
     seconds: f32,
+    lead: f32,
     blinks: Vec<Blink>,
     accents: Vec<Accent>,
 }
 
 impl Track {
     pub(crate) fn new(program: FacialMotion) -> Self {
-        let seconds = program.seconds;
+        Self::build(program, 0.)
+    }
+
+    fn ongoing(program: FacialMotion) -> Self {
+        Self::build(program, pre_roll(program.seed))
+    }
+
+    fn build(program: FacialMotion, lead: f32) -> Self {
+        // Allow the longest phrase to finish beyond the final exposure.
+        let seconds = if lead > 0. {
+            lead + program.seconds + 3.
+        } else {
+            program.seconds
+        };
         let mut r = stream(program.seed, u64::from_le_bytes(*b"Blinks01"));
         let mut blinks = Vec::new();
         let mut t = r.random_range(0.18..3.9);
@@ -229,13 +255,16 @@ impl Track {
                 };
         }
         Self {
-            seconds,
+            seconds: program.seconds,
+            lead,
             blinks,
             accents,
         }
     }
     pub(crate) fn at(&self, phase: f32) -> Action {
-        let t = phase * self.seconds;
+        self.at_seconds(self.lead + phase * self.seconds)
+    }
+    fn at_seconds(&self, t: f32) -> Action {
         let ease = |u: f32| {
             let u = u.clamp(0., 1.);
             u * u * (3. - 2. * u)
@@ -287,12 +316,26 @@ impl Track {
 #[derive(Clone)]
 pub(crate) struct Rig {
     pub eyes: [Vec3; 2],
+    /// Fitted head-local target in metres and the original optical chart.
+    pub optics: Option<(eyes::EyeOptics, Vec3)>,
+    /// Replay the room's expression and attention rules, including legacy takes.
+    pub generator_version: u32,
+    /// Duration of the fast take, independent of each station's cycle.
+    pub take_seconds: Option<f32>,
     pub jaw: Vec3,
     pub head: Quat,
     pub closure: [[f32; 2]; 2],
     pub scale: f32,
 }
 impl Rig {
+    pub(super) fn attention(&self) -> bool {
+        self.generator_version >= ATTENTION_VERSION
+    }
+
+    pub(super) fn ongoing_attention(&self) -> bool {
+        self.generator_version >= FREE_TAKE_VERSION && self.take_seconds.is_some()
+    }
+
     pub(crate) fn matrices(&self, a: Action, parent: Mat4) -> Matrices {
         let axis = self.head * Vec3::X;
         let rotate =
@@ -332,17 +375,78 @@ impl Rig {
 }
 
 impl FacialMotion {
-    pub(crate) fn animate(self, clip: &mut Clip, body: &HumanAssembly) {
+    pub(super) fn animate(self, clip: &mut Clip, body: &HumanAssembly, speaker: Option<Speaker>) {
         let Some(rig) = &body.facial_rig else { return };
         if !self.valid() {
             return;
         }
-        let track = Track::new(self);
+        let track = if rig.ongoing_attention() {
+            Track::ongoing(self)
+        } else {
+            Track::new(self)
+        };
+        if let Some(speaker) = speaker.filter(|_| rig.generator_version >= 458 && self.speaking) {
+            speaker.inflect(clip, &track, self.seed);
+        }
         let count = clip.0.len() - 1;
-        for (i, f) in clip.0[1..count].iter_mut().enumerate() {
-            let a = track.at((i + 1) as f32 / count as f32);
+        let edge = usize::from(track.lead == 0.);
+        for (i, f) in clip.0[edge..=count - edge].iter_mut().enumerate() {
+            let a = track.at((i + edge) as f32 / count as f32);
             if a != Action::default() {
                 f.face = Some(Box::new(rig.matrices(a, f.bones[4])));
+            }
+        }
+    }
+}
+
+/// A speaker can mark a phrase with a dip, upward beat or sideways
+/// inclination. Run on the recorded speech clock before skin admission, so
+/// facial matrices, hair, landmarks and swept clothing see the same fitted turn.
+pub(super) struct Speaker {
+    pub amplitude: f32,
+    pub neck: Vec3,
+}
+
+impl Speaker {
+    fn inflect(&self, clip: &mut Clip, track: &Track, seed: u64) {
+        let mut rng = stream(seed, u64::from_le_bytes(*b"TalkBeat"));
+        let last = clip.0.len() - 1;
+        let hz = last as f32 / track.seconds;
+        for phrase in &track.accents {
+            if phrase.duration < 0.46 || !rng.random_bool(0.81) {
+                continue;
+            }
+            // A phrase can contain several mouth shapes. Emphasize one part
+            // of the remark and leave the head free between accents.
+            let duration = phrase.duration.min(rng.random_range(0.58..1.12));
+            let start = phrase.start + rng.random_range(0.0..1.0) * (phrase.duration - duration)
+                - track.lead;
+            let side = rng.random_range(-1.0..1.0);
+            let angles = match rng.random_range(0..5) {
+                0 => Vec3::new(0.04 * side, rng.random_range(0.044..0.096), 0.025 * side),
+                1 => Vec3::new(0.095 * side, -0.033, 0.079 * side),
+                _ => Vec3::new(0.051 * side, rng.random_range(-0.132..-0.058), 0.036 * side),
+            } * self.amplitude;
+            let peak = rng.random_range(0.34..0.54);
+            // An in-flight phrase can include either endpoint. Preserve the
+            // original phase when only part of its head beat is in the clip.
+            let edge = usize::from(track.lead == 0.);
+            let from = ((start * hz).ceil() as usize).max(edge);
+            let to = (((start + duration) * hz).ceil() as usize).min(last + 1 - edge);
+            for (i, f) in clip.0.iter_mut().enumerate().take(to).skip(from) {
+                let u = ((i as f32 / hz - start) / duration).clamp(0., 1.);
+                let w = if u < peak {
+                    u / peak
+                } else {
+                    (1. - u) / (1. - peak)
+                };
+                let v = angles * (w * w * (3. - 2. * w));
+                let pivot = f.bones[4].transform_point3(self.neck);
+                let q = f.head * Quat::from_euler(EulerRot::YXZ, v.x, v.y, v.z);
+                let turn = pose::around(q * f.head.inverse(), pivot, pivot);
+                f.bones[4] = turn * f.bones[4];
+                f.joints[4] = turn.transform_point3(f.joints[4]);
+                f.head = q;
             }
         }
     }

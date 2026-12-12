@@ -202,6 +202,11 @@ pub fn prepare_architecture(scene: &mut IndoorManifest) {
     });
     e.step_installation = Some(steps);
     e.floor_patches.push(stage);
+    if e.tier_guard_spans().next().is_some() {
+        if let Some(guard) = &mut e.tier_guard {
+            guard.section.fit_balusters(scene.generator_version);
+        }
+    }
 }
 
 pub(super) fn teaching_platform(lo: Vec2, hi: Vec2) -> FloorPatch {

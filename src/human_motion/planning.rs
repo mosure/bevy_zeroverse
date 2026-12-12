@@ -91,6 +91,54 @@ fn room_obstacles(
     support: Option<usize>,
     ground_route: bool,
 ) -> Vec<(Vec3, Vec3)> {
+    let mut boxes = fixed_obstacles(scene, actor, support, ground_route);
+    add_people(&mut boxes, scene, actor);
+    boxes
+}
+
+fn add_people(boxes: &mut Vec<(Vec3, Vec3)>, scene: &IndoorManifest, actor: usize) {
+    boxes.extend(
+        scene
+            .humans
+            .iter()
+            .filter(|h| h.id != actor)
+            .map(|h| h.bounds()),
+    );
+}
+
+/// Scratch space for a single staging or route-selection pass. Only actors
+/// move during staging. Keep the original ordering, including fresh peer bounds
+/// after each reposition, and never cache across rooms or furniture changes.
+#[derive(Default)]
+pub(crate) struct WalkingObstacles {
+    boxes: Vec<(Vec3, Vec3)>,
+    fixed: usize,
+}
+
+impl WalkingObstacles {
+    fn for_actor(&mut self, scene: &IndoorManifest, actor: usize) -> &[(Vec3, Vec3)] {
+        // An already fitted activity has an actor-specific exclusion.
+        if self.fixed == 0
+            || scene
+                .supported_activities
+                .iter()
+                .any(|a| a.swept_bounds.is_some())
+        {
+            self.boxes = fixed_obstacles(scene, actor, None, true);
+            self.fixed = self.boxes.len();
+        }
+        self.boxes.truncate(self.fixed);
+        add_people(&mut self.boxes, scene, actor);
+        &self.boxes
+    }
+}
+
+fn fixed_obstacles(
+    scene: &IndoorManifest,
+    actor: usize,
+    support: Option<usize>,
+    ground_route: bool,
+) -> Vec<(Vec3, Vec3)> {
     let half = scene.room_size * 0.5;
     let mut boxes = scene.camera_obstacles();
     // ARDY routing currently assumes a single ground plane. Keep paths away
@@ -186,13 +234,6 @@ fn room_obstacles(
             .iter()
             .filter(|o| Some(o.id) != support)
             .flat_map(|o| o.obstacle_bounds()),
-    );
-    boxes.extend(
-        scene
-            .humans
-            .iter()
-            .filter(|h| h.id != actor)
-            .map(|h| h.bounds()),
     );
     boxes
 }
@@ -421,14 +462,16 @@ pub(crate) fn stage_people(
     attempts: usize,
 ) -> bool {
     let mut staged = false;
+    let columns = std::cell::OnceCell::new();
+    let mut obstacles = WalkingObstacles::default();
     for id in actors {
         let index = scene.humans.iter().position(|h| h.id == id).unwrap();
         let original = scene.humans[index].clone();
         let mut rng = stream(original.seed, 0x5354414745);
-        let boxes = room_obstacles(scene, id, None, true);
+        let boxes = obstacles.for_actor(scene, id);
         let radius = BODY_CLEARANCE.max(original.shoulder_width * 0.75);
         let space = super::navigation::WalkingSpace::new(
-            &boxes,
+            boxes,
             original.stature + 0.05,
             radius.max(travel::WALK_RADIUS),
         );
@@ -454,7 +497,7 @@ pub(crate) fn stage_people(
             };
             if p.y.abs() > 0.002
                 || scene.floor_height(p.xz()).abs() > 0.002
-                || !segment_clear(p, p, original.stature, radius + 0.12, &boxes)
+                || !segment_clear(p, p, original.stature, radius + 0.12, boxes)
             {
                 continue;
             }
@@ -465,7 +508,9 @@ pub(crate) fn stage_people(
                 yaw,
                 p.z > scene.room_size.z * 0.5,
             );
-            if !crate::scene::procedural_indoor::humans::placement_clear(scene, &candidate) {
+            if !crate::scene::procedural_indoor::humans::placement_clear_with_columns(
+                scene, &candidate, &columns,
+            ) {
                 continue;
             }
             let span = space.staging_reach(p, reach);
@@ -989,23 +1034,24 @@ pub(crate) fn procedural_route(
     scene: &IndoorManifest,
     person: &IndoorHuman,
     config: &HumanMotionConfig,
+    obstacles: &mut WalkingObstacles,
     rng: &mut impl Rng,
 ) -> Vec<crate::scene::procedural_indoor::humans::activity::fast::RouteKey> {
     use crate::scene::procedural_indoor::humans::activity::fast::RouteKey;
-    let boxes = room_obstacles(scene, person.id, None, true);
-    let travel = Travel::new(config, person, &boxes, rng);
+    let boxes = obstacles.for_actor(scene, person.id);
+    let travel = Travel::new(config, person, boxes, rng);
     let height = person.stature + 0.05;
     if !segment_clear(
         person.position,
         person.position,
         height,
         travel::WALK_RADIUS,
-        &boxes,
+        boxes,
     ) {
         return vec![];
     }
     for attempt in 0..6 {
-        let Some((mut path, length)) = travel.fast_path(person, &boxes, attempt, rng) else {
+        let Some((mut path, length)) = travel.fast_path(person, boxes, attempt, rng) else {
             continue;
         };
         if path.windows(2).any(|w| {
@@ -1239,6 +1285,24 @@ mod tests {
         assert!(!paths_conflict(&a, &[wp(0, 0.0, -4.0), wp(100, 0.0, 0.0)]));
         assert!(paths_conflict(&a, &[wp(101, -2.0, 0.0), wp(200, 2.0, 0.0)]));
     }
+    #[test]
+    fn shared_walking_obstacles_track_repositioned_peers_in_original_order() {
+        use crate::scene::procedural_indoor::layout::IndoorLayout;
+        let mut scene =
+            IndoorManifest::generate_with_humans(94300, IndoorLayout::Cafeteria, 0.65, 0, 1.)
+                .unwrap();
+        assert!(scene.humans.len() >= 2);
+        let mut cache = WalkingObstacles::default();
+        for index in [0, 1, 0] {
+            let id = scene.humans[index].id;
+            assert_eq!(
+                cache.for_actor(&scene, id),
+                room_obstacles(&scene, id, None, true)
+            );
+            scene.humans[index].position.x += 0.43;
+        }
+    }
+
     #[test]
     fn selected_fraction_is_a_quota_and_staging_preserves_identity_and_clearance() {
         use crate::scene::procedural_indoor::layout::IndoorLayout;

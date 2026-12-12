@@ -102,10 +102,31 @@ impl SurfaceProgram {
 
     /// Metric sizes keep task objects recognizable across all support dimensions.
     pub fn item(&self, support: &IndoorObject, rng: &mut impl Rng) -> (ObjectKind, Vec3) {
+        self.weighted_item(self.task_weights, support, rng)
+    }
+
+    /// Local activity dominates, but some belongings come from other tasks.
+    /// Only the six weights change between clusters on the same support.
+    pub(crate) fn clustered_item(
+        &self,
+        task: usize,
+        support: &IndoorObject,
+        rng: &mut impl Rng,
+    ) -> (ObjectKind, Vec3) {
+        let mut weights = self.task_weights.map(|w| w * 0.35);
+        weights[task] += 0.65;
+        self.weighted_item(weights, support, rng)
+    }
+
+    fn weighted_item(
+        &self,
+        weights: [f32; TASKS.len()],
+        support: &IndoorObject,
+        rng: &mut impl Rng,
+    ) -> (ObjectKind, Vec3) {
         use ObjectKind::*;
         let mut t = rng.random_range(0.0..1.0);
-        let task = self
-            .task_weights
+        let task = weights
             .iter()
             .position(|&w| {
                 t -= w;

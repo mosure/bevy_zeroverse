@@ -172,8 +172,13 @@ pub(crate) fn build_for_scene(scene: &super::IndoorManifest, h: &IndoorHuman) ->
                             .is_some_and(|g| g.finger_expression.is_some())
                             || (scene.generator_version >= 399
                                 && a.action == super::activity::fast::Action::Walk
-                                && m.clearance_fallbacks
-                                    .contains(&super::activity::fast::Action::Converse))
+                                && m.clearance_fallbacks.iter().any(|action| {
+                                    matches!(
+                                        action,
+                                        super::activity::fast::Action::Converse
+                                            | super::activity::fast::Action::Reach
+                                    )
+                                }))
                     })
             });
         let face = scene
@@ -186,7 +191,18 @@ pub(crate) fn build_for_scene(scene: &super::IndoorManifest, h: &IndoorHuman) ->
                     .any(|a| a.actor_id == h.id && a.facial_motion.is_some())
             });
         let rig = ActivityRig::new(fingers, face);
-        build_impl(h, reference(), false, Some(rig)).0
+        let mut body = build_impl(h, reference(), false, Some(rig)).0;
+        if let Some(rig) = body.facial_rig.as_mut() {
+            rig.generator_version = scene.generator_version;
+            if scene.generator_version >= super::activity::facial::TAKE_VERSION {
+                rig.take_seconds = scene.fast_human_motion.as_ref().and_then(|take| {
+                    let seconds = take.frames.checked_sub(1)? as f32 / crate::human_motion::POSE_HZ;
+                    (seconds > 0. && take.frames <= crate::human_motion::MAX_CLIP_FRAMES)
+                        .then_some(seconds)
+                });
+            }
+        }
+        body
     } else {
         build(h)
     }
@@ -647,6 +663,9 @@ fn build_impl(
             let closure = eyelids::blink_angles(&posed, eyes, head_rotation);
             Box::new(super::activity::facial::Rig {
                 eyes,
+                take_seconds: None,
+                generator_version: bevy_zeroverse_capture::GENERATOR_VERSION,
+                optics: gaze.map(|(optics, (target, _))| (optics, target)),
                 closure,
                 head: head_rotation,
                 jaw: fitted(head("jaw")),

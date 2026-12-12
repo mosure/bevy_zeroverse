@@ -316,8 +316,13 @@ impl PreparedIndoor {
                     .fast_clip
                     .take()
                     .ok_or("procedural take lost its admitted poses")?;
-                let actor = humans::activity::runtime::Participant::from_clip(None, body, clip)
-                    .ok_or("procedural take lost its skin bindings")?;
+                let actor = humans::activity::runtime::Participant::from_clip(
+                    take.facial_motion,
+                    None,
+                    body,
+                    clip,
+                )
+                .ok_or("procedural take lost its skin bindings")?;
                 moving_humans.push(take.actor_id);
                 participants.insert(take.actor_id, actor);
             }

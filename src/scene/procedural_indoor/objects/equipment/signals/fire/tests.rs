@@ -224,3 +224,78 @@ fn paired_detector_products_replay_independently_of_instance_id_and_yaw() {
         );
     }
 }
+
+#[test]
+fn grille_slots_have_open_mouths_dark_backs_and_solid_webs() {
+    use crate::scene::procedural_indoor::objects::{audit, build_object};
+    let mut counts = std::collections::BTreeSet::new();
+    for seed in 0..96 {
+        let mut o = audit::fixture(ObjectKind::FireAlarm, seed);
+        o.variant = (seed % 2) as u32;
+        let p = program(&o);
+        let s = o.size * p.body_fraction;
+        let front = -0.5 * o.size.z + 0.8 * s.z;
+        let a = build_object(&o);
+        let shell = &a.parts[&(Surface::Plastic, format!("fire_alarm#finish{}", p.finish))];
+        let lining = &a.parts[&(Surface::Ink, "fire_alarm".to_string())];
+        // Recover the actual dark rectangles. Lettering can share the ink batch.
+        let mut probes = Vec::new();
+        for ids in lining.indices.as_chunks::<3>().0 {
+            let tri = ids.map(|i| Vec3::from(lining.positions[i as usize]));
+            if tri.iter().all(|p| p.z < front - 0.001) {
+                let target = (tri[0] + tri[1] + tri[2]) / 3.;
+                let origin = target.xy().extend(o.size.z);
+                let d = first_hit(lining, origin, Vec3::NEG_Z).unwrap();
+                assert!((origin.z - d - target.z).abs() < 1e-5);
+                assert!(first_hit(shell, origin, Vec3::NEG_Z).is_none_or(|t| t > d));
+                probes.push(target);
+            }
+        }
+        assert!(probes.len() == 2 * p.slots || probes.len() == 4 * p.slots);
+        counts.insert((o.variant, probes.len()));
+        // The first two cutouts in a bank must be separated by actual casing.
+        let between = probes[..4].iter().copied().sum::<Vec3>() * 0.25;
+        let origin = between.xy().extend(o.size.z);
+        let web = first_hit(shell, origin, Vec3::NEG_Z).unwrap();
+        assert!((origin.z - web - front).abs() < 1e-5, "{seed}");
+    }
+    assert!(counts.len() >= 16);
+}
+
+#[test]
+fn guard_returns_embed_in_the_measured_case_on_both_sides() {
+    use crate::scene::procedural_indoor::objects::{audit, build_object};
+    for seed in 0..96 {
+        let mut o = audit::fixture(ObjectKind::FirePullStation, seed);
+        o.variant = FITTED_STATION | 3;
+        o.size = [
+            o.size,
+            Vec3::new(0.078, 0.083, 0.067),
+            Vec3::new(0.116, 0.11, 0.032),
+        ][seed as usize % 3];
+        let a = build_object(&o);
+        let shell = &a.parts[&(
+            Surface::Plastic,
+            format!("fire_pull_station#finish{}", program(&o).finish),
+        )];
+        let metal = a
+            .parts
+            .iter()
+            .find(|((m, _), _)| *m == Surface::Metal)
+            .unwrap()
+            .1;
+        let front = o.size.z * 0.26;
+        let mut ends = [0; 2];
+        for &v in &metal.positions {
+            let p = Vec3::from(v);
+            if p.z < front {
+                ends[usize::from(p.x > 0.)] += 1;
+                let hit = first_hit(shell, p, Vec3::Z).unwrap();
+                assert!((p.z + hit - front).abs() < 1e-5, "unseated return {seed}");
+            }
+        }
+        assert!(ends.iter().all(|&n| n >= 8), "missing guard return {seed}");
+        let (lo, hi) = a.bounds();
+        assert!(lo.z >= -o.size.z * 0.5 - 1e-6 && hi.z <= o.size.z * 0.5 + 1e-6);
+    }
+}

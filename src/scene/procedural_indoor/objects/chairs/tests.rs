@@ -2,31 +2,7 @@ use super::super::audit;
 use super::*;
 use std::collections::BTreeSet;
 
-/// Vertical intersections with the actual triangles in a set of material batches.
-pub(super) fn vertical_intersections<'a>(
-    geometry: impl IntoIterator<Item = &'a Geometry>,
-    xz: Vec2,
-) -> Vec<f32> {
-    let mut hits = Vec::new();
-    for g in geometry {
-        for tri in g.indices.as_chunks::<3>().0 {
-            let [a, b, c] =
-                [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(g.positions[i as usize]));
-            let (e, f, q) = (b.xz() - a.xz(), c.xz() - a.xz(), xz - a.xz());
-            let det = e.perp_dot(f);
-            if det.abs() < 1e-11 {
-                continue;
-            }
-            let (u, v) = (q.perp_dot(f) / det, e.perp_dot(q) / det);
-            if u >= -1e-5 && v >= -1e-5 && u + v <= 1.00001 {
-                hits.push(a.y + u * (b.y - a.y) + v * (c.y - a.y));
-            }
-        }
-    }
-    hits.sort_by(f32::total_cmp);
-    hits.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
-    hits
-}
+pub(super) use super::super::metalwork::vertical_intersections;
 
 #[test]
 fn compact_upholstered_shells_keep_the_rear_skin_outside_the_lumbar_bend() {

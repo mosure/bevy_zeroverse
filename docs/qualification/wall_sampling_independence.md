@@ -45,6 +45,219 @@ physical relationships are retained. In archived rectangular manifests, the
 three exterior attachment walls remain distinct from the internal +Z partition;
 current polygonal envelopes use their actual wall set.
 
+## Wall power from generator 450
+
+The earlier sampler gave a short return the same chance as a long wall and
+could select the same worktop many times. Low outlets now follow the usable
+perimeter after corner allowances and low openings. Each room samples a
+spacing, a starting offset and a range of local deviations. Tall skirting can
+lift the whole run. Plates still use the local floor and the room's socket
+standard, with variable case sizes, finishes and gang counts.
+
+Worktop service uses a separate random stream. The width and orientation of
+each support determine the available stations. A working surface or powered
+equipment increases the chance of service. Up to four locations compete for
+one plate within a station. Only admitted plates consume clearance. The room
+budget remains 32 plates including switches. Existing route checks still
+require a free plug position, compatible ports and a clear cable path.
+
+The comparison used seeds 450000–450319 at density 0.65 and human density
+0.2. The first 192 used Mixed. The rest cycled through OpenOffice, Conference,
+Kitchen, Kitchenette, Cafe, LectureHall, Hallway and Coworking. Short segments
+under 1.6 m accounted for 9.8% of total exterior wall length before allowances.
+
+| Across 320 rooms | Generator 449 | Generator 450 |
+| --- | ---: | ---: |
+| Plates on short segments, share of all wall outlets | 31.8% | 8.0% |
+| Rooms with three or more outlet plates in a metre on one wall | 110 | 0 |
+| Median wall outlet plates per room | 8 | 8 |
+| Rooms with outlets above 0.70 m | 62 | 55 |
+| Rooms with no wall outlets | 19 | 8 |
+| Rooms with at least one routed wall connection | 79 | 92 |
+| Cables reaching a wall outlet | 125 | 186 |
+
+The spacing count projects onto the wall axis across all elevations. For
+ongoing checks, the metrics export records `wall_outlet_plates` and
+`wall_power_connections` per room, including zeros. The separate
+`wall_outlet_nearest_horizontal_m` distribution measures distances between
+plate centres in plan, including around corners. Singleton rooms have no
+nearest pair. These measures describe placement and connectivity. They do
+not estimate reconstruction accuracy.
+
+The sensitivity check repeated generation three times per seed with each
+version, using a local development build. Mean process CPU time per call
+changed from 40.78 to 39.32 ms. The pooled 95th percentile rose from 127.56
+to 133.89 ms. The 308 rooms without camera admission were nearly unchanged
+at 77.83 and 78.07 ms respectively. Twelve rooms included a rig. This small
+mixed panel does not establish a capture throughput improvement.
+
+Run the ignored native test `installed_socket_pixels_match_the_archived_mesh_from_both_sides`
+to compare camera depth and semantics against the fitted triangles. The
+software Vulkan run matched all 5,140 sampled hits within 1 mm across six
+views, including the raised plate in kitchen 450218.
+
+## Wall speakers and alarms from generator 451
+
+The previous sampler gave each wall edge equal weight, including small
+returns around recesses. It requested one alarm per room and placed up to
+three copies of a speaker independently. In the same 320-room panel as the
+power check, 312 rooms ran the wall pass. Edges under 2 m occupied 13.4% of
+their perimeter before subtracting openings, yet carried over half the alarms.
+
+Power plates, speakers and alarms now share wall frames and a sampler for
+usable lengths between openings. Each installation still checks the local
+floor, ceiling, backing, furniture and other fixtures. The alarm and speaker
+streams independently sample demand using the floor area, including any
+mezzanine. Product size ranges are unchanged. A pair can flank an existing
+wall screen or share another clear wall. Both cabinets must fit for a pair
+to be accepted. Distributed cabinets can have different mounting heights.
+The paired trials come out of the original 16 attempts per unit.
+
+| Realized placement in the 312 rooms | Generator 450 | Generator 451 |
+| --- | ---: | ---: |
+| Rooms with zero / one / two wall alarms | 0 / 312 / 0 | 55 / 180 / 77 |
+| Alarms on edges under 2 m | 163 / 312 | 64 / 334 |
+| Wall speakers on edges under 2 m | 190 / 435 | 52 / 353 |
+| Rooms with at least one wall speaker | 226 | 229 |
+| Rooms with multiple wall speakers | 135 | 93 |
+| Of those, nearest pair under 1.5 m in plan | 42 | 0 |
+| Of those, mounting heights spanning over 20 cm | 34 | 25 |
+| Rooms with multiple horizontal speaker bars | 52 | 10 |
+
+Supported desktop speakers are excluded. The metrics export includes zeros
+for `wall_speakers` and `wall_alarms`. Their per-unit nearest distances
+(`wall_speaker_nearest_horizontal_m` and `wall_alarm_nearest_horizontal_m`)
+require at least two units of the same kind. Sign, pull station and detector
+placements matched the control throughout the panel. Placement uses the
+sampled architecture and does not certify the adequacy of a real installation.
+
+All 320 layouts passed. The full geometry check covered every 31st room
+and all 12 rooms with rigs, 23 rooms in total. Rebuilding the 320 archived
+generator-450 manifests reproduced the material groups, indices, positions,
+normals and UVs of all 1,816 checked objects, including desktop speakers.
+Live capture requires the current generator and `capture-v492`. Other
+objects can occupy different sites after collision checks, so caches must
+distinguish these versions.
+
+On generator 451 all 12 rigs reproduced the saved manifests. Generating each
+seed without cameras preserved the entire non-camera scene. Across versions,
+hallway 450053 changed an occupant and its four-camera rig. Its six pairs
+retained at least 45% overlap in both directions at the sampled checkpoints.
+This is the placement estimator. It does not measure a pixel mask.
+
+The ignored native test `installed_pair_pixels_match_their_individual_mounted_meshes`
+uses conference room 450281. A software Vulkan run captured the projection
+wall, an oblique speaker close-up and the alarm on the opposite side. At 1,655
+interior semantic samples with triangle hits, all depths matched within 1 mm.
+
+Three alternating-order runs per version measured process CPU time for the
+same 320 seeds in development builds. The median changed from 15.84 to
+15.90 ms, the mean from 42.08 to 43.67 ms and the 95th percentile from
+145.37 to 140.04 ms. The 308 rooms without camera admission averaged 27.39
+and 27.61 ms. The 12 rigged rooms averaged 419 and 456 ms. In hallway
+450053, peer proposals increased from 838 to 2,598 and median generation
+time rose from 239 to 542 ms. The other 11 rigs retained their reference
+and peer proposal counts. No camera acceptance threshold changed.
+
+Wall speaker and alarm geometry together fell from 1,041,202 to 942,950
+triangles across the panel. On the first 32 seeds, all object meshes together
+fell by only 0.21%. These results do not establish a capture speedup.
+
+## Wall alarms and manual stations from generator 456
+
+The grille used to consist of raised dark strips. Guarded stations had separate
+bars suspended in front of the case, and some tall lenses extended
+into the legend. The new case has a pierced front with recessed linings.
+Grilles can have horizontal, vertical, split or oval fields. The fluted
+lens, legend and openings have separate footprints. A bell uses a stepped
+rim and hub. Stations have either a supported lever or an inset marked panel.
+The wire guard bends back into the casing on both sides. The fit includes
+the tube radius on shallow stock.
+
+A separate product stream samples the face from the existing device seed.
+Matched installations can still share a product. The size, finish, rear
+datum, actuator height and placement envelopes follow the existing sampler.
+The artwork uses two cached vector stamps. No texture, material group or
+light was added in the measured cohort. The current object audit exposes the
+sampled design under `face`. Rebuilding older manifests selects the previous
+mesh path. Use `capture-v497` for new exposures.
+
+The [416-room desk panel](procedural_shortcut_audit.md#desk-and-table-stock-generators-451-and-452)
+includes 440 wall alarms and 368 manual stations. The 164 panel stations yielded 95 arrow marks and
+69 bars, and 77 of 204 lever stations had paired fasteners. The grille-bearing products
+include 71 horizontal, 52 vertical, 56 split and 57 oval fields. The
+`grille_slots_have_open_mouths_dark_backs_and_solid_webs` test probes the
+openings and the solid material between them. In
+`guard_returns_embed_in_the_measured_case_on_both_sides` both ends must
+enter the measured case and the entire guard must remain inside the
+placement reserve, including on 116 mm wide by 32 mm deep stock.
+
+Two ignored native tests exercised the actual RGB, semantic and linear
+depth paths under software Vulkan. In room 450034,
+`mounted_alarm_and_guarded_station` matched 1,461 station and 935 alarm
+samples with interior semantic labels and projected triangle hits.
+Both 95th-percentile errors were under 0.001 mm. The conference-room check
+`installed_pair_pixels_match_their_individual_mounted_meshes` included
+586 samples on the split grille product in room 450281. Its maximum depth
+error was under 0.006 mm. These are depth comparisons on interior samples,
+with no claim about subpixel boundaries.
+
+### Separating product shape from installation size
+
+For each of the eight styles, take `objects::audit::fixture` seeds 0–63
+and set the style explicitly. Set `FITTED_STATION` for stations. Divide
+the fixed dimensions by `body_fraction` before assembly, then register the
+mesh to those fixed dimensions using its center height and rear datum.
+Both versions use 50 mm depth, 125 × 155 mm alarm cases, 125 × 125 mm bell
+reserves, 100 × 135 mm lever cases and 95 × 95 mm panel cases.
+
+The table compares all 2,016 pairs within each style on the front 24 × 24
+depth grid of `objects::audit::descriptor`. Distances are the mean absolute
+normalized depth difference on the union of occupied cells. A silhouette
+mismatch costs one for that cell. The last two columns count pairs below
+0.005. In particular, a change in bell radius affects the silhouette even
+with the same reserve. These scores measure visible geometry in one
+direction. They cannot predict reconstruction accuracy.
+
+| Style | Median 455 | Median 456 | Near pairs 455 | Near pairs 456 |
+| --- | ---: | ---: | ---: | ---: |
+| Grille | 0.0113 | 0.0300 | 548 | 1 |
+| Grille with lens | 0.0149 | 0.0287 | 187 | 1 |
+| Lens | 0.0169 | 0.0225 | 187 | 9 |
+| Bell | <0.0001 | 0.1640 | 2,016 | 7 |
+| Lever | 0.0141 | 0.0465 | 125 | 0 |
+| Lever with hinge | 0.0172 | 0.0489 | 59 | 0 |
+| Panel | 0.0055 | 0.0222 | 805 | 8 |
+| Guarded panel | 0.0055 | 0.0283 | 805 | 2 |
+
+### Replay and construction cost
+
+All 416 layouts passed validation. Every regenerated manifest matched
+generator 455 except for the generator version, including 44 cameras in
+12 rigs. The 26 full geometry checks included every rig and every 31st
+room starting at index zero. Of the 416 main rooms, 397 contained an
+updated product. Comparing the
+indices, positions, normals, UVs and material keys for 33,189 object
+assemblies found changes only for the 808 alarms and manual stations.
+The 483 ceiling detectors and 407 exit signs matched the baseline. Replaying
+generator 455 through the versioned path matched all 1,698 fixture hashes
+from the prior build.
+
+| Mesh construction | Generator 455 | Generator 456 |
+| --- | ---: | ---: |
+| Wall alarm triangles | 662,946 | 185,205 |
+| Manual station triangles | 403,716 | 155,200 |
+| All main-room object triangles | 63,634,620 | 62,908,363 |
+| CPU time for all 808 devices | 515.8 ms | 118.6 ms |
+| CPU time for all objects in the first 48 main rooms | 1,540.6 ms | 1,508.7 ms |
+
+Timings are median process CPU time for building assemblies from the same
+loaded manifests, alternating version order and dropping one warmup pair.
+The comparison uses ten device pairs and six whole-object-set pairs on one
+CPU, with the core crate at development optimization level zero. Other
+workstation activity can affect these times. No hardware GPU capture,
+end-to-end generation or trainer speedup was measured.
+
 ## Evidence and reproduction
 
 The local matched audit uses the frozen source at

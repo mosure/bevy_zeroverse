@@ -866,6 +866,22 @@ fn export_inner(
         }
         for plant in scene.objects.iter().filter(|o| o.kind == ObjectKind::Plant) {
             let p = super::plants::Growth::sample(plant.seed);
+            if scene.generator_version >= super::plants::CANOPY_VERSION {
+                use super::plants::upright::{Bamboo, Sword};
+                match plant.variant % super::plants::SPECIES {
+                    2 => {
+                        let habit = Sword::sample(plant.seed, &p);
+                        numeric.push("plant_snake_plant_crowns", habit.crowns as f64)?;
+                        numeric.push("plant_snake_plant_blades", habit.blades as f64)?;
+                    }
+                    10 => {
+                        let habit = Bamboo::sample(plant.seed, &p);
+                        numeric.push("plant_bamboo_culms", habit.culms as f64)?;
+                        numeric.push("plant_bamboo_nominal_nodes_per_culm", habit.nodes as f64)?;
+                    }
+                    _ => {}
+                }
+            }
             if scene.generator_version >= super::plants::pinnate::INTRODUCED {
                 if let Some(habit) = super::plants::pinnate::Habit::sample(plant, &p) {
                     let prefix = super::plants::species_name(plant.variant);
@@ -1084,6 +1100,7 @@ fn export_inner(
                 plane
             })
             .collect();
+        regularity::record_tabletops(&scene, &support_planes, &mut numeric)?;
         for object in &scene.objects {
             content::record_object(&scene, object, &mut report.categories, &mut numeric)?;
             if !object.neighbor && object.kind.is_surface() {
@@ -1442,6 +1459,15 @@ fn export_inner(
                     numeric.push(key, value as f64)?;
                 }
                 if let Some(desk) = &p.workstation {
+                    if let Some(fit) = desk.installation(object, scene.generator_version) {
+                        numeric.push("desk_column_depth_m", fit.column_depth_m.into())?;
+                        numeric.push("desk_column_stages", fit.stages.into())?;
+                        numeric.push("desk_glide_height_m", fit.glide_height_m.into())?;
+                        numeric.push("desk_foot_height_m", fit.foot_height_m.into())?;
+                        if fit.panel_gap_m > 0. {
+                            numeric.push("desk_panel_gap_m", fit.panel_gap_m.into())?;
+                        }
+                    }
                     numeric.push("desk_column_width_m", desk.post_width_m as f64)?;
                     numeric.push(
                         "desk_foot_length_m",
@@ -1648,6 +1674,9 @@ fn export_inner(
                     continue;
                 }
                 let p = super::objects::chairs::parameters_at(object, scene.generator_version);
+                if let Some(stock) = p.underframe(object, scene.generator_version) {
+                    content::record_underframe(stock, &mut numeric, &mut report.categories)?;
+                }
                 if let Some(stock) = p.swivel_pedestal(object, scene.generator_version) {
                     content::record_swivel(&stock, &mut numeric, &mut report.categories)?;
                 }

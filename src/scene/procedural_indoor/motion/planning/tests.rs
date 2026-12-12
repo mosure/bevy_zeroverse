@@ -611,3 +611,55 @@ fn track_coverings_can_use_their_own_head_but_still_collide_with_other_hardware(
         }
     }
 }
+
+#[test]
+fn full_room_collision_mesh_preserves_face_order_and_object_transforms() {
+    use super::super::super::{layout::ObjectKind, objects::audit};
+    let (mut scene, mut g) = empty();
+    for i in 0..64 {
+        g.architecture.append_assembly(block(
+            Vec3::new(i as f32 - 17., -0.2, 1.3),
+            Vec3::splat(0.4),
+        ));
+    }
+    for id in 0..4 {
+        let mut obj = audit::fixture(ObjectKind::Chair, id as u64);
+        obj.id = id;
+        obj.position = Vec3::new(id as f32 * 1.3, 0.05, 2.1);
+        obj.yaw = id as f32 * 0.72 + 0.14;
+        scene.objects.push(obj);
+        g.objects
+            .push(block(Vec3::new(0., 0.35, -0.1), Vec3::new(0.6, 0.1, 0.4)));
+    }
+    let tree = Tree::new(&scene, &g);
+    let mut iter = tree.triangles.iter();
+    for (part, (owner, tf, a)) in std::iter::once((None, Transform::IDENTITY, &g.architecture))
+        .chain(
+            scene
+                .objects
+                .iter()
+                .zip(&g.objects)
+                .map(|(o, a)| (Some(o.id), o.transform(), a)),
+        )
+        .enumerate()
+    {
+        assert_eq!(tree.parts[part].owner, owner);
+        for data in a.parts.values() {
+            for &face in data.indices.as_chunks::<3>().0 {
+                let expected = Triangle::new(
+                    face.map(|i| tf.transform_point(data.positions[i as usize].into())),
+                    part,
+                );
+                let actual = iter.next().unwrap();
+                assert_eq!(actual.p, expected.p);
+                assert_eq!(actual.part, part);
+                assert_eq!(actual.bounds, expected.bounds);
+                assert_eq!(actual.centroid_sum, expected.centroid_sum);
+            }
+        }
+    }
+    assert!(iter.next().is_none());
+    assert_eq!(tree.triangles.len(), tree.triangles.capacity());
+    let local = Tree::with_region(&scene, &g, Some((Vec3::splat(1000.), Vec3::splat(1001.))));
+    assert_eq!(local.triangles.capacity(), 0);
+}

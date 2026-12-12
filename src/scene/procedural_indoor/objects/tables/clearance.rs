@@ -151,6 +151,12 @@ impl StructureSink for Clearance {
 }
 impl PartSink for Clearance {
     fn cuboid(&mut self, size: Vec3, _: f32, tf: Transform) {
+        if tf.rotation == Quat::IDENTITY && tf.scale == Vec3::ONE {
+            let half = size * 0.5;
+            self.solids
+                .push(Solid::Box(tf.translation - half, tf.translation + half));
+            return;
+        }
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
         for x in [-0.5, 0.5] {

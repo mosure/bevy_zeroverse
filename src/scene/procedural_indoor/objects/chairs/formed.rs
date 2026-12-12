@@ -5,13 +5,14 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
+pub(super) const SIDE_STATION: f32 = 0.43;
 const SIDE_CARRIER_Y: f32 = 0.427;
 const SIDE_CARRIER_HEIGHT: f32 = 0.024;
 const CROSSBAR_Y: f32 = 0.423;
 const CROSSBAR_HEIGHT: f32 = 0.018;
 
 pub(super) fn carrier_underside(style: u8) -> f32 {
-    if style == 5 {
+    if matches!(style, 4 | 5) {
         SIDE_CARRIER_Y - SIDE_CARRIER_HEIGHT * 0.5
     } else {
         CROSSBAR_Y - CROSSBAR_HEIGHT * 0.5
@@ -23,7 +24,7 @@ pub(super) fn carrier_underside(style: u8) -> f32 {
 pub(super) fn back_stays(g: &mut Geometry, width: f32, depth: f32, lift: f32, sockets: [Vec3; 2]) {
     let rear = depth * 0.5 + 0.030;
     for (side, socket) in [-1., 1.].into_iter().zip(sockets) {
-        let x = side * width * 0.43;
+        let x = side * width * SIDE_STATION;
         let elbow = Vec3::new(x, 0.538 + lift, rear);
         let to_socket = socket - elbow;
         // Trim each tangent by the same length before rounding the upper
@@ -177,7 +178,7 @@ impl FormedSeat {
                 a.box_part(
                     p.frame_surface,
                     "chair",
-                    Vec3::new(side * width * 0.43, SIDE_CARRIER_Y + lift, 0.),
+                    Vec3::new(side * width * SIDE_STATION, SIDE_CARRIER_Y + lift, 0.),
                     Vec3::new(0.029, SIDE_CARRIER_HEIGHT, length),
                     0.0025,
                 );

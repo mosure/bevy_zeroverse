@@ -479,15 +479,32 @@ fn dressed_torso_and_shoulders_follow_the_fitted_pose() {
             t.sample_floor_motion(93000, &h, 160);
             t.sample_gestures(93000, &h, 160, 399);
             let clip = t.clip(160, &h, &body);
+            if matches!(action, Action::Stretch | Action::Sway) {
+                let skin = body.activity_skin.as_ref().unwrap();
+                let active = clip.moving_bones();
+                for (surface, ids) in &skin.parts {
+                    if matches!(
+                        surface,
+                        HumanSurface::Sole | HumanSurface::Shoes | HumanSurface::ShoeDetail
+                    ) {
+                        assert!(ids.iter().all(|&id| skin.palette[id as usize]
+                            .first_moving_bone(&active)
+                            .is_none()));
+                    }
+                }
+            }
             for f in clip.0.iter().step_by(4) {
                 for (w, e) in worst.iter_mut().zip(probes.errors(&body, f)) {
                     *w = w.max(e);
                 }
                 samples += 1;
             }
-            // A thigh can cross the shirt between stride samples on the way
-            // down or back up. Check every frame of both lowering actions.
-            let contact_stride = if matches!(action, Action::Bend | Action::FloorReach) {
+            // A thigh or returning forearm can cross the shirt between
+            // stride samples. Check both lowering and overhead work densely.
+            let contact_stride = if matches!(
+                action,
+                Action::Bend | Action::FloorReach | Action::Stretch | Action::Sway
+            ) {
                 1
             } else {
                 9
@@ -756,4 +773,243 @@ fn seated_gestures_do_not_deepen_forearm_or_face_contact_with_the_dressed_chest(
     }
     eprintln!("SEATED_SURFACE sampled_keys={keys} deepest_face_forearm_m={peak:?} increase_over_rest_m={added:?}");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn speech_marks_preserve_the_fitted_neck_hands_supports_and_legacy_clock() {
+    use crate::scene::procedural_indoor::humans::body;
+    let mut marked = 0;
+    let mut max_turn = 0_f32;
+    let mut extra_depth = 0_f32;
+    let mut contact_keys = 0;
+    let mut room =
+        IndoorManifest::generate_with_humans(543, IndoorLayout::Coworking, 0.52, 0, 0.).unwrap();
+    for seed in [13, 34, 74, 115] {
+        let h = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingConversation,
+            None,
+            false,
+        );
+        let mut sample = take(Action::Converse);
+        sample.sample_gestures(0, &h, 160, 458);
+        sample.facial_motion = FacialMotion::sample(&h, &room, 7.95, true);
+        room.humans = vec![h.clone()];
+        room.fast_human_motion = Some(FastHumanMotion {
+            frames: 160,
+            strict: false,
+            selected: vec![h.id],
+            clearance_fallbacks: vec![],
+            actors: vec![sample],
+        });
+        let mut body = body::build_for_scene(&room, &h);
+        let ribs = contact::RibCage::fitted(&body);
+        let pivot =
+            skeleton::speech_pivot(body.local_joints[4], body.local_head_rotation, h.stature);
+        for key in 0..8 {
+            let mut t = take(Action::Converse);
+            t.sample_gestures(key, &h, 160, 458);
+            t.facial_motion = Some(FacialMotion {
+                seed: seed + key,
+                seconds: 7.95,
+                speaking: true,
+                articulated: true,
+            });
+            body.facial_rig.as_mut().unwrap().generator_version = 457;
+            let old = t.clip(160, &h, &body);
+            body.facial_rig.as_mut().unwrap().generator_version = 458;
+            let new = t.clip(160, &h, &body);
+            let replay = t.clip(160, &h, &body);
+            let mut peak = 0_f32;
+            for (index, (a, b)) in old.0.iter().zip(&new.0).enumerate() {
+                assert_eq!(b.head, replay.0[index].head);
+                assert_eq!(b.face, replay.0[index].face);
+                assert_eq!(&a.joints[..4], &b.joints[..4]);
+                assert_eq!(&a.joints[5..], &b.joints[5..]);
+                assert_eq!(a.fingers, b.fingers);
+                assert!(b.head.is_normalized());
+                assert!(
+                    a.bones[4]
+                        .transform_point3(pivot)
+                        .distance(b.bones[4].transform_point3(pivot))
+                        < 0.00001
+                );
+                assert!(
+                    b.bones[4]
+                        .transform_point3(body.local_joints[4])
+                        .distance(b.joints[4])
+                        < 0.00001
+                );
+                if index == 0 || index == 159 || b.face.is_none() {
+                    assert_eq!(a.head, b.head);
+                }
+                let angle = a.head.angle_between(b.head);
+                if angle > 0.02 && index % 6 == 0 {
+                    let before = ribs.depth(&body, a);
+                    let after = ribs.depth(&body, b);
+                    extra_depth = extra_depth.max(after[0] - before[0]);
+                    contact_keys += 1;
+                }
+                peak = peak.max(angle);
+            }
+            marked += usize::from(peak > 0.025);
+            max_turn = max_turn.max(peak);
+        }
+    }
+    eprintln!(
+        "SPEECH marked={marked}/32 peak_deg={:.2}",
+        max_turn.to_degrees()
+    );
+    eprintln!("SPEECH_CONTACT sampled={contact_keys} extra_depth_m={extra_depth}");
+    assert!(contact_keys > 50 && extra_depth < 0.003);
+    assert!(marked >= 26 && max_turn < 0.16);
+}
+
+#[test]
+fn waiting_gestures_follow_the_hand_and_preserve_the_dressed_body() {
+    let room = IndoorManifest::generate_with_humans(94301, IndoorLayout::Cafeteria, 0.65, 0, 0.85)
+        .unwrap();
+    let mut peak = [0_f32; 4];
+    let mut sides = [0; 2];
+    let mut keys = 0;
+    for seed in [5, 22, 81, 106, 241, 422, 773, 1950] {
+        let h = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingWalking,
+            None,
+            false,
+        );
+        let body = crate::scene::procedural_indoor::humans::body::build_gesturing(&h);
+        let ribs = contact::RibCage::fitted(&body);
+        let mut t = walking::walk_version(&h, seed, 459);
+        t.wait_in_place(&room, &h, 160, None, &[Action::Converse, Action::Reach]);
+        assert_eq!(t.action, Action::Reach);
+        let g = t.gestures.as_ref().unwrap();
+        assert!(g.valid(&t, 160, &room));
+        let clip = t.clip(160, &h, &body);
+        let rest = &clip.0[0];
+        let base = ribs.depth(&body, rest);
+        for (i, f) in clip.0.iter().enumerate() {
+            assert_eq!(&f.joints[13..], &rest.joints[13..]);
+            if i > 0 {
+                peak[2] = peak[2].max(f.head.angle_between(clip.0[i - 1].head).to_degrees());
+                for wrist in [7, 11] {
+                    peak[3] =
+                        peak[3].max(f.joints[wrist].distance(clip.0[i - 1].joints[wrist]) * 20.);
+                }
+            }
+            if i % 4 == 0 {
+                let depth = ribs.depth(&body, f);
+                for j in 0..2 {
+                    peak[j] = peak[j].max(depth[j] - base[j]);
+                }
+                keys += 1;
+            }
+        }
+        for stroke in &g.strokes {
+            let mid = clip.normalized((stroke.start_s + 0.51 * stroke.duration_s) * 20. / 159.);
+            let side = usize::from(stroke.right_lead);
+            let wrist = 7 + 4 * side;
+            sides[side] += 1;
+            let to_hand = mid.joints[wrist].lerp(mid.joints[wrist + 1], 0.5) - mid.joints[4];
+            let angle = (mid.head * Vec3::NEG_Z).angle_between(to_hand).to_degrees();
+            assert!(
+                angle < 20. && to_hand.length() > 0.24,
+                "seed {seed} aim {angle} {to_hand:?}"
+            );
+            assert!(mid.joints[wrist].distance(rest.joints[wrist]) > 0.20);
+            assert!(mid.fingers[side].is_some() && mid.fingers[1 - side].is_none());
+        }
+    }
+    eprintln!("WAITING_SURFACE keys={keys} hands={sides:?} added_face_forearm_m_head_step_deg_wrist_mps={peak:?}");
+    assert!(sides.into_iter().all(|n| n > 1));
+    assert!(
+        peak[0] < 0.003 && peak[1] < 0.003 && peak[2] < 10. && peak[3] < 3.6,
+        "{peak:?}"
+    );
+}
+
+#[test]
+fn solo_walkers_flex_their_hands_without_losing_contact_or_folding_into_clothes() {
+    let mut scene = IndoorManifest::generate(93002, IndoorLayout::Hallway, 0.65, 0).unwrap();
+    scene.humans.clear();
+    let mut arms = [0; 2];
+    let mut peak = [0_f32; 5];
+    let mut closest = f32::INFINITY;
+    let mut samples = 0;
+    for seed in [5, 22, 81, 106, 241, 422, 773, 1950] {
+        let h = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingWalking,
+            None,
+            false,
+        );
+        let body = crate::scene::procedural_indoor::humans::body::build_gesturing(&h);
+        let ribs = contact::RibCage::fitted(&body);
+        let mut gesture = walking::walk_version(&h, seed, 460);
+        gesture.sample_gestures(seed, &h, 180, 460);
+        let g = gesture.gestures.as_mut().unwrap();
+        g.strokes.truncate(1);
+        let s = &mut g.strokes[0];
+        s.kind = StrokeKind::Greeting;
+        s.duration_s = 2.05;
+        s.start_s = 0.7;
+        s.other_hand = 0.;
+        s.wave_arc = None;
+        let flex = (0..24)
+            .find_map(|i| {
+                scene.seed = i;
+                let mut copy = gesture.clone();
+                Audience::new(&[]).fit_encounter(&scene, &h, &mut copy, std::iter::empty());
+                let seq = copy.gestures.as_ref().unwrap();
+                assert!(seq.valid(&copy, 180, &scene) && !seq.strokes[0].kind.is_wave());
+                (seq.strokes[0].kind == StrokeKind::HandStretch).then_some(copy)
+            })
+            .unwrap();
+        let mut plain = gesture.clone();
+        plain.gestures = None;
+        let control = plain.clip(180, &h, &body);
+        for (side, amplitude) in [(0, 0.65), (1, 0.98)] {
+            let mut t = flex.clone();
+            t.amplitude = amplitude;
+            t.gestures.as_mut().unwrap().strokes[0].right_lead = side == 1;
+            let clip = t.clip(180, &h, &body);
+            let wrist = 7 + side * 4;
+            arms[side] += 1;
+            for i in 14..=55 {
+                let (f, rest) = (&clip.0[i], &control.0[i]);
+                assert_eq!(f.joints[13..], rest.joints[13..]);
+                let hand = f.joints[wrist].midpoint(f.joints[wrist + 1]) - f.joints[4];
+                closest = closest.min(hand.length());
+                if i % 3 == 0 {
+                    let d = ribs.depth(&body, f);
+                    let base = ribs.depth(&body, rest);
+                    peak[0] = peak[0].max(d[0] - base[0]);
+                    peak[1] = peak[1].max(d[1] - base[1]);
+                    samples += 1;
+                }
+                peak[2] = peak[2].max(f.head.angle_between(clip.0[i - 1].head).to_degrees());
+                peak[3] = peak[3].max(
+                    f.joints[wrist].distance(clip.0[i - 1].joints[wrist])
+                        * crate::human_motion::POSE_HZ,
+                );
+                if i == 35 {
+                    assert!(f.fingers[side].is_some() && f.fingers[1 - side].is_none());
+                    peak[4] = peak[4].max((f.head * Vec3::NEG_Z).angle_between(hand).to_degrees());
+                }
+            }
+        }
+    }
+    eprintln!("WALK_FLEX samples={samples} hands={arms:?} min_face_hand_m={closest:.3} added_face_forearm_m_head_step_deg_wrist_mps_aim_deg={peak:?}");
+    assert!(peak[0] < 0.003 && peak[1] < 0.003 && closest > 0.20);
+    assert!(peak[2] < 12. && peak[3] < 4. && peak[4] < 20.);
 }

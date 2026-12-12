@@ -50,17 +50,20 @@ fn meeting_installation_replays_with_bounded_trials_and_independent_rigs() {
             .unwrap_or(room.objects.len());
         room.objects.truncate(split);
         let structure = PlacementStructure::new();
+        let generated_version = room.generator_version;
         room.generator_version = av::VERSION - 1;
         room.furnish_conference_camera();
         room.furnish_meeting_microphones(&structure);
         assert_eq!(room.objects.len(), split);
         assert!(structure.get().is_none());
-        room.generator_version = av::VERSION;
+        // Rebuild against the same ceiling and display stock as the original.
+        // The AV introduction version predates the fixture layout in room 41306.
+        room.generator_version = generated_version;
         let start = std::time::Instant::now();
         room.furnish_conference_camera();
         room.furnish_meeting_microphones(&structure);
         times.push(start.elapsed().as_micros());
-        assert_eq!(room.objects[split..], original);
+        assert_eq!(room.objects[split..], original, "room {seed}");
     }
     assert!(positive >= 28 && rig_replay);
     times.sort_unstable();

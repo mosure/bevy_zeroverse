@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use serde::Serialize;
 use std::{collections::BTreeMap, io};
 
-pub const POLICY: &str = "Main-room objects only (neighbor=false), by kind, after admission. Dimensions are object-local metres; repeated-size ordered pairs use rounded 1 cm XYZ bins and exclude self pairs. Axis alignment means yaw within 2 degrees of a room X/Z axis. Support coordinates divide local X/Z by the actual support width/depth; centered means both within 0.02. Per-kind scene fractions omit undefined denominators; count metrics state the denominator. An opposed desk bank has headings within 15 degrees of opposition, floor levels within 8 cm, projected rear gap -1 to 42 cm and lateral offset within 30% of the narrower width. Each desk counts once per room. These are regularity diagnostics, not mesh-duplicate or learning-utility estimates.";
+pub const POLICY: &str = "Main-room objects only (neighbor=false), by kind, after admission. Dimensions are object-local metres; repeated-size ordered pairs use rounded 1 cm XYZ bins and exclude self pairs. Axis alignment means yaw within 2 degrees of a room X/Z axis. Support coordinates divide local X/Z by the actual support width/depth; centered means both within 0.02. Per-kind scene fractions omit undefined denominators; count metrics state the denominator. An opposed desk bank has headings within 15 degrees of opposition, floor levels within 8 cm, projected rear gap -1 to 42 cm and lateral offset within 30% of the narrower width. Each desk counts once per room. Tabletop counts include empty desks and tables (including side and coffee tables). Count catalog kinds and drinking glasses on the top plane only. Same-kind pairs and total pairs are unordered and exclude self pairs. These are regularity diagnostics, not mesh-duplicate or learning-utility estimates.";
 
 #[derive(Debug, Serialize)]
 pub(super) struct KindStats {
@@ -170,6 +170,58 @@ pub(super) fn record(scene: &IndoorManifest, numeric: &mut NumericCollector) -> 
                 )?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Compare the realized inventory to the surface task priors. Include
+/// dedicated furnishing passes, which can add items before loose dressing.
+pub(super) fn record_tabletops(
+    scene: &IndoorManifest,
+    planes: &[Option<super::SupportPlane>],
+    numeric: &mut NumericCollector,
+) -> io::Result<()> {
+    use super::super::{items, layout::ObjectKind};
+    let mut loads = BTreeMap::<usize, BTreeMap<usize, usize>>::new();
+    for o in &scene.objects {
+        if !o.neighbor && items::distribution::is_table(o.kind) {
+            loads.insert(o.id, BTreeMap::new());
+        }
+    }
+    for (o, plane) in scene.objects.iter().zip(planes) {
+        if o.neighbor || *plane != Some(super::SupportPlane::Top) {
+            continue;
+        }
+        let Some(load) = o.support.and_then(|id| loads.get_mut(&id)) else {
+            continue;
+        };
+        if o.kind == ObjectKind::DrinkingGlass
+            || items::catalog::CATALOG
+                .iter()
+                .any(|task| task.contains(&o.kind))
+        {
+            *load.entry(o.kind as usize).or_default() += 1;
+        }
+    }
+    let pairs = |n: usize| n * n.saturating_sub(1) / 2;
+    for load in loads.values() {
+        let n = load.values().sum::<usize>();
+        let repeats = load.values().copied().map(pairs).sum::<usize>();
+        let tools = [
+            ObjectKind::PenHolder,
+            ObjectKind::Stapler,
+            ObjectKind::TapeDispenser,
+        ]
+        .iter()
+        .filter_map(|&k| load.get(&(k as usize)))
+        .copied()
+        .max()
+        .unwrap_or(0);
+        numeric.push("tabletop_catalog_items", n as f64)?;
+        numeric.push("tabletop_distinct_kinds", load.len() as f64)?;
+        numeric.push("tabletop_max_copies_per_tool_kind", tools as f64)?;
+        numeric.push("tabletop_same_kind_pairs", repeats as f64)?;
+        numeric.push("tabletop_pairs", pairs(n) as f64)?;
     }
     Ok(())
 }

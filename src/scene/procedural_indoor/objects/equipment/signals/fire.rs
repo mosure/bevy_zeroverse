@@ -1,6 +1,9 @@
 //! Distinct installed devices, rather than recolors of a single alarm box.
 use super::*;
 pub mod detector;
+pub(crate) mod face;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;
 #[cfg(test)]
 mod tests;
 
@@ -101,12 +104,16 @@ pub fn program(o: &IndoorObject) -> FireProgram {
     p
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if o.kind == ObjectKind::FireDetector {
         detector::build(a, o);
         return;
     }
     let p = program(o);
+    if version >= 456 {
+        face::build(a, o, &p);
+        return;
+    }
     let mut fitted = o.clone();
     fitted.size *= p.body_fraction;
     // Keep the rear mounting face anchored while fitting the wall housing.

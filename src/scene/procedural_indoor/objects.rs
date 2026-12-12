@@ -18,6 +18,7 @@ mod keyboard;
 pub mod kitchen;
 pub mod literature;
 pub mod luminaires;
+mod metalwork;
 pub mod presentation;
 pub mod public;
 pub mod seating;

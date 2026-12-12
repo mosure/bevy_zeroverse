@@ -62,7 +62,7 @@ impl EnvelopeProgram {
             },
             soffits: vec![],
             step_installation: None,
-            tier_guard: Some(guardrail::GuardProgram::sample(
+            tier_guard: Some(guardrail::GuardProgram::planned(
                 scene.seed.wrapping_add(4133),
             )),
             ceiling_drop: if courtyard { Vec2::ZERO } else { ceiling_drop },

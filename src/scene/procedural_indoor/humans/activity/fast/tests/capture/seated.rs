@@ -348,9 +348,19 @@ fn eye_for_sitter(scene: &IndoorManifest, h: &IndoorHuman, target: Vec3) -> Opti
 #[test]
 #[ignore = "offscreen conference portrait with same-pose expression ablation and rewind"]
 fn seated_expressions_change_first_surface_rgb_and_depth() {
+    portrait(false);
+}
+
+#[test]
+#[ignore = "offscreen eye motion, depth invariance and exact rewind"]
+fn seated_gaze_changes_only_color() {
+    portrait(true);
+}
+
+fn portrait(gaze: bool) {
     use crate::scene::procedural_indoor::{
         humans::{
-            activity::{facial::Track, runtime::Participant},
+            activity::{facial::Timeline, runtime::Participant},
             body::build_for_scene,
             oral::Tissue,
         },
@@ -390,11 +400,15 @@ fn seated_expressions_change_first_surface_rgb_and_depth() {
     let (activity, h) = transitions::seated_speaker(&scene).unwrap();
     let face = activity.facial_motion.unwrap();
     assert!(face.speaking);
-    let track = Track::new(face);
     let body = build_for_scene(&scene, h);
     let fit = body.facial_rig.as_ref().unwrap();
     let clip = Clip::new(activity, h, &body);
-    let n = clip.0.len() - 1;
+    let track = Timeline::new(activity, &body).unwrap();
+    let n = scene.fast_human_motion.as_ref().unwrap().frames - 1;
+    let time = |key: usize| key as f32 / n as f32;
+    let neutral = (0..n)
+        .find(|&i| track.at(time(i)) == facial::Action::default())
+        .unwrap();
     let peak = |score: fn(facial::Action) -> f32| -> usize {
         (0..n)
             .max_by(|&a, &b| {
@@ -409,25 +423,19 @@ fn seated_expressions_change_first_surface_rgb_and_depth() {
         track.at(blink as f32 / n as f32).blink > 0.65
             && track.at(speech as f32 / n as f32).jaw > 0.35
     );
-    let time = |key| {
-        let cycle = activity.start_cycle.ceil() + key as f32 / n as f32;
-        let (mut lo, mut hi) = (0., 1.);
-        for _ in 0..27 {
-            let mid = (lo + hi) * 0.5;
-            if activity.drive_cycles(mid) < cycle {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        (hi + lo) * 0.5
-    };
-    let target = (fit.eyes[0] + fit.eyes[1]) * 0.5 - fit.head * Vec3::Y * 0.034;
-    let head = clip.0[blink].bones[4];
+    let key = if gaze { n / 2 } else { blink };
+    let target =
+        (fit.eyes[0] + fit.eyes[1]) * 0.5 - fit.head * Vec3::Y * if gaze { 0. } else { 0.034 };
+    let body_key = clip.at(activity.phase(time(key)));
+    let head = body_key.bones[4];
     let tf = h.transform();
     let target = tf.transform_point(head.transform_point3(target));
-    let direction = (tf.rotation * clip.0[blink].head) * Vec3::NEG_Z;
-    aim(&mut app, &[(target + direction * 0.60, target)], 32.);
+    let direction = (tf.rotation * body_key.head) * Vec3::NEG_Z;
+    aim(
+        &mut app,
+        &[(target + direction * 0.60, target)],
+        if gaze { 22. } else { 32. },
+    );
     // Optional neutral fill for inspecting tissue pigment independently of the
     // sampled conference lighting. It stays fixed across every exposure/control.
     if std::env::var_os("ZEROVERSE_PORTRAIT_FILL").is_some() {
@@ -443,7 +451,12 @@ fn seated_expressions_change_first_surface_rgb_and_depth() {
             Transform::from_translation(Quat::from_rotation_y(scene.world_yaw) * at),
         ));
     }
-    let times = [time(0), time(blink), time(speech), time(0)];
+    let keys = if gaze {
+        [n / 5, n / 2, n * 3 / 4, n / 5]
+    } else {
+        [neutral, blink, speech, neutral]
+    };
+    let times = keys.map(time);
     if std::env::var_os("ZEROVERSE_PORTRAIT_STRIP").is_some() {
         let centre = if std::env::var("ZEROVERSE_PORTRAIT_CENTER").as_deref() == Ok("speech") {
             speech
@@ -470,7 +483,7 @@ fn seated_expressions_change_first_surface_rgb_and_depth() {
         eprintln!(
             "FACE_PORTRAIT frames={} seconds={:.3}",
             times.len(),
-            (times[32] - times[0]) * 16.
+            (times[32] - times[0]) * track.seconds()
         );
     }
     app.world_mut()
@@ -478,13 +491,19 @@ fn seated_expressions_change_first_surface_rgb_and_depth() {
         .playback_steps = times.len() as u32;
     let mut actual = capture_from(&mut app, times[0], times[1..].to_vec(), modes.clone());
     let world = app.world_mut();
-    world
-        .query::<(&IndoorHumanInstance, &mut Participant)>()
-        .iter_mut(world)
-        .find(|(i, _)| i.id == h.id)
-        .unwrap()
-        .1
-        .hold_face_at_rest();
+    {
+        let mut actor = world
+            .query::<(&IndoorHumanInstance, &mut Participant)>()
+            .iter_mut(world)
+            .find(|(i, _)| i.id == h.id)
+            .unwrap()
+            .1;
+        if gaze {
+            actor.hold_eyes_at_rest();
+        } else {
+            actor.hold_face_at_rest();
+        }
+    }
     let held = capture_from(&mut app, times[0], times[1..].to_vec(), modes);
     assert_eq!(held.human_pose_steps, actual.human_pose_steps);
     let reference = &actual.views[0];
@@ -498,6 +517,7 @@ fn seated_expressions_change_first_surface_rgb_and_depth() {
     fn pixels(bytes: &[u8]) -> &[[f32; 4]] {
         bytemuck::cast_slice(bytes)
     }
+    let mut visible_shifts = 0;
     for i in 0..3 {
         let (a, b) = (&actual.views[i], &held.views[i]);
         assert_eq!(a.world_from_view, b.world_from_view);
@@ -513,17 +533,25 @@ fn seated_expressions_change_first_surface_rgb_and_depth() {
                 })
                 .count()
         };
-        let frame = clip.at(activity.phase(times[i]));
+        if gaze {
+            assert!(a.depth == b.depth && a.semantic == b.semantic);
+            let rgb = interior(&a.color, &b.color, 0.003);
+            eprintln!(
+                "EYE_OPTICAL seed={seed} actor={} key={} time={:.5} changed_person_rgb={rgb}",
+                h.id, keys[i], times[i]
+            );
+            visible_shifts += usize::from(rgb > 10);
+            continue;
+        }
+        let mut frame = clip.at(activity.phase(times[i]));
+        track.apply(times[i], &mut frame);
         let cam_from_actor = Mat4::from_cols_array_2d(&a.world_from_view).inverse()
             * Mat4::from_rotation_y(scene.world_yaw)
             * h.transform().to_matrix();
         let crowns = super::oral_pixels::visible_enamel(&body, &frame, cam_from_actor, a);
         eprintln!(
             "ORAL_OPTICAL seed={seed} actor={} key={} enamel_pixels={} mean_linear_rgb={:?}",
-            h.id,
-            [0, blink, speech][i],
-            crowns.0,
-            crowns.1
+            h.id, keys[i], crowns.0, crowns.1
         );
         if i == 2 {
             // The dark interior of an open mouth must still be the wearer.
@@ -595,12 +623,15 @@ fn seated_expressions_change_first_surface_rgb_and_depth() {
         }
         let rgb = interior(&a.color, &b.color, 0.003);
         let depth = interior(&a.depth, &b.depth, 0.0005);
-        eprintln!("FACE_OPTICAL seed={seed} actor={} key={} time={:.5} changed_person_rgb={} changed_depth={}",h.id,[0,blink,speech][i],times[i],rgb,depth);
+        eprintln!("FACE_OPTICAL seed={seed} actor={} key={} time={:.5} changed_person_rgb={} changed_depth={}",h.id,keys[i],times[i],rgb,depth);
         if i == 0 {
             assert_eq!((rgb, depth), (0, 0));
         } else {
             assert!(rgb > 80 && depth > 50);
         }
+    }
+    if gaze {
+        assert!(visible_shifts >= 2);
     }
     // Each acting frame has a control with identical optical/body state.
     actual.views = actual

@@ -190,9 +190,19 @@ fn functional_receipts_reject_missing_anchors_and_blocked_routes() {
 #[test]
 fn lecture_supports_match_floor_query_and_keep_headroom() {
     let (mut compact, mut tall) = (false, false);
+    let mut fitted = 0;
     for seed in 0..64 {
         let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::LectureHall, 0.65, 0, 0.)
             .unwrap();
+        let envelope = s.envelope.as_ref().unwrap();
+        let section = &envelope.tier_guard.as_ref().unwrap().section;
+        let open = section.panel_mount.is_none();
+        assert_eq!(
+            section.balusters.is_some(),
+            open && !envelope.tier_guards().is_empty(),
+            "seed {seed}"
+        );
+        fitted += usize::from(section.balusters.is_some());
         for p in support_regions(&s).into_iter().skip(1) {
             let center = (p.min + p.max) * 0.5;
             assert_eq!(s.floor_height(center), p.elevation_metres);
@@ -201,7 +211,7 @@ fn lecture_supports_match_floor_query_and_keep_headroom() {
         compact |= s.room_size.y < 5.0;
         tall |= s.room_size.y > 6.0;
     }
-    assert!(compact && tall);
+    assert!(compact && tall && fitted > 0);
 }
 
 #[test]

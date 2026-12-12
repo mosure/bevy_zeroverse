@@ -9,7 +9,9 @@ fn original_route(a: &mut Assembly, o: &IndoorObject) {
         | ObjectKind::FireAlarm
         | ObjectKind::FireDetector
         | ObjectKind::FirePullStation
-        | ObjectKind::StringLights => equipment::signals::build(a, o),
+        | ObjectKind::StringLights => {
+            equipment::signals::build(a, o, super::super::layout::GENERATOR_VERSION)
+        }
         ObjectKind::WeightBench
         | ObjectKind::WashingMachine
         | ObjectKind::TumbleDryer

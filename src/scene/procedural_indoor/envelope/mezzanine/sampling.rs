@@ -87,7 +87,13 @@ impl Mezzanine {
             {
                 continue;
             }
-            let mut c = Construction::sample(scene.seed, ascending_positive, landing, beam_depth);
+            let mut c = Construction::sample(
+                scene.seed,
+                scene.generator_version,
+                ascending_positive,
+                landing,
+                beam_depth,
+            );
             c.fit_tread_edge(scene.seed, scene.generator_version);
             let m = Self {
                 construction: Some(c),
@@ -103,6 +109,7 @@ impl Mezzanine {
 impl Construction {
     pub(super) fn sample(
         seed: u64,
+        version: u32,
         ascending_positive: bool,
         landing: Option<Landing>,
         beam_depth: f32,
@@ -152,7 +159,10 @@ impl Construction {
             beam_depth,
             wall_abutment: None,
             stair_grip: Some(StairGrip::sample(seed)),
-            guard: super::super::guardrail::GuardSection::sample(seed.wrapping_add(4129)),
+            guard: super::super::guardrail::GuardSection::for_version(
+                seed.wrapping_add(4129),
+                version,
+            ),
         }
     }
 }

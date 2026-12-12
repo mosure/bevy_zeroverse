@@ -63,6 +63,7 @@ fn standing_phrases_vary_through_time_and_replay_from_the_manifest() {
     let mut now = room.fast_human_motion.clone().unwrap();
     assert!(now.actors.iter().any(|a| a.gestures.is_some()));
     for a in &mut now.actors {
+        verify_and_strip_face(&room, a, now.frames);
         a.gestures = None;
     }
     assert_eq!(now, old.fast_human_motion.unwrap());
@@ -401,4 +402,48 @@ fn paired_standing_gesture_clip_cost() {
             stats[0], stats[1]
         );
     }
+}
+
+#[test]
+fn blocked_walkers_respect_listeners_and_allowed_actions_across_clip_lengths() {
+    let mut room =
+        IndoorManifest::generate_with_humans(94301, IndoorLayout::Cafeteria, 0.65, 0, 0.85)
+            .unwrap();
+    let h = room.humans[0].clone();
+    let peer = Listener {
+        actor_id: room.humans[1].id,
+        head_local_m: Vec3::new(0., 1.5, -2.),
+    };
+    let mut cases = [0; 2];
+    for seed in 0..48 {
+        room.seed = seed;
+        let frames = [40, 160, 1200][seed as usize % 3];
+        let attempt = |listener, allowed: &[Action]| {
+            let mut t = walking::walk_version(&h, seed, 459);
+            t.wait_in_place(&room, &h, frames, listener, allowed);
+            assert!(t.route.is_empty() && t.walking_form.is_none() && t.gaze_lead_seconds == 0.);
+            assert!(allowed.contains(&t.action));
+            if let Some(g) = &t.gestures {
+                assert!(g.valid(&t, frames, &room));
+                assert_eq!(g.listener, listener);
+            }
+            t
+        };
+        let all = [Action::Converse, Action::Look, Action::Reach];
+        let social = attempt(Some(peer), &all);
+        assert_eq!(social.action, Action::Converse);
+        let single = attempt(None, &all);
+        assert_eq!(single, attempt(None, &all));
+        assert!(matches!(single.action, Action::Look | Action::Reach));
+        cases[usize::from(single.action == Action::Look)] += 1;
+        let stretch = attempt(None, &[Action::Converse, Action::Reach]);
+        assert_eq!(stretch.action, Action::Reach);
+        assert_eq!(
+            stretch,
+            serde_json::from_str(&serde_json::to_string(&stretch).unwrap()).unwrap()
+        );
+        let old = attempt(None, &[Action::Converse, Action::Look]);
+        assert_eq!(old.action, Action::Converse);
+    }
+    assert!(cases.into_iter().all(|n| n >= 10));
 }

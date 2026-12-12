@@ -2,42 +2,6 @@
 //! gesturing hand shares the same arm solve as the swing it interrupts.
 use super::*;
 
-/// The fitted elbow plane fixes axial roll as well as the two segment
-/// directions. Independent shortest arcs become ambiguous when a raised
-/// forearm points back along its original bind axis.
-pub(super) struct ArmPlane {
-    upper_from_bind: Quat,
-    lower_from_bind: Quat,
-}
-
-impl ArmPlane {
-    fn basis(axis: Vec3, normal: Vec3) -> Quat {
-        let along = axis.normalize_or(Vec3::NEG_Y);
-        let across = normal
-            .cross(along)
-            .normalize_or(along.any_orthonormal_vector());
-        Quat::from_mat3(&Mat3::from_cols(along, across, along.cross(across)))
-    }
-
-    pub(super) fn fit(j: &[Vec3; 21], k: usize) -> Self {
-        let upper = j[k + 1] - j[k];
-        let lower = j[k + 2] - j[k + 1];
-        let normal = upper.cross(lower);
-        Self {
-            upper_from_bind: Self::basis(upper, normal).inverse(),
-            lower_from_bind: Self::basis(lower, normal).inverse(),
-        }
-    }
-
-    pub(super) fn rotations(&self, upper: Vec3, lower: Vec3, pole: Vec3) -> (Quat, Quat) {
-        let normal = pole.cross(upper + lower);
-        (
-            Self::basis(upper, normal) * self.upper_from_bind,
-            Self::basis(lower, normal) * self.lower_from_bind,
-        )
-    }
-}
-
 impl Rig<'_> {
     pub(in super::super) fn walk_clip(
         &self,
@@ -85,7 +49,7 @@ impl Rig<'_> {
         let mut acceleration = 0.;
         let finger_expression = take.gestures.as_ref().and_then(|g| g.finger_expression);
         let passing = take.gestures.as_ref().and_then(|g| {
-            let target = g.passing_greeting?;
+            let target = g.passing_greeting.as_ref()?;
             Some((target, g.strokes.get(target.stroke)?))
         });
         for index in 0..frames {
@@ -180,12 +144,14 @@ impl Rig<'_> {
                 .as_ref()
                 .and_then(|g| g.at(t))
                 .map(|(s, u)| (s, u, s.flourish(u)));
-            let glance = phrase.map_or(Vec2::ZERO, |(s, u, _)| {
-                let sign = if s.right_lead { -1. } else { 1. };
-                Vec2::new(sign * (0.12 + 0.50 * sightline.x.abs()), sightline.y)
-                    * gesture::smooth(u, 0., 0.20)
-                    * (1. - gesture::smooth(u, 0.68, 0.98))
-            });
+            let glance = phrase
+                .filter(|(s, _, _)| s.kind != StrokeKind::HandStretch)
+                .map_or(Vec2::ZERO, |(s, u, _)| {
+                    let sign = if s.right_lead { -1. } else { 1. };
+                    Vec2::new(sign * (0.12 + 0.50 * sightline.x.abs()), sightline.y)
+                        * gesture::smooth(u, 0., 0.20)
+                        * (1. - gesture::smooth(u, 0.68, 0.98))
+                });
             // Keep the horizon relatively stable while the rib cage rolls. The
             // look-ahead through corners still comes from the authored route.
             let attention = take.phase + t * take.frequency_hz * TAU;
@@ -202,19 +168,22 @@ impl Rig<'_> {
             } else {
                 route_gaze
             };
-            frame.head = g.yaw
-                * Quat::from_euler(
-                    EulerRot::YXZ,
-                    gaze.x,
-                    gaze.y,
-                    rest_roll.clamp(-0.12, 0.12) - 0.012 * support,
+            let orient = |frame: &mut Frame, gaze: Vec2| {
+                frame.head = g.yaw
+                    * Quat::from_euler(
+                        EulerRot::YXZ,
+                        gaze.x,
+                        gaze.y,
+                        rest_roll.clamp(-0.12, 0.12) - 0.012 * support,
+                    );
+                frame.bones[4] = around(
+                    frame.head * inverse_head,
+                    neck,
+                    chest.transform_point3(neck),
                 );
-            frame.bones[4] = around(
-                frame.head * inverse_head,
-                neck,
-                chest.transform_point3(neck),
-            );
-            frame.joints[4] = frame.bones[4].transform_point3(j[4]);
+                frame.joints[4] = frame.bones[4].transform_point3(j[4]);
+            };
+            orient(&mut frame, gaze);
             let chest_axes = upper * rest_chest;
             for (i, (foot, rot)) in g.feet.into_iter().enumerate() {
                 let sign = if i == 0 { -1. } else { 1. };
@@ -275,7 +244,14 @@ impl Rig<'_> {
                 // person greets or indicates, lower and open that elbow.
                 let mut digit_weight = 0.;
                 if let Some((s, u, flourish)) = phrase {
-                    let hand = s.hand(i, u, take.amplitude, flourish);
+                    // Take over the arm gradually, starting before the swing
+                    // reverses. Give short reaches enough lift to see the fingers.
+                    let hand = if s.kind == StrokeKind::HandStretch {
+                        let raised = u + 0.12 * (1. - u / s.peak_fraction).max(0.);
+                        s.hand(i, raised, 0.82 + 0.18 * take.amplitude, flourish)
+                    } else {
+                        s.hand(i, u, take.amplitude, flourish)
+                    };
                     digit_weight = hand.weight;
                     follow *= 1. - hand.weight;
                     let target = if attention_weight > 0. && i == usize::from(s.right_lead) {
@@ -332,6 +308,22 @@ impl Rig<'_> {
                 if let Some((s, u, _)) = phrase {
                     s.finish_hand(&mut frame, self, i, u, digit_weight, finger_expression);
                 }
+            }
+            if let Some((s, u, _)) = phrase.filter(|(s, _, _)| s.kind == StrokeKind::HandStretch) {
+                // The fitted hand can be well below an average arm's target.
+                // Aim once the wrist rises and return to the route before it drops.
+                let wrist = 7 + usize::from(s.right_lead) * 4;
+                let palm = frame.joints[wrist].midpoint(frame.joints[wrist + 1]);
+                let d = g.yaw.inverse() * (palm - frame.joints[4]);
+                let aim = Vec2::new(
+                    (-d.x).atan2((-d.z).max(0.15)).clamp(-0.78, 0.78),
+                    d.y.atan2(d.xz().length()).clamp(-0.56, 0.08),
+                );
+                let focus = gesture::smooth(u, 0.10, 0.45) * (1. - gesture::smooth(u, 0.55, 0.89));
+                orient(
+                    &mut frame,
+                    gaze.lerp(aim, focus * (0.96 - 0.28 * g.gaze_yaw.abs())),
+                );
             }
             clip.push(frame);
         }

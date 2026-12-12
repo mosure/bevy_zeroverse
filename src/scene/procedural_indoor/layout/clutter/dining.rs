@@ -186,13 +186,13 @@ impl IndoorManifest {
         plan: &composition::ClutterProgram,
         budget: &mut SurfaceBudget,
         service: &mut TableService,
+        outline: &OnceCell<Vec<Vec2>>,
     ) {
         let mut r = stream(table.seed, 0x44494e494e47);
         if budget.full() {
             return;
         }
-        let outline = OnceCell::new();
-        let mut seats = self.dining_places(table, &outline);
+        let mut seats = self.dining_places(table, outline);
         if seats.is_empty() {
             return;
         }
@@ -209,7 +209,7 @@ impl IndoorManifest {
             }
         }
         // A working diner keeps their place while the remaining seats can be served.
-        if service.activity == IndoorLayout::Cafe && budget.kinds.contains(&ObjectKind::Laptop) {
+        if service.activity == IndoorLayout::Cafe && budget.count(ObjectKind::Laptop) > 0 {
             for laptop in self
                 .objects
                 .iter()
@@ -296,7 +296,7 @@ impl IndoorManifest {
                     object.finish_seed = Some(stock);
                 }
                 if self.admit_supported_prop_with_outline(table, object, Some(outline)) {
-                    budget.record(kind, size);
+                    budget.record(self.objects.last().unwrap());
                     true
                 } else {
                     false

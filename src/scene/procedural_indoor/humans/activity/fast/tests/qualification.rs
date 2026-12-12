@@ -8,12 +8,33 @@ fn furnished_walkers_keep_admitted_phrases_and_quiet_routes() {
         ..policy()
     };
     let mut counts = [0; 3];
-    for seed in 93000..93024 {
+    let has_greeting = |a: &Take, frames: usize| {
+        a.gestures.as_ref().is_some_and(|g| {
+            g.strokes.iter().any(|s| {
+                s.kind == StrokeKind::Greeting
+                    && s.start_s >= 0.
+                    && (s.start_s + s.duration_s) * 20. < (frames - 1) as f32
+            })
+        })
+    };
+    for seed in 93000..93128 {
         let mut room =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Hallway, 0.65, 0, 0.85)
                 .unwrap();
         stage(&mut room, &cfg);
         select(&mut room, &cfg);
+        let candidates = room.fast_human_motion.as_ref().unwrap();
+        // Once the two common cases are qualified, only build a room
+        // that can add a full travelling greeting to this panel.
+        if counts[0] >= 2
+            && counts[1] >= 2
+            && !candidates
+                .actors
+                .iter()
+                .any(|a| a.action == Action::Walk && has_greeting(a, candidates.frames))
+        {
+            continue;
+        }
         let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&room));
         motion::prepare(&mut room, &mut geometry);
         let motion = room.fast_human_motion.as_ref().unwrap();
@@ -60,6 +81,11 @@ fn fast_furnished_room_panel() {
     let mut cardio = BTreeMap::new();
     let mut total = 0;
     let mut selected_count = 0;
+    let mut envelope_cost = [0.; 2];
+    let mut envelopes = 0;
+    let verify_holds = std::env::var_os("ZEROVERSE_CHECK_POSE_BOUNDS").is_some();
+    let mut eye_tracks = 0;
+    let mut visible_follow = 0;
     let (mut phrases, mut listeners, mut strokes) = (0, 0, 0);
     let mut floor_heights = [Vec::new(), Vec::new()];
     let mut timings = Vec::new();
@@ -146,6 +172,7 @@ fn fast_furnished_room_panel() {
                     );
                 }
             }
+            check_shared_aisles(m);
             let r = m.report(&room);
             total += r.procedural_actors.len();
             selected_count += m.selected.len();
@@ -160,6 +187,14 @@ fn fast_furnished_room_panel() {
                 }
                 let i = room.humans.iter().position(|h| h.id == a.actor_id).unwrap();
                 let clip = g.humans[i].fast_clip.as_ref().unwrap();
+                if a.action == Action::Look
+                    && clip
+                        .0
+                        .iter()
+                        .any(|f| f.joints[5].distance(g.humans[i].local_joints[5]) > 0.004)
+                {
+                    visible_follow += 1;
+                }
                 if let Some(motion) = &a.floor_motion {
                     let heights = &mut floor_heights[usize::from(a.action == Action::FloorReach)];
                     for e in &motion.efforts {
@@ -204,6 +239,56 @@ fn fast_furnished_room_panel() {
                     )
                     .or_insert(0) += 1;
             }
+            for (id, clock) in m
+                .actors
+                .iter()
+                .map(|t| (t.actor_id, t.facial_motion))
+                .chain(
+                    room.supported_activities
+                        .iter()
+                        .map(|t| (t.actor_id, t.facial_motion)),
+                )
+            {
+                let i = room.humans.iter().position(|h| h.id == id).unwrap();
+                let body = &g.humans[i];
+                let clip = body.fast_clip.as_ref().unwrap();
+                eye_tracks += usize::from(
+                    clock.is_some()
+                        && (clip.moving_bones()[4]
+                            || room
+                                .supported_activities
+                                .iter()
+                                .any(|a| a.actor_id == id && a.take_rig(body).is_some()))
+                        && body
+                            .facial_rig
+                            .as_ref()
+                            .is_some_and(|r| r.attention() && r.optics.is_some()),
+                );
+            }
+            if verify_holds {
+                for a in &room.supported_activities {
+                    let i = room.humans.iter().position(|h| h.id == a.actor_id).unwrap();
+                    let body = &g.humans[i];
+                    let skin = body.activity_skin.as_ref().unwrap();
+                    let clip = body.fast_clip.as_ref().unwrap();
+                    let mut reference = None;
+                    for path in [envelopes % 2, 1 - envelopes % 2] {
+                        let t = Instant::now();
+                        let result = if path == 0 {
+                            skin.envelopes_impl::<false>(clip, a.take_rig(body))
+                        } else {
+                            skin.envelopes(clip, a.take_rig(body))
+                        };
+                        envelope_cost[path] += t.elapsed().as_secs_f64();
+                        if let Some(bounds) = reference {
+                            assert_eq!(bounds, result);
+                        } else {
+                            reference = Some(result);
+                        }
+                    }
+                    envelopes += 1;
+                }
+            }
             timings.push([
                 selected.as_secs_f64() * 1000.,
                 build.as_secs_f64() * 1000.,
@@ -211,6 +296,10 @@ fn fast_furnished_room_panel() {
             ]);
         }
     }
+    if verify_holds {
+        eprintln!("ENVELOPES actors={envelopes} seconds_dense_and_skip={envelope_cost:?}");
+    }
+    eprintln!("ATTENTION_ROOM moving_eye_candidates={eye_tracks} looks_with_shoulder_follow={visible_follow}");
     eprintln!("GESTURE_ROOM admitted_takes={phrases} with_listener={listeners} strokes={strokes}");
     for (kind, mut heights) in ["bend", "floor_reach"].into_iter().zip(floor_heights) {
         heights.sort_by(f32::total_cmp);
@@ -398,16 +487,19 @@ fn early_and_complete_sweeps_on_a_sixty_second_pose_sequence() {
     let body = crate::scene::procedural_indoor::humans::body::build_for_scene(&room, h);
     let clip = take(Action::Wave).clip(1200, h, &body);
     let skin = body.activity_skin.as_ref().unwrap();
-    let full: Vec<_> = skin.pose_sweeps(&clip).collect();
+    let full: Vec<_> = skin.pose_sweeps(&clip, None).collect();
     assert_eq!(full.len(), 240);
     let mut timings = [vec![], vec![]];
     for _ in 0..32 {
         let start = Instant::now();
-        assert_eq!(black_box(skin.pose_sweeps(&clip).next()), Some(full[0]));
+        assert_eq!(
+            black_box(skin.pose_sweeps(&clip, None).next()),
+            Some(full[0])
+        );
         timings[0].push(start.elapsed().as_secs_f64() * 1000.);
         let start = Instant::now();
         assert_eq!(
-            black_box(skin.pose_sweeps(&clip).last()),
+            black_box(skin.pose_sweeps(&clip, None).last()),
             full.last().copied()
         );
         timings[1].push(start.elapsed().as_secs_f64() * 1000.);
@@ -479,4 +571,341 @@ fn paired_furnished_walk_admission() {
     }
     assert!(rows.len() >= 8);
     eprintln!("PAIRED_ADMISSION {}", serde_json::to_string(&rows).unwrap());
+}
+
+#[test]
+#[ignore = "furnished social orientation and fast motion population panel"]
+fn furnished_conversation_panel() {
+    use crate::scene::procedural_indoor::{envelope::polygon, layout::segment_hits_box};
+    let policy = policy();
+    let eye = |h: &IndoorHuman| h.transform().transform_point(h.joints[4]);
+    let facing = |h: &IndoorHuman, target: Vec3| {
+        let forward = h.transform().rotation * rig::head_rotation(&h.joints, h) * Vec3::NEG_Z;
+        forward.dot((target - eye(h)).normalize_or_zero()) > 0.8660254
+    };
+    let mut totals = [0usize; 9];
+    for layout in [
+        IndoorLayout::OpenOffice,
+        IndoorLayout::Coworking,
+        IndoorLayout::Conference,
+        IndoorLayout::LectureHall,
+        IndoorLayout::Cafeteria,
+        IndoorLayout::Restaurant,
+        IndoorLayout::Gallery,
+        IndoorLayout::Hallway,
+    ] {
+        // People, conversational poses, clear peer, one-way and mutual facing,
+        // proposed conversations, addressed, reciprocated, proposed walks.
+        let mut counts = [0usize; 9];
+        let mut elapsed = [std::time::Duration::ZERO; 2];
+        for seed in 94300..94324 {
+            let start = std::time::Instant::now();
+            let mut room =
+                IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.85).unwrap();
+            elapsed[0] += start.elapsed();
+            crate::scene::procedural_indoor::humans::validate(&room)
+                .unwrap_or_else(|e| panic!("{layout:?} {seed}: {e}"));
+            let obstacles = room.camera_obstacles();
+            let clear = |h: &IndoorHuman, peer: &IndoorHuman| {
+                let a = eye(h);
+                let b = eye(peer);
+                peer.id != h.id
+                    && h.neighbor == peer.neighbor
+                    && (0.8..=3.5).contains(&a.distance(b))
+                    && room
+                        .envelope
+                        .as_ref()
+                        .is_none_or(|e| polygon::segment_inside(&e.footprint, a.xz(), b.xz(), 0.))
+                    && !obstacles
+                        .iter()
+                        .copied()
+                        .chain(room.objects.iter().map(|o| o.bounds()))
+                        .chain(
+                            room.humans
+                                .iter()
+                                .filter(|p| p.id != h.id && p.id != peer.id)
+                                .map(|p| p.bounds()),
+                        )
+                        .any(|(lo, hi)| segment_hits_box(a, b, lo, hi))
+            };
+            counts[0] += room.humans.len();
+            for h in room
+                .humans
+                .iter()
+                .filter(|h| h.pose == HumanPoseKind::StandingConversation && !h.neighbor)
+            {
+                counts[1] += 1;
+                let mut best = 0;
+                for peer in room.humans.iter().filter(|p| clear(h, p)) {
+                    let level = if !facing(h, eye(peer)) {
+                        1
+                    } else if facing(peer, eye(h)) {
+                        3
+                    } else {
+                        2
+                    };
+                    best = best.max(level);
+                }
+                for count in &mut counts[2..2 + best] {
+                    *count += 1;
+                }
+            }
+            let start = std::time::Instant::now();
+            stage(&mut room, &policy);
+            select(&mut room, &policy);
+            elapsed[1] += start.elapsed();
+            for t in &room.fast_human_motion.as_ref().unwrap().actors {
+                if t.action == Action::Walk {
+                    counts[8] += 1;
+                }
+                if t.action != Action::Converse {
+                    continue;
+                }
+                counts[5] += 1;
+                if let Some(l) = t.gestures.as_ref().and_then(|g| g.listener) {
+                    counts[6] += 1;
+                    let peer = room.humans.iter().find(|p| p.id == l.actor_id).unwrap();
+                    let h = room.humans.iter().find(|p| p.id == t.actor_id).unwrap();
+                    if facing(peer, eye(h)) {
+                        counts[7] += 1;
+                    }
+                }
+            }
+        }
+        for (total, count) in totals.iter_mut().zip(counts) {
+            *total += count;
+        }
+        eprintln!(
+            "SOCIAL {layout:?} {counts:?} ms {:?}",
+            elapsed.map(|x| x.as_millis())
+        );
+    }
+    // Require both genuine exchanges and people free to look elsewhere.
+    assert!(
+        totals[4] >= 20 && totals[4] < totals[2] && totals[2] < totals[1],
+        "{totals:?}"
+    );
+    assert!(totals[8] > 450, "{totals:?}");
+}
+
+/// Every walking participant sees the same normalized time. No two fitted
+/// sweeps may intersect in the same quarter second or an adjacent one.
+fn check_shared_aisles(m: &FastHumanMotion) {
+    for (i, a) in m
+        .actors
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.action == Action::Walk)
+    {
+        assert_eq!(a.swept_bounds.len(), (m.frames - 1).div_ceil(5));
+        for b in m.actors[..i].iter().filter(|b| b.action == Action::Walk) {
+            for (j, &(lo, hi)) in a.swept_bounds.iter().enumerate() {
+                for (k, &(min, max)) in b
+                    .swept_bounds
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| k.abs_diff(j) <= 1)
+                {
+                    assert!(
+                        !lo.cmplt(max).all() || !hi.cmpgt(min).all(),
+                        "actors {} and {} at blocks {j} and {k}",
+                        a.actor_id,
+                        b.actor_id
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired fitted walking admission across furnished crowds"]
+fn furnished_shared_aisles_panel() {
+    let cfg = HumanMotionConfig {
+        max_actors: 12,
+        locomotion_fraction: 0.92,
+        ..policy()
+    };
+    for layout in [
+        IndoorLayout::Cafeteria,
+        IndoorLayout::Coworking,
+        IndoorLayout::Gallery,
+        IndoorLayout::LectureHall,
+    ] {
+        for seed in 94300..94306 {
+            let mut room =
+                IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.85).unwrap();
+            stage(&mut room, &cfg);
+            select(&mut room, &cfg);
+            let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&room));
+            let version = room.generator_version;
+            let mut results = [(0, 0, 0); 3];
+            let proposals = room
+                .fast_human_motion
+                .as_ref()
+                .unwrap()
+                .actors
+                .iter()
+                .filter(|t| t.action == Action::Walk)
+                .count();
+            // Same bodies, clocks and motion proposals. Alternate which
+            // admission rule gets the first access to the fitted assemblies.
+            for arm in (0..3).map(|i| (seed as usize + i) % 3) {
+                let v = [457, 458, version][arm];
+                let mut trial = room.clone();
+                trial.generator_version = v;
+                if v < 459 {
+                    trial
+                        .fast_human_motion
+                        .as_mut()
+                        .unwrap()
+                        .clearance_fallbacks
+                        .retain(|&a| a != Action::Reach);
+                }
+                let start = std::time::Instant::now();
+                motion::prepare_world(&mut trial, &mut geometry);
+                let ms = start.elapsed().as_millis();
+                let m = trial.fast_human_motion.as_ref().unwrap();
+                m.validate(&trial).unwrap();
+                check_shared_aisles(m);
+                let mut walked = 0.;
+                let mut fallback = [0; 4];
+                for t in &m.actors {
+                    if let Some(last) = t.route.last() {
+                        walked += last.distance_m;
+                    }
+                    if t.proposed == Some(Action::Walk) {
+                        if v >= 459 {
+                            assert!(
+                                t.action != Action::Converse
+                                    || t.gestures.as_ref().unwrap().listener.is_some()
+                            );
+                            if t.action == Action::Reach {
+                                eprintln!("STRETCH_ROOM {layout:?} {seed} actor={}", t.actor_id);
+                            }
+                        }
+                        fallback[match t.action {
+                            Action::Converse
+                                if t.gestures.as_ref().is_some_and(|g| g.listener.is_some()) =>
+                            {
+                                0
+                            }
+                            Action::Converse => 1,
+                            Action::Look => 2,
+                            _ => 3,
+                        }] += 1;
+                    }
+                }
+                eprintln!("WALK_ARM {layout:?} {seed} {v} {proposals} {walked:.3} {fallback:?}");
+                results[arm] = (
+                    m.actors.iter().filter(|t| t.action == Action::Walk).count(),
+                    m.actors.len(),
+                    ms,
+                );
+            }
+            eprintln!("AISLES {layout:?} {seed} {results:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired free-motion admission and dressed boundary checks"]
+fn paired_free_attention_admission() {
+    use std::{collections::BTreeMap, time::Instant};
+    let cfg = HumanMotionConfig {
+        locomotion_fraction: 0.52,
+        ..policy()
+    };
+    let mut admitted = [0; 2];
+    let mut walking = [0; 2];
+    let mut active = [[0; 2]; 2];
+    let mut ms = [[[0.; 2]; 2]; 2];
+    let (mut changed, mut vertices, mut rooms) = (0, 0usize, 0);
+    for layout in [
+        IndoorLayout::OpenOffice,
+        IndoorLayout::Hallway,
+        IndoorLayout::Gallery,
+        IndoorLayout::Coworking,
+    ] {
+        for seed in 93000..93004 {
+            let mut base =
+                IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.85).unwrap();
+            stage(&mut base, &cfg);
+            base.sample_cameras(1).unwrap();
+            let mut actors = [BTreeMap::new(), BTreeMap::new()];
+            // Repeat in reverse order on the identical room. Each policy
+            // goes first once, including on the most expensive rooms.
+            let mut saved = [None, None];
+            let first = rooms % 2;
+            let second = 1 - first;
+            for (pass, i) in [(0, first), (0, second), (1, second), (1, first)] {
+                let mut room = base.clone();
+                room.generator_version = 461 + i as u32;
+                select(&mut room, &cfg);
+                let start = Instant::now();
+                let (mut geo, _) = bevy::tasks::block_on(SceneGeometry::build(&room));
+                ms[pass][i][0] += start.elapsed().as_secs_f64() * 1e3;
+                let start = Instant::now();
+                motion::prepare(&mut room, &mut geo);
+                ms[pass][i][1] += start.elapsed().as_secs_f64() * 1e3;
+                let fast = room.fast_human_motion.as_ref().unwrap();
+                fast.validate(&room).unwrap();
+                if pass == 1 {
+                    assert_eq!(saved[i].as_ref(), Some(fast));
+                    continue;
+                }
+                saved[i] = Some(fast.clone());
+                for take in &fast.actors {
+                    admitted[i] += 1;
+                    walking[i] += usize::from(take.action == Action::Walk);
+                    actors[i].insert(take.actor_id, take.action);
+                    let person = room
+                        .humans
+                        .iter()
+                        .position(|h| h.id == take.actor_id)
+                        .unwrap();
+                    let tf = room.humans[person].transform();
+                    let body = &geo.humans[person];
+                    let clip = body.fast_clip.as_ref().unwrap();
+                    let skin = body.activity_skin.as_ref().unwrap();
+                    let moving = clip.moving_bones();
+                    assert_eq!(clip.0.len(), fast.frames);
+                    for (edge, (f, &(lo, hi))) in [
+                        (&clip.0[0], take.swept_bounds.first().unwrap()),
+                        (clip.0.last().unwrap(), take.swept_bounds.last().unwrap()),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        active[i][edge] += usize::from(f.face.is_some());
+                        let palette: Vec<_> = skin
+                            .palette
+                            .iter()
+                            .map(|b| b.first_moving_bone(&moving).map(|_| b.matrix(f)))
+                            .collect();
+                        for (part, ids) in &skin.parts {
+                            for (&id, &p) in ids.iter().zip(&body.parts[part].positions) {
+                                let Some(m) = palette[id as usize] else {
+                                    continue;
+                                };
+                                let v = tf.transform_point(m.transform_point3(p.into()));
+                                assert!(
+                                    v.cmpge(lo - 0.00003).all() && v.cmple(hi + 0.00003).all(),
+                                    "seed {seed} actor {} {part:?} endpoint {edge} {v} vs {lo} {hi}",
+                                    take.actor_id
+                                );
+                                vertices += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            changed += usize::from(actors[0] != actors[1]);
+            rooms += 1;
+        }
+    }
+    eprintln!("FREE_ADMISSION rooms={rooms} accepted={admitted:?} walking={walking:?} changed_rooms={changed} endpoint_faces={active:?} swept_vertices={vertices} build_fit_ms={ms:?}");
+    assert!(
+        vertices > 0 && walking[1] > 0 && active[0] == [0; 2] && active[1].iter().all(|&v| v > 0)
+    );
 }

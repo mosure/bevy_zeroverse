@@ -246,6 +246,7 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
     for h in fixtures {
         let mut t = take(Action::FloorReach);
         t.actor_id = h.id;
+        t.facial_motion = FacialMotion::sample(&h, &room, 7.95, false);
         room.humans = vec![h.clone()];
         room.fast_human_motion = Some(FastHumanMotion {
             frames: 160,
@@ -323,6 +324,14 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
             t.action = action;
             t.sample_floor_motion(93000, &h, 160);
             t.sample_gestures(93000, &h, 160, 399);
+            if action == Action::Look {
+                let mut legacy = t.clone();
+                legacy.facial_motion = None;
+                for f in legacy.clip(160, &h, &body).0.iter().step_by(8) {
+                    deepest = deepest.max(back.depth(&body, f)[3]);
+                    samples += 1;
+                }
+            }
             for f in t.clip(160, &h, &body).0.iter().step_by(8) {
                 deepest = deepest.max(back.depth(&body, f)[3]);
                 samples += 1;

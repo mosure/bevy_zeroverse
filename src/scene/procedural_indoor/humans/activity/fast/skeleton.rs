@@ -5,6 +5,7 @@ use super::*;
 use crate::scene::procedural_indoor::humans::rig::cranial_rotation;
 mod gesture;
 mod lowering;
+mod rhythm;
 mod seated;
 mod walking;
 
@@ -14,6 +15,10 @@ fn direction(from: Vec3, to: Vec3) -> Quat {
 fn grasp_direction(side: f32) -> Vec3 {
     Vec3::new(-side * 0.82, -0.50, -0.28).normalize()
 }
+pub(super) fn speech_pivot(head: Vec3, rotation: Quat, stature: f32) -> Vec3 {
+    head - rotation * Vec3::Y * (0.055 * stature / 1.75)
+}
+
 pub(super) struct Rig<'a> {
     joints: &'a [Vec3; 21],
     head: Quat,
@@ -64,6 +69,42 @@ impl<'a> Rig<'a> {
         pelvis
     }
 }
+/// The fitted elbow plane fixes axial roll as well as the two segment
+/// directions. Independent shortest arcs become ambiguous when a raised
+/// forearm points back along its original bind axis.
+struct ArmPlane {
+    upper_from_bind: Quat,
+    lower_from_bind: Quat,
+}
+
+impl ArmPlane {
+    fn basis(axis: Vec3, normal: Vec3) -> Quat {
+        let along = axis.normalize_or(Vec3::NEG_Y);
+        let across = normal
+            .cross(along)
+            .normalize_or(along.any_orthonormal_vector());
+        Quat::from_mat3(&Mat3::from_cols(along, across, along.cross(across)))
+    }
+
+    fn fit(j: &[Vec3; 21], k: usize) -> Self {
+        let upper = j[k + 1] - j[k];
+        let lower = j[k + 2] - j[k + 1];
+        let normal = upper.cross(lower);
+        Self {
+            upper_from_bind: Self::basis(upper, normal).inverse(),
+            lower_from_bind: Self::basis(lower, normal).inverse(),
+        }
+    }
+
+    fn rotations(&self, upper: Vec3, lower: Vec3, pole: Vec3) -> (Quat, Quat) {
+        let normal = pole.cross(upper + lower);
+        (
+            Self::basis(upper, normal) * self.upper_from_bind,
+            Self::basis(lower, normal) * self.lower_from_bind,
+        )
+    }
+}
+
 struct Limb {
     root: Vec3,
     target: Vec3,
@@ -75,7 +116,7 @@ fn limb(f: &mut Frame, rig: &Rig, k: usize, l: Limb) {
     fit_limb(f, rig, k, l, None);
 }
 
-fn fit_limb(f: &mut Frame, rig: &Rig, k: usize, l: Limb, arm: Option<&walking::ArmPlane>) {
+fn fit_limb(f: &mut Frame, rig: &Rig, k: usize, l: Limb, arm: Option<&ArmPlane>) {
     let j = rig.joints;
     let (middle, end) =
         poses::two_bone(l.root, l.target, l.pole, rig.lengths[k], rig.lengths[k + 1]);

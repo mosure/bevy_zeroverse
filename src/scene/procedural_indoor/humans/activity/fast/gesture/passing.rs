@@ -5,8 +5,12 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PassingGreeting {
     pub stroke: usize,
-    /// Position in the walker's original fitted frame, shared by all exposures.
+    /// Head position at mid-stroke in the walker's original fitted frame.
     pub listener: Listener,
+    /// A moving recipient's fitted head over the look, including anticipation
+    /// and release. Fixed recipients use the single point above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_head_local_m: Option<[Vec3; 9]>,
 }
 
 impl PassingGreeting {
@@ -16,6 +20,11 @@ impl PassingGreeting {
             && self.listener.head_local_m.is_finite()
             && self.listener.actor_id != t.actor_id
             && scene.humans.iter().any(|h| h.id == self.listener.actor_id)
+            && self.moving_head_local_m.as_ref().is_none_or(|keys| {
+                scene.generator_version >= 460
+                    && keys[4] == self.listener.head_local_m
+                    && keys.iter().all(|key| key.is_finite())
+            })
             && g.strokes.get(self.stroke).is_some_and(|s| {
                 s.kind.is_wave() || matches!(s.kind, StrokeKind::OfferPalm | StrokeKind::Beckon)
             })
@@ -24,7 +33,7 @@ impl PassingGreeting {
     /// Local yaw/pitch to the listener and eased attention. Look up before
     /// the hand rises and return to the route as the listener passes abeam.
     pub(in super::super) fn attention(
-        self,
+        &self,
         stroke: &Stroke,
         t: f32,
         eye: Vec3,
@@ -34,7 +43,7 @@ impl PassingGreeting {
         if elapsed <= -0.30 || elapsed >= stroke.duration_s + 0.10 {
             return (Vec2::ZERO, 0.);
         }
-        let d = yaw.inverse() * (self.listener.head_local_m - eye);
+        let d = yaw.inverse() * (self.target(stroke, elapsed) - eye);
         let horizontal = d.xz().length();
         let forward = (-d.z / horizontal.max(0.001)).clamp(0., 1.);
         if forward == 0. {
@@ -56,7 +65,7 @@ impl PassingGreeting {
 /// The sightlines from a moving eye to a fixed listener sweep a triangle.
 /// Test its height band and footprint against a blocker, including thin
 /// posts that are clear at both endpoints. Low tables stay below the band.
-fn crosses(a: Vec3, b: Vec3, head: Vec3, bounds: (Vec3, Vec3)) -> bool {
+pub(super) fn crosses(a: Vec3, b: Vec3, head: Vec3, bounds: (Vec3, Vec3)) -> bool {
     let (lo, hi) = bounds;
     let pad = Vec3::splat(0.08);
     let (lo, hi) = (lo - pad, hi + pad);
@@ -130,7 +139,7 @@ impl Audience {
                     || d.y.abs() > 0.51 * d.xz().length()
                     || !eyes.iter().all(|&(eye, yaw)| {
                         (yaw * Vec3::NEG_Z).dot(head - eye) > 0.12
-                            && self.visible(scene, h, peer.id, eye, head)
+                            && self.sight.visible(scene, h, peer.id, eye, head)
                     })
                 {
                     continue;
@@ -146,7 +155,7 @@ impl Audience {
                         .chain(std::iter::once(eye_at(to).0))
                         .collect::<Vec<_>>()
                 });
-                if self.blockers(scene).iter().any(|&(id, bounds)| {
+                if self.sight.blockers(scene).iter().any(|&(id, bounds)| {
                     id != Some(h.id)
                         && id != Some(peer.id)
                         && path.windows(2).any(|w| crosses(w[0], w[1], head, bounds))
@@ -163,6 +172,7 @@ impl Audience {
                 let tf = h.transform();
                 g.passing_greeting = Some(PassingGreeting {
                     stroke: index,
+                    moving_head_local_m: None,
                     listener: Listener {
                         actor_id,
                         head_local_m: tf.rotation.inverse() * (head - tf.translation),

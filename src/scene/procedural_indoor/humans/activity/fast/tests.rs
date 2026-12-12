@@ -6,12 +6,15 @@ mod cardio;
 mod encounters;
 mod gestures;
 mod hands;
+mod idle;
 mod lowering;
 mod meeting;
 mod phrasing;
 mod qualification;
+mod rhythm;
 mod stations;
 mod surface;
+mod temporal_face;
 mod transitions;
 mod walking;
 
@@ -23,6 +26,17 @@ fn policy() -> HumanMotionConfig {
         ..default()
     }
 }
+/// Generators 373–376 predate the independent facial clock. Check its
+/// provenance before comparing the rest of each take to the old recipe.
+fn verify_and_strip_face(scene: &IndoorManifest, take: &mut Take, frames: usize) {
+    let h = scene.humans.iter().find(|h| h.id == take.actor_id).unwrap();
+    let seconds = (frames - 1) as f32 / crate::human_motion::POSE_HZ;
+    assert_eq!(
+        take.facial_motion.take().unwrap(),
+        FacialMotion::sample(h, scene, seconds, take.action == Action::Converse).unwrap()
+    );
+}
+
 fn take(action: Action) -> Take {
     Take {
         actor_id: 0,

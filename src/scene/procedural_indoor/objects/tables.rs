@@ -6,12 +6,16 @@ pub(crate) use classroom::{
     is_classroom_table, INTRODUCED as CLASSROOM_VERSION, VARIANT as CLASSROOM_VARIANT,
 };
 mod clearance;
+mod compact;
 mod conference;
 pub mod garden;
+mod installation;
 mod linen;
 pub use linen::{dining_linen, DiningLinen, LinenWeave};
 pub(crate) use linen::{DiningService, INTRODUCED as LINEN_VERSION};
 mod lounge;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;
 mod outline;
 mod rows;
 mod sheet;
@@ -33,6 +37,7 @@ pub use workstation::{DeskFrame, ModestyPanel};
 /// Shared lecture/dining rows need usable work surface across their full bank.
 /// Keep broad catalogue shapes for freestanding tables and desks.
 const ORIGINAL_SHARED_ROW_VARIANT: u32 = 30;
+const FITTED_SUPPORT_VERSION: u32 = 455;
 pub(crate) const BOARDROOM_VARIANT: u32 = 31;
 pub(crate) const SHARED_ROW_VARIANT: u32 = 32;
 
@@ -335,7 +340,11 @@ fn build_structure(
     let underside = s.y - p.top_thickness - 0.012;
     let frame = p.frame_surface;
     if let Some(desk) = &p.workstation {
-        desk.build(a, o, outline, underside);
+        if let Some(fit) = desk.installation(o, version) {
+            fit.build(a, o, desk, outline, underside);
+        } else {
+            desk.build(a, o, outline, underside);
+        }
         return;
     }
     if conference::bay_count(o, p) > 0 {
@@ -359,7 +368,9 @@ fn build_structure(
         }
         anchor *= 0.92;
     }
+    let fitted = version >= FITTED_SUPPORT_VERSION;
     match p.support {
+        0 | 1 | 3..=5 if fitted => compact::build(a, o, p, anchor, underside),
         0 | 1 => {
             for x in [-1.0, 1.0] {
                 for z in [-1.0, 1.0] {
@@ -431,10 +442,12 @@ fn build_structure(
                 };
                 let center =
                     supports::fit_center(center, outline, s.x.min(s.z) * p.pedestal_radius + 0.018);
+                // The plinth's last ring tapers to a point at 40 mm.
+                let seat = if fitted { 0.035 } else { 0.04 };
                 a.part(frame, label).cylinder(
                     s.x.min(s.z) * p.pedestal_radius,
-                    underside - 0.04,
-                    Transform::from_translation(center + Vec3::Y * (underside + 0.04) * 0.5),
+                    underside - seat,
+                    Transform::from_translation(center + Vec3::Y * (underside + seat) * 0.5),
                 );
                 let radius = s.x.min(s.z) * p.pedestal_base_radius;
                 a.part(frame, label).lathe(
@@ -592,6 +605,10 @@ fn build_structure(
         8 => supports::hairpin(a, p, anchor, underside, frame, label),
         _ => supports::drums(a, o, p, outline, underside, frame, label),
     }
+    if fitted {
+        compact::service(a, o, p, anchor, underside);
+        return;
+    }
     if (3..=5).contains(&p.support) {
         for x in [-anchor.x, anchor.x] {
             for z in [-anchor.y, anchor.y] {
@@ -611,13 +628,27 @@ fn build_structure(
     if linen::permits_power_module(o)
         && (o.kind == ObjectKind::Desk || (o.kind == ObjectKind::Table && p.outline_exponent > 4.0))
     {
+        let width = (s.x * 0.35).min(anchor.x * 2.);
         a.box_part(
             Surface::Plastic,
             label,
             Vec3::new(0.0, underside - 0.07, 0.0),
-            Vec3::new((s.x * 0.35).min(anchor.x * 2.), 0.045, 0.16),
+            Vec3::new(width, 0.045, 0.16),
             0.005,
         );
+        // The old cover protruded 2 mm above the support plane, through
+        // writing implements, papers and anything sliding across it. Mount
+        // the access panel on the user-facing side of the cable box instead.
+        if version >= 452 {
+            a.box_part(
+                Surface::Metal,
+                label,
+                Vec3::new(0., underside - 0.07, 0.081),
+                Vec3::new(width * 0.72, 0.028, 0.002),
+                0.,
+            );
+            return;
+        }
         let center = supports::fit_center(Vec3::new(0., 0., -s.z * 0.20), outline, 0.09);
         let pad = Vec2::new(0.084, 0.032);
         if supports_outline(outline, center.xz() - pad, center.xz() + pad, 0.008) {

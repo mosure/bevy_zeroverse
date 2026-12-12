@@ -35,6 +35,10 @@ The room seed determines the cast, routes, cadence, gestures and handedness. The
 
 Walkers look into turns 0.24–0.80 seconds ahead, widen their steps at corners and keep the supporting shoe planted as its knee takes weight. A slow pace gives shorter steps and a smaller arm swing. At a stop the walker gathers their feet and lets their arms settle. They can shift stance during a longer pause before setting off again.
 
+From generator 458, two fast walkers can use the same aisle at different times. For each quarter second of the clip, the planner checks the other walker's dressed body throughout that interval and the neighboring intervals. It also reserves both starting poses throughout playback. Camera placement and furnishing motion still respect the entire paths. This rule applies only to free walkers on the same room clock.
+
+Generator 459 measures each walking interval directly in room coordinates. Turning a corner no longer reserves the empty space inside the bend for the entire clip. Stationary participants, moving furnishings, riders and cargo must clear the starting pose and every section of the route. The planner keeps the original travel distance, timing and waypoints when a walk fits. See the [crowded room comparison](qualification/walking_clearance.md).
+
 Each actor's `walking_form.carriage` contains the sampled gait parameters. Older manifests can omit the fields introduced in later generators.
 
 | Field | First generator | Motion |
@@ -49,11 +53,18 @@ Each actor's `walking_form.carriage` contains the sampled gait parameters. Older
 
 At default prompt weights, about half of proposed walkers gesture. They can wave while the other arm swings, point, present a palm or briefly use both hands to describe a width. Gesture timing follows distance travelled. When an outstretched arm meets an obstacle, admission tries the walk with an ordinary arm swing. Set `prompt_sampling.gesture` to zero for ordinary walking throughout.
 
-A walker can look toward a stationary person along the route, greet them with the nearer hand and return their gaze to the path. The generator checks the sightline through the furnished room and rules out recipients who can walk away or roll with a chair. Standing speakers and greeters can also hold a listener's gaze.
+A walker can look toward a stationary person along the route, greet them with the nearer hand and return their gaze to the path. Standing speakers and greeters can also hold a listener's gaze. A fixed target excludes someone who could walk away or roll with a chair.
+
+From generator 460 a walker can also acknowledge an approaching walker whose movement has already cleared the room. The planner looks for an opening between neighboring gestures when both people are moving and can see each other. It checks the furnished sightline as both endpoints move. Neither person changes route, speed or foot placement for the greeting. The recipient keeps their existing movement and may keep walking without replying. Another moving person or prop can still briefly obscure a sightline.
+
+When a pronounced wave has no visible recipient, walkers more often make a smaller motion or glance down and flex their fingers. Some broad waves remain in populated rooms. A gesture without a recorded recipient does not imply that someone is in sight. See the [walking interaction checks](qualification/walking_encounters.md).
+
+When a walk is blocked, the planner first tries the same route with ordinary arm swing. From generator 459, a fallback conversation needs a visible listener. With no listener, the person can glance around or bring a hand into view, turn the wrist and flex the fingers. The manifest keeps `proposed = "walk"` and records the realized `look` or `reach` action. The hand movement uses the `hand_stretch` stroke. The gesture weight controls conversation and hand movements, while the idle weight controls glances. Setting either weight to zero excludes its fallbacks.
 
 The actor's `gestures` record contains the stroke times, lead hand and reach. Its other fields describe how to replay the movement.
 
-- `passing_greeting` identifies the stroke and its recipient. `listener` identifies a standing speaker's or greeter's gaze target.
+- `passing_greeting` identifies the stroke and its recipient. For a moving recipient, `moving_head_local_m` stores nine samples of their fitted head position in metres in the greeter's original local frame. Four intervals cover the time from 0.30 s before the stroke to its midpoint, and four more end 0.10 s after the stroke. The midpoint equals `listener.head_local_m`. A stationary recipient only needs that single position.
+- The top-level `listener` on a gesture sequence identifies a standing speaker's or greeter's gaze target.
 - `strokes[].wave_arc` sets the starting direction, inclination and cadence of a wrist, forearm or raised-hand wave. Its `rhythm` varies the speed and amplitude during the stroke. A positive `finger_roll` curls and reopens the fingers index-first, a negative value starts at the little finger, and zero or omission keeps an open palm. The thumb stays open.
 - `finger_expression` sets the strength of the fitted hand shape. Each digit has two skinning pivots. Speakers and walkers can count two or three fingers, trace an oval or beckon. A point extends the index while the other fingers curl. A measuring gesture opens both hands.
 - `strokes[].carry_into_next` lets a speaker keep one hand ready between nearby conversational strokes or pass the emphasis to the other hand. Longer pauses let both arms settle.
@@ -63,6 +74,10 @@ Visible skin and clearance use the same transforms. Capture exports 21 body land
 ### Standing, seated and exercise activities
 
 Standing people can look, converse, wave, reach, stretch, sway or bend. In gyms, a person can lift a loose ball with both hands and return it to the floor. The ball keeps its instance ID throughout.
+
+From generator 463, fast standing motion uses the person's fitted arm lengths and stance. `prompt_sampling.exercise` can produce an overhead stretch, a chest opening or a forward reach. The arms can alternate or rise together, with a delay and a different reach on the supporting side. `prompt_sampling.dance` produces a rhythmic weight shift with knee bends and opposing hip and shoulder turns. Both movements keep the shoes planted.
+
+`energetic_fraction` controls how often the sampler draws a faster base cadence. Stretches use 0.105–0.19 Hz or 0.17–0.26 Hz and sways use 0.34–0.66 Hz or 0.62–0.90 Hz. Timing and effort vary slightly within a take. A clearance retry keeps the rhythm and reduces the movement. People still assigned to a kitchen worktop can look around or reach. Someone staged into an aisle can use the full standing repertoire.
 
 Standing bends and floor reaches shift weight over the planted shoes. A person can hinge at the hips, lower into a squat or combine the two. The reaching hand aims beside its shoe while the other arm balances the movement. Bends stop higher than floor reaches. Each effort samples a leading hand, target height and offset, descent time, hold and recovery. The fitted arm length and stance determine how far the pelvis lowers. Clearance uses the fitted fingers’ extent beyond the hand landmark. These efforts are recorded in `fast_human_motion.actors[].floor_motion`. The existing `prompt_sampling.floor` weight controls their frequency and also permits two-handed pickups near loose balls.
 
@@ -82,11 +97,31 @@ Fast-mode chair occupants can use either one seated action (`seated_gesture`) or
 
 At shared tables the furnishing-motion sampler also draws from the seated role repertoire. When fast human motion is enabled, these additional sitters use the same source duration as the fast cast. A long take contains more gestures at the sampled cadence. The planner can admit a shorter full-arm stroke before trying an elbow or wrist gesture. A headrest can hold the head still while the free arm continues. Each realized movement is tested against the chair, table and nearby occupants.
 
+Starting with generator 461, an exerciser chosen by furnishing motion in a fast take uses the same cadence, starting phase, effort and movement as a member of the fast cast. A longer recording contains more repetitions. The two settings still select people independently, and both respect the fitted station and its clearance.
+
 With generator 436, procedural standing and walking actors and animated chair occupants record a seeded `facial_motion` program. It layers blinks, independent left and right brow movement, and brief changes of expression on the fitted face. Conversational roles can open the jaw and round or spread their lips in short syllabic bursts with pauses. The eyelids rotate about the individual’s eye centres, and lip colour and facial hair follow their underlying skin. Eye globes and spectacle frames move with the head. Facial deformation shares the body’s playback, clearance and skinned surfaces, so seeking a time recovers the same RGB, depth and body pose. Static people retain their sampled resting expressions.
+
+In fast takes from generator 461, seated people and exercisers have a separate, seeded expression timeline. An arm gesture or pedal revolution can repeat while the eyes, brows and mouth continue through the take. A seeded lead-in lets the first exposure catch an expression in progress. Mat, bike and treadmill users breathe with subtle lip movement. Higher cardio effort increases its rate and range. Exercise does not generate speech.
+
+For replay, use the room’s normalized trajectory progress and the full source duration `(fast_human_motion.frames - 1) / 20` seconds. On seated actors `facial_motion.seconds` still records the gesture period. On exercise actors it records the source duration. Gaze can anticipate a head turn across a cycle boundary. A headrest can hold the head still while the eyes move. If facial clearance fails, the planner can retry without facial motion. Older recordings and scenes without a fast take keep the previous clocks. See the [timing, clearance and replay checks](qualification/fast_human_attention.md#full-take-timing-for-supported-people).
+
+Starting with generator 462, free actors in fast mode can enter or leave the recording mid-blink, mid-expression or mid-glance. Speakers can be partway through a nod. A standing look can already include a small shoulder turn. People working at a surface keep their arms in place during a look. The sampler advances a few seconds of seeded events before the first pose and lets phrases finish beyond the last exposure. It still stores exactly the requested number of body keys. Walking and pickup contacts stay on the original route and object clocks. During a look with both wrists fixed, the eyes can compensate for the head turning away from a near work point. See the [motion and replay measurements](qualification/fast_human_attention.md#attention-at-the-boundaries-of-free-motion).
 
 Generator 437 adds upper and lower incisors, canines and first premolars fitted behind each wearer’s lips. The upper arch follows the skull. The lower arch and tongue follow the jaw, with a separate lift at the tongue tip. New speech tracks blend closed lips, rounded and spread vowels, and tongue-tip gestures between pauses. The shapes are procedural and have no associated audio. Enamel, gum, tongue and lining use distinct regions of the existing lip colour and roughness maps. The portrait records the oral appearance under `complexion.pigment.lips.oral` and the motion records `facial_motion.articulated`.
 
 The nominal upper central incisor, lateral incisor and canine widths are 8.5, 6.7 and 7.5 mm before fitting to the wearer. The sampler varies individual crown proportions, arch curvature, overjet and the amount of upper incisor visible at the lip seam. The nominal widths lie within reported adult measurements. [Maxillary anterior tooth measurements](https://doi.org/10.2147/CCIDE.S551820)
+
+### Where a person looks
+
+Generator 458 can turn standing people toward a nearby conversation partner after furnishing the room. They may stand at an angle to each other and turn their heads the rest of the way. A seated listener keeps their fitted pose. The planner checks the sightline against the room boundary, structural obstacles, furniture and other people. A free stance facing nearby bare wall space can turn back into the room. Windows, displays and task poses can still attract attention.
+
+Fast motion chooses listeners after staging walkers. A partner from the initial layout may leave to walk, so a conversation pose does not guarantee a recorded listener. Fast speakers can emphasize individual remarks with a nod, a lift or a slight side tilt. These movements share the facial expression clock and go through fitted skin clearance before capture.
+
+Starting with generator 457, the fast solver uses the existing `prompt_sampling.idle` weight for standing looks. A person turns toward a succession of directions and pauses for different lengths of time. On free stances the shoulders can follow the neck by 90–200 ms. Reading, preparation, surface contacts and shortened clearance fallbacks keep the hands planted. The fitted movement goes through the same dressed-body clearance checks as other actions.
+
+For people with animated faces and fitted eye charts, the accepted `facial_motion` clock drives short shifts in fixation. Both eyes converge on one point. The eyes can lead the next head turn by 100–180 ms, with smaller excursions for close work. The saved action, actor and source time determine the gaze across cameras and seeks. Eye shifts use the motion clock. They do not independently select an object to look at.
+
+Eye movement changes the iris texture coordinates on the existing eye mesh. Depth and surface flow still describe geometry, so iris pigment can move relative to that flow. Static people, held heads and older room manifests retain their fitted fixation. Use `capture-v501` for generator 460, `capture-v500` for 459, `capture-v499` for 458 and `capture-v498` for 457 when comparing these frames to older datasets. See the [eye and shoulder checks](qualification/fast_human_attention.md) and [standing conversation and shared aisle tests](qualification/standing_conversations.md).
 
 ### Replaying motion in a furnished room
 
@@ -94,13 +129,19 @@ Run `cargo test --lib <test_name> -- --ignored --nocapture` on a native Vulkan a
 
 | Room | Test name | RGB output variable |
 | --- | --- | --- |
+| Cafeteria 94301, blocked walker | `waiting_hand_rewinds_rgb_depth_flow_and_projected_pose` | `ZEROVERSE_FAST_PNG` |
+| Gallery 94300, speaker and listener | `standing_conversation_rewinds_rgb_depth_flow_and_listener_pose` | `ZEROVERSE_FAST_PNG` |
+| Open office 93003, standing turn and shoulder follow | `standing_look_rewinds_rgb_depth_flow_and_projected_pose` | `ZEROVERSE_FAST_PNG` |
 | Hallway 93002, stop and restart | `walking_restart_rewinds_rgb_depth_flow_and_projected_pose` | `ZEROVERSE_FAST_STRIDE_PNG` |
-| Cafeteria 93013, passing wrist wave | `passing_greeting_rewinds_rgb_depth_flow_pose_and_social_sightline` | `ZEROVERSE_FAST_GESTURE_PNG` |
+| Gallery 93006, two passing walkers | `moving_greeting_rewinds_both_walkers_and_their_sightline` | `ZEROVERSE_FAST_PNG` |
+| Cafeteria 93001, looking at a moving hand | `walking_hand_rewinds_rgb_depth_flow_and_projected_pose` | `ZEROVERSE_FAST_PNG` |
+| Cafeteria 93013, passing open-palm greeting | `passing_greeting_rewinds_rgb_depth_flow_pose_and_social_sightline` | `ZEROVERSE_FAST_PNG` |
+| Conference room 93006, moving eyes above a fixed-gaze control | `seated_gaze_changes_only_color` | `ZEROVERSE_FACIAL_PNG` |
 | Conference room 93006, facial motion and matched held-face control | `seated_expressions_change_first_surface_rgb_and_depth` | `ZEROVERSE_FACIAL_PNG` |
 | Conference room 93006, seated exchange | `seated_exchange_skin_and_pose_seek_together` | `ZEROVERSE_SEATED_STRIP` |
 | Conference room 93001, two participants at the same table | `meeting_participants_move_and_rewind_at_the_same_exposures` | `ZEROVERSE_MEETING_STRIP` |
 
-For the facial portrait, set `ZEROVERSE_PORTRAIT_SEED=93009` for a second verified speaker. Set `ZEROVERSE_PORTRAIT_STRIP` to a PNG path and `ZEROVERSE_PORTRAIT_CENTER=speech` to capture a 33-frame sequence around a spoken gesture. The default strip is centred on a blink. For a controlled lighting comparison, `ZEROVERSE_PORTRAIT_FILL=1` adds a fixed neutral lamp to this test.
+The facial portrait compares neutral, blink and speech exposures with a matched held-face control. These columns show expression peaks and can occur in any time order. For the facial portrait, set `ZEROVERSE_PORTRAIT_SEED=93009` for a second verified speaker. Set `ZEROVERSE_PORTRAIT_STRIP` to a PNG path and `ZEROVERSE_PORTRAIT_CENTER=speech` to capture a 33-frame sequence around a spoken gesture. The default strip is centred on a blink. For a controlled lighting comparison, `ZEROVERSE_PORTRAIT_FILL=1` adds a fixed neutral lamp to this test.
 
 Set `ZEROVERSE_MEETING_SEED=93009` for a speaker and listener. Each row follows one participant from a fixed camera, with both cameras exposing at the same instants.
 

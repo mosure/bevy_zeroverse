@@ -46,9 +46,12 @@ pub(crate) fn detail_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     {
         return false;
     }
+    let outlet = o.kind == ObjectKind::FloorOutlet;
+    let broad = if outlet { pad.with_y(0.01) } else { pad };
+    let inverse = std::cell::OnceCell::new();
     !scene.humans.iter().any(|h| {
         let (a, b) = h.bounds();
-        if !lo.cmplt(b + pad).all() || !hi.cmpgt(a - pad).all() {
+        if !lo.cmplt(b + broad).all() || !hi.cmpgt(a - broad).all() {
             return false;
         }
         // A gesturing person's whole-body AABB projects raised arms onto the
@@ -59,12 +62,21 @@ pub(crate) fn detail_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
             .into_iter()
             .any(|(a, b, r)| {
                 let padding = pad + Vec3::splat(r);
-                segment_hits_box(
-                    transform.transform_point(a),
-                    transform.transform_point(b),
-                    lo - padding,
-                    hi + padding,
-                )
+                let a = transform.transform_point(a);
+                let b = transform.transform_point(b);
+                // Inflating a rotated outlet in its local axes can extend
+                // beyond the padded world box at a corner (café 452069).
+                // Keep the floor gap and also use the human admission test.
+                segment_hits_box(a, b, lo - padding, hi + padding)
+                    || outlet && {
+                        let inv = inverse.get_or_init(|| o.transform().compute_affine().inverse());
+                        super::super::humans::local_box_hit(
+                            inv.transform_point3(a),
+                            inv.transform_point3(b),
+                            r,
+                            o.size,
+                        )
+                    }
             })
     })
 }
@@ -310,6 +322,48 @@ mod tests {
 #[cfg(test)]
 mod closure_regression {
     use super::*;
+    #[test]
+    fn rotated_service_box_respects_seated_diner_clearance() {
+        use super::super::super::{
+            humans, items::distribution::ClutterSettings, objects, validation,
+        };
+        let mut scene = IndoorManifest::generate_with_clutter(
+            452069,
+            IndoorLayout::Cafe,
+            0.90,
+            0,
+            0.35,
+            ClutterSettings {
+                probability: 1.,
+                minimum: 0.8,
+                maximum: 1.,
+                ..default()
+            },
+        )
+        .unwrap();
+        validation::validate_layout(&scene).unwrap();
+
+        // Reoffer the exact closed cover from the failure, independently of
+        // the replacement outlet and downstream wire routing.
+        let mut cover = objects::audit::fixture(ObjectKind::FloorOutlet, 91);
+        cover.solid = false;
+        cover.position = Vec3::new(4.0004864, 0., 0.40877765);
+        cover.yaw = -0.722842;
+        cover.size = Vec3::new(0.1610216, 0.006, 0.20485105);
+        cover.id = 0;
+        scene.objects.clear();
+        scene.rug_supports.clear();
+        let diners = std::mem::take(&mut scene.humans);
+        assert!(detail_clear(&scene, &cover));
+        scene.humans = diners;
+        assert!(!detail_clear(&scene, &cover));
+        scene.objects.push(cover);
+        assert!(scene
+            .humans
+            .iter()
+            .any(|h| !humans::placement_clear(&scene, h)));
+    }
+
     #[test]
     fn floor_box_orientation_includes_aligned_quarter_turns_and_free_installations() {
         let mut quadrants = std::collections::BTreeSet::new();

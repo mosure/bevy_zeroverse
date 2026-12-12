@@ -21,7 +21,7 @@ impl SeatedPhrases {
         };
         let chest = cranial_rotation(j, 0.);
         let neck = j[4] - rig.head * Vec3::Y * (0.055 * h.stature / 1.75);
-        let arms = [5, 9].map(|k| walking::ArmPlane::fit(j, k));
+        let arms = [5, 9].map(|k| ArmPlane::fit(j, k));
         let forearms = [5, 9].map(|k| (j[k + 2] - j[k + 1]).normalize_or(Vec3::NEG_Y));
         let palms = [5, 9].map(|k| (j[k + 3] - j[k + 2]).normalize_or(Vec3::NEG_Z));
         let lift = palms.map(|p| p.cross(Vec3::Y).normalize_or(Vec3::X));

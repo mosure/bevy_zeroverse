@@ -36,6 +36,15 @@ pub(super) fn admit(
             continue;
         }
         let body = &g.humans[i];
+        // Exercise faces are only defined on a full fast take. An older
+        // manifest cannot silently reinterpret them as a short looping clip.
+        if !matches!(a.action, SupportedAction::Seated { .. })
+            && a.facial_motion.is_some_and(|face| {
+                a.take_rig(body).and_then(|r| r.take_seconds) != Some(face.seconds)
+            })
+        {
+            continue;
+        }
         let Some(skin) = &body.activity_skin else {
             continue;
         };
@@ -56,13 +65,14 @@ pub(super) fn admit(
         let mut compact_stroke = shared;
         let mut restore_amplitude = None;
         let attempts = 5
+            + usize::from(a.take_rig(body).is_some() && !shared)
             + 3 * usize::from(shared)
             + 2 * usize::from(elbow_gestures)
             + usize::from(a.table_attention.is_some())
             + usize::from(a.table_attention.is_some_and(|p| p.torso_share > 0.));
         for _ in 0..attempts {
             let clip = Clip::new(&a, h, body);
-            let (full, moved) = skin.envelopes(&clip);
+            let (full, moved) = skin.envelopes(&clip, a.take_rig(body));
             let ignore = if h.exercise_support().is_some() {
                 std::slice::from_ref(&a.support_id)
             } else {
@@ -115,6 +125,12 @@ pub(super) fn admit(
             if blocked == [false; 2] {
                 allowed = Some((full, clip));
                 break;
+            }
+            if head_blocked && !shared && a.take_rig(body).is_some() {
+                // Retry without the added face envelope before reducing the
+                // original exercise form or dropping the equipment drive.
+                a.facial_motion = None;
+                continue;
             }
             if a.cardio_form.take().is_some() {
                 continue;

@@ -1011,6 +1011,34 @@ mod tests {
     };
 
     #[test]
+    fn stair_hall_can_frame_a_visitor_from_a_moving_peer() {
+        let mut scene =
+            IndoorManifest::generate_with_humans(11, IndoorLayout::StairHall, 0.95, 0, 0.25)
+                .unwrap();
+        let settings = scene.camera_settings.clone();
+        let policy = settings.multiview.as_ref().unwrap();
+        scene.resample_cameras(3, settings.clone(), 1.).unwrap();
+        validate_layout(&scene).unwrap();
+        assert_eq!(scene.camera_settings, settings);
+        assert_eq!(scene.camera_diagnostics.person_framing_camera, Some(1));
+        assert_eq!(scene.cameras.len(), 3);
+        assert!(scene.camera_group_geometry().unwrap().accepts(policy));
+        assert!(scene
+            .camera_overlap()
+            .iter()
+            .all(|p| policy.accepts(&p.samples)));
+        let coverage = Coverage::new(&scene);
+        for (i, camera) in scene.cameras.iter().enumerate() {
+            assert!(scene.camera_curve_clear(camera));
+            assert!(camera.path_length() > 0. && settings.accepts_motion(11, i, camera));
+            assert!(coverage.suitable(camera, i == 1));
+        }
+        let replay = scene.cameras.clone();
+        scene.resample_cameras(3, settings, 1.).unwrap();
+        assert_eq!(scene.cameras, replay);
+    }
+
+    #[test]
     fn impossible_metric_packings_reject_before_search_and_preserve_the_previous_rig() {
         use crate::scene::procedural_indoor::{cameras::CameraSettings, layout::IndoorLayout};
         let mut room = IndoorManifest::generate(23, IndoorLayout::Mixed, 0.65, 2).unwrap();

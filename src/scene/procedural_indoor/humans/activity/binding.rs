@@ -130,13 +130,54 @@ pub struct Skin {
 fn extent() -> Bounds {
     (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY))
 }
+// A fitted sleeve can have hundreds of different weight combinations on the
+// same two or three bones. During a hold they all repeat their previous matrix.
+// Compute one change mask per bone per 64 keys, including returns to identity.
+type Changes = [u64; digits::SKIN_BONES];
+
+fn key_changes(clip: &Clip) -> Vec<Changes> {
+    let mut previous = [Mat4::IDENTITY; digits::SKIN_BONES];
+    clip.0
+        .chunks(64)
+        .map(|chunk| {
+            let mut mask = [0; digits::SKIN_BONES];
+            for (key, frame) in chunk.iter().enumerate() {
+                for (bone, last) in previous.iter_mut().enumerate() {
+                    let matrix = frame.skin_bone(bone);
+                    if matrix != *last {
+                        mask[bone] |= 1 << key;
+                        *last = matrix;
+                    }
+                }
+            }
+            mask
+        })
+        .collect()
+}
+
 /// A box around every bound vertex at both ends contains the entire linear
 /// pose interpolation. Also include stationary vertices for the carrier sweep.
 impl Skin {
-    pub(crate) fn envelopes(&self, clip: &Clip) -> (Bounds, [Bounds; 21]) {
+    pub(crate) fn envelopes(
+        &self,
+        clip: &Clip,
+        rig: Option<&facial::Rig>,
+    ) -> (Bounds, [Bounds; 21]) {
+        self.envelopes_impl::<true>(clip, rig)
+    }
+
+    pub(super) fn envelopes_impl<const SKIP_HOLDS: bool>(
+        &self,
+        clip: &Clip,
+        rig: Option<&facial::Rig>,
+    ) -> (Bounds, [Bounds; 21]) {
+        let changes = SKIP_HOLDS.then(|| key_changes(clip));
         let mut all = extent();
         let mut moving = [extent(); 21];
-        let active = clip.moving_bones();
+        let mut active = clip.moving_bones();
+        if rig.is_some() {
+            active[facial::START..].fill(true);
+        }
         let mut face = [extent(); facial::COUNT + 1];
         for (&b, &(lo, hi)) in self.palette.iter().zip(&self.bounds) {
             all.0 = all.0.min(lo);
@@ -146,10 +187,12 @@ impl Skin {
             };
             // Every face blend lies in the convex hull of its contributing
             // bones. Group skin, pigment and brow vertices before visiting keys.
-            if b.bones
+            let facial = b
+                .bones
                 .iter()
                 .zip(b.weights)
-                .any(|(&i, w)| w != 0 && usize::from(i) >= facial::START)
+                .any(|(&i, w)| w != 0 && usize::from(i) >= facial::START);
+            if facial
                 && b.bones
                     .iter()
                     .zip(b.weights)
@@ -172,10 +215,10 @@ impl Skin {
             let half = (hi - lo) * 0.5;
             let mut bb = (lo, hi);
             let mut changed = false;
-            for f in &clip.0 {
+            let mut include = |f: &pose::Frame| {
                 let m = b.matrix(f);
                 if m == Mat4::IDENTITY {
-                    continue;
+                    return;
                 }
                 changed = true;
                 let c = m.transform_point3(center);
@@ -184,6 +227,40 @@ impl Skin {
                     + m.z_axis.truncate().abs() * half.z;
                 bb.0 = bb.0.min(c - d);
                 bb.1 = bb.1.max(c + d);
+            };
+            if let Some(changes) = &changes {
+                let indices = b.bones.map(usize::from);
+                for (block, mask) in changes.iter().enumerate() {
+                    let mut keys = mask[indices[0]];
+                    for j in 1..4 {
+                        if b.weights[j] != 0 {
+                            keys |= mask[indices[j]];
+                        }
+                    }
+                    while keys != 0 {
+                        let key = keys.trailing_zeros() as usize;
+                        include(&clip.0[block * 64 + key]);
+                        keys &= keys - 1;
+                    }
+                }
+            } else {
+                clip.0.iter().for_each(include);
+            }
+            // Mixed neck/body influences still use the exact body sweep.
+            // Their additional facial displacement is a convex combination.
+            if let Some(rig) = rig.filter(|_| facial) {
+                let padding = b
+                    .bones
+                    .iter()
+                    .zip(b.weights)
+                    .filter_map(|(&i, w)| {
+                        let index = usize::from(i).checked_sub(facial::START)?;
+                        Some(rig.travel(index, (lo, hi)) * (w as f32 / 255.))
+                    })
+                    .sum::<f32>();
+                bb.0 -= Vec3::splat(padding);
+                bb.1 += Vec3::splat(padding);
+                changed = true;
             }
             all.0 = all.0.min(bb.0);
             all.1 = all.1.max(bb.1);
@@ -191,6 +268,19 @@ impl Skin {
                 let v = &mut moving[digits::body_bone(bone)];
                 v.0 = v.0.min(bb.0);
                 v.1 = v.1.max(bb.1);
+            }
+        }
+        if let Some(rig) = rig {
+            // Collapse the independently moving face into one conservative
+            // head-local box. Sweep that box once over the short body cycle.
+            for i in 0..facial::COUNT {
+                let bounds = face[i];
+                if bounds.0.is_finite() {
+                    let pad = Vec3::splat(rig.travel(i, bounds));
+                    face[facial::COUNT].0 = face[facial::COUNT].0.min(bounds.0 - pad);
+                    face[facial::COUNT].1 = face[facial::COUNT].1.max(bounds.1 + pad);
+                    face[i] = extent();
+                }
             }
         }
         for (i, (lo, hi)) in face
@@ -263,6 +353,54 @@ pub fn bone_map(names: &[String], parents: &[i64], fingers: bool, face: bool) ->
 pub(in crate::scene::procedural_indoor::humans) type FittedSurfaces =
     BTreeMap<HumanSurface, Vec<Option<Binding>>>;
 
+// Hair and garment triangles return to the same influences after short
+// runs of other vertices. Cache only a palette index. A collision (or the
+// initial zero) must match every bone and weight before it can be used.
+const CACHE_BITS: u32 = 9;
+struct Palette {
+    ids: HashMap<Binding, u16>,
+    recent: [u16; 1 << CACHE_BITS],
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            ids: HashMap::new(),
+            recent: [0; 1 << CACHE_BITS],
+        }
+    }
+}
+
+impl Palette {
+    #[inline]
+    fn slot(b: Binding) -> usize {
+        let key = u32::from_le_bytes(b.bones) ^ u32::from_le_bytes(b.weights).rotate_left(13);
+        (key.wrapping_mul(0x9e37_79b9) >> (32 - CACHE_BITS)) as usize
+    }
+
+    #[inline]
+    fn intern(&mut self, b: Binding, skin: &mut Skin) -> u16 {
+        let slot = Self::slot(b);
+        let id = self.recent[slot];
+        if skin.palette.get(usize::from(id)) == Some(&b) {
+            return id;
+        }
+        let id = self.lookup(b, skin);
+        self.recent[slot] = id;
+        id
+    }
+
+    #[inline]
+    fn lookup(&mut self, b: Binding, skin: &mut Skin) -> u16 {
+        *self.ids.entry(b).or_insert_with(|| {
+            let id = u16::try_from(skin.palette.len()).expect("Anny palette exceeds index range");
+            skin.palette.push(b);
+            skin.bounds.push(extent());
+            id
+        })
+    }
+}
+
 pub fn bind(
     mesh: &HumanAssembly,
     posed: &[Vec3],
@@ -276,7 +414,7 @@ pub fn bind(
     let mut vertices = None;
     let feet = [mesh.local_joints[15], mesh.local_joints[19]];
     let mut skin = Skin::default();
-    let mut palette = HashMap::new();
+    let mut palette = Palette::default();
     for (&surface, g) in &mesh.parts {
         let attached = fitted.get(&surface).map(Vec::as_slice).unwrap_or_default();
         let mut ids = Vec::with_capacity(g.positions.len());
@@ -315,13 +453,7 @@ pub fn bind(
                     sources[vertices.index(p)]
                 }),
             };
-            let id = *palette.entry(b).or_insert_with(|| {
-                let id =
-                    u16::try_from(skin.palette.len()).expect("Anny palette exceeds index range");
-                skin.palette.push(b);
-                skin.bounds.push(extent());
-                id
-            });
+            let id = palette.intern(b, &mut skin);
             ids.push(id);
             let bb = &mut skin.bounds[id as usize];
             bb.0 = bb.0.min(p);
@@ -346,7 +478,11 @@ impl Skin {
     /// each influencing bone once, independently of skin resolution and number
     /// of distinct weight tuples. Linear key interpolation stays inside the
     /// union of the endpoint boxes, including clothing, hair and accessories.
-    pub(crate) fn pose_sweeps<'a>(&self, clip: &'a Clip) -> impl Iterator<Item = Bounds> + 'a {
+    pub(crate) fn pose_sweeps<'a>(
+        &self,
+        clip: &'a Clip,
+        world_from_rest: Option<Mat4>,
+    ) -> impl Iterator<Item = Bounds> + 'a {
         let mut bones = [extent(); digits::SKIN_BONES];
         let active = clip.moving_bones();
         for (&b, &(lo, hi)) in self.palette.iter().zip(&self.bounds) {
@@ -371,12 +507,12 @@ impl Skin {
             let mut bb = extent();
             for &(i, center, half) in &occupied {
                 let m = f.skin_bone(i);
-                let c = m.transform_point3(center);
-                let d = m.x_axis.truncate().abs() * half.x
-                    + m.y_axis.truncate().abs() * half.y
-                    + m.z_axis.truncate().abs() * half.z;
-                bb.0 = bb.0.min(c - d);
-                bb.1 = bb.1.max(c + d);
+                include_box(
+                    &mut bb,
+                    world_from_rest.map_or(m, |tf| tf * m),
+                    center,
+                    half,
+                );
             }
             bb
         };
@@ -398,16 +534,58 @@ impl Skin {
             let center = (lo + hi) * 0.5;
             let half = (hi - lo) * 0.5;
             for f in &clip.0[start..end] {
-                let m = b.matrix(f);
-                let c = m.transform_point3(center);
-                let d = m.x_axis.truncate().abs() * half.x
-                    + m.y_axis.truncate().abs() * half.y
-                    + m.z_axis.truncate().abs() * half.z;
-                result = (result.0.min(c - d), result.1.max(c + d));
+                include_box(&mut result, b.matrix(f), center, half);
             }
         }
         result
     }
+
+    /// A walk can be diagonal in the rest frame as well as in the room.
+    /// Fit both boxes directly to the same skin, before the union over time.
+    /// A sparse subset can rule out a fit early, but can never admit one.
+    pub(crate) fn fit_walk_sweep(
+        &self,
+        clip: &Clip,
+        block: usize,
+        world_from_rest: Mat4,
+        mut fits: impl FnMut(Bounds, Bounds) -> Option<Bounds>,
+    ) -> Option<Bounds> {
+        let start = block * SWEEP_INTERVALS;
+        let keys = &clip.0[start..(start + SWEEP_INTERVALS + 1).min(clip.0.len())];
+        let mut local = extent();
+        let mut world = extent();
+        // Bindings are stored in mesh order. Distribute the early test across
+        // surfaces so an obstruction near either end of the body can stop us.
+        const STRIDE: usize = 24;
+        let include = |i: usize, local: &mut Bounds, world: &mut Bounds| {
+            let (lo, hi) = self.bounds[i];
+            let center = (lo + hi) * 0.5;
+            let half = (hi - lo) * 0.5;
+            for f in keys {
+                let m = self.palette[i].matrix(f);
+                include_box(local, m, center, half);
+                include_box(world, world_from_rest * m, center, half);
+            }
+        };
+        for i in (0..self.palette.len()).step_by(STRIDE) {
+            include(i, &mut local, &mut world);
+        }
+        fits(local, world)?;
+        for start in (0..self.palette.len()).step_by(STRIDE) {
+            for i in start + 1..(start + STRIDE).min(self.palette.len()) {
+                include(i, &mut local, &mut world);
+            }
+        }
+        fits(local, world)
+    }
+}
+
+fn include_box(result: &mut Bounds, m: Mat4, center: Vec3, half: Vec3) {
+    let c = m.transform_point3(center);
+    let d = m.x_axis.truncate().abs() * half.x
+        + m.y_axis.truncate().abs() * half.y
+        + m.z_axis.truncate().abs() * half.z;
+    *result = (result.0.min(c - d), result.1.max(c + d));
 }
 
 /// Short blocks share their boundary pose. A rejection stops the iterator
@@ -433,6 +611,149 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
+    fn palette_reuse_checks_every_weight_and_preserves_first_seen_order() {
+        let mut palette = Palette::default();
+        let mut skin = Skin::default();
+        let mut reference = HashMap::new();
+        let mut misses = 0;
+        for i in (0..255u8).chain((0..255u8).rev()) {
+            let b = Binding {
+                bones: [4, 7, 0, 0],
+                weights: [i, 255 - i, 0, 0],
+            };
+            for b in [b, b, Binding::rigid(4), b, b] {
+                let id = *reference.entry(b).or_insert_with(|| {
+                    misses += 1;
+                    misses - 1
+                });
+                assert_eq!(id, palette.intern(b, &mut skin));
+                assert!(skin.palette[usize::from(id)] == b);
+            }
+        }
+        assert_eq!(skin.palette.len(), reference.len());
+        assert_eq!(skin.bounds.len(), reference.len());
+    }
+
+    #[test]
+    #[ignore = "interleaved CPU timing of exact palette index reconstruction"]
+    fn paired_fitted_palette_replay() {
+        use crate::scene::procedural_indoor::{humans::body, layout::IndoorLayout};
+        use std::{hint::black_box, time::Instant};
+        let mut room =
+            IndoorManifest::generate_with_humans(93006, IndoorLayout::Conference, 0.65, 0, 1.)
+                .unwrap();
+        fast::select(
+            &mut room,
+            &crate::human_motion::HumanMotionConfig {
+                engine: crate::human_motion::HumanMotionEngine::Procedural,
+                fraction: 1.,
+                locomotion_fraction: 0.,
+                max_actors: 16,
+                ..default()
+            },
+        );
+        let mut times: [Vec<f64>; 2] = default();
+        let (mut adjacent, mut hits, mut vertices) = (0, 0, 0);
+        for a in room.supported_activities.iter().take(6) {
+            let h = room.humans.iter().find(|h| h.id == a.actor_id).unwrap();
+            let fitted = body::build_for_scene(&room, h).activity_skin.unwrap();
+            let source: Vec<_> = fitted
+                .parts
+                .values()
+                .flatten()
+                .map(|&i| fitted.palette[i as usize])
+                .collect();
+            adjacent += source.windows(2).filter(|b| b[0] == b[1]).count();
+            let mut slots = [None; 1 << CACHE_BITS];
+            for &b in &source {
+                hits += usize::from(slots[Palette::slot(b)].replace(b) == Some(b));
+            }
+            vertices += source.len();
+            for trial in 0..6 {
+                for path in [trial % 2, 1 - trial % 2] {
+                    let mut palette = Palette::default();
+                    let mut skin = Skin::default();
+                    let start = Instant::now();
+                    let ids: Vec<_> = if path == 0 {
+                        let mut last = None;
+                        source
+                            .iter()
+                            .map(|&b| {
+                                if let Some((prev, id)) = last {
+                                    if b == prev {
+                                        return id;
+                                    }
+                                }
+                                let id = palette.lookup(b, &mut skin);
+                                last = Some((b, id));
+                                id
+                            })
+                            .collect()
+                    } else {
+                        source
+                            .iter()
+                            .map(|&b| palette.intern(b, &mut skin))
+                            .collect()
+                    };
+                    black_box(&ids);
+                    times[path].push(start.elapsed().as_secs_f64() * 1e3);
+                    assert!(fitted.parts.values().flatten().eq(&ids));
+                    assert!(skin.palette == fitted.palette);
+                }
+            }
+        }
+        assert!(vertices > 0);
+        eprintln!(
+            "SKIN_PALETTE vertices={vertices} adjacent={adjacent} hits={hits} time_ms={:?}",
+            times.map(|mut v| {
+                v.sort_by(f64::total_cmp);
+                v[v.len() / 2]
+            })
+        );
+    }
+
+    #[test]
+    fn held_skin_keys_keep_bounds_for_blended_joints_and_return_to_rest() {
+        let mut skin = Skin::default();
+        for (bones, weights) in [
+            ([6, 7, 0, 0], [130, 125, 0, 0]),
+            ([4, 7, 21, 31], [91, 78, 52, 34]),
+            ([21, 22, 0, 0], [165, 90, 0, 0]),
+        ] {
+            skin.palette.push(Binding { bones, weights });
+            skin.bounds
+                .push((Vec3::new(-0.4, 0.5, -0.3), Vec3::new(0.1, 1.2, 0.3)));
+        }
+        let mut clip = Clip(Vec::new());
+        for i in 0..180 {
+            let mut frame = pose::Frame {
+                bones: [Mat4::IDENTITY; 21],
+                joints: [Vec3::ZERO; 21],
+                head: Quat::IDENTITY,
+                face: None,
+                fingers: default(),
+            };
+            if (32..101).contains(&i) {
+                frame.bones[7] = Mat4::from_rotation_y(-0.56);
+            }
+            if (63..=64).contains(&i) {
+                frame.bones[6] = Mat4::from_translation(Vec3::X * 1.2);
+            }
+            if (64..=129).contains(&i) {
+                frame.fingers[0] =
+                    Some(Box::new([Mat4::from_rotation_z(0.35); digits::HAND_BONES]));
+            }
+            clip.0.push(frame);
+            if [2, 63, 64, 65, 100, 127, 128, 129, 130, 179].contains(&i) {
+                assert_eq!(
+                    skin.envelopes(&clip, None),
+                    skin.envelopes_impl::<false>(&clip, None)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_blended_sleeve_stays_in_the_refined_bound_throughout_a_sweep() {
         let skin = Skin {
             palette: vec![Binding::from_weights([(2, 0.5), (5, 0.5)].into_iter())],
@@ -456,7 +777,7 @@ mod tests {
                 })
                 .collect(),
         );
-        for (block, wide) in skin.pose_sweeps(&clip).enumerate() {
+        for (block, wide) in skin.pose_sweeps(&clip, None).enumerate() {
             let (lo, hi) = skin.blended_sweep(&clip, block);
             assert!(wide.1.x > 0.60 && hi.x < 0.05 && lo.x > -0.05);
             for f in &clip.0[block * SWEEP_INTERVALS

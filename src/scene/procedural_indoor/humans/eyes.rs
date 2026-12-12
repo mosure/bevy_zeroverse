@@ -161,6 +161,13 @@ pub(super) struct EyeChart {
     v: Vec3,
 }
 
+/// Unit axes shared by bind and animated charts. Mirror the second iris
+/// without changing its pupil size or the two eyes' common fixation.
+pub(super) fn basis(forward: Vec3, eye: usize) -> [Vec3; 2] {
+    let right = forward.cross(Vec3::Y).normalize();
+    [if eye == 0 { right } else { -right }, -right.cross(forward)]
+}
+
 impl EyeCharts {
     pub(super) fn new(
         optics: EyeOptics,
@@ -175,15 +182,12 @@ impl EyeCharts {
             * if optics.metric_iris { scale } else { 1. };
         let charts = std::array::from_fn(|i| {
             let forward = (target - origins[i]).normalize();
-            let right = forward.cross(Vec3::Y).normalize();
-            let up = right.cross(forward);
-            // Mirrored texture orientation between the eyes preserves their common
-            // iris pigment and pupil size without cloning the pattern in image space.
+            let [u, v] = basis(forward, i);
             EyeChart {
                 origin: origins[i],
                 forward,
-                u: right * if i == 0 { units } else { -units },
-                v: -up * units,
+                u: u * units,
+                v: v * units,
             }
         });
         Self { bones, charts }

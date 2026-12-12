@@ -282,6 +282,32 @@ fn object(kind: ObjectKind, seed: u64) -> IndoorObject {
     }
 }
 #[test]
+fn service_covers_leave_the_supported_plane_clear() {
+    let mut moved = 0;
+    for kind in [ObjectKind::Desk, ObjectKind::Table] {
+        for seed in 0..64 {
+            let mut o = object(kind, seed);
+            o.size = Vec3::new(1.55, 0.74, 0.86);
+            let mut old = Assembly::default();
+            let mut current = Assembly::default();
+            build(&mut old, &o, 451);
+            build(&mut current, &o, bevy_zeroverse_capture::GENERATOR_VERSION);
+            if old.bounds().1.y > o.size.y + 0.001 {
+                moved += 1;
+                assert!(current.bounds().1.y <= o.size.y + 1e-5, "{kind:?}/{seed}");
+                let triangles =
+                    |a: &Assembly| a.parts.values().map(|g| g.indices.len() / 3).sum::<usize>();
+                let mut relocated = Assembly::default();
+                build(&mut relocated, &o, 452);
+                assert!(relocated.bounds().1.y <= o.size.y + 1e-5);
+                assert_eq!(triangles(&relocated), triangles(&old));
+            }
+        }
+    }
+    assert!(moved > 10);
+}
+
+#[test]
 fn structural_clearance_encloses_all_rendered_support_families() {
     let mut families = std::collections::BTreeSet::new();
     for seed in 0..96 {
@@ -592,4 +618,186 @@ fn classroom_mates_require_a_real_coplanar_open_joint() {
         wrong.finish_seed = Some(stock);
         assert!(!classroom_mates(&a, &wrong));
     }
+}
+
+// Probe the actual frame through the centre of each rubber bearing, including
+// the underside of the tubular bend. The overall bounds miss a floating leg.
+fn supported_feet(a: &Assembly) -> usize {
+    let rubber = a
+        .parts
+        .iter()
+        .find(|((surface, _), _)| *surface == Surface::Rubber)
+        .unwrap()
+        .1;
+    let mut seated = 0;
+    for x in [-1., 1.] {
+        for z in [-1., 1.] {
+            let mut lo = Vec2::splat(f32::INFINITY);
+            let mut hi = -lo;
+            let mut top = 0f32;
+            for v in &rubber.positions {
+                let p = Vec3::from_array(*v);
+                if p.x * x > 0. && p.z * z > 0. && p.y < 0.05 {
+                    top = top.max(p.y);
+                    if p.y.abs() < 1e-6 {
+                        lo = lo.min(p.xz());
+                        hi = hi.max(p.xz());
+                    }
+                }
+            }
+            assert!(lo.is_finite() && top > 0.);
+            let hits = super::super::metalwork::vertical_intersections(
+                a.parts
+                    .iter()
+                    .filter(|((s, _), _)| *s != Surface::Rubber)
+                    .map(|(_, g)| g),
+                (lo + hi) * 0.5,
+            );
+            if hits.len() >= 2 && hits[0] > 0. && hits[0] < top && hits[1] > top {
+                seated += 1;
+            }
+        }
+    }
+    seated
+}
+
+#[test]
+fn bearings_seat_on_the_actual_runner_raked_posts_and_panel_edges() {
+    let mut missed = [0; 6];
+    let mut now = 0;
+    for seed in 0..32 {
+        for size in [
+            Vec3::new(0.45, 0.48, 0.45),
+            Vec3::new(1.55, 0.74, 0.72),
+            Vec3::new(2.7, 0.75, 1.14),
+        ] {
+            let mut o = object(ObjectKind::Table, seed);
+            o.size = size;
+            let mut p = parameters(&o);
+            let poly = outline(&o);
+            for style in [0, 1, 3, 4, 5] {
+                p.support = style;
+                let mut previous = Assembly::default();
+                let mut current = Assembly::default();
+                build_structure(&mut previous, &o, &p, &poly, FITTED_SUPPORT_VERSION - 1);
+                build_structure(&mut current, &o, &p, &poly, FITTED_SUPPORT_VERSION);
+                missed[style as usize] += 4 - supported_feet(&previous);
+                assert_eq!(supported_feet(&current), 4, "{seed} {style} {size}");
+                now += 4;
+            }
+        }
+    }
+    eprintln!("{now} bearings, previous missed axes by support {missed:?}");
+    assert!(missed[3] > 0 && missed[4] > 0);
+}
+
+#[test]
+fn workstations_use_fitted_stock_and_clear_both_edges_of_the_mount() {
+    let mut products = std::collections::BTreeSet::new();
+    let mut split = 0;
+    let mut single = 0;
+    let mut total = 0;
+    for seed in 0..96 {
+        for size in [
+            Vec3::new(0.88, 0.93, 0.48),
+            Vec3::new(1.68, 1.16, 0.78),
+            Vec3::new(1.24, 0.72, 0.61),
+        ] {
+            let mut o = object(ObjectKind::Desk, seed);
+            o.size = size;
+            let p = parameters(&o);
+            let Some(desk) = &p.workstation else {
+                continue;
+            };
+            let poly = outline(&o);
+            let version = bevy_zeroverse_capture::GENERATOR_VERSION;
+            let fit = desk.installation(&o, version).unwrap();
+            assert_eq!(desk.installation(&o, version), Some(fit));
+            assert_eq!(desk.installation(&o, FITTED_SUPPORT_VERSION - 1), None);
+            assert_eq!(fit.control.is_some(), is_raised_desk(&o));
+            if let Some(control) = fit.control {
+                products.insert((fit.oval, fit.inverted, fit.stages, control as u8));
+            }
+            if desk.modesty.is_some() {
+                if fit.panel_gap_m > 0. {
+                    split += 1;
+                } else {
+                    single += 1;
+                }
+            }
+            let mut mesh = Assembly::default();
+            build_structure(&mut mesh, &o, &p, &poly, version);
+            assert_eq!(supported_feet(&mesh), 4, "{seed}/{size}");
+            let solid = Clearance::new(&o);
+            let mut keys = 0;
+            let under = size.y - p.top_thickness - 0.012;
+            for ((surface, _), g) in &mesh.parts {
+                if *surface == Surface::Plastic {
+                    keys += g.indices.len() / 36;
+                }
+                for &point in &g.positions {
+                    let v = Vec3::from_array(point);
+                    assert!(
+                        solid.hits_capsule(v, v, 0.00002),
+                        "clearance {seed} {size} {v}"
+                    );
+                    assert!(
+                        v.y <= under + 0.0021
+                            && v.y >= -1e-6
+                            && v.xz().abs().cmple(size.xz() * 0.5001).all(),
+                        "{seed}/{size} {v}"
+                    );
+                    if v.y > under {
+                        assert!(
+                            supports_outline(&poly, v.xz(), v.xz(), 0.),
+                            "outside {seed}/{size} {v}"
+                        );
+                    }
+                }
+            }
+            let expected = match fit.control {
+                None => 0,
+                Some(installation::Control::Rocker) => 1,
+                Some(installation::Control::Pair) => 2,
+                Some(installation::Control::Memory) => 5,
+            };
+            assert_eq!(keys, expected, "{seed}/{size}");
+            total += 1;
+        }
+    }
+    eprintln!(
+        "{total} desks, {} raised combinations, {single} full & {split} split screens",
+        products.len()
+    );
+    assert!(products.len() >= 18 && single > 10 && split > 10);
+}
+
+#[test]
+fn changing_only_the_installation_changes_the_visible_foot_profile() {
+    use super::super::metalwork::silhouette;
+    let mut o = object(ObjectKind::Desk, 0);
+    o.size = Vec3::new(1.36, 1.02, 0.62);
+    let p = parameters(&o);
+    let poly = outline(&o);
+    let mut profiles = [
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    ];
+    let mut triangles = [0; 2];
+    for seed in 0..64 {
+        o.seed = seed;
+        for (i, group) in profiles.iter_mut().enumerate() {
+            let mut a = Assembly::default();
+            build_structure(&mut a, &o, &p, &poly, FITTED_SUPPORT_VERSION - 1 + i as u32);
+            group.insert(silhouette(&a));
+            triangles[i] += a.parts.values().map(|g| g.indices.len() / 3).sum::<usize>();
+        }
+    }
+    eprintln!(
+        "desk base masks {}/{}, triangles {triangles:?}",
+        profiles[0].len(),
+        profiles[1].len()
+    );
+    assert_eq!(profiles[0].len(), 1);
+    assert!(profiles[1].len() >= 32 && triangles[1] < triangles[0]);
 }

@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind.family() {
         ObjectFamily::CeilingFans => fans::build(a, o),
-        ObjectFamily::Signals => equipment::signals::build(a, o),
+        ObjectFamily::Signals => equipment::signals::build(a, o, version),
         ObjectFamily::Public => public::build_at_version(a, o, version),
         ObjectFamily::Kitchen => kitchen::build(a, o, version),
         ObjectFamily::Equipment => equipment::build(a, o, version),

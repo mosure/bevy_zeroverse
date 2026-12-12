@@ -26,6 +26,50 @@ fn category(categories: &mut Categories, key: &str, value: impl ToString) {
         .or_default() += 1;
 }
 
+pub(super) fn record_underframe(
+    stock: super::super::objects::chairs::underframe::Underframe,
+    numeric: &mut NumericCollector,
+    categories: &mut Categories,
+) -> io::Result<()> {
+    use super::super::objects::chairs::underframe::Support;
+    category(categories, "chair_shared_underframe", stock.shared_stock);
+    let (kind, glide) = match stock.support {
+        Support::Leveler { glide, mount_m, .. } => {
+            numeric.push("chair_star_mount_m", mount_m.into())?;
+            ("leveler", glide)
+        }
+        Support::Splayed { glide, .. } => ("splayed", glide),
+        Support::Trestle { glide, frame } => (
+            if frame.paired {
+                "paired_trestle"
+            } else {
+                "trestle"
+            },
+            glide,
+        ),
+        Support::Classroom { glide, tube } => (
+            if tube.cantilever {
+                "cantilever"
+            } else {
+                "four_leg_tube"
+            },
+            glide,
+        ),
+        Support::Standard(fit) => {
+            category(categories, "chair_floor_support", "anchored");
+            return numeric.push("chair_anchor_length_m", fit.plate_m.z.into());
+        }
+    };
+    category(categories, "chair_floor_support", kind);
+    category(
+        categories,
+        "chair_glide_profile",
+        format!("{:?}", glide.profile),
+    );
+    numeric.push("chair_glide_height_m", glide.height_m.into())?;
+    numeric.push("chair_glide_radius_m", glide.radius_m.into())
+}
+
 pub(super) fn record_swivel(
     stock: &super::super::objects::chairs::SwivelPedestal,
     numeric: &mut NumericCollector,
@@ -66,6 +110,67 @@ pub(super) fn record_chair_casters(
         CasterStock::ForkRoller { .. } => "fork_roller",
     };
     category(categories, "chair_caster_construction", family);
+}
+
+// Realized installs, including rooms where no outlet or route was admitted.
+// Keep horizontal nearest distances comparable across corners and elevations.
+fn record_wall_services(scene: &IndoorManifest, numeric: &mut NumericCollector) -> io::Result<()> {
+    let mut floor = 0;
+    let mut wall = 0;
+    let mut outlets = Vec::new();
+    let mut alarms = Vec::new();
+    let mut speakers = Vec::new();
+    for o in &scene.objects {
+        if o.kind == ObjectKind::WallOutlet && !o.neighbor {
+            outlets.push(o.position.xz());
+        } else if o.kind == ObjectKind::FireAlarm && !o.neighbor {
+            alarms.push(o.position.xz());
+        } else if o.kind == ObjectKind::Speaker
+            && !o.neighbor
+            && super::super::layout::equipment::services::is_wall_service(o)
+        {
+            speakers.push(o.position.xz());
+        } else if o.kind == ObjectKind::Cable {
+            match o
+                .cable_target
+                .and_then(|id| scene.objects.get(id))
+                .map(|t| t.kind)
+            {
+                Some(ObjectKind::FloorOutlet) => floor += 1,
+                Some(ObjectKind::WallOutlet) => wall += 1,
+                _ => {}
+            }
+        }
+    }
+    numeric.push("floor_power_connections", floor as f64)?;
+    numeric.push("wall_power_connections", wall as f64)?;
+    for (points, counts, spacing) in [
+        (
+            outlets,
+            "wall_outlet_plates",
+            "wall_outlet_nearest_horizontal_m",
+        ),
+        (alarms, "wall_alarms", "wall_alarm_nearest_horizontal_m"),
+        (
+            speakers,
+            "wall_speakers",
+            "wall_speaker_nearest_horizontal_m",
+        ),
+    ] {
+        numeric.push(counts, points.len() as f64)?;
+        for (i, &point) in points.iter().enumerate() {
+            if let Some(nearest) = points
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, &other)| point.distance_squared(other))
+                .min_by(f32::total_cmp)
+            {
+                numeric.push(spacing, nearest.sqrt() as f64)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn record_scene(
@@ -315,19 +420,7 @@ pub(super) fn record_scene(
     for (name, value) in super::super::architecture::outdoors::measurements(scene) {
         numeric.push(name, value as f64)?;
     }
-    numeric.push(
-        "floor_power_connections",
-        scene
-            .objects
-            .iter()
-            .filter(|o| {
-                o.kind == ObjectKind::Cable
-                    && o.cable_target
-                        .and_then(|id| scene.objects.get(id))
-                        .is_some_and(|target| target.kind == ObjectKind::FloorOutlet)
-            })
-            .count() as f64,
-    )?;
+    record_wall_services(scene, numeric)?;
     let p = ViewpointProgram::sample(scene.seed);
     let wall = super::super::layout::wall_composition::WallComposition::sample(scene);
     for (name, value) in [
@@ -1407,6 +1500,9 @@ pub(super) fn record_object(
         let chair =
             super::super::objects::chairs::TeachingSeat::sample_at(o, scene.generator_version);
         category(categories, "teaching_seat_family", chair.family);
+        if let Some(stock) = chair.underframe {
+            record_underframe(stock, numeric, categories)?;
+        }
         numeric.push("teaching_seat_depth_m", chair.seat_depth as f64)?;
         if let Some(tablet) = chair.tablet {
             let opening = chair.carry_grip_size();
@@ -1439,7 +1535,7 @@ pub(super) fn record_object(
                 "writing_tablet_side",
                 if tablet.left_handed { "left" } else { "right" },
             );
-        } else {
+        } else if o.variant == 11 {
             category(categories, "auditorium_seat_folded", chair.folded);
             if chair.folded {
                 numeric.push(
@@ -2453,6 +2549,43 @@ pub(super) fn record_object(
 mod tests {
     use super::*;
     #[test]
+    fn teaching_frames_count_real_supports_and_only_auditorium_seats_fold() {
+        use super::super::super::objects::{audit, chairs::underframe::INTRODUCED};
+        let directory = tempfile::tempdir().unwrap();
+        let mut scene = IndoorManifest::generate_with_humans(
+            0,
+            super::super::IndoorLayout::LectureHall,
+            0.65,
+            0,
+            0.,
+        )
+        .unwrap();
+        for version in [INTRODUCED - 1, INTRODUCED] {
+            scene.generator_version = version;
+            let mut categories = Categories::new();
+            let mut numeric = NumericCollector::new(directory.path()).unwrap();
+            for variant in [10, 11, 12] {
+                let mut o = audit::fixture(ObjectKind::Chair, 4);
+                o.variant = variant;
+                record_object(&scene, &o, &mut categories, &mut numeric).unwrap();
+            }
+            assert_eq!(
+                categories["auditorium_seat_folded"].values().sum::<usize>(),
+                1
+            );
+            let stats = numeric.finish().unwrap();
+            if version == INTRODUCED {
+                assert_eq!(stats["chair_anchor_length_m"].count, 1);
+                assert_eq!(stats["chair_glide_height_m"].count, 2);
+                assert_eq!(categories["chair_floor_support"]["anchored"], 1);
+            } else {
+                assert!(!categories.contains_key("chair_floor_support"));
+                assert!(!stats.contains_key("chair_glide_height_m"));
+            }
+        }
+    }
+
+    #[test]
     fn handset_metrics_count_installed_optics_at_the_manifest_version() {
         use super::super::super::{clutter::tabletop::phone, objects::audit};
         let directory = tempfile::tempdir().unwrap();
@@ -2948,6 +3081,61 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         path
     }
+    #[test]
+    fn power_metrics_separate_realized_routes_from_plate_spacing() {
+        let mut scene = IndoorManifest::generate_with_humans(
+            12,
+            super::super::IndoorLayout::Kitchen,
+            0.65,
+            0,
+            0.,
+        )
+        .unwrap();
+        let mut other = object(ObjectKind::WallOutlet);
+        other.id = 1;
+        other.position += Vec3::new(0., 1., 0.75);
+        let mut cable = object(ObjectKind::Cable);
+        cable.id = 2;
+        cable.cable_target = Some(1);
+        scene.objects = vec![object(ObjectKind::WallOutlet), other, cable];
+        let mut right = object(ObjectKind::Speaker);
+        right.position += Vec3::new(3., 0.25, 4.);
+        let mut desktop = object(ObjectKind::Speaker);
+        desktop.support = Some(0);
+        let mut neighbor = object(ObjectKind::FireAlarm);
+        neighbor.neighbor = true;
+        scene.objects.extend([
+            object(ObjectKind::Speaker),
+            right,
+            desktop,
+            object(ObjectKind::FireAlarm),
+            neighbor,
+        ]);
+        let directory = scratch();
+        let read = |scene: &IndoorManifest| {
+            let mut numeric = NumericCollector::new(&directory).unwrap();
+            record_wall_services(scene, &mut numeric).unwrap();
+            numeric.finish().unwrap()
+        };
+        let data = read(&scene);
+        assert_eq!(data["wall_power_connections"].mean, 1.);
+        assert_eq!(data["floor_power_connections"].mean, 0.);
+        assert_eq!(data["wall_outlet_plates"].mean, 2.);
+        assert_eq!(data["wall_outlet_nearest_horizontal_m"].count, 2);
+        assert_eq!(data["wall_outlet_nearest_horizontal_m"].mean, 0.75);
+        assert_eq!(data["wall_speakers"].mean, 2.);
+        assert_eq!(data["wall_speaker_nearest_horizontal_m"].mean, 5.);
+        assert_eq!(data["wall_alarms"].mean, 1.);
+        assert!(!data.contains_key("wall_alarm_nearest_horizontal_m"));
+        scene.objects.truncate(1);
+        let single = read(&scene);
+        assert_eq!(single["wall_power_connections"].mean, 0.);
+        assert!(!single.contains_key("wall_outlet_nearest_horizontal_m"));
+        assert_eq!(single["wall_speakers"].mean, 0.);
+        assert_eq!(single["wall_alarms"].mean, 0.);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn metrics_record_built_equipment_fields_and_actual_clamped_counts() {
         let directory = scratch();

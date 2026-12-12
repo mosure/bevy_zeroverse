@@ -11,9 +11,21 @@ fn fast_walk_rgb_semantics_depth_and_pose_rewind_together() {
 }
 
 #[test]
+#[ignore = "native optical replay of a free standing turn and shoulder follow"]
+fn standing_look_rewinds_rgb_depth_flow_and_projected_pose() {
+    optical(Subject::Look);
+}
+
+#[test]
 #[ignore = "native optical replay of standing hand gestures"]
 fn standing_gestures_rewind_rgb_depth_flow_and_projected_pose() {
     optical(Subject::Gesture);
+}
+
+#[test]
+#[ignore = "native optical replay of a speaker and a nearby listener"]
+fn standing_conversation_rewinds_rgb_depth_flow_and_listener_pose() {
+    optical(Subject::Conversation);
 }
 
 #[test]
@@ -26,6 +38,16 @@ fn walking_greeting_rewinds_rgb_depth_flow_and_projected_pose() {
 #[ignore = "native optical replay of a walker greeting an actual nearby person"]
 fn passing_greeting_rewinds_rgb_depth_flow_pose_and_social_sightline() {
     optical(Subject::PassingGreeting);
+}
+#[test]
+#[ignore = "native optical replay of a greeting between two moving people"]
+fn moving_greeting_rewinds_both_walkers_and_their_sightline() {
+    optical(Subject::MovingGreeting);
+}
+#[test]
+#[ignore = "native optical replay of a walker glancing down at a moving hand"]
+fn walking_hand_rewinds_rgb_depth_flow_and_projected_pose() {
+    optical(Subject::WalkingHand);
 }
 #[test]
 #[ignore = "native optical capture of a furnished route before, during and after a stop"]
@@ -43,30 +65,82 @@ fn floor_reach_rewinds_rgb_depth_flow_and_projected_pose() {
     optical(Subject::FloorReach);
 }
 
+#[test]
+#[ignore = "native optical replay of a blocked walker flexing their hand"]
+fn waiting_hand_rewinds_rgb_depth_flow_and_projected_pose() {
+    optical(Subject::Waiting);
+}
+
+#[test]
+#[ignore = "native optical replay of standing exercise"]
+fn standing_stretch_rewinds_rgb_depth_flow_and_projected_pose() {
+    optical(Subject::Stretch);
+}
+
+#[test]
+#[ignore = "native optical replay of standing dance"]
+fn rhythmic_sway_rewinds_rgb_depth_flow_and_projected_pose() {
+    optical(Subject::Sway);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Subject {
+    Stretch,
+    Sway,
+    Waiting,
+    Look,
     Walk,
     WalkingGreeting,
     PassingGreeting,
+    MovingGreeting,
+    WalkingHand,
     WalkingRestart,
     Pickup,
     Gesture,
+    Conversation,
     FloorReach,
 }
 impl Subject {
     fn matches(self, take: &Take) -> bool {
         match self {
+            Self::Stretch => take.action == Action::Stretch && take.amplitude >= 0.63,
+            Self::Sway => take.action == Action::Sway && take.amplitude >= 0.63,
+            Self::Waiting => {
+                take.proposed == Some(Action::Walk)
+                    && take
+                        .gestures
+                        .as_ref()
+                        .is_some_and(|g| g.strokes[0].kind == StrokeKind::HandStretch)
+            }
+            Self::Look => take.action == Action::Look && take.amplitude > 0.6,
             Self::Walk => take.action == Action::Walk,
             Self::WalkingGreeting => take.action == Action::Walk && greeting(take).is_some(),
-            Self::PassingGreeting => take.action == Action::Walk && passing(take).is_some(),
+            Self::WalkingHand => take.action == Action::Walk && walking_hand(take).is_some(),
+            Self::PassingGreeting | Self::MovingGreeting => {
+                take.action == Action::Walk
+                    && passing(take).is_some_and(|(cue, _)| {
+                        cue.moving_head_local_m.is_some() == (self == Self::MovingGreeting)
+                    })
+            }
             Self::WalkingRestart => take.action == Action::Walk && pause(take).is_some(),
             Self::Pickup => take.action == Action::PickUp,
             Self::Gesture => take.gestures.is_some(),
+            Self::Conversation => {
+                take.action == Action::Converse
+                    && take.gestures.as_ref().is_some_and(|g| g.listener.is_some())
+            }
             Self::FloorReach => take.action == Action::FloorReach && take.floor_motion.is_some(),
         }
     }
 }
 
+fn walking_hand(take: &Take) -> Option<&Stroke> {
+    take.gestures
+        .as_ref()?
+        .strokes
+        .iter()
+        .find(|s| s.kind == StrokeKind::HandStretch)
+}
 fn passing(take: &Take) -> Option<(PassingGreeting, &Stroke)> {
     let program = take.gestures.as_ref()?;
     let cue = program.passing_greeting?;
@@ -113,9 +187,14 @@ fn optical(subject: Subject) {
         scene::ZeroverseSceneType,
     };
     let _guard = SAMPLER.lock().unwrap();
-    let gestures = subject == Subject::Gesture;
-    let encounter = subject == Subject::PassingGreeting;
-    let greeting_walk = subject == Subject::WalkingGreeting || encounter;
+    let looking = subject == Subject::Look;
+    let dialogue = subject == Subject::Conversation;
+    let waiting = subject == Subject::Waiting;
+    let gestures = subject == Subject::Gesture || dialogue || waiting;
+    let moving = subject == Subject::MovingGreeting;
+    let solo = subject == Subject::WalkingHand;
+    let encounter = subject == Subject::PassingGreeting || moving;
+    let greeting_walk = subject == Subject::WalkingGreeting || encounter || solo;
     let restart = subject == Subject::WalkingRestart;
     let floor = subject == Subject::FloorReach;
     let ball = subject == Subject::Pickup;
@@ -126,14 +205,24 @@ fn optical(subject: Subject) {
     } else {
         "ZEROVERSE_FAST_STRIDE_PNG"
     };
-    let gallery = !ball && std::env::var_os(gallery_file).is_some();
-    let policy = if floor {
+    let gallery = !ball && !looking && std::env::var_os(gallery_file).is_some();
+    let crowded = moving && std::env::var_os("ZEROVERSE_FAST_CROWD").is_some();
+    let rhythm = matches!(subject, Subject::Stretch | Subject::Sway);
+    let policy = if rhythm {
+        serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":0,"frames":160,
+            "prompt_sampling":{"gesture":0,"exercise":u8::from(subject == Subject::Stretch),"dance":u8::from(subject == Subject::Sway),"idle":0,"floor":0}})
+    } else if waiting || crowded {
+        serde_json::json!({"engine":"procedural","fraction":1,"max_actors":12,"locomotion_fraction":0.92})
+    } else if looking {
+        serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":0,
+            "prompt_sampling":{"gesture":0,"exercise":0,"dance":0,"idle":1,"floor":0}})
+    } else if floor {
         serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":0,"frames":320,
             "prompt_sampling":{"gesture":0,"exercise":0,"dance":0,"idle":0,"floor":1}})
     } else if gestures {
         serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":0,
             "prompt_sampling":{"gesture":1,"exercise":0,"dance":0,"idle":0,"floor":0}})
-    } else if encounter {
+    } else if encounter || solo {
         serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":0.66})
     } else if restart {
         serde_json::json!({"engine":"procedural","fraction":1,"max_actors":8,"locomotion_fraction":1,
@@ -156,9 +245,13 @@ fn optical(subject: Subject) {
         RenderMode::Semantic,
         RenderMode::OpticalFlow,
     ];
-    let layout = if encounter {
+    let layout = if moving && !crowded {
+        IndoorLayout::Gallery
+    } else if encounter || waiting || solo {
         IndoorLayout::Cafeteria
-    } else if gestures || floor {
+    } else if dialogue {
+        IndoorLayout::Gallery
+    } else if gestures || floor || looking || rhythm {
         IndoorLayout::OpenOffice
     } else if ball {
         IndoorLayout::Gymnasium
@@ -171,10 +264,20 @@ fn optical(subject: Subject) {
         .ok()
         .map(|s| s.parse().expect("ZEROVERSE_FAST_SEED is a room seed"))
         .unwrap_or(match subject {
+            Subject::Waiting => 94301,
             Subject::FloorReach => 93007,
-            Subject::Gesture => 93003,
-            Subject::WalkingGreeting => 93009,
+            Subject::Gesture | Subject::Look | Subject::Stretch | Subject::Sway => 93003,
+            Subject::Conversation => 94300,
+            Subject::WalkingGreeting => 93075,
             Subject::PassingGreeting => 93013,
+            Subject::MovingGreeting => {
+                if crowded {
+                    94305
+                } else {
+                    93006
+                }
+            }
+            Subject::WalkingHand => 93001,
             Subject::WalkingRestart => 93002,
             Subject::Pickup | Subject::Walk => 93002,
         });
@@ -269,8 +372,23 @@ fn optical(subject: Subject) {
     });
     let rear_view = floor && std::env::var_os("ZEROVERSE_FAST_REAR_VIEW").is_some();
     let stop = restart.then(|| pause(a).unwrap());
+    if solo {
+        let s = walking_hand(a).unwrap();
+        let mid =
+            clip.normalized((s.start_s + 0.52 * s.duration_s) * 20. / (fast.frames - 1) as f32);
+        let k = 7 + usize::from(s.right_lead) * 4;
+        let hand = mid.joints[k].midpoint(mid.joints[k + 1]) - mid.joints[4];
+        let error = (mid.head * Vec3::NEG_Z).angle_between(hand).to_degrees();
+        eprintln!(
+            "WALK_HAND seed={seed} actor={} aim_deg={error:.3}",
+            a.actor_id
+        );
+        assert!(error < 20.);
+    }
     let encounter = encounter.then(|| passing(a).unwrap());
-    let walk_stroke = if greeting_walk {
+    let walk_stroke = if solo {
+        walking_hand(a)
+    } else if greeting_walk {
         Some(
             encounter
                 .map(|(_, s)| s)
@@ -279,37 +397,76 @@ fn optical(subject: Subject) {
     } else {
         None
     };
+    let gesture = gestures.then(|| {
+        a.gestures
+            .as_ref()
+            .unwrap()
+            .strokes
+            .iter()
+            .find(|s| s.start_s >= 0. && (s.start_s + s.duration_s) * 20. < fast.frames as f32)
+            .expect("one complete stroke")
+    });
+    let encounter = encounter.map(|(cue, s)| (cue.listener, s)).or_else(|| {
+        dialogue.then(|| {
+            (
+                a.gestures.as_ref().unwrap().listener.unwrap(),
+                gesture.unwrap(),
+            )
+        })
+    });
     let mut faces = Vec::new();
     let mut framing = Vec::new();
     if let Some((cue, s)) = encounter {
         let at =
             |f| clip.normalized((s.start_s + f * s.duration_s) * 20. / (fast.frames - 1) as f32);
         let mid = at(0.48);
-        let target = cue.listener.head_local_m;
+        let target = cue.head_local_m;
         let error = (mid.head * Vec3::NEG_Z)
             .angle_between(target - mid.joints[4])
             .to_degrees();
         eprintln!(
             "PASS_OPTICAL seed={seed} actor={} peer={} kind={:?} actual_head_error_deg={error:.2}",
-            a.actor_id, cue.listener.actor_id, s.kind
+            a.actor_id, cue.actor_id, s.kind
         );
         assert!(error < 16.);
         faces.push(h.transform().transform_point(target));
-        let peer = scene
-            .humans
-            .iter()
-            .find(|p| p.id == cue.listener.actor_id)
-            .unwrap();
-        framing.extend(
-            peer.joints
-                .iter()
-                .map(|&p| peer.transform().transform_point(p)),
-        );
+        let peer = scene.humans.iter().find(|p| p.id == cue.actor_id).unwrap();
+        if moving {
+            let body = crate::scene::procedural_indoor::humans::body::build_for_scene(&scene, peer);
+            let other = fast.actors.iter().find(|t| t.actor_id == peer.id).unwrap();
+            assert_eq!(other.action, Action::Walk);
+            let clip = other.clip(fast.frames, peer, &body);
+            for u in [0., 0.48, 1.] {
+                let frame = clip
+                    .normalized((s.start_s + u * s.duration_s) * 20. / (fast.frames - 1) as f32);
+                framing.extend(
+                    frame
+                        .joints
+                        .iter()
+                        .map(|&p| peer.transform().transform_point(p)),
+                );
+            }
+        } else {
+            framing.extend(
+                peer.joints
+                    .iter()
+                    .map(|&p| peer.transform().transform_point(p)),
+            );
+        }
         for f in [0., 0.48, 1.] {
             let key = at(f);
             framing.extend(key.joints.iter().map(|&p| h.transform().transform_point(p)));
             faces.push(h.transform().transform_point(key.joints[4]));
             faces.push(h.transform().transform_point(key.joints[0]));
+        }
+        if moving {
+            let cue = passing(a).unwrap().0;
+            for fraction in [0., 0.48, 1.] {
+                faces.push(
+                    h.transform()
+                        .transform_point(cue.target(s, fraction * s.duration_s)),
+                );
+            }
         }
     }
     let camtarget = h
@@ -330,8 +487,10 @@ fn optical(subject: Subject) {
             let s = walk_stroke.unwrap();
             let mid = (s.start_s + 0.5 * s.duration_s) * 20. / (fast.frames - 1) as f32;
             clip.normalized(mid).joints[0] + Vec3::Y * 0.12
-        } else if gestures {
+        } else if gestures || looking {
             clip.0[0].joints[2].lerp(clip.0[0].joints[4], 0.22)
+        } else if rhythm {
+            Vec3::Y * (0.60 * h.stature)
         } else if ball || floor {
             Vec3::Y * (0.48 * h.stature)
         } else {
@@ -377,7 +536,7 @@ fn optical(subject: Subject) {
             scene
                 .humans
                 .iter()
-                .filter(|v| v.id != h.id && v.id != cue.listener.actor_id)
+                .filter(|v| v.id != h.id && v.id != cue.actor_id)
                 .map(|v| v.bounds()),
         );
         [0.20_f32, -0.20, 0.62, -0.62, 1.03, -1.03]
@@ -503,7 +662,7 @@ fn optical(subject: Subject) {
                     } else {
                         -2.42
                     }
-                } else if gestures {
+                } else if gestures || looking || rhythm {
                     -1.13
                 } else if ball {
                     -0.76
@@ -540,6 +699,13 @@ fn optical(subject: Subject) {
         2. * (1.22 / eye.distance(camtarget)).atan().to_degrees()
     } else if rear_view {
         (2. * (0.62 / eye.distance(camtarget)).atan().to_degrees()).clamp(40., 85.)
+    } else if rhythm {
+        (2. * (0.76 * h.stature / eye.distance(camtarget))
+            .atan()
+            .to_degrees())
+        .clamp(38., 110.)
+    } else if looking {
+        (2. * (0.49 / eye.distance(camtarget)).atan().to_degrees()).clamp(17., 65.)
     } else if side_view {
         62.
     } else {
@@ -547,7 +713,23 @@ fn optical(subject: Subject) {
     };
     aim(&mut app, &[(eye, camtarget)], fov);
     let cycle = 20. / (a.frequency_hz * (fast.frames - 1) as f32);
-    let mut times = if let Some((arrival, departure)) = stop {
+    let mut times = if looking || rhythm {
+        // A take can start mid-turn. Select a distinct interior pose relative
+        // to the actual first exposure, then seek to the end and back.
+        let joints: &[usize] = if rhythm { &[8, 12] } else { &[5] };
+        let motion = |key: usize| {
+            joints
+                .iter()
+                .map(|&j| clip.0[key].joints[j].distance_squared(clip.0[0].joints[j]))
+                .sum::<f32>()
+        };
+        let key = (1..fast.frames - 1)
+            .max_by(|&a, &b| motion(a).total_cmp(&motion(b)))
+            .unwrap();
+        assert!(motion(key) > 0.004_f32.powi(2));
+        let turn = key as f32 / (fast.frames - 1) as f32;
+        vec![0., turn, 1., 0.]
+    } else if let Some((arrival, departure)) = stop {
         let at = |i| i as f32 / (fast.frames - 1) as f32;
         vec![
             at(arrival - 15),
@@ -564,17 +746,7 @@ fn optical(subject: Subject) {
             at(0.),
         ]
     } else if gestures || greeting_walk {
-        let s = if greeting_walk {
-            walk_stroke.unwrap()
-        } else {
-            a.gestures
-                .as_ref()
-                .unwrap()
-                .strokes
-                .iter()
-                .find(|s| s.start_s >= 0. && (s.start_s + s.duration_s) * 20. < fast.frames as f32)
-                .expect("one complete stroke")
-        };
+        let s = walk_stroke.or(gesture).unwrap();
         let at = |fraction| (s.start_s + s.duration_s * fraction) * 20. / (fast.frames - 1) as f32;
         vec![at(0.), at(0.52), at(0.81), at(0.)]
     } else if ball {
@@ -630,9 +802,24 @@ fn optical(subject: Subject) {
         let peer = sample
             .human_instance_ids
             .iter()
-            .position(|&i| i == cue.listener.actor_id as i64)
+            .position(|&i| i == cue.actor_id as i64)
             .unwrap();
         let mid = &sample.human_pose_steps[1];
+        if moving {
+            for actor in [id, peer] {
+                let root =
+                    |i: usize| Vec3::from(sample.human_pose_steps[i][actor].bone_positions[0]);
+                assert_eq!(root(0), root(3));
+                assert!(root(0).distance(root(2)) > 0.20);
+            }
+            let (cue, s) = passing(a).unwrap();
+            for (i, &at) in times.iter().enumerate() {
+                let elapsed = at * (fast.frames - 1) as f32 / 20. - s.start_s;
+                let predicted = tf.transform_point(cue.target(s, elapsed));
+                let reported = Vec3::from(sample.human_pose_steps[i][peer].bone_positions[4]);
+                assert!(predicted.distance(reported) < 0.10);
+            }
+        }
         let actual =
             Vec3::from(mid[peer].bone_positions[4]) - Vec3::from(mid[id].bone_positions[4]);
         let gaze = Quat::from_array(mid[id].bone_rotations[4]) * Vec3::NEG_Z;

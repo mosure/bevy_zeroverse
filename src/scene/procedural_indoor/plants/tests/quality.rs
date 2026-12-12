@@ -275,6 +275,36 @@ fn broad_crowns_fill_horizontal_space_without_exceeding_geometry_budget() {
 }
 
 #[test]
+fn upright_leaf_coverage_survives_splay_and_tessellation_changes() {
+    // A few slender stalks can reach the envelope without filling the
+    // silhouette. Keep the camera scale and the pot fixed across versions.
+    for variant in [2, 10] {
+        let mut areas = [[0.; 2]; 2];
+        for seed in 0..32 {
+            let mut plant = fixture(variant, seed);
+            plant.size = Vec3::new(0.56, 1.42, 0.56);
+            for (i, version) in [CANOPY_VERSION - 1, CANOPY_VERSION].into_iter().enumerate() {
+                let mesh = crate::scene::procedural_indoor::objects::build_object_at_version(
+                    &plant, None, version,
+                );
+                let faces = triangles(&mesh);
+                areas[i][0] += coverage(&faces, &plant, [0, 2]) / 32.;
+                areas[i][1] +=
+                    (coverage(&faces, &plant, [0, 1]) + coverage(&faces, &plant, [2, 1])) / 64.;
+            }
+        }
+        eprintln!(
+            "{} top and side leaf coverage {areas:?}",
+            species_name(variant)
+        );
+        assert!(
+            areas[1][0] >= areas[0][0] && areas[1][1] >= areas[0][1],
+            "variant {variant} lost foliage coverage {areas:?}"
+        );
+    }
+}
+
+#[test]
 fn palm_and_fern_foliage_occupies_both_top_and_side_views() {
     for variant in [1, 4] {
         let mut top = 0.;

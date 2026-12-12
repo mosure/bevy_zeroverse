@@ -155,16 +155,29 @@ impl Tree {
         Self::with_region(scene, g, region)
     }
     fn with_region(scene: &IndoorManifest, g: &SceneGeometry, region: Option<Bounds>) -> Self {
-        let mut triangles = vec![];
-        let mut parts = vec![];
-        let mut world_vertices = Vec::new();
-        for (owner, tf, a) in std::iter::once((None, Transform::IDENTITY, &g.architecture)).chain(
+        let assemblies = std::iter::once((None, Transform::IDENTITY, &g.architecture)).chain(
             scene
                 .objects
                 .iter()
                 .zip(&g.objects)
                 .map(|(o, a)| (Some(o.id), o.transform(), a)),
-        ) {
+        );
+        // People can visit the entire room. Count index triples, without
+        // touching vertex data, before allocating the full triangle array.
+        // Local mechanism queries retain only nearby triangles and must
+        // never reserve space for a whole building.
+        let mut triangles = Vec::new();
+        if region.is_none() {
+            let count = std::iter::once(&g.architecture)
+                .chain(g.objects.iter().take(scene.objects.len()))
+                .flat_map(|a| a.parts.values())
+                .map(|part| part.indices.len() / 3)
+                .sum();
+            triangles.reserve_exact(count);
+        }
+        let mut parts = vec![];
+        let mut world_vertices = Vec::new();
+        for (owner, tf, a) in assemblies {
             let region = region.map(|bb| {
                 let inverse = tf.compute_affine().inverse();
                 let (lo, hi) = bounds(corners(bb).into_iter().map(|p| inverse.transform_point3(p)));
@@ -187,16 +200,24 @@ impl Tree {
                         }
                     }
                 } else {
-                    world_vertices.clear();
-                    world_vertices.extend(
-                        g.positions
-                            .iter()
-                            .map(|&v| tf.transform_point(Vec3::from_array(v))),
-                    );
+                    // Architecture is already in room coordinates. Borrow
+                    // those points directly and reuse one transformed vertex
+                    // buffer for the remaining, object-local meshes.
+                    let vertices: &[Vec3] = if owner.is_none() {
+                        bytemuck::cast_slice(&g.positions)
+                    } else {
+                        world_vertices.clear();
+                        world_vertices.extend(
+                            g.positions
+                                .iter()
+                                .map(|&v| tf.transform_point(Vec3::from_array(v))),
+                        );
+                        &world_vertices
+                    };
                     triangles.extend(
-                        faces.iter().map(|tri| {
-                            Triangle::new(tri.map(|i| world_vertices[i as usize]), part)
-                        }),
+                        faces
+                            .iter()
+                            .map(|tri| Triangle::new(tri.map(|i| vertices[i as usize]), part)),
                     );
                 }
                 if triangles.len() > first {
@@ -694,16 +715,18 @@ fn prepare_fitted(
         (Vec::new(), Vec::new())
     };
     let mut activity_tree = activities.then(|| Tree::new(scene, geometry));
-    let riders = activity_tree.as_mut().map_or_else(Vec::new, |tree| {
-        // Rechecking a fitted room can reject a previously admitted actor.
-        // Only the clips admitted in this pass belong to the geometry.
-        for body in &mut geometry.humans {
-            body.fast_clip = None;
-        }
-        let riders = supported::admit(scene, geometry, tree, &camera_bounds, &mut people);
-        people::admit(scene, geometry, tree, &camera_bounds, &mut people);
-        riders
-    });
+    let (riders, walkers) = activity_tree
+        .as_mut()
+        .map_or_else(Default::default, |tree| {
+            // Rechecking a fitted room can reject a previously admitted actor.
+            // Only the clips admitted in this pass belong to the geometry.
+            for body in &mut geometry.humans {
+                body.fast_clip = None;
+            }
+            let riders = supported::admit(scene, geometry, tree, &camera_bounds, &mut people);
+            let walkers = people::admit(scene, geometry, tree, &camera_bounds, &mut people);
+            (riders, walkers)
+        });
     let Some(report) = &scene.indoor_motion else {
         return;
     };
@@ -761,6 +784,14 @@ fn prepare_fitted(
             a
         })
         .collect();
+    // The union is a broad phase. A furnishing, its rider and any cargo
+    // must miss the person's rest pose and every section of the fitted path,
+    // even when the movement clocks differ. Reuse admission's path indices.
+    let walker_takes = scene
+        .fast_human_motion
+        .as_ref()
+        .filter(|_| scene.generator_version >= 459 && !walkers.is_empty())
+        .map(|m| m.actors.as_slice());
     let mut tree = activity_tree.unwrap_or_else(|| Tree::for_admission(scene, geometry));
     let mut reports = vec![];
     let mut reserved: Vec<(Bounds, Vec<Bounds>)> = vec![];
@@ -945,10 +976,13 @@ fn prepare_fitted(
                 }) {
                     Some("deformation_topology")
                 } else if swept.iter().any(|&b| {
-                    people
-                        .iter()
-                        .enumerate()
-                        .any(|(i, &p)| rider.is_none_or(|r| r.index != i) && overlaps(b, p))
+                    people.iter().enumerate().any(|(i, &p)| {
+                        rider.is_none_or(|r| r.index != i)
+                            && overlaps(b, p)
+                            && walker_takes.is_none_or(|takes| {
+                                !people::clear_of_walker(&walkers, takes, i, b, None)
+                            })
+                    })
                 }) {
                     Some("static_person")
                 } else if swept

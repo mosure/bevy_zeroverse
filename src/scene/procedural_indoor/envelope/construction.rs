@@ -374,7 +374,7 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
     floors::build(&mut a, e, scene);
     yield_if_due().await;
     let mut guard_posts = Vec::new();
-    for (start, end) in e.tier_guards() {
+    for (start, end) in e.tier_guard_spans() {
         if let Some(g) = &e.tier_guard {
             guardrail::build(
                 &mut a,

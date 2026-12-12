@@ -134,12 +134,18 @@ fn thermostats_require_wall_backing_a_freestanding_operator_and_clear_of_heat_so
 fn reception_entry_mat_supports_the_thermostat_operator() {
     let mut scene =
         IndoorManifest::generate_with_humans(10, IndoorLayout::Reception, 0.65, 0, 0.).unwrap();
-    let o = scene
+    // The ordinary wall sampler can choose another accessible wall. Exercise
+    // the same mat and jamb explicitly, including the installed light switch.
+    let door = scene.entry_door.as_ref().unwrap();
+    let controller = scene
         .objects
-        .iter()
+        .iter_mut()
         .find(|o| o.kind == ObjectKind::Thermostat)
-        .unwrap()
-        .clone();
+        .unwrap();
+    controller.yaw = PI;
+    controller.position.x = door.center.x - door.width * 0.5 - 0.145;
+    controller.position.z = door.center.z - super::super::mount_offset(controller).unwrap();
+    let o = controller.clone();
     let feet = standing_point(&o).xz();
     let i = scene
         .rug_supports

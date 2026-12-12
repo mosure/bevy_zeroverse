@@ -320,3 +320,46 @@ fn speech_has_lip_closures_rounding_spread_and_independent_tongue_articulation()
     assert!(totals.iter().all(|v| *v > 100), "{totals:?}");
     eprintln!("ORAL_SPEECH tracks=64 observed_closed_rounded_spread_tip={totals:?}");
 }
+
+#[test]
+fn ongoing_expression_is_a_slice_of_one_long_performance() {
+    let mut edges = [[0usize; 3]; 2];
+    let mut blink = [0; 2];
+    // A short clip can start within one blink or remark and finish within
+    // another. Extending it must not move or truncate an earlier event.
+    for seed in 0..512 {
+        let program = FacialMotion {
+            seed,
+            seconds: 1.95,
+            speaking: seed % 2 == 0,
+            articulated: true,
+        };
+        let clip = Track::ongoing(program);
+        let reference = Track::new(FacialMotion {
+            seconds: 60.,
+            ..program
+        });
+        for i in 0..=39 {
+            let t = i as f32 / 39.;
+            let a = clip.at(t);
+            assert_eq!(a, reference.at_seconds(clip.lead + t * program.seconds));
+            if !program.speaking {
+                assert_eq!((a.jaw, a.rounding, a.tongue), (0., 0., 0.));
+            }
+            if i == 0 || i == 39 {
+                let edge = usize::from(i == 39);
+                blink[edge] += usize::from(a.blink > 0.5);
+                let group = if program.speaking { 0 } else { 1 };
+                edges[edge][group] += usize::from(a != Action::default());
+                edges[edge][2] += usize::from(a.jaw > 0.08);
+            }
+        }
+    }
+    eprintln!("ONGOING_FACE selected_256_each_speaking_listening_and_open_jaw={edges:?} blink_of_512={blink:?}");
+    for [speaking, listening, speaking_open] in edges {
+        assert!((110..240).contains(&speaking));
+        assert!((65..205).contains(&listening));
+        assert!((30..190).contains(&speaking_open));
+    }
+    assert!(blink.iter().all(|n| (4..48).contains(n)));
+}

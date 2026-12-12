@@ -1,5 +1,6 @@
 //! Timed upper-body strokes in seconds on the same clock as the room.
 use super::*;
+mod encounter;
 mod passing;
 mod phrasing;
 pub use passing::PassingGreeting;
@@ -36,6 +37,8 @@ pub enum StrokeKind {
     RaiseHand,
     /// Draw the fingers toward the palm to invite someone closer.
     Beckon,
+    /// Lift a hand into view and flex the fingers while turning the wrist.
+    HandStretch,
 }
 
 impl StrokeKind {
@@ -63,6 +66,7 @@ impl StrokeKind {
             ) | (
                 Action::Walk,
                 Self::Beat
+                    | Self::HandStretch
                     | Self::OfferPalm
                     | Self::Sweep
                     | Self::Greeting
@@ -73,7 +77,10 @@ impl StrokeKind {
                     | Self::Count
                     | Self::TraceLoop
                     | Self::Beckon
-            ) | (Action::Reach, Self::Reach | Self::Point | Self::TraceLoop)
+            ) | (
+                Action::Reach,
+                Self::Reach | Self::Point | Self::TraceLoop | Self::HandStretch
+            )
         )
     }
 }
@@ -174,7 +181,82 @@ fn walk_start(
     Some((middle - 0.5 * duration).clamp(earliest, latest))
 }
 
+impl Take {
+    /// Keep the gesture and idle controls independent. A blocked path can
+    /// prompt a conversation with a real bystander, a glance around the room,
+    /// or a quiet hand movement. No second route search is needed.
+    pub(crate) fn wait_in_place(
+        &mut self,
+        scene: &IndoorManifest,
+        h: &IndoorHuman,
+        frames: usize,
+        listener: Option<Listener>,
+        allowed: &[Action],
+    ) {
+        self.route.clear();
+        self.gaze_lead_seconds = 0.;
+        self.walking_form = None;
+        self.gestures = None;
+        if listener.is_some() || !allowed.contains(&Action::Reach) {
+            self.action = Action::Converse;
+            self.amplitude *= 0.60;
+            if scene.generator_version >= 376 {
+                self.sample_gestures(scene.seed, h, frames, scene.generator_version);
+                if let Some(g) = &mut self.gestures {
+                    g.listener = listener;
+                }
+            }
+            return;
+        }
+        let mut rng = stream(
+            scene.seed ^ h.seed.rotate_left(31),
+            u64::from_le_bytes(*b"WaitHere"),
+        );
+        if allowed.contains(&Action::Look) && rng.random_bool(0.58) {
+            // Keep the shoulders involved. A further, neck-only clearance
+            // attempt remains available in very tight spaces.
+            self.action = Action::Look;
+        } else {
+            self.action = Action::Reach;
+            self.amplitude = rng.random_range(0.84..0.99);
+            self.gestures = Some(GestureSequence::hand_stretch(frames, self.lead, &mut rng));
+        }
+    }
+}
+
 impl GestureSequence {
+    fn hand_stretch(frames: usize, lead: f32, rng: &mut impl Rng) -> Self {
+        let end = (frames - 1) as f32 / crate::human_motion::POSE_HZ;
+        let mut right_lead = lead > 0.;
+        let mut strokes = Vec::new();
+        let mut start_s = rng.random_range(0.0..0.85) * (end - 1.90).clamp(0., 1.40);
+        while start_s + 1.85 <= end {
+            let duration_s = rng.random_range(2.05..3.35_f32).min(end - start_s);
+            strokes.push(Stroke {
+                kind: StrokeKind::HandStretch,
+                start_s,
+                duration_s,
+                peak_fraction: rng.random_range(0.36..0.43),
+                hold_fraction: rng.random_range(0.26..0.34),
+                right_lead,
+                width: rng.random(),
+                height: rng.random(),
+                other_hand: 0.,
+                wave_arc: None,
+                carry_into_next: 0.,
+            });
+            right_lead ^= rng.random_bool(0.73);
+            start_s += duration_s + rng.random_range(1.10..3.75);
+        }
+        Self {
+            gaze_yaw_pitch: Vec2::ZERO,
+            listener: None,
+            passing_greeting: None,
+            finger_expression: Some(rng.random_range(0.82..1.)),
+            strokes,
+        }
+    }
+
     pub(super) fn sample(take: &Take, seed: u64, frames: usize, version: u32) -> Option<Self> {
         let expressive = version >= 398;
         let walking = take.action == Action::Walk && expressive;
@@ -322,6 +404,11 @@ impl GestureSequence {
     }
 
     pub(super) fn valid(&self, take: &Take, frames: usize, scene: &IndoorManifest) -> bool {
+        let hand_stretch_version = if take.action == Action::Walk {
+            460
+        } else {
+            459
+        };
         self.gaze_yaw_pitch.is_finite()
             && self
                 .finger_expression
@@ -341,12 +428,15 @@ impl GestureSequence {
             && (1..=48).contains(&self.strokes.len())
             && self.strokes.iter().all(|s| {
                 s.kind.fits(take.action)
+                    && (s.kind != StrokeKind::HandStretch
+                        || (scene.generator_version >= hand_stretch_version && s.other_hand == 0.))
                     && (!matches!(
                         s.kind,
                         StrokeKind::Point
                             | StrokeKind::Count
                             | StrokeKind::TraceLoop
                             | StrokeKind::Beckon
+                            | StrokeKind::HandStretch
                     ) || self.finger_expression.is_some())
                     && s.valid_shape()
                     && (s.carry_into_next == 0. || take.action == Action::Converse)
@@ -398,11 +488,9 @@ pub(super) fn assign_listeners(scene: &IndoorManifest, takes: &mut [Take]) {
     }
 }
 
-type SightBlocker = (Option<usize>, (Vec3, Vec3));
-
 pub(crate) struct Audience {
     changing_position: Vec<usize>,
-    blockers: Option<Vec<SightBlocker>>,
+    sight: sight::Sightlines,
 }
 
 impl Audience {
@@ -418,8 +506,14 @@ impl Audience {
                 })
                 .map(|t| t.actor_id)
                 .collect(),
-            blockers: None,
+            sight: default(),
         }
+    }
+
+    /// Earlier rejected walks can leave a settled, fitted speaker. Never
+    /// address a person whose route has not been decided yet.
+    pub(crate) fn settled(&mut self, id: usize) {
+        self.changing_position.retain(|&moving| moving != id);
     }
 
     fn available(&self, scene: &IndoorManifest, h: &IndoorHuman, peer: &IndoorHuman) -> bool {
@@ -432,45 +526,6 @@ impl Audience {
             && !mobile_seat
             && peer.exercise_support().is_none()
             && !self.changing_position.contains(&peer.id)
-    }
-
-    fn blockers(&mut self, scene: &IndoorManifest) -> &[SightBlocker] {
-        self.blockers.get_or_insert_with(|| {
-            scene
-                .camera_obstacles()
-                .into_iter()
-                .map(|b| (None, b))
-                .chain(scene.objects.iter().map(|o| (None, o.bounds())))
-                .chain(scene.humans.iter().map(|p| (Some(p.id), p.bounds())))
-                .collect()
-        })
-    }
-
-    fn visible(
-        &mut self,
-        scene: &IndoorManifest,
-        h: &IndoorHuman,
-        peer: usize,
-        eye: Vec3,
-        world: Vec3,
-    ) -> bool {
-        if !h.neighbor
-            && scene.envelope.as_ref().is_some_and(|e| {
-                !crate::scene::procedural_indoor::envelope::polygon::segment_inside(
-                    &e.footprint,
-                    eye.xz(),
-                    world.xz(),
-                    0.,
-                )
-            })
-        {
-            return false;
-        }
-        !self.blockers(scene).iter().any(|&(id, (lo, hi))| {
-            id != Some(h.id)
-                && id != Some(peer)
-                && crate::scene::procedural_indoor::layout::segment_hits_box(eye, world, lo, hi)
-        })
     }
 
     pub(crate) fn listener(&mut self, scene: &IndoorManifest, h: &IndoorHuman) -> Option<Listener> {
@@ -496,10 +551,18 @@ impl Audience {
             {
                 continue;
             }
-            if !self.visible(scene, h, peer.id, eye, world) {
+            if !self.sight.visible(scene, h, peer.id, eye, world) {
                 continue;
             }
-            let priority = 1. / distance;
+            // Prefer a peer already looking this way, including a newly
+            // fitted conversation partner. A greeting can still call out to
+            // someone who has not yet turned around.
+            let priority = if scene.generator_version >= 458 {
+                let attention = sight::facing(peer, eye).max(0.);
+                (0.10 + attention.powi(4)) / distance
+            } else {
+                1. / distance
+            };
             weight += priority;
             if rng.random_range(0.0..weight) < priority {
                 listener = Some(Listener {

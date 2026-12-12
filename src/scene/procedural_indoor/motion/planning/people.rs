@@ -2,7 +2,177 @@
 //! collision tree with riders and furnishings gives all mechanisms one set of
 //! reservations and keeps collision work out of the capture clock.
 use super::*;
-use crate::scene::procedural_indoor::humans::activity::fast::{Action, Audience};
+use crate::scene::procedural_indoor::humans::activity::{
+    fast::{Action, Audience, Take},
+    Clip, FacialMotion, SupportedSkin,
+};
+
+/// A walker and its rest pose have different lifetimes. Keep the rest
+/// reservation even if a participant is missing while assets are uploaded.
+pub(super) struct Walker {
+    person: usize,
+    rest: Bounds,
+    admitted: usize,
+}
+
+/// Both free clips sample the same progress, with the same frame count.
+/// Consecutive five-interval sweeps share an endpoint. Also protect the two
+/// adjacent sweeps so people do not pass through each other on a block edge.
+fn separated(b: Bounds, block: Option<usize>, path: &[Bounds]) -> bool {
+    let Some(block) = block else {
+        // A stationary motion must miss every section, including during
+        // holds. The empty inside corner of a bent path can stay occupied.
+        return !path.is_empty() && path.iter().all(|&part| !overlaps(b, part));
+    };
+    block < path.len()
+        && path[block.saturating_sub(1)..=(block + 1).min(path.len() - 1)]
+            .iter()
+            .all(|&other| !overlaps(b, other))
+}
+
+pub(super) fn clear_of_walker(
+    walkers: &[Walker],
+    earlier: &[Take],
+    person: usize,
+    b: Bounds,
+    block: Option<usize>,
+) -> bool {
+    walkers
+        .iter()
+        .find(|p| p.person == person)
+        .is_some_and(|p| {
+            !overlaps(b, p.rest) && separated(b, block, &earlier[p.admitted].swept_bounds)
+        })
+}
+
+/// Keep the broad phase and the final triangle test on the same enclosure.
+/// Every partial test is read-only with respect to the accepted reservations.
+struct Clearance<'a> {
+    tree: &'a mut Tree,
+    cameras: &'a [Bounds],
+    people: &'a [Bounds],
+    walkers: &'a [Walker],
+    earlier: &'a [Take],
+    person: usize,
+    walking: bool,
+    carried: Option<usize>,
+    floor: f32,
+    version: u32,
+}
+
+impl Clearance<'_> {
+    fn obstructed(&self, b: Bounds, block: usize) -> bool {
+        if self.cameras.iter().any(|&c| overlaps(c, b)) {
+            return true;
+        }
+        self.people.iter().enumerate().any(|(k, &p)| {
+            if k == self.person || !overlaps(p, b) {
+                return false;
+            }
+            if !self.walking && self.version < 459 {
+                return true;
+            }
+            !clear_of_walker(
+                self.walkers,
+                self.earlier,
+                k,
+                b,
+                self.walking.then_some(block),
+            )
+        })
+    }
+
+    fn hits(&mut self, sweep: Sweep, b: Bounds) -> bool {
+        self.tree.hits_context(
+            sweep,
+            b,
+            None,
+            &[],
+            None,
+            Some(self.floor),
+            None,
+            self.carried.as_slice(),
+        )
+    }
+
+    fn fit(&mut self, block: usize, sweep: Sweep, b: Bounds) -> Option<Bounds> {
+        (!self.obstructed(b, block) && !self.hits(sweep, b)).then_some(b)
+    }
+
+    fn sections(
+        &mut self,
+        take: &Take,
+        tf: Transform,
+        skin: &SupportedSkin,
+        clip: &Clip,
+        record: bool,
+    ) -> Option<(Bounds, Vec<Bounds>)> {
+        // Walking can be diagonal to the skeleton. Bound the posed bones in
+        // room axes first to avoid rotating the empty corners of a local box.
+        let world = (self.walking && self.version >= 459).then(|| tf.to_matrix());
+        let refine = (self.version >= 378 && take.floor_motion.is_some())
+            || take.walking_form.is_some_and(|f| f.carriage.is_some());
+        let rest_box = |local| Sweep {
+            frame: tf,
+            local,
+            shape: SweepShape::Box,
+        };
+        let room_box = |local| Sweep {
+            frame: Transform::IDENTITY,
+            local,
+            shape: SweepShape::Box,
+        };
+        // Cover roundoff from composing the fitted palette with the room transform.
+        let padded = |(lo, hi): Bounds| (lo - 0.00002, hi + 0.00002);
+        let mut all = EMPTY_BOUNDS;
+        let mut sections = Vec::new();
+        for (block, bb) in skin.pose_sweeps(clip, world).enumerate() {
+            let broad = if world.is_some() {
+                let b = padded(bb);
+                self.fit(block, room_box(b), b)
+            } else {
+                let sweep = rest_box(bb);
+                self.fit(block, sweep, sweep.world())
+            };
+            let b = broad.or_else(|| {
+                if !refine {
+                    return None;
+                }
+                if let Some(world) = world {
+                    return skin.fit_walk_sweep(clip, block, world, |local, direct| {
+                        let sweep = rest_box(local);
+                        let (lo, hi) = sweep.world();
+                        let direct = padded(direct);
+                        // Both boxes contain the dressed person. Reserve their
+                        // intersection and let either prove triangle clearance.
+                        let b = (lo.max(direct.0), hi.min(direct.1));
+                        if self.obstructed(b, block)
+                            || (self.hits(sweep, b) && self.hits(room_box(b), b))
+                        {
+                            None
+                        } else {
+                            Some(b)
+                        }
+                    });
+                }
+                let sweep = rest_box(skin.blended_sweep(clip, block));
+                self.fit(block, sweep, sweep.world())
+            })?;
+            all = union(all, b);
+            if record && self.walking {
+                sections.push(b);
+            }
+        }
+        if let Some(prop) = take.pickup {
+            let sweep = rest_box(prop.swept());
+            all = union(all, self.fit(0, sweep, sweep.world())?);
+        }
+        if record && !self.walking && all.0.is_finite() {
+            sections.push(all);
+        }
+        Some((all, sections))
+    }
+}
 
 pub(super) fn admit(
     scene: &mut IndoorManifest,
@@ -10,25 +180,47 @@ pub(super) fn admit(
     tree: &mut Tree,
     cameras: &[Bounds],
     people: &mut [Bounds],
-) {
+) -> Vec<Walker> {
     let Some(mut fast) = scene.fast_human_motion.take() else {
-        return;
+        return Vec::new();
     };
     let frames = fast.frames;
     let allow_gesture = fast.clearance_fallbacks.contains(&Action::Converse);
+    let allow_reach = fast.clearance_fallbacks.contains(&Action::Reach);
     let allow_look = fast.clearance_fallbacks.contains(&Action::Look);
     let mut fallback_audience = (scene.generator_version >= 376
         && allow_gesture
         && fast.actors.iter().any(|t| t.action == Action::Walk))
     .then(|| Audience::new(&fast.actors));
-    fast.actors.retain_mut(|take| {
+    // Compact accepted takes in place. Borrow their recorded sections for
+    // subsequent walkers without copying the paths or keeping a second grid.
+    let mut walkers: Vec<Walker> = Vec::new();
+    let mut accepted = 0;
+    for next in 0..fast.actors.len() {
+        let (past, pending) = fast.actors.split_at_mut(next);
+        let take = &mut pending[0];
         let Some(i) = scene.humans.iter().position(|h| h.id == take.actor_id) else {
-            return false;
+            continue;
         };
         let h = &scene.humans[i];
+        if scene.generator_version >= 460 && take.action == Action::Walk {
+            if let Some(audience) = &mut fallback_audience {
+                audience.fit_encounter(
+                    scene,
+                    h,
+                    take,
+                    walkers.iter().filter_map(|w| {
+                        Some((
+                            &scene.humans[w.person],
+                            g.humans[w.person].fast_clip.as_ref()?,
+                        ))
+                    }),
+                );
+            }
+        }
         let body = &mut g.humans[i];
         let Some(skin) = &body.activity_skin else {
-            return false;
+            continue;
         };
         let tf = h.transform();
         // A blocked walk or arm extension can still leave room for a smaller
@@ -58,28 +250,22 @@ pub(super) fn admit(
                 take.gestures = None;
             } else if matches!(attempt, Attempt::Smaller) {
                 if take.action == Action::Walk {
-                    if !allow_gesture {
+                    if !allow_gesture && !allow_reach {
                         continue;
                     }
-                    take.action = Action::Converse;
-                    take.route.clear();
-                    take.gaze_lead_seconds = 0.;
-                    take.walking_form = None;
-                    if scene.generator_version >= 376 {
-                        take.sample_gestures(scene.seed, h, frames, scene.generator_version);
-                        if let (Some(g), Some(audience)) =
-                            (&mut take.gestures, &mut fallback_audience)
-                        {
-                            g.listener = audience.listener(scene, h);
+                    let listener = fallback_audience
+                        .as_mut()
+                        .and_then(|a| a.listener(scene, h));
+                    take.wait_in_place(scene, h, frames, listener, &fast.clearance_fallbacks);
+                } else {
+                    if take.pickup.take().is_some() {
+                        take.action = Action::FloorReach;
+                        if scene.generator_version >= 377 {
+                            take.sample_floor_motion(scene.seed, h, frames);
                         }
                     }
-                } else if take.pickup.take().is_some() {
-                    take.action = Action::FloorReach;
-                    if scene.generator_version >= 377 {
-                        take.sample_floor_motion(scene.seed, h, frames);
-                    }
+                    take.amplitude *= 0.6;
                 }
-                take.amplitude *= 0.6;
             } else if matches!(attempt, Attempt::Look) {
                 if !allow_look {
                     break;
@@ -94,83 +280,95 @@ pub(super) fn admit(
             }
             if take.action != before {
                 if let Some(face) = take.facial_motion {
-                    take.facial_motion =
-                        super::super::super::humans::activity::FacialMotion::sample(
-                            h,
-                            scene,
-                            face.seconds,
-                            take.action == Action::Converse,
-                        );
+                    take.facial_motion = FacialMotion::sample(
+                        h,
+                        scene,
+                        face.seconds,
+                        take.action == Action::Converse,
+                    );
                 }
             }
-            let clip = take.clip(frames, h, body);
+            if proposed == Action::Walk
+                && !matches!(take.action, Action::Walk | Action::Converse)
+                && scene.generator_version >= 459
+            {
+                if let Some(face) = &mut take.facial_motion {
+                    face.speaking = false;
+                }
+            }
+            let clip = take.clip_at_version(frames, h, body, scene.generator_version);
             if take
                 .pickup
                 .is_some_and(|p| !p.clears_body(&clip, take.frequency_hz))
             {
                 continue;
             }
-            let carried = take.pickup.map(|p| p.object_id);
-            let mut all = EMPTY_BOUNDS;
-            let mut sections = Vec::new();
-            let record = scene.fits_world_before_rig();
             let walking = take.action == Action::Walk;
-            let mut clear = |local| {
-                let sweep = Sweep {
-                    frame: tf,
-                    local,
-                    shape: SweepShape::Box,
-                };
-                let b = sweep.world();
-                let clear = !cameras.iter().any(|&c| overlaps(c, b))
-                    && !people
-                        .iter()
-                        .enumerate()
-                        .any(|(k, &p)| k != i && overlaps(p, b))
-                    && !tree.hits_context(
-                        sweep,
-                        b,
-                        None,
-                        &[],
-                        None,
-                        Some(h.position.y),
-                        None,
-                        carried.as_slice(),
-                    );
-                if clear {
-                    all = union(all, b);
-                    if record && walking {
-                        sections.push(b);
-                    }
-                }
-                clear
+            let record = scene.fits_world_before_rig();
+            let mut clearance = Clearance {
+                tree,
+                cameras,
+                people,
+                walkers: &walkers,
+                earlier: &past[..accepted],
+                person: i,
+                walking,
+                carried: take.pickup.map(|p| p.object_id),
+                floor: h.position.y,
+                version: scene.generator_version,
             };
-            // Independently bounding the influences of a twisted sleeve can
-            // reach well beyond the dressed arm. Check the blended skin only
-            // when the cheap bound actually hits an obstacle.
-            let refine = (scene.generator_version >= 378 && take.floor_motion.is_some())
-                || take.walking_form.is_some_and(|f| f.carriage.is_some());
-            if skin
-                .pose_sweeps(&clip)
-                .enumerate()
-                .all(|(block, bb)| clear(bb) || (refine && clear(skin.blended_sweep(&clip, block))))
-                && take.pickup.is_none_or(|p| clear(p.swept()))
-            {
+            if let Some((all, sections)) = clearance.sections(take, tf, skin, &clip, record) {
                 take.proposed = take
                     .proposed
                     .or((proposed != take.action).then_some(proposed));
                 if record {
-                    if !walking && all.0.is_finite() {
-                        sections.push(all);
-                    }
                     take.swept_bounds = sections;
+                }
+                if walking && scene.generator_version >= 458 {
+                    walkers.push(Walker {
+                        person: i,
+                        rest: people[i],
+                        admitted: accepted,
+                    });
+                }
+                if scene.generator_version >= 458 && proposed == Action::Walk && !walking {
+                    if let Some(audience) = &mut fallback_audience {
+                        audience.settled(h.id);
+                    }
                 }
                 people[i] = union(people[i], all);
                 body.fast_clip = Some(clip);
-                return true;
+                fast.actors.swap(next, accepted);
+                accepted += 1;
+                break;
             }
         }
-        false
-    });
+    }
+    fast.actors.truncate(accepted);
     scene.fast_human_motion = Some(fast);
+    walkers
+}
+
+#[test]
+fn walkers_protect_neighboring_sweeps_and_reuse_an_empty_aisle() {
+    let a = (Vec3::ZERO, Vec3::ONE);
+    let b = (Vec3::X * 3., Vec3::ONE + Vec3::X * 3.);
+    let path = [a, b, b, b, a];
+    assert!(!separated(a, Some(0), &path));
+    assert!(!separated(a, Some(1), &path));
+    assert!(separated(a, Some(2), &path));
+    assert!(!separated(a, Some(3), &path));
+    assert!(!separated(a, Some(4), &path));
+    assert!(!separated(b, Some(5), &path));
+    assert!(!separated(b, Some(0), &[]));
+    let corner = (
+        Vec3::X * 3. + Vec3::Z * 3.,
+        Vec3::ONE + Vec3::X * 3. + Vec3::Z * 3.,
+    );
+    let inside = (Vec3::Z * 3., Vec3::ONE + Vec3::Z * 3.);
+    let bend = [union(a, b), union(b, corner)];
+    assert!(overlaps(inside, union(a, corner)));
+    assert!(separated(inside, None, &bend));
+    assert!(!separated(corner, None, &bend));
+    assert!(!separated(inside, None, &[]));
 }

@@ -318,6 +318,7 @@ fn current_and_archived_walks_share_the_room_route_and_use_their_own_recipes() {
     let old = old.fast_human_motion.unwrap();
     let mut current = room.fast_human_motion.clone().unwrap();
     assert!(current.actors.iter().any(|a| a.walking_form.is_some()));
+    assert_eq!(current.actors.len(), old.actors.len());
     for (now, previous) in current.actors.iter().zip(&old.actors) {
         assert_eq!(now.walking_form.is_some(), now.action == Action::Walk);
         assert!(!serde_json::to_value(previous)
@@ -326,6 +327,7 @@ fn current_and_archived_walks_share_the_room_route_and_use_their_own_recipes() {
             .unwrap()
             .contains_key("walking_form"));
         let mut stripped = now.clone();
+        verify_and_strip_face(&room, &mut stripped, current.frames);
         stripped.walking_form = None;
         if stripped.action == Action::Walk {
             stripped.gestures = None;
@@ -608,4 +610,162 @@ fn walking_phrase_distribution_respects_policy_and_replays_archived_gaits() {
             assert_eq!(*b, serde_json::from_str(&json).unwrap());
         }
     }
+}
+
+#[test]
+fn fitted_crossing_accepts_only_time_separated_walkers() {
+    use crate::scene::procedural_indoor::{humans::body, motion, preparation::SceneGeometry};
+    let mut room =
+        IndoorManifest::generate_with_humans(93000, IndoorLayout::Cafeteria, 0.65, 0, 0.).unwrap();
+    room.objects.clear();
+    room.humans = [Vec3::Z, Vec3::X]
+        .into_iter()
+        .enumerate()
+        .map(|(i, axis)| {
+            sample_person(
+                115 + i as u64,
+                i,
+                axis * 3.,
+                i as f32 * PI * 0.5,
+                HumanPoseKind::StandingWalking,
+                None,
+                false,
+            )
+        })
+        .collect();
+    // Endpoints are three metres away from the crossing. Only the timing
+    // changes. Fitting the two clothed bodies must still reject a collision.
+    for (version, staggered, expected) in [
+        (457, true, 1),
+        (458, false, 1),
+        (458, true, 2),
+        (459, false, 1),
+        (459, true, 2),
+        (460, false, 1),
+        (460, true, 2),
+    ] {
+        room.generator_version = version;
+        let actors = room
+            .humans
+            .iter()
+            .map(|h| {
+                let mut t = walk_version(h, h.seed, version);
+                t.actor_id = h.id;
+                let delayed = staggered && h.id == 1;
+                let keys = if delayed {
+                    [(0, 0.), (79, 0.), (179, 6.)]
+                } else {
+                    [(0, 0.), (100, 6.), (179, 6.)]
+                };
+                t.route = keys
+                    .into_iter()
+                    .map(|(frame, distance_m)| RouteKey {
+                        frame,
+                        distance_m,
+                        yaw: h.yaw,
+                        position: h.position.xz() * (1. - distance_m / 3.),
+                    })
+                    .collect();
+                t
+            })
+            .collect();
+        room.fast_human_motion = Some(FastHumanMotion {
+            frames: 180,
+            strict: false,
+            selected: vec![0, 1],
+            clearance_fallbacks: Vec::new(),
+            actors,
+        });
+        let mut geometry = SceneGeometry {
+            architecture: default(),
+            objects: vec![],
+            humans: room
+                .humans
+                .iter()
+                .map(|h| body::build_for_scene(&room, h))
+                .collect(),
+        };
+        motion::prepare_world(&mut room, &mut geometry);
+        let m = room.fast_human_motion.as_ref().unwrap();
+        m.validate(&room).unwrap();
+        assert_eq!(
+            m.actors.len(),
+            expected,
+            "generator {version} staggered={staggered}"
+        );
+        if expected == 2 {
+            for key in 0..=358 {
+                let at = |i: usize| {
+                    room.humans[i].transform().transform_point(
+                        geometry.humans[i]
+                            .fast_clip
+                            .as_ref()
+                            .unwrap()
+                            .normalized(key as f32 / 358.)
+                            .joints[0],
+                    )
+                };
+                assert!(at(0).distance(at(1)) > 2.5);
+            }
+        }
+    }
+}
+
+#[test]
+fn diagonal_walk_encloses_every_fitted_surface_including_between_keys() {
+    let h = sample_person(
+        241,
+        0,
+        Vec3::new(1.9, 0., -1.3),
+        0.79,
+        HumanPoseKind::StandingWalking,
+        None,
+        false,
+    );
+    let body = crate::scene::procedural_indoor::humans::body::build_gesturing(&h);
+    let skin = body.activity_skin.as_ref().unwrap();
+    let mut t = walk_version(&h, 241, 459);
+    t.sample_gestures(88, &h, 180, 459);
+    let clip = t.clip(180, &h, &body);
+    let tf = h.transform();
+    let mut tested = 0;
+    for (block, (lo, hi)) in skin.pose_sweeps(&clip, Some(tf.to_matrix())).enumerate() {
+        // Include the holds, diagonal turn, shared endpoints and final partial block.
+        if !matches!(block, 0 | 8 | 16 | 22 | 27 | 35) {
+            continue;
+        }
+        let mut probes = 0;
+        let (min, max) = skin
+            .fit_walk_sweep(&clip, block, tf.to_matrix(), |local, direct| {
+                probes += 1;
+                if probes == 2 {
+                    assert_eq!(local, skin.blended_sweep(&clip, block));
+                }
+                Some(direct)
+            })
+            .unwrap();
+        assert_eq!(probes, 2);
+        assert!(skin
+            .fit_walk_sweep(&clip, block, tf.to_matrix(), |_, _| None)
+            .is_none());
+        for half in block * 10..=((block + 1) * 10).min(358) {
+            let pose = clip.normalized(half as f32 / 358.);
+            let matrices: Vec<_> = skin.palette.iter().map(|b| b.matrix(&pose)).collect();
+            for (&surface, part) in &body.parts {
+                let ids = &skin.parts[&surface];
+                assert_eq!(part.positions.len(), ids.len());
+                for (&v, &i) in part.positions.iter().zip(ids) {
+                    let p = tf.transform_point(matrices[i as usize].transform_point3(v.into()));
+                    assert!(
+                        (lo.max(min) - 0.00002).cmple(p).all()
+                            && (hi.min(max) + 0.00002).cmpge(p).all(),
+                        "block {block} at {half}/358 {surface:?} {p:?}"
+                    );
+                    tested += 1;
+                }
+            }
+        }
+    }
+    eprintln!("WALK_FITTED vertices_at_keys_and_half_keys={tested}");
+    assert!(tested > 100_000);
 }

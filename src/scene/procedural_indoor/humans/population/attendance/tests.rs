@@ -183,13 +183,23 @@ fn populated_training_rooms_admit_multiple_cameras_with_valid_geometry() {
     for (layout, seed, minimum) in [
         (IndoorLayout::LectureHall, 52, 17),
         (IndoorLayout::Conference, 71, 12),
-        (IndoorLayout::Cafeteria, 71, 10),
+        // The small cafeteria has six places and demand for five. Keep it
+        // alongside a busy dining room with enough seats for the crowd check.
+        (IndoorLayout::Cafeteria, 71, 5),
+        (IndoorLayout::Cafeteria, 37, 10),
     ] {
         let room = IndoorManifest::generate_with_humans(seed, layout, 0.65, 3, 0.25).unwrap();
         validate_layout(&room).unwrap();
         assert_eq!(room.cameras.len(), 3);
         let seated = room.humans.iter().filter(|h| h.pose.seated()).count();
-        assert!(seated >= minimum);
+        let demand = room.attendance.unwrap();
+        assert!(
+            seated >= minimum,
+            "{layout:?} {seed}, seated {seated}, {demand:?}"
+        );
+        if layout == IndoorLayout::Cafeteria && seed == 71 {
+            assert_eq!(seated, demand.requested_seated);
+        }
         let stats = validate_geometry(&room).unwrap();
         assert_eq!(stats.human_envelopes_checked, room.humans.len());
     }
@@ -326,4 +336,59 @@ fn browsing_rooms_admit_both_quiet_and_busy_floor_use() {
         }
         assert!(quiet && busy, "{layout:?} quiet={quiet} busy={busy}");
     }
+}
+
+#[test]
+fn lost_presentation_uses_a_visible_audience_and_one_offered_site() {
+    let mut room =
+        IndoorManifest::generate_with_humans(52, IndoorLayout::LectureHall, 0.65, 0, 0.25).unwrap();
+    let mut audience = room
+        .humans
+        .iter()
+        .find(|h| h.pose.seated() && !h.neighbor)
+        .unwrap()
+        .clone();
+    // Isolate a spectator and two possible standing positions. Remove
+    // the lecture rows, including their circulation and seating reserves.
+    room.program = None;
+    room.envelope = None;
+    room.ceiling_installation = None;
+    room.assembly_diagnostics.programs.clear();
+    room.room_size = Vec3::new(16., 5., 16.);
+    room.floor_plan = crate::scene::procedural_indoor::floorplan::FloorPlan::OpenHall;
+    room.entry_door = None;
+    let mut screen = room.objects[0].clone();
+    room.objects.clear();
+    audience.id = 0;
+    audience.position = Vec3::ZERO;
+    let front = rig::head_rotation(&audience.joints, &audience) * Vec3::NEG_Z;
+    audience.yaw = -(-front.x).atan2(-front.z);
+    assert!(sight::facing(&audience, Vec3::new(0., 1.62, -2.6)) > 0.48);
+    room.humans = vec![audience];
+    let plan = || StandingPlan {
+        sites: vec![
+            (Vec3::Z * 2.6, 0., HumanPoseKind::StandingRelaxed),
+            (Vec3::NEG_Z * 2.6, 0., HumanPoseKind::StandingRelaxed),
+        ],
+        missed_presenter: true,
+    };
+    let mut clear = room.clone();
+    let mut sites = plan();
+    sites.recover_presenter(&mut clear, &RoomGeometry::default());
+    assert_eq!(sites.sites.len(), 1);
+    assert_eq!(clear.humans.len(), 2);
+    let host = &clear.humans[1];
+    assert_eq!(host.pose, HumanPoseKind::StandingPresenting);
+    assert_eq!(host.position, Vec3::NEG_Z * 2.6);
+    assert!(sight::facing(host, sight::head(&clear.humans[0])) > 0.86);
+    screen.kind = ObjectKind::Whiteboard;
+    screen.position = Vec3::NEG_Z * 1.3;
+    screen.yaw = 0.;
+    screen.size = Vec3::new(2., 2., 0.12);
+    room.objects.push(screen);
+    room.humans[0].id = room.objects.len();
+    let mut blocked = plan();
+    blocked.recover_presenter(&mut room, &RoomGeometry::default());
+    assert_eq!(room.humans.len(), 1);
+    assert_eq!(blocked.sites.len(), 2);
 }

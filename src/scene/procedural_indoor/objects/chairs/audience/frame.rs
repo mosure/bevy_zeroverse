@@ -5,39 +5,44 @@ pub(super) fn build(a: &mut Assembly, p: &TeachingSeat) {
     let s = p.frame_stock;
     let lift = p.seat_height_metres - UPRIGHT_SEAT_HEIGHT;
     let z = p.hinge.z;
-    let x = p.seat_width * 0.5 + 0.022;
+    let x = p.seat_width * 0.5 + BEARING_OFFSET;
     let y = p.hinge.y;
     let beam_y = if !p.floor_mounted {
         y - p.pad * 0.5
     } else {
         y * 0.53
     };
+    let beam_z = p.underframe.map_or(z, |stock| {
+        stock.support.teaching(a, p, Vec3::new(x, y, z), beam_y)
+    });
     for side in [-1., 1.] {
         let post = Vec3::new(side * x, y, z);
         if p.floor_mounted {
-            let foot = post.with_y(0.008);
-            a.box_part(s, "chair", foot, Vec3::new(0.067, 0.016, 0.170), 0.006);
-            for offset in [-0.061, 0.061] {
-                a.part(Surface::Metal, "chair").cylinder(
-                    0.008,
+            if p.underframe.is_none() {
+                let foot = post.with_y(0.008);
+                a.box_part(s, "chair", foot, Vec3::new(0.067, 0.016, 0.170), 0.006);
+                for offset in [-0.061, 0.061] {
+                    a.part(Surface::Metal, "chair").cylinder(
+                        0.008,
+                        0.005,
+                        Transform::from_translation(foot + Vec3::new(0., 0.010, offset)),
+                    );
+                }
+                a.box_part(
+                    s,
+                    "chair",
+                    post.with_y(y * 0.5 + 0.007),
+                    Vec3::new(0.034, y - 0.010, 0.044),
                     0.005,
-                    Transform::from_translation(foot + Vec3::new(0., 0.010, offset)),
                 );
             }
-            a.box_part(
-                s,
-                "chair",
-                post.with_y(y * 0.5 + 0.007),
-                Vec3::new(0.034, y - 0.010, 0.044),
-                0.005,
-            );
             // The axle penetrates the seat insert and both fixed bearings.
             a.part(s, "chair").rod(
                 post.with_x(side * p.seat_width * 0.39),
                 post.with_x(side * (x + 0.018)),
                 0.021,
             );
-        } else {
+        } else if p.underframe.is_none() {
             let run = p.seat_depth;
             let front = Vec3::new(side * x, 0.015, -run * 0.42);
             let rear = Vec3::new(side * x, 0.015, run * 0.46);
@@ -85,8 +90,11 @@ pub(super) fn build(a: &mut Assembly, p: &TeachingSeat) {
             10,
         );
     }
-    a.part(s, "chair")
-        .rod(Vec3::new(-x, beam_y, z), Vec3::new(x, beam_y, z), 0.014);
+    a.part(s, "chair").rod(
+        Vec3::new(-x, beam_y, beam_z),
+        Vec3::new(x, beam_y, beam_z),
+        0.014,
+    );
     let front = -p.seat_depth * 0.28;
     if !p.floor_mounted {
         // The forward cross-tube bears against the underside of the seat.

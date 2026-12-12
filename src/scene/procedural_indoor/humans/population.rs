@@ -5,6 +5,7 @@ use crate::scene::procedural_indoor::{layout::IndoorLayout, objects::public::fur
 use rand::seq::{IteratorRandom, SliceRandom};
 use rand_chacha::ChaCha8Rng;
 mod attendance;
+pub(super) mod conversation;
 pub use attendance::RoomAttendance;
 pub(super) use attendance::VERSION as ATTENDANCE_VERSION;
 pub(super) mod waiting;
@@ -71,12 +72,13 @@ fn contextual_gaze(
             (d.xz().length_squared() < 16. && angle.abs() < 0.90).then_some((
                 d.length_squared(),
                 angle,
-                peer.transform().transform_point(peer.joints[4]),
+                peer,
             ))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0));
-    if let Some((_, angle, target)) = target {
-        let eye = h.transform().transform_point(h.joints[4]);
+    if let Some((_, angle, peer)) = target {
+        let eye = sight::head(h);
+        let target = sight::head(peer);
         if room
             .gaze_obstacles
             .get_or_init(|| scene.camera_obstacles())
@@ -85,7 +87,15 @@ fn contextual_gaze(
         {
             return;
         }
-        h.head_yaw = (angle + rng.random_range(-0.10..0.10)).clamp(-0.85, 0.85);
+        // Keep the population stream aligned even when a cupboard or
+        // bystander makes this particular gaze proposal infeasible.
+        let yaw = (angle + rng.random_range(-0.10..0.10)).clamp(-0.85, 0.85);
+        if scene.generator_version >= 458
+            && !sight::clear_during_placement(scene, h, peer.id, eye, target)
+        {
+            return;
+        }
+        h.head_yaw = yaw;
         update_bounds(h);
     }
 }
@@ -244,11 +254,11 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
         seats.extend(waiting::dining_places(scene).map(Seat::Booth));
     }
     seats.shuffle(&mut rng);
-    let (attendance, standing_sites) = if gathering {
+    let (attendance, mut standing) = if gathering {
         let (demand, sites) = RoomAttendance::sample(scene, seats.len(), density, &room);
         (Some(demand), sites)
     } else {
-        (None, Vec::new())
+        (None, attendance::StandingPlan::default())
     };
     scene.attendance = attendance;
     let mut pullbacks = Vec::new();
@@ -324,7 +334,10 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
     }
     let first_standing = scene.humans.len();
     if let Some(demand) = attendance {
-        for (p, yaw, pose) in standing_sites {
+        if demand.requested_standing > 0 {
+            standing.recover_presenter(scene, &room);
+        }
+        for (p, yaw, pose) in standing.sites {
             if scene.humans.len() - first_standing == demand.requested_standing {
                 break;
             }
@@ -590,6 +603,11 @@ mod tests {
                 count += 1;
             }
         }
+        eprintln!(
+            "PRESENTERS rooms=512 count={count} positions={} directions={}",
+            positions.len(),
+            headings.len()
+        );
         assert!(
             count >= 30,
             "presenters must remain in the population: {count}"
