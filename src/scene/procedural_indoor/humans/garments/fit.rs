@@ -11,6 +11,9 @@ pub(crate) struct TorsoFit {
     // Half width, front, back and distance from the centreline to the front support.
     sections: [Vec4; SECTIONS],
     suspended_front: bool,
+    suspension: f32,
+    support_y: f32,
+    front_fall: Option<f32>,
     roundness: f32,
     drape: f32,
     ease: f32,
@@ -48,6 +51,12 @@ impl TorsoFit {
                     .unwrap_or(Vec4::new(0.15, -0.08, 0.08, 0.04));
             }
         }
+        // Locate the high point on the shaped upper torso before propagating
+        // the support down the shirt. A lower abdominal profile is a different support.
+        let support_index = (SECTIONS / 2..SECTIONS - 1)
+            .min_by(|&a, &b| sections[a].y.total_cmp(&sections[b].y))
+            .unwrap();
+        let support_y = bottom + support_index as f32 * step;
         // Below the bust cloth hangs from its support instead of shrinking
         // into each rib/abdomen contour. A little taper retains a tailored hem.
         for i in (0..SECTIONS - 1).rev() {
@@ -69,11 +78,24 @@ impl TorsoFit {
             top,
             sections,
             suspended_front: false,
+            suspension: 0.,
+            support_y,
+            front_fall: None,
             roundness: 2.05,
             drape: 0.55,
             ease: 0.008,
             taper: 0.94,
         }
+    }
+
+    pub(super) fn front_half_width(&self, y: f32) -> f32 {
+        let t =
+            ((y - self.bottom) / (self.top - self.bottom)).clamp(0., 1.) * (SECTIONS - 1) as f32;
+        let i = (t as usize).min(SECTIONS - 2);
+        self.sections[i]
+            .x
+            .lerp(self.sections[i + 1].x, t - i as f32)
+            * 0.85
     }
 
     pub fn with_program(mut self, program: &super::GarmentProgram, suspended_front: bool) -> Self {
@@ -82,6 +104,8 @@ impl TorsoFit {
         self.ease = program.torso_ease_m;
         self.taper = program.waist_taper;
         self.suspended_front = suspended_front;
+        self.suspension = program.front_suspension.unwrap_or(0.);
+        self.front_fall = program.front_fall;
         self
     }
 
@@ -142,13 +166,47 @@ impl TorsoFit {
         };
         let bridge = -(p.z - front).max(0.0);
         let front_mask = 1. - smooth(center - 0.025, center + 0.025, p.z);
-        correction.y = correction
-            .y
-            .min(bridge * (compliance / (compliance + bridge.abs())) * front_mask);
+        let stretch = compliance / (compliance - bridge);
+        // Loose woven panels hang from the forward support well below the
+        // chest. Retain some curvature in jersey and ease back into the
+        // anatomical surface at the side, shoulder and hem. Both mappings
+        // are monotone in depth, including the underside of the support.
+        let follow = if self.suspension > 0. {
+            stretch.lerp(0.85 / (0.85 - bridge), self.suspension)
+        } else {
+            stretch
+        };
+        correction.y = correction.y.min(bridge * follow * front_mask);
         let mask = smooth(waist, waist + 0.08, p.y)
             * (1.0 - smooth(shoulder - 0.045, neck - 0.005, p.y))
             * (1.0 - smooth(radii.x * 0.84, radii.x * 1.16, p.x.abs()));
-        Vec3::new(correction.x, 0.0, correction.y) * mask * (0.70 + self.drape * 0.30)
+        let mut delta =
+            Vec3::new(correction.x, 0., correction.y) * mask * (0.70 + self.drape * 0.30);
+        if let Some(fall) = self.front_fall {
+            // Unfold the underside onto a hanging piece of fabric. Depth
+            // correction alone compresses the skin's returning fold into a
+            // narrow, downward-facing crease even under a loose shirt.
+            // Spread the return to the waistband across the lower torso.
+            // Ending the extra projection with the short hem fade alone
+            // transfers the crease from the underbust to the stomach.
+            let span = shoulder - waist;
+            let waist_release = smooth(waist + span * 0.24, waist + span * 0.64, p.y);
+            // The side seam and armhole anchor the fabric when an arm passes
+            // the ribs. Only the unsupported panel between them can hang.
+            let panel = front_mask * (1. - smooth(0.36, 0.82, x));
+            let hang = mask
+                * panel
+                * waist_release
+                * (1. - smooth(self.support_y, self.support_y + 0.065, p.y));
+            let gap = -bridge;
+            delta.y -= hang * fall * gap / (1. + gap / 0.062);
+            let following = 0.92 + 0.075 * self.suspension;
+            // Cloth can unfold vertically without adding an equal volume to
+            // the chest. Limit the extra horizontal stand-off by this cut's ease.
+            let extra = (delta.z - bridge * following).max(0.);
+            delta.z -= hang * extra * self.ease / (self.ease + extra).max(1e-6);
+        }
+        delta
     }
 }
 
@@ -181,6 +239,20 @@ mod tests {
         assert!(
             new.z < old.z - 0.003 && new.z > -0.075,
             "old {old:?}, new {new:?}"
+        );
+        let mut loose = program.clone();
+        loose.front_suspension = Some(0.94);
+        let loose_fit = TorsoFit::new(&refs, 1., 1.4).with_program(&loose, true);
+        let relaxed = loose_fit.delta(p, 1., 1.4, 1.50);
+        assert!(
+            relaxed.z < new.z - 0.005 && relaxed.z > -0.075,
+            "{new:?} {relaxed:?}"
+        );
+        let support = Vec3::new(0.075, p.y, -0.145);
+        assert!(
+            (loose_fit.delta(support, 1., 1.4, 1.50) - panel.delta(support, 1., 1.4, 1.50))
+                .length()
+                < 0.002
         );
         assert_eq!(panel.delta(p.with_y(1.51), 1., 1.4, 1.50), Vec3::ZERO);
         let side = p.with_x(0.30);
@@ -216,5 +288,36 @@ mod tests {
             max_delta > 0.009,
             "fit must still bridge anatomical grooves"
         );
+        let program = super::super::GarmentProgram {
+            front_suspension: Some(0.88),
+            front_fall: Some(1.4),
+            ..Default::default()
+        };
+        let fit = fit.with_program(&program, true);
+        let mut last = Vec3::ZERO;
+        let mut drop = 0.0_f32;
+        for i in 0..800 {
+            let p = Vec3::new(0.05, 0.8 + i as f32 * 0.001, -0.085);
+            let d = fit.delta(p, 1., 1.4, 1.5);
+            assert!(d.is_finite() && d.length() < 0.09);
+            assert!(
+                (d - last).length() < 0.0015,
+                "suspended discontinuity at {p:?}"
+            );
+            assert_eq!(fit.delta(p.with_z(0.085), 1., 1.4, 1.5).y, 0.);
+            drop = drop.min(d.y);
+            last = d;
+        }
+        assert!(drop < -0.015 && drop > -0.055, "front fall {drop} m");
+        let snug = fit.with_program(
+            &super::super::GarmentProgram {
+                torso_ease_m: 0.,
+                ..program
+            },
+            true,
+        );
+        assert!(snug
+            .delta(Vec3::new(0., 1.18, -0.16), 1., 1.4, 1.5)
+            .is_finite());
     }
 }

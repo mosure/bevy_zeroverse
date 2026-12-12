@@ -4,8 +4,10 @@ use super::*;
 mod audience;
 use crate::scene::procedural_indoor::envelope::polygon;
 use audience::Audience;
+mod conference_camera;
 mod partitions;
 mod projection;
+mod video_bar;
 use partitions::PartitionFace;
 #[cfg(test)]
 mod tests;
@@ -41,11 +43,23 @@ impl MountSpace {
     }
 
     fn clear(&self, o: &IndoorObject, host: Option<Bounds>) -> bool {
+        self.clear_with_contact(o, host, None)
+    }
+
+    fn clear_with_contact(
+        &self,
+        o: &IndoorObject,
+        host: Option<Bounds>,
+        contact: Option<usize>,
+    ) -> bool {
         let (lo, hi) = o.bounds();
         let intersects = |(a, b): Bounds| {
             lo.cmplt(b + Vec3::splat(0.035)).all() && hi.cmpgt(a - Vec3::splat(0.035)).all()
         };
-        !self.objects.iter().any(|&(_, bounds)| intersects(bounds))
+        !self
+            .objects
+            .iter()
+            .any(|&(id, bounds)| id != o.id && Some(id) != contact && intersects(bounds))
             && !self
                 .structure
                 .iter()
@@ -57,6 +71,7 @@ impl IndoorManifest {
     pub(in crate::scene::procedural_indoor::layout) fn display_demand(&self) -> usize {
         use IndoorLayout::*;
         let (chance, repeater) = match self.layout {
+            LockerRoom => return 0,
             Conference => (0.89, 0.47),
             LectureHall | Training => (0.92, 0.70),
             Classroom => (0.82, 0.38),
@@ -66,9 +81,11 @@ impl IndoorManifest {
                 (0.56, 0.36)
             }
             Lounge | Studio | ElevatorLanding => (0.46, 0.20),
-            Workshop | Library | Mixed => (0.34, 0.14),
-            GroceryStore | ClothingStore | Hallway | StairHall | Courtyard => (0.30, 0.18),
-            Gallery | Kitchenette | Kitchen | Restaurant => (0.15, 0.08),
+            Workshop | Library | RehearsalRoom | Mixed => (0.34, 0.14),
+            Laundromat | GroceryStore | ClothingStore | Hallway | StairHall | Courtyard => {
+                (0.30, 0.18)
+            }
+            Gallery | Kitchenette | Kitchen | Restaurant | YogaStudio => (0.15, 0.08),
         };
         let mut rng = sampling::Domain::Displays.rng(self.seed);
         if !rng.random_bool(chance) {

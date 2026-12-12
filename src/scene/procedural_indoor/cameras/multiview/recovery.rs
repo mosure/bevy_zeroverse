@@ -109,28 +109,40 @@ fn alternate_reference(
     coverage: &Coverage,
     retain_source_frame: bool,
 ) -> (Option<IndoorCamera>, usize) {
-    let Some(human) = scene
-        .humans
-        .iter()
-        .filter(|h| {
-            !h.neighbor
-                && (!scene.camera_settings.primary_room || scene.in_primary_room(h.position, 0.))
-        })
-        .min_by(|a, b| {
-            a.transform()
-                .transform_point(a.joints[2])
-                .distance_squared(source.target)
-                .total_cmp(
-                    &b.transform()
-                        .transform_point(b.joints[2])
-                        .distance_squared(source.target),
-                )
-        })
-    else {
+    let require_person =
+        scene.generator_version < 431 || scene.camera_diagnostics.person_framing_camera == Some(0);
+    let person_anchor = require_person || super::super::sampling::shared_person_landmark(scene);
+    let (head, body_delta) = if person_anchor {
+        let Some(human) = scene
+            .humans
+            .iter()
+            .filter(|h| {
+                !h.neighbor
+                    && (!scene.camera_settings.primary_room
+                        || scene.in_primary_room(h.position, 0.))
+            })
+            .min_by(|a, b| {
+                a.transform()
+                    .transform_point(a.joints[2])
+                    .distance_squared(source.target)
+                    .total_cmp(
+                        &b.transform()
+                            .transform_point(b.joints[2])
+                            .distance_squared(source.target),
+                    )
+            })
+        else {
+            return (None, 0);
+        };
+        (
+            human.transform().transform_point(human.joints[4]),
+            human.transform().transform_point(human.joints[2]) - source.start,
+        )
+    } else if scene.camera_diagnostics.person_framing_camera.is_some() {
+        (source.target, source.target - source.start)
+    } else {
         return (None, 0);
     };
-    let head = human.transform().transform_point(human.joints[4]);
-    let body_delta = human.transform().transform_point(human.joints[2]) - source.start;
     let body_forward = if body_delta.x.abs() > body_delta.z.abs() {
         Vec3::X * body_delta.x.signum()
     } else {
@@ -194,6 +206,7 @@ fn alternate_reference(
         ][attempt % 8];
         let end = origin + direction * length;
         let mut camera = IndoorCamera {
+            output_extent: None,
             roll_radians: 0.,
             ceiling_mount: None,
             fisheye: None,
@@ -217,11 +230,13 @@ fn alternate_reference(
         scene
             .camera_settings
             .prepare_motion(scene.seed, 0, &mut camera, rng);
-        if !scene.camera_clear(camera.start)
-            || !scene.camera_view_clear(camera.start, camera.target)
+        if !coverage.clearance.point_clear(scene, camera.start)
+            || !coverage
+                .clearance
+                .view_clear(scene, camera.start, camera.target)
             || !scene.camera_settings.accepts_motion(scene.seed, 0, &camera)
-            || !scene.camera_curve_clear(&camera)
-            || !coverage.suitable(&camera, true)
+            || !coverage.clearance.curve_clear(scene, &camera)
+            || !coverage.suitable(&camera, require_person)
         {
             continue;
         }
@@ -245,7 +260,7 @@ pub(super) fn complete(
         .overlap_mixture
         .as_ref()
         .map_or_else(Vec::new, |m| m.targets(scene.seed, count));
-    let placement_order = super::super::mixture::placement_order(&targets, count);
+    let placement_order = super::placement_order(scene, &targets, count, policy.graph);
     let (lo, hi) = if scene.camera_settings.primary_room {
         scene.primary_room_bounds()
     } else {
@@ -427,7 +442,7 @@ pub(super) fn complete(
                             )
                         };
                         let origin = template.start + direction * radius;
-                        if !scene.camera_clear(origin) {
+                        if !coverage.clearance.point_clear(scene, origin) {
                             rejected[0] += 1;
                             continue;
                         }
@@ -476,6 +491,7 @@ pub(super) fn complete(
                             let direction = [optical, -optical, Vec3::Y][mode - 1];
                             let end = origin + direction * length;
                             IndoorCamera {
+                                output_extent: None,
                                 roll_radians: 0.,
                                 ceiling_mount: None,
                                 fisheye: None,
@@ -546,6 +562,7 @@ pub(super) fn complete(
                         let end = origin + direction * length;
                         let aim = content[index % content.len()];
                         IndoorCamera {
+                            output_extent: None,
                             roll_radians: 0.,
                             ceiling_mount: None,
                             fisheye: None,
@@ -609,7 +626,7 @@ pub(super) fn complete(
                             (template.start.y + rng.random_range(-0.3..0.3)).clamp(low, high)
                         };
                         let origin = Vec3::new(xz.x, height, xz.y);
-                        if !scene.camera_clear(origin) {
+                        if !coverage.clearance.point_clear(scene, origin) {
                             rejected[0] += 1;
                             continue;
                         }
@@ -715,6 +732,11 @@ pub(super) fn complete(
                             motion.target_end += delta;
                         }
                     }
+                    let require_person =
+                        super::super::sampling::requires_person(scene, camera_index);
+                    if require_person && !saved && rng.random_bool(0.75) {
+                        super::super::sampling::aim_person(scene, &mut camera, rng);
+                    }
                     if !targets.is_empty()
                         || !saved
                         || !scene.camera_settings.camera_moves(scene.seed, camera_index)
@@ -731,14 +753,14 @@ pub(super) fn complete(
                     // its seeded lens before every coverage/overlap decision.
                     scene
                         .camera_settings
-                        .bind_room_roll(scene.seed, camera_index, &mut camera);
+                        .bind_room_slot(scene.seed, camera_index, &mut camera);
                     camera.fisheye = scene
                         .camera_settings
                         .lenses
                         .as_ref()
                         .and_then(|prior| prior.sample(scene.seed, camera_index));
                     let track = Track::new(&camera);
-                    let rejection = if !scene.camera_clear(camera.start) {
+                    let rejection = if !coverage.clearance.point_clear(scene, camera.start) {
                         Some(0)
                     } else if !super::super::rig::accepts_geometry(
                         policy,
@@ -755,9 +777,9 @@ pub(super) fn complete(
                         &camera,
                     ) {
                         Some(2)
-                    } else if !scene.camera_curve_clear(&camera) {
+                    } else if !coverage.clearance.curve_clear(scene, &camera) {
                         Some(3)
-                    } else if !coverage.suitable(&camera, false) {
+                    } else if !coverage.suitable(&camera, require_person) {
                         Some(4)
                     } else if !(if policy.graph == OverlapGraph::Connected {
                         connected::candidate_links(scene, coverage, &camera, policy)

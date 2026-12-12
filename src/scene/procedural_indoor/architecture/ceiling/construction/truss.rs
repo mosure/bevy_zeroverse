@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn build(
-    a: &mut Assembly,
+    mesh: Option<&mut Assembly>,
     f: &Frame,
     web: TrussWeb,
     radius: f32,
@@ -19,7 +19,11 @@ pub(super) fn build(
     } else {
         &[0.]
     };
-    let mut anchors = Vec::new();
+    let mut anchors = Vec::with_capacity(sides.len() * 2);
+    for &side in sides {
+        anchors.extend([-ends, ends].map(|x| Vec3::new(x, upper(x), f.width * side)));
+    }
+    let Some(a) = mesh else { return anchors };
     for &side in sides {
         let z = f.width * side;
         f.rod(
@@ -72,7 +76,6 @@ pub(super) fn build(
                 Vec3::new(0.012, upper(x) - low + radius * 1.4, radius * 2.7),
                 0.002,
             );
-            anchors.push(Vec3::new(x, upper(x), z));
         }
     }
     if web == TrussWeb::Space {

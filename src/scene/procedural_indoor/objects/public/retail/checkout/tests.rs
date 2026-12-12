@@ -5,6 +5,8 @@ use crate::scene::procedural_indoor::{
 };
 use std::collections::BTreeSet;
 
+mod till_motion;
+
 // Raycast the actual assembled triangles to detect a deck covering a flush
 // scanner aperture, even if the material key itself is correctly registered.
 fn countertop_at(a: &Assembly, x: f32, z: f32) -> (Surface, f32) {

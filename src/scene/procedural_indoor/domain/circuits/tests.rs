@@ -147,6 +147,54 @@ fn daylight_dimming_follows_glazing_and_stops_at_room_boundaries() {
 }
 
 #[test]
+fn fitted_checkout_lighting_can_switch_a_real_bank_and_preserves_daylit_controls() {
+    use crate::scene::procedural_indoor::{layout::ObjectKind, objects::public::checkout_station};
+    let mut changed = 0;
+    let mut retained = 0;
+    for seed in 0..48 {
+        let mut room =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::GroceryStore, 0.65, 0, 0.)
+                .unwrap();
+        if room.program.as_ref().unwrap().zones.len() != 1 {
+            continue;
+        }
+        let deck = room
+            .objects
+            .iter()
+            .find(|o| o.kind == ObjectKind::CheckoutCounter)
+            .unwrap();
+        let at = deck
+            .transform()
+            .transform_point(checkout_station(deck).unwrap().task_point(deck.size.x));
+        let mounts = architecture::fixture_positions(&room);
+        let signal = |s: &IndoorManifest| {
+            (0..architecture::primary_fixture_count(s, &mounts))
+                .map(|i| {
+                    let light = mounts[i] - at;
+                    architecture::fixture_photometry_at(s, i, &mounts).1 * light.y.max(0.)
+                        / light.length().powi(3)
+                })
+                .sum::<f32>()
+        };
+        let current = signal(&room);
+        room.generator_version = 432;
+        controls(&mut room).ceiling_circuits = None;
+        room.meter_indoor_lighting();
+        let prior = signal(&room);
+        if current > prior * 1.02 + 0.01 {
+            changed += 1;
+            eprintln!("checkout {seed}: direct geometric signal {prior:.1} -> {current:.1}");
+        } else if (current - prior).abs() < 0.001 {
+            retained += 1;
+        }
+    }
+    assert!(
+        changed > 0 && retained > 0,
+        "{changed} increased, {retained} retained"
+    );
+}
+
+#[test]
 fn recorded_wiring_replays_and_legacy_cafeteria_preserves_its_photometry() {
     let mut scene = cafeteria();
     let mounts = architecture::fixture_positions(&scene);

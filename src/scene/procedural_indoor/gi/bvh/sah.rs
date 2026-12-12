@@ -99,22 +99,36 @@ fn bin(centroid: f32, lower: f32, scale: f32) -> usize {
     (((centroid - lower) * scale) as usize).min(BINS - 1)
 }
 
-/// Accumulate all active axes while each compact primitive is in cache. Every
-/// individual bin receives the same primitives in the same order as the three
-/// separate scans, so bounds, split ties and the final traversal remain exact.
+/// Keep the original primitive order in each bin, including planar geometry
+/// where one or more centroid axes have no usable split.
 fn spatial_bins(primitives: &[Primitive], centroids: Bounds) -> ([[Bin; BINS]; 3], [f32; 3]) {
     let extent = (centroids.hi - centroids.lo).to_array();
     let scales = extent.map(|e| if e <= 0.0 { 0.0 } else { BINS as f32 / e });
     let mut bins = [[Bin::EMPTY; BINS]; 3];
-    for primitive in primitives {
+    if extent.iter().all(|&e| e > 0.0) {
+        let scale = Vec3::from_array(scales);
+        for primitive in primitives {
+            let coordinates = (primitive.centroid - centroids.lo) * scale;
+            let indices = coordinates
+                .to_array()
+                .map(|value| (value as u32).min(BINS as u32 - 1) as usize);
+            for (axis, index) in indices.into_iter().enumerate() {
+                let bucket = &mut bins[axis][index];
+                bucket.bounds = bucket.bounds.include(primitive.bounds);
+                bucket.count += 1;
+            }
+        }
+    } else {
         for axis in 0..3 {
             if extent[axis] <= 0.0 {
                 continue;
             }
-            let b =
-                &mut bins[axis][bin(primitive.centroid[axis], centroids.lo[axis], scales[axis])];
-            b.bounds = b.bounds.include(primitive.bounds);
-            b.count += 1;
+            for primitive in primitives {
+                let index = bin(primitive.centroid[axis], centroids.lo[axis], scales[axis]);
+                let bucket = &mut bins[axis][index];
+                bucket.bounds = bucket.bounds.include(primitive.bounds);
+                bucket.count += 1;
+            }
         }
     }
     (bins, scales)
@@ -127,26 +141,29 @@ fn subdivide(
     parallel: bool,
     nodes: &mut Vec<Node>,
 ) {
-    let mut bounds = Bounds::EMPTY;
-    let mut centroids = Bounds::EMPTY;
-    for p in primitives.iter() {
-        bounds = bounds.include(p.bounds);
-        centroids = centroids.include(Bounds {
-            lo: p.centroid,
-            hi: p.centroid,
-        });
-    }
     let index = nodes.len();
     nodes.push(Node {
-        lo: bounds.lo - Vec3::splat(1e-5),
-        hi: bounds.hi + Vec3::splat(1e-5),
+        lo: Vec3::ZERO,
+        hi: Vec3::ZERO,
         start,
         count: primitives.len(),
         right: 0,
         axis: 0,
     });
     if primitives.len() <= LEAF_SIZE {
+        let bounds = primitives
+            .iter()
+            .fold(Bounds::EMPTY, |b, p| b.include(p.bounds));
+        nodes[index].lo = bounds.lo - Vec3::splat(1e-5);
+        nodes[index].hi = bounds.hi + Vec3::splat(1e-5);
         return;
+    }
+    // Only centroid extents determine the bins. Geometry extents are
+    // reduced once in the leaves and propagated up after subdivision.
+    let mut centroids = Bounds::EMPTY;
+    for p in primitives.iter() {
+        centroids.lo = centroids.lo.min(p.centroid);
+        centroids.hi = centroids.hi.max(p.centroid);
     }
     let extent = centroids.hi - centroids.lo;
     let mut best = None;
@@ -217,19 +234,20 @@ fn subdivide(
     nodes[index].axis = axis;
     let count = primitives.len();
     let (left, right) = primitives.split_at_mut(middle);
-    #[cfg(not(target_arch = "wasm32"))]
     if parallel && count >= 32_768 && depth < 2 {
         let [left_nodes, right_nodes] = parallel_branches(left, right, start, depth);
         append_branch(nodes, left_nodes);
         nodes[index].right = nodes.len();
         append_branch(nodes, right_nodes);
-        return;
+    } else {
+        subdivide(left, start, depth + 1, parallel, nodes);
+        nodes[index].right = nodes.len();
+        subdivide(right, start + middle, depth + 1, parallel, nodes);
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = count;
-    subdivide(left, start, depth + 1, parallel, nodes);
-    nodes[index].right = nodes.len();
-    subdivide(right, start + middle, depth + 1, parallel, nodes);
+    // min/max of the child limits already include exactly one padding step.
+    let right = nodes[index].right;
+    nodes[index].lo = nodes[index + 1].lo.min(nodes[right].lo);
+    nodes[index].hi = nodes[index + 1].hi.max(nodes[right].hi);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

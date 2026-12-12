@@ -104,6 +104,20 @@ and frond counts, leading crown height above soil as a fraction of living
 height, and the offset between leaflet ranks in units of one leaflet pitch.
 The object audit exposes these controls in `pinnate_habit`.
 
+Fan palms grow along a spiral. Lower, older fronds spread on longer petioles
+and their tips bend under gravity. Younger fronds emerge higher with a steeper
+pitch and a narrower fan. Some crowns have a flush of paler new leaves.
+Each leaf has a continuous pleated base, with unequal fingers that split at
+different distances and shorten toward the margins. Chinese fan palms provide
+a reference for the radiating segments and drooping tips. [Botanical description](https://www.mnhn.fr/en/chinese-fan-palm)
+
+The `fan_palm_crown` object audit reports the frond count, pitch endpoints, and
+mature fan span and finger-count parameters. Manifests through generator 442
+replay the original fan geometry. From generator 447, each finger narrows
+from the two edges of its notch to a common tip. Its width limits the height
+of the central fold so even a narrow, drooping finger keeps its faces oriented.
+Manifests from 443 through 446 retain their recorded tip shape.
+
 Planters sample loam, perlite mix, bark chips, expanded clay or mineral gravel.
 The opening and the sampled grain size determine how many coarse pieces appear
 above the fine bed. Each plant keeps a single semantic label. The object audit
@@ -359,9 +373,19 @@ panel gives the original square-cornered opening.
 Exposed masonry replaces the room-side wall face up to its finish line. Fired
 brick and concrete block have metric course pitches, recessed mortar, and
 separate mineral finishes. `wall_lining_stock` and `wall_lining_arrangement`
-count installed walls. The latter distinguishes stacked, alternating, and
-left- or right-advancing third-lap courses. Lining dimensions and joint widths
-and depths are in metres. Both masonry and mortar carry the wall semantic.
+count installed walls. In addition to stacked, alternating and third-lap
+courses, modular fired brick can show short faces (headers). English bond
+alternates rows of short and long faces. Flemish bond alternates them within
+each row and centers headers above the long faces below. The pattern continues
+across openings and around adjoining lined walls. Within modular fired-brick
+installations the sampler chooses English bond 25% of the time and Flemish
+bond 29% of the time. Long-format brick and concrete block use single-width
+courses. The optional manifest field
+`courses.header_bond` selects the pattern. When absent, `bond_offset` describes
+the original single-width courses. `wall_lining_header_face_width_m` measures
+the flat header face between its beveled edges. Lining dimensions, joint widths
+and joint depths are in metres. Both masonry and mortar carry the wall semantic.
+[Brick Industry Association, *Bonds and Patterns in Brickwork*](https://www.gobrick.com/media/file/30-bonds-and-patterns-in-brickwork.pdf)
 
 The `rug_cut` and `rug_binding` distributions describe installed products.
 `rug_binding_width_m` measures the physical edge band. For sink mats,
@@ -397,6 +421,13 @@ front upright leans toward the rear as it rises to the seat. Floor glides
 fit the straight portion of each runner. These parts share the chair instance
 and semantic label in every view.
 
+On rolling office and conference chairs, `chair_caster_construction` counts
+one installed set per chair. An open twin wheel carries its axle on a central
+yoke. A hooded pair has a moulded guard with side skirts. A single broad roller
+runs in a fork around a recessed hub. Chairs at one table can share wheel stock,
+with individual replacements. Each caster retains its own swivel heading.
+The wheel diameter spans 48–72 mm across the three designs.
+
 For upholstered seats, `chair_back_mount` counts one backrest mounting assembly
 per chair. `chair_back_mount_stock_width_m`, `chair_back_mount_section_depth_m`
 and `chair_back_mount_nominal_bend_radius_m` describe the stock before fitting
@@ -419,7 +450,9 @@ from the bezel. `display_case_edge_bevel_m` measures the outer edge bevel, and
 `display_rear_shoulder_fraction` records how much of the ledge slopes toward the rear mount.
 Desktop stands connect through an underside socket or a rear standoff. Rear uprights
 fit between the tilted case and the back of the reserved desktop footprint.
-Shallow desktop reservations limit screen curvature before fitting the tilt.
+Shallow desktop reservations limit screen curvature before fitting the tilt. If a fitted
+monitor is resized into a shorter space, its adjustable stand lowers enough to keep
+the tilted glass inside the reserved height.
 
 `display_case_finish_process` and `display_case_tone` count each installed display housing
 once, including timber cases. Polymer cases carry a fine molded grain. Metal cases can
@@ -428,11 +461,26 @@ expose brushed or bead-blasted aluminium, or carry a dielectric powder coat.
 manufactured finishes. The same finishes are available on laptop, keyboard, mouse,
 tower, printer and thermostat housings. Material seed and detail control their relief.
 
+Laptop and freestanding keyboard audits report `keycap_profile`. Laptops use
+shallow keys. Freestanding boards can also use uniform or sculpted keysets with
+a lower home row and different face angles toward the number and modifier rows.
+Typing keys have finger troughs. Spacebars, including the two halves of split
+keyboards, have flat tops or lengthwise thumb crests. The legends stay on the
+same key atlas for all profiles. Generator 444 introduces this geometry. The row
+shapes follow published keyset profiles. [Signature Plastics family specifications](https://spkeyboards.com/blogs/product-guides/keycap-family-specs)
+
 Face-up phones report their camera mount (bezel, display punch or sensor pill),
 its horizontal position and width. Face-down phones report the optical cluster
-and flash location. `phone_individual_lens_radius_m` counts each installed rear
-lens once. `phone_display_state` counts visible sleeping, clock-only
-and active displays. `screen_luminance` records zero for a sleeping phone.
+and flash location. The six rear layouts are a corner plate, horizontal bar,
+round or oval surround, vertical pill, individual rings, and a diagonal pair.
+`phone_rear_optics_x_fraction` and `phone_rear_optics_z_fraction` locate the
+mean of the visible optical centers in handset widths and lengths from the
+center of the back. Negative X is left and negative Z is toward the top in a
+portrait rear view. A horizontal bar can span the phone while its lenses sit
+near one end. `phone_folded_telephoto_window` records a rectangular aperture.
+`phone_individual_lens_radius_m` reports the outer collar radius per lens
+(the bounding radius for a rectangular window). `phone_display_state` counts
+visible sleeping, clock-only and active displays. `screen_luminance` records zero for a sleeping phone.
 Sleeping and clock-only phones are excluded from handset application-layout counts.
 
 Wall clocks share a seeded local time consistent with the room's sampled daytime
@@ -448,7 +496,12 @@ stowed. Full image height and stock format describe the fully deployed image.
 Placement checks sightlines from the primary viewing area independently of the
 capture cameras. Large teaching and conference rooms can have paired screens
 on a shared mounting line. Standby tabletop projectors require a fully exposed
-screen and a clear optical path to its center.
+screen and a clear optical path to its center. From generator 442, the
+distribution report distinguishes the projector's outer barrel radius from
+`projector_clear_lens_radius_m`. The latter measures the exposed glass.
+`projector_vent_side` and `projector_key_layout` count installed products.
+`projector_slot_orientation` and `projector_vent_depth_m` describe each bank
+of cooling slots, including both banks on a two-sided case.
 
 Open notebooks report their fitted cover width and depth in metres, the fraction
 of pages on the left, and the ruling shared by the two facing leaves. Both
@@ -465,6 +518,20 @@ Banquette backrests report their installed construction. Sewn backs also report
 foam thickness, tuck depth and channel or diamond repeat in metres. Their fabric
 chart follows the padded surface across the seams. Seats, backs and brackets
 share the bench semantic class and the furnishing instance.
+
+Benches in courtyards, sports halls and circulation spaces can have a solid
+panel, a raised rail, horizontal slats, a continuous upholstered back or
+separate back pads. Slats mount to the two rear uprights. A transverse rail
+behind the divided pads supports every section. Individual molded seat cushions
+each receive one pad on a divided back. A continuous seat can carry two to four.
+Seat height, backless models and fitted garden dining sets keep their existing
+sampling. From generator
+448 the object audit exposes the fitted `backrest`, with its rake, width,
+thickness and openings in the local bench frame. `bench_backrest` counts the
+installed designs, including backless benches. `bench_backrest_gap_m` measures
+only openings between separate pieces. The slatted and upholstered families
+draw on examples from [Landscape Forms](https://www.landscapeforms.com/products/rest-bench)
+and [Arper](https://www.arper.com/us_EN/60210-20zinta-20composition-20-233.html).
 
 Perimeter heaters report their installed construction in `heater_construction`.
 Rooms can have a coordinated heating series or independently sourced units.
@@ -512,6 +579,16 @@ number of discrete floor glides, and frame section widths and depths in metres.
 A chaise depth change starts a separate frame. Cushion seams on a straight run
 can share one frame. Plinths and pedestal discs bear directly on the floor and
 contribute zero discrete glides. Recliner frames fit the stationary seat below the articulated back and footrest.
+
+From generator 414, straight sofas and loveseats can have backs fitted to the
+individual seat widths, evenly divided panels, or panels that taper in width
+across the run. Loose throws bear on those same fitted surfaces. Sectional
+returns may finish open, with a short or full arm, or with a padded back facing
+across the return. Recliners have a seat cushion depth of 0.44–0.56 m, a waterfall,
+lumbar-split or headrest back, and one or two linked footrest pads. The sampled
+recline is a static pose. The finish seed coordinates the seat and case stock.
+Each pad takes a separate metric cut from the bolt or hide. Population reports
+record the cover pair, back layout, sectional end and recliner construction.
 
 Freestanding room dividers report the installed arrangement, bay count and insert
 thickness. `divider_hinge_turn_deg` records one signed turn per interior hinge,
@@ -695,12 +772,34 @@ Window-opening metrics record the roller housing and drive, housing radius,
 hem height and loop drop in metres. A bank can use left-hand loops, right-hand
 loops or cordless operation with any housing. Cordless openings omit loop drop.
 
+`sky_cloud_form` records the main cloud layer, `sky_high_cirrus_present`
+records a separate high ice layer as 0 or 1, and `sky_map_side_texels` gives
+the side length of the shared directional sky map.
+
 The architecture distributions include the base treatment of each nearby building.
 `exterior_plinth_stock` encodes continuous cladding (0), render (1), precast
 concrete (2), fired clay (3) and sheet-metal flashing (4). Installed bases
 report their top elevation and projection in metres. Unitized courses also
 report nominal unit length. These measurements describe exterior context visible
 through windows.
+
+From generator 415, `exterior_grade_cover` records asphalt (0), weathered slab
+(1), pale stone (2), gravel (3), earth (4), lawn (5) or dry grass (6). Fired
+clay (7) is available for fitted paving. Soil, walks and planting plots share
+a site plan while the material seed controls pigment, grain and metric repeat.
+
+From generator 416, `exterior_landscape_trees` counts installed trees per
+room. Each tree contributes `exterior_tree_habit` (0 spreading, 1 vase,
+2 flat-topped, 3 conifer), `exterior_tree_height_m`, the reserved
+`exterior_tree_crown_diameter_budget_m` and `exterior_tree_first_branch_m`.
+The rooted-plant height distribution includes these trees. The separate
+`exterior_rooted_plant_species` distribution describes the nursery stock.
+
+Automatic SDR output gives high-contrast daylight scenes a highlight shoulder
+above exposed white. All cameras in the room share the response. Sample metadata
+records the sampled exponent in `exposure.auto_sdr_highlight_gamma`; one gives
+the ordinary tone curve. Explicit tone curves and linear HDR use their selected
+response. Exposure and light intensity retain their metric meanings.
 
 Recorded qualifications retain their configuration, build and adapter identity.
 Re-run the commands above to qualify a deployment; archived results do not establish

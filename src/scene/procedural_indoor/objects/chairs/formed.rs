@@ -5,14 +5,14 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
-const SEAT_Y: f32 = 0.47;
+pub(super) const SIDE_STATION: f32 = 0.43;
 const SIDE_CARRIER_Y: f32 = 0.427;
 const SIDE_CARRIER_HEIGHT: f32 = 0.024;
 const CROSSBAR_Y: f32 = 0.423;
 const CROSSBAR_HEIGHT: f32 = 0.018;
 
 pub(super) fn carrier_underside(style: u8) -> f32 {
-    if style == 5 {
+    if matches!(style, 4 | 5) {
         SIDE_CARRIER_Y - SIDE_CARRIER_HEIGHT * 0.5
     } else {
         CROSSBAR_Y - CROSSBAR_HEIGHT * 0.5
@@ -21,11 +21,11 @@ pub(super) fn carrier_underside(style: u8) -> f32 {
 
 /// Bring each carrier around the rear cut edge before it rises to the back.
 /// A direct rail-to-back diagonal would penetrate the sitting surface.
-pub(super) fn back_stays(g: &mut Geometry, width: f32, depth: f32, sockets: [Vec3; 2]) {
+pub(super) fn back_stays(g: &mut Geometry, width: f32, depth: f32, lift: f32, sockets: [Vec3; 2]) {
     let rear = depth * 0.5 + 0.030;
     for (side, socket) in [-1., 1.].into_iter().zip(sockets) {
-        let x = side * width * 0.43;
-        let elbow = Vec3::new(x, 0.538, rear);
+        let x = side * width * SIDE_STATION;
+        let elbow = Vec3::new(x, 0.538 + lift, rear);
         let to_socket = socket - elbow;
         // Trim each tangent by the same length before rounding the upper
         // turn. The backrest's offset varies substantially between products.
@@ -34,10 +34,10 @@ pub(super) fn back_stays(g: &mut Geometry, width: f32, depth: f32, sockets: [Vec
         let outgoing = elbow + to_socket.normalize() * trim;
         g.tapered_tube(
             &[
-                Vec3::new(x, 0.423, depth * 0.35),
-                Vec3::new(x, 0.423, rear - 0.028),
-                Vec3::new(x, 0.4312, rear - 0.0082),
-                Vec3::new(x, 0.451, rear),
+                Vec3::new(x, 0.423 + lift, depth * 0.35),
+                Vec3::new(x, 0.423 + lift, rear - 0.028),
+                Vec3::new(x, 0.4312 + lift, rear - 0.0082),
+                Vec3::new(x, 0.451 + lift, rear),
                 incoming,
                 (incoming + 2. * elbow + outgoing) * 0.25,
                 outgoing,
@@ -138,7 +138,7 @@ impl FormedSeat {
 
     /// Height and outward normal at an X/Z location. A pressed sheet follows its
     /// upper surface underneath. Carving leaves more stock at the high edges.
-    fn skin(&self, xz: Vec2, half: Vec2, bottom: bool) -> (Vec3, Vec3) {
+    fn skin(&self, xz: Vec2, half: Vec2, bottom: bool, seat_height: f32) -> (Vec3, Vec3) {
         let uv = xz / half;
         let rear = uv.y.max(0.);
         let front = (-uv.y).max(0.);
@@ -150,7 +150,7 @@ impl FormedSeat {
             rear_rise *= 0.30;
             drop *= 0.45;
         }
-        let height = SEAT_Y + side_rise * uv.x * uv.x + rear_rise * rear * rear
+        let height = seat_height + side_rise * uv.x * uv.x + rear_rise * rear * rear
             - drop * front * front * front;
         let normal = Vec3::new(
             -2. * side_rise * uv.x / half.x,
@@ -167,7 +167,9 @@ impl FormedSeat {
 
     pub(super) fn build(&self, a: &mut Assembly, p: &ChairProgram, width: f32, depth: f32) {
         let half = Vec2::new(width, depth) * 0.5;
-        self.shell(a, p.seat_surface, half);
+        let lift = p.seat_height_m - UPRIGHT_SEAT_HEIGHT;
+        let bearing = 0.431 + lift;
+        self.shell(a, p.seat_surface, half, p.seat_height_m);
         // Cantilever and trestle frames already have full-length upper rails.
         // Join the open tops of the splayed and sled legs on the other frames.
         if matches!(p.base_style, 4 | 5) {
@@ -176,7 +178,7 @@ impl FormedSeat {
                 a.box_part(
                     p.frame_surface,
                     "chair",
-                    Vec3::new(side * width * 0.43, SIDE_CARRIER_Y, 0.),
+                    Vec3::new(side * width * SIDE_STATION, SIDE_CARRIER_Y + lift, 0.),
                     Vec3::new(0.029, SIDE_CARRIER_HEIGHT, length),
                     0.0025,
                 );
@@ -187,19 +189,19 @@ impl FormedSeat {
             a.box_part(
                 p.frame_surface,
                 "chair",
-                Vec3::new(0., CROSSBAR_Y, z),
+                Vec3::new(0., CROSSBAR_Y + lift, z),
                 Vec3::new(width * 0.88, CROSSBAR_HEIGHT, 0.030),
                 0.,
             );
             if self.stock != SeatStock::MouldedPolymer {
                 for side in [-1., 1.] {
                     let x = side * width * 0.29;
-                    let top = self.skin(Vec2::new(x, z), half, true).0.y + 0.0012;
+                    let top = self.skin(Vec2::new(x, z), half, true, p.seat_height_m).0.y + 0.0012;
                     a.box_part(
                         p.frame_surface,
                         "chair",
-                        Vec3::new(x, (top + 0.431) * 0.5, z),
-                        Vec3::new(0.035, top - 0.431, 0.029),
+                        Vec3::new(x, (top + bearing) * 0.5, z),
+                        Vec3::new(0.035, top - bearing, 0.029),
                         0.,
                     );
                 }
@@ -207,13 +209,13 @@ impl FormedSeat {
         }
         if self.stock == SeatStock::MouldedPolymer {
             for side in [-1., 1.] {
-                self.rib(a.part(p.seat_surface, "chair"), half, side);
+                self.rib(a.part(p.seat_surface, "chair"), half, side, p.seat_height_m);
             }
         }
     }
 
     /// Thin integral ribs carry the polymer shell onto the two transverse frame rails.
-    fn rib(&self, g: &mut Geometry, half: Vec2, side: f32) {
+    fn rib(&self, g: &mut Geometry, half: Vec2, side: f32, seat_height: f32) {
         let mut previous = None;
         for (z_fraction, bearing) in [
             (-0.70, false),
@@ -227,11 +229,11 @@ impl FormedSeat {
             let z = z_fraction * half.y;
             let section = [0, 1, 2, 3].map(|i| {
                 let x = side * half.x * 0.58 + if i == 0 || i == 3 { -0.0025 } else { 0.0025 };
-                let shell = self.skin(Vec2::new(x, z), half, true).0.y;
+                let shell = self.skin(Vec2::new(x, z), half, true, seat_height).0.y;
                 let y = if i >= 2 {
                     shell + 0.0012
                 } else if bearing {
-                    0.431
+                    0.431 + (seat_height - UPRIGHT_SEAT_HEIGHT)
                 } else {
                     shell - 0.008
                 };

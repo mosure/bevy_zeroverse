@@ -129,3 +129,45 @@ fn thermostats_require_wall_backing_a_freestanding_operator_and_clear_of_heat_so
     }
     assert!(accepted > 3 && omitted > 3);
 }
+
+#[test]
+fn reception_entry_mat_supports_the_thermostat_operator() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(10, IndoorLayout::Reception, 0.65, 0, 0.).unwrap();
+    // The ordinary wall sampler can choose another accessible wall. Exercise
+    // the same mat and jamb explicitly, including the installed light switch.
+    let door = scene.entry_door.as_ref().unwrap();
+    let controller = scene
+        .objects
+        .iter_mut()
+        .find(|o| o.kind == ObjectKind::Thermostat)
+        .unwrap();
+    controller.yaw = PI;
+    controller.position.x = door.center.x - door.width * 0.5 - 0.145;
+    controller.position.z = door.center.z - super::super::mount_offset(controller).unwrap();
+    let o = controller.clone();
+    let feet = standing_point(&o).xz();
+    let i = scene
+        .rug_supports
+        .iter()
+        .position(|r| r.contains(feet))
+        .unwrap();
+    let mat = &scene.rug_supports[i];
+    assert!((0.002..0.010).contains(&(mat.top - mat.bottom)));
+    let structure = scene.camera_obstacles();
+    assert!(scene.thermostat_accessible(&o, &structure));
+    crate::scene::procedural_indoor::validation::validate_layout(&scene).unwrap();
+
+    // A sharp height change between the operator's feet still fails.
+    let mat = &mut scene.rug_supports[i];
+    mat.min = feet - Vec2::splat(0.08);
+    mat.max = feet + Vec2::splat(0.08);
+    mat.outline = vec![
+        mat.min,
+        Vec2::new(mat.max.x, mat.min.y),
+        mat.max,
+        Vec2::new(mat.min.x, mat.max.y),
+    ];
+    mat.top = mat.bottom + 0.12;
+    assert!(!scene.thermostat_accessible(&o, &structure));
+}

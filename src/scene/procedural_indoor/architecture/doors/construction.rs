@@ -8,6 +8,77 @@ mod panel;
 use joinery::{Fit, Joinery};
 
 impl DoorInstallation {
+    /// First-surface geometry for camera admission. Walking and sweep clearance
+    /// continue to use the solid leaf. A panic bar can occlude the grille itself.
+    pub(crate) fn optical_leaves(
+        &self,
+        mut emit: impl FnMut(Leaf, Option<FittedLouver>, &'static str),
+    ) {
+        let program = &self.program;
+        let stock = program
+            .louver_stock
+            .filter(|_| program.panel == DoorPanel::Louvered)
+            .map(|vent| (vent, Joinery::sample(program)));
+        for (i, leaf) in self.leaves().into_iter().enumerate() {
+            let Some((vent, joinery)) = &stock else {
+                emit(leaf, None, "door");
+                continue;
+            };
+            let fit = Fit::new(self, leaf, i, joinery);
+            emit(
+                leaf,
+                fit.opening.map(|hole| vent.fit(hole, leaf.size.z)),
+                "door",
+            );
+            for side in [-1., 1.] {
+                if Fit::handle(program, i, side) == DoorHandle::PanicBar {
+                    for (center, size) in fit.panic_bar(leaf, joinery, side) {
+                        let transform = leaf
+                            .transform
+                            .mul_transform(Transform::from_translation(center));
+                        emit(Leaf { transform, size }, None, "door_hardware");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fitted hand plates at grip height on the push side of each equipped leaf.
+    pub fn push_plates(&self) -> Vec<FittedDoorPlate> {
+        if self.program.push_pull.is_none() {
+            return Vec::new();
+        }
+        let stock = Joinery::sample(&self.program);
+        self.leaves()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, leaf)| Fit::new(self, leaf, i, &stock).push_plate)
+            .collect()
+    }
+
+    /// Local centers, stock dimensions and grain directions of the fixed lining.
+    pub(crate) fn frame_members(&self) -> [(Vec3, Vec3, GrainAxis); 3] {
+        let jamb = Vec3::new(FRAME_WIDTH_M, self.height - 0.018, self.wall_depth + 0.02);
+        let head = Vec3::new(
+            self.width + FRAME_WIDTH_M,
+            FRAME_WIDTH_M,
+            self.wall_depth + 0.02,
+        );
+        [
+            (
+                Vec3::new(-self.width * 0.5, jamb.y * 0.5, 0.),
+                jamb,
+                GrainAxis::Y,
+            ),
+            (
+                Vec3::new(self.width * 0.5, jamb.y * 0.5, 0.),
+                jamb,
+                GrainAxis::Y,
+            ),
+            (Vec3::Y * self.height, head, GrainAxis::X),
+        ]
+    }
+
     /// Installed sheets in moving-leaf coordinates, including cutout and frame clearances.
     pub fn kick_plates(&self) -> Vec<FittedKickPlate> {
         if self.program.kick_plate.is_none() {
@@ -69,9 +140,15 @@ fn box_at(
     );
 }
 fn pipe(a: &mut Assembly, s: Surface, label: &str, tf: Transform, points: &[Vec3], radius: f32) {
+    let rounded = filleted_path(tf, points, radius);
+    a.part(s, label).tube(&rounded, radius, 12);
+}
+
+fn filleted_path(tf: Transform, points: &[Vec3], radius: f32) -> Vec<Vec3> {
     // Fillet mechanical bends before sweeping: a tube over a sharp 90-degree
     // polyline can invert its inner corner at short handle standoffs.
-    let mut rounded = vec![points[0]];
+    let mut rounded = Vec::with_capacity(2 + 7 * (points.len() - 2));
+    rounded.push(tf.transform_point(points[0]));
     for i in 1..points.len() - 1 {
         let before = points[i - 1] - points[i];
         let after = points[i + 1] - points[i];
@@ -82,12 +159,13 @@ fn pipe(a: &mut Assembly, s: Surface, label: &str, tf: Transform, points: &[Vec3
         let b0 = points[i] + after.normalize() * cut;
         for j in 0..=6 {
             let t = j as f32 / 6.;
-            rounded.push(a0 * (1. - t).powi(2) + points[i] * (2. * t * (1. - t)) + b0 * t * t);
+            rounded.push(tf.transform_point(
+                a0 * (1. - t).powi(2) + points[i] * (2. * t * (1. - t)) + b0 * t * t,
+            ));
         }
     }
-    rounded.push(*points.last().unwrap());
-    let points: Vec<_> = rounded.into_iter().map(|p| tf.transform_point(p)).collect();
-    a.part(s, label).tube(&points, radius, 12);
+    rounded.push(tf.transform_point(*points.last().unwrap()));
+    rounded
 }
 fn build_leaf(
     a: &mut Assembly,
@@ -122,22 +200,8 @@ pub(super) fn build(d: &DoorInstallation, a: &mut Assembly, frame: bool) {
     let frame_label = format!("door_frame#portal{}#finish{}", d.id, p.finish_variant);
     if frame {
         let mut cuts = TimberCuts::new(Joinery::stock_seed(p), 0);
-        let jamb = Vec3::new(FRAME_WIDTH_M, d.height - 0.018, d.wall_depth + 0.02);
-        let head = Vec3::new(d.width + FRAME_WIDTH_M, FRAME_WIDTH_M, d.wall_depth + 0.02);
         let g = a.part(p.frame_finish, &frame_label);
-        for (center, size, axis) in [
-            (
-                Vec3::new(-d.width * 0.5, jamb.y * 0.5, 0.),
-                jamb,
-                GrainAxis::Y,
-            ),
-            (
-                Vec3::new(d.width * 0.5, jamb.y * 0.5, 0.),
-                jamb,
-                GrainAxis::Y,
-            ),
-            (Vec3::Y * d.height, head, GrainAxis::X),
-        ] {
+        for (center, size, axis) in d.frame_members() {
             cuts.cuboid(
                 g,
                 p.frame_finish,
@@ -203,6 +267,7 @@ pub(super) fn build(d: &DoorInstallation, a: &mut Assembly, frame: bool) {
         build_leaf(&mut part, d, leaf, index, &stock, &labels);
         let mut joint = motion::rigid(MotionKind::Door, seed, pivot, axis, angle, translation);
         joint.frame = leaf.transform;
+        joint.schematic_leaf = Some((d.id, index));
         joint.coupled = matches!(
             p.mechanism,
             DoorMechanism::Revolving | DoorMechanism::Telescoping

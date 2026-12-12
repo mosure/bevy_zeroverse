@@ -13,9 +13,13 @@ mod settings;
 pub use bevy_zeroverse_capture::calibration::{
     CameraCalibration, Fisheye, FisheyeFit, FisheyeSensor,
 };
+pub(crate) use resolve::face_views;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use resolve::LensJobs;
 pub(crate) use resolve::LensResolveLabel;
 pub(crate) use runtime::sync as sync_faces;
 pub use runtime::{FisheyeCameraPlugin, LensCamera, LensFace};
+pub(crate) use sampling::unit_quantile;
 pub use sampling::LensSampling;
 pub(crate) use settings::LensPhotometry;
 

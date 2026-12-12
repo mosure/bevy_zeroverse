@@ -10,7 +10,7 @@ use bevy::{
     render::{
         renderer::render_system, view::window::ExtractedWindow, Render, RenderApp, RenderSystems,
     },
-    window::{AppLifecycle, PrimaryWindow, WindowOccluded},
+    window::{AppLifecycle, ClosingWindow, ExitSystems, PrimaryWindow, WindowOccluded},
 };
 use std::{
     process::Command,
@@ -164,7 +164,10 @@ impl Watch {
                 .in_set(RenderSystems::Cleanup),
             ),
         );
-        app.insert_resource(self).add_systems(Last, observe);
+        // The close handler marks the window one frame before it is removed.
+        // Disarm recovery as soon as teardown starts, even if present is slow.
+        app.insert_resource(self)
+            .add_systems(Last, observe.after(ExitSystems));
     }
 }
 
@@ -209,13 +212,15 @@ fn monitor_render(monitor: Arc<Mutex<State>>, shutdown: mpsc::Receiver<()>) {
     }
 }
 
+type OpenPrimaryWindow = (With<PrimaryWindow>, Without<ClosingWindow>);
+
 #[allow(clippy::too_many_arguments)]
 fn observe(
     watch: Res<Watch>,
     args: Res<BevyZeroverseConfig>,
     generation: Option<Res<IndoorGenerationStatus>>,
     manifest: Option<Res<IndoorManifest>>,
-    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    windows: Query<(Entity, &Window), OpenPrimaryWindow>,
     mut occlusion: MessageReader<WindowOccluded>,
     mut lifecycle: MessageReader<AppLifecycle>,
     exit: MessageReader<AppExit>,
@@ -286,6 +291,44 @@ fn relaunch(config: &BevyZeroverseConfig, failures: u8) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_only_the_primary_window_disarms_recovery_before_teardown() {
+        use bevy::{app::SubApp, window::WindowCloseRequested};
+
+        let config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
+        let state = Arc::new(Mutex::new(State::new(config.clone(), 0, Instant::now())));
+        let mut app = App::new();
+        app.add_plugins(crate::app::viewer_window_plugin(Some(Window::default())))
+            .insert_resource(config)
+            .insert_sub_app(RenderApp, SubApp::new());
+        Watch {
+            state: state.clone(),
+            _lifetime: mpsc::channel().0,
+        }
+        .install(&mut app);
+        let primary = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(app.world())
+            .unwrap();
+        let auxiliary = app.world_mut().spawn(Window::default()).id();
+        app.update();
+        app.world_mut()
+            .write_message(WindowCloseRequested { window: auxiliary });
+        app.update();
+        assert!(state.lock().unwrap().armed);
+
+        app.world_mut()
+            .write_message(WindowCloseRequested { window: primary });
+        app.update();
+        assert!(app.world().get::<ClosingWindow>(primary).is_some());
+        assert!(!state.lock().unwrap().armed);
+        assert!(app.should_exit().is_none());
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
+        assert!(!state.lock().unwrap().armed);
+    }
 
     #[test]
     fn suspended_display_and_clean_exit_disarm_recovery_and_resume_gets_a_full_deadline() {

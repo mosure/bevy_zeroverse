@@ -31,6 +31,8 @@ pub enum WriteMode {
     Fs,
 }
 
+pub use bevy_zeroverse_capture::temporal::{ClipKey, ClipStart, IntervalMs, TemporalClip};
+
 #[derive(Clone, Debug)]
 pub struct GenConfig {
     pub output: PathBuf,
@@ -43,6 +45,10 @@ pub struct GenConfig {
     pub chunk_offset: usize,
     pub playback_step: f32,
     pub playback_steps: u32,
+    /// Optional metric cadence and start distribution, keyed by seed and global sample index.
+    pub temporal_clip: Option<TemporalClip>,
+    /// Trajectory easing on the metric clip clock. Still maps normalized time linearly.
+    pub playback_mode: bevy_zeroverse::camera::PlaybackMode,
     pub scene_type: ZeroverseSceneType,
     pub asset_root: Option<PathBuf>,
     pub compression: Compression,
@@ -62,6 +68,9 @@ pub struct GenConfig {
     pub indoor_prefetch: bool,
     /// Maximum future CPU rooms (1..=4); each adds staging memory.
     pub indoor_prefetch_depth: usize,
+    /// Enable the shared indoor preset (fast people, furnishings, lights, screens and RGB sensor effects).
+    pub dynamic_scene: bool,
+    pub indoor_motion: Option<String>,
     pub human_motion: Option<String>,
     pub indoor_camera: Option<String>,
     pub indoor_appearance: Option<String>,
@@ -104,6 +113,8 @@ impl Default for GenConfig {
             chunk_offset: 0,
             playback_step: 0.05,
             playback_steps: 5,
+            temporal_clip: None,
+            playback_mode: bevy_zeroverse::camera::PlaybackMode::Still,
             scene_type: ZeroverseSceneType::SemanticRoom,
             asset_root: None,
             compression: Compression::default(),
@@ -119,6 +130,8 @@ impl Default for GenConfig {
             indoor_human_density: 0.25,
             indoor_prefetch: true,
             indoor_prefetch_depth: 3,
+            dynamic_scene: false,
+            indoor_motion: None,
             human_motion: None,
             indoor_camera: None,
             indoor_appearance: None,
@@ -172,6 +185,11 @@ impl GenConfig {
             .and_then(|r| r.get(self.sample_offset))
             .map(|r| r.seed)
             .or_else(|| self.seed.map(|s| s.wrapping_add(self.sample_offset as u64)));
+        scene.temporal_clip = self.temporal_clip;
+        if self.temporal_clip.is_some() {
+            scene.playback_mode = self.playback_mode;
+            scene.playback_step = 0.;
+        }
         scene.ssaa_factor = self.ssaa_factor;
         scene.rgb_gizmos = self.rgb_gizmos;
         scene.hdr = self.hdr;
@@ -180,6 +198,8 @@ impl GenConfig {
         scene.indoor_layout = self.indoor_layout;
         scene.indoor_density = self.indoor_density;
         scene.indoor_human_density = self.indoor_human_density;
+        scene.dynamic_scene = self.dynamic_scene;
+        scene.indoor_motion = self.indoor_motion.clone();
         scene.human_motion = self.human_motion.clone();
         scene.indoor_camera = self.indoor_camera.clone();
         scene.indoor_appearance = self.indoor_appearance.clone();
@@ -265,22 +285,30 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
         !config.export_ovoxel || config.ov_mode != bevy_zeroverse::app::OvoxelMode::Disabled,
         "export_ovoxel requires an enabled ov_mode"
     );
-    bevy_zeroverse::ovoxel::contract::validate_config(
-        if config.export_ovoxel {
-            config.ov_mode
-        } else {
-            bevy_zeroverse::app::OvoxelMode::Disabled
-        },
-        config.playback_steps,
-        config.human_motion.as_deref(),
-        config.ov_resolution,
-        config.ov_max_output_voxels,
-    )
-    .map_err(anyhow::Error::msg)?;
-
+    let scene = config.scene_config();
+    scene.temporal_clip_duration().map_err(anyhow::Error::msg)?;
+    scene.validate_ovoxel().map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        !(config.dynamic_scene || config.indoor_motion.is_some())
+            || config.scene_type == ZeroverseSceneType::ProceduralIndoor,
+        "dynamic scenes and furnishing motion require procedural_indoor"
+    );
+    scene
+        .effective_indoor_motion()
+        .map_err(anyhow::Error::msg)?;
     if let Some(json) = &config.indoor_camera {
-        bevy_zeroverse::scene::procedural_indoor::cameras::CameraSettings::parse(json)
-            .map_err(anyhow::Error::msg)?;
+        let settings =
+            bevy_zeroverse::scene::procedural_indoor::cameras::CameraSettings::parse(json)
+                .map_err(anyhow::Error::msg)?;
+        if let Some(policy) = settings.formats {
+            anyhow::ensure!(
+                config.scene_type == ZeroverseSceneType::ProceduralIndoor,
+                "native camera formats require procedural_indoor"
+            );
+            policy
+                .max_plane_bytes(config.cameras)
+                .map_err(anyhow::Error::msg)?;
+        }
     }
     if let Some(json) = &config.indoor_clutter {
         anyhow::ensure!(
@@ -310,16 +338,12 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
             "rgb_sensor JPEG requires raw color storage to avoid double compression"
         );
     }
-    if let Some(json) = &config.human_motion {
-        anyhow::ensure!(
-            cfg!(feature = "human_motion"),
-            "rebuild with --features human_motion"
-        );
+    if let Some(policy) = scene.effective_human_motion().map_err(anyhow::Error::msg)? {
         anyhow::ensure!(
             config.scene_type == ZeroverseSceneType::ProceduralIndoor,
             "human motion requires procedural_indoor"
         );
-        bevy_zeroverse::human_motion::HumanMotionConfig::parse(json).map_err(anyhow::Error::msg)?;
+        policy.check_runtime().map_err(anyhow::Error::msg)?;
     }
     anyhow::ensure!(
         !config.render_modes.is_empty()
@@ -339,7 +363,9 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
         "image dimensions, cameras, and playback_steps must be positive"
     );
     anyhow::ensure!(
-        config.timeout_secs > 0 && config.playback_step.is_finite() && config.playback_step >= 0.0,
+        config.timeout_secs > 0
+            && (config.temporal_clip.is_some()
+                || (config.playback_step.is_finite() && config.playback_step >= 0.0)),
         "timeout must be positive and playback_step finite and nonnegative"
     );
     if config.scene_type == ZeroverseSceneType::ProceduralIndoor {
@@ -348,7 +374,7 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
             "procedural_indoor requires one capture worker per app to preserve seed/index ordering; use CLI --per-process=true for parallel generation"
         );
         anyhow::ensure!(
-            config.cameras <= 256
+            config.cameras <= bevy_zeroverse::scene::procedural_indoor::cameras::MAX_INDOOR_CAMERAS
                 && config.indoor_density.is_finite()
                 && (0.0..=1.0).contains(&config.indoor_density)
                 && config.indoor_human_density.is_finite()
@@ -357,7 +383,8 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
             "indoor cameras must be 1..=256 and furniture/human densities finite in [0, 1], GI rays in 64..=16384"
         );
         anyhow::ensure!(
-            config.playback_step * config.playback_steps.saturating_sub(1) as f32 <= 1.0,
+            config.temporal_clip.is_some()
+                || config.playback_step * config.playback_steps.saturating_sub(1) as f32 <= 1.0,
             "indoor trajectory progress must stay in [0, 1]: playback_step * (playback_steps - 1) <= 1"
         );
     }
@@ -488,6 +515,7 @@ fn sample_has_signal(
         return true;
     }
     sample.views.iter().any(|view| {
+        let [width, height] = view.image_size([width, height]);
         render_modes.iter().any(|mode| {
             let bytes: &[u8] = match mode {
                 RenderMode::Color => view.color.as_slice(),
@@ -528,6 +556,7 @@ fn sample_has_required_modes(
     let has_position = modes.iter().any(|m| matches!(m, RenderMode::Position));
 
     for (index, view) in sample.views.iter().enumerate() {
+        let [width, height] = view.image_size([width, height]);
         for mode in modes {
             let buf: &[u8] = match mode {
                 RenderMode::Color => view.color.as_slice(),
@@ -696,7 +725,9 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
         capture_requests,
         chunk_offset,
         playback_step: _,
+        playback_mode: _,
         playback_steps,
+        temporal_clip,
         asset_root,
         compression,
         color_codec,
@@ -711,6 +742,8 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
         indoor_human_density: _,
         indoor_prefetch,
         indoor_prefetch_depth,
+        dynamic_scene: _,
+        indoor_motion: _,
         human_motion: _,
         indoor_camera: _,
         indoor_appearance: _,
@@ -879,7 +912,16 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
                     // Prepare consecutive successors only when they are present in the caller's ledger.
                     let lookahead = capture_requests.as_ref().map_or(lookahead, |requests|
                         requests[idx+1..].iter().take(lookahead).enumerate().take_while(|(i, next)| next.seed == expected_seed.unwrap().wrapping_add(*i as u64+1)).count());
-                    let result = dataset.capture_next(explicit,lookahead, if control.is_some() { bevy_zeroverse::io::channels::IdleWork::CpuOnly } else { bevy_zeroverse::io::channels::IdleWork::Preflight }, control.as_ref().is_some_and(|c| c.recovers_rejections()));
+                    let future = capture_requests.as_deref().map_or(&[][..], |requests| &requests[idx+1..idx+1+lookahead]);
+                    let clip_key = temporal_clip.map(|_| ClipKey {
+                        dataset_seed: seed.unwrap_or_default(),
+                        sequence: idx as u64,
+                    });
+                    let result = dataset.capture_next(
+                        explicit, clip_key, (lookahead, future),
+                        if control.is_some() { bevy_zeroverse::io::channels::IdleWork::CpuOnly } else { bevy_zeroverse::io::channels::IdleWork::Preflight },
+                        control.as_ref().is_some_and(|c| c.recovers_rejections()),
+                    );
                     let (sample, telemetry) = match result {
                         Ok(result) => result,
                         Err(error) => {
@@ -913,6 +955,7 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
                                 "sample {idx} has wrong camera/timestep dimensions");
                             if [RenderMode::Depth, RenderMode::Normal, RenderMode::Position].iter().all(|mode| render_modes_for_signal.contains(mode)) {
                                 for view in &sample.views {
+                                    let [width,height]=view.image_size([width,height]);
                                     bevy_zeroverse::scene::procedural_indoor::validation::validate_annotations_with_precision(view, sample.aabb, width, height, sample.annotation_precision)
                                         .map_err(|error| anyhow!("sample {idx} failed geometric annotation alignment: {error}"))?;
                                 }
@@ -927,7 +970,7 @@ fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Re
                         "failed to capture required render modes for sample {idx} after {MAX_SAMPLE_RETRIES} attempts");
                 };
 
-                if let Some(permit) = &mut permit { permit.captured(capture_started.elapsed(), telemetry); }
+                if let Some(permit) = &mut permit { permit.captured(capture_started.elapsed(), telemetry, &sample); }
                 if let Some(progress) = progress.as_ref() {
                     progress.record_samples(1);
                 }

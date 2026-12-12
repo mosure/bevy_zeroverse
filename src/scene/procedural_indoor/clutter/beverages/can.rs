@@ -4,6 +4,9 @@ use super::*;
 use crate::scene::procedural_indoor::materials::package_print;
 mod end;
 pub use end::CanEnd;
+/// New placements carry the manufactured outside diameter and height in metres.
+/// Unmarked archived objects reserve extra air around their can.
+pub(crate) const FITTED_STOCK: u32 = 1 << 8;
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
 pub struct CanProgram {
     pub radius_fraction: f32,
@@ -24,8 +27,9 @@ pub struct CanProgram {
 }
 pub fn parameters(o: &IndoorObject) -> CanProgram {
     let mut r = stream(o.seed, 0x43414e50524f4649);
-    let radius_fraction = r.random_range(0.39..0.49);
-    let height_fraction = r.random_range(0.92..1.);
+    let fitted = o.variant & FITTED_STOCK != 0;
+    let radius_fraction = r.random_range(if fitted { 0.495..0.50 } else { 0.39..0.49 });
+    let height_fraction = r.random_range(if fitted { 0.995..1. } else { 0.92..1. });
     let heel_height = r.random_range(0.025..0.105);
     let heel_radius = r.random_range(0.76..0.95);
     let shoulder = r.random_range(0.82..0.935);

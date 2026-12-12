@@ -385,6 +385,7 @@ fn projector_optics_reach_physical_wall_screens_without_camera_clearance() {
         walls: [0, 1, 3]
             .map(|edge| EnvelopeWall {
                 edge,
+                open_frontage: None,
                 facade: None,
                 lining: None,
             })

@@ -38,6 +38,9 @@ pub struct LensCamera {
     pub(super) completed: Arc<AtomicU64>,
 }
 impl LensCamera {
+    pub(crate) fn face_scale(&self) -> f32 {
+        self.face_scale
+    }
     /// Source rectangles in the original guarded square face raster. Useful
     /// for diagnostics; these are not dataset intrinsics or camera indices.
     pub fn face_regions(&self) -> &[URect; 6] {
@@ -65,15 +68,18 @@ impl LensCamera {
 
 /// Co-located cube orientations with overlapping perspective guard bands.
 pub(super) fn orientations() -> [Quat; 6] {
-    [
-        (Vec3::NEG_Z, Vec3::Y),
-        (Vec3::X, Vec3::Y),
-        (Vec3::NEG_X, Vec3::Y),
-        (Vec3::Y, Vec3::Z),
-        (Vec3::NEG_Y, Vec3::NEG_Z),
-        (Vec3::Z, Vec3::Y),
-    ]
-    .map(|(forward, up)| Transform::IDENTITY.looking_to(forward, up).rotation)
+    static ORIENTATIONS: std::sync::OnceLock<[Quat; 6]> = std::sync::OnceLock::new();
+    *ORIENTATIONS.get_or_init(|| {
+        [
+            (Vec3::NEG_Z, Vec3::Y),
+            (Vec3::X, Vec3::Y),
+            (Vec3::NEG_X, Vec3::Y),
+            (Vec3::Y, Vec3::Z),
+            (Vec3::NEG_Y, Vec3::NEG_Z),
+            (Vec3::Z, Vec3::Y),
+        ]
+        .map(|(forward, up)| Transform::IDENTITY.looking_to(forward, up).rotation)
+    })
 }
 pub struct FisheyeCameraPlugin;
 impl Plugin for FisheyeCameraPlugin {
@@ -121,6 +127,7 @@ fn setup(
             &RenderTarget,
             Option<&crate::render::ssaa::SsaaCamera>,
             Has<bevy::render::view::NoIndirectDrawing>,
+            Option<&crate::render::sensor::CameraSensorProfile>,
         ),
         (
             With<Camera>,
@@ -131,7 +138,7 @@ fn setup(
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
     policy: Option<Res<super::super::CaptureDrawPolicy>>,
 ) {
-    for (entity, camera, projection, target, ssaa, direct) in &cameras {
+    for (entity, camera, projection, target, ssaa, direct, optics) in &cameras {
         let Some(sensor) = camera.fisheye else {
             continue;
         };
@@ -251,7 +258,7 @@ fn setup(
                 (
                     LensFace { owner: entity },
                     ChildOf(entity),
-                    Camera3d::default(),
+                    crate::render::sensor::CameraSensorProfile::optical_camera(optics),
                 ),
                 Camera::default(),
                 RenderTarget::Image(ImageRenderTarget::from(faces[i].clone())),

@@ -1,18 +1,20 @@
 //! Coordinated luminaire construction, placement envelope and emitting area.
-//! Room circuits share a construction language, with individual metric sizes.
+//! Installation stock is shared within a fitted space across all lighting paths.
 use super::*;
 use crate::scene::procedural_indoor::geometry::Geometry;
 mod aperture;
 mod linear;
+pub(super) mod stock;
 use aperture::Fitting;
 pub use linear::{LinearFixture, LinearForm};
 mod optics;
-pub(crate) use optics::beam_angles;
 pub use optics::{optical_insert, OpticalInsert};
+#[cfg(test)]
+mod stock_tests;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum FixtureShape {
     Panel,
     Louver,
@@ -22,7 +24,7 @@ pub enum FixtureShape {
     Tube,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct FixtureProgram {
     pub shape: FixtureShape,
     pub trim: Surface,
@@ -33,43 +35,53 @@ pub struct FixtureProgram {
     pub louver_pitch_m: f32,
 }
 
+/// The building's main installation. Use `parameters_at` for an actual mount.
 pub fn parameters(scene: &IndoorManifest) -> FixtureProgram {
-    let mut r = stream(scene.seed, 7592);
-    let shape = [
-        FixtureShape::Panel,
-        FixtureShape::Louver,
-        FixtureShape::Downlight,
-        FixtureShape::Drum,
-        FixtureShape::Ring,
-        FixtureShape::Tube,
-    ][r.random_range(0..6)];
-    FixtureProgram {
-        shape,
-        trim: [
-            Surface::Metal,
-            Surface::Chrome,
-            Surface::Paint,
-            Surface::WoodEdge,
-        ][r.random_range(0..4)],
-        finish: r.random_range(0..12),
-        depth_m: r.random_range(0.045..0.12),
-        border_fraction: r.random_range(0.05..0.13),
-        opening_fraction: if shape == FixtureShape::Ring {
-            // A continuous eased prior gives both broad bands and slim hoops
-            // meaningful mass instead of mostly medium-width annuli.
-            let t: f32 = r.random();
-            0.24 + 0.70 * t * t * (3. - 2. * t)
-        } else {
-            r.random_range(0.60..0.82)
-        },
-        louver_pitch_m: r.random_range(0.07..0.18),
+    FixtureProgram::sample(scene.seed)
+}
+
+impl FixtureProgram {
+    fn sample(seed: u64) -> Self {
+        let mut r = stream(seed, 7592);
+        let shape = [
+            FixtureShape::Panel,
+            FixtureShape::Louver,
+            FixtureShape::Downlight,
+            FixtureShape::Drum,
+            FixtureShape::Ring,
+            FixtureShape::Tube,
+        ][r.random_range(0..6)];
+        FixtureProgram {
+            shape,
+            trim: [
+                Surface::Metal,
+                Surface::Chrome,
+                Surface::Paint,
+                Surface::WoodEdge,
+            ][r.random_range(0..4)],
+            finish: r.random_range(0..12),
+            depth_m: r.random_range(0.045..0.12),
+            border_fraction: r.random_range(0.05..0.13),
+            opening_fraction: if shape == FixtureShape::Ring {
+                // A continuous eased prior gives both broad bands and slim hoops
+                // meaningful mass instead of mostly medium-width annuli.
+                let t: f32 = r.random();
+                0.24 + 0.70 * t * t * (3. - 2. * t)
+            } else {
+                r.random_range(0.60..0.82)
+            },
+            louver_pitch_m: r.random_range(0.07..0.18),
+        }
     }
 }
 
 /// Circuit construction with deterministic, bounded fixture-level differences.
 /// Geometry and photometry must consume the identical realized aperture.
 pub fn parameters_at(scene: &IndoorManifest, position: Vec3) -> FixtureProgram {
-    let mut p = parameters(scene);
+    mount_program(scene, position, stock::program_at(scene, position))
+}
+
+fn mount_program(scene: &IndoorManifest, position: Vec3, mut p: FixtureProgram) -> FixtureProgram {
     let key = position.x.to_bits() as u64 | (position.z.to_bits() as u64) << 32;
     let mut r = stream(scene.seed ^ key, 0x4649585441504552);
     p.opening_fraction = if p.shape == FixtureShape::Ring {
@@ -106,25 +118,17 @@ pub fn emitting_area_at(scene: &IndoorManifest, position: Vec3) -> f32 {
 
 /// Actual linear product fitted at this mount, if it uses the dimensioned stock.
 pub fn linear_at(scene: &IndoorManifest, position: Vec3) -> Option<LinearFixture> {
-    fitted_linear_at(scene, position, parameters(scene).shape)
-}
-
-fn fitted_linear_at(
-    scene: &IndoorManifest,
-    position: Vec3,
-    shape: FixtureShape,
-) -> Option<LinearFixture> {
-    if shape != FixtureShape::Tube || scene.generator_version < 247 || scene.program.is_none() {
-        return None;
-    }
-    LinearFixture::fit(scene, shape, Some(position), size(scene, position))
+    let batch = stock::Stock::at(scene, position);
+    LinearFixture::fit(
+        scene,
+        batch.program.shape,
+        Some(position),
+        batch.installed_size(scene, position),
+    )
 }
 
 pub fn size(scene: &IndoorManifest, position: Vec3) -> Vec3 {
-    super::ceiling::CeilingGrid::lamp_at(scene, position).map_or_else(
-        || super::fixture_layout::size(scene, position),
-        |grid| grid.lamp_size(),
-    )
+    stock::Stock::at(scene, position).installed_size(scene, position)
 }
 
 fn area(p: &FixtureProgram, s: Vec3, insert: OpticalInsert) -> f32 {
@@ -144,6 +148,36 @@ fn area(p: &FixtureProgram, s: Vec3, insert: OpticalInsert) -> f32 {
                     _ => (p.opening_fraction * insert.throat()).powi(2),
                 }
         }
+    }
+}
+
+pub(crate) fn beam_angles(scene: &IndoorManifest, index: usize, position: Vec3) -> (f32, f32) {
+    optics::beam_angles(scene, index, &Fitting::new(scene, Some(position)))
+}
+
+/// Resolve the physical source once for each light built by rasterization or GI.
+pub(crate) struct LightSource {
+    pub(crate) position: Vec3,
+    pub(crate) direction: Vec3,
+    pub(crate) up: Vec3,
+    pub(crate) angles: (f32, f32),
+    pub(crate) area_m2: f32,
+}
+
+pub(crate) fn light_source(scene: &IndoorManifest, index: usize, p: Vec3) -> LightSource {
+    let fitting = Fitting::new(scene, Some(p));
+    let rotation = if super::ceiling::CeilingGrid::lamp_at(scene, p).is_some() {
+        Quat::IDENTITY
+    } else {
+        super::fixture_layout::rotation_for(scene, p, fitting.program.shape)
+    };
+    let direction = rotation * Vec3::NEG_Y;
+    LightSource {
+        position: p + direction * (fitting.size.y * 0.5 + 0.006),
+        direction,
+        up: rotation * Vec3::Z,
+        angles: optics::beam_angles(scene, index, &fitting),
+        area_m2: fitting.area(),
     }
 }
 

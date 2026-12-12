@@ -4,32 +4,38 @@ use crate::scene::procedural_indoor::layout::segment_hits_box;
 impl EnvelopeProgram {
     /// Guard exposed level changes using the same geometry in the camera oracle.
     pub fn tier_guards(&self) -> Vec<(Vec3, Vec3)> {
-        let mut segments = Vec::new();
-        for p in &self.floor_patches {
-            if p.height < 0.61 {
-                continue;
-            }
-            let corners = [
-                p.min,
-                Vec2::new(p.max.x, p.min.y),
-                p.max,
-                Vec2::new(p.min.x, p.max.y),
-            ];
-            for (a, b) in polygon::edges(&corners) {
-                let d = b - a;
-                let outside = (a + b) * 0.5 + Vec2::new(d.y, -d.x).normalize() * 0.01;
-                if p.height - self.floor_height(outside) < 0.61 {
-                    continue;
-                }
-                segments.push((Vec3::new(a.x, p.height, a.y), Vec3::new(b.x, p.height, b.y)));
-            }
-        }
-        segments
+        self.tier_guard_spans().collect()
     }
+
+    /// Walk exposed edges without allocating a plan or scanning past the first
+    /// exposed drop when the caller only needs to decide whether to fit stock.
+    pub(in crate::scene::procedural_indoor) fn tier_guard_spans(
+        &self,
+    ) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+        const DROP_M: f32 = 0.61;
+        self.floor_patches
+            .iter()
+            .filter(|p| p.height >= DROP_M)
+            .flat_map(move |p| {
+                let corners = [
+                    p.min,
+                    Vec2::new(p.max.x, p.min.y),
+                    p.max,
+                    Vec2::new(p.min.x, p.max.y),
+                ];
+                (0..4).filter_map(move |i| {
+                    let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                    let d = b - a;
+                    let outside = (a + b) * 0.5 + Vec2::new(d.y, -d.x).normalize() * 0.01;
+                    (p.height - self.floor_height(outside) >= DROP_M)
+                        .then(|| (Vec3::new(a.x, p.height, a.y), Vec3::new(b.x, p.height, b.y)))
+                })
+            })
+    }
+
     pub(crate) fn fixed_structure_boxes(&self, size: Vec3) -> Vec<(Vec3, Vec3)> {
         let mut boxes = self
-            .tier_guards()
-            .into_iter()
+            .tier_guard_spans()
             .map(|(a, b)| {
                 if let Some(g) = &self.tier_guard {
                     return g.section.bounds(g.height, a, b);
@@ -65,17 +71,7 @@ impl EnvelopeProgram {
             boxes.extend(m.columns());
             boxes.extend(m.beams());
             boxes.extend(m.stair_boxes());
-            for (a, b) in m.rails() {
-                if let Some(c) = &m.construction {
-                    boxes.push(c.guard.bounds(m.rail_height, a, b));
-                } else {
-                    // Conservative continuous clearance for thin glass guard panels.
-                    boxes.push((
-                        a.min(b) - Vec3::new(0.035, 0., 0.035),
-                        a.max(b) + Vec3::new(0.035, m.rail_height + 0.03, 0.035),
-                    ));
-                }
-            }
+            boxes.extend(m.guard_bounds());
         }
         boxes
     }
@@ -83,13 +79,28 @@ impl EnvelopeProgram {
     /// Lens clearance includes the maximum inward sill/shade projection (20 cm).
     pub fn volume_clear(&self, size: Vec3, p: Vec3, radius: f32) -> bool {
         polygon::contains(&self.footprint, p.xz(), radius + 0.20)
-            && p.y >= self.floor_height(p.xz()) + radius
+            && self.height_clear(size, p, radius)
+    }
+
+    fn height_clear(&self, size: Vec3, p: Vec3, radius: f32) -> bool {
+        p.y >= self.floor_height(p.xz()) + radius
             && p.y <= self.ceiling_height(size, p.xz()) - radius
     }
     pub fn segment_clear(&self, size: Vec3, a: Vec3, b: Vec3, radius: f32) -> bool {
-        if !polygon::segment_inside(&self.footprint, a.xz(), b.xz(), radius + 0.20)
-            || !self.volume_clear(size, a, radius)
-            || !self.volume_clear(size, b, radius)
+        self.volume_clear(size, a, radius) && self.segment_from_clear_start(size, a, b, radius)
+    }
+
+    /// Continuous clearance when the preceding chord already verified the
+    /// start volume against this envelope with the identical swept radius.
+    pub(in crate::scene::procedural_indoor) fn segment_from_clear_start(
+        &self,
+        size: Vec3,
+        a: Vec3,
+        b: Vec3,
+        radius: f32,
+    ) -> bool {
+        if !polygon::segment_from_inside(&self.footprint, a.xz(), b.xz(), radius + 0.20)
+            || !self.height_clear(size, b, radius)
         {
             return false;
         }
@@ -139,34 +150,56 @@ impl EnvelopeProgram {
         origin: Vec3,
         ray: Vec3,
     ) -> Option<(f32, &'static str)> {
-        let mut hit: Option<(f32, &'static str)> = None;
-        let mut accept = |t: f32, label| {
-            if t > 1e-5 && hit.is_none_or(|h| t < h.0) {
-                hit = Some((t, label));
-            }
-        };
+        self.ray_hit_before(
+            size,
+            [door_x, door_width, door_height],
+            origin,
+            ray,
+            f32::INFINITY,
+        )
+    }
+
+    pub(crate) fn ray_hit_before(
+        &self,
+        size: Vec3,
+        [door_x, door_width, door_height]: [f32; 3],
+        origin: Vec3,
+        ray: Vec3,
+        max_distance: f32,
+    ) -> Option<(f32, &'static str)> {
+        // A nearer object or shell surface rules out farther intersections
+        // before the relatively expensive floor and footprint queries.
+        let mut nearest = (max_distance, None);
         if ray.y.abs() > 1e-8 {
             for y in std::iter::once(0.).chain(self.floor_patches.iter().map(|p| p.height)) {
                 let t = (y - origin.y) / ray.y;
+                if !(t > 1e-5 && t < nearest.0) {
+                    continue;
+                }
                 let p = (origin + ray * t).xz();
                 if polygon::contains(&self.footprint, p, 0.)
                     && (self.floor_height(p) - y).abs() < 1e-5
                 {
-                    accept(t, "floor");
+                    nearest = (t, Some("floor"));
                 }
             }
         }
-        let slope = -self.ceiling_drop / size.xz();
-        let h = self.roof_height(size, origin.xz());
-        let denominator = ray.y - slope.dot(ray.xz());
         if let Some(roof) = &self.courtyard {
-            if let Some(t) = roof.ray_hit(size, origin, ray) {
-                accept(t, "ceiling");
+            if let Some(t) = roof.ray_hit_before(size, origin, ray, nearest.0) {
+                nearest = (t, Some("ceiling"));
             }
-        } else if denominator.abs() > 1e-8 {
-            let t = (h - origin.y) / denominator;
-            if polygon::contains(&self.footprint, (origin + ray * t).xz(), 0.) {
-                accept(t, "ceiling");
+        } else {
+            let slope = -self.ceiling_drop / size.xz();
+            let denominator = ray.y - slope.dot(ray.xz());
+            if denominator.abs() > 1e-8 {
+                let h = self.roof_height(size, origin.xz());
+                let t = (h - origin.y) / denominator;
+                if t > 1e-5
+                    && t < nearest.0
+                    && polygon::contains(&self.footprint, (origin + ray * t).xz(), 0.)
+                {
+                    nearest = (t, Some("ceiling"));
+                }
             }
         }
         for patch in &self.soffits {
@@ -187,16 +220,39 @@ impl EnvelopeProgram {
                 }
             }
             if enter <= exit {
-                accept(if enter > 0. { enter } else { exit }, "ceiling");
+                let t = if enter > 0. { enter } else { exit };
+                if t > 1e-5 && t < nearest.0 {
+                    nearest = (t, Some("ceiling"));
+                }
             }
         }
         for (i, (a, b)) in polygon::edges(&self.footprint).enumerate() {
             let d = b - a;
+            if let Some(frontage) = self.open_frontage(i) {
+                let span = d.length();
+                let along = d / span;
+                let inward = along.perp();
+                let offset = origin.xz() - (a + b) * 0.5;
+                if let Some(t) = frontage.ray_hit_before(
+                    Vec3::new(offset.dot(along), origin.y, offset.dot(inward)),
+                    Vec3::new(ray.xz().dot(along), ray.y, ray.xz().dot(inward)),
+                    span,
+                    size.y,
+                    self.wall_thickness(),
+                    nearest.0,
+                ) {
+                    nearest = (t, Some("wall"));
+                }
+                continue;
+            }
             let denominator = ray.xz().perp_dot(d);
             if denominator.abs() < 1e-8 {
                 continue;
             }
             let t = (a - origin.xz()).perp_dot(d) / denominator;
+            if !(t > 1e-5 && t < nearest.0) {
+                continue;
+            }
             let p = origin + ray * t;
             let u = (p.xz() - a).dot(d) / d.length_squared();
             if (0.0..=1.0).contains(&u)
@@ -206,7 +262,7 @@ impl EnvelopeProgram {
                     && (p.x - door_x).abs() < door_width * 0.5 - 0.022
                     && p.y < door_height - 0.025)
             {
-                accept(t, "wall");
+                nearest = (t, Some("wall"));
             }
         }
         for patch in &self.floor_patches {
@@ -223,9 +279,12 @@ impl EnvelopeProgram {
                     continue;
                 }
                 let t = (a - origin.xz()).perp_dot(d) / denominator;
+                if !(t > 1e-5 && t < nearest.0) {
+                    continue;
+                }
                 let p = origin + ray * t;
                 let u = (p.xz() - a).dot(d) / d.length_squared();
-                if !(0.0..=1.0).contains(&u) || t <= 1e-5 {
+                if !(0.0..=1.0).contains(&u) {
                     continue;
                 }
                 // Adjacent support can change partway along this same edge
@@ -235,11 +294,11 @@ impl EnvelopeProgram {
                     && p.y <= patch.height.max(other)
                     && (patch.height - other).abs() > 1e-5
                 {
-                    accept(t, "floor");
+                    nearest = (t, Some("floor"));
                 }
             }
         }
-        hit
+        nearest.1.map(|label| (nearest.0, label))
     }
 
     /// Conservative motion-planning barriers for a model whose root support is
@@ -247,10 +306,19 @@ impl EnvelopeProgram {
     pub fn motion_barriers(&self, size: Vec3) -> Vec<(Vec3, Vec3)> {
         // Structural solids are already supplied by scene.camera_obstacles().
         let mut boxes = Vec::new();
-        for (a, b) in polygon::edges(&self.footprint) {
+        for (edge, (a, b)) in polygon::edges(&self.footprint).enumerate() {
             // Axis-aligned walls are exact single boxes; bounded short boxes
             // approximate only oblique segments, without filling their AABB.
             let d = b - a;
+            if let Some(frontage) = self.open_frontage(edge) {
+                let tf = self.wall_transform(edge);
+                frontage.wall_solids(d.length(), size.y, |lo, hi| {
+                    let p = tf.transform_point(lo.extend(-self.wall_thickness()));
+                    let q = tf.transform_point(hi.extend(0.));
+                    boxes.push((p.min(q), p.max(q)));
+                });
+                continue;
+            }
             let count = if d.x.abs().min(d.y.abs()) < 1e-5 {
                 1
             } else {
@@ -295,7 +363,7 @@ impl EnvelopeProgram {
             != (scene.layout == super::super::layout::IndoorLayout::Courtyard)
             || self.courtyard.as_ref().is_some_and(|roof| {
                 !roof.valid(size)
-                    || !roof.supported_corners(&self.pillars)
+                    || !roof.supported_corners(size, &self.pillars)
                     || self.footprint != courtyard::corners(-size.xz() * 0.5, size.xz() * 0.5)
                     || self.ceiling_drop != Vec2::ZERO
                     || !self.soffits.is_empty()
@@ -337,6 +405,16 @@ impl EnvelopeProgram {
             if w.lining.is_some_and(|s| !s.valid()) {
                 return Err("invalid interior wall lining".into());
             }
+            if let Some(bays) = &w.open_frontage {
+                let a = self.footprint[w.edge];
+                let b = self.footprint[(w.edge + 1) % self.footprint.len()];
+                if self.courtyard.is_none()
+                    || w.facade.is_some()
+                    || !bays.valid(a.distance(b), size.y)
+                {
+                    return Err("invalid open courtyard frontage".into());
+                }
+            }
             if let Some(f) = &w.facade {
                 if self.wall_thickness_m.is_some()
                     && (f.recess + f.frame_depth * 0.5 > self.wall_thickness() + 0.002
@@ -356,6 +434,7 @@ impl EnvelopeProgram {
                     .ceiling_height(size, a)
                     .min(self.ceiling_height(size, b));
                 f.validate_span(span, height)?;
+                f.validate_wall_junctions(a, b, scene)?;
             }
         }
         if wall_edges.len() + 1 != self.footprint.len() {
@@ -402,17 +481,17 @@ impl EnvelopeProgram {
         if let Some(m) = &self.mezzanine {
             m.validate(self, size)?;
         }
-        for (lo, hi) in self.structural_boxes(size) {
+        let structure = self.structural_boxes(size);
+        for &(lo, hi) in &structure {
             if !lo.is_finite() || !hi.is_finite() || hi.cmple(lo).any() {
                 return Err("invalid architectural solid".into());
             }
         }
         // Every portal's low central passage must remain unobstructed.
         if let Some(p) = &scene.program {
-            for door in &p.partitions {
+            for door in p.partitions.iter().filter(|wall| wall.has_portal()) {
                 let c = door.position(door.door_center, 1.0);
-                if self
-                    .structural_boxes(size)
+                if structure
                     .iter()
                     .any(|(lo, hi)| segment_hits_box(c, c, *lo, *hi))
                 {

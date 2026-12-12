@@ -42,6 +42,13 @@ impl CapturePipelineReadiness {
     pub fn ready_for_scene(&self, scene: Entity) -> bool {
         self.ready() && self.ready_scene.load(Ordering::Acquire) == scene.to_bits()
     }
+    pub(crate) fn set_resident_scene(&self, scene: Option<Entity>, ready: bool) {
+        self.ready_scene.store(
+            scene.filter(|_| ready).map_or(u64::MAX, Entity::to_bits),
+            Ordering::Release,
+        );
+        self.ready.store(ready, Ordering::Release);
+    }
     pub fn failure(&self) -> Option<String> {
         self.failure.lock().unwrap().clone()
     }
@@ -200,14 +207,7 @@ pub(crate) fn update(
             })
             .count();
     let ready = failure.is_none() && missing == 0 && cache.waiting_pipelines().next().is_none();
-    readiness.ready_scene.store(
-        expected
-            .scene
-            .filter(|_| ready)
-            .map_or(u64::MAX, Entity::to_bits),
-        Ordering::Release,
-    );
-    readiness.ready.store(ready, Ordering::Release);
+    readiness.set_resident_scene(expected.scene, ready);
     *readiness.failure.lock().unwrap() = failure;
     readiness
         .pipeline_count

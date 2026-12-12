@@ -13,15 +13,22 @@ pub(super) fn construct(a: &mut Assembly, o: &IndoorObject, version: u32) {
     }
     use ObjectKind::*;
     let kind = match o.kind {
-        Chair if o.variant < 11 && !objects::seating::is_recliner(o) => MotionKind::Chair,
+        Chair
+            if (o.variant < 11 || o.variant == objects::chairs::ENSEMBLE_CHAIR)
+                && !objects::seating::is_recliner(o) =>
+        {
+            MotionKind::Chair
+        }
+        LaundryCart if o.support.is_none() => MotionKind::Cart,
         MobileCart if o.support.is_none() || version < ROTOR_CARGO_VERSION => MotionKind::Cart,
         // Fixed/mounted versions are excluded by requiring a surface relationship.
         Laptop | Monitor | Phone | Keyboard | Mouse | Notebook | Notepad | Pencil | Books
-        | WaterBottle | Mug | CoffeeCup | SodaCan | PenHolder | Microphone | Headphones
-        | Stapler | TapeDispenser | DocumentTray | DeskOrganizer | TissueBox | Bowl | DeskLamp
-        | DeskFan | Speaker | Kettle | Printer | CoffeeMaker | Projector | DryingRack
-        | SoapDispenser | Sponge | KnifeBlock | UtensilHolder | PaperTowel | KitchenTowel
-        | Dishware | Flatware | CuttingBoard | FruitBowl | Bread | Vase
+        | DrinkingGlass | WaterBottle | Mug | CoffeeCup | SodaCan | PenHolder | Microphone
+        | Headphones | Stapler | TapeDispenser | DocumentTray | DeskOrganizer | TissueBox
+        | Bowl | DeskLamp | DeskFan | Speaker | Kettle | Printer | CoffeeMaker | Projector
+        | DryingRack | SoapDispenser | Sponge | KnifeBlock | UtensilHolder | PaperTowel
+        | KitchenTowel | TableNapkin | Dishware | Flatware | CuttingBoard | FruitBowl | Bread
+        | Vase | YogaBlock | YogaBolster
             if o.support.is_some() =>
         {
             MotionKind::Prop
@@ -40,44 +47,35 @@ pub(super) fn construct(a: &mut Assembly, o: &IndoorObject, version: u32) {
     };
     let mut r = stream(o.seed, 0x4d4f42494c45);
     let yaw = r.random_range(0.0..std::f32::consts::TAU);
-    let translation = Vec3::new(yaw.cos(), 0., yaw.sin()) * travel * r.random_range(0.35..1.);
-    let angle =
-        turn.to_radians() * r.random_range(0.35..1.) * if r.random_bool(0.5) { -1. } else { 1. };
-    let mut joint = construction::rigid(kind, o.seed, Vec3::ZERO, Vec3::Y, angle, translation);
-    if version >= TEMPORAL_PROGRAM_VERSION
-        && kind == MotionKind::Prop
-        && o.support.is_some()
-        && p.prop_pickup_fraction > 0.
-        && p.prop_lift_m > 0.
-        && matches!(
-            o.kind,
-            Phone
-                | Pencil
-                | Mouse
-                | Notebook
-                | Notepad
-                | CoffeeCup
-                | Mug
-                | WaterBottle
-                | SodaCan
-                | Flatware
-                | Sponge
-                | Stapler
-                | Headphones
-                | Microphone
-                | Bread
-        )
-    {
-        let mut pick = stream(o.seed, u64::from_le_bytes(*b"PickLift"));
-        if pick.random::<f32>() < p.prop_pickup_fraction {
-            joint.lift_m = p.prop_lift_m * pick.random_range(0.28..=1.);
-            let duration = pick.random_range(0.24..0.65);
-            let start = pick.random_range(0.0..1. - duration);
-            joint.interval = [start, start + duration];
-        }
-    }
-    if translation == Vec3::ZERO && angle == 0. && joint.lift_m == 0. {
+    let supported_prop = kind == MotionKind::Prop && o.support.is_some();
+    let pickup = if supported_prop && version >= TEMPORAL_PROGRAM_VERSION {
+        sample_pickup(o, p)
+    } else {
+        None
+    };
+    let slide = supported_prop && version >= SURFACE_SLIDE_VERSION && pickup.is_none();
+    let (distance, twist) = if slide && travel > 0. {
+        // A push near the center slides the item straight. Off-center pushes can
+        // also turn it. Keep long slides and deliberate turns in the upper tail.
+        let reach: f32 = r.random();
+        let twist = ((r.random::<f32>() - 0.32) / 0.68).max(0.);
+        (0.08 + 0.92 * reach * reach, twist * twist)
+    } else {
+        (r.random_range(0.35..1.), r.random_range(0.35..1.))
+    };
+    let translation = Vec3::new(yaw.cos(), 0., yaw.sin()) * travel * distance;
+    let angle = turn.to_radians() * twist * if r.random_bool(0.5) { -1. } else { 1. };
+    if translation == Vec3::ZERO && angle == 0. && pickup.is_none() {
         return;
+    }
+    let mut joint = construction::rigid(kind, o.seed, Vec3::ZERO, Vec3::Y, angle, translation);
+    if let Some((height, interval)) = pickup {
+        joint.lift_m = height;
+        joint.interval = interval;
+    } else if slide {
+        let duration = r.random_range(0.38..0.78);
+        let start = r.random_range(0.0..1. - duration);
+        joint.interval = [start, start + duration];
     }
     joint.contact = if o.support.is_some() {
         Contact::Surface
@@ -89,6 +87,46 @@ pub(super) fn construct(a: &mut Assembly, o: &IndoorObject, version: u32) {
         ..default()
     };
     a.articulated(body, joint);
+}
+
+/// An explicitly requested loose-item pickup uses its own seeded stream.
+fn sample_pickup(o: &IndoorObject, p: &IndoorMotionConfig) -> Option<(f32, [f32; 2])> {
+    use ObjectKind::*;
+    if p.prop_pickup_fraction <= 0.
+        || p.prop_lift_m <= 0.
+        || !matches!(
+            o.kind,
+            Phone
+                | Pencil
+                | Mouse
+                | Notebook
+                | Notepad
+                | CoffeeCup
+                | Mug
+                | DrinkingGlass
+                | WaterBottle
+                | SodaCan
+                | Flatware
+                | TableNapkin
+                | Sponge
+                | Stapler
+                | Headphones
+                | Microphone
+                | Bread
+                | YogaBlock
+                | YogaBolster
+        )
+    {
+        return None;
+    }
+    let mut pick = stream(o.seed, u64::from_le_bytes(*b"PickLift"));
+    if pick.random::<f32>() >= p.prop_pickup_fraction {
+        return None;
+    }
+    let height = p.prop_lift_m * pick.random_range(0.28..=1.);
+    let duration = pick.random_range(0.24..0.65);
+    let start = pick.random_range(0.0..1. - duration);
+    Some((height, [start, start + duration]))
 }
 
 pub(super) struct CartLoads {
@@ -183,6 +221,7 @@ pub(super) fn carry(scene: &IndoorManifest, g: &mut SceneGeometry, cargo: &[Vec<
                 tf.rotation.inverse() * parent_tf.rotation * parent.effective_translation(),
             );
             joint.interval = parent.interval;
+            joint.operation_cycle = parent.operation_cycle;
             joint.accepted = true;
             let body = Assembly {
                 parts: std::mem::take(&mut a.parts),

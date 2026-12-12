@@ -25,24 +25,34 @@ pub(super) fn origin_attempts(scene: &IndoorManifest) -> usize {
     }
 }
 
+#[derive(Default)]
+pub(super) struct RoomProposal {
+    pub independent: bool,
+    pub prefer_primary: bool,
+    pub guide_occupant: bool,
+}
+
 pub(super) fn propose(
     scene: &mut IndoorManifest,
     index: usize,
     rng: &mut rand_chacha::ChaCha8Rng,
     coverage: &Coverage,
     fixed_fov: Option<f32>,
-    independent: bool,
-    prefer_primary: bool,
+    policy: RoomProposal,
 ) -> Option<IndoorCamera> {
     // Mounted views are physically restricted to the primary room. When room
     // cameras may also use neighboring rooms, keep a mixture of primary-room
     // and unrestricted proposals: otherwise useful primary-room wide views can
     // be drowned out by easy but disconnected views in adjacent rooms.
     let primary = scene.camera_settings.primary_room;
-    if !primary && prefer_primary && rng.random_bool(0.5) {
+    if !primary
+        && policy.prefer_primary
+        && (scene.generator_version < 431 || !super::super::sampling::guides_person(scene, index))
+        && rng.random_bool(0.5)
+    {
         scene.camera_settings.primary_room = true;
     }
-    let result = propose_inner(scene, index, rng, coverage, fixed_fov, independent);
+    let result = propose_inner(scene, index, rng, coverage, fixed_fov, policy);
     scene.camera_settings.primary_room = primary;
     result
 }
@@ -53,13 +63,13 @@ fn propose_inner(
     rng: &mut rand_chacha::ChaCha8Rng,
     coverage: &Coverage,
     fixed_fov: Option<f32>,
-    independent: bool,
+    mode: RoomProposal,
 ) -> Option<IndoorCamera> {
     if let Some(policy) = scene
         .camera_settings
         .multiview
         .as_ref()
-        .filter(|_| !independent && rng.random_bool(0.5))
+        .filter(|_| !mode.independent && rng.random_bool(0.5))
     {
         let reference = scene
             .cameras
@@ -97,10 +107,21 @@ fn propose_inner(
                 .camera_settings
                 .prepare_motion(scene.seed, index, &mut camera, rng);
             let require_person = super::super::sampling::requires_person(scene, index);
+            if mode.guide_occupant && require_person {
+                // A peer copied from a connected path initially looks at its
+                // parent's target. Give it an anatomical aim before testing it.
+                super::super::sampling::aim_person(scene, &mut camera, rng);
+                if !coverage
+                    .clearance
+                    .view_clear(scene, camera.start, camera.target)
+                {
+                    return None;
+                }
+            }
             return (scene
                 .camera_settings
                 .accepts_motion(scene.seed, index, &camera)
-                && scene.camera_curve_clear(&camera)
+                && coverage.clearance.curve_clear(scene, &camera)
                 && coverage.suitable(&camera, require_person))
             .then_some(camera);
         }

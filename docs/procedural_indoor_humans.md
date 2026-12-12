@@ -139,10 +139,12 @@ silhouettes remain visibly synthetic.
 
 ## Optional motion
 
-Static people remain the default. The `human_motion` feature enables opt-in ARDY
+Static people remain the default. The procedural engine samples CPU-authored walking, gestures, pickups and occupied exercise or chair activities. The optional `human_motion` Cargo feature also supports ARDY
 text/waypoint generation, batching, cached model loaders and scene-time playback.
 A configurable fraction of people can move while others retain static poses.
-Models are not initialized when motion is unrequested.
+The procedural motion source uses a CPU solver on the fitted body. It samples individual
+starting poses for chair, mat, bike and treadmill users and keeps moving equipment
+synchronized with the person. The ARDY source provides text-conditioned model inference.
 
 Routes are planned after furnishing and clips are checked before admission.
 Unsupported floor-level transitions are blocked; actors that cannot be staged

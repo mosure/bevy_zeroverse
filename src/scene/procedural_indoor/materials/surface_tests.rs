@@ -171,6 +171,7 @@ fn assert_same_material(
     mut b: StandardMaterial,
     all_images: &Assets<Image>,
     images: &Assets<Image>,
+    context: impl std::fmt::Display,
 ) {
     // Compare every PBR field after checking the full image contents and
     // clearing only allocator-specific handles, including packed AO reuse.
@@ -183,7 +184,11 @@ fn assert_same_material(
                 let ai = all_images.get(&ah).unwrap();
                 let bi = images.get(&bh).unwrap();
                 assert_eq!(ai.texture_descriptor, bi.texture_descriptor);
-                assert_eq!(ai.data, bi.data, stringify!($field));
+                assert!(
+                    ai.data == bi.data,
+                    "{context}: {} texels differ",
+                    stringify!($field)
+                );
                 assert_eq!(format!("{:?}", ai.sampler), format!("{:?}", bi.sampler));
                 assert_eq!(ai.asset_usage, bi.asset_usage);
             }
@@ -267,6 +272,7 @@ fn geometry_selection_preserves_all_referenced_pbr_and_human_maps() {
                         .clone(),
                     &all_images,
                     &images,
+                    format_args!("room {seed} {surface:?} {label}"),
                 );
             }
         }
@@ -277,6 +283,7 @@ fn geometry_selection_preserves_all_referenced_pbr_and_human_maps() {
             assert_eq!(used.skin, used.cloth);
             assert_eq!(used.hair, used.cloth);
             assert_eq!(used.coiled_hair, used.hair);
+            assert_eq!(used.curl_groups, used.hair);
         } else {
             for (person, assembly) in scene.humans.iter().zip(&geometry.humans) {
                 for &surface in assembly.parts.keys() {
@@ -285,6 +292,7 @@ fn geometry_selection_preserves_all_referenced_pbr_and_human_maps() {
                         humans::person_material(person, surface, &used, &materials),
                         &all_images,
                         &images,
+                        format_args!("room {seed} actor {} {surface:?}", person.id),
                     );
                 }
             }
@@ -461,6 +469,7 @@ fn replaced_parent_maps_preserve_every_finish_pbr_and_gi_hit() {
                 .clone(),
             &all_images,
             &images,
+            format_args!("{surface:?} finish 1"),
         );
     }
     assert_same_gi_part_rays(
@@ -569,8 +578,55 @@ fn wardrobe_reuses_bounded_structure_maps_with_independent_tint() {
         let skin = person_material(person, HumanSurface::Skin, &indoor, &materials);
         let lip = person_material(person, HumanSurface::Lip, &indoor, &materials);
         assert_eq!(lip.normal_map_texture, skin.normal_map_texture);
-        assert_eq!(lip.uv_transform, skin.uv_transform);
-        assert!(lip.perceptual_roughness < skin.perceptual_roughness);
+        assert!(skin.occlusion_texture.is_some());
+        assert_eq!(
+            skin.occlusion_texture,
+            indoor.portraits.complexions[&scene.humans[0].id].occlusion
+        );
+        let mut legacy = person.clone();
+        legacy
+            .appearance
+            .as_mut()
+            .unwrap()
+            .form
+            .as_mut()
+            .unwrap()
+            .profile = None;
+        assert!(
+            person_material(&legacy, HumanSurface::Skin, &indoor, &materials)
+                .occlusion_texture
+                .is_none()
+        );
+        assert_eq!(skin.uv_transform, bevy::math::Affine2::IDENTITY);
+        assert_eq!(lip.uv_transform, bevy::math::Affine2::IDENTITY);
+        let mouth = &indoor.portraits.mouths[&person.id];
+        assert_eq!(lip.base_color_texture.as_ref(), Some(&mouth.color));
+        assert_eq!(
+            lip.metallic_roughness_texture.as_ref(),
+            Some(&mouth.roughness)
+        );
+        let finish = person.face_pigment().unwrap().finish.unwrap();
+        if finish.film_strength > 0. {
+            assert_eq!(skin.clearcoat_texture, indoor.portraits.skin_film);
+            assert!(skin.clearcoat_texture.is_some());
+            assert_eq!(skin.clearcoat_normal_texture, skin.normal_map_texture);
+            assert_eq!(skin.clearcoat, finish.film_strength);
+            assert_eq!(skin.clearcoat_perceptual_roughness, finish.film_roughness);
+        } else {
+            assert!(skin.clearcoat_texture.is_none());
+        }
+        assert!(lip.clearcoat_texture.is_none());
+        let brow = person_material(person, HumanSurface::Brow, &indoor, &materials);
+        assert_eq!(brow.base_color_texture, skin.base_color_texture);
+        assert_eq!(
+            skin.base_color_texture.as_ref(),
+            indoor
+                .portraits
+                .complexions
+                .get(&person.id)
+                .map(|maps| &maps.color)
+        );
+        assert_eq!(lip.perceptual_roughness, skin.perceptual_roughness);
         let cord = person_material(person, HumanSurface::ShoeDetail, &indoor, &materials);
         assert_eq!(
             cord.normal_map_texture,
@@ -591,7 +647,7 @@ fn wardrobe_reuses_bounded_structure_maps_with_independent_tint() {
         }
         for surface in [HumanSurface::Top, HumanSurface::Trousers] {
             let m = person_material(person, surface, &indoor, &materials);
-            let base = if person.outfit.knitted() && surface == HumanSurface::Top {
+            let base = if person.uses_knit(surface) {
                 materials.get(&indoor.knit).unwrap()
             } else {
                 materials
@@ -620,6 +676,107 @@ fn wardrobe_reuses_bounded_structure_maps_with_independent_tint() {
     }
     assert!(structures.len() <= 7);
     assert_eq!(images.len(), before, "wardrobe allocated per-person maps");
+}
+
+#[test]
+fn garments_keep_opaque_geometry_and_resolvable_maps_for_every_outfit() {
+    use super::super::{
+        humans::{self, HumanOutfit::*, HumanSurface},
+        layout::IndoorLayout,
+        preparation::SceneGeometry,
+    };
+    let mut scene =
+        IndoorManifest::generate_with_humans(44, IndoorLayout::Coworking, 0.65, 0, 1.).unwrap();
+    let template = scene.humans.first().expect("populated office").clone();
+    scene.humans = [Shirt, Knitwear, Blazer, Tee, Polo, Cardigan]
+        .into_iter()
+        .enumerate()
+        .map(|(i, outfit)| {
+            let mut h = template.clone();
+            h.id = i;
+            h.seed = h.seed.wrapping_add(i as u64);
+            h.outfit = outfit;
+            if outfit == Tee {
+                use humans::garments::{LegCut, Legwear, Socks};
+                let garment = &mut h.appearance.as_mut().unwrap().garment;
+                garment.trouser_coverage = -0.34;
+                garment.legwear = Some(Legwear {
+                    cut: LegCut::TrainingShorts,
+                    turnup_m: 0.,
+                    socks: Some(Socks {
+                        shin_fraction: 0.35,
+                        dye: [0.16, 0.27, 0.38],
+                    }),
+                });
+            }
+            h
+        })
+        .collect();
+    let geometry = SceneGeometry {
+        architecture: default(),
+        objects: vec![],
+        humans: scene.humans.iter().map(humans::build_human).collect(),
+    };
+    let selection = geometry.material_selection(&scene);
+    for gpu in [false, true] {
+        let (mut images, mut materials) = (Assets::default(), Assets::default());
+        let bank = IndoorMaterials::build_with_selection(
+            &scene,
+            super::super::IndoorQuality::Auto,
+            &mut images,
+            &mut materials,
+            Some(&selection),
+            gpu,
+        );
+        for (person, body) in scene.humans.iter().zip(&geometry.humans) {
+            for surface in [
+                HumanSurface::Top,
+                HumanSurface::Trousers,
+                HumanSurface::Socks,
+                HumanSurface::Shirt,
+                HumanSurface::Seam,
+            ] {
+                let Some(g) = body.parts.get(&surface) else {
+                    assert!(person.outfit != Tee || surface != HumanSurface::Socks);
+                    assert!(!matches!(
+                        surface,
+                        HumanSurface::Top | HumanSurface::Trousers
+                    ));
+                    continue;
+                };
+                assert!(!g.indices.is_empty());
+                assert!(g.positions.iter().flatten().all(|x| x.is_finite()));
+                let m = humans::person_material(person, surface, &bank, &materials);
+                if person.outfit == Tee
+                    && matches!(surface, HumanSurface::Trousers | HumanSurface::Socks)
+                {
+                    assert_eq!(
+                        m.normal_map_texture,
+                        materials.get(&bank.knit).unwrap().normal_map_texture
+                    );
+                    assert_eq!(m.metallic, 0.);
+                    assert_eq!(m.clearcoat, 0.);
+                    assert_eq!(m.base_color, person.material_color(surface));
+                }
+                assert_eq!(
+                    (m.alpha_mode, m.base_color.alpha(), m.specular_transmission),
+                    (AlphaMode::Opaque, 1., 0.)
+                );
+                for handle in [
+                    m.base_color_texture,
+                    m.normal_map_texture,
+                    m.metallic_roughness_texture,
+                    m.occlusion_texture,
+                ] {
+                    assert!(
+                        images.contains(handle.unwrap().id()),
+                        "{:?} {surface:?}, gpu={gpu}",
+                        person.outfit
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

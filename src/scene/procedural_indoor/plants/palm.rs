@@ -2,6 +2,13 @@
 //! Adjacent sectors share their basal edges; no overlapping/coplanar leaf cards.
 use super::*;
 
+pub(super) mod crown;
+mod frond;
+
+#[cfg(test)]
+mod qualification;
+
+/// Original equal-pitch fan used by archived manifests through generator 442.
 pub(super) fn fan(a: &mut Assembly, base: Vec3, dir: Vec3, radius: f32, span: f32, seed: u64) {
     let mut r = stream(seed, 6454);
     let fingers = r.random_range(9..=13);

@@ -3,20 +3,40 @@
 //! capture jumps do not weaken clearance or require runtime collision work.
 use super::super::{layout::IndoorManifest, preparation::SceneGeometry};
 use super::*;
-mod board;
+mod arc;
+mod hinge;
 mod hull;
+mod people;
+mod planar;
 mod rotor;
+mod supported;
 use hull::TriangleHull;
 
 const ROTATION_STEP_RADIANS: f32 = 0.04;
+const EMPTY_BOUNDS: Bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
 
-#[derive(Clone)]
 struct Triangle {
     p: [Vec3; 3],
+    bounds: Bounds,
+    centroid_sum: Vec3,
+    part: usize,
+}
+impl Triangle {
+    fn new(p: [Vec3; 3], part: usize) -> Self {
+        Self {
+            p,
+            bounds: (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2])),
+            centroid_sum: p[0] + p[1] + p[2],
+            part,
+        }
+    }
+}
+struct CollisionPart {
     owner: Option<usize>,
     joint: Option<usize>,
-    attachment: Option<String>,
+    attachment: Option<Box<str>>,
     floor: bool,
+    exercise_guard: bool,
 }
 struct Node {
     bounds: Bounds,
@@ -28,7 +48,7 @@ struct Node {
 struct RestingContact {
     support: usize,
     height: f32,
-    slides_on_shelf: bool,
+    slides_on_lower_plane: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -61,13 +81,11 @@ impl Sweep {
 }
 struct Tree {
     triangles: Vec<Triangle>,
+    parts: Vec<CollisionPart>,
     nodes: Vec<Node>,
 }
 fn bounds(points: impl Iterator<Item = Vec3>) -> Bounds {
-    points.fold(
-        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-        |(a, b), p| (a.min(p), b.max(p)),
-    )
+    points.fold(EMPTY_BOUNDS, |(a, b), p| (a.min(p), b.max(p)))
 }
 fn union(a: Bounds, b: Bounds) -> Bounds {
     (a.0.min(b.0), a.1.max(b.1))
@@ -97,7 +115,10 @@ impl Tree {
                 .chain(&g.objects)
                 .flat_map(|a| &a.joints)
                 .any(|j| {
-                    !matches!(j.kind, MotionKind::Fan | MotionKind::TeachingBoard)
+                    !j.kind.continuous_rotor()
+                        && j.kind != MotionKind::TeachingBoard
+                        && j.hinged_panel.is_none()
+                        && j.slide_bounds.is_none()
                         && !matches!(j.cloth_motion, Some(ClothMotion::ProjectionScreen { .. }))
                 })
         {
@@ -115,8 +136,11 @@ impl Tree {
         let region = assemblies
             .flat_map(|(tf, a)| {
                 a.joints.iter().filter_map(move |j| {
-                    if j.kind == MotionKind::TeachingBoard {
-                        return board::search_bounds(a, j, tf);
+                    if j.kind == MotionKind::TeachingBoard || j.hinged_panel.is_some() {
+                        return hinge::search_bounds(a, j, tf);
+                    }
+                    if let Some(bounds) = &j.slide_bounds {
+                        return Some(slide_sweep(**bounds, j.translation, tf).world());
                     }
                     let shapes = match j.cloth_motion {
                         Some(ClothMotion::ProjectionScreen { feed, .. }) => {
@@ -131,14 +155,29 @@ impl Tree {
         Self::with_region(scene, g, region)
     }
     fn with_region(scene: &IndoorManifest, g: &SceneGeometry, region: Option<Bounds>) -> Self {
-        let mut triangles = vec![];
-        for (owner, tf, a) in std::iter::once((None, Transform::IDENTITY, &g.architecture)).chain(
+        let assemblies = std::iter::once((None, Transform::IDENTITY, &g.architecture)).chain(
             scene
                 .objects
                 .iter()
                 .zip(&g.objects)
                 .map(|(o, a)| (Some(o.id), o.transform(), a)),
-        ) {
+        );
+        // People can visit the entire room. Count index triples, without
+        // touching vertex data, before allocating the full triangle array.
+        // Local mechanism queries retain only nearby triangles and must
+        // never reserve space for a whole building.
+        let mut triangles = Vec::new();
+        if region.is_none() {
+            let count = std::iter::once(&g.architecture)
+                .chain(g.objects.iter().take(scene.objects.len()))
+                .flat_map(|a| a.parts.values())
+                .map(|part| part.indices.len() / 3)
+                .sum();
+            triangles.reserve_exact(count);
+        }
+        let mut parts = vec![];
+        let mut world_vertices = Vec::new();
+        for (owner, tf, a) in assemblies {
             let region = region.map(|bb| {
                 let inverse = tf.compute_affine().inverse();
                 let (lo, hi) = bounds(corners(bb).into_iter().map(|p| inverse.transform_point3(p)));
@@ -147,84 +186,134 @@ impl Tree {
                 (lo - 0.0001, hi + 0.0001)
             });
             for ((_, label), g) in &a.parts {
-                let joint = tag(label);
-                let attachment = label
-                    .split('#')
-                    .find(|s| s.starts_with("portal") || s.starts_with("contact_"))
-                    .map(str::to_owned);
-                let floor = matches!(
-                    super::super::objects::part_label(label),
-                    "floor" | "floormat"
-                );
-                for tri in g.indices.as_chunks::<3>().0 {
-                    let p = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
-                    if region.is_some_and(|bb| {
-                        !overlaps((p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2])), bb)
-                    }) {
-                        continue;
+                let first = triangles.len();
+                let part = parts.len();
+                let faces = g.indices.as_chunks::<3>().0;
+                if faces.is_empty() {
+                    continue;
+                }
+                if let Some(bb) = region {
+                    for tri in faces {
+                        let p = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
+                        if overlaps((p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2])), bb) {
+                            triangles.push(Triangle::new(p.map(|v| tf.transform_point(v)), part));
+                        }
                     }
-                    triangles.push(Triangle {
-                        p: p.map(|p| tf.transform_point(p)),
+                } else {
+                    // Architecture is already in room coordinates. Borrow
+                    // those points directly and reuse one transformed vertex
+                    // buffer for the remaining, object-local meshes.
+                    let vertices: &[Vec3] = if owner.is_none() {
+                        bytemuck::cast_slice(&g.positions)
+                    } else {
+                        world_vertices.clear();
+                        world_vertices.extend(
+                            g.positions
+                                .iter()
+                                .map(|&v| tf.transform_point(Vec3::from_array(v))),
+                        );
+                        &world_vertices
+                    };
+                    triangles.extend(
+                        faces
+                            .iter()
+                            .map(|tri| Triangle::new(tri.map(|i| vertices[i as usize]), part)),
+                    );
+                }
+                if triangles.len() > first {
+                    parts.push(CollisionPart {
                         owner,
-                        joint,
-                        attachment: attachment.clone(),
-                        floor,
+                        joint: tag(label),
+                        attachment: label
+                            .split('#')
+                            .find(|s| s.starts_with("portal") || s.starts_with("contact_"))
+                            .map(Box::from),
+                        exercise_guard: label.contains("#exercise_guard"),
+                        floor: matches!(
+                            super::super::objects::part_label(label),
+                            "floor" | "floormat"
+                        ),
                     });
                 }
             }
         }
         let mut result = Self {
             triangles,
+            parts,
             nodes: vec![],
         };
         if !result.triangles.is_empty() {
-            result.build(0..result.triangles.len());
+            result.add_node(0..result.triangles.len());
         }
         result
     }
-    fn build(&mut self, range: std::ops::Range<usize>) -> usize {
-        let bb = bounds(self.triangles[range.clone()].iter().flat_map(|t| t.p));
+    fn add_node(&mut self, range: std::ops::Range<usize>) -> usize {
+        let bb = self.triangles[range.clone()]
+            .iter()
+            .map(|t| t.bounds)
+            .fold(EMPTY_BOUNDS, union);
         let id = self.nodes.len();
         self.nodes.push(Node {
             bounds: bb,
-            range: range.clone(),
+            range,
             children: None,
         });
-        if range.len() > 12 {
-            let d = bb.1 - bb.0;
-            let axis = if d.x > d.y && d.x > d.z {
-                0
-            } else if d.y > d.z {
-                1
-            } else {
-                2
-            };
-            let mid = range.start + range.len() / 2;
-            self.triangles[range.clone()].select_nth_unstable_by(mid - range.start, |a, b| {
-                let center = |t: &Triangle| t.p.iter().map(|p| p[axis]).sum::<f32>();
-                center(a).total_cmp(&center(b))
-            });
-            let left = self.build(range.start..mid);
-            let right = self.build(mid..range.end);
-            self.nodes[id].children = Some([left, right]);
-        }
         id
+    }
+
+    // Most mechanisms sweep only a small part of the room. Partition that
+    // part on its first visit and reuse the children for all later actors.
+    fn children(&mut self, id: usize) -> Option<[usize; 2]> {
+        let node = &self.nodes[id];
+        if node.children.is_some() || node.range.len() <= 12 {
+            return node.children;
+        }
+        let range = node.range.clone();
+        let bb = node.bounds;
+        let d = bb.1 - bb.0;
+        let axis = if d.x > d.y && d.x > d.z {
+            0
+        } else if d.y > d.z {
+            1
+        } else {
+            2
+        };
+        let mid = range.start + range.len() / 2;
+        self.triangles[range.clone()].select_nth_unstable_by(mid - range.start, |a, b| {
+            a.centroid_sum[axis].total_cmp(&b.centroid_sum[axis])
+        });
+        let children = [
+            self.add_node(range.start..mid),
+            self.add_node(mid..range.end),
+        ];
+        self.nodes[id].children = Some(children);
+        Some(children)
     }
     #[cfg(test)]
     fn hits(
-        &self,
+        &mut self,
         sweep: Sweep,
         owner: Option<usize>,
         ids: &[usize],
         attachment: Option<&str>,
         floor: Option<f32>,
     ) -> bool {
-        self.hits_context(sweep, owner, ids, attachment, floor, None, &[])
+        self.hits_context(
+            sweep,
+            sweep.world(),
+            owner,
+            ids,
+            attachment,
+            floor,
+            None,
+            &[],
+        )
     }
     #[allow(clippy::too_many_arguments)]
     fn hits_context(
-        &self,
+        &mut self,
         sweep: Sweep,
+        world_bounds: Bounds,
         owner: Option<usize>,
         ids: &[usize],
         attachment: Option<&str>,
@@ -235,7 +324,9 @@ impl Tree {
         if self.nodes.is_empty() {
             return false;
         }
-        let bb = sweep.world();
+        // The BVH stores triangle bounds in world space. Keep grazing triangles
+        // in the narrow phase, including roundoff under the inverse transform.
+        let triangle_query = (world_bounds.0 - 0.0001, world_bounds.1 + 0.0001);
         let local_from_world = sweep.frame.compute_affine().inverse();
         // Median-split BVH depth is bounded by the number of bits in usize.
         // Keep the traversal stack local: fallback searches visit this hot path
@@ -245,35 +336,38 @@ impl Tree {
         while pending > 0 {
             pending -= 1;
             let id = stack[pending];
-            let node = &self.nodes[id];
-            if !overlaps(bb, node.bounds) {
+            if !overlaps(world_bounds, self.nodes[id].bounds) {
                 continue;
             }
-            if let Some(children) = node.children {
+            if let Some(children) = self.children(id) {
                 stack[pending..pending + 2].copy_from_slice(&children);
                 pending += 2;
                 continue;
             }
-            for t in &self.triangles[node.range.clone()] {
-                if t.owner.is_some_and(|o| carried.contains(&o))
+            for t in &self.triangles[self.nodes[id].range.clone()] {
+                if !overlaps(triangle_query, t.bounds) {
+                    continue;
+                }
+                let part = &self.parts[t.part];
+                if (!part.exercise_guard && part.owner.is_some_and(|o| carried.contains(&o)))
                     || support.is_some_and(|contact| {
                         // Slats have exposed edges under an object. A horizontal
                         // slide can touch their bevels without crossing them.
                         // Tray lips, posts and the tabletop still obstruct it.
-                        t.owner == Some(contact.support)
+                        part.owner == Some(contact.support)
                             && t.p.iter().all(|p| {
                                 (p.y - contact.height).abs() < 0.0002
-                                    || (contact.slides_on_shelf && p.y <= contact.height)
+                                    || (contact.slides_on_lower_plane && p.y <= contact.height)
                             })
                     })
-                    || (t.owner == owner && t.joint.is_some_and(|j| ids.contains(&j)))
+                    || (part.owner == owner && part.joint.is_some_and(|j| ids.contains(&j)))
                     || (floor.is_some_and(|height| {
-                        t.floor && t.p.iter().all(|p| (p.y - height).abs() < 0.002)
+                        part.floor && t.p.iter().all(|p| (p.y - height).abs() < 0.002)
                     }))
-                    || (owner == t.owner
-                        && t.joint.is_none()
+                    || (owner == part.owner
+                        && part.joint.is_none()
                         && attachment.is_some()
-                        && t.attachment.as_deref() == attachment)
+                        && part.attachment.as_deref() == attachment)
                 {
                     continue;
                 }
@@ -346,12 +440,46 @@ fn screen_sweeps(
         .collect()
 }
 
+fn slide_sweep((lo, hi): Bounds, delta: Vec3, frame: Transform) -> Sweep {
+    Sweep {
+        local: (
+            lo + delta.min(Vec3::ZERO) - 0.0001,
+            hi + delta.max(Vec3::ZERO) + 0.0001,
+        ),
+        frame,
+        shape: SweepShape::Box,
+    }
+}
+
+fn admission_sweeps(a: &Assembly, joint: &Joint, tf: Transform, version: u32) -> Vec<Sweep> {
+    if version >= MOBILE_FURNITURE_VERSION
+        && (matches!(joint.kind, MotionKind::Chair | MotionKind::Cart)
+            || (joint.kind == MotionKind::Prop && joint.contact != Contact::Free))
+        && joint.axis == Vec3::Y
+        && joint.effective_lift() == 0.
+        && joint.morph.is_empty()
+    {
+        return planar::sweeps(a, joint, tf);
+    }
+    sweeps(a, joint, tf)
+}
+
 fn sweeps(a: &Assembly, joint: &Joint, tf: Transform) -> Vec<Sweep> {
+    if let Some(bounds) = &joint.slide_bounds {
+        return vec![slide_sweep(**bounds, joint.effective_translation(), tf)];
+    }
+    if let Some(leaf) = &joint.hinged_panel {
+        let mut sweeps = hinge::panel_sweeps(leaf.bounds, joint, tf);
+        if let Some(handle) = leaf.handle {
+            sweeps.extend(hinge::panel_sweeps(handle, joint, tf));
+        }
+        return sweeps;
+    }
     if let Some(ClothMotion::ProjectionScreen { feed, .. }) = joint.cloth_motion {
         return screen_sweeps(a, joint, tf, feed, joint.adjustment.morph);
     }
     let mut result = vec![];
-    if joint.kind == MotionKind::Fan {
+    if joint.kind.continuous_rotor() {
         if joint.axis != Vec3::Y {
             return rotor::sweep(a, joint, tf).into_iter().collect();
         }
@@ -383,6 +511,10 @@ fn sweeps(a: &Assembly, joint: &Joint, tf: Transform) -> Vec<Sweep> {
         }];
     }
     let local_from_assembly = joint.frame.compute_affine().inverse();
+    let mut arc = None;
+    let lift = joint.effective_lift();
+    let angle = joint.effective_angle();
+    let translation = joint.effective_translation();
     for key in &joint.parts {
         // Both projections of a pleat facet are monotone in the opening's
         // frame. Its endpoint bounds contain even a partially admitted draw.
@@ -442,20 +574,13 @@ fn sweeps(a: &Assembly, joint: &Joint, tf: Transform) -> Vec<Sweep> {
                     shape: SweepShape::Box,
                 });
             } else {
-                let lift = joint.effective_lift();
-                if joint.effective_translation() == Vec3::ZERO
-                    && joint.effective_angle() == 0.
-                    && lift == 0.
-                {
+                if translation == Vec3::ZERO && angle == 0. && lift == 0. {
                     continue;
                 }
                 let b = bounds(indices.iter().map(|&i| {
                     local_from_assembly.transform_point3(Vec3::from_array(g.positions[i as usize]))
                 }));
-                if lift > 0.
-                    && joint.effective_angle() == 0.
-                    && joint.effective_translation() == Vec3::ZERO
-                {
+                if lift > 0. && angle == 0. && translation == Vec3::ZERO {
                     // A vertical pickup retraces the same segment. Its entire swept box
                     // is the rest box extruded to the apex, independent of easing.
                     let delta = local_from_assembly.transform_vector3(Vec3::Y * lift);
@@ -469,63 +594,15 @@ fn sweeps(a: &Assembly, joint: &Joint, tf: Transform) -> Vec<Sweep> {
                     });
                     continue;
                 }
-                let radius = corners(b)
-                    .iter()
-                    .map(|&p| joint.frame.transform_point(p).distance(joint.pivot))
-                    .fold(0., f32::max);
-                let steps = (joint.effective_angle().abs() / ROTATION_STEP_RADIANS)
-                    .ceil()
-                    .clamp(if lift > 0. { 6. } else { 1. }, 96.)
-                    as usize;
-                let step = 1. / steps as f32;
-                let pad = Vec3::splat(
-                    radius * (1. - (joint.effective_angle().abs() * step * 0.5).cos()) + 0.0001,
+                let triangle = (block == 3).then(|| {
+                    std::array::from_fn(|k| Vec3::from_array(g.positions[indices[k] as usize]))
+                });
+                arc.get_or_insert_with(|| arc::Arc::new(tf, joint)).append(
+                    &mut result,
+                    joint,
+                    b,
+                    triangle,
                 );
-                for i in 0..steps {
-                    let frame = tf
-                        .mul_transform(joint.transform((i as f32 + 0.5) * step))
-                        .mul_transform(joint.frame);
-                    let inverse = frame.compute_affine().inverse();
-                    // Maximum rise of 4 h t(1-t) above its endpoint chord on
-                    // this subinterval, expressed in the local sweep frame.
-                    let rise = if lift > 0. {
-                        inverse.transform_vector3(tf.rotation * Vec3::Y * (lift * step * step))
-                    } else {
-                        Vec3::ZERO
-                    };
-                    let local = bounds(
-                        [i as f32 * step, (i + 1) as f32 * step]
-                            .into_iter()
-                            .flat_map(|t| {
-                                let pose = tf
-                                    .mul_transform(joint.transform(t))
-                                    .mul_transform(joint.frame);
-                                corners(b)
-                                    .map(|p| inverse.transform_point3(pose.transform_point(p)))
-                            }),
-                    );
-                    result.push(Sweep {
-                        local: (
-                            local.0 - pad + rise.min(Vec3::ZERO),
-                            local.1 + pad + rise.max(Vec3::ZERO),
-                        ),
-                        frame,
-                        shape: if block == 3 {
-                            SweepShape::Hull(TriangleHull {
-                                points: std::array::from_fn(|k| {
-                                    let amount = (i + k / 3) as f32 * step;
-                                    let pose = tf.mul_transform(joint.transform(amount));
-                                    inverse.transform_point3(pose.transform_point(
-                                        Vec3::from_array(g.positions[indices[k % 3] as usize]),
-                                    ))
-                                }),
-                                error: pad.x + lift * step * step,
-                            })
-                        } else {
-                            SweepShape::Box
-                        },
-                    });
-                }
             }
         }
     }
@@ -549,7 +626,7 @@ fn camera_reservations(scene: &IndoorManifest) -> Vec<Bounds> {
         let clearance = super::super::layout::CAMERA_CLEARANCE.max(
             super::super::cameras::intrinsics::near_clearance(
                 c.fov_degrees,
-                scene.camera_aspect_ratio,
+                c.aspect(scene.camera_aspect_ratio),
                 c.principal_point_offset
                     .unwrap_or(scene.camera_settings.principal_point_jitter),
             ),
@@ -605,18 +682,80 @@ fn support_clear(
 }
 
 pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) {
+    prepare_fitted(scene, geometry, true);
+}
+
+pub(crate) fn prepare_world(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) {
+    prepare_fitted(scene, geometry, false);
+}
+
+fn prepare_fitted(
+    scene: &mut IndoorManifest,
+    geometry: &mut SceneGeometry,
+    honor_existing_rig: bool,
+) {
+    let activities = !scene.supported_activities.is_empty()
+        || scene
+            .fast_human_motion
+            .as_ref()
+            .is_some_and(|m| !m.actors.is_empty());
+    let mechanisms = scene.indoor_motion.is_some()
+        && (!geometry.architecture.joints.is_empty()
+            || geometry.objects.iter().any(|a| !a.joints.is_empty()));
+    let (camera_bounds, mut people) = if activities || mechanisms {
+        (
+            if honor_existing_rig {
+                camera_reservations(scene)
+            } else {
+                Vec::new()
+            },
+            scene.humans.iter().map(|p| p.bounds()).collect::<Vec<_>>(),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let mut activity_tree = activities.then(|| Tree::new(scene, geometry));
+    let (riders, walkers) = activity_tree
+        .as_mut()
+        .map_or_else(Default::default, |tree| {
+            // Rechecking a fitted room can reject a previously admitted actor.
+            // Only the clips admitted in this pass belong to the geometry.
+            for body in &mut geometry.humans {
+                body.fast_clip = None;
+            }
+            let riders = supported::admit(scene, geometry, tree, &camera_bounds, &mut people);
+            let walkers = people::admit(scene, geometry, tree, &camera_bounds, &mut people);
+            (riders, walkers)
+        });
     let Some(report) = &scene.indoor_motion else {
         return;
     };
     let limit = report.policy.max_mechanisms;
-    let return_fraction = report.policy.operation_return_fraction;
+    let expanded = scene.generator_version >= REPOSITION_RETURN_VERSION;
+    let expanded_cycles = expanded
+        && (report.policy.reposition_return_fraction > 0.
+            || report.policy.covering_return_fraction > 0.);
+    let cycles_enabled = scene.generator_version >= OPERATION_CYCLE_VERSION
+        && (report.policy.operation_return_fraction > 0. || expanded_cycles);
     let independent_cargo = scene.generator_version >= ROTOR_CARGO_VERSION;
     let appearance = AppearanceTimeline::sample(scene, geometry, &report.policy);
-    scene.indoor_motion.as_mut().unwrap().appearance = appearance;
-    if geometry.architecture.joints.is_empty()
-        && geometry.objects.iter().all(|a| a.joints.is_empty())
+    let report = scene.indoor_motion.as_mut().unwrap();
+    if appearance.lights.iter().any(|l| {
+        let c = l.curve;
+        c.interval[0] == c.interval[1] || c.restore_interval.is_some()
+    }) {
+        report.version = 12;
+    }
+    if appearance
+        .screens
+        .iter()
+        .any(|screen| screen.followup.is_some())
     {
-        scene.indoor_motion.as_mut().unwrap().mechanisms.clear();
+        report.version = 15;
+    }
+    report.appearance = appearance;
+    if !mechanisms {
+        report.mechanisms.clear();
         return;
     }
     let cargo = mobility::cargo(scene, geometry);
@@ -645,9 +784,15 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
             a
         })
         .collect();
-    let tree = Tree::for_admission(scene, geometry);
-    let people: Vec<_> = scene.humans.iter().map(|p| p.bounds()).collect();
-    let camera_bounds = camera_reservations(scene);
+    // The union is a broad phase. A furnishing, its rider and any cargo
+    // must miss the person's rest pose and every section of the fitted path,
+    // even when the movement clocks differ. Reuse admission's path indices.
+    let walker_takes = scene
+        .fast_human_motion
+        .as_ref()
+        .filter(|_| scene.generator_version >= 459 && !walkers.is_empty())
+        .map(|m| m.actors.as_slice());
+    let mut tree = activity_tree.unwrap_or_else(|| Tree::for_admission(scene, geometry));
     let mut reports = vec![];
     let mut reserved: Vec<(Bounds, Vec<Bounds>)> = vec![];
     let mut accepted = 0;
@@ -659,6 +804,14 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
             .enumerate()
             .map(|(i, a)| (Some(i), a)),
     ) {
+        if owner.is_some_and(|id| {
+            scene
+                .fast_human_motion
+                .as_ref()
+                .is_some_and(|m| m.lifts(id))
+        }) {
+            continue;
+        }
         if !independent_cargo && owner.and_then(|id| cargo.cart_for[id]).is_some() {
             continue;
         }
@@ -698,6 +851,7 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
             index,
         )
     });
+    let policy = &scene.indoor_motion.as_ref().unwrap().policy;
     for (_, owner, index, count) in order {
         if owner.and_then(|id| cargo.cart_for[id]).is_some_and(|cart| {
             geometry.objects[cart]
@@ -730,11 +884,17 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
                             .any(|target| target == id || children.contains(&target))
                 })
             });
+        let rider = owner.and_then(|id| {
+            riders
+                .iter()
+                .find(|r| r.chair == id && j.kind == MotionKind::Chair)
+        });
         let occupied = owner.is_some_and(|id| {
-            scene.humans.iter().any(|h| h.chair == Some(id))
-                || (grounded
-                    && j.kind != MotionKind::Cart
-                    && scene.objects.iter().any(|o| o.support == Some(id)))
+            scene.humans.iter().any(|h| {
+                h.chair == Some(id) && rider.is_none_or(|r| scene.humans[r.index].id != h.id)
+            }) || (grounded
+                && j.kind != MotionKind::Cart
+                && scene.objects.iter().any(|o| o.support == Some(id)))
         });
         let mut reason = if accepted >= limit {
             Some("mechanism_limit")
@@ -756,15 +916,28 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
                     Some(RestingContact {
                         support: o.support?,
                         height: tf.translation.y,
-                        slides_on_shelf: j.translation.y == 0.
+                        slides_on_lower_plane: j.translation.y == 0.
                             && j.axis.xz() == Vec2::ZERO
-                            && scene.support_plane(o)
-                                == Some(super::super::layout::SupportPlane::LowerShelf),
+                            && matches!(
+                                scene.support_plane(o),
+                                Some(
+                                    super::super::layout::SupportPlane::LowerShelf
+                                        | super::super::layout::SupportPlane::Vise
+                                        | super::super::layout::SupportPlane::Worktop
+                                )
+                            ),
                     })
                 });
             let choices =
                 proposals::candidates(&a.joints[index..index + count], scene.generator_version);
             for (adjustment, name) in choices {
+                if rider.is_some_and(|r| !r.can_swivel)
+                    && adjustment.rotation != 0.
+                    && a.joints[index].angle != 0.
+                {
+                    reason = Some("rider_base_clearance");
+                    continue;
+                }
                 attempts += 1;
                 for &id in &ids {
                     a.joints[id].adjustment = adjustment;
@@ -772,12 +945,25 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
                 let joint = &a.joints[index];
                 let mut shapes: Vec<_> = ids
                     .iter()
-                    .flat_map(|&i| sweeps(a, &a.joints[i], tf))
+                    .flat_map(|&i| admission_sweeps(a, &a.joints[i], tf, scene.generator_version))
                     .collect();
                 if let Some(id) = owner.filter(|_| !children.is_empty()) {
                     let mut proxy = joint.clone();
                     proxy.parts = cargo_geometry[id].parts.keys().cloned().collect();
-                    shapes.extend(sweeps(&cargo_geometry[id], &proxy, tf));
+                    shapes.extend(admission_sweeps(
+                        &cargo_geometry[id],
+                        &proxy,
+                        tf,
+                        scene.generator_version,
+                    ));
+                }
+                let seat_shapes = shapes.len();
+                if let Some(r) = rider {
+                    shapes.extend(planar::bounded_boxes(
+                        joint,
+                        tf,
+                        std::iter::once(r.chair_local),
+                    ));
                 }
                 let swept: Vec<_> = shapes.iter().map(|s| s.world()).collect();
                 reason = if swept.is_empty() {
@@ -789,10 +975,15 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
                         .any(|(k, g)| !validate_morph_to(&a.parts[k], g, adjustment.morph))
                 }) {
                     Some("deformation_topology")
-                } else if swept
-                    .iter()
-                    .any(|&b| people.iter().any(|&p| overlaps(b, p)))
-                {
+                } else if swept.iter().any(|&b| {
+                    people.iter().enumerate().any(|(i, &p)| {
+                        rider.is_none_or(|r| r.index != i)
+                            && overlaps(b, p)
+                            && walker_takes.is_none_or(|takes| {
+                                !people::clear_of_walker(&walkers, takes, i, b, None)
+                            })
+                    })
+                }) {
                     Some("static_person")
                 } else if swept
                     .iter()
@@ -805,18 +996,25 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
                     })
                 }) {
                     Some("other_motion")
-                } else if shapes.iter().any(|&shape| {
-                    tree.hits_context(
-                        shape,
-                        owner,
-                        &ids,
-                        joint.attachment.as_deref(),
-                        (joint.kind == MotionKind::Chair || joint.contact == Contact::Floor)
-                            .then_some(tf.translation.y),
-                        resting,
-                        children,
-                    )
-                }) {
+                } else if shapes.iter().zip(&swept).enumerate().any(
+                    |(n, (&shape, &world_bounds))| {
+                        tree.hits_context(
+                            shape,
+                            world_bounds,
+                            owner,
+                            &ids,
+                            joint.attachment.as_deref(),
+                            (joint.kind == MotionKind::Chair || joint.contact == Contact::Floor)
+                                .then_some(tf.translation.y),
+                            resting,
+                            if n >= seat_shapes {
+                                owner.as_slice()
+                            } else {
+                                children
+                            },
+                        )
+                    },
+                ) {
                     Some("static_geometry")
                 } else if (joint.kind == MotionKind::Chair || joint.contact == Contact::Floor)
                     && swept
@@ -852,11 +1050,8 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
                 compact.clone(),
             ));
         }
-        let cycle = if reason.is_none()
-            && scene.generator_version >= OPERATION_CYCLE_VERSION
-            && return_fraction > 0.
-        {
-            OperationCycle::sample(&a.joints[index], return_fraction)
+        let cycle = if reason.is_none() && cycles_enabled {
+            OperationCycle::sample(&a.joints[index], policy, scene.generator_version)
         } else {
             None
         };
@@ -866,7 +1061,15 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
         }
         let j = &a.joints[index];
         reports.push(MechanismReport {
+            rider_id: rider
+                .filter(|_| reason.is_none())
+                .map(|r| scene.humans[r.index].id),
             operation_cycle: cycle,
+            locker_compartment: j.hinged_panel.as_ref().and_then(|p| p.source.locker()),
+            laundry_pocket: j
+                .washer_pocket
+                .or_else(|| j.hinged_panel.as_ref().and_then(|p| p.source.laundry())),
+            window_sash: j.hinged_panel.as_ref().and_then(|p| p.source.window()),
             object_id: owner,
             carried_object_ids: if reason.is_none() || !independent_cargo {
                 children.to_vec()
@@ -900,7 +1103,7 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
             kind: j.kind,
             interval: if let Some(cycle) = cycle {
                 [cycle.starts_at, cycle.returns_at]
-            } else if j.kind == MotionKind::Fan {
+            } else if j.kind.continuous_rotor() {
                 [0., 1.]
             } else {
                 j.interval
@@ -947,7 +1150,19 @@ pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) 
     }
     mobility::carry(scene, geometry, &cargo.children);
     reports.sort_by_key(|r| (r.object_id, r.joint));
-    scene.indoor_motion.as_mut().unwrap().mechanisms = reports;
+    let report = scene.indoor_motion.as_mut().unwrap();
+    if reports.iter().any(|m| m.kind == MotionKind::WasherSpin) {
+        report.version = report.version.max(11);
+    } else if reports.iter().any(|m| m.laundry_pocket.is_some()) {
+        report.version = report.version.max(10);
+    }
+    if activities {
+        report.version = report.version.max(13);
+    }
+    if expanded_cycles {
+        report.version = report.version.max(14);
+    }
+    report.mechanisms = reports;
 }
 
 /// A linear vertex morph gives a quadratic area vector. Its projection onto

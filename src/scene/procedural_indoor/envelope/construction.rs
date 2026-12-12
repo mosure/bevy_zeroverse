@@ -371,15 +371,10 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
         motion_policy: scene.indoor_motion.as_ref().map(|m| m.policy.clone()),
         ..default()
     };
-    floors::build(
-        &mut a,
-        e,
-        size,
-        scene.program.as_ref().and_then(|p| p.volleyball),
-    );
+    floors::build(&mut a, e, scene);
     yield_if_due().await;
     let mut guard_posts = Vec::new();
-    for (start, end) in e.tier_guards() {
+    for (start, end) in e.tier_guard_spans() {
         if let Some(g) = &e.tier_guard {
             guardrail::build(
                 &mut a,
@@ -442,10 +437,16 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
     });
     for entry in &e.walls {
         yield_if_due().await;
-        let holes = entry
-            .facade
-            .as_ref()
-            .map_or(&[][..], |f| f.openings.as_slice());
+        let open_cuts;
+        let holes = if let Some(frontage) = &entry.open_frontage {
+            open_cuts = frontage.wall_cuts();
+            open_cuts.as_slice()
+        } else {
+            entry
+                .facade
+                .as_ref()
+                .map_or(&[][..], |f| f.openings.as_slice())
+        };
         wall(
             &mut a,
             scene,
@@ -462,7 +463,12 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
         );
         cornice(&mut a, scene, entry.edge, holes);
         if let Some(f) = &entry.facade {
-            architecture::facade::glazing_at(&mut a, e.wall_transform(entry.edge), f);
+            architecture::facade::glazing_at_version(
+                &mut a,
+                e.wall_transform(entry.edge),
+                f,
+                scene.generator_version,
+            );
         }
     }
     yield_if_due().await;
@@ -507,6 +513,10 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
         // Set UVs before Bevy generates tangents so normal/roughness/color
         // all follow the actual installation, including across slab cuts.
         super::super::materials::flooring::laying::apply(a.part(Surface::Floor, "floor"), frame);
+    }
+    if let Some(refit) = scene.program.as_ref().and_then(|p| p.floor_refit) {
+        use super::super::materials::flooring::{laying, refit::FloorRefit};
+        laying::apply(a.part(refit.surface, FloorRefit::LABEL), refit.mapping());
     }
     let mut exterior = Assembly::default();
     yield_if_due().await;

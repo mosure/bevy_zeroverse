@@ -1,4 +1,5 @@
 //! Exterior walls share one aperture program for meshes, attachments and audits.
+mod abutments;
 mod geometry;
 mod joinery;
 pub use joinery::WindowJoinery;
@@ -6,6 +7,8 @@ mod legacy;
 mod pane;
 pub(crate) use pane::visible_pane_area;
 pub mod reveal;
+mod sampling;
+pub(crate) use sampling::WindowFrontage;
 mod sash;
 pub use sash::{PaneInstallation, SashHinge, SashStock};
 #[cfg(test)]
@@ -22,7 +25,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 pub(super) use geometry::shell;
-pub(crate) use geometry::{backdrop, solid_cells};
+pub(crate) use geometry::{backdrop, glazing_at_version, solid_cells};
 pub use geometry::{clipped_wall_box, glazing_at, solid_rectangles};
 
 /// The +Z wall adjoins the furnished neighboring room and remains internal.
@@ -121,6 +124,25 @@ pub struct Facade {
 }
 
 impl Facade {
+    /// Convert each horizontal bay to one high daylight opening. Replace stacked
+    /// bands before moving the sill so formerly separate apertures cannot intersect.
+    pub(crate) fn fit_clerestory(&mut self, sill: f32, wall_height: f32) {
+        let head = wall_height - 0.075;
+        if head - sill < 0.40 {
+            self.openings.clear();
+            return;
+        }
+        self.openings
+            .dedup_by(|a, b| a.min.x == b.min.x && a.max.x == b.max.x);
+        for o in &mut self.openings {
+            let source_sill = o.min.y / wall_height;
+            o.min.y = sill + (head - sill - 0.40).min(0.26) * source_sill.clamp(0., 1.);
+            o.max.y = o.max.y.clamp(o.min.y + 0.38, head);
+            o.transom = 0.;
+            o.transoms.clear();
+        }
+    }
+
     pub fn wall_thickness_m(&self) -> f32 {
         self.joinery
             .as_ref()
@@ -143,157 +165,6 @@ pub struct ExteriorProgram {
     pub facades: Vec<Facade>,
 }
 impl ExteriorProgram {
-    pub fn sample(seed: u64, size: Vec3, column_width: f32) -> Self {
-        Self::sample_for_wall(seed, size, column_width, reveal::wall_thickness(seed))
-    }
-
-    pub(crate) fn sample_for_wall(
-        seed: u64,
-        size: Vec3,
-        column_width: f32,
-        wall_thickness: f32,
-    ) -> Self {
-        let mut rng = stream(seed, 3090);
-        let exposure_probability = rng.random_range(0.35..0.85);
-        let mut sides: Vec<_> = FacadeSide::ALL
-            .into_iter()
-            .filter(|_| rng.random_bool(exposure_probability))
-            .collect();
-        if sides.is_empty() {
-            sides.push(FacadeSide::ALL[rng.random_range(0..3)]);
-        }
-        let mut facades: Vec<Facade> = sides
-            .into_iter()
-            .map(|side| {
-                let mut r = stream(seed, 3091 + side as u64);
-                let span = side.span(size);
-                let edge = column_width + r.random_range(0.04..0.24);
-                let usable = span - 2. * edge;
-                let count = (usable / r.random_range(1.1..5.8)).round().clamp(1., 8.) as usize;
-                let gap = (usable / count as f32 * r.random_range(0.035..0.38)).clamp(0.08, 0.9);
-                let weights: Vec<f32> = (0..count).map(|_| r.random_range(0.72..1.30)).collect();
-                let scale = (usable - gap * (count - 1) as f32) / weights.iter().sum::<f32>();
-                // Continuous skew gives both low sills/full-height glazing and high
-                // punched/clerestory openings, without choosing one of a few sizes.
-                let bottom = 0.018 + size.y * 0.60 * r.random_range(0.0_f32..1.0).powf(3.2);
-                let top = (size.y - 0.035 - size.y * 0.22 * r.random_range(0.0_f32..1.0).powf(3.0))
-                    .max(bottom + 0.50);
-                let mut bands = vec![(bottom, top)];
-                if top - bottom > 1.7 && r.random_bool(0.22) {
-                    let spandrel = r.random_range(0.12..0.34);
-                    let split = (bottom + (top - bottom) * r.random_range(0.54..0.72))
-                        .clamp(bottom + 0.45 + spandrel * 0.5, top - 0.45 - spandrel * 0.5);
-                    bands = vec![
-                        (bottom, split - spandrel * 0.5),
-                        (split + spandrel * 0.5, top),
-                    ];
-                }
-                let frame_width = r.random_range(0.028..0.075);
-                let mullion_pitch = r.random_range(0.65..2.6);
-                let mut openings = Vec::new();
-                let mut u = -span * 0.5 + edge;
-                for weight in weights {
-                    let width = weight * scale;
-                    for &(bottom, top) in &bands {
-                        openings.push(WindowOpening {
-                            glazing: None,
-                            min: Vec2::new(u, bottom),
-                            max: Vec2::new(u + width, top),
-                            columns: (width / mullion_pitch).ceil().clamp(1., 6.) as u32,
-                            transom: if top - bottom > 1.25 && r.random_bool(0.52) {
-                                r.random_range(0.27..0.78)
-                            } else {
-                                0.
-                            },
-                            operable: r.random_bool(0.35),
-                            transoms: Vec::new(),
-                        });
-                    }
-                    u += width + gap;
-                }
-                Facade {
-                    joinery: None,
-                    side,
-                    openings,
-                    frame: [Surface::Metal, Surface::WoodEdge, Surface::Plastic]
-                        [r.random_range(0..3)],
-                    frame_width,
-                    frame_depth: r.random_range(0.065..0.12),
-                    recess: r.random_range(0.04..0.12),
-                    sill_projection: r.random_range(0.05..0.18),
-                    treatment: None,
-                    shade: [
-                        Shade::None,
-                        Shade::None,
-                        Shade::None,
-                        Shade::Venetian,
-                        Shade::Roller,
-                    ][r.random_range(0..5)],
-                    shade_coverage: r.random_range(0.0..0.95),
-                    shade_tilt: r.random_range(-1.0..0.8),
-                }
-            })
-            .collect();
-        for facade in &mut facades {
-            let identity = seed.wrapping_add(facade.side as u64 * 13007);
-            facade.joinery = Some(WindowJoinery::sample(identity));
-            let (reveal, recess) = reveal::RevealProgram::sample(
-                identity,
-                wall_thickness,
-                facade.frame_depth,
-                facade.frame_width,
-            );
-            facade.recess = recess;
-            facade.joinery.as_mut().unwrap().reveal = Some(reveal);
-            let mut articulation = stream(identity, 3162);
-            let relief = if articulation.random_bool(0.45) {
-                articulation.random_range(0.04..0.38)
-            } else {
-                0.
-            };
-            let phase = articulation.random_range(-1.0..1.0_f32);
-            let (shade, program) = treatments::ShadeProgram::sample(identity);
-            if program.vertical.is_some() {
-                facade.shade_tilt = treatments::VerticalStock::sample_tilt(identity);
-            }
-            facade.shade = shade;
-            facade.treatment = Some(program);
-            for (index, opening) in facade.openings.iter_mut().enumerate() {
-                // An installation can share a datum, alternate punched lights,
-                // or progress vertically along the wall. Only shrink apertures:
-                // existing pier/spandrel thickness and roof clearances survive.
-                let width = facade.side.span(size);
-                let x = (opening.min.x + opening.max.x) / width;
-                let available = ((opening.max.y - opening.min.y) - 0.6).max(0.);
-                let shift = relief * available.min(1.4);
-                opening.min.y += shift * (0.5 + 0.5 * (x * 2.5 + phase).sin());
-                opening.max.y -= shift * (0.5 + 0.5 * (x * 1.7 - phase).sin());
-                let clear_height = opening.max.y - opening.min.y - 2. * facade.frame_width;
-                if clear_height > 1.2 && articulation.random_bool(0.32) {
-                    let count = if clear_height > 2.1 && articulation.random_bool(0.4) {
-                        3
-                    } else {
-                        2
-                    };
-                    opening.transom = 0.;
-                    opening.transoms = (1..=count)
-                        .map(|i| {
-                            (i as f32 + articulation.random_range(-0.16..0.16)) / (count + 1) as f32
-                        })
-                        .collect();
-                }
-                opening.glazing = Some(super::super::materials::glazing::GlazingProgram::sample(
-                    seed.wrapping_add(facade.side as u64 * 13007),
-                    index,
-                    opening.operable,
-                ));
-            }
-        }
-        Self {
-            exposure_probability: exposure_probability as f32,
-            facades,
-        }
-    }
     pub fn facade(&self, side: FacadeSide) -> Option<&Facade> {
         self.facades.iter().find(|f| f.side == side)
     }
@@ -411,9 +282,9 @@ impl Facade {
 pub fn overlaps_opening(scene: &IndoorManifest, lo: Vec3, hi: Vec3, margin: f32) -> bool {
     if let Some(envelope) = &scene.envelope {
         return envelope.walls.iter().any(|wall| {
-            let Some(f) = &wall.facade else {
+            if wall.open_frontage.is_none() && wall.facade.is_none() {
                 return false;
-            };
+            }
             let tf = envelope.wall_transform(wall.edge);
             let mut min = Vec3::splat(f32::INFINITY);
             let mut max = Vec3::splat(f32::NEG_INFINITY);
@@ -426,15 +297,23 @@ pub fn overlaps_opening(scene: &IndoorManifest, lo: Vec3, hi: Vec3, margin: f32)
                     }
                 }
             }
-            min.z < 0.30
-                && max.z > -0.24
-                && f.openings.iter().any(|o| {
-                    let (sill, horn) = sill_clearance(f, o);
-                    min.x < o.max.x + margin + horn
-                        && max.x > o.min.x - margin - horn
-                        && min.y < o.max.y + margin
-                        && max.y > o.min.y - margin - sill
-                })
+            if min.z >= 0.30 || max.z <= -0.24 {
+                return false;
+            }
+            let overlaps = |lo: Vec2, hi: Vec2, (sill, horn): (f32, f32)| {
+                min.x < hi.x + margin + horn
+                    && max.x > lo.x - margin - horn
+                    && min.y < hi.y + margin
+                    && max.y > lo.y - margin - sill
+            };
+            wall.facade.as_ref().is_some_and(|f| {
+                f.openings
+                    .iter()
+                    .any(|o| overlaps(o.min, o.max, sill_clearance(f, o)))
+            }) || wall
+                .open_frontage
+                .as_ref()
+                .is_some_and(|f| f.bounds().any(|(lo, hi)| overlaps(lo, hi, (0., 0.))))
         });
     }
     let Some(exterior) = &scene.exterior else {

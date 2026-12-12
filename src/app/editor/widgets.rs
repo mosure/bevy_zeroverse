@@ -127,9 +127,6 @@ pub fn control(world: &mut World, parent: Entity, field: Field, state: &EditorSt
             if value == true {
                 world.entity_mut(entity).insert(Checked);
             }
-            if field.path == "@motion" && !cfg!(feature = "human_motion") {
-                world.entity_mut(entity).insert(InteractionDisabled);
-            }
         }
         Kind::Choice(options) => {
             let caption = options

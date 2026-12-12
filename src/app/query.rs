@@ -1,7 +1,7 @@
 //! Shared native/browser URL codec. Dotted policy fields, sparse defaults,
 //! deterministic ordering, and backwards-compatible whole-policy JSON links.
 use super::*;
-use crate::scene::procedural_indoor::{appearance::AppearanceSettings, cameras::CameraSettings};
+use crate::scene::procedural_indoor::cameras::CameraSettings;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -37,6 +37,7 @@ fn optional(path: &str) -> Option<Value> {
         "indoor_camera.multiview" => json!(cameras::multiview::MultiViewSettings::default()),
         "indoor_camera.handheld" => json!(cameras::handheld::HandheldSettings::default()),
         "indoor_camera.overlap_mixture" => json!(cameras::mixture::OverlapMixture::default()),
+        "indoor_appearance.sensor.depth_of_field.sensor_short_edge_mm" => json!([24., 24.]),
         "human_motion" => json!(crate::human_motion::HumanMotionConfig::default()),
         "indoor_motion" => json!(motion::IndoorMotionConfig::default()),
         "viewer_state" => json!(super::view_state::ViewState::default()),
@@ -76,17 +77,64 @@ pub fn parse(
             return Err(format!("duplicate viewer setting: {key}"));
         }
     }
-    let defaults = match old.remove("kiosk").as_deref() {
+    let mut defaults = match old.remove("kiosk").as_deref() {
         Some("" | "true") => super::presentation::kiosk_defaults(defaults, |_| true),
         Some("false") | None => defaults,
         Some(_) => return Err("kiosk must be true or false".into()),
     };
+    let uses_kiosk_speed = defaults.kiosk
+        && defaults.playback_speed
+            == super::presentation::kiosk_playback_speed(defaults.dynamic_scene);
+    let uses_kiosk_people = defaults.kiosk
+        && defaults.indoor_human_density
+            == super::presentation::kiosk_people_density(defaults.dynamic_scene);
+    if let Some(flag) = old.remove("dynamic_scene") {
+        defaults.dynamic_scene = match flag.as_str() {
+            "" | "true" => true,
+            "false" => false,
+            _ => return Err("dynamic_scene must be true or false".into()),
+        };
+    } else if defaults.kiosk
+        && old.get("scene_type").is_some_and(|v| {
+            ZeroverseSceneType::from_str(v, true)
+                .ok()
+                .or_else(|| serde_json::from_value(json!(v)).ok())
+                .or_else(|| serde_json::from_str(v).ok())
+                .is_some_and(|scene| scene != ZeroverseSceneType::ProceduralIndoor)
+        })
+    {
+        defaults.dynamic_scene = false;
+    }
+    if uses_kiosk_speed {
+        defaults.playback_speed = super::presentation::kiosk_playback_speed(defaults.dynamic_scene);
+    }
+    if uses_kiosk_people {
+        defaults.indoor_human_density =
+            super::presentation::kiosk_people_density(defaults.dynamic_scene);
+    }
+    for name in ["human_motion", "indoor_motion"] {
+        if let Some(value) = old
+            .get_mut(name)
+            .filter(|v| defaults.dynamic_scene && v.trim() == "null")
+        {
+            *value = "false".into();
+        }
+    }
     let mut disabled: Vec<String> = old
         .iter()
-        .filter(|(_, v)| v.trim() == "null")
+        .filter(|(k, v)| {
+            v.trim() == "null"
+                || (matches!(k.as_str(), "human_motion" | "indoor_motion") && v.trim() == "false")
+        })
         .map(|(k, _)| k.clone())
         .collect();
+    let inherit_mode = !old.contains_key("playback_mode");
+    let inherit_speed = !old.contains_key("playback_speed");
     let config = legacy(defaults, old)?;
+    // Resolve sparse overrides before expanding them into individually editable controls.
+    super::dynamics::human(config.dynamic_scene, config.human_motion.as_deref())?;
+    config.effective_indoor_motion()?;
+    config.effective_indoor_appearance()?;
     let mut value = expand(&config);
     value["viewer_state"] = config
         .viewer_state
@@ -95,6 +143,13 @@ pub fn parse(
         .transpose()?
         .map(|s| json!(s))
         .unwrap_or_else(|| json!(super::view_state::ViewState::default()));
+    // The populated editor draft includes the inherited timing switch. An
+    // explicit source count in a sparse URL has the same meaning as in JSON.
+    let explicit_frames = dotted.contains_key("human_motion.frames");
+    let sparse_people =
+        value["human_motion"].is_null() && dotted.keys().any(|k| k.starts_with("human_motion."));
+    let infer_fit = !dotted.contains_key("human_motion.fit_room_duration")
+        && (explicit_frames || sparse_people);
     let mut paths: Vec<_> = dotted.into_iter().collect();
     paths.sort_by(|(a, _), (b, _)| {
         a.split('.')
@@ -124,11 +179,20 @@ pub fn parse(
         }
         set(&mut value, &path.split('.').collect::<Vec<_>>(), "", parsed)?;
     }
+    if infer_fit && value["human_motion"].is_object() {
+        let engine = value["human_motion"]["engine"].as_str();
+        value["human_motion"]["fit_room_duration"] =
+            json!(!explicit_frames && matches!(engine, Some("procedural" | "fast")));
+    }
     let view: super::view_state::ViewState =
         serde_json::from_value(value["viewer_state"].clone()).map_err(|e| e.to_string())?;
     view.validate()?;
     value["viewer_state"] = json!(view).to_string().into();
-    serde_json::from_value(value).map_err(|e| e.to_string())
+    let mut config: BevyZeroverseConfig =
+        serde_json::from_value(value).map_err(|e| e.to_string())?;
+    config.effective_human_motion()?;
+    super::presentation::apply_dynamic_playback(&mut config, inherit_mode, inherit_speed);
+    Ok(config)
 }
 
 fn set(value: &mut Value, keys: &[&str], path: &str, replacement: Value) -> Result<(), String> {
@@ -189,13 +253,24 @@ fn set(value: &mut Value, keys: &[&str], path: &str, replacement: Value) -> Resu
 /// arrays/objects need two-character markers, never an encoded JSON document.
 pub fn encode(config: &BevyZeroverseConfig, view: &super::view_state::ViewState) -> String {
     let mut current = expand(config);
-    let base = super::web_viewer_defaults();
-    let base = if config.kiosk {
-        super::presentation::kiosk_defaults(base, |_| true)
-    } else {
-        base
-    };
+    let mut base = super::web_viewer_defaults();
+    let default_dynamic = config.kiosk && config.scene_type == ZeroverseSceneType::ProceduralIndoor;
+    base.dynamic_scene = config.dynamic_scene;
+    if config.kiosk {
+        base = super::presentation::kiosk_defaults(base, |key| key != "dynamic_scene");
+    }
     let mut defaults = expand(&base);
+    if config.dynamic_scene
+        && !config.headless
+        && config.scene_type == ZeroverseSceneType::ProceduralIndoor
+    {
+        defaults["playback_mode"] = json!(super::presentation::dynamic_playback_mode(config.kiosk));
+        defaults["playback_speed"] = json!(super::presentation::viewer_playback_speed(
+            config,
+            config.playback_mode
+        ));
+    }
+    defaults["dynamic_scene"] = json!(default_dynamic);
     // Keep the preset in the URL and encode only edits relative to it.
     defaults["kiosk"] = json!(false);
     current["viewer_state"] = json!(view);
@@ -203,6 +278,20 @@ pub fn encode(config: &BevyZeroverseConfig, view: &super::view_state::ViewState)
     let mut pairs = Vec::new();
     for (key, value) in current.as_object().unwrap() {
         flatten(value, &defaults[key], key, &mut pairs);
+    }
+    if current["human_motion"]["engine"] == "procedural"
+        && !pairs
+            .iter()
+            .any(|(p, _)| p == "human_motion.fit_room_duration")
+    {
+        let explicit_frames = pairs.iter().any(|(p, _)| p == "human_motion.frames");
+        let fit = &current["human_motion"]["fit_room_duration"];
+        let inferred_fit = !explicit_frames;
+        if (explicit_frames || defaults["human_motion"].is_null())
+            && fit.as_bool() != Some(inferred_fit)
+        {
+            pairs.push(("human_motion.fit_room_duration".into(), fit.clone()));
+        }
     }
     pairs
         .into_iter()
@@ -257,7 +346,8 @@ fn flatten(value: &Value, base: &Value, path: &str, pairs: &mut Vec<(String, Val
         }
         Value::Array(array) => {
             let reset = base.as_array().is_none_or(|a| a.len() != array.len());
-            if reset {
+            // A numbered child enables a nullable array on its own.
+            if reset && (!base.is_null() || array.is_empty()) {
                 pairs.push((path.into(), json!([])));
             }
             for (i, v) in array.iter().enumerate() {
@@ -309,29 +399,37 @@ pub fn expand(config: &BevyZeroverseConfig) -> Value {
             .entry(key)
             .or_insert(Value::Null);
     }
-    v["indoor_appearance"] = json!(config
-        .indoor_appearance
-        .as_deref()
-        .and_then(|s| AppearanceSettings::parse(s).ok())
-        .unwrap_or_default());
+    let appearance = config
+        .effective_indoor_appearance()
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    v["indoor_appearance"] = json!(appearance);
     v["indoor_clutter"] = json!(
         crate::scene::procedural_indoor::items::distribution::ClutterSettings::parse(
             config.indoor_clutter.as_deref().unwrap_or("{}")
         )
         .unwrap_or_default()
     );
-    v["human_motion"] = config
-        .human_motion
-        .as_deref()
-        .and_then(|s| crate::human_motion::HumanMotionConfig::parse(s).ok())
-        .map(|v| json!(v))
-        .unwrap_or(Value::Null);
+    // Null means inherit in an authored config. In an expanded dynamic draft an
+    // absent effective group must stay explicitly disabled through Apply and Share.
+    let off = if config.dynamic_scene {
+        Value::Bool(false)
+    } else {
+        Value::Null
+    };
+    v["human_motion"] =
+        super::dynamics::human(config.dynamic_scene, config.human_motion.as_deref())
+            .ok()
+            .flatten()
+            .map(|v| json!(v))
+            .unwrap_or(off.clone());
     v["indoor_motion"] = config
-        .indoor_motion
-        .as_deref()
-        .and_then(|s| crate::scene::procedural_indoor::motion::IndoorMotionConfig::parse(s).ok())
+        .effective_indoor_motion()
+        .ok()
+        .flatten()
         .map(|v| json!(v))
-        .unwrap_or(Value::Null);
+        .unwrap_or(off);
     v["viewer_state"] = Value::Null;
     v
 }
@@ -396,7 +494,7 @@ mod tests {
     #[test]
     fn temporal_room_controls_share_the_cli_and_sparse_studio_url() {
         use crate::scene::procedural_indoor::motion;
-        let policy = r#"{"prop_pickup_fraction":0.75,"prop_lift_m":0.21,"screen_change_fraction":0.37,"light_change_fraction":0.5,"desk_fan_fraction":0.63,"projection_screen_fraction":0.78,"teaching_board_fraction":0.42,"operation_return_fraction":0.81}"#;
+        let policy = r#"{"prop_pickup_fraction":0.75,"prop_lift_m":0.21,"screen_change_fraction":0.37,"screen_followup_fraction":0.56,"light_change_fraction":0.5,"desk_fan_fraction":0.63,"projection_screen_fraction":0.78,"teaching_board_fraction":0.42,"window_sash_fraction":0.62,"operation_return_fraction":0.81,"washer_spin_fraction":0.57,"washer_spin_turns":[1.5,7.25]}"#;
         let cli =
             BevyZeroverseConfig::try_parse_from(["bevy_zeroverse", "--indoor-motion", policy])
                 .unwrap();
@@ -407,6 +505,10 @@ mod tests {
                 ("object_motion.prop_pickup_fraction".into(), "0.75".into()),
                 ("object_motion.prop_lift_m".into(), "0.21".into()),
                 ("object_motion.screen_change_fraction".into(), "0.37".into()),
+                (
+                    "object_motion.screen_followup_fraction".into(),
+                    "0.56".into(),
+                ),
                 ("object_motion.light_change_fraction".into(), "0.5".into()),
                 (
                     "object_motion.projection_screen_fraction".into(),
@@ -420,7 +522,11 @@ mod tests {
                     "object_motion.operation_return_fraction".into(),
                     "0.81".into(),
                 ),
+                ("object_motion.window_sash_fraction".into(), "0.62".into()),
                 ("object_motion.desk_fan_fraction".into(), "0.63".into()),
+                ("object_motion.washer_spin_fraction".into(), "0.57".into()),
+                ("object_motion.washer_spin_turns.0".into(), "1.5".into()),
+                ("object_motion.washer_spin_turns.1".into(), "7.25".into()),
             ],
         )
         .unwrap();
@@ -434,6 +540,7 @@ mod tests {
         assert!(url.contains("object_motion.projection_screen_fraction="));
         assert!(url.contains("object_motion.operation_return_fraction="));
         assert!(url.contains("object_motion.teaching_board_fraction="));
+        assert!(url.contains("object_motion.window_sash_fraction="));
         assert_eq!(
             policy_of(&parse(base, decode(&url)).unwrap()),
             policy_of(&cli)
@@ -575,11 +682,59 @@ mod tests {
             .collect()
     }
     #[test]
+    fn kiosk_depth_of_field_uses_sparse_defaults_and_preserves_explicit_zero() {
+        let base = web_viewer_defaults();
+        let kiosk = ("kiosk".to_string(), "true".to_string());
+        let preset = parse(base.clone(), [kiosk.clone()]).unwrap();
+        let view = super::super::presentation::default_view(true);
+        let field = "appearance.sensor.depth_of_field.probability";
+        assert_eq!(
+            preset
+                .effective_indoor_appearance()
+                .unwrap()
+                .unwrap()
+                .sensor
+                .depth_of_field
+                .probability,
+            0.20
+        );
+        assert!(!encode(&preset, &view).contains("depth_of_field"));
+        let uniform = parse(base.clone(), [kiosk, (field.into(), "0".into())]).unwrap();
+        let query = encode(&uniform, &view);
+        assert!(query.contains(&format!("{field}=0")), "{query}");
+        let sensor = parse(base, decode(&query))
+            .unwrap()
+            .effective_indoor_appearance()
+            .unwrap()
+            .unwrap()
+            .sensor;
+        assert_eq!(sensor.probability, 0.25);
+        assert_eq!(sensor.depth_of_field.probability, 0.);
+    }
+
+    #[test]
     fn dotted_policies_are_sparse_order_independent_and_reject_malformed_paths() {
         let base = web_viewer_defaults();
         let pairs = [
             ("appearance.sensor.probability", "0.6"),
             ("appearance.sensor.flare", "0.25"),
+            ("appearance.sensor.depth_of_field.probability", "0.45"),
+            (
+                "appearance.sensor.depth_of_field.combine_with_uniform_blur",
+                "true",
+            ),
+            (
+                "appearance.sensor.depth_of_field.focus_distance_m.0",
+                "1.25",
+            ),
+            (
+                "appearance.sensor.depth_of_field.sensor_short_edge_mm.0",
+                "12",
+            ),
+            (
+                "appearance.sensor.depth_of_field.sensor_short_edge_mm.1",
+                "16",
+            ),
             ("clutter.probability", "0.35"),
             ("clutter.bias", "0.7"),
             ("camera.lenses.fov_degrees.1", "210"),
@@ -591,6 +746,8 @@ mod tests {
         let view = super::super::view_state::ViewState::default();
         let query = encode(&config, &view);
         assert!(query.contains("appearance.sensor.probability=0.6"));
+        assert!(query.contains("appearance.sensor.depth_of_field.probability=0.45"));
+        assert!(query.contains("appearance.sensor.depth_of_field.focus_distance_m.0=1.25"));
         assert!(!query.contains("appearance.sensor.smudge"));
         assert!(query.contains("clutter.probability="));
         assert!(query.contains("clutter.probability=0.35"), "{query}");

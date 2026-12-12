@@ -5,6 +5,7 @@
 //! footprints, not a visibility mask or an architectural section. Ceilings and
 //! neighboring rooms are omitted; furniture bounds may overestimate its mesh.
 mod export;
+pub mod gpu;
 pub use export::Document;
 mod camera;
 pub(crate) use camera::camera_presentation;
@@ -34,6 +35,7 @@ pub enum FootprintKind {
     Furniture,
     Prop,
     Plant,
+    Parapet,
 }
 
 /// Camera convention matches `View::world_from_view`: column-major, -Z forward,

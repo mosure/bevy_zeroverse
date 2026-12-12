@@ -58,7 +58,7 @@ impl IndoorManifest {
     ) -> usize {
         let p = self.assembly_diagnostics.programs[index].clone();
         let policy = &p.parameters.table_rows;
-        let center = (p.min + p.max) * 0.5;
+        let axis = p.longitudinal_axis();
         let half_aisle = p.parameters.aisle_metres * 0.5;
         let rows = if double_sided {
             let minimum = policy.dining_depth_metres + 1.94 + policy.aisle_metres;
@@ -74,12 +74,9 @@ impl IndoorManifest {
         let mut tables = 0;
         let order = RowOrder::sample(self.seed, index);
         for (course, [front, back]) in rows.into_iter().enumerate() {
-            for (side, (lo, hi)) in [
-                (p.min.x, center.x - half_aisle),
-                (center.x + half_aisle, p.max.x),
-            ]
-            .into_iter()
-            .enumerate()
+            for (side, (lo, hi)) in [(p.min.x, axis - half_aisle), (axis + half_aisle, p.max.x)]
+                .into_iter()
+                .enumerate()
             {
                 let route = Reservation {
                     role: ReservationRole::Circulation,
@@ -126,8 +123,7 @@ impl IndoorManifest {
         let parameters = self.assembly_diagnostics.programs[index].parameters.clone();
         let policy = &parameters.table_rows;
         let collection = variation::Collection::sample(self.seed, index);
-        let span = (row.max.x - row.min.x - 0.22)
-            * (policy.length_fraction + r.random_range(-0.04..0.04)).min(1.);
+        let span = policy.table_span(row.max.x - row.min.x, r);
         let seats = (span / parameters.seat_pitch_metres).floor() as usize;
         if seats < 2 {
             return false;

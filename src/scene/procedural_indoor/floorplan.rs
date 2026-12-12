@@ -68,7 +68,7 @@ pub fn obstacles(scene: &IndoorManifest) -> Vec<(Vec3, Vec3)> {
                 scene
                     .door_installations()
                     .into_iter()
-                    .flat_map(|d| d.obstacles()),
+                    .flat_map(|d| d.obstacles_for(scene.generator_version)),
             )
             .collect();
     }
@@ -79,7 +79,12 @@ pub fn obstacles(scene: &IndoorManifest) -> Vec<(Vec3, Vec3)> {
     nominal_volumes(scene)
         .into_iter()
         .map(|(lo, hi)| (lo - trim, hi + trim))
-        .chain(scene.entry_door.iter().flat_map(|d| d.obstacles()))
+        .chain(
+            scene
+                .entry_door
+                .iter()
+                .flat_map(|d| d.obstacles_for(scene.generator_version)),
+        )
         .collect()
 }
 
@@ -89,23 +94,7 @@ pub fn build(scene: &IndoorManifest, a: &mut Assembly) {
             .then(|| super::program::hallway::WallGuard::sample(scene.seed))
             .flatten();
         for partition in &program.partitions {
-            // Branches end at the face of the receiving wall. Building them to
-            // its center creates intersecting rails/plaster at T junctions.
-            let mut fitted = partition.clone();
-            for other in &program.partitions {
-                if other.axis == partition.axis
-                    || partition.coordinate < other.start
-                    || partition.coordinate > other.end
-                {
-                    continue;
-                }
-                if (partition.start - other.coordinate).abs() < 0.001 {
-                    fitted.start += other.thickness * 0.5;
-                }
-                if (partition.end - other.coordinate).abs() < 0.001 {
-                    fitted.end -= other.thickness * 0.5;
-                }
-            }
+            let fitted = partition.fitted_to_junctions(&program.partitions);
             fitted.build_with_finishes(scene.room_size.y, a, program.finishes.as_ref());
             if let Some(guard) = &wall_guard {
                 if let Some(inward) =
@@ -114,6 +103,9 @@ pub fn build(scene: &IndoorManifest, a: &mut Assembly) {
                     guard.build(&fitted, inward, a);
                 }
             }
+        }
+        for (tile, sign) in program.room_signs.iter().enumerate() {
+            sign.build(a, tile);
         }
         for door in scene.door_installations().into_iter().filter(|d| d.id != 0) {
             door.build(a, true);

@@ -7,11 +7,10 @@ use super::{
 use crate::{
     app::{BevyZeroverseConfig, OvoxelMode},
     camera::Playback,
-    ovoxel::OvoxelTracked,
-    render::semantic::SemanticLabel,
+    sample::failure::{CaptureError, SceneCaptureError, SceneRejectionKind},
     scene::{
         procedural_indoor::{
-            humans::{IndoorHumanInstance, IndoorHumanSurface},
+            humans::{HumanSurface, IndoorHumanInstance, IndoorHumanSurface},
             layout::IndoorManifest,
         },
         ZeroverseSceneRoot,
@@ -88,14 +87,16 @@ struct Shared {
     models: Option<Models>,
     busy: bool,
     stage: String,
-    result: Option<(u64, Result<Outcome, String>)>,
+    result: Option<(u64, Result<Outcome, CaptureError>)>,
     loads: usize,
     batches: usize,
     hits: usize,
 }
 struct Outcome {
+    model_space: Option<Vec<planning::ModelMotionSpace>>,
     actors: Vec<PreparedActor>,
     rejected: Vec<MotionRejection>,
+    strict: bool,
 }
 struct Job {
     scene: IndoorManifest,
@@ -160,6 +161,9 @@ fn manage(world: &mut World) {
         runtime.key = key.clone();
         runtime.pending = None;
         let epoch = runtime.epoch.fetch_add(1, Ordering::Relaxed) + 1;
+        // The incoming room can use the procedural engine indefinitely. Release
+        // any fitted ARDY result already waiting for the retired room.
+        runtime.shared.lock().unwrap().result = None;
         let own_failure = runtime.own_failure.take();
         if own_failure.is_some()
             && world.resource::<crate::sample::CaptureFailure>().0 == own_failure
@@ -168,7 +172,12 @@ fn manage(world: &mut World) {
         }
         world.resource_mut::<HumanMotionClips>().0.clear();
         world.insert_resource(HumanMotionReport::default());
-        if let Some((_, _, json)) = &key {
+        if let Some(report) = world
+            .get_resource::<IndoorManifest>()
+            .and_then(|s| s.fast_human_motion.as_ref().map(|m| m.report(s)))
+        {
+            world.insert_resource(report);
+        } else if let Some((_, _, json)) = &key {
             let result = HumanMotionConfig::parse(json).and_then(|config| {
                 let scene = world.resource::<IndoorManifest>().clone();
                 let (plans, rejected) = planning::plan(&scene, &config)?;
@@ -215,6 +224,9 @@ fn manage(world: &mut World) {
             }
         }
     }
+    if world.resource::<HumanMotionReport>().engine == HumanMotionEngine::Procedural {
+        return;
+    }
     let shared = world.resource::<Runtime>().shared.clone();
     {
         let state = shared.lock().unwrap();
@@ -240,17 +252,30 @@ fn manage(world: &mut World) {
     if let Some((epoch, result)) = result {
         if epoch == world.resource::<Runtime>().epoch.load(Ordering::Relaxed) && key.is_some() {
             match result {
-                Ok(outcome) => {
+                Ok(mut outcome) => {
+                    if let Some(space) = outcome.model_space {
+                        world.resource_mut::<IndoorManifest>().model_motion_space = Some(space);
+                    }
                     for actor in outcome.actors {
-                        world
-                            .resource_mut::<HumanMotionReport>()
-                            .accepted
-                            .push(actor.plan.clone());
-                        world
-                            .resource_mut::<HumanMotionClips>()
-                            .0
-                            .push((actor.plan.actor_id, actor.clip.clone()));
-                        install_actor(world, actor);
+                        let actor_id = actor.plan.actor_id;
+                        match install_actor(world, actor) {
+                            Ok((plan, clip)) => {
+                                world
+                                    .resource_mut::<HumanMotionReport>()
+                                    .accepted
+                                    .push(plan);
+                                world
+                                    .resource_mut::<HumanMotionClips>()
+                                    .0
+                                    .push((actor_id, clip));
+                            }
+                            Err(reason) => {
+                                if outcome.strict {
+                                    fail(world, format!("actor {actor_id} rejected: {reason}"));
+                                }
+                                outcome.rejected.push(MotionRejection { actor_id, reason });
+                            }
+                        }
                     }
                     world
                         .resource_mut::<HumanMotionReport>()
@@ -259,13 +284,15 @@ fn manage(world: &mut World) {
                 }
                 Err(error) => {
                     error!("human motion: {error}");
-                    fail(world, error);
+                    fail(world, error.to_string());
+                    world.insert_resource(SceneCaptureError(Some(error)));
                 }
             }
             let state = shared.lock().unwrap();
+            let failed = world.resource::<Runtime>().own_failure.is_some();
             let mut report = world.resource_mut::<HumanMotionReport>();
             report.pending = false;
-            report.stage = "Ready".into();
+            report.stage = if failed { "Rejected" } else { "Ready" }.into();
             report.model_loads = state.loads;
             report.generated_batches = state.batches;
             report.embedding_hits = state.hits;
@@ -278,20 +305,38 @@ fn manage(world: &mut World) {
     }
     if !shared.lock().unwrap().busy {
         let mut runtime = world.resource_mut::<Runtime>();
-        if let Some(job) = runtime.pending.take() {
+        if let Some(mut job) = runtime.pending.take() {
             if let Some(setup) = runtime.setup.clone() {
                 shared.lock().unwrap().busy = true;
                 let epoch = runtime.epoch.clone();
                 let shared_job = shared.clone();
                 #[cfg(not(target_arch = "wasm32"))]
                 let stamp = job.epoch;
+                #[cfg(not(target_arch = "wasm32"))]
+                let panic_epoch = epoch.clone();
                 let task = move || async move {
                     let mut models = shared_job.lock().unwrap().models.take();
-                    let result = run_job(&job, setup, &mut models, &shared_job, &epoch).await;
+                    let result = run_job(&job, setup, &mut models, &shared_job, &epoch)
+                        .await
+                        .map_err(CaptureError::from)
+                        .and_then(|mut outcome| {
+                            if job.scene.fits_world_before_rig() {
+                                let spaces = outcome
+                                    .actors
+                                    .iter_mut()
+                                    .filter_map(|actor| actor.motion_space.take())
+                                    .collect();
+                                qualify_fitted_rig(&mut job.scene, spaces)?;
+                                outcome.model_space = job.scene.model_motion_space.take();
+                            }
+                            Ok(outcome)
+                        });
                     let mut state = shared_job.lock().unwrap();
                     state.models = models;
                     state.busy = false;
-                    state.result = Some((job.epoch, result));
+                    if epoch.load(Ordering::Relaxed) == job.epoch {
+                        state.result = Some((job.epoch, result));
+                    }
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -317,11 +362,13 @@ fn manage(world: &mut World) {
                             {
                                 let mut state = failed.lock().unwrap();
                                 state.busy = false;
-                                state.result = Some((
-                                    stamp,
-                                    Err("motion GPU worker panicked; inspect device diagnostics"
-                                        .into()),
-                                ));
+                                if panic_epoch.load(Ordering::Relaxed) == stamp {
+                                    state.result = Some((
+                                        stamp,
+                                        Err("motion GPU worker panicked; inspect device diagnostics"
+                                            .into()),
+                                    ));
+                                }
                             }
                         }))
                         .expect("motion worker alive");
@@ -337,6 +384,24 @@ fn manage(world: &mut World) {
             }
         }
     }
+}
+
+/// The actor admission loop has finished. A conflicting camera rejects the rig
+/// before any actor is installed or any exposure becomes ready.
+pub(super) fn qualify_fitted_rig(
+    room: &mut IndoorManifest,
+    spaces: Vec<planning::ModelMotionSpace>,
+) -> Result<(), CaptureError> {
+    let guides = room.model_motion_space.replace(spaces);
+    if let Err(reason) = room.validate_fitted_camera_clearance() {
+        room.model_motion_space = guides;
+        return Err(CaptureError::rejected(
+            room.seed,
+            SceneRejectionKind::CameraPlacement,
+            reason,
+        ));
+    }
+    Ok(())
 }
 
 async fn run_job(
@@ -385,8 +450,10 @@ async fn run_job(
     }
     let models = models.as_mut().unwrap();
     let mut outcome = Outcome {
+        model_space: None,
         actors: Vec::new(),
         rejected: Vec::new(),
+        strict: job.config.strict,
     };
     let mut remaining = job.plans.clone();
     for attempt in 0..job.config.max_attempts {
@@ -474,10 +541,7 @@ async fn run_job(
                     Ok(actor) => outcome.actors.push(actor),
                     Err(reason) => {
                         if attempt + 1 < job.config.max_attempts {
-                            let mut retry = plan.clone();
-                            retry.request.seed =
-                                retry.request.seed.wrapping_add(0x9e3779b97f4a7c15);
-                            remaining.push(retry);
+                            remaining.push(plan.next_attempt());
                             continue;
                         }
                         if job.config.strict {
@@ -511,30 +575,48 @@ pub(crate) struct MotionPart {
     skinned: SkinnedMesh,
 }
 
-fn install_actor(world: &mut World, actor: PreparedActor) {
+fn install_actor(
+    world: &mut World,
+    actor: PreparedActor,
+) -> Result<(MotionPlan, MotionClip), String> {
     let Some(root) = world
         .query::<(Entity, &IndoorHumanInstance)>()
         .iter(world)
         .find(|(_, h)| h.id == actor.plan.actor_id)
         .map(|(e, _)| e)
     else {
-        return;
+        return Err("actor is no longer in the room".into());
     };
-    let children: Vec<_> = world
+    // Annotation views park the RGB material and temporarily bind a different
+    // material type. Swap geometry on the existing surface so both bindings,
+    // draw order, visibility and any consumer components survive the handoff.
+    let mut surfaces: std::collections::BTreeMap<_, _> = world
         .get::<Children>(root)
-        .map(|c| c.iter().collect())
-        .unwrap_or_default();
-    let mut materials = std::collections::BTreeMap::new();
-    for &child in &children {
-        if let (Some(surface), Some(material)) = (
-            world.get::<IndoorHumanSurface>(child),
-            world.get::<MeshMaterial3d<StandardMaterial>>(child),
+        .into_iter()
+        .flat_map(|c| c.iter())
+        .filter_map(|id| world.get::<IndoorHumanSurface>(id).map(|s| (s.0, id)))
+        .collect();
+    // Keep the intact static actor if the handoff would leave a hole in the
+    // body. Optional pose-specific details can differ between the two meshes.
+    for surface in [
+        HumanSurface::Skin,
+        HumanSurface::Top,
+        HumanSurface::Shirt,
+        HumanSurface::Trousers,
+    ] {
+        match (
+            surfaces.contains_key(&surface),
+            actor.parts.contains_key(&surface),
         ) {
-            materials.insert(surface.0, material.0.clone());
+            (false, true) => return Err(format!("fitted person has no {surface:?} surface")),
+            (true, false) => return Err(format!("motion clip has no fitted {surface:?} surface")),
+            _ => {}
         }
     }
-    for child in children {
-        world.despawn(child);
+    if let Some(previous) = world.entity_mut(root).take::<Actor>() {
+        for joint in previous.bones {
+            world.despawn(joint);
+        }
     }
     let inverse_bind = world
         .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
@@ -548,7 +630,7 @@ fn install_actor(world: &mut World, actor: PreparedActor) {
         .collect();
     let mut parts = Vec::new();
     for (surface, (geometry, mut skin)) in actor.parts {
-        let Some(material) = materials.get(&surface) else {
+        let Some(entity) = surfaces.remove(&surface) else {
             continue;
         };
         let mut mesh = geometry.into_mesh();
@@ -563,21 +645,15 @@ fn install_actor(world: &mut World, actor: PreparedActor) {
             inverse_bindposes: inverse_bind.clone(),
             joints: bones.clone(),
         };
-        let mut part = world.spawn((
-            Name::new(format!("person/{surface:?}")),
+        world.entity_mut(entity).insert((
             Mesh3d(handle),
-            MeshMaterial3d(material.clone()),
-            SemanticLabel::Person,
-            IndoorHumanSurface(surface),
-            OvoxelTracked,
-            ChildOf(root),
             MotionPart { skin, skinned },
             bevy::camera::visibility::NoFrustumCulling,
         ));
-        if surface == crate::scene::procedural_indoor::humans::HumanSurface::Lens {
-            part.insert(bevy::light::NotShadowCaster);
-        }
-        parts.push(part.id());
+        parts.push(entity);
+    }
+    for (_, static_only) in surfaces {
+        world.despawn(static_only);
     }
     world.entity_mut(root).insert((
         Transform::IDENTITY,
@@ -590,6 +666,7 @@ fn install_actor(world: &mut World, actor: PreparedActor) {
             last: None,
         },
     ));
+    Ok((actor.plan, actor.clip))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -685,6 +762,36 @@ mod tests {
     use super::*;
     use crate::scene::ZeroverseSceneType;
 
+    mod wardrobe;
+
+    #[test]
+    fn a_fitted_skin_conflict_rejects_only_the_camera_rig() {
+        use crate::scene::procedural_indoor::layout::IndoorLayout;
+        let mut room =
+            IndoorManifest::generate_with_humans(93003, IndoorLayout::OpenOffice, 0.65, 1, 0.4)
+                .unwrap();
+        room.model_motion_space = Some(Vec::new());
+        let original = room.clone();
+        let center = room.cameras[0].start;
+        let fitted = planning::ModelMotionSpace {
+            actor_id: room.humans[0].id,
+            bounds: vec![(center - Vec3::splat(0.1), center + Vec3::splat(0.1))],
+        };
+        let error = qualify_fitted_rig(&mut room, vec![fitted.clone()]).unwrap_err();
+        assert!(
+            matches!(error, CaptureError::Rejected { rejection, retired: false }
+            if rejection.seed == room.seed && rejection.kind == SceneRejectionKind::CameraPlacement)
+        );
+        assert_eq!(room, original);
+        room.cameras.clear();
+        qualify_fitted_rig(&mut room, vec![fitted.clone()]).unwrap();
+        assert_eq!(room.model_motion_space, Some(vec![fitted]));
+        room.resample_cameras(1, original.camera_settings, original.camera_aspect_ratio)
+            .unwrap();
+        assert!(room.camera_curve_clear(&room.cameras[0]));
+        assert_ne!(room.cameras, original.cameras);
+    }
+
     #[test]
     fn regeneration_queues_fresh_noise_for_an_unchanged_prompt_and_person() {
         use crate::scene::procedural_indoor::layout::IndoorLayout;
@@ -764,6 +871,77 @@ mod tests {
         #[cfg(not(target_arch = "wasm32"))]
         assert!(runtime.worker.is_none());
         assert_eq!(app.world().resource::<HumanMotionReport>().model_loads, 0);
+    }
+
+    #[test]
+    fn procedural_room_retires_a_model_result_without_starting_inference() {
+        use crate::scene::procedural_indoor::{humans::activity::fast, layout::IndoorLayout};
+
+        let mut scene =
+            IndoorManifest::generate_with_humans(93002, IndoorLayout::Hallway, 0.65, 0, 0.85)
+                .unwrap();
+        let policy = HumanMotionConfig {
+            engine: HumanMotionEngine::Procedural,
+            fraction: 1.,
+            locomotion_fraction: 0.,
+            ..default()
+        };
+        fast::select(&mut scene, &policy);
+        let expected = scene.fast_human_motion.as_ref().unwrap().report(&scene);
+        assert!(!expected.procedural_actors.is_empty());
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<BevyZeroverseConfig>()
+            .init_resource::<Playback>()
+            .init_resource::<Assets<Mesh>>()
+            .insert_resource(scene)
+            .add_plugins(HumanMotionPlugin);
+        let root = app
+            .world_mut()
+            .spawn((
+                ZeroverseSceneRoot,
+                SceneMotionPolicy(Some(serde_json::to_string(&policy).unwrap())),
+            ))
+            .id();
+        app.finish();
+        app.cleanup();
+        app.world()
+            .resource::<Runtime>()
+            .shared
+            .lock()
+            .unwrap()
+            .result = Some((0, Err("retired ARDY job".into())));
+        for _ in 0..3 {
+            app.update();
+        }
+        let report = app.world().resource::<HumanMotionReport>();
+        assert_eq!(report.engine, HumanMotionEngine::Procedural);
+        assert_eq!(report.procedural_actors, expected.procedural_actors);
+        assert!(!report.pending && report.model_loads == 0 && report.generated_batches == 0);
+        assert!(app
+            .world()
+            .resource::<crate::sample::CaptureFailure>()
+            .0
+            .is_none());
+        let runtime = app.world().resource::<Runtime>();
+        let state = runtime.shared.lock().unwrap();
+        assert!(runtime.pending.is_none() && state.result.is_none());
+        assert!(state.models.is_none() && state.device.is_none() && !state.busy);
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(runtime.worker.is_none());
+        drop(state);
+
+        app.world_mut()
+            .resource_mut::<IndoorManifest>()
+            .fast_human_motion = None;
+        app.world_mut()
+            .entity_mut(root)
+            .insert(SceneMotionPolicy(Some(r#"{"fraction":0}"#.into())));
+        app.update();
+        let model = app.world().resource::<HumanMotionReport>();
+        assert_eq!(model.engine, HumanMotionEngine::Ardy);
+        assert!(model.procedural_actors.is_empty() && !model.pending);
+        assert_eq!(model.scene_seed, expected.scene_seed);
     }
 
     #[test]

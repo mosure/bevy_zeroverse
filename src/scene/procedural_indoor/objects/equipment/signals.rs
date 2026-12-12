@@ -4,15 +4,17 @@ use super::*;
 pub mod exit;
 mod lettering;
 
+pub mod extinguisher;
 pub mod fire;
 pub mod strings;
 pub use strings::program as string_program;
 
-pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::ExitSign => exit::build(a, o),
+        ObjectKind::FireExtinguisher => extinguisher::build(a, o),
         ObjectKind::FireAlarm | ObjectKind::FireDetector | ObjectKind::FirePullStation => {
-            fire::build(a, o)
+            fire::build(a, o, version)
         }
         ObjectKind::StringLights => strings::build(a, o),
         _ => unreachable!(),

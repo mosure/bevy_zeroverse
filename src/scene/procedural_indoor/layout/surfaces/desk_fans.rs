@@ -42,7 +42,7 @@ impl IndoorManifest {
                 let height = origin.y - c.position.y - d * p.pitch.tan();
                 // Keep the sampled tilt. Only aim at a workstation when its ray
                 // reaches the seated working volume above the actual cushion.
-                let seat = chairs::seat_surface_height(c);
+                let seat = chairs::seat_surface_height(c, self.generator_version);
                 ((0.32..=2.25).contains(&d) && (seat + 0.18..=seat + 0.94).contains(&height))
                     .then(|| (c, d * rng.random_range(0.78..1.22)))
             })
@@ -58,7 +58,8 @@ impl IndoorManifest {
         let yaw = delta.x.atan2(delta.z) - p.yaw;
         let direction = Quat::from_rotation_y(yaw) * p.head_transform().rotation * Vec3::Z;
         let end = origin + direction * (delta.xz().length() / direction.xz().length());
-        let cushion_y = chair.position.y + chairs::seat_surface_height(chair);
+        let cushion_y =
+            chair.position.y + chairs::seat_surface_height(chair, self.generator_version);
         if !(cushion_y + 0.18..=cushion_y + 0.94).contains(&end.y) {
             return None;
         }

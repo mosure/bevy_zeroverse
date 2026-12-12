@@ -1,4 +1,5 @@
 use super::*;
+use crate::scene::procedural_indoor::objects::public::cardio;
 
 impl IndoorManifest {
     pub(super) fn cycling_program(&mut self, index: usize, r: &mut ChaCha8Rng) {
@@ -20,7 +21,12 @@ impl IndoorManifest {
         };
         let mut instructor = None;
         let bike = ObjectKind::StationaryBike;
-        let fleet = geometry::dimensions(bike, r.random());
+        let room_lot = self.program_finish_lot(index);
+        let stock_size = |station| geometry::dimensions(bike, cardio::cycle_lot(room_lot, station));
+        let fleet = stock_size(self.objects.len());
+        let mut use_rng = stream(room_lot, u64::from_le_bytes(*b"CycleUse"));
+        let cross_training = use_rng.random_bool(0.47);
+        let mut has_participant = false;
         let p = &mut self.assembly_diagnostics.programs[index];
         p.requested_capacity += 1;
         p.required.push(bike);
@@ -55,7 +61,7 @@ impl IndoorManifest {
         let pitch = r.random_range(2.05..2.58) + (1. - self.density) * 0.77;
         let rows = (1 + ((end - start) / pitch).floor().max(0.) as usize).min(7);
         let spread = r.random_range(0.38..0.93);
-        for (left, right) in banks {
+        for (bank, (left, right)) in banks.into_iter().enumerate() {
             let width = right - left;
             let gap = r.random_range(1.66..2.13) + (1. - self.density) * 0.4;
             let columns = ((width / gap).floor() as usize).clamp(1, 4);
@@ -75,13 +81,31 @@ impl IndoorManifest {
                     // Blend facing the front of the class with directly sighting
                     // the instructor, allowing the rear banks to stay in rows.
                     let yaw = (delta.x * spread).atan2(delta.y) + r.random_range(-0.066..0.066);
-                    let size = Vec3::new(
-                        fleet.x,
-                        (fleet.y + r.random_range(-0.085..0.085)).clamp(1.08, 1.39),
-                        fleet.z,
-                    );
+                    let pos = Vec3::new(x, 0., z);
+                    // Keep the coaching pair and sightlines. A rear bay in the
+                    // second bank can serve stretching or strength intervals.
+                    let kind = if cross_training && has_participant && bank == 1 && row >= rows / 2
+                    {
+                        if use_rng.random_bool(0.72) {
+                            ObjectKind::ExerciseMat
+                        } else {
+                            ObjectKind::WeightBench
+                        }
+                    } else {
+                        bike
+                    };
+                    let mut size = if kind == bike {
+                        stock_size(self.objects.len())
+                    } else {
+                        geometry::dimensions(kind, use_rng.random())
+                    };
+                    if kind == bike {
+                        size.y = (size.y + r.random_range(-0.085..0.085)).clamp(1.08, 1.39);
+                    }
                     self.assembly_diagnostics.programs[index].requested_capacity += 1;
-                    self.public_fit(index, bike, Vec3::new(x, 0., z), size, yaw, r);
+                    if self.public_fit(index, kind, pos, size, yaw, r).is_some() && kind == bike {
+                        has_participant = true;
+                    }
                 }
             }
         }

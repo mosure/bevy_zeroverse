@@ -16,6 +16,7 @@ use rand::Rng;
 #[cfg(target_arch = "wasm32")]
 pub(in crate::scene::procedural_indoor) mod browser;
 mod generated;
+mod rig;
 
 pub(crate) type PreparationTask = Task<Result<PreparedIndoor, CaptureError>>;
 
@@ -50,6 +51,19 @@ impl PreparationJob {
             }
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_for_capture(
+        &mut self,
+        policy: super::wait::WaitPolicy,
+    ) -> Option<Result<PreparedIndoor, CaptureError>> {
+        if let Some(task) = &mut self.task {
+            let value = super::wait::poll_current(policy, task)?;
+            self.task = None;
+            return Some(value);
+        }
+        self.ready.take()
+    }
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn take_ready(&mut self) -> Option<Result<PreparedIndoor, CaptureError>> {
         self.poll();
         self.ready.take()
@@ -78,6 +92,11 @@ pub struct IndoorPrefetch {
     /// consecutive speculation. This reserves CPU preparation, never GPU demand.
     #[serde(skip)]
     pub explicit_seeds: Option<Vec<u64>>,
+    #[serde(skip)]
+    pub active_camera_extents: Option<(u64, Vec<bevy_zeroverse_capture::formats::CameraExtent>)>,
+    /// Exact banks for consecutive or explicitly planned successors. Omitted entries sample the generator policy.
+    #[serde(skip)]
+    pub planned_camera_extents: Vec<Option<Vec<crate::camera::formats::CameraExtent>>>,
     pub started: u64,
     pub hits: u64,
     pub discarded: u64,
@@ -139,11 +158,22 @@ impl<T> Lookahead<T> {
     ) -> (usize, usize) {
         self.fill_seeds(current, depth, None, spawn)
     }
+    #[cfg(test)]
     pub(crate) fn fill_seeds(
         &mut self,
         current: &Request,
         depth: usize,
         seeds: Option<&[u64]>,
+        spawn: impl FnMut(&Request) -> T,
+    ) -> (usize, usize) {
+        self.fill_plan(current, depth, seeds, &[], spawn)
+    }
+    pub(crate) fn fill_plan(
+        &mut self,
+        current: &Request,
+        depth: usize,
+        seeds: Option<&[u64]>,
+        banks: &[Option<Vec<crate::camera::formats::CameraExtent>>],
         mut spawn: impl FnMut(&Request) -> T,
     ) -> (usize, usize) {
         let depth = depth
@@ -154,13 +184,8 @@ impl<T> Lookahead<T> {
         let mut key = current.clone();
         let mut started = 0;
         for i in 0..depth {
-            key = seeds.map_or_else(
-                || key.successor(),
-                |seeds| Request {
-                    seed: seeds[i],
-                    ..current.clone()
-                },
-            );
+            key.seed = seeds.map_or_else(|| key.seed.wrapping_add(1), |seeds| seeds[i]);
+            key.camera_extents = banks.get(i).cloned().flatten();
             if self.0.get(i).is_some_and(|(old, _)| *old != key) {
                 discarded += self.0.len() - i;
                 self.0.truncate(i);
@@ -183,6 +208,8 @@ impl<T> Lookahead<T> {
 )]
 pub(crate) struct Request {
     pub(crate) seed: u64,
+    #[cfg_attr(any(test, target_arch = "wasm32"), serde(default))]
+    pub(crate) camera_extents: Option<Vec<bevy_zeroverse_capture::formats::CameraExtent>>,
     layout: layout::IndoorLayout,
     density: u32,
     humans: u32,
@@ -194,6 +221,8 @@ pub(crate) struct Request {
     gi_enabled: bool,
     gi_gpu: bool,
     gpu_materials: bool,
+    #[cfg_attr(any(test, target_arch = "wasm32"), serde(default))]
+    dynamic_scene: bool,
     camera: Option<String>,
     appearance: Option<String>,
     clutter: Option<String>,
@@ -215,6 +244,9 @@ impl Request {
     ) -> bool {
         let mut expected = Self::new(self.seed, args, settings, gi);
         expected.gpu_materials &= material_compute;
+        // Exact extents belong to this transaction. A renderer config comparison
+        // must not retire its valid lookahead on every idle update.
+        expected.camera_extents.clone_from(&self.camera_extents);
         *self == expected
     }
 
@@ -226,6 +258,7 @@ impl Request {
     ) -> Self {
         Self {
             seed,
+            camera_extents: None,
             layout: args.indoor_layout,
             density: args.indoor_density.to_bits(),
             humans: args.indoor_human_density.to_bits(),
@@ -250,6 +283,7 @@ impl Request {
             // Interactive CPU baking leaves the presentation queue responsive.
             gi_gpu: gi.gpu && args.headless,
             gpu_materials: args.indoor_gpu_materials,
+            dynamic_scene: args.dynamic_scene,
             camera: args.indoor_camera.clone(),
             appearance: args.indoor_appearance.clone(),
             clutter: args.indoor_clutter.clone(),
@@ -262,9 +296,11 @@ impl Request {
         self.gpu_materials &= available;
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn successor(&self) -> Self {
         Self {
             seed: self.seed.wrapping_add(1),
+            camera_extents: None,
             ..self.clone()
         }
     }
@@ -299,15 +335,40 @@ impl Request {
         #[cfg(target_arch = "wasm32")]
         let plan = browser::plan(&request).await?;
         let generated::Plan {
-            scene,
-            moving_humans,
+            mut scene,
+            late_rig,
+            mut moving_humans,
+            model_motion,
             layout_seconds,
-            cameras_seconds,
-            validation_seconds,
-            motion_planning_seconds,
+            mut cameras_seconds,
+            mut validation_seconds,
+            mut motion_planning_seconds,
         } = plan;
-        let mut prepared = PreparedIndoor::build_with_materials(
+        let fitted = super::geometry::FittedRoom::build(&mut scene, &moving_humans).await?;
+        if let Some(fast) = &scene.fast_human_motion {
+            fast.acceptance(&scene)
+                .map_err(|e| generated::failure(request.seed, "procedural motion", e.into()))?;
+        }
+        if let Some(rig) = late_rig {
+            if let Some(json) = &model_motion {
+                let started = bevy::platform::time::Instant::now();
+                let policy = crate::human_motion::HumanMotionConfig::parse(json)?;
+                moving_humans =
+                    crate::human_motion::planning::reserve_model_routes(&mut scene, &policy)
+                        .map_err(|e| {
+                            generated::failure(request.seed, "motion planning", e.into())
+                        })?;
+                motion_planning_seconds += started.elapsed().as_secs_f64();
+            }
+            let started = bevy::platform::time::Instant::now();
+            let validation = rig.place_fitted(&mut scene).await?;
+            let elapsed = started.elapsed().as_secs_f64();
+            validation_seconds += validation;
+            cameras_seconds += (elapsed - validation).max(0.);
+        }
+        let mut prepared = PreparedIndoor::from_fitted(
             scene,
+            fitted,
             request.quality,
             gi::IndoorGiSettings {
                 enabled: request.gi_enabled,
@@ -320,7 +381,8 @@ impl Request {
             meshes,
             request.gpu_materials,
         )
-        .await;
+        .await?;
+        prepared.model_motion = model_motion;
         prepared.timings.layout_seconds = layout_seconds;
         prepared.timings.cameras_seconds = cameras_seconds;
         let wall = &mut prepared.timings.wall;
@@ -441,6 +503,41 @@ mod tests {
     }
 
     #[test]
+    fn lookahead_matches_seed_and_format_including_repeated_requests() {
+        use crate::camera::formats::CameraExtent;
+        let key = Request::new(10, &default(), &default(), default());
+        let landscape = Some(vec![CameraExtent {
+            width: 21,
+            height: 15,
+        }]);
+        let portrait = Some(vec![CameraExtent {
+            width: 15,
+            height: 21,
+        }]);
+        for seeds in [None, Some([11, 11].as_slice())] {
+            let mut queue = Lookahead::default();
+            let plan = [landscape.clone(), portrait.clone()];
+            assert_eq!(
+                queue.fill_plan(&key, 2, seeds, &plan, |next| next.clone()),
+                (2, 0)
+            );
+            let swapped = [landscape.clone(), landscape.clone()];
+            assert_eq!(
+                queue.fill_plan(&key, 2, seeds, &swapped, |next| next.clone()),
+                (1, 1)
+            );
+            for i in 0..2 {
+                let requested = Request {
+                    seed: seeds.map_or(11 + i as u64, |s| s[i]),
+                    camera_extents: landscape.clone(),
+                    ..key.clone()
+                };
+                assert_eq!(queue.take(&requested), (Some(requested), 0));
+            }
+        }
+    }
+
+    #[test]
     fn explicit_strided_and_repeated_seeds_retain_exact_jobs() {
         let key = Request::new(10, &default(), &default(), default());
         let mut queue = Lookahead::default();
@@ -497,6 +594,7 @@ mod tests {
             |a: &mut BevyZeroverseConfig| a.indoor_appearance = Some("{}".into()),
             |a: &mut BevyZeroverseConfig| a.indoor_clutter = Some("{}".into()),
             |a: &mut BevyZeroverseConfig| a.human_motion = Some("{}".into()),
+            |a: &mut BevyZeroverseConfig| a.dynamic_scene = !a.dynamic_scene,
             |a: &mut BevyZeroverseConfig| a.indoor_motion = Some("{}".into()),
             |a: &mut BevyZeroverseConfig| a.indoor_density *= 0.5,
             |a: &mut BevyZeroverseConfig| a.indoor_human_density = 0.9,

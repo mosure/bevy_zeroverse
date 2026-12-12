@@ -12,8 +12,11 @@ fn metadata() -> serde_json::Value {
 pub(crate) fn encode(
     samples: &[Sample],
     prefix: &[usize],
-    size: [u32; 2],
+    uniform_size: Option<[u32; 2]>,
 ) -> Result<Vec<TensorData>> {
+    for sample in samples {
+        validate_bank(sample)?;
+    }
     let views: Vec<_> = samples.iter().flat_map(|s| &s.views).collect();
     if views.iter().all(|v| v.calibration.is_none()) {
         return Ok(Vec::new());
@@ -36,7 +39,7 @@ pub(crate) fn encode(
             .context("mixed calibrated and legacy views")?;
         c.validate().map_err(anyhow::Error::msg)?;
         ensure!(
-            c.image_size == size,
+            uniform_size.is_none_or(|s| s == c.image_size),
             "calibration dimensions differ from captured images"
         );
         let p = view
@@ -47,7 +50,7 @@ pub(crate) fn encode(
             "invalid capture timing"
         );
         k.extend(c.k.into_iter().flatten());
-        dimensions.extend(size.map(i64::from));
+        dimensions.extend(c.image_size.map(i64::from));
         progress.push(p);
         seconds.push(view.time_seconds.unwrap_or(0.));
         valid.push(u8::from(view.time_seconds.is_some()));
@@ -112,7 +115,7 @@ pub(crate) fn decode(
     tensors: &SafeTensors<'_>,
     samples: &mut [Sample],
     prefix: &[usize],
-    size: [u32; 2],
+    uniform_size: Option<[u32; 2]>,
 ) -> Result<()> {
     let names = [
         "camera_calibration",
@@ -187,8 +190,12 @@ pub(crate) fn decode(
         "calibration view count mismatch"
     );
     for (i, view) in samples.iter_mut().flat_map(|s| &mut s.views).enumerate() {
+        let size = [
+            u32::try_from(dimensions[i * 2])?,
+            u32::try_from(dimensions[i * 2 + 1])?,
+        ];
         ensure!(
-            dimensions[i * 2..i * 2 + 2] == size.map(i64::from),
+            size.iter().all(|n| (1..=16384).contains(n)) && uniform_size.is_none_or(|s| s == size),
             "calibration size mismatch"
         );
         let mut c = CameraCalibration::centered_pinhole(size[0], size[1], 1.0, 1.0)
@@ -242,4 +249,38 @@ pub(crate) fn decode(
         view.time_seconds = (valid.data()[i] != 0).then_some(seconds[i]);
     }
     Ok(())
+}
+
+/// Every captured instant uses the same physical sensor on each logical camera.
+pub(crate) fn validate_bank(sample: &Sample) -> Result<()> {
+    let cameras = sample.view_dim as usize;
+    if cameras == 0 {
+        return Ok(());
+    }
+    for (i, v) in sample.views.iter().enumerate().skip(cameras) {
+        ensure!(
+            v.calibration.as_ref().map(|c| c.image_size)
+                == sample.views[i % cameras]
+                    .calibration
+                    .as_ref()
+                    .map(|c| c.image_size),
+            "camera extent changed within a synchronized burst"
+        );
+    }
+    Ok(())
+}
+pub(crate) fn native_formats(samples: &[Sample]) -> bool {
+    let first = samples
+        .first()
+        .and_then(|s| s.views.first())
+        .and_then(|v| v.calibration.as_ref())
+        .map(|c| c.image_size);
+    samples.iter().any(|s| {
+        s.indoor
+            .as_ref()
+            .is_some_and(|m| m.cameras.iter().any(|c| c.output_extent.is_some()))
+            || s.views
+                .iter()
+                .any(|v| v.calibration.as_ref().map(|c| c.image_size) != first)
+    })
 }

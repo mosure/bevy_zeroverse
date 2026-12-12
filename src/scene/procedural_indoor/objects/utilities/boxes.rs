@@ -1,5 +1,7 @@
 //! Open and lidded storage with real cavities, attached handles and fitted seams.
 use super::*;
+mod carton;
+pub use carton::{Carton, Closure};
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct BoxProgram {
@@ -23,6 +25,7 @@ pub struct BoxProgram {
     pub hardware: Surface,
 }
 
+/// Original tote specification. Use [construction] to inspect the installed product.
 pub fn parameters(o: &IndoorObject) -> BoxProgram {
     let mut r = stream(o.seed, 0x424f5850524f4752);
     let mut f = stream(o.finish_seed.unwrap_or(o.seed), 0x424f5846494e4953);
@@ -95,8 +98,55 @@ impl BoxProgram {
     }
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
-    let p = parameters(o);
+fn tote(o: &IndoorObject, version: u32) -> BoxProgram {
+    let mut p = parameters(o);
+    if version >= carton::VERSION && p.finish == Surface::Paper {
+        p.finish = Surface::Plastic;
+        if p.lid_finish == Surface::Paper {
+            p.lid_finish = p.finish;
+        }
+    }
+    p
+}
+
+#[derive(Clone, Debug)]
+pub enum StorageConstruction {
+    Tote(BoxProgram),
+    Carton(Carton),
+}
+
+/// Reconstruct the installed product, including for an archived scene version.
+pub fn construction(o: &IndoorObject, generator_version: u32) -> StorageConstruction {
+    if generator_version >= carton::VERSION {
+        if let Some(p) = Carton::sample(o) {
+            return StorageConstruction::Carton(p);
+        }
+    }
+    StorageConstruction::Tote(tote(o, generator_version))
+}
+
+pub(crate) fn report(o: &IndoorObject) -> serde_json::Value {
+    match construction(
+        o,
+        crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+    ) {
+        StorageConstruction::Carton(p) => serde_json::json!(p),
+        StorageConstruction::Tote(p) => {
+            let mut value = serde_json::json!(p);
+            value["construction"] = "tote".into();
+            value
+        }
+    }
+}
+
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    let p = match construction(o, version) {
+        StorageConstruction::Carton(p) => {
+            p.build(a, o.kind.class_name(), version);
+            return;
+        }
+        StorageConstruction::Tote(p) => p,
+    };
     let l = o.kind.class_name();
     let top = p.body.xz() * 0.5;
     let bottom = top * p.taper;

@@ -22,6 +22,11 @@ impl OvoxelRegion {
         // membership uses the unpadded room; only architecture gets this shell.
         Self { min, max }
     }
+    pub fn for_capture(scene: &crate::scene::procedural_indoor::layout::IndoorManifest) -> Self {
+        let (min, max) = scene.reconstruction_region().shell_bounds();
+        Self { min, max }
+    }
+
     pub(crate) fn world_bounds(&self, transform: Affine3A) -> [[f32; 3]; 2] {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
@@ -143,5 +148,50 @@ mod tests {
             ..tri
         };
         assert!(region.clip(vec![exterior], Affine3A::IDENTITY).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod indoor_capture_tests {
+    use super::*;
+    use crate::scene::procedural_indoor::{
+        cameras::CameraSettings,
+        layout::{IndoorLayout, IndoorManifest, ObjectKind},
+        program::region::ReconstructionScope,
+    };
+
+    #[test]
+    fn main_envelope_targets_include_side_bays_without_moving_the_rig() {
+        let mut s =
+            IndoorManifest::generate_with_humans(910093, IndoorLayout::Hallway, 0.65, 4, 0.25)
+                .unwrap();
+        let cameras = s.cameras.clone();
+        let old = OvoxelRegion::primary_room(&s);
+        assert_eq!(OvoxelRegion::for_capture(&s).min, old.min);
+        assert!(serde_json::to_value(&s.camera_settings)
+            .unwrap()
+            .get("reconstruction_scope")
+            .is_none());
+        let settings =
+            CameraSettings::parse(r#"{"reconstruction_scope":"main_envelope"}"#).unwrap();
+        assert!(settings.primary_room);
+        s.resample_cameras(4, settings, s.camera_aspect_ratio)
+            .unwrap();
+        assert_eq!(cameras, s.cameras);
+        let room = s.reconstruction_region();
+        assert!(s.objects.iter().any(|o| !o.neighbor
+            && o.kind == ObjectKind::Desk
+            && room.contains_projection(o.position.xz(), 0.)
+            && !s.primary_region().contains_projection(o.position.xz(), 0.)));
+        let new = OvoxelRegion::for_capture(&s);
+        assert!(new.min.cmple(old.min).all() && new.max.cmpge(old.max).all());
+        assert!(new.max != old.max || new.min != old.min);
+        let replay: IndoorManifest =
+            serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(
+            replay.camera_settings.reconstruction_scope,
+            ReconstructionScope::MainEnvelope
+        );
+        assert_eq!(OvoxelRegion::for_capture(&replay).min, new.min);
     }
 }

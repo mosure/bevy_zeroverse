@@ -1,7 +1,8 @@
 //! Seeded, renderer-independent layout grammar. All lengths are metres.
 mod adjoining;
 pub use adjoining::{
-    AdjoiningElevation, AdjoiningFloor, AdjoiningReturn, AdjoiningSpace, AdjoiningWindows,
+    AdjoiningAlcove, AdjoiningElevation, AdjoiningFloor, AdjoiningReturn, AdjoiningSpace,
+    AdjoiningWindows,
 };
 mod amenities;
 pub mod assemblies;
@@ -18,14 +19,18 @@ pub mod kitchen;
 mod lounge_storage;
 pub use lounge_storage::SupportPlane;
 mod printers;
+mod prior;
 mod programs;
 pub(crate) mod refreshments;
 mod sampling;
 mod seating;
 pub(crate) mod surfaces;
 pub(crate) mod wall_composition;
+mod wall_runs;
 mod waste;
+#[cfg(test)]
 pub(crate) use seating::furniture_overlap;
+pub(crate) use seating::furniture_overlap_at;
 #[cfg(test)]
 mod tests;
 use bevy::prelude::*;
@@ -45,14 +50,14 @@ pub const NEIGHBOR_DEPTH: f32 = 3.2;
 
 /// Architecture is immutable while admitting a group of fixtures. Furniture
 /// and walkway occupancy still come from the current manifest on every trial.
-type PlacementStructure = std::cell::OnceCell<Vec<(Vec3, Vec3)>>;
+pub(super) type PlacementStructure = std::cell::OnceCell<Vec<(Vec3, Vec3)>>;
 
 #[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int))]
 #[derive(
     Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Reflect, ValueEnum,
 )]
 pub enum IndoorLayout {
-    /// Uniformly sample every concrete room program, including public suites.
+    /// Sample every concrete program, with a modest preference for open offices, meeting rooms and coworking.
     #[default]
     #[value(alias = "all")]
     #[serde(alias = "All", alias = "all", alias = "mixed")]
@@ -65,6 +70,7 @@ pub enum IndoorLayout {
     Coworking,
     Breakroom,
     Reception,
+    /// Reading rooms with browsable two-sided stacks, perimeter shelving and study seats.
     Library,
     Workshop,
     Studio,
@@ -101,15 +107,25 @@ pub enum IndoorLayout {
     #[value(alias = "spin-studio")]
     #[serde(alias = "SpinStudio")]
     CyclingStudio,
-    /// Clear-span indoor volleyball court with sideline seating.
+    /// Clear-span sports hall set up for basketball, volleyball, mat classes or multipurpose use.
     #[value(alias = "sports-hall", alias = "volleyball-hall")]
     Gymnasium,
+    /// Mat-based movement classes with an instructor station and accessible equipment storage.
+    YogaStudio,
+    /// Self-service laundry with washer and dryer banks and accessible loading aisles.
+    Laundromat,
+    /// Chamber ensemble with player-facing music desks and an optional accompanist.
+    RehearsalRoom,
+    /// Dry changing room with fitted locker banks, paired benches and privacy glazing.
+    #[value(alias = "changing-room")]
+    #[serde(alias = "ChangingRoom")]
+    LockerRoom,
 }
 
 impl IndoorLayout {
     const INITIAL_MIXED_COUNT: usize = 20;
     /// Every concrete whole-room program eligible for `Mixed` (`all`).
-    pub const PROFILES: [Self; 29] = [
+    pub const PROFILES: [Self; 33] = [
         Self::Conference,
         Self::OpenOffice,
         Self::Lounge,
@@ -139,6 +155,10 @@ impl IndoorLayout {
         Self::Courtyard,
         Self::CyclingStudio,
         Self::Gymnasium,
+        Self::YogaStudio,
+        Self::Laundromat,
+        Self::RehearsalRoom,
+        Self::LockerRoom,
     ];
     /// Compatible secondary activities inside an office's partitioned zones.
     /// Service/teaching/exhibition programs need their whole-room reservations.
@@ -155,7 +175,7 @@ impl IndoorLayout {
         Self::Studio,
     ];
     /// Individual service, teaching, exhibition and other public room programs.
-    pub const PUBLIC_PROFILES: [Self; 18] = [
+    pub const PUBLIC_PROFILES: [Self; 22] = [
         Self::Kitchenette,
         Self::Kitchen,
         Self::Cafe,
@@ -174,20 +194,11 @@ impl IndoorLayout {
         Self::Courtyard,
         Self::CyclingStudio,
         Self::Gymnasium,
+        Self::YogaStudio,
+        Self::Laundromat,
+        Self::RehearsalRoom,
+        Self::LockerRoom,
     ];
-    fn sample_profile(seed: u64, profiles: &[Self], rng: &mut ChaCha8Rng) -> Self {
-        // Keep the original draw (and downstream RNG position) for established
-        // rooms. Each appended program replaces 1/n of the existing assignments,
-        // which leaves every program equally probable after each extension.
-        let original = profiles.len().min(Self::INITIAL_MIXED_COUNT);
-        let mut selected = profiles[rng.random_range(0..original)];
-        for (i, &profile) in profiles.iter().enumerate().skip(original) {
-            if stream(seed, 0x5645_4e55_4500 + i as u64).random_range(0..=i) == 0 {
-                selected = profile;
-            }
-        }
-        selected
-    }
     pub fn is_public(self) -> bool {
         matches!(
             self,
@@ -208,10 +219,17 @@ impl IndoorLayout {
                 | Self::Courtyard
                 | Self::CyclingStudio
                 | Self::Gymnasium
+                | Self::YogaStudio
+                | Self::Laundromat
+                | Self::RehearsalRoom
+                | Self::LockerRoom
         )
     }
     pub fn is_exercise(self) -> bool {
-        matches!(self, Self::FitnessRoom | Self::CyclingStudio)
+        matches!(
+            self,
+            Self::FitnessRoom | Self::CyclingStudio | Self::YogaStudio
+        )
     }
     pub fn is_retail(self) -> bool {
         matches!(self, Self::GroceryStore | Self::ClothingStore)
@@ -251,12 +269,13 @@ pub struct IndoorObject {
     pub seed: u64,
     /// Furniture blocks placement and the complete camera path.
     pub solid: bool,
-    /// Stable instance id of a supporting table/desk/cabinet.
+    /// Stable instance ID of the furnishing that physically supports this item.
     pub support: Option<usize>,
     pub neighbor: bool,
     /// Chair or dining banquette -> table/work surface. Served dish -> its seat.
-    /// Display/laptop or aimed desk fan -> work chair.
-    /// Recycling bin -> its coordinated general-waste partner.
+    /// Display/laptop or aimed desk fan -> work chair. Music desk or piano -> player chair.
+    /// Recycling bin -> its general-waste partner. Changing bench -> its locker bank.
+    /// Each side of a back-to-back locker island identifies the opposing bank.
     #[serde(default)]
     pub interaction_target: Option<usize>,
     /// Seeded local centreline of a routed wire. Non-cables never carry a path.
@@ -272,6 +291,17 @@ pub struct IndoorObject {
 }
 
 impl IndoorObject {
+    /// The backless changing bench supports loose belongings on its flat seat.
+    /// General work surfaces also participate in the room's clutter sampler.
+    pub(crate) fn supports_item(&self, kind: ObjectKind) -> bool {
+        self.kind.is_surface()
+            || (self.kind == ObjectKind::ExerciseMat
+                && matches!(kind, ObjectKind::YogaBlock | ObjectKind::YogaBolster))
+            || (self.kind == ObjectKind::Bench
+                && self.variant == super::objects::services::bench::CHANGING
+                && matches!(kind, ObjectKind::Bag | ObjectKind::KitchenTowel))
+    }
+
     /// Physical cable segments leave the empty space inside a hanging route
     /// navigable. Ordinary objects retain their allocation-free boxes; decorative
     /// strands reserve bounded cable, hanger and bulb segments.
@@ -326,21 +356,13 @@ impl IndoorObject {
         Transform::from_translation(self.position).with_rotation(Quat::from_rotation_y(self.yaw))
     }
 
+    pub(super) fn screen_faces_user(&self, user: Vec3) -> bool {
+        let direction = (user - self.position).with_y(0.).normalize_or_zero();
+        (Quat::from_rotation_y(self.yaw) * Vec3::Z).dot(direction) >= 0.98
+    }
+
     pub fn bounds(&self) -> (Vec3, Vec3) {
-        let c = self.yaw.cos().abs();
-        let s = self.yaw.sin().abs();
-        let half = Vec3::new(
-            c * self.size.x + s * self.size.z,
-            self.size.y,
-            s * self.size.x + c * self.size.z,
-        ) * 0.5;
-        let centre = self.position + Vec3::Y * self.size.y * 0.5;
-        // Preserve the exact support plane: subtracting half-height after
-        // adding it loses low-pile rug offsets to cancellation.
-        (
-            (centre - half).with_y(self.position.y),
-            (centre + half).with_y(self.position.y + self.size.y),
-        )
+        super::footprint::oriented_bounds(self.position, self.size, self.yaw)
     }
 
     /// Fitted kitchen carcasses may approach the wall past the general furniture
@@ -354,10 +376,15 @@ impl IndoorObject {
     }
 
     pub(crate) fn wall_clearance(&self, generator: u32) -> f32 {
-        if self.kind == ObjectKind::BaseboardHeater {
+        if matches!(
+            self.kind,
+            ObjectKind::DrinkingFountain | ObjectKind::HandwashBasin
+        ) {
+            0.0
+        } else if self.kind == ObjectKind::BaseboardHeater {
             0.006
         } else if self.kind == ObjectKind::Locker
-            && self.variant == super::objects::public::education::WALL_BANK
+            && super::objects::public::education::wall_bank(self)
             && generator >= super::objects::public::education::FITTED_VERSION
         {
             0.045
@@ -373,6 +400,8 @@ impl IndoorObject {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct IndoorCamera {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_extent: Option<bevy_zeroverse_capture::formats::CameraExtent>,
     /// Persistent room-camera bank around local +Z. Explicit motion quaternions
     /// already include this offset. Defaults to zero for archived cameras.
     #[serde(default)]
@@ -409,11 +438,23 @@ pub struct IndoorManifest {
     pub rug_supports: Vec<floor::area::RugSupport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indoor_motion: Option<super::motion::IndoorMotionReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_activities: Vec<super::humans::activity::SupportedActivity>,
+    /// Seeded procedural takes and their realized routes. Absent for static and ARDY scenes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_human_motion: Option<super::humans::activity::fast::FastHumanMotion>,
+    /// World-space bounds of model-driven actors. Route guides are replaced by fitted skin sweeps after inference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_motion_space: Option<Vec<crate::human_motion::planning::ModelMotionSpace>>,
     #[serde(default)]
     pub camera_diagnostics: super::cameras::diagnostics::CameraSamplingDiagnostics,
     #[serde(default)]
     pub assembly_diagnostics: assemblies::AssemblyDiagnostics,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::appearance::deserialize_recorded"
+    )]
     pub appearance: Option<super::appearance::AppearanceSettings>,
     pub generator_version: u32,
     #[serde(default)]
@@ -468,6 +509,9 @@ pub struct IndoorManifest {
     pub objects: Vec<IndoorObject>,
     #[serde(default)]
     pub human_density: f32,
+    /// Initial attendance demand in gathering spaces. The admitted actors are in `humans`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attendance: Option<super::humans::RoomAttendance>,
     #[serde(default)]
     pub humans: Vec<super::humans::IndoorHuman>,
     #[serde(default)]
@@ -537,15 +581,13 @@ impl IndoorManifest {
         clutter: super::items::distribution::ClutterSettings,
     ) -> Result<Self, String> {
         clutter.validate()?;
-        Self::generate_with_profiles(
-            seed,
-            layout,
-            density,
-            cameras,
-            human_density,
-            &IndoorLayout::PROFILES,
-            clutter,
-        )
+        Self::generate_with_sampler(seed, density, cameras, human_density, clutter, |rng| {
+            if layout == IndoorLayout::Mixed {
+                IndoorLayout::sample_profile(seed, &IndoorLayout::PROFILES, rng)
+            } else {
+                layout
+            }
+        })
     }
 
     // Preserve reported office-only seed fixtures when expanding the production
@@ -557,14 +599,12 @@ impl IndoorManifest {
         cameras: usize,
         human_density: f32,
     ) -> Result<Self, String> {
-        Self::generate_with_profiles(
+        Self::historical_mixed_fixture(
             seed,
-            IndoorLayout::Mixed,
             density,
             cameras,
             human_density,
             &IndoorLayout::OFFICE_PROFILES,
-            Default::default(),
         )
     }
 
@@ -576,26 +616,40 @@ impl IndoorManifest {
         cameras: usize,
         humans: f32,
     ) -> Result<Self, String> {
-        Self::generate_with_profiles(
+        Self::historical_mixed_fixture(
             seed,
-            IndoorLayout::Mixed,
             density,
             cameras,
             humans,
             &IndoorLayout::PROFILES[..IndoorLayout::INITIAL_MIXED_COUNT],
-            Default::default(),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn generate_with_profiles(
+    #[cfg(test)]
+    fn historical_mixed_fixture(
         seed: u64,
-        layout: IndoorLayout,
         density: f32,
         cameras: usize,
         human_density: f32,
         profiles: &[IndoorLayout],
+    ) -> Result<Self, String> {
+        Self::generate_with_sampler(
+            seed,
+            density,
+            cameras,
+            human_density,
+            Default::default(),
+            |rng| prior::previous_profile(seed, profiles, rng),
+        )
+    }
+
+    fn generate_with_sampler(
+        seed: u64,
+        density: f32,
+        cameras: usize,
+        human_density: f32,
         clutter: super::items::distribution::ClutterSettings,
+        resolve_layout: impl FnOnce(&mut ChaCha8Rng) -> IndoorLayout,
     ) -> Result<Self, String> {
         if !human_density.is_finite() || !(0.0..=1.0).contains(&human_density) {
             return Err("indoor human density must be finite and between 0 and 1".into());
@@ -603,32 +657,30 @@ impl IndoorManifest {
         if !density.is_finite() || !(0.0..=1.0).contains(&density) {
             return Err("indoor density must be finite and between 0 and 1".into());
         }
-        if cameras > 256 {
+        if cameras > super::cameras::MAX_INDOOR_CAMERAS {
             return Err("at most 256 indoor cameras are supported per scene".into());
         }
         let mut rng = stream(seed, 0);
-        let layout = if layout == IndoorLayout::Mixed {
-            IndoorLayout::sample_profile(seed, profiles, &mut rng)
+        let layout = resolve_layout(&mut rng);
+        let mut room_size = if layout.is_kitchen() {
+            super::domain::kitchen_size(seed, layout == IndoorLayout::Kitchenette)
         } else {
-            layout
+            super::domain::room_size(seed)
         };
-        let mut room_size = super::domain::room_size(seed);
-        if layout.is_kitchen() {
-            let mut kitchen_rng = stream(seed, 8050);
-            room_size.x = kitchen_rng.random_range(6.2..11.0);
-            room_size.z = kitchen_rng.random_range(6.2..10.0);
-        }
         let boardroom = super::program::boardroom::BoardroomPlan::sample(seed, layout);
         if let Some(plan) = boardroom {
             let span = plan.span();
             room_size.x = span.x;
             room_size.z = span.y;
-        } else {
+        } else if !layout.is_kitchen() {
             room_size.y = super::envelope::EnvelopeProgram::room_height(seed, room_size);
         }
         functional::size_room(seed, layout, &mut room_size);
         let mut scene = Self {
             indoor_motion: None,
+            supported_activities: vec![],
+            fast_human_motion: None,
+            model_motion_space: None,
             camera_diagnostics: default(),
             assembly_diagnostics: default(),
             appearance: None,
@@ -642,7 +694,7 @@ impl IndoorManifest {
             world_yaw: 0.0,
             room_size,
             envelope: None,
-            adjoining: Some(AdjoiningSpace::sample(seed, room_size.x)),
+            adjoining: None,
             adjoining_elevation: None,
             ceiling_installation: None,
             rug_supports: Vec::new(),
@@ -687,6 +739,7 @@ impl IndoorManifest {
             density,
             objects: Vec::new(),
             human_density,
+            attendance: None,
             humans: Vec::new(),
             rejected_human_placements: 0,
             camera_settings: default(),
@@ -698,7 +751,19 @@ impl IndoorManifest {
         if layout == IndoorLayout::Courtyard {
             scene.floor_style = 2;
         } else if layout == IndoorLayout::Gymnasium {
-            scene.floor_style = 0;
+            use super::program::court::GymUse;
+            let resilient = match scene.program.as_ref().and_then(|p| p.gym_use) {
+                Some(GymUse::MatClass) => 0.74,
+                Some(GymUse::Multipurpose) => 0.50,
+                Some(GymUse::Volleyball) => 0.19,
+                _ => 0.,
+            };
+            scene.floor_style =
+                if stream(seed, u64::from_le_bytes(*b"HallDeck")).random_bool(resilient) {
+                    2
+                } else {
+                    0
+                };
         } else if layout.is_retail() {
             // Washable hard stock in food retail. Apparel shops also use carpet.
             let roll = stream(seed, u64::from_le_bytes(*b"ShopFlrs")).random::<f32>();
@@ -708,13 +773,34 @@ impl IndoorManifest {
                 IndoorLayout::ClothingStore if roll < 0.60 => 1,
                 _ => 2,
             };
-        } else if layout.is_exercise() {
-            scene.floor_style = if stream(seed, u64::from_le_bytes(*b"GymCover")).random_bool(0.35)
-            {
+        } else if layout == IndoorLayout::RehearsalRoom {
+            // Finished timber, low-pile carpet and resilient institutional floors.
+            let roll = stream(seed, u64::from_le_bytes(*b"MuscFlrs")).random::<f32>();
+            scene.floor_style = if roll < 0.54 {
                 0
+            } else if roll < 0.81 {
+                1
             } else {
                 2
             };
+        } else if layout == IndoorLayout::LockerRoom {
+            scene.floor_style = 2;
+            scene.window_sill =
+                stream(seed, u64::from_le_bytes(*b"LockSill")).random_range(1.94..2.16);
+        } else if layout == IndoorLayout::Laundromat {
+            scene.floor_style = 2; // Washable tile, terrazzo, concrete or resilient stock.
+        } else if layout.is_exercise() {
+            let timber_share = if layout == IndoorLayout::YogaStudio {
+                0.81
+            } else {
+                0.35
+            };
+            scene.floor_style =
+                if stream(seed, u64::from_le_bytes(*b"GymCover")).random_bool(timber_share) {
+                    0
+                } else {
+                    2
+                };
         } else if layout.is_kitchen() || layout == IndoorLayout::Restaurant {
             scene.floor_style =
                 if stream(seed, 8061).random_bool(if layout == IndoorLayout::Restaurant {
@@ -742,16 +828,31 @@ impl IndoorManifest {
             room_size,
             scene.column_width,
         ));
+        if layout == IndoorLayout::LockerRoom {
+            for facade in &mut scene.exterior.as_mut().unwrap().facades {
+                facade.fit_clerestory(scene.window_sill, room_size.y);
+            }
+        }
         super::architecture::doors::sample_entry(&mut scene)?;
+        scene.adjoining = Some(AdjoiningSpace::sample(
+            seed,
+            room_size.x,
+            layout,
+            scene.door_x,
+        ));
         scene.envelope = Some(super::envelope::EnvelopeProgram::sample(&mut scene));
         functional::prepare_architecture(&mut scene);
+        let refit = super::materials::flooring::refit::FloorRefit::sample(&scene);
+        scene.program.as_mut().unwrap().floor_refit = refit;
         scene.adjoining_elevation = Some(AdjoiningElevation::sample(&scene));
         super::architecture::doors::sample_partitions(&mut scene);
         super::architecture::doors::fit_floor_states(&mut scene);
         scene.ceiling_installation = Some(
             super::architecture::ceiling::CeilingInstallation::sample(&scene),
         );
+        super::program::install_overlights(&mut scene);
         scene.furnish(&mut rng);
+        scene.furnish_handwash();
         scene.furnish_neighbor();
         let open_floor = matches!(layout, IndoorLayout::Courtyard | IndoorLayout::Gymnasium);
         let printer = if open_floor {
@@ -767,11 +868,29 @@ impl IndoorManifest {
         }
         scene.record_program_services();
         scene.assign_assembly_finishes();
+        if scene.layout == IndoorLayout::Gymnasium {
+            super::program::court::FreeThrowMark::install(&mut scene);
+        }
+        scene.settle_folded_table_fronts();
+        if scene.layout == IndoorLayout::Studio
+            && scene.generator_version >= super::objects::public::easel::VERSION
+        {
+            scene.settle_studio_sightlines();
+        }
+        scene.furnish_video_bar();
+        let service_structure = PlacementStructure::new();
+        scene.furnish_conference_camera();
+        scene.furnish_meeting_microphones(&service_structure);
+        scene.furnish_extinguisher(&service_structure);
+        scene.furnish_ceiling_devices(&service_structure);
         // Routing depends on settled people, but may append new object instances.
         // Assign the final disjoint human ID range before camera/annotation export.
         for (index, human) in scene.humans.iter_mut().enumerate() {
             human.id = scene.objects.len() + index;
         }
+        super::program::room_signs::install(&mut scene);
+        super::materials::flooring::refit::finish_workshop_floors(&mut scene);
+        super::humans::orient_conversations(&mut scene);
         scene.meter_indoor_lighting();
         scene.sample_cameras(cameras)?;
         Ok(scene)
@@ -806,6 +925,7 @@ impl IndoorManifest {
         self.furnish_ceiling_fans();
         self.furnish_wall_installations();
         self.furnish_area_rugs();
+        self.furnish_library_returns();
         printer
     }
 
@@ -825,6 +945,7 @@ impl IndoorManifest {
             self.program.as_ref(),
         );
         self.furnish_lounge_shelves();
+        self.furnish_entry_mat();
     }
 
     fn candidate(
@@ -876,12 +997,18 @@ impl IndoorManifest {
         }
         if kind == ObjectKind::Laptop && self.generator_version >= 205 {
             object.variant |= super::objects::computers::io::FITTED_IO;
+            if self.generator_version >= super::objects::computers::CASE_VERSION {
+                super::objects::computers::install_case(&mut object);
+            }
         }
         if kind == ObjectKind::Notebook && self.generator_version >= 199 {
             object.variant |= super::objects::literature::SPREAD_BINDING;
         }
         if kind == ObjectKind::TissueBox {
             super::objects::containers::tissue::fit_proposal(&mut object);
+        }
+        if kind == ObjectKind::SodaCan && self.generator_version >= 344 {
+            object.variant |= super::clutter::beverages::can::FITTED_STOCK;
         }
         if kind == ObjectKind::Rug {
             object.variant = super::objects::floor::rug::Cut::sample(object.seed, size) as u32;
@@ -938,6 +1065,17 @@ impl IndoorManifest {
         self.objects.push(obj);
     }
 
+    pub(crate) fn installation_supported(&self, object: &IndoorObject, lo: Vec3, hi: Vec3) -> bool {
+        if let Some(mount) = super::objects::public::plumbing_mount_height(object) {
+            let floor = self
+                .envelope
+                .as_ref()
+                .map_or(0., |e| e.floor_height(object.position.xz()));
+            return (lo.y - floor - mount).abs() < 0.002 && self.wall_attachment_clear(object);
+        }
+        self.floor_support_clear(lo, hi)
+    }
+
     pub fn placement_clear(&self, object: &IndoorObject, margin: f32) -> bool {
         self.placement_clear_internal(object, margin, false)
     }
@@ -956,7 +1094,7 @@ impl IndoorManifest {
         )
     }
 
-    fn placement_clear_with_structure(
+    pub(super) fn placement_clear_with_structure(
         &self,
         object: &IndoorObject,
         margin: f32,
@@ -964,13 +1102,22 @@ impl IndoorManifest {
         structure: &PlacementStructure,
     ) -> bool {
         use super::footprint::Footprint;
-        let footprint = Footprint::object(object);
-        let (lo, hi) = object.bounds();
+        let access = programs::access::envelope(object);
+        let footprint = access.map_or_else(|| Footprint::object(object), |a| a.footprint);
+        let (lo, hi) = access.map_or_else(|| object.bounds(), |a| a.bounds());
         let half = self.room_size * 0.5;
         let wall_clearance = object.wall_clearance(self.generator_version);
         if self.envelope.as_ref().is_some_and(|e| {
             !super::envelope::polygon::box_inside(&e.footprint, lo.xz(), hi.xz(), wall_clearance)
-                || !self.floor_support_clear(lo, hi)
+                || if access.is_some() {
+                    // A low-pile rug can cross a browsing aisle. The carcass needs
+                    // full support and the underlying slab must span the entire aisle.
+                    let (base, top) = object.bounds();
+                    !self.installation_supported(object, base, top)
+                        || !e.support_clear(lo.with_y(e.support_height(object.position)), hi)
+                } else {
+                    !self.floor_support_clear(lo, hi)
+                }
         }) || hi.y > self.minimum_ceiling_height(lo.xz(), hi.xz()) - object.overhead_clearance()
         {
             return false;
@@ -1030,7 +1177,9 @@ impl IndoorManifest {
             return false;
         }
         // A clear 1.3 m door approach is reserved across every grammar.
-        if self.entry_approach_overlaps(lo, hi) {
+        if self.entry_approach_overlaps(lo, hi)
+            && !floor::entry::walkable_at_entry(self, object, lo, hi)
+        {
             return false;
         }
         if structure
@@ -1057,11 +1206,13 @@ impl IndoorManifest {
                     && o.id != object.id
             })
             .any(|other| {
-                seating::furniture_overlap(
-                    object,
-                    other,
-                    seating::furniture_margin(object, other, margin),
-                )
+                programs::access::blocks_with_approach(object, access.as_ref(), other)
+                    || seating::furniture_overlap_at(
+                        object,
+                        other,
+                        seating::furniture_margin(object, other, margin),
+                        self.generator_version,
+                    )
             })
     }
 
@@ -1082,7 +1233,9 @@ impl IndoorManifest {
         {
             // An accepted functional group owns this relationship. Nearest
             // surface assignment is only for independently placed seating.
-            if chair.interaction_target.is_some() {
+            if chair.interaction_target.is_some()
+                || (self.layout == IndoorLayout::RehearsalRoom && !chair.neighbor)
+            {
                 continue;
             }
             let forward = Quat::from_rotation_y(chair.yaw) * Vec3::NEG_Z;
@@ -1090,8 +1243,11 @@ impl IndoorManifest {
                 .iter()
                 .filter_map(|surface| {
                     if surface.neighbor != chair.neighbor
-                        || (matches!(chair.variant, 6 | 7)
-                            && !super::objects::chairs::stool::same_floor(chair, surface))
+                        || !super::objects::chairs::working_floor_fits(
+                            chair,
+                            surface,
+                            self.generator_version,
+                        )
                         || (surface.position.y - chair.position.y).abs() > 0.05
                     {
                         return None;
@@ -1156,6 +1312,14 @@ impl IndoorManifest {
             .cloned()
             .collect();
         for surface in surfaces {
+            if surface.kind == ObjectKind::Workbench {
+                self.dress_workbench(&surface);
+                continue;
+            }
+            if surface.kind == ObjectKind::ReceptionDesk {
+                self.dress_reception(&surface);
+                continue;
+            }
             let mut local = sampling::Domain::SurfaceDressing.rng(surface.seed);
             let rng = &mut local;
             // Refreshment carts, personal drawers and lounge side tables use
@@ -1261,7 +1425,18 @@ impl IndoorManifest {
         self.admit_supported_prop(support, obj);
     }
 
-    fn admit_supported_prop(&mut self, support: &IndoorObject, mut obj: IndoorObject) -> bool {
+    fn admit_supported_prop(&mut self, support: &IndoorObject, obj: IndoorObject) -> bool {
+        self.admit_supported_prop_with_outline(support, obj, None)
+    }
+
+    /// Dining service already has the outline used to locate the diner. The
+    /// same immutable polygon can qualify each proposal on that tabletop.
+    fn admit_supported_prop_with_outline(
+        &mut self,
+        support: &IndoorObject,
+        mut obj: IndoorObject,
+        outline: Option<&[Vec2]>,
+    ) -> bool {
         let kind = obj.kind;
         let pos = obj.position;
         // Consume the candidate's small fixed draw even when the table is
@@ -1291,7 +1466,7 @@ impl IndoorManifest {
                 obj.interaction_target = Some(chair.id);
             }
         }
-        if !self.orient_and_check_prop(&mut obj, support) {
+        if !self.orient_and_check_prop(&mut obj, support, outline) {
             self.rejected_placements += 1;
             return false;
         }
@@ -1358,6 +1533,38 @@ impl IndoorManifest {
         {
             return false;
         }
+        if support.kind == ObjectKind::Workbench {
+            let p = super::objects::public::workbench::Bench::sample(support);
+            if (object.position.y - support.position.y - support.size.y).abs() <= 0.002 {
+                if !p.supports_top(support, lo, hi, margin) {
+                    return false;
+                }
+            } else if !p.grips(support, object) {
+                return false;
+            }
+        }
+        if support.kind == ObjectKind::ExerciseMat
+            && (!support.supports_item(object.kind)
+                || !super::objects::public::mats::PracticeMat::for_object(support).supports_prop(
+                    support.size,
+                    lo,
+                    hi,
+                    margin,
+                ))
+        {
+            return false;
+        }
+        if support.kind == ObjectKind::ReceptionDesk
+            && !super::objects::public::reception::Counter::sample(support).supports(
+                support,
+                object.position.y - support.position.y,
+                lo,
+                hi,
+                margin,
+            )
+        {
+            return false;
+        }
         if support.kind == ObjectKind::KitchenCounter {
             let (top_lo, top_hi) = super::objects::kitchen::counter_top_bounds(support);
             if lo.cmplt(top_lo + Vec2::splat(margin)).any()
@@ -1400,7 +1607,7 @@ impl IndoorManifest {
                 use super::objects::tables;
                 if !outline.map_or_else(
                     || tables::supports(support, lo, hi, margin),
-                    |poly| tables::supports_outline(poly, lo, hi, margin),
+                    |poly| tables::supports_top(support, poly, lo, hi, margin),
                 ) {
                     return false;
                 }
@@ -1483,91 +1690,22 @@ impl IndoorManifest {
     }
 
     pub fn camera_clear(&self, p: Vec3) -> bool {
-        let half = self.room_size * 0.5;
-        if !p.is_finite()
-            || (self.camera_settings.primary_room && !self.in_primary_room(p, CAMERA_CLEARANCE))
-            || p.x.abs() > half.x - 0.50
-            || p.z.abs() > half.z - 0.50
-            || p.y < self.floor_height(p.xz()) + 0.70
-            || self.envelope.as_ref().is_some_and(|e| !e.volume_clear(self.room_size,p,CAMERA_CLEARANCE))
-            // Include the deepest sampled fixture and continuous lens clearance.
-            || p.y > self.ceiling_height(p.xz()) - self.program.as_ref().map_or([0.10, 0.42, 0.06][self.lighting_design as usize % 3], |p| p.light_drop) - 0.04 - CAMERA_CLEARANCE
-        {
-            return false;
-        }
-        if self.camera_obstacles().iter().any(|(a, b)| {
-            p.cmpge(*a - Vec3::splat(CAMERA_CLEARANCE)).all()
-                && p.cmple(*b + Vec3::splat(CAMERA_CLEARANCE)).all()
-        }) {
-            return false;
-        }
-        !self
-            .objects
-            .iter()
-            .flat_map(IndoorObject::obstacle_bounds)
-            .chain(self.humans.iter().map(super::humans::IndoorHuman::bounds))
-            .any(|(a, b)| {
-                p.cmpge(a - Vec3::splat(CAMERA_CLEARANCE)).all()
-                    && p.cmple(b + Vec3::splat(CAMERA_CLEARANCE)).all()
-            })
+        super::cameras::clearance::Clearance::default().point_clear(self, p)
     }
 
     pub fn camera_path_clear(&self, start: Vec3, end: Vec3) -> bool {
-        self.camera_clear(start)
-            && self.camera_clear(end)
-            && self
-                .envelope
-                .as_ref()
-                .is_none_or(|e| e.segment_clear(self.room_size, start, end, CAMERA_CLEARANCE))
-            && !self.camera_obstacles().iter().any(|(a, b)| {
-                segment_hits_box(
-                    start,
-                    end,
-                    *a - Vec3::splat(CAMERA_CLEARANCE),
-                    *b + Vec3::splat(CAMERA_CLEARANCE),
-                )
-            })
-            && !self
-                .objects
-                .iter()
-                .flat_map(IndoorObject::obstacle_bounds)
-                .chain(self.humans.iter().map(super::humans::IndoorHuman::bounds))
-                .any(|(a, b)| {
-                    segment_hits_box(
-                        start,
-                        end,
-                        a - Vec3::splat(CAMERA_CLEARANCE),
-                        b + Vec3::splat(CAMERA_CLEARANCE),
-                    )
-                })
+        super::cameras::clearance::Clearance::default().path_clear(self, start, end)
     }
 
     /// Reject a foreground obstruction along the optical axis, including props.
     pub fn camera_view_clear(&self, position: Vec3, target: Vec3) -> bool {
-        let distance = position.distance(target);
-        if !target.is_finite() || distance < 1.5 {
-            return false;
-        }
-        let near_target = position.lerp(target, 1.0 / distance);
-        !self
-            .objects
-            .iter()
-            .flat_map(IndoorObject::obstacle_bounds)
-            .chain(self.humans.iter().map(super::humans::IndoorHuman::bounds))
-            .chain(self.camera_obstacles())
-            .any(|(lo, hi)| {
-                segment_hits_box(
-                    position,
-                    near_target,
-                    lo - Vec3::splat(0.01),
-                    hi + Vec3::splat(0.01),
-                )
-            })
+        super::cameras::clearance::Clearance::default().view_clear(self, position, target)
     }
 
     /// Lens clearance is continuous; view suitability is checked over the path.
     pub fn camera_trajectory_clear(&self, start: Vec3, end: Vec3, target: Vec3) -> bool {
         let camera = IndoorCamera {
+            output_extent: None,
             roll_radians: 0.,
             ceiling_mount: None,
             fisheye: None,
@@ -1578,11 +1716,13 @@ impl IndoorManifest {
             fov_degrees: 60.0,
             motion: None,
         };
-        self.camera_path_clear(start, end)
+        let clearance = super::cameras::clearance::Clearance::default();
+        clearance.path_clear(self, start, end)
             && (0..=32).all(|step| {
                 let pose = camera.transform_at(step as f32 / 32.0);
                 pose.translation.distance(target) >= 1.5
-                    && self.camera_view_clear(
+                    && clearance.view_clear(
+                        self,
                         pose.translation,
                         pose.translation + pose.rotation * Vec3::NEG_Z * 2.0,
                     )

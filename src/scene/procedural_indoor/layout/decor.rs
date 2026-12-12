@@ -121,15 +121,21 @@ impl IndoorManifest {
 
     /// Same mounted-wall contract for generation and archived-manifest audits.
     pub(crate) fn wall_attachment_clear(&self, obj: &IndoorObject) -> bool {
-        if obj.kind == ObjectKind::Thermostat
-            && self
-                .entry_door
-                .as_ref()
-                .is_some_and(|d| entry::on_entry_face(d, obj))
+        if matches!(
+            obj.kind,
+            ObjectKind::Thermostat | ObjectKind::FireExtinguisher
+        ) && self
+            .entry_door
+            .as_ref()
+            .is_some_and(|d| entry::on_entry_face(d, obj))
         {
             self.entry_wall_attachment_clear(obj)
         } else if obj.kind == ObjectKind::Display {
             self.television_mount(obj).is_some()
+        } else if obj.kind == ObjectKind::ConferenceCamera {
+            self.conference_camera_mounted(obj)
+        } else if obj.kind == ObjectKind::VideoBar {
+            self.video_bar_mounted(obj)
         } else {
             (obj.kind == ObjectKind::LightSwitch && self.entry_wall_attachment_clear(obj))
                 || self.perimeter_attachment_clear(obj)
@@ -137,9 +143,11 @@ impl IndoorManifest {
     }
 
     fn perimeter_attachment_clear(&self, obj: &IndoorObject) -> bool {
-        let Some(offset) = super::super::objects::wall::mount_offset(obj) else {
-            return false;
-        };
+        self.perimeter_attachment_face(obj).is_some()
+    }
+
+    pub(super) fn perimeter_attachment_face(&self, obj: &IndoorObject) -> Option<(Transform, f32)> {
+        let offset = super::super::objects::wall::mount_offset(obj)?;
         let normal = Quat::from_rotation_y(obj.yaw) * Vec3::Z;
         let clear = |tf: Transform, span: f32| {
             let local = tf.rotation.inverse() * (obj.position - tf.translation);
@@ -148,15 +156,19 @@ impl IndoorManifest {
                 && self.attachment_clear(tf, span, obj)
         };
         if let Some(e) = &self.envelope {
-            e.walls.iter().any(|wall| {
+            e.walls.iter().find_map(|wall| {
                 let a = e.footprint[wall.edge];
                 let b = e.footprint[(wall.edge + 1) % e.footprint.len()];
-                clear(e.wall_transform(wall.edge), a.distance(b))
+                let tf = e.wall_transform(wall.edge);
+                let span = a.distance(b);
+                clear(tf, span).then_some((tf, span))
             })
         } else {
-            FacadeSide::ALL
-                .into_iter()
-                .any(|side| clear(side.transform(self.room_size), side.span(self.room_size)))
+            FacadeSide::ALL.into_iter().find_map(|side| {
+                let tf = side.transform(self.room_size);
+                let span = side.span(self.room_size);
+                clear(tf, span).then_some((tf, span))
+            })
         }
     }
 

@@ -7,6 +7,7 @@ mod fixtures;
 pub(super) mod legacy;
 #[cfg(test)]
 mod tests;
+pub(crate) mod till;
 
 pub(crate) const VERSION: u32 = 291;
 const APPAREL_SELF_CHECKOUT: u32 = 0x514;
@@ -152,6 +153,16 @@ pub fn checkout_station(o: &IndoorObject) -> Option<CheckoutStation> {
 }
 
 impl CheckoutStation {
+    pub(crate) fn task_point(self, width: f32) -> Vec3 {
+        let [(register, _), (work, _)] = self.bays(width);
+        let x = if self.form == CheckoutForm::SelfCheckout {
+            register
+        } else {
+            work
+        };
+        Vec3::new(x, self.worktop_height_m, 0.)
+    }
+
     fn bays(self, width: f32) -> [(f32, f32); 2] {
         let hand = if self.terminal_on_right { 1. } else { -1. };
         let core = width * self.terminal_fraction;
@@ -206,7 +217,7 @@ impl CheckoutStation {
     }
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, d: CheckoutStation) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, d: CheckoutStation, version: u32) {
     let s = o.size;
     let [(cx, core), (wx, work)] = d.bays(s.x);
     let top = d.worktop_height_m;
@@ -227,7 +238,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, d: CheckoutStation) {
             fixtures::bag_holder(a, wx, work, h, s.z);
         }
     } else {
-        fixtures::cabinet(a, o, d, &mut cuts);
+        fixtures::cabinet(a, o, d, &mut cuts, version);
         let deck = if d.form == CheckoutForm::ConveyorLane {
             Surface::Rubber
         } else {

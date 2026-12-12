@@ -67,6 +67,9 @@ impl<A: Asset> StagedAssets<A> {
     pub fn commit(mut self, assets: &mut Assets<A>) {
         self.upload(assets);
     }
+    fn get_mut(&mut self, handle: &Handle<A>) -> Option<&mut A> {
+        self.entries.get_mut(&handle.id()).map(|(_, asset)| asset)
+    }
     fn upload(&mut self, assets: &mut Assets<A>) {
         for (id, (handle, asset)) in self.entries.drain() {
             assets
@@ -150,6 +153,7 @@ struct Part {
     human_surface: Option<humans::HumanSurface>,
     ovoxel_excluded: bool,
     motion: Option<super::motion::AnimatedPart>,
+    drive: Option<humans::activity::equipment::DrivePart>,
     bounds: Option<(Vec3, Vec3)>,
 }
 struct Group {
@@ -163,6 +167,7 @@ struct Group {
 }
 
 pub struct PreparedIndoor {
+    pub(super) model_motion: Option<String>,
     pub timings: PreparationTimings,
     pub manifest: IndoorManifest,
     pub material_set: IndoorMaterials,
@@ -171,6 +176,7 @@ pub struct PreparedIndoor {
     pub meshes: StagedAssets<Mesh>,
     groups: Vec<Group>,
     appearance: Option<super::motion::AppearancePlayback>,
+    participants: std::collections::BTreeMap<usize, humans::activity::runtime::Participant>,
     pub probes: Option<(Handle<Image>, Transform, gi::BakeStatistics)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub gpu_request: Option<gi::gpu::GpuBakeRequest>,
@@ -187,7 +193,31 @@ impl PreparedIndoor {
         materials: StagedAssets<StandardMaterial>,
         meshes: StagedAssets<Mesh>,
     ) -> Self {
-        Self::build_with_materials(
+        Self::try_build(
+            manifest,
+            quality,
+            settings,
+            moving_humans,
+            images,
+            materials,
+            meshes,
+        )
+        .await
+        .expect("valid indoor preparation settings and volume")
+    }
+
+    /// Prepare a supplied manifest. Check the irradiance budget and explicit
+    /// camera paths against fitted motion before submitting a bake or publishing assets.
+    pub async fn try_build(
+        manifest: IndoorManifest,
+        quality: IndoorQuality,
+        settings: gi::IndoorGiSettings,
+        moving_humans: Vec<usize>,
+        images: StagedAssets<Image>,
+        materials: StagedAssets<StandardMaterial>,
+        meshes: StagedAssets<Mesh>,
+    ) -> Result<Self, String> {
+        let prepared = Self::build_with_materials(
             manifest,
             quality,
             settings,
@@ -197,7 +227,11 @@ impl PreparedIndoor {
             meshes,
             false,
         )
-        .await
+        .await?;
+        if let Some(fast) = &prepared.manifest.fast_human_motion {
+            fast.acceptance(&prepared.manifest)?;
+        }
+        Ok(prepared)
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn build_with_materials(
@@ -205,22 +239,94 @@ impl PreparedIndoor {
         quality: IndoorQuality,
         settings: gi::IndoorGiSettings,
         moving_humans: Vec<usize>,
+        images: StagedAssets<Image>,
+        materials: StagedAssets<StandardMaterial>,
+        meshes: StagedAssets<Mesh>,
+        gpu_materials: bool,
+    ) -> Result<Self, String> {
+        if quality.diffuse_gi() && settings.enabled {
+            settings.bake.validate_capture()?;
+            settings.bake.validate_room(&manifest)?;
+        }
+        let fitted = geometry::FittedRoom::build(&mut manifest, &moving_humans).await?;
+        // A supplied manifest owns its explicit rig. Report an incompatible rig
+        // before publishing assets; changing an actor or furnishing would change the room.
+        if manifest.fits_world_before_rig()
+            && !manifest.cameras.is_empty()
+            && manifest.motion_reservations().next().is_some()
+        {
+            manifest.validate_fitted_camera_clearance()?;
+        }
+        Self::from_fitted(
+            manifest,
+            fitted,
+            quality,
+            settings,
+            moving_humans,
+            images,
+            materials,
+            meshes,
+            gpu_materials,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn from_fitted(
+        manifest: IndoorManifest,
+        fitted: geometry::FittedRoom,
+        quality: IndoorQuality,
+        settings: gi::IndoorGiSettings,
+        mut moving_humans: Vec<usize>,
         mut images: StagedAssets<Image>,
         mut materials: StagedAssets<StandardMaterial>,
         mut meshes: StagedAssets<Mesh>,
         gpu_materials: bool,
-    ) -> Self {
-        let build_started = bevy::platform::time::Instant::now();
-        let started = bevy::platform::time::Instant::now();
-        let (mut geometry, geometry_jobs) = SceneGeometry::build(&manifest).await;
-        let mut geometry_seconds = started.elapsed().as_secs_f64();
-        let motion_seconds = if manifest.indoor_motion.is_some() {
-            let started = bevy::platform::time::Instant::now();
-            super::motion::prepare(&mut manifest, &mut geometry);
-            started.elapsed().as_secs_f64()
-        } else {
-            0.
-        };
+    ) -> Result<Self, String> {
+        let geometry::FittedRoom {
+            started: build_started,
+            mut geometry,
+            geometry_jobs,
+            mut geometry_seconds,
+            motion_seconds,
+        } = fitted;
+        let mut participants: std::collections::BTreeMap<_, _> = manifest
+            .supported_activities
+            .iter()
+            .filter_map(|a| {
+                let i = manifest.humans.iter().position(|h| h.id == a.actor_id)?;
+                let actor = humans::activity::runtime::Participant::new(
+                    a.clone(),
+                    &mut geometry.humans[i],
+                    &manifest.humans[i],
+                )?;
+                moving_humans.push(a.actor_id);
+                Some((a.actor_id, actor))
+            })
+            .collect();
+        if let Some(fast) = &manifest.fast_human_motion {
+            for take in &fast.actors {
+                let i = manifest
+                    .humans
+                    .iter()
+                    .position(|h| h.id == take.actor_id)
+                    .ok_or("procedural take lost its actor")?;
+                let body = &mut geometry.humans[i];
+                let clip = body
+                    .fast_clip
+                    .take()
+                    .ok_or("procedural take lost its admitted poses")?;
+                let actor = humans::activity::runtime::Participant::from_clip(
+                    take.facial_motion,
+                    None,
+                    body,
+                    clip,
+                )
+                .ok_or("procedural take lost its skin bindings")?;
+                moving_humans.push(take.actor_id);
+                participants.insert(take.actor_id, actor);
+            }
+        }
         let mut wall = PreparationWall {
             assembly_seconds: geometry_seconds,
             motion_planning_seconds: motion_seconds,
@@ -444,7 +550,7 @@ impl PreparedIndoor {
             if settings.gpu && gi::gpu::fits_portable_bindings(&transport) {
                 let gpu_started = bevy::platform::time::Instant::now();
                 let (request, transform, statistics) =
-                    gi::gpu::prepare(&transport, settings.bake, manifest.seed, &mut images);
+                    gi::gpu::try_prepare(&transport, settings.bake, manifest.seed, &mut images)?;
                 gpu_gi_setup_seconds = gpu_started.elapsed().as_secs_f64();
                 probes = Some((request.image.clone(), transform, statistics));
                 gpu_request = Some(request);
@@ -498,7 +604,8 @@ impl PreparedIndoor {
             wall.serial_meshes_seconds = planning_seconds + meshes_seconds;
         }
         wall.finish(build_started.elapsed().as_secs_f64());
-        Self {
+        Ok(Self {
+            model_motion: None,
             timings: PreparationTimings {
                 wall,
                 geometry_jobs,
@@ -520,13 +627,14 @@ impl PreparedIndoor {
             materials,
             meshes,
             groups,
+            participants,
             appearance,
             probes,
             #[cfg(not(target_arch = "wasm32"))]
             gpu_request,
             #[cfg(not(target_arch = "wasm32"))]
             cpu_bake,
-        }
+        })
     }
     pub fn spawn_groups(&mut self, parent: Entity, commands: &mut Commands) {
         if let Some(playback) = self.appearance.take() {
@@ -534,6 +642,7 @@ impl PreparedIndoor {
         }
         self.material_set.spawn_reflections(parent, commands);
         let mut annotation_order = 0u64;
+        let region = self.manifest.reconstruction_region();
         for group in self.groups.drain(..) {
             let mut root = commands.spawn((
                 Name::new(group.name),
@@ -552,7 +661,12 @@ impl PreparedIndoor {
             }
             if let Some((id, kind)) = group.object {
                 let object = &self.manifest.objects[id];
-                if object.neighbor || !self.manifest.in_primary_room(object.position, 0.0) {
+                if let Some(lift) = self.manifest.fast_human_motion.as_ref().and_then(|m| {
+                    humans::activity::fast::pickup::LiftedBall::new(m, id, group.transform)
+                }) {
+                    root.insert(lift);
+                }
+                if object.neighbor || !region.contains_projection(object.position.xz(), 0.0) {
                     root.insert(OvoxelExcluded);
                 }
                 root.insert((
@@ -570,8 +684,26 @@ impl PreparedIndoor {
                     .iter()
                     .find(|person| person.id == id)
                     .expect("prepared human instance belongs to manifest");
-                if person.neighbor || !self.manifest.in_primary_room(person.position, 0.0) {
+                if person.neighbor || !region.contains_projection(person.position.xz(), 0.0) {
                     root.insert(OvoxelExcluded);
+                }
+                if let Some(actor) = self.participants.remove(&id) {
+                    root.insert(actor);
+                }
+                if let Some(chair) = person.chair.filter(|chair| {
+                    self.manifest
+                        .indoor_motion
+                        .as_ref()
+                        .and_then(|r| r.mechanism_for_object(*chair))
+                        .is_some_and(|m| m.rider_id == Some(id))
+                }) {
+                    if let Some(carry) = super::motion::CarriedTransform::for_object(
+                        &self.manifest,
+                        chair,
+                        group.transform,
+                    ) {
+                        root.insert(carry);
+                    }
                 }
                 root.insert((
                     humans::IndoorHumanInstance {
@@ -614,6 +746,9 @@ impl PreparedIndoor {
                 }
                 if let Some(bounds) = part.bounds {
                     child.insert(Aabb::from_min_max(bounds.0, bounds.1));
+                }
+                if let Some(drive) = part.drive {
+                    child.insert(drive);
                 }
                 if let Some(motion) = part.motion {
                     child.insert(motion);

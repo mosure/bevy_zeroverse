@@ -241,7 +241,7 @@ mod tests {
                     .iter()
                     .all(|p| !plot.overlaps(p.footprint(), 0.64)));
                 let mut a = Assembly::default();
-                buildings::terrace::build(&mut a, row);
+                buildings::terrace::build(&mut a, row, s.generator_version);
                 super::super::qualification::check(&a);
                 let all = a.parts.values();
                 let tris: usize = all.clone().map(|g| g.indices.len() / 3).sum();

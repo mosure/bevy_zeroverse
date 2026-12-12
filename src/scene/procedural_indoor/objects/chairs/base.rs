@@ -11,13 +11,19 @@ pub(super) fn build(
     swivel: Option<&SwivelPedestal>,
 ) {
     let (width, depth) = (pan.x, pan.y);
+    let lift = p.seat_height_m - UPRIGHT_SEAT_HEIGHT;
     if let Some(stock) = p.runner_stock(o, version) {
         let mounting = if p.formed_seat.is_some() {
-            formed::carrier_underside(p.base_style)
+            formed::carrier_underside(p.base_style) + lift
         } else {
             pan_bottom
         };
         stock.build(a, p, width, depth, mounting, o.seed);
+        return;
+    }
+    let fitted = p.underframe(o, version);
+    if let Some(stock) = fitted.filter(|_| p.base_style >= 4) {
+        stock.support.fixed(a, p, pan, pan_bottom);
         return;
     }
     let frame = p.frame_surface;
@@ -62,12 +68,23 @@ pub(super) fn build(
             let casters = p
                 .casters
                 .then(|| super::casters::CasterSet::sample(&mut wheels));
-            let (reach, mount_y) = casters.as_ref().map_or((radius, 0.072), |c| {
+            let wheel_mesh = casters.as_ref().and_then(|set| {
+                p.caster_stock(o, version)
+                    .map(|stock| set.mesh(stock, frame))
+            });
+            let feet = fitted.and_then(|stock| {
+                underframe::Levelers::fit(stock.support, radius, o.size.x.min(o.size.z))
+            });
+            let (reach, mount_y) = if let Some(feet) = &feet {
+                (feet.reach, feet.mount)
+            } else if let Some(c) = &casters {
                 (
                     radius.min(o.size.x.min(o.size.z) * 0.5 - c.sweep_radius() - 0.001),
                     c.mount_height(),
                 )
-            });
+            } else {
+                (radius, 0.072)
+            };
             for i in 0..p.spoke_count {
                 let angle = phase + i as f32 * TAU / p.spoke_count as f32;
                 let radial = Vec3::new(angle.sin(), 0., angle.cos());
@@ -103,7 +120,9 @@ pub(super) fn build(
                     }
                 }
                 if let Some(set) = &casters {
-                    set.build(a, end, &mut wheels);
+                    set.build(a, end, &mut wheels, wheel_mesh.as_ref());
+                } else if let Some(feet) = &feet {
+                    feet.build(a, frame, end);
                 } else {
                     a.part(frame, label).rod(end, end.with_y(0.008), 0.012);
                     a.part(Surface::Rubber, label).cylinder(
@@ -123,7 +142,7 @@ pub(super) fn build(
             4 => {
                 for end in [-1., 1.] {
                     let foot = Vec3::new(x * (1. + p.leg_splay), 0.010, end * z);
-                    let top = Vec3::new(x, 0.435, end * depth * 0.38);
+                    let top = Vec3::new(x, 0.435 + lift, end * depth * 0.38);
                     if o.variant % FAMILIES == 3 {
                         a.part(frame, label).housing(
                             &[
@@ -143,10 +162,10 @@ pub(super) fn build(
             5 => {
                 a.part(frame, label).tube(
                     &[
-                        Vec3::new(x, 0.43, -z),
+                        Vec3::new(x, 0.43 + lift, -z),
                         Vec3::new(x, 0.025, -z),
                         Vec3::new(x, 0.025, z),
-                        Vec3::new(x, 0.43, z),
+                        Vec3::new(x, 0.43 + lift, z),
                     ],
                     0.016,
                     8,
@@ -163,26 +182,32 @@ pub(super) fn build(
                         -z + bend * (1. - t.sin()),
                     ));
                 }
-                path.push(Vec3::new(x, 0.42 - bend, -z));
+                path.push(Vec3::new(x, 0.42 + lift - bend, -z));
                 for i in 1..=6 {
                     let t = i as f32 / 6. * FRAC_PI_2;
                     path.push(Vec3::new(
                         x,
-                        0.42 - bend + bend * t.sin(),
+                        0.42 + lift - bend + bend * t.sin(),
                         -z + bend * (1. - t.cos()),
                     ));
                 }
-                path.push(Vec3::new(x, 0.42, z));
+                path.push(Vec3::new(x, 0.42 + lift, z));
                 a.part(frame, label).tube(&path, 0.017, 10);
             }
             _ => {
                 // Trestle feet carry a central upright and an under-seat rail.
                 a.part(frame, label)
                     .rod(Vec3::new(x, 0.024, -z), Vec3::new(x, 0.024, z), 0.022);
-                a.part(frame, label)
-                    .rod(Vec3::new(x, 0.024, 0.), Vec3::new(x, 0.42, 0.), 0.024);
-                a.part(frame, label)
-                    .rod(Vec3::new(x, 0.42, -z), Vec3::new(x, 0.42, z), 0.018);
+                a.part(frame, label).rod(
+                    Vec3::new(x, 0.024, 0.),
+                    Vec3::new(x, 0.42 + lift, 0.),
+                    0.024,
+                );
+                a.part(frame, label).rod(
+                    Vec3::new(x, 0.42 + lift, -z),
+                    Vec3::new(x, 0.42 + lift, z),
+                    0.018,
+                );
             }
         }
         for end in [-1., 1.] {

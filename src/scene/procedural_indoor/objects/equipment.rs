@@ -1,6 +1,8 @@
 //! Metric equipment assemblies. Connected cable centerlines are archived rather
 //! than inferred from an unrelated decorative shape at render time.
 pub mod board_section;
+pub mod ceiling_device;
+pub mod conferencing;
 mod fixtures;
 pub mod pendant;
 pub mod pinups;
@@ -9,6 +11,7 @@ pub mod projector;
 pub(crate) mod receptacles;
 pub mod sconce;
 pub mod signals;
+pub mod video_bar;
 pub mod wall_shelf;
 pub(crate) mod wires;
 use super::*;
@@ -72,7 +75,13 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> EquipmentProgram 
         shade_fraction: rng.random_range(0.18..0.48),
         diffuser_fraction: rng.random_range(0.44..0.84),
     };
-    if o.kind == ObjectKind::NoticeBoard && version >= board_section::TACKBOARD_VERSION {
+    if o.kind == ObjectKind::Projector {
+        let (body, _) = projector::construction(o, version);
+        p.housing = body.housing;
+        p.lens_offset = body.lens_x / body.body.x;
+        p.lens_fraction = body.lens_radius / body.body.x.min(body.body.y);
+        p.vent_count = body.vents;
+    } else if o.kind == ObjectKind::NoticeBoard && version >= board_section::TACKBOARD_VERSION {
         p.note_count = pinups::requested_count(o);
     } else if o.kind == ObjectKind::PowerStrip {
         let strip = power_strip::parameters(o);
@@ -112,7 +121,14 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> EquipmentProgram 
 
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
-        ObjectKind::Projector => return projector::build(a, o),
+        ObjectKind::Projector => return projector::build(a, o, version),
+        ObjectKind::ConferenceCamera
+        | ObjectKind::TableMicrophoneArray
+        | ObjectKind::CeilingMicrophoneArray => return conferencing::build(a, o),
+        ObjectKind::VideoBar => return video_bar::build(a, o),
+        ObjectKind::SecurityCamera | ObjectKind::WirelessAccessPoint => {
+            return ceiling_device::build(a, o)
+        }
         ObjectKind::PowerStrip => return power_strip::build(a, o),
         ObjectKind::Cable => return wires::build(a, o),
         ObjectKind::WallShelf => return wall_shelf::build(a, o, version),
@@ -137,12 +153,13 @@ pub(crate) fn power_port(o: &IndoorObject, low_voltage: bool) -> Option<Vec3> {
         ObjectKind::HotFoodWell if !low_voltage => super::public::hot_food::power_port(o),
         ObjectKind::DrinkDispenser if !low_voltage => super::public::dispenser::power_port(o)?,
         ObjectKind::Printer if !low_voltage => super::utilities::printer::power_port(o),
+        ObjectKind::CoffeeGrinder if !low_voltage => super::public::espresso::power_port(o),
         ObjectKind::CoffeeMaker if !low_voltage => Vec3::new(0., s.y * 0.10, -s.z * 0.5 - 0.001),
         ObjectKind::PcTower if !low_voltage => {
             super::desktop::ports::tower_local(o, super::desktop::ports::TowerJack::Mains)
         }
         ObjectKind::Monitor if !low_voltage => super::computers::monitor_power_port_local(o).0,
-        ObjectKind::Projector => projector::parameters(o).power_port(),
+        ObjectKind::Projector => projector::body_parameters(o).power_port(),
         ObjectKind::WallOutlet if !low_voltage => super::wall::outlet_port_local(o),
         ObjectKind::FloorOutlet if !low_voltage => super::floor::port_local(o)?,
         ObjectKind::PowerStrip => power_strip::parameters(o).output_port(s, low_voltage),
@@ -161,9 +178,9 @@ pub(crate) fn power_port_normal(o: &IndoorObject, low_voltage: bool) -> Option<V
             super::public::dispenser::power_port(o)?;
             Vec3::NEG_Z
         }
-        ObjectKind::Projector => projector::parameters(o).port_normal(),
+        ObjectKind::Projector => projector::body_parameters(o).port_normal(),
         ObjectKind::Printer | ObjectKind::HotFoodWell if !low_voltage => Vec3::NEG_Z,
-        ObjectKind::CoffeeMaker | ObjectKind::PcTower => Vec3::NEG_Z,
+        ObjectKind::CoffeeMaker | ObjectKind::CoffeeGrinder | ObjectKind::PcTower => Vec3::NEG_Z,
         ObjectKind::WallOutlet if !low_voltage => Vec3::Z,
         ObjectKind::FloorOutlet if !low_voltage && super::floor::is_open(o) => Vec3::Y,
         ObjectKind::PowerStrip if low_voltage => Vec3::Z,

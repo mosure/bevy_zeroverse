@@ -12,6 +12,8 @@ pub(super) fn furniture_margin(a: &IndoorObject, b: &IndoorObject, margin: f32) 
     if super::super::objects::kitchen::is_island(a) || super::super::objects::kitchen::is_island(b)
     {
         margin.max(0.90)
+    } else if tables::classroom_mates(a, b) {
+        margin.min(0.001)
     } else if a.kind == ObjectKind::Plant || b.kind == ObjectKind::Plant {
         margin.max(0.06)
     } else {
@@ -19,7 +21,17 @@ pub(super) fn furniture_margin(a: &IndoorObject, b: &IndoorObject, margin: f32) 
     }
 }
 
+#[cfg(test)]
 pub(crate) fn furniture_overlap(a: &IndoorObject, b: &IndoorObject, margin: f32) -> bool {
+    furniture_overlap_at(a, b, margin, super::GENERATOR_VERSION)
+}
+
+pub(crate) fn furniture_overlap_at(
+    a: &IndoorObject,
+    b: &IndoorObject,
+    margin: f32,
+    version: u32,
+) -> bool {
     let (lo, hi) = a.bounds();
     let (bl, bh) = b.bounds();
     if lo.y >= bh.y || hi.y <= bl.y || !Footprint::object(a).overlaps(Footprint::object(b), margin)
@@ -37,30 +49,59 @@ pub(crate) fn furniture_overlap(a: &IndoorObject, b: &IndoorObject, margin: f32)
         if chair.interaction_target == Some(table.id)
             && matches!(table.kind, ObjectKind::Table | ObjectKind::Desk)
         {
-            let solid = tables::Clearance::new(table);
+            let solid = tables::Clearance::at_version(table, version);
             let tf =
                 table.transform().compute_affine().inverse() * chair.transform().compute_affine();
-            return chairs::clearance_boxes(chair).into_iter().any(|(lo, hi)| {
-                let mut a = Vec3::splat(f32::INFINITY);
-                let mut b = Vec3::splat(f32::NEG_INFINITY);
-                for x in [lo.x, hi.x] {
-                    for y in [lo.y, hi.y] {
-                        for z in [lo.z, hi.z] {
-                            let p = tf.transform_point3(Vec3::new(x, y, z));
-                            a = a.min(p);
-                            b = b.max(p);
+            return chairs::clearance_boxes_at(chair, version)
+                .into_iter()
+                .any(|(lo, hi)| {
+                    let mut a = Vec3::splat(f32::INFINITY);
+                    let mut b = Vec3::splat(f32::NEG_INFINITY);
+                    for x in [lo.x, hi.x] {
+                        for y in [lo.y, hi.y] {
+                            for z in [lo.z, hi.z] {
+                                let p = tf.transform_point3(Vec3::new(x, y, z));
+                                a = a.min(p);
+                                b = b.max(p);
+                            }
                         }
                     }
-                }
-                solid.hits_box(a, b, margin.max(0.008))
-            });
+                    solid.hits_box(a, b, margin.max(0.008))
+                });
         }
     }
     true
 }
 
+/// Keep every centred depth. A movable occupied chair can also slide or turn
+/// slightly to fit its occupant's knees around a pedestal or table leg.
+fn insertion_placements(
+    movement: Vec3,
+    edge_distance: f32,
+    seat_depth: f32,
+    lateral: Vec3,
+    pivot: f32,
+) -> impl Iterator<Item = (Vec3, f32)> {
+    (1..=24).rev().flat_map(move |step| {
+        let offset = movement * (step as f32 / 24.);
+        let at_edge = (-0.03..seat_depth * 0.60).contains(&(edge_distance - offset.length()));
+        let sideways = lateral != Vec3::ZERO && step % 3 == 0 && at_edge;
+        let can_turn = pivot != 0. && step % 4 == 0 && at_edge;
+        [offset, offset + lateral, offset - lateral]
+            .into_iter()
+            .take(if sideways { 3 } else { 1 })
+            .map(|p| (p, 0.))
+            .chain(
+                [(offset, pivot), (offset, -pivot)]
+                    .into_iter()
+                    .take(if can_turn { 2 } else { 0 }),
+            )
+    })
+}
+
 impl IndoorManifest {
     pub(super) fn settle_seating(&mut self) {
+        let structure = PlacementStructure::new();
         let chairs: Vec<_> = self
             .objects
             .iter()
@@ -112,11 +153,9 @@ impl IndoorManifest {
             };
             let movement = delta / distance * (distance + 0.15) * depth;
             let desired_yaw = (-delta.x).atan2(-delta.z);
-            // Meeting seats already have clearance-tested swivel variation.
-            // Pulling them toward the nearest edge must not straighten that
-            // variation away. An angled chair can stop farther from the top;
-            // the same transaction checks its occupant, screens and neighbours.
-            // Desks retain their task-oriented working posture adjustment.
+            // Keep the meeting seat's original angle on the first trial.
+            // Workstations initially turn toward the desk. Any further turn at
+            // the rim also has to clear the occupant, screens and neighbours.
             let turn = if table.kind == ObjectKind::Table {
                 0.
             } else {
@@ -124,6 +163,27 @@ impl IndoorManifest {
                     .sin()
                     .atan2((desired_yaw - chair.yaw).cos())
                     * rng.random_range(0.45..0.95)
+            };
+            // Fixed, folding auditorium bases are bolted to their row.
+            let lateral = if occupant.is_some()
+                && chair.variant != 11
+                && chairs::installed_seat_height(&chair, self.generator_version).is_some()
+            {
+                let clearance = (chair.size.x * rng.random_range(0.14..0.31)).min(0.18);
+                Vec3::new(-delta.z, 0., delta.x) / distance
+                    * if rng.random_bool(0.5) {
+                        clearance
+                    } else {
+                        -clearance
+                    }
+            } else {
+                Vec3::ZERO
+            };
+            let pivot = if lateral == Vec3::ZERO {
+                0.
+            } else {
+                let angle = rng.random_range(7_f32..17.).to_radians();
+                angle.copysign((desired_yaw - chair.yaw - turn).sin())
             };
             let screens: Vec<_> = self
                 .objects
@@ -136,11 +196,16 @@ impl IndoorManifest {
                 .collect();
             // Bounded backtracking retains a sampled insertion depth, never
             // forces a collision or changes the person's body dimensions to make it fit.
-            for step in (1..=24).rev() {
+            let mut free_gestures = Vec::new();
+            let feet_back = std::cell::OnceCell::new();
+            let clear_frame = std::cell::OnceCell::new();
+            for (offset, pivot) in
+                insertion_placements(movement, distance, chair.size.z, lateral, pivot)
+            {
                 let mut moved = chair.clone();
-                moved.position += movement * (step as f32 / 24.);
-                moved.yaw += turn;
-                if !self.placement_clear(&moved, 0.014) {
+                moved.position += offset;
+                moved.yaw += turn + pivot;
+                if !self.placement_clear_with_structure(&moved, 0.014, false, &structure) {
                     continue;
                 }
                 self.objects[id] = moved.clone();
@@ -170,7 +235,7 @@ impl IndoorManifest {
                                 let (a, b) = o.bounds();
                                 lo.cmplt(b).all() && hi.cmpgt(a).all()
                             });
-                        !affected || humans::placement_clear(self, h)
+                        !affected || humans::placement_clear_with_columns(self, h, &structure)
                     });
                 let moved_person = occupant.and_then(|i| {
                     if !clear_screens || !others_clear {
@@ -180,15 +245,62 @@ impl IndoorManifest {
                         humans::WORKTOP_POSE_ATTEMPTS
                     } else if self.humans[i].pose == humans::HumanPoseKind::SeatedTalking {
                         3
+                    } else if self.humans[i].fitted_pan_height().is_some() {
+                        humans::FITTED_LISTENER_POSES
                     } else {
                         1
                     };
-                    (0..proposals).find_map(|proposal| {
+                    let ordinary = (0..proposals).find_map(|proposal| {
+                        // Free wrists and foot IK depend on the height of
+                        // this seat and table. Reuse the local pose across
+                        // horizontal moves. Palms on a table need a fresh
+                        // solve against its world-space outline each time.
+                        if self.humans[i].pose != humans::HumanPoseKind::SeatedWorking {
+                            if free_gestures.len() == proposal as usize {
+                                let mut h = self.humans[i].clone();
+                                humans::fit_worktop(
+                                    &mut h,
+                                    &table,
+                                    proposal,
+                                    self.generator_version,
+                                );
+                                free_gestures.push(h);
+                            }
+                            let h = &mut free_gestures[proposal as usize];
+                            h.position = moved.position;
+                            h.yaw = moved.yaw;
+                            return humans::placement_clear_with_columns(self, h, &structure)
+                                .then(|| h.clone());
+                        }
                         let mut h = self.humans[i].clone();
                         h.position = moved.position;
                         h.yaw = moved.yaw;
-                        humans::fit_worktop(&mut h, &table, proposal);
-                        humans::placement_clear(self, &h).then_some(h)
+                        humans::fit_worktop(&mut h, &table, proposal, self.generator_version);
+                        humans::placement_clear_with_columns(self, &h, &structure).then_some(h)
+                    });
+                    ordinary.or_else(|| {
+                        // Only a chair at the edge of the worktop needs this
+                        // pose. Its undercarriage and the legs move together,
+                        // so their geometry is checked at most once per seat.
+                        if distance - offset.dot(delta / distance) > chair.size.z * 0.5 {
+                            return None;
+                        }
+                        let mut h = feet_back
+                            .get_or_init(|| {
+                                humans::drawn_feet_at_worktop(
+                                    &self.humans[i],
+                                    &table,
+                                    self.generator_version,
+                                )
+                            })
+                            .clone()?;
+                        h.position = moved.position;
+                        h.yaw = moved.yaw;
+                        (humans::placement_clear_with_columns(self, &h, &structure)
+                            && *clear_frame.get_or_init(|| {
+                                humans::drawn_feet_clear_chair(&h, &chair, self.generator_version)
+                            }))
+                        .then_some(h)
                     })
                 });
                 if clear_screens && others_clear && (occupant.is_none() || moved_person.is_some()) {
@@ -202,6 +314,40 @@ impl IndoorManifest {
                     self.objects[screen.id] = screen.clone();
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seated_insertion_keeps_all_centred_depths_and_bounds_the_knee_bay_search() {
+        let travel = Vec3::Z * 0.85;
+        let side = Vec3::X * 0.14;
+        let pivot = 12_f32.to_radians();
+        let straight: Vec<_> = insertion_placements(travel, 0.72, 0.60, Vec3::ZERO, 0.).collect();
+        let all: Vec<_> = insertion_placements(travel, 0.72, 0.60, side, pivot).collect();
+        assert_eq!(straight.len(), 24);
+        assert!((29..=52).contains(&all.len()));
+        assert_eq!(
+            all.iter()
+                .copied()
+                .filter(|(p, yaw)| p.x == 0. && *yaw == 0.)
+                .collect::<Vec<_>>(),
+            straight
+        );
+        for &(p, yaw) in &all {
+            if yaw != 0. {
+                assert!(yaw.abs() == pivot && p.x == 0. && (-0.03..0.36).contains(&(0.72 - p.z)));
+                assert!(all.contains(&(p, -yaw)));
+            }
+            if p.x == 0. {
+                continue;
+            }
+            assert!(p.y == 0. && p.x.abs() == side.x && (-0.03..0.36).contains(&(0.72 - p.z)));
+            assert!(all.contains(&(p.with_x(-p.x), 0.)));
         }
     }
 }

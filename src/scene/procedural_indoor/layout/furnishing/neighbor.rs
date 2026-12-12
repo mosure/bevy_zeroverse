@@ -25,34 +25,38 @@ impl Bay {
 
     /// Sample physical wall length. Both sides of a return can receive furniture.
     /// The product faces into the room and its realized rotated footprint fits the wall.
-    fn propose(&self, item: &mut IndoorObject, rng: &mut ChaCha8Rng) -> bool {
+    fn choose_wall(&self, rng: &mut ChaCha8Rng) -> Option<(Vec2, Vec2)> {
         let mut along = rng.random_range(0.0..self.exterior_length);
         for (a, b) in super::super::super::envelope::polygon::edges(&self.outline).skip(1) {
             let length = a.distance(b);
-            if along >= length {
-                along -= length;
-                continue;
+            if along < length {
+                return Some((a, b));
             }
-            let tangent = (b - a) / length;
-            let inward = Vec2::new(-tangent.y, tangent.x);
-            let heading = inward.x.atan2(inward.y);
-            item.yaw = match item.kind {
-                ObjectKind::Plant => rng.random_range(-PI..PI),
-                ObjectKind::Chair => heading + PI + rng.random_range(-0.33..0.33),
-                _ => heading + rng.random_range(-0.16..0.16),
-            };
-            let (lo, hi) = item.bounds();
-            let half = (hi - lo).xz() * 0.5;
-            let end = 0.31 + tangent.abs().dot(half);
-            if length <= 2. * end {
-                return false;
-            }
-            let gap = 0.31 + inward.abs().dot(half) + rng.random_range(0.0..0.22);
-            let p = a + tangent * rng.random_range(end..length - end) + inward * gap;
-            item.position = Vec3::new(p.x, 0., p.y);
-            return true;
+            along -= length;
         }
-        false
+        None
+    }
+
+    fn propose(item: &mut IndoorObject, (a, b): (Vec2, Vec2), rng: &mut ChaCha8Rng) -> bool {
+        let length = a.distance(b);
+        let tangent = (b - a) / length;
+        let inward = Vec2::new(-tangent.y, tangent.x);
+        let heading = inward.x.atan2(inward.y);
+        item.yaw = match item.kind {
+            ObjectKind::Plant => rng.random_range(-PI..PI),
+            ObjectKind::Chair => heading + PI + rng.random_range(-0.33..0.33),
+            _ => heading + rng.random_range(-0.16..0.16),
+        };
+        let (lo, hi) = item.bounds();
+        let half = (hi - lo).xz() * 0.5;
+        let end = 0.31 + tangent.abs().dot(half);
+        if length <= 2. * end {
+            return false;
+        }
+        let gap = 0.31 + inward.abs().dot(half) + rng.random_range(0.0..0.22);
+        let p = a + tangent * rng.random_range(end..length - end) + inward * gap;
+        item.position = Vec3::new(p.x, 0., p.y);
+        true
     }
 
     fn fits<'a>(
@@ -81,19 +85,39 @@ impl IndoorManifest {
         let bay = Bay::new(self, use_rng.random_range(0.82..1.18));
         let start = self.objects.len();
         let use_draw = use_rng.random::<f32>();
+        if use_draw >= 0.91 {
+            return; // Clear circulation along the adjoining facade.
+        }
+        let waiting_wall = self
+            .adjoining_space()
+            .alcove
+            .filter(|_| {
+                matches!(
+                    self.layout,
+                    IndoorLayout::Reception
+                        | IndoorLayout::ElevatorLanding
+                        | IndoorLayout::StairHall
+                        | IndoorLayout::PublicSuite
+                        | IndoorLayout::Hallway
+                        | IndoorLayout::Gallery
+                        | IndoorLayout::LectureHall
+                ) && stream(self.seed, u64::from_le_bytes(*b"bayseats")).random_bool(0.69)
+            })
+            .map(|a| {
+                let z = self.room_size.z * 0.5 + self.adjoining_space().max_depth();
+                (Vec2::new(a.max_x_m, z), Vec2::new(a.min_x_m, z))
+            });
         let work = if self.layout.is_public() { 0.24 } else { 0.48 };
-        let anchor = if use_draw < work {
+        let anchor = if waiting_wall.is_none() && use_draw < work {
             ObjectKind::Desk
-        } else if use_draw < work + 0.29 {
+        } else if waiting_wall.is_some() || use_draw < work + 0.29 {
             if use_rng.random_bool(0.48) {
                 ObjectKind::Chair
             } else {
                 ObjectKind::Bench
             }
-        } else if use_draw < 0.91 {
-            ObjectKind::Bookcase
         } else {
-            return; // Clear circulation along the adjoining facade.
+            ObjectKind::Bookcase
         };
         let storage = use_rng.random_bool((0.22 + 0.48 * self.density) as f64);
         let planted = use_rng.random_bool((0.30 + 0.42 * self.density) as f64);
@@ -127,8 +151,10 @@ impl IndoorManifest {
                 chair.interaction_target = Some(item.id);
                 chair
             });
-            for _ in 0..12 {
-                if !bay.propose(&mut item, &mut placement)
+            for attempt in 0..12 {
+                let preferred = waiting_wall.filter(|_| slot == 0 && attempt < 3);
+                let wall = preferred.or_else(|| bay.choose_wall(&mut placement));
+                if !wall.is_some_and(|edge| Bay::propose(&mut item, edge, &mut placement))
                     || !bay.fits(self, &item, self.objects[start..].iter())
                 {
                     self.rejected_placements += 1;

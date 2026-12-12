@@ -336,7 +336,15 @@ impl IndoorManifest {
                 .unwrap()];
             let mat = self.sink_mat(sink, &mut r);
             if super::floor::detail_clear(self, &mat) {
-                self.objects.push(mat);
+                if self.generator_version >= super::super::objects::floor::rug::entry::VERSION {
+                    let support = super::floor::area::RugSupport::from_object(&mat);
+                    if support.fits_without_lifting(self) {
+                        self.rug_supports.push(support);
+                        self.objects.push(mat);
+                    }
+                } else {
+                    self.objects.push(mat);
+                }
             }
         }
         self.assembly_diagnostics.kitchens.push(KitchenAssembly {

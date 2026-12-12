@@ -1,4 +1,4 @@
-//! A native indoor warmup fence tied to the exact requested scene and cameras.
+//! Native dataset draws wait for render resources belonging to the current room.
 //!
 //! A capture intent is pinned after current visibility. The render world may
 //! copy that very render only after checking the exact token, all views and the
@@ -41,12 +41,14 @@ use std::sync::{
     Arc, Mutex,
 };
 mod clusters;
+#[cfg(test)]
+mod gpu_tests;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CameraToken {
     lens: Option<[[u32; 4]; 4]>,
     entity: Entity,
-    index: usize,
+    index: Option<usize>,
     world_from_view: [u32; 16],
     clip_from_view: [u32; 16],
     projection: [u32; 4],
@@ -101,7 +103,7 @@ fn output_contract(
 struct Token {
     scene: Entity,
     world_from_scene: [u32; 16],
-    indoor: (u64, u32, u32),
+    indoor: Option<(u64, u32, u32)>,
     step: u32,
     progress: u32,
     asset_ticks: [u32; 3],
@@ -162,8 +164,9 @@ impl RenderSettling {
 
 #[derive(Resource, Default)]
 struct ExtractedSettling {
+    scene: Option<Entity>,
     token: Option<Token>,
-    cameras: Vec<Entity>,
+    cameras: Vec<Option<Entity>>,
     rendered: bool,
     ready_before_render: bool,
 }
@@ -171,12 +174,25 @@ struct ExtractedSettling {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct CaptureRenderReadiness;
 
-/// Only a qualified, non-temporal capture may skip an unready draw. Its asset
-/// uploads and pipeline preparation continue in the ordinary render schedule.
+/// Shared by the optical driver, attachment passes and final copy. Preparation
+/// continues while a headless dataset frame is waiting for this room's assets.
 pub(crate) fn defer_camera_render(world: &World) -> bool {
     world
         .get_resource::<ExtractedSettling>()
-        .is_some_and(|state| state.token.is_some() && !state.ready_before_render)
+        .is_some_and(|state| !state.ready_before_render)
+}
+
+pub(crate) fn defer_capture_copy(world: &World) -> bool {
+    world
+        .get_resource::<ExtractedSettling>()
+        .is_some_and(|state| {
+            !state.ready_before_render
+                || state.scene.is_none_or(|scene| {
+                    !world
+                        .resource::<CapturePipelineReadiness>()
+                        .ready_for_scene(scene)
+                })
+        })
 }
 
 fn bits(matrix: Mat4) -> [u32; 16] {
@@ -188,7 +204,7 @@ struct Policy {
     headless: bool,
     image_copiers: bool,
     editor: bool,
-    indoor: bool,
+    supported_scene: bool,
     color: bool,
     enabled: bool,
     ready: bool,
@@ -202,7 +218,7 @@ impl Policy {
         self.headless
             && self.image_copiers
             && !self.editor
-            && self.indoor
+            && self.supported_scene
             && self.color
             && self.enabled
             && self.ready
@@ -211,6 +227,17 @@ impl Policy {
             && self.stable_shading
             && !self.in_flight
     }
+}
+
+fn supports_single_draw(scene: &ZeroverseSceneType) -> bool {
+    matches!(
+        scene,
+        ZeroverseSceneType::CornellCube
+            | ZeroverseSceneType::Object
+            | ZeroverseSceneType::Room
+            | ZeroverseSceneType::SemanticRoom
+            | ZeroverseSceneType::ProceduralIndoor
+    )
 }
 
 fn supported_glass_filter(filter: Option<&GlassFilter>) -> bool {
@@ -236,14 +263,27 @@ fn supported_camera(camera: &Camera, hdr: bool, temporal: [bool; 9]) -> bool {
 }
 
 pub(super) fn configure(app: &mut App) {
-    // Avoid additional systems/resources for interactive or non-indoor apps.
     let args = app.world().resource::<BevyZeroverseConfig>();
-    if !args.headless
-        || args.editor
-        || !args.image_copiers
-        || args.scene_type != ZeroverseSceneType::ProceduralIndoor
-        || app.get_sub_app(RenderApp).is_none()
+    if !args.headless || args.editor || !args.image_copiers || app.get_sub_app(RenderApp).is_none()
     {
+        return;
+    }
+    let single_draw = supports_single_draw(&args.scene_type);
+    let render = app.sub_app_mut(RenderApp);
+    render.init_resource::<ExtractedSettling>();
+    render.add_systems(ExtractSchedule, extract);
+    render.add_systems(
+        RenderGraph,
+        (crate::io::image_copy::readiness::update, begin_render)
+            .chain()
+            .run_if(any_with_component::<ExtractedCamera>)
+            .in_set(CaptureRenderReadiness)
+            .before(bevy::core_pipeline::schedule::camera_driver)
+            .in_set(RenderGraphSystems::Render),
+    );
+    // Other generators and history-dependent effects keep their ordinary
+    // settling frames once uploads and pipelines are ready.
+    if !single_draw {
         return;
     }
     let fence = RenderSettling::default();
@@ -261,20 +301,8 @@ pub(super) fn configure(app: &mut App) {
             .after(crate::annotation::obb::compute_object_obbs)
             .before(super::sample_stream),
     );
-    let Some(render) = app.get_sub_app_mut(RenderApp) else {
-        return;
-    };
+    let render = app.sub_app_mut(RenderApp);
     render.insert_resource(fence);
-    render.init_resource::<ExtractedSettling>();
-    render.add_systems(ExtractSchedule, extract);
-    render.add_systems(
-        RenderGraph,
-        (crate::io::image_copy::readiness::update, begin_render)
-            .chain()
-            .in_set(CaptureRenderReadiness)
-            .before(bevy::core_pipeline::schedule::camera_driver)
-            .in_set(RenderGraphSystems::Render),
-    );
     render.add_systems(
         RenderGraph,
         confirm_rendered
@@ -346,12 +374,12 @@ fn prepare(
         headless: args.headless,
         image_copiers: args.image_copiers,
         editor: args.editor,
-        indoor: args.scene_type == ZeroverseSceneType::ProceduralIndoor,
+        supported_scene: supports_single_draw(&args.scene_type),
         color: *mode == RenderMode::Color,
         enabled: state.enabled,
         ready: readiness.scene_ready(),
         failed: failure.0.is_some(),
-        pinned_time: playback.mode == PlaybackMode::Still
+        pinned_time: (playback.mode == PlaybackMode::Still || args.temporal_clip.is_some())
             && playback.speed == 0.0
             && playback.progress.is_finite(),
         stable_shading: supported_glass_filter(glass_filter.as_deref()),
@@ -362,10 +390,11 @@ fn prepare(
     if !policy.eligible() || cameras.iter().count() != args.num_cameras {
         return;
     }
-    let (Ok((scene, scene_transform)), Some(indoor)) = (roots.single(), indoor) else {
+    let Ok((scene, scene_transform)) = roots.single() else {
         return;
     };
-    if !scene_transform.to_matrix().is_finite() {
+    let indoor_scene = args.scene_type == ZeroverseSceneType::ProceduralIndoor;
+    if !scene_transform.to_matrix().is_finite() || (indoor_scene && indoor.is_none()) {
         return;
     }
     let mut tokens = Vec::with_capacity(args.num_cameras);
@@ -386,14 +415,12 @@ fn prepare(
         temporal,
     ) in &cameras
     {
-        if !clusters::coherent(clusters, cluster_config) {
+        if !clusters::coherent(clusters, cluster_config) || (indoor_scene && index.is_none()) {
             return;
         }
-        let (Some(index), Some((projection, _)), RenderTarget::Image(target)) = (
-            index,
-            crate::camera::pinhole::parameters(projection),
-            target,
-        ) else {
+        let (Some((projection, _)), RenderTarget::Image(target)) =
+            (crate::camera::pinhole::parameters(projection), target)
+        else {
             return;
         };
         let Some(size) = camera.physical_target_size() else {
@@ -453,7 +480,7 @@ fn prepare(
                     .map(|row| row.map(f32::to_bits))
             }),
             entity,
-            index: index.0,
+            index: index.map(|index| index.0),
             world_from_view: bits(transform.to_matrix()),
             clip_from_view: bits(camera.clip_from_view()),
             projection: [
@@ -472,23 +499,20 @@ fn prepare(
             tone_curve: *curve,
         });
     }
-    tokens.sort_by_key(|camera| camera.index);
+    // Match the sampler's ordering for generators with implicit camera indices.
+    tokens.sort_by_key(|camera| (camera.index.unwrap_or(usize::MAX), camera.entity.to_bits()));
     if tokens.is_empty()
         || tokens
             .iter()
             .enumerate()
-            .any(|(index, camera)| camera.index != index)
+            .any(|(index, camera)| camera.index.is_some_and(|slot| slot != index))
     {
         return;
     }
     fence.prepared = Some(Token {
         scene,
         world_from_scene: bits(scene_transform.to_matrix()),
-        indoor: (
-            indoor.seed,
-            indoor.generator_version,
-            indoor.world_yaw.to_bits(),
-        ),
+        indoor: indoor.map(|room| (room.seed, room.generator_version, room.world_yaw.to_bits())),
         step: state.step,
         progress: playback.progress.to_bits(),
         asset_ticks: [
@@ -501,25 +525,41 @@ fn prepare(
     fence.counts.prepared.fetch_add(1, Ordering::Relaxed);
 }
 
+#[allow(clippy::type_complexity)] // Main-world camera, request and render-entity mapping.
 fn extract(
-    fence: Extract<Res<RenderSettling>>,
-    cameras: Extract<Query<&RenderEntity>>,
+    roots: Extract<Query<Entity, With<SceneAabbNode>>>,
+    fence: Extract<Option<Res<RenderSettling>>>,
+    args: Extract<Res<BevyZeroverseConfig>>,
+    cameras: Extract<Query<(&Camera, &ImageCopier, Option<&RenderEntity>), With<ZeroverseCamera>>>,
     mut extracted: ResMut<ExtractedSettling>,
 ) {
-    extracted.token = None;
+    extracted.scene = roots.single().ok();
+    extracted.token = fence.as_ref().and_then(|f| f.prepared.clone());
     extracted.cameras.clear();
     extracted.rendered = false;
     extracted.ready_before_render = false;
-    let Some(token) = &fence.prepared else {
-        return;
-    };
-    for camera in &token.cameras {
-        let Ok(entity) = cameras.get(camera.entity) else {
-            return;
-        };
-        extracted.cameras.push(entity.id());
+    let extracted = &mut *extracted;
+    if let Some(token) = &extracted.token {
+        // Preserve intent when a view is missing. Clearing it here would
+        // incorrectly turn a partial rig into an ordinary warmup frame.
+        extracted
+            .cameras
+            .extend(token.cameras.iter().map(|expected| {
+                cameras
+                    .get(expected.entity)
+                    .ok()?
+                    .2
+                    .map(|entity| entity.id())
+            }));
+    } else {
+        // Fallback views can retire independently. Wait only for the logical
+        // cameras which still need this render, including an unmapped view.
+        for (camera, copier, entity) in &cameras {
+            if super::camera_activity::render_active(&args, camera.is_active, Some(copier)) {
+                extracted.cameras.push(entity.map(|entity| entity.id()));
+            }
+        }
     }
-    extracted.token = Some(token.clone());
 }
 
 // The main world may pin intent before this scene has rendered once. Assets
@@ -527,30 +567,41 @@ fn extract(
 // copy time; compiling midway through a skipped draw cannot qualify that draw.
 fn begin_render(
     readiness: Res<CapturePipelineReadiness>,
+    lenses: Option<Res<crate::camera::lens::LensJobs>>,
     mut extracted: ResMut<ExtractedSettling>,
+    cameras: Query<(
+        &ExtractedCamera,
+        &ExtractedView,
+        &ViewTarget,
+        Option<&Tonemapping>,
+    )>,
 ) {
-    extracted.ready_before_render = extracted
-        .token
-        .as_ref()
-        .is_some_and(|token| readiness.ready_for_scene(token.scene))
-        && readiness.failure().is_none();
-}
-
-fn confirm_rendered(
-    mut extracted: ResMut<ExtractedSettling>,
-    cameras: Query<(&ExtractedCamera, &ExtractedView, &ViewTarget, &Tonemapping)>,
-) {
-    if !extracted.ready_before_render {
+    extracted.ready_before_render = false;
+    if lenses.is_some_and(|jobs| !jobs.ready) {
         return;
     }
-    let Some(token) = &extracted.token else {
+    let Some(scene) = extracted
+        .scene
+        .filter(|&root| readiness.ready_for_scene(root))
+    else {
         return;
     };
-    if extracted.cameras.len() != token.cameras.len() {
+    let Some(token) = &extracted.token else {
+        extracted.ready_before_render = !extracted.cameras.is_empty()
+            && extracted
+                .cameras
+                .iter()
+                .all(|entity| entity.is_some_and(|e| cameras.contains(e)));
+        return;
+    };
+    if token.scene != scene
+        || token.cameras.is_empty()
+        || extracted.cameras.len() != token.cameras.len()
+    {
         return;
     }
     for (entity, expected) in extracted.cameras.iter().zip(&token.cameras) {
-        let Ok((camera, view, _, curve)) = cameras.get(*entity) else {
+        let Some((camera, view, _, curve)) = entity.and_then(|e| cameras.get(e).ok()) else {
             return;
         };
         let Some(NormalizedRenderTarget::Image(target)) = camera.target.as_ref() else {
@@ -563,7 +614,7 @@ fn confirm_rendered(
             || camera.physical_viewport_size != Some(expected.size)
             || camera.viewport.is_some()
             || camera.exposure.to_bits() != expected.exposure
-            || *curve != expected.tone_curve
+            || curve != Some(&expected.tone_curve)
             || !camera.hdr
             || bits(view.world_from_view.to_matrix()) != expected.world_from_view
             || bits(view.clip_from_view) != expected.clip_from_view
@@ -572,7 +623,13 @@ fn confirm_rendered(
             return;
         }
     }
-    extracted.rendered = true;
+    extracted.ready_before_render = true;
+}
+
+fn confirm_rendered(mut extracted: ResMut<ExtractedSettling>) {
+    // The identities were checked before the driver. The copy still requires
+    // this post-driver acknowledgement and the current attachment stamps.
+    extracted.rendered = extracted.ready_before_render && extracted.token.is_some();
 }
 
 fn acknowledge(
@@ -672,14 +729,14 @@ mod tests {
         Token {
             scene,
             world_from_scene: bits(Mat4::IDENTITY),
-            indoor: (200, 29, 0.0f32.to_bits()),
+            indoor: Some((200, 29, 0.0f32.to_bits())),
             step: 0,
             progress: 0.0f32.to_bits(),
             asset_ticks: [1, 2, 3],
             cameras: vec![CameraToken {
                 lens: None,
                 entity: camera,
-                index: 0,
+                index: Some(0),
                 world_from_view: bits(Mat4::IDENTITY),
                 clip_from_view: bits(Mat4::IDENTITY),
                 projection: [1.0, 1.0, 0.1, 100.0].map(f32::to_bits),
@@ -703,17 +760,76 @@ mod tests {
     }
 
     #[test]
-    fn only_qualified_unready_capture_draws_may_be_deferred() {
+    fn cold_capture_defers_both_fallback_and_qualified_draws() {
         let mut world = World::new();
         assert!(!defer_camera_render(&world));
         world.init_resource::<ExtractedSettling>();
-        assert!(!defer_camera_render(&world), "fallback warmup is retained");
+        assert!(defer_camera_render(&world));
         world.resource_mut::<ExtractedSettling>().token = Some(token());
         assert!(defer_camera_render(&world));
         world
             .resource_mut::<ExtractedSettling>()
             .ready_before_render = true;
         assert!(!defer_camera_render(&world));
+    }
+
+    #[test]
+    fn only_the_current_resident_room_and_complete_optical_rig_can_draw() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut current = token();
+        let previous = world.spawn_empty().id();
+        current.scene = world.spawn_empty().id();
+        world.insert_resource(ExtractedSettling {
+            scene: Some(current.scene),
+            ..default()
+        });
+        world.insert_resource(CapturePipelineReadiness::default());
+        let check = |world: &mut World| {
+            world.run_system_once(begin_render).unwrap();
+            !defer_camera_render(world)
+        };
+        assert!(!check(&mut world));
+        let readiness = world.resource::<CapturePipelineReadiness>().clone();
+        readiness.set_resident_scene(Some(previous), true);
+        world
+            .resource_mut::<ExtractedSettling>()
+            .ready_before_render = true;
+        assert!(
+            defer_capture_copy(&world),
+            "residency for another room cannot authorize a copy"
+        );
+        assert!(!check(&mut world));
+        readiness.set_resident_scene(Some(current.scene), true);
+        world
+            .resource_mut::<ExtractedSettling>()
+            .ready_before_render = true;
+        assert!(!defer_capture_copy(&world));
+        readiness.set_resident_scene(Some(current.scene), false);
+        assert!(
+            defer_capture_copy(&world),
+            "a dependency queued during the draw delays readback"
+        );
+        readiness.set_resident_scene(Some(current.scene), true);
+        assert!(
+            !check(&mut world),
+            "a rig without any active views must stay idle"
+        );
+        world.run_system_once(confirm_rendered).unwrap();
+        assert!(!world.resource::<ExtractedSettling>().rendered);
+        world.init_resource::<crate::camera::lens::LensJobs>();
+        assert!(!check(&mut world), "one missing optical face holds the rig");
+        world.resource_mut::<crate::camera::lens::LensJobs>().ready = true;
+        world.resource_mut::<ExtractedSettling>().cameras.push(None);
+        assert!(
+            !check(&mut world),
+            "a fallback view without a render target must wait"
+        );
+        world.resource_mut::<ExtractedSettling>().token = Some(current);
+        assert!(
+            !check(&mut world),
+            "an unmapped camera must wait for extraction"
+        );
     }
 
     #[test]
@@ -736,7 +852,8 @@ mod tests {
         assert_eq!(captured.0, 8);
         assert_eq!(captured.1.step, original.step + 1);
         let mut extracted = ExtractedSettling {
-            cameras: vec![original.cameras[0].entity],
+            scene: Some(original.scene),
+            cameras: vec![Some(original.cameras[0].entity)],
             token: Some(original),
             rendered: true,
             ready_before_render: true,
@@ -761,7 +878,8 @@ mod tests {
         current.asset_ticks = [9, 10, 11];
         assert!(current.matches_capture(&expected));
         let extracted = ExtractedSettling {
-            cameras: vec![current.cameras[0].entity],
+            scene: Some(current.scene),
+            cameras: vec![Some(current.cameras[0].entity)],
             token: Some(current.clone()),
             rendered: true,
             ready_before_render: true,
@@ -777,7 +895,7 @@ mod tests {
         for mutate in [
             |t: &mut Token| t.scene = t.cameras[0].entity,
             |t: &mut Token| t.world_from_scene[0] ^= 1,
-            |t: &mut Token| t.indoor.0 += 1,
+            |t: &mut Token| t.indoor.as_mut().unwrap().0 += 1,
             |t: &mut Token| t.step += 1,
             |t: &mut Token| t.progress ^= 1,
             |t: &mut Token| t.cameras[0].world_from_view[0] ^= 1,
@@ -846,9 +964,9 @@ mod tests {
         assert!(fence.completed());
         let mutations: &[fn(&mut Token)] = &[
             |t| t.scene = t.cameras[0].entity,
-            |t| t.indoor.0 += 1,
-            |t| t.indoor.1 += 1,
-            |t| t.indoor.2 = 1.0f32.to_bits(),
+            |t| t.indoor.as_mut().unwrap().0 += 1,
+            |t| t.indoor.as_mut().unwrap().1 += 1,
+            |t| t.indoor.as_mut().unwrap().2 = 1.0f32.to_bits(),
             |t| t.world_from_scene[12] = 0.5f32.to_bits(),
             |t| t.step += 1,
             |t| t.progress = 0.5f32.to_bits(),
@@ -856,7 +974,7 @@ mod tests {
             |t| t.asset_ticks[1] += 1,
             |t| t.asset_ticks[2] += 1,
             |t| t.cameras[0].entity = t.scene,
-            |t| t.cameras[0].index += 1,
+            |t| t.cameras[0].index = Some(1),
             |t| t.cameras[0].world_from_view[12] = 0.2f32.to_bits(),
             |t| t.cameras[0].clip_from_view[0] = 0.7f32.to_bits(),
             |t| t.cameras[0].projection[0] = 0.9f32.to_bits(),
@@ -902,7 +1020,8 @@ mod tests {
     fn only_a_rendered_frame_with_current_assets_and_pipelines_is_acknowledged() {
         let token = token();
         let mut extracted = ExtractedSettling {
-            cameras: vec![token.cameras[0].entity],
+            scene: Some(token.scene),
+            cameras: vec![Some(token.cameras[0].entity)],
             token: Some(token),
             rendered: true,
             ready_before_render: true,
@@ -963,7 +1082,7 @@ mod tests {
             headless: true,
             image_copiers: true,
             editor: false,
-            indoor: true,
+            supported_scene: true,
             color: true,
             enabled: true,
             ready: true,
@@ -987,7 +1106,7 @@ mod tests {
                 ..eligible
             },
             Policy {
-                indoor: false,
+                supported_scene: false,
                 ..eligible
             },
             Policy {

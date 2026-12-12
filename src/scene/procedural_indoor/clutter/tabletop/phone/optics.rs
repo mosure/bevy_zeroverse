@@ -182,12 +182,12 @@ pub struct RearFlash {
     pub on_island: bool,
 }
 
-pub(super) fn rear_flash(seed: u64, p: &PhoneProgram) -> Option<RearFlash> {
+pub(super) fn rear_flash(seed: u64, phone: &PhoneProgram, p: &RearCamera) -> Option<RearFlash> {
     let mut r = stream(seed, u64::from_le_bytes(*b"Rear LED"));
     if r.random_bool(0.06) {
         return None;
     }
-    let radius = (p.span.x * r.random_range(0.020..0.039)).min(p.lens_radius * 0.85);
+    let radius = (phone.span.x * r.random_range(0.020..0.039)).min(p.lens_radius * 0.85);
     let covered = |offset: Vec2, extent: Vec2, exponent: f32| {
         let q = (offset.abs() + Vec2::splat(radius * 1.18)) / extent;
         q.x.powf(exponent) + q.y.powf(exponent) < 0.94
@@ -204,7 +204,12 @@ pub(super) fn rear_flash(seed: u64, p: &PhoneProgram) -> Option<RearFlash> {
     let clearance = p.lens_radius + radius * 1.45;
     for dir in corners {
         let at = center + dir * inset;
-        if covered(at - center, p.island_span * 0.48, p.island_roundness)
+        let supported = if p.has_island() {
+            covered(at - center, p.island_span * 0.48, p.island_roundness)
+        } else {
+            covered(at, phone.span * 0.47, phone.roundness)
+        };
+        if supported
             && p.lens_centers[..p.lens_count]
                 .iter()
                 .all(|c| c.distance_squared(at) > clearance * clearance)
@@ -212,7 +217,7 @@ pub(super) fn rear_flash(seed: u64, p: &PhoneProgram) -> Option<RearFlash> {
             return Some(RearFlash {
                 center: at,
                 radius,
-                on_island: true,
+                on_island: p.has_island(),
             });
         }
     }
@@ -221,7 +226,7 @@ pub(super) fn rear_flash(seed: u64, p: &PhoneProgram) -> Option<RearFlash> {
     let offset = p.island_span * 0.5 + Vec2::splat(radius * r.random_range(1.55..2.35));
     for direction in sides {
         let at = center + direction * offset;
-        if covered(at, p.span * 0.47, p.roundness) {
+        if covered(at, phone.span * 0.47, phone.roundness) {
             return Some(RearFlash {
                 center: at,
                 radius,
@@ -232,27 +237,55 @@ pub(super) fn rear_flash(seed: u64, p: &PhoneProgram) -> Option<RearFlash> {
     None
 }
 
-pub(super) fn rear(a: &mut Assembly, p: &PhoneProgram, label: &str) {
-    let face_top = p.body_height + p.face_height;
+pub(super) fn rear(a: &mut Assembly, phone: &PhoneProgram, p: &RearCamera, label: &str) {
+    let face_top = phone.body_height + phone.face_height;
     let top = face_top + p.island_height;
-    let rings = [
-        (face_top - p.face_height * 0.2, p.island_span * 0.5),
-        (top, p.island_span * 0.48),
-    ];
-    let tf = Transform::from_xyz(p.island_center.x, 0., p.island_center.y);
-    if p.glazed_island {
-        let mut cover = Geometry::default();
-        a.part(p.shell, label)
-            .housing_with_top(&mut cover, &rings, p.island_roundness, tf);
-        a.part(Surface::Ink, handset::COVER).append(cover);
-    } else {
-        a.part(p.shell, label)
-            .housing(&rings, p.island_roundness, tf);
+    if p.has_island() {
+        let rings = [
+            (face_top - phone.face_height * 0.2, p.island_span * 0.5),
+            (top, p.island_span * 0.48),
+        ];
+        let tf = Transform::from_xyz(p.island_center.x, 0., p.island_center.y);
+        if p.glazed_island {
+            let mut cover = Geometry::default();
+            a.part(phone.shell, label)
+                .housing_with_top(&mut cover, &rings, p.island_roundness, tf);
+            a.part(Surface::Ink, handset::COVER).append(cover);
+        } else {
+            a.part(phone.shell, label)
+                .housing(&rings, p.island_roundness, tf);
+        }
     }
-    let h = p.face_height;
-    for (center, radius) in p.lens_centers[..p.lens_count].iter().zip(p.lens_radii) {
+    let h = p.barrel_height;
+    for (i, (center, radius)) in p.lens_centers[..p.lens_count]
+        .iter()
+        .zip(p.lens_radii)
+        .enumerate()
+    {
         let throat = radius * p.optical_fraction;
         let at = Transform::from_xyz(center.x, top, center.y);
+        if let Some(window) = p.folded_window.filter(|w| w.lens == i) {
+            let outer = window.half_span;
+            let inner = outer * p.optical_fraction;
+            a.part(Surface::Metal, label).housing_loop(
+                &[
+                    (-h * 0.10, outer),
+                    (h, outer * 0.94),
+                    (h, inner),
+                    (h * 0.34, inner),
+                    (-h * 0.10, inner * 0.96),
+                    (-h * 0.10, outer),
+                ],
+                4.5,
+                at,
+            );
+            a.part(Surface::Ink, handset::LENS).housing(
+                &[(h * 0.34, inner), (h * 0.59, inner * 0.93)],
+                4.5,
+                at,
+            );
+            continue;
+        }
         // The turned rim and shallow crowned glass meet exactly at the throat.
         // Only exposed sections are meshed, including the recess around the optic.
         a.part(Surface::Metal, label).lathe(
@@ -276,6 +309,7 @@ pub(super) fn rear(a: &mut Assembly, p: &PhoneProgram, label: &str) {
         );
     }
     if let Some(flash) = p.rear_flash {
+        let h = phone.face_height;
         let y = if flash.on_island { top } else { face_top };
         a.part(Surface::Ink, handset::DIFFUSER).lathe(
             &[

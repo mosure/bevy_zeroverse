@@ -69,8 +69,11 @@ pub(super) fn notice_board(a: &mut Assembly, o: &IndoorObject, p: &EquipmentProg
             0.001,
         );
     }
-    for note in super::pinups::placements_at(o, p, version) {
-        super::pinups::sheet::build(a, o, &note, section.face_z_m, version);
+    for (index, note) in super::pinups::placements_at(o, p, version)
+        .iter()
+        .enumerate()
+    {
+        super::pinups::sheet::build(a, o, note, index, section.face_z_m, version);
     }
 }
 
@@ -125,7 +128,7 @@ mod tests {
                     );
                     match front(&a, q).map(|hit| hit.1) {
                         Some(Surface::FabricAlt) => fabric += 1,
-                        Some(Surface::Paper) => paper += 1,
+                        Some(Surface::Paper | Surface::PrintedPaper) => paper += 1,
                         _ => {}
                     }
                 }

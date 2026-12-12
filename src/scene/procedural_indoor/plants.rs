@@ -5,10 +5,13 @@ pub(super) mod bed;
 mod broadleaf;
 mod cane;
 pub(crate) use cane::CaneHabit;
+pub(super) mod landscape;
 mod leaf;
+pub(super) use leaf::append_patch as append_leaf_patch;
 use leaf::{blade, incline};
 mod habits;
 mod palm;
+pub(super) use palm::crown::FanPalm;
 pub(super) mod pinnate;
 mod pots;
 mod rosette;
@@ -17,6 +20,7 @@ mod sampling;
 pub(crate) mod soil;
 mod split_leaf;
 pub(super) use split_leaf::{canopy_stats as split_leaf_stats, VERSION as SPLIT_LEAF_VERSION};
+pub(super) mod upright;
 mod vines;
 mod woody;
 
@@ -33,6 +37,7 @@ use rand::Rng;
 use std::f32::consts::{PI, TAU};
 
 pub const SPECIES: u32 = 17;
+pub(super) const LANDSCAPE_VERSION: u32 = 330;
 
 pub fn species_name(variant: u32) -> &'static str {
     [
@@ -149,6 +154,43 @@ pub(super) fn pot_dimensions(o: &IndoorObject, growth: &Growth) -> (f32, f32) {
     PotProfile::sample(o.seed).dimensions(o, growth)
 }
 
+pub(super) const CANOPY_VERSION: u32 = 453;
+
+#[derive(Clone, Copy)]
+struct Canopy {
+    base: Vec3,
+    rim: f32,
+    height: f32,
+    roots: f32,
+    spread: f32,
+    radius: f32,
+}
+
+impl Canopy {
+    // Distance to the reserved circle along a horizontal line, leaving room
+    // for the curved sides of the blade even on the outside of a clump.
+    fn reach(&self, from: Vec3, direction: Vec3, margin: f32) -> f32 {
+        let dot = from.xz().dot(direction.xz());
+        let r = self.radius - margin;
+        ((r * r - from.xz().length_squared() + dot * dot)
+            .max(0.)
+            .sqrt()
+            - dot)
+            .max(0.)
+    }
+}
+
+// Only the short, millimetre-scale leaf stalks use a lighter cross-section.
+// Retain both end caps, the attachment centres, taper, and smooth shading.
+fn petiole(a: &mut Assembly, from: Vec3, to: Vec3, radius: f32, version: u32) {
+    if version < CANOPY_VERSION {
+        stem(a, &[from, to], radius);
+    } else {
+        a.part(Surface::Bark, "other_prop")
+            .tapered_tube(&[from, to], radius, radius * 0.675, 5);
+    }
+}
+
 fn stem(a: &mut Assembly, points: &[Vec3], radius: f32) {
     if points.len() >= 2 {
         let tip_radius = radius * (1.0 - 0.65 * (points.len() - 1) as f32 / points.len() as f32);
@@ -171,7 +213,12 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
 }
 
 pub(super) fn build_in_ground(a: &mut Assembly, o: &IndoorObject, version: u32) {
-    build_plant(a, o, version, Roots::Landscape);
+    let roots = if version >= LANDSCAPE_VERSION {
+        Roots::Bed
+    } else {
+        Roots::Landscape
+    };
+    build_plant(a, o, version, roots);
 }
 
 enum Roots {
@@ -251,6 +298,21 @@ fn build_plant(a: &mut Assembly, o: &IndoorObject, version: u32, roots: Roots) {
     // Broad nursery pots need compact crowns: a horizontal leaf's rise must
     // fit the headroom too. Stem and pot dimensions retain their metric scale.
     let spread = spread.min((h - soil) * 0.80) * growth.crown_spread;
+    let space = Canopy {
+        base,
+        rim,
+        height: h - soil,
+        roots: soil_radius,
+        spread,
+        radius: o.size.x.min(o.size.z) * 0.48,
+    };
+    if version >= CANOPY_VERSION {
+        match o.variant % SPECIES {
+            2 => return upright::Sword::sample(o.seed, &growth).build(a, o.seed, &growth, space),
+            10 => return upright::Bamboo::sample(o.seed, &growth).build(a, o.seed, &growth, space),
+            _ => {}
+        }
+    }
     if version >= pinnate::INTRODUCED {
         if let Some(habit) = pinnate::Habit::sample(o, &growth) {
             habit.build(a, o, &growth, base, spread, soil_radius);
@@ -258,7 +320,7 @@ fn build_plant(a: &mut Assembly, o: &IndoorObject, version: u32, roots: Roots) {
         }
     }
     if matches!(o.variant % SPECIES, 0 | 6 | 12 | 13) {
-        woody::build(a, o, &growth, base, spread);
+        woody::build(a, o, &growth, space, version);
         return;
     }
     if o.variant % SPECIES == 7 {
@@ -269,8 +331,12 @@ fn build_plant(a: &mut Assembly, o: &IndoorObject, version: u32, roots: Roots) {
         vines::build(a, o, &growth, base, spread, soil_radius, (outer, rim));
         return;
     }
+    if o.variant % SPECIES == 15 && version >= palm::crown::VERSION {
+        FanPalm::sample(o.seed, &growth, version).build(a, o, &growth, base, spread, rim);
+        return;
+    }
     if o.variant % SPECIES >= 14 {
-        broadleaf::build(a, o, &growth, base, spread, soil_radius);
+        broadleaf::build(a, o, &growth, space, version);
         return;
     }
     if o.variant % SPECIES >= 6 {

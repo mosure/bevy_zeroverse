@@ -26,7 +26,7 @@ impl Page {
         match self {
             Self::Scene => "Scene",
             Self::Cameras => "Cameras",
-            Self::Appearance => "Materials & light",
+            Self::Appearance => "Appearance",
             Self::People => "People & motion",
             Self::View => "View & playback",
             Self::Advanced => "Capture & tools",
@@ -36,9 +36,7 @@ impl Page {
         match self {
             Self::Scene => "Choose a room, then tune its furnishings and variation.",
             Self::Cameras => "Place views, choose lenses, then plan their movement.",
-            Self::Appearance => {
-                "Vary surfaces and lighting independently while preserving geometry."
-            }
+            Self::Appearance => "Tune materials, lighting and RGB camera augmentation.",
             Self::People => {
                 "People, furniture and portable-item motion. Every animation is optional."
             }

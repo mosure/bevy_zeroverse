@@ -2,10 +2,12 @@ use super::*;
 impl IndoorManifest {
     pub(super) fn exhibition_program(&mut self, index: usize, r: &mut ChaCha8Rng) {
         let p = self.assembly_diagnostics.programs[index].clone();
-        let center = (p.min + p.max) * 0.5;
+        let aisle = &p.reservations[0];
+        let across = usize::from(aisle.min.x == p.min.x && aisle.max.x == p.max.x);
+        let along = 1 - across;
         let panel_fraction = r.random_range(0.20..0.65);
         let case_fraction = r.random_range(0.12..0.48);
-        let rows = ((p.max.y - p.min.y - 3.0) / p.parameters.display_spacing_metres)
+        let rows = ((p.max[along] - p.min[along] - 3.0) / p.parameters.display_spacing_metres)
             .floor()
             .max(1.) as usize;
         self.assembly_diagnostics.programs[index].requested_capacity = rows * 2
@@ -24,28 +26,32 @@ impl IndoorManifest {
                     ObjectKind::ExhibitPlinth
                 };
                 let size = geometry::dimensions(kind, r.random());
-                let yaw = side * p.parameters.group_rotation_radians + r.random_range(-0.24..0.24);
+                let yaw = side * p.parameters.group_rotation_radians
+                    + r.random_range(-0.24..0.24)
+                    + if across == 1 { FRAC_PI_2 } else { 0. };
                 let (s, c) = yaw.sin_cos();
                 let half = Vec2::new(
                     size.x * c.abs() + size.z * s.abs(),
                     size.x * s.abs() + size.z * c.abs(),
                 ) * 0.5;
-                let aisle = p.parameters.aisle_metres * 0.5;
+                let pad = half[across] + 0.05;
                 let (left, right) = if side < 0. {
-                    (p.min.x + half.x + 0.05, center.x - aisle - half.x - 0.05)
+                    (p.min[across] + pad, aisle.min[across] - pad)
                 } else {
-                    (center.x + aisle + half.x + 0.05, p.max.x - half.x - 0.05)
+                    (aisle.max[across] + pad, p.max[across] - pad)
                 };
-                let near = p.min.y + 2.9 + half.y;
-                let far = p.max.y - half.y - 0.05;
+                let near = p.min[along] + if across == 0 { 2.9 } else { 0.05 } + half[along];
+                let far = p.max[along] - half[along] - 0.05;
                 if right <= left || far <= near {
                     continue;
                 }
                 // Aisle-connected viewing fields, not two repeated centerlines.
                 // Stratification limits clumping without fixing station pitch.
-                let z =
+                let mut xz = Vec2::ZERO;
+                xz[along] =
                     near + (far - near) * (row as f32 + r.random_range(0.02..0.98)) / rows as f32;
-                let pos = Vec3::new(r.random_range(left..right), 0., z);
+                xz[across] = r.random_range(left..right);
+                let pos = Vec3::new(xz.x, 0., xz.y);
                 if let Some(id) = self.public_fit(index, kind, pos, size, yaw, r) {
                     if kind == ObjectKind::DisplayCase {
                         self.objects[id].variant = 16;
@@ -63,6 +69,49 @@ impl IndoorManifest {
             .collect();
         for support in surfaces {
             let mut r = super::super::super::sampling::Domain::PublicDressing.rng(support.seed);
+            if support.kind == ObjectKind::Desk
+                && self.generator_version
+                    >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
+            {
+                if let Some(index) = self
+                    .functional_programs()
+                    .iter()
+                    .position(|p| p.role == SpaceRole::Work && p.members.contains(&support.id))
+                {
+                    let first = self.objects.len();
+                    self.decorate_workspace(&support, None);
+                    self.assembly_diagnostics.programs[index]
+                        .members
+                        .extend(first..self.objects.len());
+                    continue;
+                }
+                let amount = self.clutter.sample(support.seed);
+                if amount > 0. {
+                    let seats: Vec<_> = self
+                        .objects
+                        .iter()
+                        .filter(|o| {
+                            o.kind == ObjectKind::Chair && o.interaction_target == Some(support.id)
+                        })
+                        .map(|o| (o.id, o.seed))
+                        .collect();
+                    for (id, seed) in seats {
+                        let mut user = stream(seed, u64::from_le_bytes(*b"StudyPCs"));
+                        if user.random_bool((0.09 + 0.27 * amount) as f64) {
+                            self.place_study_laptop(
+                                &support,
+                                id,
+                                support.size.x * support.size.z,
+                                &mut user,
+                            );
+                        }
+                    }
+                }
+            }
+            if crate::scene::procedural_indoor::objects::tables::is_classroom_table(&support) {
+                self.dress_classroom_table(&support, &mut r);
+                continue;
+            }
             let kind = match support.kind {
                 ObjectKind::ExhibitPlinth => {
                     if self.assembly_diagnostics.programs.iter().any(|p| {
@@ -76,7 +125,10 @@ impl IndoorManifest {
                 ObjectKind::Desk => ObjectKind::Notebook,
                 // Dining is dressed once, from the admitted seats and this
                 // table's clutter budget. Lecture tables can hold study materials.
-                ObjectKind::Table if self.is_dining_table(&support) => continue,
+                ObjectKind::Table if self.is_dining_table(&support) => {
+                    self.fit_cafe_workplace(&support);
+                    continue;
+                }
                 ObjectKind::Table if r.random_bool(0.5) => ObjectKind::Notebook,
                 ObjectKind::Table => ObjectKind::CoffeeCup,
                 _ => continue,

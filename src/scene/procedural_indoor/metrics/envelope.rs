@@ -1,9 +1,12 @@
 //! Measurements of the built envelope, including zero counts for absent features.
 mod mezzanine;
 mod sprinklers;
-use super::{CoverageReport, IndoorManifest};
+use super::{CoverageReport, IndoorLayout, IndoorManifest};
 use crate::scene::procedural_indoor::{
-    architecture::doors::VisionShape, envelope::polygon, metrics_sort::NumericCollector,
+    architecture::doors::{PullForm, VisionShape},
+    envelope::{lining::HeaderBond, polygon},
+    metrics_sort::NumericCollector,
+    plants::bed::tree_well::TreeWell,
 };
 use bevy::math::Vec3Swizzles;
 use std::io::{self, Write};
@@ -24,6 +27,68 @@ pub(super) fn record(
         )?;
         numeric.push("courtyard_arcade_slab_m", f64::from(roof.slab_m))?;
         numeric.push("courtyard_column_count", e.pillars.len() as f64)?;
+        let frontages = e.walls.iter().filter_map(|w| w.open_frontage.as_ref());
+        numeric.push("courtyard_open_sides", frontages.clone().count() as f64)?;
+        for f in frontages {
+            numeric.push("courtyard_parapet_height_m", f64::from(f.sill_m))?;
+            for (lo, hi) in f.bounds() {
+                numeric.push("courtyard_open_bay_width_m", f64::from(hi.x - lo.x))?;
+            }
+        }
+        let mut specimens = 0;
+        for o in scene.objects.iter().filter(|o| !o.neighbor) {
+            if let Some((_, habit)) = TreeWell::stock(o, scene.generator_version) {
+                specimens += 1;
+                *report
+                    .categories
+                    .entry("courtyard_tree_habit".into())
+                    .or_default()
+                    .entry(format!("{habit:?}"))
+                    .or_default() += 1;
+                numeric.push("courtyard_tree_height_m", f64::from(o.size.y))?;
+            }
+        }
+        numeric.push("courtyard_specimen_trees", f64::from(specimens))?;
+        let mut field_area = 0.;
+        if let Some(field) =
+            crate::scene::procedural_indoor::envelope::courtyard::ground::GardenField::sample(
+                scene, &roof,
+            )
+        {
+            field.tiles(scene, |r, planted| {
+                if planted {
+                    field_area += polygon::area(&r).abs()
+                }
+            });
+            if field_area > 0. {
+                *report
+                    .categories
+                    .entry("courtyard_ground_outline".into())
+                    .or_default()
+                    .entry(format!("{:?}", field.outline_kind()))
+                    .or_default() += 1;
+                *report
+                    .categories
+                    .entry("courtyard_ground_field".into())
+                    .or_default()
+                    .entry(format!("{:?}", field.cover))
+                    .or_default() += 1;
+            }
+        }
+        numeric.push(
+            "courtyard_ground_field_fraction",
+            f64::from(field_area / (scene.room_size.x * scene.room_size.z)),
+        )?;
+        numeric.push(
+            "courtyard_gallery_sides",
+            roof.galleries(scene.room_size)
+                .into_iter()
+                .filter(|&v| v)
+                .count() as f64,
+        )?;
+        for depth in roof.walk_depths(scene.room_size) {
+            numeric.push("courtyard_cover_depth_m", f64::from(depth))?;
+        }
         for (name, surface) in [
             ("courtyard_soffit", roof.soffit),
             ("courtyard_fascia", roof.fascia),
@@ -74,17 +139,28 @@ pub(super) fn record(
             None => "Upright",
             Some(c) => {
                 numeric.push("wall_lining_course_height_m", f64::from(c.height_m))?;
-                numeric.push("wall_lining_bond_offset", f64::from(c.bond_offset))?;
-                if c.phase_count(lining.stock) == 3 {
-                    if c.bond_offset > 0. {
-                        "ThirdLapRight"
-                    } else {
-                        "ThirdLapLeft"
+                if let Some(bond) = c.header_bond {
+                    numeric.push(
+                        "wall_lining_header_face_width_m",
+                        f64::from(lining.module_width_m * 0.5 - lining.joint_width_m),
+                    )?;
+                    match bond {
+                        HeaderBond::English => "EnglishBond",
+                        HeaderBond::Flemish => "FlemishBond",
                     }
-                } else if c.bond_offset == 0. {
-                    "Stacked"
                 } else {
-                    "Staggered"
+                    numeric.push("wall_lining_bond_offset", f64::from(c.bond_offset))?;
+                    if c.phase_count(lining.stock) == 3 {
+                        if c.bond_offset > 0. {
+                            "ThirdLapRight"
+                        } else {
+                            "ThirdLapLeft"
+                        }
+                    } else if c.bond_offset == 0. {
+                        "Stacked"
+                    } else {
+                        "Staggered"
+                    }
                 }
             }
         };
@@ -98,8 +174,28 @@ pub(super) fn record(
     numeric.push("wall_lining_wall_count", lined_walls as f64)?;
     let adjoining = scene.adjoining_space();
     let adjoining_outline = adjoining.footprint(scene.room_size);
+    if let Some(a) = adjoining.alcove {
+        numeric.push("adjoining_alcove_width_m", f64::from(a.max_x_m - a.min_x_m))?;
+        numeric.push("adjoining_alcove_extra_depth_m", f64::from(a.extra_depth_m))?;
+        numeric.push(
+            "adjoining_alcove_signed_offset_from_entry_m",
+            f64::from((a.min_x_m + a.max_x_m) * 0.5 - scene.door_x),
+        )?;
+    }
     let height = super::super::architecture::interior_glazing::partition_height(scene);
     let glazing = super::super::architecture::interior_glazing::shared_facade(scene, height);
+    let entry_glazing = if glazing.openings.is_empty() {
+        "Opaque"
+    } else if super::super::architecture::interior_glazing::InteriorGlazing::for_scene(scene)
+        .and_then(|p| p.shared_openings)
+        .is_some_and(|p| p.door_sidelights)
+    {
+        "DoorSidelights"
+    } else if glazing.openings.iter().all(|o| o.min.y >= 1.9) {
+        "HighRun"
+    } else {
+        "WallRun"
+    };
     let installed_finish = match glazing.openings.first() {
         None => "SolidWall",
         Some(o) => match &o.glazing {
@@ -151,9 +247,12 @@ pub(super) fn record(
         numeric.push(key, value as f64)?;
     }
     for (key, value) in [
+        ("entry_glazing", entry_glazing.to_owned()),
         (
             "adjoining_plan",
-            if adjoining.side_return.is_some() {
+            if adjoining.alcove.is_some() {
+                "Alcove"
+            } else if adjoining.side_return.is_some() {
                 "Stepped"
             } else {
                 "Rectangular"
@@ -245,8 +344,29 @@ pub(super) fn record(
         (positions.len() - super::super::architecture::primary_fixture_count(scene, &positions))
             as f64,
     )?;
+    let mut installed = std::collections::BTreeSet::new();
+    let mut run_sizes = std::collections::BTreeMap::new();
     for position in positions {
+        let fixture = super::super::architecture::fixtures::parameters_at(scene, position);
+        installed.insert(fixture.shape);
+        *report
+            .categories
+            .entry("installed_luminaire_construction".into())
+            .or_default()
+            .entry(format!("{:?}", fixture.shape))
+            .or_default() += 1;
         let size = super::super::architecture::fixtures::size(scene, position);
+        if let Some(plan) = scene.program.as_ref().filter(|_| {
+            super::super::architecture::ceiling::CeilingGrid::lamp_at(scene, position).is_none()
+        }) {
+            let length = size.x.max(size.z);
+            let (count, lo, hi) = run_sizes
+                .entry((plan.containing_zone(position.xz()), fixture.shape))
+                .or_insert((0usize, length, length));
+            *count += 1;
+            *lo = lo.min(length);
+            *hi = hi.max(length);
+        }
         let linear = super::super::architecture::fixtures::LinearFixture::fit(
             scene,
             fixture.shape,
@@ -281,6 +401,12 @@ pub(super) fn record(
             ) as f64,
         )?;
     }
+    for (count, lo, hi) in run_sizes.into_values() {
+        if count >= 4 {
+            numeric.push("luminaire_run_long_side_ratio", f64::from(hi / lo))?;
+        }
+    }
+    numeric.push("installed_luminaire_family_count", installed.len() as f64)?;
     numeric.push("door_count", doors.len() as f64)?;
     for d in &doors {
         if let Some(veneer) = d.program.veneer {
@@ -294,6 +420,25 @@ pub(super) fn record(
                 "door_veneer_grain_angle_deg",
                 veneer.grain_angle_radians.to_degrees() as f64,
             )?;
+        }
+        let hand_plates = d.push_plates();
+        numeric.push("door_push_plate_count", hand_plates.len() as f64)?;
+        if let Some(set) = d.program.push_pull {
+            let profile = match set.pull {
+                PullForm::Straight => "Straight",
+                PullForm::Offset { .. } => "Offset",
+                PullForm::Bow => "Bow",
+            };
+            for plate in hand_plates {
+                *report
+                    .categories
+                    .entry("door_passage_pull_profile".into())
+                    .or_default()
+                    .entry(profile.into())
+                    .or_default() += 1;
+                numeric.push("door_push_plate_width_m", plate.bounds.width() as f64)?;
+                numeric.push("door_push_plate_height_m", plate.bounds.height() as f64)?;
+            }
         }
         let plates = d.kick_plates();
         numeric.push("door_kick_plate_count", plates.len() as f64)?;
@@ -376,9 +521,26 @@ pub(super) fn record(
     numeric.push("room_topology_regions", topology.regions.len() as f64)?;
     numeric.push("room_topology_portals", topology.portals.len() as f64)?;
     numeric.push(
+        "room_topology_solid_partitions",
+        topology.solid_partitions.len() as f64,
+    )?;
+    numeric.push(
         "room_topology_open_connections",
         topology.open_connections.len() as f64,
     )?;
+    for edge in &topology.open_connections {
+        numeric.push(
+            "room_topology_open_span_m",
+            f64::from(edge.start.distance(edge.end)),
+        )?;
+    }
+    if let Some(p) = scene
+        .program
+        .as_ref()
+        .filter(|p| p.zones.len() > 1 && IndoorLayout::OFFICE_PROFILES.contains(&scene.layout))
+    {
+        numeric.push("workplace_shared_aisles", p.shared_aisles.len() as f64)?;
+    }
     numeric.push(
         "room_topology_boundary_partitions",
         topology.boundary_partitions.len() as f64,
@@ -408,7 +570,7 @@ pub(super) fn record(
     serde_json::to_writer(
         &mut *writer,
         &serde_json::json!({"seed": scene.seed, "room_size": scene.room_size, "executive_boardroom": boardroom, "envelope": e, "adjoining": adjoining, "adjoining_elevation": scene.adjoining_elevation, "adjoining_footprint": adjoining_outline,
-        "shared_glazing_openings": glazing.openings, "shared_glazing_fraction_of_clear_wall": opening_area/(height*scene.room_size.x), "finishes": finishes, "ceiling_installation":scene.ceiling_installation, "luminaire_program":fixture, "luminaire_optical_insert":insert, "topology": topology, "functional_programs":scene.functional_programs(), "support_regions":super::super::layout::functional::support_regions(scene), "doors":doors,"partitions": scene.program.as_ref().map(|p| &p.partitions)}),
+        "entry_glazing":entry_glazing,"shared_glazing_openings": glazing.openings, "shared_glazing_fraction_of_clear_wall": opening_area/(height*scene.room_size.x), "finishes": finishes, "ceiling_installation":scene.ceiling_installation, "luminaire_program":fixture, "luminaire_optical_insert":insert, "topology": topology, "functional_programs":scene.functional_programs(), "support_regions":super::super::layout::functional::support_regions(scene), "doors":doors,"partitions": scene.program.as_ref().map(|p| &p.partitions)}),
     )?;
     writeln!(writer)?;
     if let Some(ceiling) = &scene.ceiling_installation {
@@ -510,7 +672,9 @@ pub(super) fn record(
             ] {
                 numeric.push(key, value as f64)?;
             }
-            use crate::scene::procedural_indoor::architecture::ceiling::CeilingShape;
+            use crate::scene::procedural_indoor::architecture::ceiling::{
+                CeilingShape, CeilingSystem, PanelCut,
+            };
             if let Some(detail) = &m.detail {
                 match detail.shape {
                     CeilingShape::Duct {
@@ -561,6 +725,51 @@ pub(super) fn record(
                             ("ceiling_duct_seam_pitch_m", seam_pitch_m),
                         ] {
                             numeric.push(key, value as f64)?;
+                        }
+                    }
+                    CeilingShape::Panel { .. } => {
+                        let category = match m.panel_cut(scene) {
+                            Some(PanelCut::Cloud {
+                                outline,
+                                corner_fraction,
+                            }) => {
+                                if corner_fraction > 0. {
+                                    numeric.push(
+                                        "ceiling_cloud_corner_fraction",
+                                        f64::from(corner_fraction),
+                                    )?;
+                                }
+                                Some(("ceiling_cloud_outline", format!("{outline:?}")))
+                            }
+                            Some(PanelCut::Blades {
+                                edge,
+                                pair_offset,
+                                end_setback,
+                                depth_fraction,
+                            }) => {
+                                for (key, value) in [
+                                    ("ceiling_blade_pair_offset_pitch", pair_offset),
+                                    ("ceiling_blade_end_setback_fraction", end_setback),
+                                    ("ceiling_blade_depth_fraction", depth_fraction),
+                                ] {
+                                    numeric.push(key, f64::from(value))?;
+                                }
+                                let key = if m.system == CeilingSystem::TimberSlats {
+                                    "ceiling_timber_edge"
+                                } else {
+                                    "ceiling_baffle_edge"
+                                };
+                                Some((key, format!("{edge:?}")))
+                            }
+                            None => None,
+                        };
+                        if let Some((key, value)) = category {
+                            *report
+                                .categories
+                                .entry(key.into())
+                                .or_default()
+                                .entry(value)
+                                .or_default() += 1;
                         }
                     }
                     CeilingShape::Grid { aspect, recess_m } => {
@@ -632,6 +841,19 @@ pub(super) fn record(
                             .entry("ceiling_sprinkler_orientation".into())
                             .or_default()
                             .entry(if upright { "upright" } else { "pendent" }.into())
+                            .or_default() += 1;
+                    }
+                    CeilingShape::UtilityPipe(pipe) => {
+                        numeric.push(
+                            "ceiling_pipe_outer_diameter_m",
+                            f64::from(2. * pipe.fitted_radius(m)),
+                        )?;
+                        numeric.push("ceiling_pipe_count", if pipe.paired { 2. } else { 1. })?;
+                        *report
+                            .categories
+                            .entry("ceiling_pipe_finish".into())
+                            .or_default()
+                            .entry(format!("{:?}", pipe.finish))
                             .or_default() += 1;
                     }
                     CeilingShape::Truss { web, .. } => {
@@ -772,7 +994,7 @@ pub(super) fn record(
         }
     }
     if let Some(g) = &e.tier_guard {
-        if !e.tier_guards().is_empty() {
+        if e.tier_guard_spans().next().is_some() {
             numeric.push("tier_guard_height_m", g.height as f64)?;
             mezzanine::guard("tier_guard", &g.section, report, numeric)?;
         }

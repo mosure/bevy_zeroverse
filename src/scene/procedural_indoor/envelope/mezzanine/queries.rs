@@ -21,7 +21,7 @@ impl Mezzanine {
         (self.stair_max[self.stair_axis] - self.stair_min[self.stair_axis] - extra)
             / self.steps as f32
     }
-    fn point(&self, distance: f32, side: f32, height: f32) -> Vec3 {
+    pub(super) fn point(&self, distance: f32, side: f32, height: f32) -> Vec3 {
         let mut p = self.stair_min;
         p[self.stair_axis] = if self.ascending_positive() {
             self.stair_min[self.stair_axis] + distance
@@ -275,6 +275,29 @@ impl Mezzanine {
             .into_iter()
             .map(|p| (p.start, p.end))
             .collect()
+    }
+    pub(in super::super) fn guard_bounds(&self) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+        self.rail_spans().into_iter().map(|s| {
+            let (a, b) = (s.start, s.end);
+            let Some(c) = &self.construction else {
+                return (
+                    a.min(b) - Vec3::new(0.035, 0., 0.035),
+                    a.max(b) + Vec3::new(0.035, self.rail_height + 0.03, 0.035),
+                );
+            };
+            let (mut lo, mut hi) = c.guard.bounds(self.rail_height, a, b);
+            if let Some(grip) = c.stair_grip.filter(|_| s.stair) {
+                let cross = 1 - self.stair_axis;
+                let i = cross * 2;
+                let projection = grip.projection(&c.guard);
+                if a[i] < (self.stair_min[cross] + self.stair_max[cross]) * 0.5 {
+                    hi[i] = a[i] + projection;
+                } else {
+                    lo[i] = a[i] - projection;
+                }
+            }
+            (lo, hi)
+        })
     }
     fn legacy_rails(&self) -> Vec<(Vec3, Vec3)> {
         let mut segments = Vec::new();

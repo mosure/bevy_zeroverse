@@ -109,6 +109,7 @@ if (typeof document === 'undefined' && new URL(import.meta.url).searchParams.has
             const api = await ready;
             let result;
             switch (data.operation) {
+                case 'rig': result = api.zeroversePlaceRoomRig(data.data); break;
                 case 'plan': result = api.zeroversePlanRoom(data.data); break;
                 case 'materialMaps': result = api.zeroverseMaterialMaps(data.data); break;
                 case 'probeTree': result = api.zeroverseProbeTree(data.data); break;

@@ -3,6 +3,7 @@ use super::*;
 pub mod enclosure;
 pub mod mounts;
 mod panel;
+pub(crate) mod stock;
 pub(crate) use panel::screen_cover;
 
 #[derive(Debug, serde::Serialize)]
@@ -24,6 +25,12 @@ pub struct DisplayProgram {
     pub mount: mounts::MountProgram,
 }
 pub fn display_parameters(o: &IndoorObject) -> DisplayProgram {
+    let mut p = sample_enclosure_and_mount(o);
+    stock::apply(o, &mut p);
+    p
+}
+
+fn sample_enclosure_and_mount(o: &IndoorObject) -> DisplayProgram {
     let mut rng = stream(o.seed, 873);
     let lift_fraction = rng.random_range(0.15..0.29);
     let wall = o.kind == ObjectKind::Display;
@@ -90,6 +97,33 @@ pub struct DisplayGeometry {
     pub panel_transform: Transform,
 }
 
+impl DisplayGeometry {
+    fn active_half_size_m(&self, p: &DisplayProgram) -> Vec2 {
+        let chin = self.height_m * p.chin_fraction * 0.5;
+        Vec2::new(self.width_m, self.height_m) * 0.5 - Vec2::new(self.bezel_m, self.bezel_m + chin)
+    }
+    /// Physical frontal dimensions of the image, excluding the frame and lower chin.
+    pub fn active_size_m(&self, p: &DisplayProgram) -> Vec2 {
+        self.active_half_size_m(p) * 2.
+    }
+
+    fn front_sag_m(&self) -> f32 {
+        let r = self.curvature_radius_m;
+        if r > 0. {
+            r - (r * r - self.width_m * self.width_m * 0.25).max(0.).sqrt()
+        } else {
+            0.
+        }
+    }
+
+    /// Upper bound of the tilted panel, including its front glass lip.
+    fn upper_edge_m(&self) -> f32 {
+        let front = self.front_sag_m() + 0.5 * self.panel_m + 0.002;
+        let (sin, cos) = self.tilt_radians.sin_cos();
+        self.panel_transform.translation.y + 0.5 * self.height_m * cos + front * sin.abs()
+    }
+}
+
 pub fn display_geometry(o: &IndoorObject) -> DisplayGeometry {
     geometry_parameters(o, &display_parameters(o))
 }
@@ -116,10 +150,24 @@ pub(crate) fn geometry_at_version(
     p: &DisplayProgram,
     version: u32,
 ) -> DisplayGeometry {
+    let mut d = panel_geometry(o, p, version);
+    if version >= stock::HEIGHT_FIT_VERSION && stock::fitted(o) {
+        // A resized reservation can lose the extra headroom for the tilted
+        // glass. Lower the adjustable stand while preserving the panel shape.
+        let excess = d.upper_edge_m() - o.size.y;
+        if excess > 1e-6 {
+            d.panel_transform.translation.y -= excess;
+        }
+    }
+    d
+}
+
+fn panel_geometry(o: &IndoorObject, p: &DisplayProgram, version: u32) -> DisplayGeometry {
     let s = o.size;
     let wall = o.kind == ObjectKind::Display;
     let bottom = if wall { 0. } else { s.y * p.lift_fraction };
-    let height = (s.x / p.aspect).min(s.y - bottom - if wall { 0. } else { 0.025 });
+    let spare = if wall || stock::fitted(o) { 0. } else { 0.025 };
+    let height = (s.x / p.aspect).min(s.y - bottom - spare);
     let width = (height * p.aspect).min(s.x);
     let thickness = p.panel_m.min(s.z * 0.65);
     let radius = p.curvature_radius_m.max(width * 0.55);
@@ -307,6 +355,8 @@ mod tests {
     #[test]
     fn a_shallow_ultrawide_reservation_limits_the_bend_even_when_level() {
         let mut o = audit::fixture(ObjectKind::Monitor, 1929);
+        // Replay the wide, untagged reservation that exposed the legacy bend.
+        o.variant = 0;
         o.size = Vec3::new(0.91, 0.32, 0.17);
         let p = display_parameters(&o);
         let previous = geometry_at_version(&o, &p, enclosure::INTRODUCED - 1);

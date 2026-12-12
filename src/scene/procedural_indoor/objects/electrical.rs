@@ -15,7 +15,7 @@ pub(crate) fn installed_variant(standard: u32) -> u32 {
 }
 impl OutletFace {
     pub(crate) fn from_variant(v: u32) -> Option<Self> {
-        match v.checked_sub(MODULAR)? {
+        match super::wall::plate::base(v).checked_sub(MODULAR)? {
             0 => Some(Self::Polarized),
             1 => Some(Self::RoundWell),
             2 => Some(Self::ThreePin),
@@ -115,11 +115,12 @@ pub(super) fn edge(g: &mut Geometry, a: Rect, za: f32, b: Rect, zb: f32, inward:
     }
 }
 
-fn slot(a: &mut Assembly, label: &str, hole: Rect, face: f32, depth: f32) {
-    let g = a.part(Surface::Ink, label);
+fn slot(g: &mut Geometry, hole: Rect, face: f32, depth: f32) {
     edge(g, hole, face, hole, face - depth, true);
     hole.face(g, face - depth);
 }
+
+const MAX_SIDES: usize = 24;
 
 pub(super) fn directions(n: u32) -> &'static [Vec2] {
     use std::sync::OnceLock;
@@ -133,7 +134,7 @@ pub(super) fn directions(n: u32) -> &'static [Vec2] {
     }
     static EIGHT: OnceLock<[Vec2; 8]> = OnceLock::new();
     static SIXTEEN: OnceLock<[Vec2; 16]> = OnceLock::new();
-    static WALL: OnceLock<[Vec2; 24]> = OnceLock::new();
+    static WALL: OnceLock<[Vec2; MAX_SIDES]> = OnceLock::new();
     match n {
         8 => polygon(&EIGHT),
         16 => polygon(&SIXTEEN),
@@ -195,12 +196,24 @@ fn ground_contact(a: &mut Assembly, b: &Contact, label: &str, center: Vec2) {
             }
     };
     let outer = |d: Vec2| (center + d * (half / d.abs().max_element())).extend(top);
+    // Keep the perimeter on the stack and emit each material in order.
+    // Assembly::part owns its label, so resolving it per edge allocated twice
+    // per segment of every ground contact on both wall and strip sockets.
+    let mut rim = [Vec2::ZERO; MAX_SIDES];
+    let face = a.part(b.insert, label);
+    let mut d = dirs[0];
+    let mut p = contour(d);
     for i in 0..dirs.len() {
-        let (d, e) = (dirs[i], dirs[(i + 1) % dirs.len()]);
-        let (p, q) = (contour(d), contour(e));
-        a.part(b.insert, label)
-            .metric_quad([outer(d), outer(e), q.extend(top), p.extend(top)], Vec3::Z);
-        a.part(Surface::Ink, label).metric_quad(
+        rim[i] = p;
+        let e = dirs[(i + 1) % dirs.len()];
+        let q = contour(e);
+        face.metric_quad([outer(d), outer(e), q.extend(top), p.extend(top)], Vec3::Z);
+        (p, d) = (q, e);
+    }
+    let ink = a.part(Surface::Ink, label);
+    for (i, &d) in dirs.iter().enumerate() {
+        let (p, q) = (rim[i], rim[(i + 1) % dirs.len()]);
+        ink.metric_quad(
             [
                 p.extend(top),
                 q.extend(top),
@@ -210,7 +223,7 @@ fn ground_contact(a: &mut Assembly, b: &Contact, label: &str, center: Vec2) {
             (-d).extend(0.),
         );
     }
-    Rect::new(center, Vec2::splat(half * 2.)).face(a.part(Surface::Ink, label), top - depth);
+    Rect::new(center, Vec2::splat(half * 2.)).face(ink, top - depth);
 }
 
 fn round_well(a: &mut Assembly, b: &Contact, label: &str, c: Vec2) {
@@ -238,12 +251,12 @@ fn round_well(a: &mut Assembly, b: &Contact, label: &str, c: Vec2) {
     let hole_half = 0.0030 * k;
     let centers = [c - Vec2::X * 0.0093 * k, c + Vec2::X * 0.0093 * k];
     let holes = centers.map(|p| Rect::new(p, Vec2::splat(hole_half * 2.)));
-    pierced(a.part(b.insert, label), patch, well, &holes);
+    pierced(g, patch, well, &holes);
+    let radius = 0.00255 * k;
+    let depth = 0.0016 * k;
     for center in centers {
-        let radius = 0.00255 * k;
-        let depth = 0.0016 * k;
         ring(
-            a.part(b.insert, label),
+            g,
             center,
             radius,
             hole_half,
@@ -251,13 +264,12 @@ fn round_well(a: &mut Assembly, b: &Contact, label: &str, c: Vec2) {
             true,
             b.pin_sides,
         );
+    }
+    let ink = a.part(Surface::Ink, label);
+    for center in centers {
         let tf = Transform::from_translation(center.extend(well - depth))
             .with_rotation(Quat::from_rotation_x(FRAC_PI_2));
-        a.part(Surface::Ink, label).lathe(
-            &[(radius, depth), (radius, 0.), (0., 0.)],
-            b.pin_sides,
-            tf,
-        );
+        ink.lathe(&[(radius, depth), (radius, 0.), (0., 0.)], b.pin_sides, tf);
     }
     for sign in [-1., 1.] {
         let tab = Vec3::new(c.x, c.y + sign * r * 0.927, well + b.well_depth_m * 0.60);
@@ -324,8 +336,11 @@ pub(super) fn insert(
     }
     cuts.sort_unstable_by(|a, b| a.lo.x.total_cmp(&b.lo.x));
     pierced(a.part(b.insert, label), body, b.face_z_m, &cuts);
-    for pin in pins {
-        slot(a, label, pin, b.face_z_m, 0.0017 * k);
+    if !pins.is_empty() {
+        let ink = a.part(Surface::Ink, label);
+        for pin in pins {
+            slot(ink, pin, b.face_z_m, 0.0017 * k);
+        }
     }
     if b.face == OutletFace::Polarized {
         for &ground in &grounds[..centers.len()] {

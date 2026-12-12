@@ -23,6 +23,7 @@ pub mod color;
 pub mod depth;
 pub mod glass;
 pub mod ground_truth;
+mod human_mesh;
 pub mod lighting;
 mod material_aliases;
 pub mod normal;
@@ -170,6 +171,7 @@ impl Plugin for RenderPlugin {
     }
 
     fn finish(&self, app: &mut App) {
+        human_mesh::install(app);
         material_aliases::install(app);
         preview_shadows::install(app);
         raster_order::install(app);

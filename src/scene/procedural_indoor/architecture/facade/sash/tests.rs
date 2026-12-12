@@ -143,7 +143,7 @@ fn opening_sweep_keeps_hardware_seated_and_glass_in_its_own_light() {
                 let mut p = p;
                 p.set_opening(fraction, stock.swing_limit_m);
                 let mut a = Assembly::default();
-                super::super::pane::build(&mut a, wall, &f, o, p);
+                super::super::pane::build(&mut a, wall, &f, o, p, None);
                 let pose = p.pose(&f, face, back);
                 let mut mount_depth = f32::INFINITY;
                 let mut furthest = f32::NEG_INFINITY;
@@ -213,7 +213,7 @@ fn clear_glass_meter_uses_the_built_sash_and_beads() {
     let mut actual = 0.;
     for p in f.pane_installations(o) {
         let mut a = Assembly::default();
-        super::super::pane::build(&mut a, Transform::IDENTITY, &f, o, p);
+        super::super::pane::build(&mut a, Transform::IDENTITY, &f, o, p, None);
         let glass = &a
             .parts
             .iter()
@@ -285,7 +285,7 @@ fn exterior_hinge_leaf_reaches_shallow_rail_around_deep_glass() {
         p.set_opening(1., 0.14);
         let pose = p.pose(&f, 0.015, -0.018);
         let mut a = Assembly::default();
-        super::super::pane::build(&mut a, Transform::IDENTITY, &f, o, p);
+        super::super::pane::build(&mut a, Transform::IDENTITY, &f, o, p, None);
         let (_, hi) = p.bounds(true);
         // Only the attached leaf reaches this far inboard from the pin.
         let depths = a.parts[&(Surface::Metal, "window#hinge".into())]
@@ -302,3 +302,5 @@ fn exterior_hinge_leaf_reaches_shallow_rail_around_deep_glass() {
     }
     panic!("expected a top-hung light");
 }
+
+mod motion;

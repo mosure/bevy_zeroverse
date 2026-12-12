@@ -1,6 +1,6 @@
 # Indoor O-voxel export
 
-O-voxel annotations for `procedural-indoor` describe the **primary reconstruction
+By default, O-voxel annotations for `procedural-indoor` describe the **primary
 room**, using the same recorded program zone as camera placement. Generation
 selects the largest usable zone with several substantial furnishings from at
 least two semantic classes, falling back to floor area for sparse scenes. This
@@ -9,11 +9,20 @@ are placed; it remains fixed through motion and camera resampling. Older
 archives without this field retain their original area-based selection. Shared floors,
 ceilings, walls, trim and glazing are clipped to this room in scene-local
 coordinates before applying the room's world rotation. The crop includes a
-20 cm horizontal structural shell, the floor slab down to -20 cm, and the ceiling
-slab up to room height +14 cm. This preserves enclosing wall/window thickness.
+horizontal structural shell of at least 20 cm, extended when needed for the
+sampled wall thickness. It also includes the floor and ceiling slabs.
 Furniture and static people are selected by their origins inside the unpadded
 primary zone; neighboring-room instances are excluded explicitly. Their geometry
 is also clipped. Neighboring rooms and outdoor context remain visible in RGB.
+
+For room-to-room reconstruction, set `[indoor_camera]` →
+`reconstruction_scope = "main_envelope"` in the dataset config, pass
+`--indoor-camera '{"reconstruction_scope":"main_envelope"}'` on the CLI, or
+choose **Main envelope** under **Reconstruction bounds** in Studio. The
+corresponding share-link parameter is `camera.reconstruction_scope=main_envelope`.
+This includes furnishings and static people in the other interior program
+zones. Both settings exclude separately generated neighboring rooms and the
+outdoor backdrop. The scope changes the target volume for the same camera rig.
 
 The annotated scene `aabb` and its viewer gizmo use these same world-space bounds,
 even with O-voxel export disabled. For default indoor exports, `aabb` equals
@@ -22,7 +31,7 @@ World rotation is applied before calculating both axis-aligned bounds. Position
 annotations use this AABB as an affine coordinate frame, **without clamping**:
 visible context outside the crop can have coordinates below zero or above one.
 Decode every valid hit with `min + position * (max - min)`. This preserves
-depth/position alignment while the reconstruction target remains the primary room.
+depth/position alignment for either target volume.
 The [AABB correction report](evidence/primary_aabb/README.md) checks both voxel
 backends, filesystem export and capture with voxel export disabled.
 

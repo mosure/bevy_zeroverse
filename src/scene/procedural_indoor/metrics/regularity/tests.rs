@@ -154,6 +154,7 @@ fn accepted_regularity_audit_covers_programs_and_preserves_geometry() {
     let mut mixed_showrooms = 0;
     let mut multi_exhibit_showrooms = 0;
     let mut generation_ms = Vec::new();
+    let mut full_room_mesh_checks = 0;
     let mut schematic_rooms = Vec::new();
     let mut projectors = Accepted::new();
     let mut exposed_screens = 0;
@@ -170,6 +171,7 @@ fn accepted_regularity_audit_covers_programs_and_preserves_geometry() {
             if seed < 2 {
                 validation::validate_geometry(&scene)
                     .unwrap_or_else(|e| panic!("{profile:?}/{seed} geometry: {e}"));
+                full_room_mesh_checks += 1;
             }
             if seed == 0 {
                 let replay =
@@ -261,6 +263,7 @@ fn accepted_regularity_audit_covers_programs_and_preserves_geometry() {
     // fixed presentation cohort, without resampling rejected installations.
     let all_profile_exposed = exposed_screens;
     let all_profile_installed = projectors.count;
+    let mut additional_presentation_rooms = 0;
     for profile in [
         IndoorLayout::Classroom,
         IndoorLayout::Conference,
@@ -272,6 +275,7 @@ fn accepted_regularity_audit_covers_programs_and_preserves_geometry() {
             let scene =
                 IndoorManifest::generate_with_humans(seed, profile, density, 3, 0.25).unwrap();
             exposed_screens += observe_projectors(&scene, &mut projectors);
+            additional_presentation_rooms += 1;
         }
     }
     assert_eq!(projectors.count, projectors.supported);
@@ -300,11 +304,11 @@ fn accepted_regularity_audit_covers_programs_and_preserves_geometry() {
     std::fs::write(root.join("accepted.json"), serde_json::to_vec_pretty(&serde_json::json!({
         "generator_fingerprint": crate::CAPTURE_ENGINE_IDENTITY,
         "policy": POLICY,
-        "rooms": 320,
-        "full_room_mesh_checks": 40,
+        "rooms": generation_ms.len(),
+        "full_room_mesh_checks": full_room_mesh_checks,
         "projector_admission": {
             "all_profile_exposed": all_profile_exposed, "all_profile_installed": all_profile_installed,
-            "additional_presentation_rooms": 128, "combined_exposed": exposed_screens,
+            "additional_presentation_rooms": additional_presentation_rooms, "combined_exposed": exposed_screens,
             "combined_installed": projectors.supported,
             "combined_within_center_2pct": projectors.support_centered_2pct,
         },
@@ -356,4 +360,47 @@ fn regularity_metrics_export_has_explicit_denominators_and_finite_values() {
     assert!(report["regularity_Notebook_support_x_fraction"].min >= -0.5);
     assert!(report["regularity_Notebook_support_x_fraction"].max <= 0.5);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn tabletop_metrics_include_empty_tops_and_exclude_equipment_and_lower_shelves() {
+    use super::super::SupportPlane::{LowerShelf, Top};
+    use ObjectKind::*;
+    let mut scene =
+        IndoorManifest::generate_with_humans(10, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+    scene.objects.clear();
+    let mut planes = Vec::new();
+    for (id, (kind, support, plane)) in [
+        (Desk, None, None),
+        (CoffeeTable, None, None),
+        (PenHolder, Some(0), Some(Top)),
+        (PenHolder, Some(0), Some(Top)),
+        (Pencil, Some(0), Some(Top)),
+        (Monitor, Some(0), Some(Top)),
+        (Books, Some(1), Some(LowerShelf)),
+        (Pencil, Some(1), Some(Top)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut object = audit::fixture(kind, id as u64);
+        object.id = id;
+        object.support = support;
+        object.neighbor = id == 7;
+        scene.objects.push(object);
+        planes.push(plane);
+    }
+    let mut numeric = NumericCollector::new(&std::env::temp_dir()).unwrap();
+    record_tabletops(&scene, &planes, &mut numeric).unwrap();
+    let report = numeric.finish().unwrap();
+    for (key, max) in [
+        ("tabletop_catalog_items", 3.),
+        ("tabletop_distinct_kinds", 2.),
+        ("tabletop_max_copies_per_tool_kind", 2.),
+        ("tabletop_same_kind_pairs", 1.),
+        ("tabletop_pairs", 3.),
+    ] {
+        let dist = &report[key];
+        assert_eq!((dist.count, dist.min, dist.max), (2, 0., max), "{key}");
+    }
 }

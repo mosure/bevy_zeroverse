@@ -167,7 +167,7 @@ pub(super) fn build(
     size: Vec2,
     transform: Transform,
     stock: TensionBack,
-) -> [Vec3; 2] {
+) -> back::Joints {
     let frame = Frame {
         width: size.x,
         height: size.y,
@@ -201,5 +201,8 @@ pub(super) fn build(
             ease_m,
         ),
     }
-    [rim[44], rim[52]]
+    back::Joints {
+        feet: [rim[44], rim[52]],
+        crown: [rim[17], rim[15]],
+    }
 }

@@ -98,10 +98,10 @@ fn probes_use_exact_visible_apertures_across_circuits_and_legacy_versions() {
         let mut room =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
         let mounts = super::super::super::fixture_positions(&room);
-        for version in [246, 247] {
+        for version in [246, 247, stock::INSTALLATION_VERSION] {
             room.generator_version = version;
             for (i, &p) in mounts.iter().enumerate() {
-                let shape = parameters(&room).shape;
+                let shape = parameters_at(&room, p).shape;
                 found[shape as usize] = true;
                 let a = geometry(&room, i, p);
                 let visible = &a.parts[&(Surface::Light, format!("lamp#{i}"))];

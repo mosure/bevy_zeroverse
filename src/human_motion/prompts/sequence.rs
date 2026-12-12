@@ -4,6 +4,13 @@ use super::*;
 use crate::human_motion::planning::segment_clear;
 use bevy::prelude::Vec3;
 
+// The pinned ARDY sampler emits 40 frames at a time and sees at most 200
+// including generated history. A single text embedding serves every window.
+fn stops_share_context(first: usize, last: usize, history: usize) -> bool {
+    let window_start = first / 40 * 40;
+    last < window_start + 200 - history.min(window_start)
+}
+
 fn at(points: &[Waypoint], t: f32) -> Waypoint {
     let frame = t * points.last().unwrap().frame as f32;
     let pair = points
@@ -14,7 +21,10 @@ fn at(points: &[Waypoint], t: f32) -> Waypoint {
     Waypoint {
         frame: frame.round() as usize,
         position: pair[0].position.lerp(pair[1].position, alpha),
-        heading: pair[0].heading.or(pair[1].heading),
+        heading: match (pair[0].heading, pair[1].heading) {
+            (Some(a), Some(b)) => Some(a + (b - a).sin().atan2((b - a).cos()) * alpha),
+            (a, b) => a.or(b),
+        },
         constrain_height: true,
     }
 }
@@ -22,12 +32,17 @@ fn at(points: &[Waypoint], t: f32) -> Waypoint {
 pub(in crate::human_motion) fn walking_sequence(
     points: &mut Vec<Waypoint>,
     config: &HumanMotionConfig,
+    start_frame: usize,
     stature: f32,
     headroom: f32,
     obstacles: &[(Vec3, Vec3)],
     rng: &mut impl Rng,
 ) -> Option<Draft> {
-    if config.frames < 80 || !rng.random_bool(config.sequence_fraction as f64) {
+    let last = points.last().unwrap().frame;
+    if last + 1 < 80
+        || !rng.random_bool(config.sequence_fraction as f64)
+        || EndpointHolds::for_take(start_frame, last, config.frames).is_some()
+    {
         return None;
     }
     let distance: f32 = points
@@ -38,7 +53,6 @@ pub(in crate::human_motion) fn walking_sequence(
                 .distance(p[1].position.with_y(0.0))
         })
         .sum();
-    let last = config.frames - 1;
     let max_pause = (last as f32 - distance / 1.25 * 20.0)
         .min(last as f32 * 0.50)
         .floor()
@@ -51,7 +65,7 @@ pub(in crate::human_motion) fn walking_sequence(
     } else {
         1
     };
-    for count in (1..=count).rev() {
+    'count: for count in (1..=count).rev() {
         let mut actions: Vec<(f32, SampledAction)> = Vec::new();
         for i in 0..count {
             // Keep pauses away from route corners so integer frame rounding
@@ -107,7 +121,18 @@ pub(in crate::human_motion) fn walking_sequence(
         let pause: usize = actions.iter().map(|(_, a)| a.frames).sum();
         let travel = last - pause;
         let speed = distance / (travel as f32 / 20.0);
-        let gait = gait(speed, headroom, config.energetic_fraction, rng);
+        if let [first, second] = actions.as_slice() {
+            let start = (first.0 * travel as f32).round() as usize;
+            let end = (second.0 * travel as f32).round() as usize + pause;
+            if !stops_share_context(
+                start_frame + start,
+                start_frame + end,
+                config.history_frames,
+            ) {
+                continue 'count;
+            }
+        }
+        let gait = gait(distance, speed, headroom, config.energetic_fraction, rng);
         let phrases: Vec<_> = actions.iter().map(|(_, a)| a.phrase.as_str()).collect();
         let stops = if phrases.len() == 2 {
             // These actions occur at different positions, so the text must
@@ -142,7 +167,9 @@ pub(in crate::human_motion) fn walking_sequence(
                 .map(|(_, a)| a.frames)
                 .sum();
             w.frame = (t * travel as f32).round() as usize + elapsed;
-            timed.insert(w.frame, w);
+            if timed.insert(w.frame, w).is_some() {
+                continue 'count;
+            }
         }
         let mut recipe = recipe(Family::Locomotion);
         recipe.gait = Some(gait.id.into());
@@ -153,7 +180,9 @@ pub(in crate::human_motion) fn walking_sequence(
             let start = (fraction * travel as f32).round() as usize + elapsed;
             let end = start + action.frames;
             for w in action_keys(&action, &anchor, start, end, None) {
-                timed.insert(w.frame, w);
+                if timed.insert(w.frame, w).is_some() {
+                    continue 'count;
+                }
             }
             action.phase.start_frame = start;
             action.phase.end_frame = end;
@@ -172,7 +201,21 @@ pub(in crate::human_motion) fn walking_sequence(
             gait.id
         );
         let text = finish(core, &mut recipe, &config.prompt_sampling, false, rng);
-        *points = timed.into_values().collect();
+        let mut candidate = timed.into_values().collect::<Vec<_>>();
+        // Keep the action's authored times and give each surrounding walking
+        // phase its own distance and turn budget.
+        let mut from = 0;
+        for action in &recipe.actions {
+            let stop = candidate.partition_point(|w| w.frame < action.start_frame);
+            if !crate::human_motion::navigation::pace_turns(&mut candidate[from..=stop]) {
+                continue 'count;
+            }
+            from = candidate.partition_point(|w| w.frame < action.end_frame);
+        }
+        if !crate::human_motion::navigation::pace_turns(&mut candidate[from..]) {
+            continue;
+        }
+        *points = candidate;
         return Some(Draft {
             behavior,
             text,

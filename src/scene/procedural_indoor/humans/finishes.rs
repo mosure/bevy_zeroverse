@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Complexion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pigment: Option<super::complexion::FacePigment>,
+    /// Bevy dielectric reflectance for facial and body skin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflectance: Option<f32>,
     pub warmth: f32,
     pub flush: f32,
     pub lip_moisture: f32,
@@ -21,6 +26,7 @@ impl Complexion {
     pub(super) fn sample(seed: u64) -> Self {
         let mut rng = stream(seed, 0x534b494e544f4e45);
         Self {
+            pigment: Some(super::complexion::FacePigment::sample(seed)),
             warmth: rng.random_range(-1.0..1.0),
             flush: rng.random_range(-1.0..1.0),
             lip_moisture: rng.random_range(0.08..0.90),
@@ -28,6 +34,7 @@ impl Complexion {
             brow_slope: rng.random_range(-0.005..0.005),
             pore_repeat: rng.random_range(18.0..32.0),
             pore_phase: [rng.random(), rng.random()],
+            reflectance: Some(rng.random_range(0.30..0.40)),
         }
     }
     pub(super) fn tint(&self, [r, g, b]: [f32; 3]) -> [f32; 3] {
@@ -38,13 +45,15 @@ impl Complexion {
         ]
     }
     pub(super) fn valid(&self) -> bool {
-        (14.0..=38.).contains(&self.pore_repeat)
+        self.pigment.is_none_or(|p| p.valid())
+            && (14.0..=38.).contains(&self.pore_repeat)
             && self.pore_phase.iter().all(|v| (0.0..=1.).contains(v))
             && (-1.0..=1.).contains(&self.warmth)
             && (-1.0..=1.).contains(&self.flush)
             && (0.0..=1.).contains(&self.lip_moisture)
             && (0.4..=0.8).contains(&self.brow_peak)
             && (-0.008..=0.008).contains(&self.brow_slope)
+            && self.reflectance.is_none_or(|v| (0.0..=1.).contains(&v))
     }
 }
 

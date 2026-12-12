@@ -6,9 +6,15 @@ use std::f32::consts::{FRAC_PI_2, PI};
 mod dining;
 #[cfg(test)]
 mod dining_tests;
+mod inventory;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;
 
 struct SurfaceBudget {
-    kinds: Vec<ObjectKind>,
+    counts: [u8; ObjectKind::COUNT],
+    items: usize,
+    chairs: usize,
+    pad: Option<usize>,
     area: f32,
     limit: f32,
     count_limit: usize,
@@ -19,18 +25,58 @@ struct SurfaceBudget {
 fn is_drink(kind: ObjectKind) -> bool {
     matches!(
         kind,
-        ObjectKind::Mug | ObjectKind::CoffeeCup | ObjectKind::WaterBottle | ObjectKind::SodaCan
+        ObjectKind::Mug
+            | ObjectKind::CoffeeCup
+            | ObjectKind::WaterBottle
+            | ObjectKind::SodaCan
+            | ObjectKind::DrinkingGlass
     )
 }
 
 impl SurfaceBudget {
-    fn full(&self) -> bool {
-        self.kinds.len() >= self.count_limit || self.area >= self.limit
+    fn on_table(
+        scene: &IndoorManifest,
+        support: &IndoorObject,
+        composition: &composition::ClutterProgram,
+    ) -> Self {
+        let mut budget = Self {
+            counts: [0; ObjectKind::COUNT],
+            items: 0,
+            chairs: 0,
+            pad: None,
+            area: 0.,
+            limit: composition.target_coverage * support.size.x * support.size.z,
+            count_limit: composition.target_items,
+            drinks: 0,
+            drink_limit: usize::MAX,
+        };
+        for o in &scene.objects {
+            if o.support == Some(support.id) && o.kind != ObjectKind::Cable {
+                budget.record(o);
+            } else if o.kind == ObjectKind::Chair && o.interaction_target == Some(support.id) {
+                budget.chairs += 1;
+            }
+        }
+        budget
     }
-    fn record(&mut self, kind: ObjectKind, size: Vec3) {
-        self.kinds.push(kind);
-        self.area += size.x * size.z;
-        self.drinks += usize::from(is_drink(kind));
+
+    fn full(&self) -> bool {
+        self.items >= self.count_limit || self.area >= self.limit
+    }
+
+    fn count(&self, kind: ObjectKind) -> usize {
+        self.counts[kind as usize] as usize
+    }
+
+    fn record(&mut self, o: &IndoorObject) {
+        let count = &mut self.counts[o.kind as usize];
+        *count = count.saturating_add(1);
+        self.items += 1;
+        self.area += o.size.x * o.size.z;
+        self.drinks += usize::from(is_drink(o.kind));
+        if matches!(o.kind, ObjectKind::Notebook | ObjectKind::Notepad) {
+            self.pad = Some(o.id);
+        }
     }
 
     fn permits(&self, kind: ObjectKind) -> bool {
@@ -44,17 +90,19 @@ impl IndoorManifest {
             .objects
             .iter()
             .filter(|o| {
-                matches!(
-                    o.kind,
-                    ObjectKind::Desk
-                        | ObjectKind::Table
-                        | ObjectKind::CoffeeTable
-                        | ObjectKind::SideTable
-                        | ObjectKind::Cabinet
-                        | ObjectKind::MobileCart
-                        | ObjectKind::DrawerUnit
-                        | ObjectKind::WallShelf
-                )
+                // Each student place receives its own study materials and personal effects.
+                !super::super::objects::tables::is_classroom_table(o)
+                    && matches!(
+                        o.kind,
+                        ObjectKind::Desk
+                            | ObjectKind::Table
+                            | ObjectKind::CoffeeTable
+                            | ObjectKind::SideTable
+                            | ObjectKind::Cabinet
+                            | ObjectKind::MobileCart
+                            | ObjectKind::DrawerUnit
+                            | ObjectKind::WallShelf
+                    )
             })
             .cloned()
             .collect();
@@ -64,45 +112,38 @@ impl IndoorManifest {
     }
 
     fn dress_loose_surface(&mut self, support: &IndoorObject) {
+        if self.density == 0.
+            || (items::distribution::is_table(support.kind) && !self.clutter.active(support.seed))
+        {
+            return;
+        }
         let program = items::parameters(self, support);
-        let composition = composition::parameters(self, support);
-        let mut rng = stream(support.seed, 5510);
+        let composition = composition::with_program(self, support, &program);
         // Collect only this top once; don't repeatedly scan the whole room for
         // singleton counts or occupied area. The physical gate remains shared.
         if composition.target_items == 0 {
             return;
         }
-        let mut budget = SurfaceBudget {
-            kinds: Vec::new(),
-            area: 0.,
-            limit: composition.target_coverage * support.size.x * support.size.z,
-            count_limit: composition.target_items,
-            drinks: 0,
-            drink_limit: usize::MAX,
-        };
-        for o in self
-            .objects
-            .iter()
-            .filter(|o| o.support == Some(support.id) && o.kind != ObjectKind::Cable)
-        {
-            budget.record(o.kind, o.size);
+        let mut budget = SurfaceBudget::on_table(self, support, &composition);
+        if budget.full() {
+            return;
         }
-        let dining = self.is_dining_table(support);
-        if dining {
-            self.dress_meal(support, &composition, &mut budget);
+        let mut rng = stream(support.seed, 5510);
+        let outline = std::cell::OnceCell::new();
+        let inventory = inventory::Inventory::sample(support, budget.chairs);
+        let mut service = self.table_service(support);
+        if let Some(service) = &mut service {
+            self.dress_meal(support, &composition, &mut budget, service, &outline);
+        } else if items::distribution::is_table(support.kind) {
+            budget.drink_limit = inventory.drinks;
         }
         for _ in 0..composition.max_attempts {
             if budget.full() {
                 break;
             }
             let cluster = composition.cluster(&mut rng);
-            let mut task = program.clone();
-            // Related belongings dominate each cluster without fixing its exact
-            // inventory. Different clusters on one table can serve different uses.
-            task.task_weights.iter_mut().for_each(|w| *w *= 0.35);
-            task.task_weights[cluster.task] += 0.65;
-            let (mut kind, mut size) = task.item(support, &mut rng);
-            if dining
+            let (mut kind, mut size) = program.clustered_item(cluster.task, support, &mut rng);
+            if service.is_some()
                 && !matches!(
                     kind,
                     ObjectKind::Mug
@@ -120,34 +161,70 @@ impl IndoorManifest {
             {
                 (kind, size) = decor::drink(&mut rng);
             }
-            let singleton = matches!(
-                kind,
-                ObjectKind::CoffeeMaker
-                    | ObjectKind::Kettle
-                    | ObjectKind::Printer
-                    | ObjectKind::DeskLamp
-                    | ObjectKind::DeskFan
-                    | ObjectKind::Bag
-                    | ObjectKind::TissueBox
-                    | ObjectKind::Plant
-                    | ObjectKind::Vase
-                    | ObjectKind::DeskOrganizer
-                    | ObjectKind::DocumentTray
-            );
-            if !budget.permits(kind) || (singleton && budget.kinds.contains(&kind)) {
-                continue;
+            // A saturated cluster can still draw from this surface's other
+            // tasks. No extra geometry trials, and no substitutions at meals.
+            let available =
+                |kind| budget.permits(kind) && inventory.permits(kind, budget.count(kind));
+            if !available(kind) {
+                if service.is_some() {
+                    continue;
+                }
+                let Some(other) = (0..2)
+                    .map(|_| program.item(support, &mut rng))
+                    .find(|&(k, _)| available(k))
+                else {
+                    continue;
+                };
+                (kind, size) = other;
             }
-            let Some((offset, yaw)) =
+            let mut glass = None;
+            if is_drink(kind) {
+                glass = service.as_mut().and_then(dining::TableService::offer_glass);
+                if let Some(sku) = glass {
+                    kind = ObjectKind::DrinkingGlass;
+                    size = sku.size;
+                    if budget.area + size.x * size.z > budget.limit {
+                        continue;
+                    }
+                }
+            }
+            let paired = budget
+                .pad
+                .filter(|_| kind == ObjectKind::Pencil && rng.random_bool(0.58))
+                .and_then(|id| {
+                    composition.beside_pad(
+                        support,
+                        &self.objects[id],
+                        size,
+                        program.handedness,
+                        &mut rng,
+                    )
+                });
+            let Some((offset, yaw)) = paired.or_else(|| {
                 composition.proposal(cluster, support, size, program.alignment, &mut rng)
-            else {
+            }) else {
                 continue;
             };
-            let count = self.objects.len();
-            // Density was already sampled into the target. Re-thinning here
-            // would square the clutter control and disproportionately empty tops.
-            self.supported_prop(support, kind, offset, size, yaw, &mut rng);
-            if self.objects.len() > count {
-                budget.record(kind, size);
+            let world = support
+                .transform()
+                .transform_point(offset + Vec3::Y * support.size.y);
+            if budget.count(kind) > 0 && !inventory.separated(self, support, kind, world) {
+                continue;
+            }
+            let mut prop = self.candidate(kind, world, size, support.yaw + yaw, &mut rng);
+            if let Some(sku) = glass {
+                sku.apply(&mut prop);
+            }
+            let top = support.kind.has_table_outline().then(|| {
+                outline
+                    .get_or_init(|| super::super::objects::tables::outline(support))
+                    .as_slice()
+            });
+            if self.admit_supported_prop_with_outline(support, prop, top) {
+                budget.record(self.objects.last().unwrap());
+                if paired.is_some() {
+                    budget.pad = None;
+                }
             }
         }
     }

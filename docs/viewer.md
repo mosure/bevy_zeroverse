@@ -8,7 +8,7 @@ View → Capture grid reserves the same viewport for dataset cameras.
 - **Cameras:** view count, spatial baseline, proxy overlap constraints, continuous
   lens bias/spread with a live PDF preview, moving-camera percentage, handheld /
   room-exploration presets, metric increments and duration.
-- **Materials & light:** independent material / lighting seeds, relief, dimming,
+- **Appearance:** RGB augmentation distributions, independent material / lighting seeds, relief, dimming,
   exposure and platform quality. Auto retains all platform-supported effects.
 - **People & motion:** population, ARDY sampling, diffusion, guidance, batching,
   prompt-family weights and exact custom actor trajectories.
@@ -33,13 +33,12 @@ a pose. A paused Studio link preserves that pose, curve and travel direction.
 The quintic curve is also available as `--playback-mode smootherstep` or
 `?playback_mode=smootherstep`.
 
-**Mixed · all room types** draws uniformly from 29 concrete programs, including
-the ten office/lounge profiles and the dining, teaching, fitness, sports, retail,
-kitchen, courtyard, transit and exhibition programs. Each has a 1-in-29 probability
-before construction and camera admission. `indoor_layout=all` and `indoor_layout=mixed` select the
-same sampler. Selecting a specific program restricts generation to that program.
-The selected concrete program is stored in each manifest. Public suites can
-contain several functional zones within a single top-level draw.
+**Mixed · all room types** samples all 33 programs. About one room in five is
+an open office, conference room or coworking space. Dedicated sports and service
+venues appear less often. `indoor_layout=all` and `indoor_layout=mixed` select
+the same sampler. Select a particular program to use it for every seed.
+The manifest records the sampled program, including public suites that contain
+several functional zones. [Room selection probabilities](procedural_public_spaces.md)
 
 On WebGPU, the address bar is updated with `history.replaceState` after valid edits
 and scene generation. It records the current seed, complete nested policies,
@@ -60,7 +59,7 @@ intrinsic proposal PDF continuously, independently of baseline. Neither guarante
 particular measured pixel overlap. Collision checks and placement constraints
 remain active for all presets.
 
-**Materials & light → Capture supersampling (SSAA)** controls the dataset camera
+**Capture & tools → Capture & export → Capture supersampling (SSAA)** controls the dataset camera
 grid. Apply rebuilds its targets; the editor camera is unaffected. Factor 2 uses
 four samples per final RGB pixel, factor 3 uses nine, and factor 4 uses sixteen.
 **Auto** (`ssaa_factor=0`) selects 2× below 1280×720 pixels and 1× at larger sizes.

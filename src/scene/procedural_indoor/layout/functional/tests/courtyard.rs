@@ -36,7 +36,8 @@ fn courtyard_has_clear_entrance_weatherproof_furniture_paving_and_supported_ligh
             s.stock != crate::scene::procedural_indoor::envelope::lining::LiningStock::AcousticFabric)));
         let area = roof.open_area_m2() / s.room_size.xz().element_product();
         spans.push(area);
-        assert!(e.pillars.len() >= 4);
+        // A single entrance gallery can have two bays and three supports.
+        assert!(e.pillars.len() >= 3);
         for light in fixture_positions(&s)
             .into_iter()
             .filter(|p| p.z < s.room_size.z * 0.5)
@@ -56,6 +57,10 @@ fn courtyard_has_clear_entrance_weatherproof_furniture_paving_and_supported_ligh
         for o in s.objects.iter().filter(|o| !o.neighbor) {
             match o.kind {
                 ObjectKind::Bench => {
+                    if let Some(dining) = crate::scene::procedural_indoor::objects::tables::garden::GardenFurniture::for_object(o) {
+                        assert_eq!(bench::parameters(o).seat, dining.deck);
+                        continue;
+                    }
                     assert_eq!(o.variant, bench::OUTDOOR);
                     assert!(matches!(
                         bench::parameters(o).seat,

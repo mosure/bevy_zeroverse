@@ -49,6 +49,31 @@ impl RugSupport {
             && hi.xz().cmple(self.max).all()
             && polygon::box_inside(&self.outline, lo.xz(), hi.xz(), 0.03)
     }
+    pub(crate) fn crosses_support_plane(&self, lo: Vec3, hi: Vec3) -> bool {
+        lo.y < self.top - 0.001
+            && hi.y > self.top + 0.001
+            && lo.xz().cmplt(self.max).all()
+            && hi.xz().cmpgt(self.min).all()
+    }
+    /// A loose covering never lifts installed furniture or an already placed
+    /// occupant. Check the same conservative support boxes as floor queries.
+    pub(in super::super) fn fits_without_lifting(&self, scene: &IndoorManifest) -> bool {
+        self.ceiling_clear(scene)
+            && !scene.objects.iter().any(|o| {
+                if !o.solid || o.neighbor {
+                    return false;
+                }
+                let (lo, hi) = o.bounds();
+                self.crosses_support_plane(lo, hi)
+            })
+            && !scene.humans.iter().any(|h| {
+                if h.neighbor {
+                    return false;
+                }
+                let (lo, hi) = h.bounds();
+                self.crosses_support_plane(lo.with_y(h.position.y), hi)
+            })
+    }
     pub(super) fn ceiling_clear(&self, scene: &IndoorManifest) -> bool {
         scene
             .ceiling_installation
@@ -104,9 +129,10 @@ impl IndoorManifest {
             })
             .cloned()
             .collect();
+        let existing_supports = self.rug_supports.len();
         let mut r = stream(self.seed, 0x4152454152554753);
         for anchor in anchors {
-            if self.rug_supports.len() >= 2 || !r.random_bool(0.52) {
+            if self.rug_supports.len() >= existing_supports + 2 || !r.random_bool(0.52) {
                 continue;
             }
             // Fit the entire existing seating group, not only its tabletop.
@@ -190,10 +216,11 @@ impl IndoorManifest {
                     o.solid
                         && !o.neighbor
                         && !moved.contains(&o.id)
-                        && seating::furniture_overlap(
+                        && seating::furniture_overlap_at(
                             o,
                             &rug,
                             seating::furniture_margin(o, &rug, 0.),
+                            self.generator_version,
                         )
                 }) {
                     continue;
@@ -236,7 +263,7 @@ impl IndoorManifest {
         }
         // Empty adjoining lounge floor can host a compact ottoman/coffee table
         // ensemble even when a crowded existing group cannot be fully covered.
-        if self.rug_supports.is_empty() {
+        if self.rug_supports.len() == existing_supports {
             self.furnish_rug_nook(&mut r);
         }
     }
@@ -289,7 +316,7 @@ impl IndoorManifest {
                     || self.objects.iter().any(|o| {
                         o.solid
                             && !o.neighbor
-                            && !self.floor_support_clear(o.bounds().0, o.bounds().1)
+                            && !self.installation_supported(o, o.bounds().0, o.bounds().1)
                     })
                 {
                     self.objects.pop();

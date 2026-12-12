@@ -3,11 +3,12 @@
 //! canopy reserve, never a post-build stretch or a vertex clamp.
 use super::*;
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, g: &Growth, base: Vec3, spread: f32) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, g: &Growth, space: Canopy, version: u32) {
+    let Canopy { base, spread, .. } = space;
     match o.variant % SPECIES {
         0 => rubber(a, o, g, base, spread),
         12 => umbrella(a, o, g, base, spread),
-        _ => branching(a, o, g, base, spread),
+        _ => branching(a, o, g, space, version),
     }
 }
 
@@ -54,7 +55,10 @@ fn rubber(a: &mut Assembly, o: &IndoorObject, g: &Growth, base: Vec3, spread: f3
     }
 }
 
-fn branching(a: &mut Assembly, o: &IndoorObject, g: &Growth, base: Vec3, spread: f32) {
+fn branching(a: &mut Assembly, o: &IndoorObject, g: &Growth, space: Canopy, version: u32) {
+    let Canopy { base, spread, .. } = space;
+    let current = version >= CANOPY_VERSION;
+    let mut habit = stream(o.seed, u64::from_le_bytes(*b"ShootFan"));
     let shrub = o.variant % SPECIES == 13;
     let mut r = stream(o.seed, 6451);
     let height = o.size.y - base.y;
@@ -66,10 +70,24 @@ fn branching(a: &mut Assembly, o: &IndoorObject, g: &Growth, base: Vec3, spread:
         stem(a, &trunk, o.size.y * 0.012);
     }
     let count = g.count(if shrub { 9 } else { 7 });
+    let divergence = if current {
+        habit.random_range(0.57..1.21)
+    } else {
+        0.85
+    };
+    let first_twig = if current {
+        habit.random_range(0.24..0.55)
+    } else {
+        0.38
+    };
     for j in 0..count {
         let t = g.node(j, count - 1);
         let dir = radial(g.angle(j));
-        let root = if shrub {
+        let root = if shrub && current {
+            // Distribute live shoots within the mouth rather than intersecting
+            // every bottom cap at the centre of the soil.
+            base + dir * (space.roots * habit.random_range(0.12..0.46)).min(spread * 0.23)
+        } else if shrub {
             base
         } else {
             along(&trunk, g.crown_base + (1. - g.crown_base) * t)
@@ -86,28 +104,49 @@ fn branching(a: &mut Assembly, o: &IndoorObject, g: &Growth, base: Vec3, spread:
         stem(a, &branch, o.size.y * if shrub { 0.005 } else { 0.004 });
         let twigs = r.random_range(3..=4);
         for k in 0..twigs {
-            let p = along(&branch, 0.38 + 0.62 * k as f32 / (twigs - 1) as f32);
-            let angle = g.angle(j) + if k % 2 == 0 { 0.85 } else { -0.85 };
+            let (u, angle) = if current {
+                let phase = if k + 1 == twigs {
+                    1.
+                } else {
+                    (k as f32 + habit.random_range(-0.21..0.21)) / (twigs - 1) as f32
+                };
+                let side = if k % 2 == 0 { divergence } else { -divergence };
+                (
+                    first_twig + (1. - first_twig) * phase,
+                    g.angle(j) + side + habit.random_range(-0.24..0.24),
+                )
+            } else {
+                (
+                    0.38 + 0.62 * k as f32 / (twigs - 1) as f32,
+                    g.angle(j) + if k % 2 == 0 { 0.85 } else { -0.85 },
+                )
+            };
+            let p = along(&branch, u);
             let d = radial(angle);
             let tip = p
                 + d * spread * r.random_range(0.10..0.17)
                 + Vec3::Y * height * r.random_range(-0.012..0.025);
             stem(a, &[p, tip], o.size.y * 0.0018);
             let leaves = r.random_range(3..=5);
+            let rotation = if current {
+                habit.random_range(-0.82..0.82)
+            } else {
+                0.
+            };
             for leaf in 0..leaves {
                 let node = p.lerp(tip, 0.15 + 0.85 * leaf as f32 / (leaves - 1) as f32);
-                let d = radial(angle + g.angle(leaf));
-                let petiole = node + d * spread * 0.025;
-                stem(a, &[node, petiole], o.size.y * 0.0010);
+                let d = radial(angle + g.angle(leaf) + rotation);
+                let base_of_leaf = node + d * spread * 0.025;
+                petiole(a, node, base_of_leaf, o.size.y * 0.0010, version);
                 let length = spread * r.random_range(0.33..0.41);
                 blade(
                     a,
-                    petiole,
+                    base_of_leaf,
                     incline(
                         d,
                         length,
                         r.random_range(-0.85..0.55),
-                        petiole.y,
+                        base_of_leaf.y,
                         base.y,
                         o.size.y,
                     ),

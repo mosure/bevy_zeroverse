@@ -3,6 +3,7 @@
 //! that same path. The finite kernel is periodic across both atlas boundaries.
 use super::*;
 use rand::Rng;
+mod turns;
 
 const SIZE: usize = 128;
 const CELLS: i32 = 4;
@@ -71,20 +72,50 @@ impl Fibres {
     }
 }
 
-pub(in super::super) fn material(
+pub(in super::super) fn templates(
     seed: u64,
+    original: bool,
+    defined: bool,
+    straight: &Handle<StandardMaterial>,
+    images: &mut impl AssetStore<Image>,
+    materials: &mut impl AssetStore<StandardMaterial>,
+) -> [Handle<StandardMaterial>; 2] {
+    let groups = if defined {
+        material(seed, true, images, materials)
+    } else {
+        straight.clone()
+    };
+    let legacy = if original {
+        material(seed, false, images, materials)
+    } else {
+        groups.clone()
+    };
+    [legacy, groups]
+}
+
+fn material(
+    seed: u64,
+    defined_turns: bool,
     images: &mut impl AssetStore<Image>,
     materials: &mut impl AssetStore<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
     let f = Fibres::new(seed);
+    let turns = defined_turns.then(|| turns::heights(seed));
     let mut samples = Vec::with_capacity(SIZE * SIZE);
     for y in 0..SIZE {
         for x in 0..SIZE {
-            samples.push(f.strand(Vec2::new(x as f32, y as f32) / SIZE as f32));
+            let (bundle, pigment) = f.strand(Vec2::new(x as f32, y as f32) / SIZE as f32);
+            let bundle = turns
+                .as_ref()
+                .map_or(bundle, |turns| 0.40 * bundle + 0.60 * turns[y * SIZE + x]);
+            samples.push((bundle, pigment));
         }
     }
     let mut maps: [Vec<u8>; 3] = std::array::from_fn(|_| Vec::with_capacity(SIZE * SIZE * 4));
-    let slope = 0.00016 * SIZE as f32 / (2. * f.period);
+    // The resolved clumps already displace the scalp. The tangent map models
+    // submillimetre fibre relief within that volume.
+    let fibre_height_m = if defined_turns { 0.00046 } else { 0.00016 };
+    let slope = fibre_height_m * SIZE as f32 / (2. * f.period);
     let byte = |n: f32| (255. * n.clamp(0., 1.)).round() as u8;
     for y in 0..SIZE {
         for x in 0..SIZE {
@@ -92,15 +123,12 @@ pub(in super::super) fn material(
             let value = |x: usize, y: usize| samples[y * SIZE + x].0;
             let dx = value((x + 1) % SIZE, y) - value((x + SIZE - 1) % SIZE, y);
             let dy = value(x, (y + 1) % SIZE) - value(x, (y + SIZE - 1) % SIZE);
-            let normal = Vec3::new(-dx * slope, -dy * slope, 1.).normalize();
-            let tone = byte(0.87 + 0.39 * (bundle - 0.5) + 0.24 * (pigment - 0.5));
+            let contrast = if defined_turns { 0.57 } else { 0.39 };
+            let tone = byte(0.87 + contrast * (bundle - 0.5) + 0.24 * (pigment - 0.5));
             maps[0].extend([tone, tone, tone, 255]);
-            maps[1].extend([
-                byte(normal.x * 0.5 + 0.5),
-                byte(normal.y * 0.5 + 0.5),
-                byte(normal.z * 0.5 + 0.5),
-                255,
-            ]);
+            maps[1].extend(filter::encode(
+                Vec3::new(-dx * slope, -dy * slope, 1.).normalize(),
+            ));
             maps[2].extend([
                 byte(0.88 + 0.12 * bundle),
                 byte(0.80 + 0.16 * (1. - bundle) + 0.03 * pigment),
@@ -110,10 +138,19 @@ pub(in super::super) fn material(
         }
     }
     let [color, normal, packed] = maps;
-    let packed = images.add(mip_image(packed, SIZE as u32, MapType::Data));
+    let [normal, packed] = if defined_turns {
+        // Carry unresolved curl directions into GGX roughness as the groom recedes.
+        filter::relief_images(normal, packed, SIZE as u32)
+    } else {
+        [
+            mip_image(normal, SIZE as u32, MapType::Normal),
+            mip_image(packed, SIZE as u32, MapType::Data),
+        ]
+    };
+    let packed = images.add(packed);
     materials.add(StandardMaterial {
         base_color_texture: Some(images.add(mip_image(color, SIZE as u32, MapType::Color))),
-        normal_map_texture: Some(images.add(mip_image(normal, SIZE as u32, MapType::Normal))),
+        normal_map_texture: Some(images.add(normal)),
         metallic_roughness_texture: Some(packed.clone()),
         occlusion_texture: Some(packed),
         uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(f.period.recip())),
@@ -125,6 +162,103 @@ pub(in super::super) fn material(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "matched CPU generation of the room-shared fibre atlases"]
+    fn benchmark_coiled_fibre_templates() {
+        let mut times = [Vec::new(), Vec::new()];
+        let mut bytes = [0; 2];
+        for seed in 0..17 {
+            let first = seed as usize % 2;
+            for i in [first, 1 - first] {
+                let mut images = Assets::<Image>::default();
+                let mut materials = Assets::<StandardMaterial>::default();
+                let start = std::time::Instant::now();
+                let handle = material(seed, i == 1, &mut images, &mut materials);
+                if seed > 0 {
+                    times[i].push(start.elapsed().as_secs_f64() * 1000.);
+                }
+                bytes[i] = images
+                    .iter()
+                    .map(|(_, im)| im.data.as_ref().unwrap().len())
+                    .sum::<usize>();
+                assert!(materials.contains(&handle));
+            }
+        }
+        assert_eq!(bytes, [262140; 2]);
+        for t in &mut times {
+            t.sort_by(f64::total_cmp);
+        }
+        println!("shared curly fibre atlas ms (16 seeds), original {:.3}, defined turns {:.3}; mipmapped bytes {bytes:?}",(times[0][7]+times[0][8])*0.5,(times[1][7]+times[1][8])*0.5);
+    }
+
+    #[test]
+    fn allocate_only_the_worn_fibre_maps_and_filter_curved_relief_to_one_texel() {
+        for (original, defined) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut images = Assets::<Image>::default();
+            let mut materials = Assets::<StandardMaterial>::default();
+            let straight = materials.add(StandardMaterial::default());
+            let [old, new] = templates(
+                81,
+                original,
+                defined,
+                &straight,
+                &mut images,
+                &mut materials,
+            );
+            assert_eq!(
+                images.len(),
+                3 * (usize::from(original) + usize::from(defined))
+            );
+            assert_eq!(new == straight, !defined);
+            assert_eq!(old == new, !original);
+            if !defined {
+                continue;
+            }
+            let m = materials.get(&new).unwrap();
+            let data = |h: &Option<Handle<Image>>| {
+                images
+                    .get(h.as_ref().unwrap())
+                    .unwrap()
+                    .data
+                    .as_ref()
+                    .unwrap()
+            };
+            let normals = data(&m.normal_map_texture);
+            let base = &normals[..SIZE * SIZE * 4];
+            let slope =
+                |p: &[u8]| (Vec2::new(p[0] as f32, p[1] as f32) / 127.5 - Vec2::ONE).length();
+            let tilted = base
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|&p| slope(p) > 0.12)
+                .count();
+            assert!(tilted > SIZE * SIZE / 20, "{tilted} tilted normals");
+            assert!(slope(&normals[normals.len() - 4..]) < 0.02);
+            let orm = data(&m.metallic_roughness_texture);
+            let mean_roughness4 = orm[..SIZE * SIZE * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| (p[1] as f32 / 255.).powi(4))
+                .sum::<f32>()
+                / (SIZE * SIZE) as f32;
+            assert!((orm[orm.len() - 3] as f32 / 255.).powi(4) > mean_roughness4);
+            for p in orm.as_chunks::<4>().0 {
+                assert!(p[1] > 195 && p[2] == 0 && p[3] == 255);
+            }
+            if original {
+                assert_ne!(
+                    data(&m.base_color_texture),
+                    data(&materials.get(&old).unwrap().base_color_texture)
+                );
+            }
+        }
+        let heights = turns::heights(22);
+        assert_eq!(heights, turns::heights(22));
+        assert_ne!(heights, turns::heights(23));
+    }
 
     #[test]
     fn fibres_wrap_and_mips_remain_dielectric_and_normalized() {
@@ -149,7 +283,7 @@ mod tests {
         assert_eq!(stock.len(), 8);
         let mut images = Assets::<Image>::default();
         let mut materials = Assets::<StandardMaterial>::default();
-        let handle = material(81, &mut images, &mut materials);
+        let handle = material(81, false, &mut images, &mut materials);
         let m = materials.get(&handle).unwrap();
         for handle in [
             &m.base_color_texture,

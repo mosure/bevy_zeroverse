@@ -10,6 +10,8 @@ use bytemuck::cast_slice;
 use safetensors::{Dtype, SafeTensors, serialize, tensor::TensorView};
 use serde_json;
 
+pub(crate) mod native;
+
 use crate::{compression::Compression, dataset::ZeroverseSample};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -494,6 +496,18 @@ pub fn save_chunk_with_codec(
         .unwrap_or(0)
         .max(1);
 
+    let native = crate::calibration::native_formats(samples);
+    let fallback = [width, height];
+    let [width, height] = if native {
+        first.views[0].image_size(fallback)
+    } else {
+        fallback
+    };
+    let mixed = native
+        && samples
+            .iter()
+            .flat_map(|s| &s.views)
+            .any(|v| v.image_size(fallback) != [width, height]);
     let color_shape: [i64; 6] = [
         b as i64,
         steps as i64,
@@ -507,7 +521,7 @@ pub fn save_chunk_with_codec(
     tensors.extend(crate::calibration::encode(
         samples,
         &[b, steps, view_dim],
-        [width, height],
+        (!mixed).then_some([width, height]),
     )?);
     tensors.push(TensorData {
         name: "annotation_precision".into(),
@@ -672,82 +686,86 @@ pub fn save_chunk_with_codec(
             let t = local_idx / view_dim;
             let v = local_idx % view_dim;
 
-            if !view.color.is_empty() {
-                let rgba_f32 = decode_rgba_bytes(&view.color, width, height)
-                    .context("failed to parse color")?;
-                let pixel_count = (height * width) as usize;
-                let (color_buf, base) = if color_codec == ColorCodec::Raw {
-                    (
-                        raw_color.get_or_insert_with(|| vec![0.0; total_views * pixel_count * 3]),
-                        (sample_idx * view_count + local_idx) * pixel_count * 3,
-                    )
-                } else {
-                    (
-                        sample_color.get_or_insert_with(|| vec![0.0; view_count * pixel_count * 3]),
-                        local_idx * pixel_count * 3,
-                    )
-                };
-                for i in 0..pixel_count {
-                    let src = i * 4;
-                    let dst = base + i * 3;
-                    color_buf[dst] = rgba_f32[src];
-                    color_buf[dst + 1] = rgba_f32[src + 1];
-                    color_buf[dst + 2] = rgba_f32[src + 2];
+            if !mixed {
+                if !view.color.is_empty() {
+                    let rgba_f32 = decode_rgba_bytes(&view.color, width, height)
+                        .context("failed to parse color")?;
+                    let pixel_count = (height * width) as usize;
+                    let (color_buf, base) = if color_codec == ColorCodec::Raw {
+                        (
+                            raw_color
+                                .get_or_insert_with(|| vec![0.0; total_views * pixel_count * 3]),
+                            (sample_idx * view_count + local_idx) * pixel_count * 3,
+                        )
+                    } else {
+                        (
+                            sample_color
+                                .get_or_insert_with(|| vec![0.0; view_count * pixel_count * 3]),
+                            local_idx * pixel_count * 3,
+                        )
+                    };
+                    for i in 0..pixel_count {
+                        let src = i * 4;
+                        let dst = base + i * 3;
+                        color_buf[dst] = rgba_f32[src];
+                        color_buf[dst + 1] = rgba_f32[src + 1];
+                        color_buf[dst + 2] = rgba_f32[src + 2];
+                    }
+                }
+
+                if !view.depth.is_empty() {
+                    let rgba = decode_rgba_bytes(&view.depth, width, height)
+                        .context("failed to parse depth")?;
+                    let depth_buf =
+                        depth.get_or_insert_with(|| vec![0.0; total_views * pixel_count]);
+                    let base = (sample_idx * view_count + t * view_dim + v) * pixel_count;
+                    for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                        depth_buf[base + i] = chunk[0];
+                    }
+                }
+
+                if !view.normal.is_empty() {
+                    let rgba = decode_rgba_bytes(&view.normal, width, height)
+                        .context("failed to parse normal")?;
+                    let normal_buf =
+                        normal.get_or_insert_with(|| vec![0.0; total_views * pixel_count * 3]);
+                    let base = (sample_idx * view_count + t * view_dim + v) * pixel_count * 3;
+                    for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                        let dst = base + i * 3;
+                        normal_buf[dst] = chunk[0];
+                        normal_buf[dst + 1] = chunk[1];
+                        normal_buf[dst + 2] = chunk[2];
+                    }
+                }
+
+                if !view.semantic.is_empty() {
+                    let rgba = decode_rgba_bytes(&view.semantic, width, height)
+                        .context("failed to parse semantic")?;
+                    let semantic_buf =
+                        semantic.get_or_insert_with(|| vec![0.0; total_views * pixel_count * 3]);
+                    let base = (sample_idx * view_count + t * view_dim + v) * pixel_count * 3;
+                    for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                        let dst = base + i * 3;
+                        semantic_buf[dst] = chunk[0];
+                        semantic_buf[dst + 1] = chunk[1];
+                        semantic_buf[dst + 2] = chunk[2];
+                    }
+                }
+
+                if !view.position.is_empty() {
+                    let rgba = decode_rgba_bytes(&view.position, width, height)
+                        .context("failed to parse position")?;
+                    let position_buf =
+                        position.get_or_insert_with(|| vec![0.0; total_views * pixel_count * 3]);
+                    let base = (sample_idx * view_count + t * view_dim + v) * pixel_count * 3;
+                    for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                        let dst = base + i * 3;
+                        position_buf[dst] = chunk[0];
+                        position_buf[dst + 1] = chunk[1];
+                        position_buf[dst + 2] = chunk[2];
+                    }
                 }
             }
-
-            if !view.depth.is_empty() {
-                let rgba = decode_rgba_bytes(&view.depth, width, height)
-                    .context("failed to parse depth")?;
-                let depth_buf = depth.get_or_insert_with(|| vec![0.0; total_views * pixel_count]);
-                let base = (sample_idx * view_count + t * view_dim + v) * pixel_count;
-                for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
-                    depth_buf[base + i] = chunk[0];
-                }
-            }
-
-            if !view.normal.is_empty() {
-                let rgba = decode_rgba_bytes(&view.normal, width, height)
-                    .context("failed to parse normal")?;
-                let normal_buf =
-                    normal.get_or_insert_with(|| vec![0.0; total_views * pixel_count * 3]);
-                let base = (sample_idx * view_count + t * view_dim + v) * pixel_count * 3;
-                for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
-                    let dst = base + i * 3;
-                    normal_buf[dst] = chunk[0];
-                    normal_buf[dst + 1] = chunk[1];
-                    normal_buf[dst + 2] = chunk[2];
-                }
-            }
-
-            if !view.semantic.is_empty() {
-                let rgba = decode_rgba_bytes(&view.semantic, width, height)
-                    .context("failed to parse semantic")?;
-                let semantic_buf =
-                    semantic.get_or_insert_with(|| vec![0.0; total_views * pixel_count * 3]);
-                let base = (sample_idx * view_count + t * view_dim + v) * pixel_count * 3;
-                for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
-                    let dst = base + i * 3;
-                    semantic_buf[dst] = chunk[0];
-                    semantic_buf[dst + 1] = chunk[1];
-                    semantic_buf[dst + 2] = chunk[2];
-                }
-            }
-
-            if !view.position.is_empty() {
-                let rgba = decode_rgba_bytes(&view.position, width, height)
-                    .context("failed to parse position")?;
-                let position_buf =
-                    position.get_or_insert_with(|| vec![0.0; total_views * pixel_count * 3]);
-                let base = (sample_idx * view_count + t * view_dim + v) * pixel_count * 3;
-                for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
-                    let dst = base + i * 3;
-                    position_buf[dst] = chunk[0];
-                    position_buf[dst + 1] = chunk[1];
-                    position_buf[dst + 2] = chunk[2];
-                }
-            }
-
             world_from_view.extend_from_slice(cast_slice(&view.world_from_view));
             fovy.push(view.fovy);
             near.push(view.near);
@@ -940,13 +958,16 @@ pub fn save_chunk_with_codec(
         }
     }
 
-    tensors.push(TensorData {
-        name: "color_shape".to_string(),
-        dtype: Dtype::I64,
-        shape: vec![6],
-        data: cast_slice(&color_shape).to_vec(),
-    });
-
+    if mixed {
+        tensors.extend(native::encode(samples, [b, steps, view_dim], color_codec)?);
+    } else {
+        tensors.push(TensorData {
+            name: "color_shape".to_string(),
+            dtype: Dtype::I64,
+            shape: vec![6],
+            data: cast_slice(&color_shape).to_vec(),
+        });
+    }
     let push_tensor = |name: &'static str,
                        data: Vec<f32>,
                        channels: usize,
@@ -985,14 +1006,16 @@ pub fn save_chunk_with_codec(
     if let Some(semantic) = semantic {
         push_tensor("semantic", semantic, 3, &mut tensors)?;
     }
-    tensors.extend(crate::flow::encode(
-        samples,
-        [b, steps, view_dim, height as usize, width as usize],
-    )?);
-    tensors.extend(crate::co_visibility::encode(
-        samples,
-        [b, steps, view_dim, height as usize, width as usize],
-    )?);
+    if !mixed {
+        tensors.extend(crate::flow::encode(
+            samples,
+            [b, steps, view_dim, height as usize, width as usize],
+        )?);
+        tensors.extend(crate::co_visibility::encode(
+            samples,
+            [b, steps, view_dim, height as usize, width as usize],
+        )?);
+    }
     if let Some(position) = position {
         push_tensor("position", position, 3, &mut tensors)?;
     }
@@ -1222,8 +1245,11 @@ pub fn load_chunk(path: impl AsRef<Path>) -> Result<Vec<ZeroverseSample>> {
         bone_parents = parents.to_vec();
     }
 
+    let native = native::header(&tensors)?;
     let color_shape: [i64; 6] = {
-        if let Ok(tensor) = tensors.tensor("color_shape") {
+        if let Some(([b, t, v], _)) = native {
+            [b as i64, t as i64, v as i64, 1, 1, 3]
+        } else if let Ok(tensor) = tensors.tensor("color_shape") {
             anyhow::ensure!(
                 tensor.dtype() == Dtype::I64 && tensor.data().len() == 48,
                 "invalid color shape metadata"
@@ -1887,8 +1913,14 @@ pub fn load_chunk(path: impl AsRef<Path>) -> Result<Vec<ZeroverseSample>> {
         &tensors,
         &mut samples,
         &[b, steps, view_dim],
-        [width as u32, height as u32],
+        native.is_none().then_some([width as u32, height as u32]),
     )?;
+    for sample in &samples {
+        crate::calibration::validate_bank(sample)?;
+    }
+    if let Some((_, mask)) = native {
+        native::decode(&tensors, &mut samples, mask)?;
+    }
     crate::co_visibility::decode(&tensors, &mut samples, [b, steps, view_dim, height, width])?;
     Ok(samples)
 }

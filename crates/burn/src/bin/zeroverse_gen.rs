@@ -75,12 +75,13 @@ struct Cli {
     #[arg(short, long)]
     output: PathBuf,
 
-    /// Worker count (defaults to one model-owning process when motion is enabled)
+    /// Worker count (one by default for indoor rooms or per-process ARDY inference)
     #[arg(
         short = 'w',
         long,
         default_value_t = 16,
-        default_value_if("scene_type", "procedural-indoor", "1")
+        default_value_if("scene_type", "procedural-indoor", "1"),
+        default_value_if("dynamic_scene", "true", "1")
     )]
     workers: usize,
 
@@ -92,7 +93,8 @@ struct Cli {
     #[arg(
         long,
         default_value_t = 512,
-        default_value_if("scene_type", "procedural-indoor", "4")
+        default_value_if("scene_type", "procedural-indoor", "4"),
+        default_value_if("dynamic_scene", "true", "4")
     )]
     chunk_size: usize,
 
@@ -112,19 +114,28 @@ struct Cli {
     #[arg(long, default_value_t = 0.05)]
     playback_step: f32,
 
-    /// Captured timesteps per room. One captures t=0 only; motion/path duration adds no frames.
+    /// Number of synchronized exposures per room.
     #[arg(long, default_value_t = 1)]
     playback_steps: u32,
+
+    /// Seeded metric clip schedule as JSON, e.g. '{"interval_ms":{"uniform":[33,125]},"start":"uniform_valid"}'.
+    #[arg(long, value_parser = bevy_zeroverse::app::parse_temporal_clip)]
+    temporal_clip: Option<bevy_zeroverse_burn::generator::TemporalClip>,
+
+    /// Trajectory easing for seeded metric clips. Still uses linear progress.
+    #[arg(long, value_enum, default_value_t = bevy_zeroverse::camera::PlaybackMode::Still)]
+    playback_mode: bevy_zeroverse::camera::PlaybackMode,
 
     /// Resume from existing outputs in the target directory (continue indices)
     #[arg(long, default_value_t = false)]
     resume: bool,
 
     /// Scene type to render
-    #[arg(long, value_enum, default_value_t = ZeroverseSceneType::SemanticRoom)]
+    #[arg(long, value_enum, default_value_t = ZeroverseSceneType::SemanticRoom, default_value_if("dynamic_scene", "true", "procedural-indoor"))]
     scene_type: ZeroverseSceneType,
 
-    /// Indoor room program; mixed (alias all) samples every supported program uniformly.
+    /// Choose an indoor room program. Mixed (alias all) samples every program
+    /// with a preference for open offices, conference rooms and coworking spaces.
     #[arg(long, value_enum, default_value_t = IndoorLayout::Mixed)]
     indoor_layout: IndoorLayout,
 
@@ -132,7 +143,7 @@ struct Cli {
     #[arg(long, default_value_t = 0.65)]
     indoor_density: f32,
 
-    /// Indoor chair occupancy and standing person density in [0, 1] (0 disables people)
+    /// Indoor attendance in [0, 1]. In gathering rooms this sets mean demand across seeds. Zero disables people.
     #[arg(long, default_value_t = 0.25)]
     indoor_human_density: f32,
 
@@ -144,7 +155,15 @@ struct Cli {
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=4), hide = true)]
     indoor_prefetch_depth: u8,
 
-    /// Opt-in ARDY motion policy JSON (requires the human_motion Cargo feature)
+    /// Animate indoor people, furnishings, screens and lights, with per-camera RGB sensor variation.
+    #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = false)]
+    dynamic_scene: bool,
+
+    /// Override furnishing, screen and lighting motion with JSON, or false to disable.
+    #[arg(long)]
+    indoor_motion: Option<String>,
+
+    /// Human motion policy JSON. The procedural engine is CPU-only; ARDY requires the human_motion feature.
     #[arg(long)]
     human_motion: Option<String>,
 
@@ -229,7 +248,8 @@ struct Cli {
     #[arg(
         long,
         default_value_t = 1,
-        default_value_if("scene_type", "procedural-indoor", "4")
+        default_value_if("scene_type", "procedural-indoor", "4"),
+        default_value_if("dynamic_scene", "true", "4")
     )]
     cameras: usize,
 
@@ -271,7 +291,9 @@ struct Cli {
     worker_id: usize,
 
     /// Export O-Voxel tensors (requires playback-steps=1 and human motion disabled).
-    #[arg(long, value_enum, default_value_t = bevy_zeroverse::app::OvoxelMode::CpuAsync)]
+    #[arg(long, value_enum, default_value_t = bevy_zeroverse::app::OvoxelMode::CpuAsync,
+        default_value_if("dynamic_scene", "true", "disabled"),
+        default_value_if("temporal_clip", clap::builder::ArgPredicate::IsPresent, "disabled"))]
     ov_mode: bevy_zeroverse::app::OvoxelMode,
 
     /// Override O-Voxel resolution (0 = default)
@@ -285,6 +307,20 @@ struct Cli {
         default_value_t = bevy_zeroverse::ovoxel::GPU_DEFAULT_MAX_OUTPUT_VOXELS
     )]
     ov_max_output_voxels: u32,
+}
+
+impl Cli {
+    fn effective_color_codec(&self) -> ColorCodec {
+        self.color_codec.unwrap_or_else(|| {
+            if self.scene_type == ZeroverseSceneType::ProceduralIndoor
+                || self.tonemapping.preserves_hdr(self.hdr)
+            {
+                ColorCodec::Raw
+            } else {
+                ColorCodec::Jpeg
+            }
+        })
+    }
 }
 
 fn effective_process_cap(cli: &Cli) -> Result<usize> {
@@ -311,15 +347,6 @@ fn main() -> Result<()> {
     let matches = Cli::command().get_matches();
     let mut cli = Cli::from_arg_matches(&matches)?;
     motion_worker_default(&mut cli, &matches);
-    cli.color_codec.get_or_insert(
-        if cli.scene_type == ZeroverseSceneType::ProceduralIndoor
-            || cli.tonemapping.preserves_hdr(cli.hdr)
-        {
-            ColorCodec::Raw
-        } else {
-            ColorCodec::Jpeg
-        },
-    );
     anyhow::ensure!(
         cli.workers > 0 && cli.chunk_size > 0,
         "workers and chunk-size must be positive"
@@ -511,8 +538,7 @@ fn main() -> Result<()> {
                     .arg(format!("{:?}", cli.compression).to_lowercase())
                     .arg("--color-codec")
                     .arg(
-                        cli.color_codec
-                            .unwrap()
+                        cli.effective_color_codec()
                             .to_possible_value()
                             .unwrap()
                             .get_name(),
@@ -543,6 +569,12 @@ fn main() -> Result<()> {
                     .arg("--worker-job-id")
                     .arg(job.job_id.to_string());
 
+                if let Some(clip) = cli.temporal_clip {
+                    cmd.arg("--temporal-clip")
+                        .arg(serde_json::to_string(&clip)?)
+                        .arg("--playback-mode")
+                        .arg(cli.playback_mode.to_possible_value().unwrap().get_name());
+                }
                 if let Some(path) = &cli.capture_requests {
                     cmd.arg("--capture-requests").arg(path);
                 }
@@ -563,6 +595,12 @@ fn main() -> Result<()> {
                 }
                 if let Some(sensor) = &cli.rgb_sensor {
                     cmd.arg("--rgb-sensor").arg(sensor);
+                }
+                if cli.dynamic_scene {
+                    cmd.arg("--dynamic-scene");
+                }
+                if let Some(motion) = &cli.indoor_motion {
+                    cmd.arg("--indoor-motion").arg(motion);
                 }
                 if let Some(motion) = &cli.human_motion {
                     cmd.arg("--human-motion").arg(motion);
@@ -668,10 +706,12 @@ fn main() -> Result<()> {
         chunk_offset: base_chunk_offset,
         playback_step: cli.playback_step,
         playback_steps: cli.playback_steps,
+        temporal_clip: cli.temporal_clip,
+        playback_mode: cli.playback_mode,
         scene_type: cli.scene_type.clone(),
         asset_root: cli.asset_root.clone(),
         compression,
-        color_codec: cli.color_codec.unwrap(),
+        color_codec: cli.effective_color_codec(),
         render_modes: cli.render_modes.clone(),
         timeout_secs: cli.timeout_secs,
         width: cli.width,
@@ -683,6 +723,8 @@ fn main() -> Result<()> {
         indoor_human_density: cli.indoor_human_density,
         indoor_prefetch: cli.indoor_prefetch,
         indoor_prefetch_depth: cli.indoor_prefetch_depth as usize,
+        dynamic_scene: cli.dynamic_scene,
+        indoor_motion: cli.indoor_motion.clone(),
         human_motion: cli.human_motion.clone(),
         indoor_camera: cli.indoor_camera.clone(),
         indoor_appearance: cli.indoor_appearance.clone(),
@@ -731,10 +773,19 @@ fn main() -> Result<()> {
 // A process owns its GPU models. Preserve an explicit concurrency choice, but
 // avoid loading sixteen copies of ARDY/Llama through the general CLI default.
 fn motion_worker_default(cli: &mut Cli, matches: &clap::ArgMatches) {
-    let wants_motion = cli.human_motion.as_ref().is_some_and(|json| {
-        bevy_zeroverse::human_motion::HumanMotionConfig::parse(json)
-            .is_ok_and(|p| p.fraction > 0.0 || !p.trajectories.is_empty())
-    });
+    let policy = bevy_zeroverse::app::BevyZeroverseConfig {
+        dynamic_scene: cli.dynamic_scene,
+        human_motion: cli.human_motion.clone(),
+        ..Default::default()
+    };
+    let wants_motion = policy
+        .effective_human_motion()
+        .ok()
+        .flatten()
+        .is_some_and(|p| {
+            p.engine == bevy_zeroverse::human_motion::HumanMotionEngine::Ardy
+                && (p.fraction > 0.0 || !p.trajectories.is_empty())
+        });
     if cli.per_process
         && wants_motion
         && matches.value_source("workers") == Some(clap::parser::ValueSource::DefaultValue)
@@ -753,8 +804,19 @@ mod motion_worker_tests {
             (vec![], 16),
             (vec!["--human-motion", r#"{"fraction":0}"#], 16),
             (vec!["--human-motion", "{}"], 1),
+            (vec!["--human-motion", r#"{"engine":"procedural"}"#], 16),
             (vec!["--human-motion", "{}", "--workers", "4"], 4),
             (vec!["--human-motion", "{}", "--per-process", "false"], 16),
+            (vec!["--dynamic-scene"], 1),
+            (
+                vec!["--dynamic-scene", "--human-motion", r#"{"fraction":0.5}"#],
+                1,
+            ),
+            (vec!["--dynamic-scene", "--workers", "4"], 4),
+            (
+                vec!["--dynamic-scene", "--human-motion", r#"{"engine":"ardy"}"#],
+                1,
+            ),
         ] {
             let matches = Cli::command()
                 .try_get_matches_from(
@@ -876,6 +938,14 @@ fn append_rgb_gizmo_args(
 }
 
 fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
+    anyhow::ensure!(
+        cli.temporal_clip.is_none() || cli.scene_type == ZeroverseSceneType::ProceduralIndoor,
+        "--temporal-clip requires --scene-type procedural-indoor"
+    );
+    anyhow::ensure!(
+        !cli.dynamic_scene || cli.scene_type == ZeroverseSceneType::ProceduralIndoor,
+        "--dynamic-scene requires --scene-type procedural-indoor"
+    );
     let mut request_digest = None;
     if let Some(path) = &cli.capture_requests {
         anyhow::ensure!(
@@ -913,13 +983,17 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
         !cli.schematic || cli.scene_type == ZeroverseSceneType::ProceduralIndoor,
         "--schematic requires --scene-type procedural-indoor"
     );
-    bevy_zeroverse::ovoxel::contract::validate_config(
-        cli.ov_mode,
-        cli.playback_steps,
-        cli.human_motion.as_deref(),
-        cli.ov_resolution,
-        cli.ov_max_output_voxels,
-    )
+    bevy_zeroverse::app::BevyZeroverseConfig {
+        dynamic_scene: cli.dynamic_scene,
+        human_motion: cli.human_motion.clone(),
+        indoor_motion: cli.indoor_motion.clone(),
+        ovoxel_mode: cli.ov_mode,
+        ovoxel_resolution: cli.ov_resolution,
+        ovoxel_max_output_voxels: cli.ov_max_output_voxels,
+        playback_steps: cli.playback_steps,
+        ..Default::default()
+    }
+    .validate_ovoxel()
     .map_err(anyhow::Error::msg)?;
     if cli.scene_type != ZeroverseSceneType::ProceduralIndoor || cli.child_worker {
         return Ok(());
@@ -941,11 +1015,15 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
         playback_step: cli.playback_step,
         ssaa_factor: cli.ssaa_factor,
         playback_steps: cli.playback_steps,
+        temporal_clip: cli.temporal_clip,
+        playback_mode: cli.playback_mode,
         timeout_secs: cli.timeout_secs,
         render_modes: cli.render_modes.clone(),
         scene_type: cli.scene_type.clone(),
         indoor_density: cli.indoor_density,
         indoor_human_density: cli.indoor_human_density,
+        dynamic_scene: cli.dynamic_scene,
+        indoor_motion: cli.indoor_motion.clone(),
         human_motion: cli.human_motion.clone(),
         indoor_camera: cli.indoor_camera.clone(),
         indoor_appearance: cli.indoor_appearance.clone(),
@@ -955,7 +1033,7 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
             .as_deref()
             .map(bevy_zeroverse_burn::sensor::SensorSettings::parse)
             .transpose()?,
-        color_codec: cli.color_codec.unwrap(),
+        color_codec: cli.effective_color_codec(),
         indoor_gi_rays: cli.indoor_gi_rays,
         ..Default::default()
     })?;
@@ -1009,6 +1087,8 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
         "layout": cli.indoor_layout.to_possible_value().unwrap().get_name(),
         "density": cli.indoor_density,
         "human_density": cli.indoor_human_density,
+        "dynamic_scene": cli.dynamic_scene,
+        "indoor_motion": cli.indoor_motion,
         "human_motion": cli.human_motion,
         "indoor_camera": cli.indoor_camera,
         "indoor_appearance": cli.indoor_appearance,
@@ -1033,7 +1113,7 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
         "semantic": "linear RGB palette, lossless float32 storage; decode against palette",
         "annotation_precision": "per-sample enum: native indoor float32_geometry; fallback float16_hdr",
         "color": "fixed linear-to-sRGB transfer after renderer tonemapping",
-        "color_codec": cli.color_codec.unwrap().to_possible_value().unwrap().get_name(),
+        "color_codec": cli.effective_color_codec().to_possible_value().unwrap().get_name(),
         "jpeg_quality": 75,
         "camera_matrix": "world_from_view, column-major, right-handed -Z forward",
         "fovy_units": "radians",
@@ -1045,6 +1125,13 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
         "ovoxel_resolution": cli.ov_resolution,
         "ovoxel_max_output_voxels": cli.ov_max_output_voxels,
     });
+    if let Some(clip) = cli.temporal_clip {
+        spec.as_object_mut().unwrap().remove("playback_step");
+        spec["temporal_clip"] = serde_json::to_value(clip)?;
+        spec["playback_mode"] = serde_json::to_value(cli.playback_mode)?;
+        spec["time_units"] =
+            "normalized exposure time; time_seconds = time * duration_seconds".into();
+    }
     if let Some(digest) = request_digest {
         spec["capture_requests_sha256"] = digest.into();
         spec["seed_rule"] = "capture_requests[global_sample_index].seed".into();
@@ -1057,7 +1144,8 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
     {
         spec["hdr"] = cli.hdr.into();
         spec["tonemapping"] = serde_json::to_value(cli.tonemapping)?;
-        if cli.tonemapping.preserves_hdr(cli.hdr) && cli.color_codec == Some(ColorCodec::Raw) {
+        if cli.tonemapping.preserves_hdr(cli.hdr) && cli.effective_color_codec() == ColorCodec::Raw
+        {
             spec["color"] = "unbounded display-linear RGB in float32 storage".into();
         }
     }
@@ -1230,6 +1318,88 @@ mod process_limit_tests {
             write(sequence, rows);
             assert!(prepare_generation_metadata(&mut cli).is_err());
         }
+    }
+
+    #[test]
+    fn temporal_clip_policy_is_checked_and_locked_before_capture() {
+        let out = tempfile::tempdir().unwrap();
+        let flags = [
+            "--temporal-clip",
+            r#"{"interval_ms":{"uniform":[33,125]}}"#,
+            "--indoor-camera",
+            r#"{"duration_seconds":4}"#,
+            "--playback-steps",
+            "8",
+            "--seed",
+            "42",
+        ];
+        let mut cli = indoor(&flags);
+        assert_eq!(cli.ov_mode, bevy_zeroverse::app::OvoxelMode::Disabled);
+        cli.output = out.path().to_owned();
+        prepare_generation_metadata(&mut cli).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(out.path().join("generation_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved["temporal_clip"]["interval_ms"]["uniform"],
+            serde_json::json!([33., 125.])
+        );
+        let mut resumed = indoor(&flags);
+        resumed.output = out.path().to_owned();
+        resumed.resume = true;
+        prepare_generation_metadata(&mut resumed).unwrap();
+        resumed.temporal_clip.as_mut().unwrap().interval_ms.uniform[1] = 200.;
+        assert!(prepare_generation_metadata(&mut resumed).is_err());
+        resumed.temporal_clip.as_mut().unwrap().interval_ms.uniform[1] = 600.;
+        assert!(
+            prepare_generation_metadata(&mut resumed)
+                .unwrap_err()
+                .to_string()
+                .contains("longest temporal_clip")
+        );
+    }
+
+    #[test]
+    fn dynamic_scene_and_furnishing_overrides_are_part_of_the_archive_resume_contract() {
+        use bevy_zeroverse::app::OvoxelMode;
+        let bare = Cli::parse_from(["zeroverse_gen", "--output", "unused", "--dynamic-scene"]);
+        assert_eq!(bare.scene_type, ZeroverseSceneType::ProceduralIndoor);
+        assert_eq!((bare.workers, bare.cameras, bare.chunk_size), (1, 4, 4));
+        assert_eq!(bare.effective_color_codec(), ColorCodec::Raw);
+        assert_eq!(bare.ov_mode, OvoxelMode::Disabled);
+        assert_eq!(indoor(&[]).ov_mode, OvoxelMode::CpuAsync);
+        let mut incompatible = indoor(&["--dynamic-scene", "--ov-mode", "cpu-async"]);
+        assert!(
+            prepare_generation_metadata(&mut incompatible)
+                .unwrap_err()
+                .to_string()
+                .contains("static geometry")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut cli = indoor(&[
+            "--dynamic-scene",
+            "--human-motion",
+            "false",
+            "--indoor-motion",
+            r#"{"light_change_fraction":0}"#,
+        ]);
+        cli.output = dir.path().to_owned();
+        prepare_generation_metadata(&mut cli).unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("generation_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receipt["dynamic_scene"], true);
+        assert_eq!(receipt["human_motion"], "false");
+        assert_eq!(receipt["indoor_motion"], r#"{"light_change_fraction":0}"#);
+        cli.resume = true;
+        prepare_generation_metadata(&mut cli).unwrap();
+        cli.dynamic_scene = false;
+        assert!(prepare_generation_metadata(&mut cli).is_err());
+        cli.dynamic_scene = true;
+        cli.indoor_motion = None;
+        assert!(prepare_generation_metadata(&mut cli).is_err());
     }
 
     #[test]

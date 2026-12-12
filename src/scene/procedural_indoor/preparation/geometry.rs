@@ -54,17 +54,15 @@ impl SceneGeometry {
                 .direct_surfaces
                 .extend([Surface::Fabric, Surface::Leather, Surface::Rubber]);
         }
-        for person in &manifest.humans {
-            for surface in [humans::HumanSurface::Top, humans::HumanSurface::Trousers] {
-                if surface == humans::HumanSurface::Top
-                    && person.outfit.knitted()
-                    && !person.outfit.open_front()
-                {
-                    continue;
+        // A knitted outer top can still expose a woven shirt. Use the same
+        // classification as rendering and GI for every worn cloth panel.
+        for (person, body) in manifest.humans.iter().zip(&self.humans) {
+            for &surface in body.parts.keys() {
+                if surface.is_cloth() && !person.uses_knit(surface) {
+                    let finish = humans::cloth_finish(person, surface);
+                    selection.surfaces.insert(finish.0);
+                    selection.finishes.insert(finish);
                 }
-                let finish = humans::cloth_finish(person, surface);
-                selection.surfaces.insert(finish.0);
-                selection.finishes.insert(finish);
             }
         }
         selection
@@ -97,7 +95,7 @@ impl SceneGeometry {
                 for person in &scene.humans {
                     scope.spawn(async move {
                         let start = bevy::platform::time::Instant::now();
-                        let part = Part::Human(humans::build_human(person));
+                        let part = Part::Human(humans::body::build_for_scene(scene, person));
                         (part, start.elapsed().as_secs_f64())
                     });
                 }
@@ -150,7 +148,7 @@ impl SceneGeometry {
             for person in &scene.humans {
                 cooperate().await;
                 let start = bevy::platform::time::Instant::now();
-                humans.push(humans::build_human(person));
+                humans.push(humans::body::build_for_scene(scene, person));
                 timings.humans.add(start.elapsed().as_secs_f64());
             }
             (
@@ -162,5 +160,57 @@ impl SceneGeometry {
                 timings,
             )
         }
+    }
+}
+
+/// Geometry and fitted motion are shared by camera clearance, transport and rendering.
+pub(super) struct FittedRoom {
+    pub started: bevy::platform::time::Instant,
+    pub geometry: SceneGeometry,
+    pub geometry_jobs: timings::GeometryJobs,
+    pub geometry_seconds: f64,
+    pub motion_seconds: f64,
+}
+impl FittedRoom {
+    pub async fn build(
+        manifest: &mut IndoorManifest,
+        moving_humans: &[usize],
+    ) -> Result<Self, String> {
+        let started = bevy::platform::time::Instant::now();
+        if let Some(fast) = &manifest.fast_human_motion {
+            fast.validate(manifest)?;
+        }
+        if manifest.fast_human_motion.is_none()
+            && manifest.supported_activities.is_empty()
+            && manifest.indoor_motion.is_some()
+        {
+            humans::activity::select(manifest, moving_humans, None);
+        }
+        let (mut geometry, geometry_jobs) = SceneGeometry::build(manifest).await;
+        let geometry_seconds = started.elapsed().as_secs_f64();
+        let motion_seconds = if manifest.indoor_motion.is_some()
+            || !manifest.supported_activities.is_empty()
+            || manifest
+                .fast_human_motion
+                .as_ref()
+                .is_some_and(|f| !f.actors.is_empty())
+        {
+            let started = bevy::platform::time::Instant::now();
+            if manifest.fits_world_before_rig() {
+                super::super::motion::prepare_world(manifest, &mut geometry);
+            } else {
+                super::super::motion::prepare(manifest, &mut geometry);
+            }
+            started.elapsed().as_secs_f64()
+        } else {
+            0.
+        };
+        Ok(Self {
+            started,
+            geometry,
+            geometry_jobs,
+            geometry_seconds,
+            motion_seconds,
+        })
     }
 }

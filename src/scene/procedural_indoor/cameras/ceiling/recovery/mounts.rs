@@ -60,7 +60,7 @@ pub(super) fn expand(
                 .into_iter()
                 .map(|t| coverage.view(&camera, scene.camera_aspect_ratio, t))
                 .collect();
-            if !super::super::overview::suitable(scene, &camera, &views) {
+            if !super::super::overview::accepts_slot(scene, index, &camera, &views, coverage) {
                 continue;
             }
             pools[index].push(Candidate {

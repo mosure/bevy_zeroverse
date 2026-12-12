@@ -2,26 +2,122 @@
 //! tabletops. Clear, drinks-only and work tables remain part of the same room.
 use super::*;
 use crate::scene::procedural_indoor::{
-    layout::dining_places::MAX_DINING_REACH_M,
+    clutter::beverages::glassware::{Form, Stock},
+    clutter::napkin::Fold,
+    layout::dining_places::{nearest_edge, MAX_DINING_REACH_M},
     objects::{kitchen::dishware, tables},
     placement::rotated_half,
 };
 use rand::seq::SliceRandom;
 use std::cell::OnceCell;
 
-impl IndoorManifest {
-    pub(in crate::scene::procedural_indoor::layout) fn is_dining_table(
-        &self,
-        table: &IndoorObject,
-    ) -> bool {
-        if table.kind != ObjectKind::Table || table.neighbor {
-            return false;
+/// Venue stock is shared across tables. Glassware and linen use independent draws.
+pub(super) struct TableService {
+    lots: [Stock; 2],
+    offers: ChaCha8Rng,
+    probability: f64,
+    activity: IndoorLayout,
+    venue: u64,
+}
+impl TableService {
+    fn new(activity: IndoorLayout, venue: u64, table: u64) -> Self {
+        let mut offers = stream(table, u64::from_le_bytes(*b"ServeH2O"));
+        let mut stock = stream(
+            if offers.random_bool(0.19) {
+                table
+            } else {
+                venue
+            },
+            u64::from_le_bytes(*b"GlassLot"),
+        );
+        let (chance, stemware) = match activity {
+            IndoorLayout::Restaurant => (0.54..0.94, 0.34),
+            IndoorLayout::Cafe => (0.25..0.74, 0.07),
+            IndoorLayout::Cafeteria => (0.18..0.64, 0.01),
+            _ => (0.22..0.71, 0.12),
+        };
+        let lots = std::array::from_fn(|_| {
+            let form = if stock.random_bool(stemware) {
+                Form::Goblet
+            } else {
+                Form::ALL[stock.random_range(0..4)]
+            };
+            Stock::new(form, stock.random())
+        });
+        let probability = offers.random_range(chance);
+        Self {
+            lots,
+            offers,
+            probability,
+            activity,
+            venue,
         }
-        let activity = self
+    }
+    pub(super) fn offer_glass(&mut self) -> Option<Stock> {
+        self.offers
+            .random_bool(self.probability)
+            .then(|| self.lots[usize::from(self.offers.random_bool(0.25))])
+    }
+}
+
+struct NapkinStock {
+    fold: Fold,
+    weave: tables::LinenWeave,
+    cut_m: f32,
+    place_fraction: f64,
+}
+
+impl NapkinStock {
+    fn for_table(service: &TableService, table: &IndoorObject) -> Option<Self> {
+        let prevalence = match service.activity {
+            IndoorLayout::Restaurant => 0.84,
+            IndoorLayout::Cafe => 0.43,
+            IndoorLayout::Cafeteria => 0.15,
+            _ => 0.26,
+        };
+        let mut stock = stream(service.venue, u64::from_le_bytes(*b"napkinCo"));
+        if !stock.random_bool(prevalence) {
+            return None;
+        }
+        let mut table_rng = stream(table.seed, u64::from_le_bytes(*b"napkinTb"));
+        let house = tables::LinenWeave::ALL[stock.random_range(0..4)];
+        let weave = if table_rng.random_bool(0.28) {
+            tables::dining_linen(table).map_or(house, |linen| linen.weave)
+        } else {
+            house
+        };
+        let upright = if service.activity == IndoorLayout::Restaurant {
+            0.24
+        } else {
+            0.07
+        };
+        let house_fold = Fold::sample(&mut stock, upright);
+        Some(Self {
+            fold: if table_rng.random_bool(0.17) {
+                Fold::sample(&mut table_rng, upright)
+            } else {
+                house_fold
+            },
+            weave,
+            cut_m: stock.random_range(0.32..0.48),
+            place_fraction: table_rng.random_range(0.42..0.98),
+        })
+    }
+}
+
+impl IndoorManifest {
+    fn dining_venue(&self, table: &IndoorObject) -> Option<(IndoorLayout, u64)> {
+        if table.kind != ObjectKind::Table || table.neighbor {
+            return None;
+        }
+        let (activity, zone) = self
             .functional_programs()
             .iter()
-            .find(|program| program.members.contains(&table.id))
-            .map_or(self.layout, |program| program.activity);
+            .enumerate()
+            .find(|(_, program)| program.members.contains(&table.id))
+            .map_or((self.layout, 0), |(index, program)| {
+                (program.activity, index as u64 + 1)
+            });
         matches!(
             activity,
             IndoorLayout::Cafe
@@ -31,6 +127,57 @@ impl IndoorManifest {
                 | IndoorLayout::Kitchenette
                 | IndoorLayout::Breakroom
         )
+        .then_some((
+            activity,
+            self.seed
+                .wrapping_add(zone.wrapping_mul(0x9e3779b97f4a7c15)),
+        ))
+    }
+    pub(in crate::scene::procedural_indoor::layout) fn is_dining_table(
+        &self,
+        table: &IndoorObject,
+    ) -> bool {
+        self.dining_venue(table).is_some()
+    }
+    pub(super) fn table_service(&self, table: &IndoorObject) -> Option<TableService> {
+        self.dining_venue(table)
+            .map(|(activity, venue)| TableService::new(activity, venue, table.seed))
+    }
+
+    /// Choose a working place before loose decorations occupy its writing surface.
+    pub(in crate::scene::procedural_indoor::layout) fn fit_cafe_workplace(
+        &mut self,
+        table: &IndoorObject,
+    ) {
+        if self.generator_version < crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
+            || !self.clutter.active(table.seed)
+            || self
+                .dining_venue(table)
+                .is_none_or(|(layout, _)| layout != IndoorLayout::Cafe)
+        {
+            return;
+        }
+        let mut work = stream(table.seed, u64::from_le_bytes(*b"CafeWork"));
+        if !work.random_bool(0.32) {
+            return;
+        }
+        let plan = composition::parameters(self, table);
+        let budget = SurfaceBudget::on_table(self, table, &plan);
+        if budget.full() {
+            return;
+        }
+        let mut seats: Vec<_> = self
+            .objects
+            .iter()
+            .filter(|s| s.kind == ObjectKind::Chair && s.interaction_target == Some(table.id))
+            .map(|s| s.id)
+            .collect();
+        seats.shuffle(&mut work);
+        for id in seats.into_iter().take(2) {
+            if self.place_study_laptop(table, id, budget.limit - budget.area, &mut work) {
+                break;
+            }
+        }
     }
 
     pub(super) fn dress_meal(
@@ -38,13 +185,14 @@ impl IndoorManifest {
         table: &IndoorObject,
         plan: &composition::ClutterProgram,
         budget: &mut SurfaceBudget,
+        service: &mut TableService,
+        outline: &OnceCell<Vec<Vec2>>,
     ) {
         let mut r = stream(table.seed, 0x44494e494e47);
         if budget.full() {
             return;
         }
-        let outline = OnceCell::new();
-        let mut seats = self.dining_places(table, &outline);
+        let mut seats = self.dining_places(table, outline);
         if seats.is_empty() {
             return;
         }
@@ -58,6 +206,16 @@ impl IndoorManifest {
         for _ in &seats {
             if beverages.random_bool(first) {
                 budget.drink_limit += 1 + usize::from(beverages.random_bool(second));
+            }
+        }
+        // A working diner keeps their place while the remaining seats can be served.
+        if service.activity == IndoorLayout::Cafe && budget.count(ObjectKind::Laptop) > 0 {
+            for laptop in self
+                .objects
+                .iter()
+                .filter(|o| o.kind == ObjectKind::Laptop && o.support == Some(table.id))
+            {
+                seats.retain(|s| Some(s.seat_id) != laptop.interaction_target);
             }
         }
         if !r.random_bool(if self.layout == IndoorLayout::Restaurant {
@@ -76,6 +234,8 @@ impl IndoorManifest {
         let utensil_fraction = r.random_range(0.28..0.92);
         let shared_stock = r.random_bool(0.76);
         let stock = r.random();
+        let linen = NapkinStock::for_table(service, table);
+        let mut linen_rng = stream(table.seed, u64::from_le_bytes(*b"napkinAt"));
         for seat in seats {
             if budget.full() {
                 break;
@@ -83,7 +243,9 @@ impl IndoorManifest {
             if !r.random_bool(served_fraction) {
                 continue;
             }
-            let Some((edge, tangent)) = seat.booth_edge.or_else(|| station(outline, seat.position))
+            let Some((edge, tangent)) = seat
+                .booth_edge
+                .or_else(|| nearest_edge(outline, seat.position))
             else {
                 continue;
             };
@@ -93,10 +255,17 @@ impl IndoorManifest {
             let dish = items::sizing::dish(u8::from(bowl), &mut r);
             let angle = yaw + r.random_range(-0.48..0.48);
             let half = rotated_half(dish.xz(), angle);
+            let dish_across = rotated_half(dish.xz(), angle - yaw).x;
             let center = edge
                 + inward * (inward.abs().dot(half) + r.random_range(0.032..0.090))
                 + tangent * r.random_range(-0.09..0.09);
-            let mut place = |kind, size: Vec3, pos: Vec2, yaw, variant, r: &mut ChaCha8Rng| {
+            let mut place = |kind,
+                             size: Vec3,
+                             pos: Vec2,
+                             yaw,
+                             variant,
+                             glass: Option<Stock>,
+                             r: &mut ChaCha8Rng| {
                 let area = size.x * size.z;
                 if budget.full()
                     || !budget.permits(kind)
@@ -117,14 +286,17 @@ impl IndoorManifest {
                 if let Some(v) = variant {
                     object.variant = v;
                 }
-                if kind == ObjectKind::Dishware {
+                if let Some(stock) = glass {
+                    stock.apply(&mut object);
+                }
+                if matches!(kind, ObjectKind::Dishware | ObjectKind::TableNapkin) {
                     object.interaction_target = Some(seat.seat_id);
                 }
                 if shared_stock && matches!(kind, ObjectKind::Dishware | ObjectKind::Flatware) {
                     object.finish_seed = Some(stock);
                 }
-                if self.admit_supported_prop(table, object) {
-                    budget.record(kind, size);
+                if self.admit_supported_prop_with_outline(table, object, Some(outline)) {
+                    budget.record(self.objects.last().unwrap());
                     true
                 } else {
                     false
@@ -140,9 +312,36 @@ impl IndoorManifest {
                 } else {
                     dishware::SERVED_PLATE
                 }),
+                None,
                 &mut r,
             ) {
                 continue;
+            }
+            if let Some(linen) = linen
+                .as_ref()
+                .filter(|s| linen_rng.random_bool(s.place_fraction))
+            {
+                let size = linen.fold.folded_size(linen.cut_m, &mut linen_rng);
+                let favored_side = if linen_rng.random_bool(0.5) { -1. } else { 1. };
+                for side in [favored_side, -favored_side] {
+                    let angle = yaw + linen_rng.random_range(-0.47..0.47);
+                    let margin = linen_rng.random_range(0.019..0.057);
+                    let reach = dish_across + rotated_half(size.xz(), angle - yaw).x;
+                    let pos = center
+                        + tangent * side * (reach + margin)
+                        + inward * linen_rng.random_range(-0.022..0.078);
+                    if place(
+                        ObjectKind::TableNapkin,
+                        size,
+                        pos,
+                        angle,
+                        Some(linen.fold.variant(linen.weave)),
+                        None,
+                        &mut linen_rng,
+                    ) {
+                        break;
+                    }
+                }
             }
             let handed = if r.random_bool(0.50) { 1. } else { -1. };
             if r.random_bool(utensil_fraction) {
@@ -153,38 +352,21 @@ impl IndoorManifest {
                         * (tangent.abs().dot(half) + size.x * 0.5 + r.random_range(0.025..0.075))
                     + inward * r.random_range(-0.032..0.046);
                 let angle = yaw + r.random_range(-0.32..0.32);
-                place(ObjectKind::Flatware, size, pos, angle, None, &mut r);
+                place(ObjectKind::Flatware, size, pos, angle, None, None, &mut r);
             }
             if r.random_bool(0.57) {
-                let (kind, size) = decor::drink(&mut r);
+                let packaged = decor::drink(&mut r);
+                let glass = service.offer_glass();
+                let (kind, size) =
+                    glass.map_or(packaged, |sku| (ObjectKind::DrinkingGlass, sku.size));
                 let pos = center
                     - tangent
                         * handed
                         * (dish.x * 0.5 + size.x * 0.5 + r.random_range(0.035..0.095))
                     + inward * r.random_range(0.04..0.16);
                 let angle = r.random_range(-PI..PI);
-                place(kind, size, pos, angle, None, &mut r);
+                place(kind, size, pos, angle, None, glass, &mut r);
             }
         }
     }
-}
-
-/// Closest point and CCW tangent on the admitted top, in the table's own frame.
-fn station(outline: &[Vec2], seat: Vec2) -> Option<(Vec2, Vec2)> {
-    outline
-        .iter()
-        .zip(outline.iter().cycle().skip(1))
-        .filter_map(|(&a, &b)| {
-            let edge = b - a;
-            let squared = edge.length_squared();
-            (squared > 1e-12).then(|| {
-                let point = a + edge * ((seat - a).dot(edge) / squared).clamp(0., 1.);
-                (point, edge)
-            })
-        })
-        .min_by(|(a, _), (b, _)| {
-            a.distance_squared(seat)
-                .total_cmp(&b.distance_squared(seat))
-        })
-        .map(|(point, edge)| (point, edge.normalize()))
 }

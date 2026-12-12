@@ -277,30 +277,6 @@ pub(crate) fn fixture_geometry(a: &mut Assembly, scene: &IndoorManifest) {
     }
 }
 
-pub(crate) fn fixture_size(scene: &IndoorManifest) -> Vec3 {
-    if let Some(program) = &scene.program {
-        let p = fixtures::parameters(scene);
-        let mut r = stream(scene.seed, 0x4649585453495a45);
-        let footprint = match p.shape {
-            fixtures::FixtureShape::Ring => {
-                // A ring is a luminaire in its own right, not a row of small
-                // circles fitted into the narrow side of a fluorescent housing.
-                let diameter = program.fixture_size.x * r.random_range(0.75..1.35);
-                Vec2::splat(diameter.clamp(0.42, 1.90))
-            }
-            fixtures::FixtureShape::Drum => Vec2::splat(r.random_range(0.28..0.82)),
-            fixtures::FixtureShape::Downlight => Vec2::splat(r.random_range(0.12..0.34)),
-            _ => program.fixture_size,
-        };
-        return Vec3::new(footprint.x, p.depth_m, footprint.y);
-    }
-    match scene.lighting_design % 3 {
-        0 => Vec3::new(0.60, 0.055, 0.60),
-        1 => Vec3::new(1.45, 0.055, 0.17),
-        _ => Vec3::new(0.22, 0.055, 0.22),
-    }
-}
-
 /// Close-mounted luminaires below the deck prevent the upper floor from
 /// shadowing every light in the lower work area. Their anchors stop at the slab.
 pub(crate) fn fixture_half_extents(scene: &IndoorManifest, position: Vec3) -> Vec3 {
@@ -375,6 +351,10 @@ pub(crate) fn fixture_obstacles(scene: &IndoorManifest) -> impl Iterator<Item = 
     })
 }
 
+/// A generated PBR spotlight with Bevy's radial range and cone falloff.
+#[derive(Component)]
+pub(crate) struct IndoorSpotlight;
+
 pub fn spawn_lights(
     scene: &IndoorManifest,
     quality: super::IndoorQuality,
@@ -383,10 +363,13 @@ pub fn spawn_lights(
 ) {
     let positions = fixture_positions(scene);
     for (i, p, c, lumens) in powered_ceiling_fixtures(scene, &positions) {
-        let (inner, outer) = fixtures::beam_angles(scene, i, p);
-        let intensity = spot_intensity_for_lumens(lumens, inner, outer);
+        let light = fixtures::light_source(scene, i, p);
+        let (inner, outer) = light.angles;
+        let mut intensity = spot_intensity_for_lumens(lumens, inner, outer);
+        let dimmer = super::motion::LightSource::Ceiling(i).bind_light(scene, &mut intensity);
         let mut entity = commands.spawn((
             Name::new(format!("indoor_luminaire_{i}")),
+            IndoorSpotlight,
             SpotLight {
                 color: source_color(scene, c),
                 // Bevy divides spot intensity by 4π before applying a squared
@@ -395,7 +378,7 @@ pub fn spawn_lights(
                 range: 13.0,
                 // Match the finite highlight footprint to the emitting panel.
                 // This remains Bevy's finite-radius spot approximation.
-                radius: (fixtures::emitting_area_at(scene, p) / std::f32::consts::PI).sqrt() * 0.5,
+                radius: (light.area_m2 / std::f32::consts::PI).sqrt() * 0.5,
                 inner_angle: inner,
                 outer_angle: outer,
                 // Every emitting source must respect walls/decks. Truncating
@@ -407,14 +390,11 @@ pub fn spawn_lights(
                 shadow_normal_bias: SpotLight::DEFAULT_SHADOW_NORMAL_BIAS,
                 ..default()
             },
-            Transform::from_translation(fixtures::emitter(scene, p)).looking_to(
-                fixtures::direction(scene, p),
-                fixtures::rotation(scene, p) * Vec3::Z,
-            ),
+            Transform::from_translation(light.position).looking_to(light.direction, light.up),
             ChildOf(root),
         ));
-        if let Some(curve) = super::motion::LightSource::Ceiling(i).dimmer(scene) {
-            entity.insert(super::motion::DimmedLight::new(curve, intensity));
+        if let Some(dimmer) = dimmer {
+            entity.insert(dimmer);
         }
     }
     let direction = sun_direction(scene);
@@ -462,11 +442,13 @@ pub fn spawn_lights(
         let rest = Transform::from_translation(
             crate::scene::procedural_indoor::objects::standing_lamp::emitter(lamp),
         );
+        let mut intensity = power.lumens;
+        let dimmer = super::motion::LightSource::Object(lamp.id).bind_light(scene, &mut intensity);
         let mut entity = commands.spawn((
             Name::new(format!("indoor_floor_lamp_{}", lamp.id)),
             PointLight {
                 color: source_color(scene, power.color),
-                intensity: power.lumens,
+                intensity,
                 range: 5.0,
                 radius: 0.035,
                 shadow_maps_enabled: quality.shadows(),
@@ -477,10 +459,10 @@ pub fn spawn_lights(
             rest,
             ChildOf(root),
         ));
-        if let Some(curve) = super::motion::LightSource::Object(lamp.id).dimmer(scene) {
-            entity.insert(super::motion::DimmedLight::new(curve, power.lumens));
+        if let Some(dimmer) = dimmer {
+            entity.insert(dimmer);
         }
-        if let Some(motion) = super::motion::AnimatedLight::for_object(scene, lamp.id, rest) {
+        if let Some(motion) = super::motion::CarriedTransform::for_object(scene, lamp.id, rest) {
             entity.insert(motion);
         }
     }
@@ -490,13 +472,15 @@ pub fn spawn_lights(
             continue;
         }
         let rest = Transform::from_translation(beam.position).looking_to(beam.direction, Vec3::Z);
-        let intensity = spot_intensity_for_lumens(power.lumens, beam.inner, beam.outer);
+        let mut intensity = spot_intensity_for_lumens(power.lumens, beam.inner, beam.outer);
+        let dimmer = super::motion::LightSource::Object(lamp.id).bind_light(scene, &mut intensity);
         let mut entity = commands.spawn((
             Name::new(if lamp.kind == ObjectKind::ExtractionHood {
                 format!("indoor_extraction_hood_{}", lamp.id)
             } else {
                 format!("indoor_desk_lamp_{}", lamp.id)
             }),
+            IndoorSpotlight,
             SpotLight {
                 color: source_color(scene, power.color),
                 intensity,
@@ -519,10 +503,10 @@ pub fn spawn_lights(
             rest,
             ChildOf(root),
         ));
-        if let Some(curve) = super::motion::LightSource::Object(lamp.id).dimmer(scene) {
-            entity.insert(super::motion::DimmedLight::new(curve, intensity));
+        if let Some(dimmer) = dimmer {
+            entity.insert(dimmer);
         }
-        if let Some(motion) = super::motion::AnimatedLight::for_object(scene, lamp.id, rest) {
+        if let Some(motion) = super::motion::CarriedTransform::for_object(scene, lamp.id, rest) {
             entity.insert(motion);
         }
     }
@@ -535,6 +519,7 @@ pub fn spawn_lights(
         if let Some([inner, outer]) = light.cone {
             commands.spawn((
                 name,
+                IndoorSpotlight,
                 SpotLight {
                     color: light.color,
                     intensity,
@@ -691,11 +676,8 @@ pub(super) fn energized_fixture(scene: &IndoorManifest, count: usize) -> usize {
         .random_range(0..count.max(1))
 }
 
-pub(crate) fn fixture_lumens(scene: &IndoorManifest) -> f32 {
-    fixture_lumens_for_count(
-        scene,
-        primary_fixture_count(scene, &fixture_positions(scene)),
-    )
+pub(crate) fn fixture_lumens(scene: &IndoorManifest, positions: &[Vec3]) -> f32 {
+    fixture_lumens_for_count(scene, primary_fixture_count(scene, positions))
 }
 fn fixture_lumens_for_count(scene: &IndoorManifest, count: usize) -> f32 {
     // Lumen-method design estimate (not a simulated lux measurement): E =

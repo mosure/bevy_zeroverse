@@ -12,12 +12,27 @@ pub(super) fn band_center(cut: &GarmentCut, outfit: HumanOutfit, y: f32, side: f
     }
 }
 
+/// Upper edge of the placket and centre of its first button. The center of
+/// a deep open collar is bare skin above this edge.
+pub(super) fn placket_top(cut: &GarmentCut) -> (f32, f32) {
+    if cut.program.collar.is_some() {
+        let end = cut.neck - cut.program.neckline_depth - 0.002;
+        (end, end - 0.012)
+    } else {
+        (cut.neck - 0.040, cut.neck - 0.052)
+    }
+}
+
 pub(super) fn buttons<'a>(
     cut: &'a GarmentCut,
     outfit: HumanOutfit,
     f: &'a LayerFinishes,
 ) -> impl Iterator<Item = (Vec2, f32)> + 'a {
     let (min, count_range, low, high, radius) = match outfit {
+        HumanOutfit::Polo if cut.program.collar.is_some() => {
+            let (end, first) = placket_top(cut);
+            (2, 3, (cut.neck - 0.125).min(end - 0.068), first, 0.87)
+        }
         HumanOutfit::Polo => (2, 3, cut.neck - 0.125, cut.neck - 0.05, 0.87),
         HumanOutfit::Blazer => (
             1,
@@ -27,7 +42,7 @@ pub(super) fn buttons<'a>(
             1.45,
         ),
         HumanOutfit::Cardigan => (3, 4, cut.waist + 0.025, cut.neck - 0.072, 1.13),
-        HumanOutfit::Shirt => (5, 4, cut.waist + 0.022, cut.neck - 0.052, 0.90),
+        HumanOutfit::Shirt => (5, 4, cut.waist + 0.022, placket_top(cut).1, 0.90),
         _ => (0, 1, 0., 0., 0.),
     };
     let rows = min

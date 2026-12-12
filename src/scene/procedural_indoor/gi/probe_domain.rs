@@ -84,7 +84,11 @@ mod tests {
 
     #[test]
     fn exterior_rooftop_probes_cannot_light_the_cafe_ceiling() {
-        let manifest = IndoorManifest::generate(44218, IndoorLayout::Mixed, 0.65, 0).unwrap();
+        let mut manifest = IndoorManifest::generate(44218, IndoorLayout::Cafe, 0.65, 0).unwrap();
+        // Exercise rooftop air and the connected bay regardless of changes
+        // to the room mix or the sampled slope relative to the probe spacing.
+        manifest.envelope.as_mut().unwrap().ceiling_drop = Vec2::new(1., 0.);
+        manifest.adjoining = Some(AdjoiningSpace::default());
         let mut scene = super::super::tests::empty();
         let size = manifest.room_size;
         scene.bounds_min = Vec3::new(-size.x * 0.5 - 0.1, -0.1, -size.z * 0.5 - 0.1);
@@ -115,6 +119,7 @@ mod tests {
                 }
             }
         }
-        assert!(rooftop > 0 && adjoining > 0);
+        assert!(rooftop > 0, "fixture must contain probes above the roof");
+        assert!(adjoining > 0, "fixture must contain valid adjoining probes");
     }
 }

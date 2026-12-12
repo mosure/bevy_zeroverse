@@ -20,13 +20,24 @@ pub fn parameters(o: &IndoorObject) -> FixtureProgram {
     let mut rng = stream(o.seed, 3070);
     let mut fit = stream(o.seed, 7490);
     let mut section = stream(o.seed, 0x504c415445534543);
-    let case_fraction = Vec2::new(
+    let legacy_fraction = Vec2::new(
         section.random_range(0.80..1.),
         section.random_range(0.72..1.),
     );
+    let slots = plate::slots(o.variant);
+    let case_fraction = if slots.is_some() {
+        Vec2::ONE
+    } else {
+        legacy_fraction
+    };
     let capacity = (o.size.x * case_fraction.x / 0.075).round().clamp(1., 3.) as usize;
     let mut program = FixtureProgram {
-        gangs: if capacity > 1 && fit.random_bool(0.35) {
+        gangs: if let Some(count) = slots {
+            count
+                - usize::from(
+                    o.kind == ObjectKind::WallOutlet && count > 1 && fit.random_bool(0.10),
+                )
+        } else if capacity > 1 && fit.random_bool(0.35) {
             capacity - 1
         } else {
             capacity

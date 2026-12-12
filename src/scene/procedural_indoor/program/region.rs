@@ -1,9 +1,26 @@
-//! Borrowed primary reconstruction domain. Cache it once for pixel/point queries;
+//! Borrowed indoor reconstruction domain. Cache it once for pixel/point queries;
 //! it shares the accepted envelope and support/roof functions with construction.
 use super::super::{envelope::polygon, layout::IndoorManifest};
 use bevy::prelude::*;
 
-pub struct PrimaryRegion<'a> {
+/// Spatial target used for the scene AABB, normalized positions and sparse voxels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconstructionScope {
+    #[default]
+    PrimaryRoom,
+    MainEnvelope,
+}
+
+impl ReconstructionScope {
+    pub(crate) fn is_primary(&self) -> bool {
+        *self == Self::PrimaryRoom
+    }
+}
+
+pub type PrimaryRegion<'a> = RoomRegion<'a>;
+
+pub struct RoomRegion<'a> {
     scene: &'a IndoorManifest,
     pub min: Vec2,
     pub max: Vec2,
@@ -51,7 +68,7 @@ impl IndoorManifest {
         use super::super::layout::{IndoorLayout, ObjectKind};
         // A hallway is the requested capture subject even when a neighboring
         // office has more furniture or a larger clipped floor area.
-        if self.layout == IndoorLayout::Hallway {
+        if self.layout == IndoorLayout::Hallway || program.has_public_side_room() {
             return;
         }
         let office = matches!(
@@ -80,6 +97,12 @@ impl IndoorManifest {
                         // A suite can have a larger utility bay with bins, plants
                         // and cabinets. A work, meeting or lounge area makes a
                         // better reconstruction domain, even with few seats.
+                        office_activity |= self.layout == IndoorLayout::Reception
+                            && object.kind == ObjectKind::ReceptionDesk;
+                        office_activity |= self.layout == IndoorLayout::Workshop
+                            && object.kind == ObjectKind::Workbench;
+                        office_activity |= self.layout == IndoorLayout::Studio
+                            && object.kind == ObjectKind::ArtistEasel;
                         office_activity |= office
                             && matches!(
                                 object.kind,
@@ -102,6 +125,24 @@ impl IndoorManifest {
         self.program.as_mut().unwrap().primary_zone = selected;
     }
 
+    /// The main envelope includes the interior program zones and retains the
+    /// same footprint, stepped floors and roof. Camera placement is independent.
+    pub fn reconstruction_region(&self) -> RoomRegion<'_> {
+        match self.camera_settings.reconstruction_scope {
+            ReconstructionScope::PrimaryRoom => self.primary_region(),
+            ReconstructionScope::MainEnvelope => self.main_envelope_region(),
+        }
+    }
+
+    pub(crate) fn main_envelope_region(&self) -> RoomRegion<'_> {
+        let half = self.room_size.xz() * 0.5;
+        RoomRegion {
+            scene: self,
+            min: -half,
+            max: half,
+        }
+    }
+
     pub fn primary_region(&self) -> PrimaryRegion<'_> {
         let (min, max) = self.primary_room_bounds();
         PrimaryRegion {
@@ -116,7 +157,7 @@ impl IndoorManifest {
 /// outside a concave outline, including disconnected intersections. Unlike
 /// clipping a convex hull, this cannot fill a notch. Fixed scratch storage keeps
 /// primary-domain queries allocation-free in camera clearance hot loops.
-fn clipped_area(outline: &[Vec2], lo: Vec2, hi: Vec2) -> f64 {
+pub(super) fn clipped_area(outline: &[Vec2], lo: Vec2, hi: Vec2) -> f64 {
     let Some(origin) = outline.first() else {
         return 0.;
     };
@@ -152,7 +193,7 @@ fn clipped_area(outline: &[Vec2], lo: Vec2, hi: Vec2) -> f64 {
     }
     area.abs()
 }
-impl PrimaryRegion<'_> {
+impl RoomRegion<'_> {
     /// Ray/surface intersections can land just outside a boundary through f32
     /// roundoff. This is for surface ownership only, never body/path clearance.
     pub(crate) fn contains_projection_with_tolerance(&self, p: Vec2, tolerance: f32) -> bool {

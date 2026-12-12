@@ -224,11 +224,25 @@ pub(in super::super) fn shell(a: &mut Assembly, scene: &IndoorManifest) {
 
 pub(super) fn glazing(a: &mut Assembly, scene: &IndoorManifest, f: &Facade) {
     let tf = f.side.transform(scene.room_size);
-    glazing_at(a, tf, f);
+    glazing_at_version(a, tf, f, scene.generator_version);
 }
 
 /// Append the production frame, pane and covering assemblies in wall-local coordinates.
 pub fn glazing_at(a: &mut Assembly, tf: Transform, f: &Facade) {
+    glazing_at_version(
+        a,
+        tf,
+        f,
+        crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+    );
+}
+
+pub(crate) fn glazing_at_version(a: &mut Assembly, tf: Transform, f: &Facade, version: u32) {
+    let operate = version >= super::pane::OPERATING_VERSION
+        && a.motion_policy
+            .as_ref()
+            .is_some_and(|p| p.window_sash_fraction > 0.)
+        && f.allows_open_sash();
     let fw = f.frame_width;
     let bar = fw * f.joinery.as_ref().map_or(0.66, |j| j.mullion_fraction);
     let bar_depth = f.frame_depth
@@ -322,8 +336,17 @@ pub fn glazing_at(a: &mut Assembly, tf: Transform, f: &Facade) {
                 );
             }
         }
-        for pane in f.installations_at(o, &columns, &levels) {
-            super::pane::build(a, tf, f, o, pane);
+        for (index, pane) in f
+            .installations_at(o, &columns, &levels)
+            .into_iter()
+            .enumerate()
+        {
+            let motion = if operate {
+                super::pane::SashOperation::sample(a, tf, f, o, pane, index)
+            } else {
+                None
+            };
+            super::pane::build(a, tf, f, o, pane, motion);
         }
 
         if o.min.y > 0.25 && f.sill_projection > 0. {

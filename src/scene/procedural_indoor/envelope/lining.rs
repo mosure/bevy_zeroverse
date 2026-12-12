@@ -7,6 +7,8 @@ use crate::scene::procedural_indoor::{
 };
 use rand::Rng;
 
+const HEADER_BOND_VERSION: u32 = 447;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LiningStock {
     Veneer,
@@ -40,11 +42,25 @@ pub struct WallCourses {
     /// Displacement in module widths. Panels alternate; masonry can also
     /// advance by a signed third on each successive course.
     pub bond_offset: f32,
+    /// An explicit face bond for modular fired brick. Other stock uses the
+    /// stored displacement and a single face width throughout each course.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_bond: Option<HeaderBond>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeaderBond {
+    /// Alternate courses of stretchers and headers.
+    English,
+    /// Alternate stretchers and headers within each course.
+    Flemish,
 }
 
 impl WallCourses {
     pub(crate) fn phase_count(self, stock: LiningStock) -> usize {
-        if self.bond_offset == 0. {
+        if self.header_bond.is_some() {
+            2
+        } else if self.bond_offset == 0. {
             1
         } else if stock.is_masonry() && self.bond_offset.abs() < 0.5 {
             3
@@ -59,7 +75,7 @@ pub struct WallLining {
     pub stock: LiningStock,
     pub height_m: f32,
     pub module_width_m: f32,
-    /// Fraction of a stock module at the wall origin.
+    /// Fraction of the horizontal bond repeat at the wall origin.
     pub phase: f32,
     pub joint_width_m: f32,
     pub joint_depth_m: f32,
@@ -69,6 +85,17 @@ pub struct WallLining {
 }
 
 impl WallLining {
+    pub(crate) fn horizontal_repeat_m(&self) -> f32 {
+        if self
+            .courses
+            .is_some_and(|c| c.header_bond == Some(HeaderBond::Flemish))
+        {
+            1.5 * self.module_width_m
+        } else {
+            self.module_width_m
+        }
+    }
+
     pub(crate) fn joint_bottom_fraction(&self) -> f32 {
         match self.stock {
             // Wrapped edges turn through the relief. A wide open joint exposes
@@ -102,7 +129,9 @@ impl WallLining {
             && self.courses.is_none_or(|c| {
                 dimensions.1.contains(&c.height_m)
                     && (0.0..1.0).contains(&c.phase)
-                    && if masonry {
+                    && if c.header_bond.is_some() {
+                        self.stock == LiningStock::FiredBrick && c.bond_offset == 0.
+                    } else if masonry {
                         [0., 0.5, 1. / 3., -1. / 3.].contains(&c.bond_offset)
                     } else {
                         (0.0..=0.5).contains(&c.bond_offset)
@@ -132,6 +161,7 @@ fn sample_modules(lining: &mut WallLining, seed: u64) {
     };
     lining.module_width_m = r.random_range(width);
     lining.courses = Some(WallCourses {
+        header_bond: None,
         height_m: r.random_range(height),
         phase: r.random(),
         bond_offset: if r.random_bool(stagger) {
@@ -162,7 +192,8 @@ fn sample_masonry(scene: &IndoorManifest) -> Option<WallLining> {
         return None;
     }
     let fired = r.random_bool(clay);
-    let (height, width) = if fired && r.random_bool(0.24) {
+    let long_format = fired && r.random_bool(0.24);
+    let (height, width) = if long_format {
         (r.random_range(0.062..0.087), r.random_range(0.30..0.453))
     } else if fired {
         let h = r.random_range(0.067_f32..0.109);
@@ -171,6 +202,8 @@ fn sample_masonry(scene: &IndoorManifest) -> Option<WallLining> {
         let h = r.random_range(0.151_f32..0.244);
         (h, (h * r.random_range(1.68..2.30)).clamp(0.295, 0.515))
     };
+    // This stream also supplies the mortar dimensions and finish lot. Keep
+    // their joint distribution when selecting a face bond on its own stream.
     let offset = if r.random_bool(if fired { 0.10 } else { 0.27 }) {
         0.
     } else if r.random_bool(if fired { 0.41 } else { 0.16 }) {
@@ -183,6 +216,15 @@ fn sample_masonry(scene: &IndoorManifest) -> Option<WallLining> {
         0.5
     };
     let joint = r.random_range(0.008_f32..0.016);
+    let header_bond = if fired && !long_format && scene.generator_version >= HEADER_BOND_VERSION {
+        match stream(scene.seed, u64::from_le_bytes(*b"FaceBond")).random_range(0..100) {
+            0..25 => Some(HeaderBond::English),
+            25..54 => Some(HeaderBond::Flemish),
+            _ => None,
+        }
+    } else {
+        None
+    };
     Some(WallLining {
         stock: if fired {
             LiningStock::FiredBrick
@@ -202,7 +244,8 @@ fn sample_masonry(scene: &IndoorManifest) -> Option<WallLining> {
         courses: Some(WallCourses {
             height_m: height,
             phase: r.random(),
-            bond_offset: offset,
+            bond_offset: if header_bond.is_some() { 0. } else { offset },
+            header_bond,
         }),
     })
 }
@@ -264,12 +307,10 @@ pub(super) fn install(e: &mut EnvelopeProgram, scene: &IndoorManifest) {
             series.height_m
         };
         let area = span * height;
-        let covered = wall.facade.as_ref().map_or(0., |f| {
-            f.openings
-                .iter()
-                .map(|o| (o.max.x - o.min.x) * (o.max.y.min(height) - o.min.y.max(0.)).max(0.))
-                .sum::<f32>()
-        });
+        let covered = wall
+            .aperture_bounds()
+            .map(|(lo, hi)| (hi.x - lo.x) * (hi.y.min(height) - lo.y.max(0.)).max(0.))
+            .sum::<f32>();
         let solid = area - covered;
         if span > 2. && solid > area * 0.38 && solid > 2.2 {
             candidates.push((index, solid.sqrt() * r.random_range(0.22_f32..1.)));
@@ -298,7 +339,7 @@ pub(super) fn install(e: &mut EnvelopeProgram, scene: &IndoorManifest) {
             let length = |i: usize| e.footprint[i].distance(e.footprint[(i + 1) % n]);
             let signed_distance =
                 (length(anchor) + length(second)) * if second == next { -0.5 } else { 0.5 };
-            return_origin = Some(signed_distance / series.module_width_m);
+            return_origin = Some(signed_distance / series.horizontal_repeat_m());
         }
     }
     let first_phase: f32 = r.random();
@@ -387,6 +428,7 @@ mod tests {
         let mut scene =
             IndoorManifest::generate_with_humans(13, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
         let mut counts = [[0_u32; 4]; 2];
+        let mut header_counts = [0_u32; 2];
         let mut tall = [false; 2];
         for seed in 0..2048 {
             scene.seed = seed;
@@ -399,18 +441,55 @@ mod tests {
             let stock = usize::from(wall.stock == LiningStock::FiredBrick);
             let courses = wall.courses.unwrap();
             let phases = courses.phase_count(wall.stock);
-            counts[stock][if courses.bond_offset < 0. {
-                3
+            if let Some(bond) = courses.header_bond {
+                assert_eq!(wall.stock, LiningStock::FiredBrick);
+                assert_eq!(phases, 2);
+                assert_eq!(courses.bond_offset, 0.);
+                header_counts[usize::from(bond == HeaderBond::Flemish)] += 1;
             } else {
-                phases - 1
-            }] += 1;
+                counts[stock][if courses.bond_offset < 0. {
+                    3
+                } else {
+                    phases - 1
+                }] += 1;
+            }
             tall[usize::from(wall.height_m > 1.73)] = true;
             let json = serde_json::to_vec(&wall).unwrap();
             assert_eq!(serde_json::from_slice::<WallLining>(&json).unwrap(), wall);
+            assert_eq!(
+                String::from_utf8(json).unwrap().contains("header_bond"),
+                courses.header_bond.is_some()
+            );
+            if courses.header_bond.is_some() {
+                let current_version = scene.generator_version;
+                scene.generator_version = HEADER_BOND_VERSION - 1;
+                let legacy = sample_masonry(&scene).unwrap();
+                scene.generator_version = current_version;
+                assert_eq!(
+                    legacy,
+                    WallLining {
+                        courses: Some(WallCourses {
+                            header_bond: None,
+                            bond_offset: legacy.courses.unwrap().bond_offset,
+                            ..courses
+                        }),
+                        ..wall
+                    }
+                );
+                let mut bad = wall;
+                bad.stock = LiningStock::ConcreteBlock;
+                bad.module_width_m = 0.4;
+                bad.courses.as_mut().unwrap().height_m = 0.18;
+                assert!(!bad.valid());
+                bad = wall;
+                bad.courses.as_mut().unwrap().bond_offset = 0.5;
+                assert!(!bad.valid());
+            }
             wall.courses = None;
             assert!(!wall.valid());
         }
         assert!(counts.iter().flatten().all(|&n| n >= 5), "{counts:?}");
+        assert!(header_counts.iter().all(|&n| n >= 40), "{header_counts:?}");
         assert_eq!(tall, [true; 2]);
     }
 
@@ -428,6 +507,7 @@ mod tests {
         e.walls = (0..4)
             .map(|edge| EnvelopeWall {
                 edge,
+                open_frontage: None,
                 facade: None,
                 lining: None,
             })
@@ -435,8 +515,8 @@ mod tests {
         e.ceiling_drop = Vec2::ZERO;
         e.soffits.clear();
         let n = e.footprint.len();
-        let mut turns = 0;
-        for seed in 0..400 {
+        let mut turns = [0; 3];
+        for seed in 0..1200 {
             s.seed = seed;
             e.walls.iter_mut().for_each(|w| w.lining = None);
             install(&mut e, &s);
@@ -452,13 +532,22 @@ mod tests {
                 assert_eq!(first.courses, second.courses);
                 assert_eq!(first.finish_slot, second.finish_slot);
                 let length = |i: usize| e.footprint[i].distance(e.footprint[(i + 1) % n]);
-                let delta = (length(w.edge) + length(j)) * 0.5 / first.module_width_m
+                let repeat = if first.courses.unwrap().header_bond == Some(HeaderBond::Flemish) {
+                    1.5
+                } else {
+                    1.
+                };
+                let delta = (length(w.edge) + length(j)) * 0.5 / (first.module_width_m * repeat)
                     + second.phase
                     - first.phase;
                 assert!((delta - delta.round()).abs() < 1e-4);
-                turns += 1;
+                turns[match first.courses.unwrap().header_bond {
+                    None => 0,
+                    Some(HeaderBond::English) => 1,
+                    Some(HeaderBond::Flemish) => 2,
+                }] += 1;
             }
         }
-        assert!(turns >= 8, "{turns}");
+        assert!(turns.iter().all(|&n| n >= 3), "{turns:?}");
     }
 }

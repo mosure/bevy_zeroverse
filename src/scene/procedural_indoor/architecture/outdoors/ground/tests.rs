@@ -110,6 +110,7 @@ fn clipped_courses_keep_metric_winding_materials_and_joint_support() {
 #[test]
 fn every_rotated_courtyard_root_terminates_in_soil_and_bench_feet_on_paving() {
     let scene = scene(58106);
+    let mut tested_benches = 0;
     for seed in 0..48 {
         let p = Parcel {
             center: Vec2::new(8.3, -4.6),
@@ -118,38 +119,80 @@ fn every_rotated_courtyard_root_terminates_in_soil_and_bench_feet_on_paving() {
             kind: 2,
             seed,
         };
+        let p = seating::patio_frame(&p, scene.generator_version);
         let frame = Frame::new(p.center, p.yaw);
         let mut plants = garden_plants(&scene, &p);
-        let bed = Bed::fit(&p, frame, &plants).unwrap();
+        let bed = Bed::fit(&p, frame, &plants, scene.generator_version).unwrap();
         let mut a = Assembly::default();
-        patio(&mut a, &p, &mut plants);
-        garden(&mut a, &p, &plants, scene.generator_version);
+        let opening = patio(&mut a, &p, &mut plants, scene.generator_version);
         check(&a);
-        let bark = &a.parts[&(Surface::Bark, "plant".into())];
-        let roots: Vec<_> = bark
-            .positions
-            .iter()
-            .map(|v| Vec3::from_array(*v))
-            .filter(|p| (p.y - bed.elevation).abs() < 1e-5)
-            .collect();
-        assert!(roots.len() >= plants.len());
-        for root in roots {
-            let (y, s) = hits(&a, root.xz())[0];
-            assert_eq!(s, Surface::Soil, "seed {seed}");
-            assert!((root.y - y).abs() < 1e-5);
-        }
-        for plant in plants {
+        for plant in &plants {
+            let mut crown = Assembly::default();
+            garden(
+                &mut crown,
+                &p,
+                std::slice::from_ref(plant),
+                scene.generator_version,
+                None,
+            );
+            assert!(check(&crown) > 0);
+            assert!(crown.parts.keys().all(|(_, label)| label == "plant"));
             assert_eq!(hits(&a, plant.position.xz())[0].1, Surface::Soil);
+            // A tilted stem can cross grade between vertices. Test the actual
+            // triangle section against the rendered soil, including green stems.
+            let mut found = false;
+            let soil = bevy::math::Rect::from_corners(bed.soil.lo, bed.soil.hi);
+            for g in crown.parts.values() {
+                for tri in g.indices.as_chunks::<3>().0 {
+                    let v = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
+                    for (from, to) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
+                        let root = if (from.y - bed.elevation).abs() < 1e-5 {
+                            from.xz()
+                        } else if (from.y < bed.elevation) != (to.y < bed.elevation) {
+                            from.lerp(to, (bed.elevation - from.y) / (to.y - from.y))
+                                .xz()
+                        } else {
+                            continue;
+                        };
+                        assert!(
+                            soil.contains(frame.local(root)),
+                            "seed {seed}, species {}",
+                            plant.variant
+                        );
+                        if !found {
+                            let (height, surface) = hits(&a, root)[0];
+                            assert_eq!(surface, Surface::Soil);
+                            assert!((height - bed.elevation).abs() < 1e-5);
+                            found = true;
+                        }
+                    }
+                }
+            }
+            assert!(found, "ungrounded species {} in {seed}", plant.variant);
         }
-        assert!(bed.outer.hi.y < p.size.y * 0.32 - 0.095);
-        let rotation = Quat::from_rotation_y(p.yaw);
-        for x in [-0.30, 0., 0.30] {
-            let foot = p.center + (rotation * Vec3::new(x * p.size.x, 0., 0.32 * p.size.y)).xz();
-            let (height, s) = hits(&a, foot)[0];
-            assert!(matches!(s, Surface::Concrete | Surface::Terracotta));
-            assert!((PATIO - 0.015..=PATIO + 1e-5).contains(&height));
+        assert_eq!(opening, Some(bed.bounds()));
+        for seat in seating::plan(&p, opening, &plants).into_iter().flatten() {
+            let mut built = Assembly::default();
+            seat.build(&mut built, scene.generator_version);
+            let mut feet: Vec<_> = built
+                .parts
+                .values()
+                .flat_map(|g| &g.positions)
+                .filter(|v| (v[1] - PATIO).abs() < 1e-5)
+                .map(|v| Vec2::new(v[0], v[2]))
+                .collect();
+            feet.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+            feet.dedup();
+            assert!(feet.len() >= 4);
+            for foot in feet {
+                let (height, s) = hits(&a, foot)[0];
+                assert!(matches!(s, Surface::Concrete | Surface::Terracotta));
+                assert!((PATIO - 0.015..=PATIO + 1e-5).contains(&height));
+            }
+            tested_benches += 1;
         }
     }
+    assert!(tested_benches > 12, "{tested_benches} supported benches");
 }
 
 #[test]
@@ -182,4 +225,80 @@ fn forecourts_follow_openings_and_leave_prior_manifests_untouched() {
         covered > 80 && (6..46).contains(&without),
         "{covered} rooms with paving, {without} open grounds"
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod optical;
+
+#[test]
+fn planted_soft_edges_stay_in_the_parcel_and_support_all_roots() {
+    let scene = scene(491);
+    let mut profiles = std::collections::BTreeSet::new();
+    let mut roots = 0;
+    for seed in 0..128 {
+        let p = Parcel {
+            center: Vec2::new(-8.2, 5.),
+            size: Vec2::new(2.8 + seed as f32 * 0.035, 3.5),
+            yaw: seed as f32 * 0.11,
+            kind: 1,
+            seed,
+        };
+        let plants = garden_plants(&scene, &p);
+        let mut a = Assembly::default();
+        planting_bed::build(&mut a, &p, &plants);
+        let triangles = check(&a);
+        profiles.insert(triangles);
+        let frame = Frame::new(p.center, p.yaw);
+        for g in a.parts.values() {
+            for v in &g.positions {
+                let pt = Vec3::from_array(*v);
+                assert!((frame.local(pt.xz()).abs() - p.size * 0.5).max_element() < 1e-4);
+                assert!(pt.y >= GRADE - 0.012 && pt.y <= PATIO + 1e-5);
+            }
+        }
+        for plant in plants {
+            for delta in [
+                Vec2::ZERO,
+                Vec2::X * 0.04,
+                Vec2::Y * 0.04,
+                -Vec2::X * 0.04,
+                -Vec2::Y * 0.04,
+            ] {
+                let h = hits(&a, plant.position.xz() + delta);
+                assert!(
+                    h.first().is_some_and(
+                        |(y, s)| *s == Surface::Soil && (y - plant.position.y).abs() < 1e-4
+                    ),
+                    "seed {seed}, {h:?}"
+                );
+            }
+            roots += 1;
+        }
+    }
+    assert_eq!(profiles.len(), 2);
+    assert!(roots > 150);
+}
+
+#[test]
+fn site_grade_has_a_continuous_metric_chart_and_distinct_legacy_finish() {
+    let mut scene = scene(618);
+    let district = District::sample(scene.seed);
+    let cover = Cover::site(scene.seed, district.building_fraction);
+    let key = (cover.surface(), cover.label("floor"));
+    let mut a = Assembly::default();
+    grade(&mut a, &scene, &[], &district);
+    let g = &a.parts[&key];
+    let mut caps = 0;
+    for ((p, n), uv) in g.positions.iter().zip(&g.normals).zip(&g.uvs) {
+        if n[1] > 0.99 {
+            assert_eq!(*uv, [p[0], -p[2]]);
+            caps += 1;
+        }
+    }
+    assert!(caps >= 16);
+    scene.generator_version = VERSION - 1;
+    let mut legacy = Assembly::default();
+    grade(&mut legacy, &scene, &[], &district);
+    assert!(!legacy.parts.contains_key(&key));
+    assert_eq!(check(&legacy), check(&a));
 }

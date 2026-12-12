@@ -1,0 +1,130 @@
+//! Digit chains on the fitted Anny hand. All rotations act about the mapped
+//! parent knuckle. The palm plane is measured on each hand independently.
+use super::super::{rig, IndoorHuman};
+use bevy::prelude::*;
+
+pub(super) struct HandBones {
+    wrist: usize,
+    digits: [[usize; 3]; 5],
+}
+
+impl HandBones {
+    pub(super) fn new(index: impl Fn(&str) -> usize, side: &str) -> Self {
+        Self {
+            wrist: index(&format!("wrist.{side}")),
+            digits: std::array::from_fn(|f| {
+                std::array::from_fn(|j| index(&format!("finger{}-{}.{side}", f + 1, j + 1)))
+            }),
+        }
+    }
+
+    pub(super) fn fit_gesture(
+        &self,
+        side: usize,
+        heads: &[Vec3],
+        pose: &[Mat4],
+        floor: f32,
+    ) -> super::super::activity::digits::FittedHand {
+        let wrist = pose[self.wrist];
+        let forward = heads[self.digits[2][0]] - heads[self.wrist];
+        let across = heads[self.digits[4][0]] - heads[self.digits[1][0]];
+        let dorsal = forward.cross(across) * if side == 0 { 1. } else { -1. };
+        let axis = |v| wrist.transform_vector3(v).normalize_or_zero();
+        let points = self
+            .digits
+            .map(|digit| digit.map(|i| pose[i].transform_point3(heads[i]) - floor * Vec3::Y));
+        let neutral = self
+            .digits
+            .map(|digit| axis(heads[digit[1]] - heads[digit[0]]));
+        super::super::activity::digits::FittedHand::new(points, neutral, axis(dorsal), axis(across))
+    }
+
+    pub(super) fn pose(
+        &self,
+        arm: usize,
+        h: &IndoorHuman,
+        joints: &[Vec3],
+        heads: &[Vec3],
+        parents: &[i64],
+        transforms: &mut [Mat4],
+    ) {
+        let wrist = transforms[self.wrist];
+        let supported = h.worktop_contact.as_ref().is_some_and(|c| c.palms[arm]);
+        let forward = heads[self.digits[2][0]] - heads[self.wrist];
+        let across = heads[self.digits[4][0]] - heads[self.digits[1][0]];
+        let dorsal =
+            (forward.cross(across) * if arm == 0 { 1. } else { -1. }).normalize_or(Vec3::Y);
+        let posture = h.pose_program.as_ref().and_then(|p| {
+            p.free_hands
+                .filter(|_| p.exercise.is_none())
+                .map(|v| v[arm])
+        });
+        let fwd = forward.normalize_or(Vec3::NEG_Z);
+        let ulnar = across.reject_from_normalized(fwd).normalize_or(Vec3::X);
+        let palm_axis = joints[8 + arm * 4] - joints[7 + arm * 4];
+        for (f, digit) in self.digits.iter().enumerate() {
+            for (j, &i) in digit.iter().enumerate() {
+                let parent = transforms[parents[i] as usize];
+                let a = heads[i];
+                let direction = if j < 2 {
+                    heads[digit[j + 1]] - a
+                } else {
+                    a - heads[digit[1]]
+                };
+                if supported {
+                    let end = a + direction * if j == 2 { 0.65 } else { 1. };
+                    transforms[i] =
+                        rig::supported_finger(wrist, a, end, parent.transform_point3(a));
+                    continue;
+                }
+                let Some(p) = &h.pose_program else { continue };
+                if f == 0 {
+                    if let Some(hand) = posture {
+                        // Aim the thumb pad below the proximal index. The goal is
+                        // expressed on this shaped palm, beyond the thumb's reach.
+                        let knuckle = heads[self.digits[1][0]].lerp(heads[self.digits[1][1]], 0.84);
+                        let pad_goal = knuckle + forward.length() * (0.075 * ulnar - 0.27 * dorsal);
+                        let target = wrist.transform_point3(pad_goal) - parent.transform_point3(a);
+                        let weight = [0.79, 0.64, 0.42][j];
+                        transforms[i] = rig::point_finger(
+                            parent,
+                            a,
+                            direction,
+                            target,
+                            hand.opposition * weight,
+                        );
+                    }
+                    continue;
+                }
+                let mut basis = parent;
+                if let Some(hand) = posture.filter(|_| j == 0) {
+                    let angle = hand.spread_rad * [-0.82, -0.10, 0.37, 1.][f - 1];
+                    let from = parent
+                        .transform_vector3(direction)
+                        .normalize_or(Vec3::NEG_Z);
+                    let side = wrist
+                        .transform_vector3(ulnar)
+                        .reject_from_normalized(from)
+                        .normalize_or_zero();
+                    let (s, c) = angle.sin_cos();
+                    basis = rig::point_finger(parent, a, direction, c * from + s * side, 1.);
+                }
+                let extension = if f == 1 { p.index_extension[arm] } else { 0. };
+                if posture.is_some() || extension == 0. {
+                    basis = rig::curl_finger(
+                        basis,
+                        a,
+                        direction,
+                        dorsal,
+                        p.digit_flexion(arm, f + 1, j + 1),
+                    );
+                }
+                transforms[i] = if extension > 0. {
+                    rig::point_finger(basis, a, direction, palm_axis, extension)
+                } else {
+                    basis
+                };
+            }
+        }
+    }
+}

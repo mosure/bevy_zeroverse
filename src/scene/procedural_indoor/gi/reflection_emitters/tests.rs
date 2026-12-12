@@ -1,6 +1,6 @@
 use super::*;
 use crate::scene::procedural_indoor::photometry::source_color;
-use architecture::fixtures::{parameters, FixtureShape};
+use architecture::fixtures::{parameters_at, FixtureShape};
 
 fn scene(shape: FixtureShape) -> IndoorManifest {
     let mut scene = IndoorManifest::generate_with_humans(
@@ -15,7 +15,8 @@ fn scene(shape: FixtureShape) -> IndoorManifest {
     scene.seed = (0..256)
         .find(|&seed| {
             scene.seed = seed;
-            parameters(&scene).shape == shape
+            let first = architecture::fixture_positions(&scene)[0];
+            parameters_at(&scene, first).shape == shape
         })
         .unwrap();
     scene
@@ -181,10 +182,10 @@ fn linear_reflections_resolve_each_emitting_strip_and_each_gap() {
     let mut saw_gap = false;
     for seed in 0..128 {
         room.seed = seed;
-        if parameters(&room).shape != FixtureShape::Tube {
+        let p = architecture::fixture_positions(&room)[0];
+        if parameters_at(&room, p).shape != FixtureShape::Tube {
             continue;
         }
-        let p = architecture::fixture_positions(&room)[0];
         let f = architecture::fixtures::linear_at(&room, p).unwrap();
         let s = architecture::fixtures::size(&room, p);
         let rotation = architecture::fixtures::rotation(&room, p);

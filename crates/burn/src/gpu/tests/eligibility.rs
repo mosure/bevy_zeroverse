@@ -6,6 +6,40 @@ use bevy_zeroverse_capture::{calibration::FisheyeFit, request::RgbArtifactReceip
 #[test]
 #[ignore = "requires a Vulkan adapter; runs on software Vulkan as well as hardware"]
 fn mixed_roles_match_both_rgb_references() -> Result<()> {
+    mixed_roles(
+        r#"{"sensor":{"probability":1,"noise":1}}"#,
+        64,
+        1..=7,
+        8..=8,
+    )
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter; checks isolated finite-aperture optics on real color and annotations"]
+fn depth_of_field_alone_matches_both_rgb_references() -> Result<()> {
+    mixed_roles(
+        r#"{"sensor":{"probability":1,"blur":0,"smudge":0,"flare":0,"noise":0,"depth_of_field":{"probability":1,"f_number":[1,1],"focus_distance_m":[0.3,0.3],"sensor_short_edge_mm":[36,36]}}}"#,
+        128,
+        8..=8,
+        8..=8,
+    )
+}
+#[test]
+#[ignore = "requires a Vulkan adapter; tests sparse independent artifact selection"]
+fn sampler_probabilities_keep_unselected_rgb_clean() -> Result<()> {
+    mixed_roles(
+        r#"{"sensor":{"probability":1,"blur":0,"smudge":0,"flare":0,"noise":1,"sampling":{"noise":{"probability":0.55,"strength":{"bias":0.5,"spread":0}}},"depth_of_field":{"focus_curve":{"bias":-0.7,"spread":0.4}}}}"#,
+        64,
+        1..=7,
+        1..=7,
+    )
+}
+fn mixed_roles(
+    appearance: &str,
+    side: u32,
+    focused_count: std::ops::RangeInclusive<usize>,
+    active_count: std::ops::RangeInclusive<usize>,
+) -> Result<()> {
     const SEED: u64 = 70;
     const CAMERAS: usize = 8;
     const STEPS: usize = 3;
@@ -20,10 +54,10 @@ fn mixed_roles_match_both_rgb_references() -> Result<()> {
             r#"{"lenses":{"probability":0.6,"circular_probability":1,"elliptical_probability":0}}"#
                 .into(),
         ),
-        indoor_appearance: Some(r#"{"sensor":{"probability":1,"noise":1}}"#.into()),
+        indoor_appearance: Some(appearance.into()),
         num_cameras: CAMERAS,
-        width: 64.,
-        height: 64.,
+        width: side as f32,
+        height: side as f32,
         playback_steps: STEPS as u32,
         playback_step: 0.25,
         ssaa_factor: 2,
@@ -50,6 +84,7 @@ fn mixed_roles_match_both_rgb_references() -> Result<()> {
         .map(|(sequence, rows)| CaptureRequest {
             sequence,
             seed: SEED,
+            camera_extents: None,
             rgb_artifact_eligible_cameras_by_timestep: Some(rows),
         })
         .collect();
@@ -77,14 +112,49 @@ fn mixed_roles_match_both_rgb_references() -> Result<()> {
             receipt.eligible_cameras_by_timestep,
             req.rgb_artifact_eligible_cameras_by_timestep.unwrap()
         );
-        assert_eq!(
-            receipt.applied_cameras_by_timestep,
-            receipt.eligible_cameras_by_timestep
+        let optics = &metadata["camera_sensor"];
+        let resolved = optics["resolved_depth_of_field_by_camera"]
+            .as_array()
+            .unwrap();
+        let scene = sample.metadata.indoor.as_ref().unwrap();
+        let policy = scene.appearance.as_ref().unwrap().sensor;
+        assert_eq!(resolved.len(), CAMERAS);
+        let mut focused = Vec::new();
+        let mut active = Vec::new();
+        for (i, (camera, calibrated)) in scene.cameras.iter().zip(resolved).enumerate() {
+            let profile = policy.profile_for_camera(SEED, i, camera);
+            assert_eq!(optics["cameras"][i], serde_json::to_value(profile)?);
+            let Some(profile) = profile else {
+                assert!(calibrated.is_null());
+                continue;
+            };
+            active.push(i);
+            if let Some(lens) = profile.depth_of_field {
+                let k = sample.metadata.views[i].calibration.as_ref().unwrap();
+                assert_eq!(calibrated, &serde_json::to_value(lens.resolve(k))?);
+                assert_eq!(profile.blur_axes_px512, [0.; 2]);
+                focused.push(i);
+            } else {
+                assert!(calibrated.is_null());
+            }
+        }
+        assert!(
+            active_count.contains(&active.len()),
+            "active cameras: {active:?}"
         );
-        assert_eq!(
-            receipt.optics_applied_cameras_by_timestep,
-            receipt.eligible_cameras_by_timestep
+        let mut expected = receipt.eligible_cameras_by_timestep.clone();
+        for row in &mut expected {
+            row.retain(|i| active.contains(i));
+        }
+        assert_eq!(receipt.applied_cameras_by_timestep, expected);
+        assert_eq!(receipt.optics_applied_cameras_by_timestep, expected);
+        assert!(
+            focused_count.contains(&focused.len()),
+            "depth-of-field cameras: {focused:?}"
         );
+        if results.is_empty() {
+            println!("Seed {SEED}, {CAMERAS} cameras: depth-of-field cameras {focused:?}");
+        }
         let transport = &metadata["gpu_tensor_contract"]["transport"];
         assert_eq!(transport["host_image_bytes"], 0);
         assert_eq!(transport["allocated_host_readback_bytes"], 0);
@@ -117,16 +187,32 @@ fn mixed_roles_match_both_rgb_references() -> Result<()> {
         );
     }
     let mut transparent = 0;
+    let mut changed = [0usize; 2];
     for i in 0..CAMERAS * STEPS {
         let c = &clean.views[i];
         let m = &mixed.views[i];
         let a = &augmented.views[i];
         let rgb = |view: &GpuView| values(view.color.clone().unwrap());
         let (baseline, actual, augmented) = (rgb(c), rgb(m), rgb(a));
-        assert_ne!(
-            baseline, augmented,
-            "augmentation had no signal at view {i}"
-        );
+        let differs = baseline != augmented;
+        let angular = scene.cameras[i % CAMERAS].fisheye.is_some();
+        changed[usize::from(angular)] += usize::from(differs);
+        let camera = i % CAMERAS;
+        let profile = scene
+            .appearance
+            .as_ref()
+            .unwrap()
+            .sensor
+            .profile_for_camera(SEED, camera, &scene.cameras[camera]);
+        if profile.is_none() {
+            assert!(!differs, "unselected optics changed pixels at view {i}");
+        }
+        if profile.is_some_and(|p| p.shot_std > 0.) {
+            assert!(
+                differs,
+                "combined sensor augmentation had no signal at view {i}"
+            );
+        }
         for (p, q) in baseline
             .as_chunks::<4>()
             .0
@@ -165,6 +251,10 @@ fn mixed_roles_match_both_rgb_references() -> Result<()> {
             }
         }
     }
+    assert!(
+        changed.iter().all(|n| *n > 0),
+        "expected visible augmentation in both lens families: {changed:?}"
+    );
     assert!(transparent > 0, "circular lens has off-sensor pixels");
     Ok(())
 }

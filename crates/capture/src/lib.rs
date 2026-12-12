@@ -4,12 +4,14 @@ use serde::{Deserialize, Serialize};
 pub mod calibration;
 pub mod capacity;
 pub mod depth;
+pub mod formats;
 pub mod gpu;
 pub mod reconstruction;
 pub mod request;
 pub mod sampling;
+pub mod temporal;
 
-pub const GENERATOR_VERSION: u32 = 293;
+pub const GENERATOR_VERSION: u32 = 463;
 pub const CAPTURE_SCHEMA_VERSION: u32 = 1;
 /// Population metrics contract shared by the renderer and publication gate.
 pub const INDOOR_METRICS_SCHEMA_VERSION: u32 = 26;
@@ -22,6 +24,24 @@ pub const PUBLICATION_MODES: [&str; 6] = [
     "position",
     "co_visibility",
 ];
+
+/// Architectural access recorded by indoor partitions and their topology export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartitionAccess {
+    /// A conventional opening, with an optional installed leaf or arch.
+    #[default]
+    Doorway,
+    /// A broad, permanently open connection between shared work areas.
+    OpenPassage,
+    /// An uninterrupted separating wall.
+    Solid,
+}
+
+impl PartitionAccess {
+    pub fn is_doorway(&self) -> bool {
+        *self == Self::Doorway
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

@@ -6,6 +6,11 @@ use crate::{
     render::anti_alias::PreviewAa,
     scene::procedural_indoor::cameras::{CameraSettings, RollDistribution},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::{
+    prelude::{Camera, Local, MessageReader, Query, Window, With},
+    window::{PrimaryWindow, WindowCloseRequested},
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod watchdog;
@@ -24,7 +29,98 @@ pub fn run_native_viewer() -> bevy::app::AppExit {
     app.run()
 }
 
+/// The primary close is terminal for the native kiosk. Withdraw its window
+/// before renderer teardown, and stop offscreen grid views from drawing more
+/// frames while Bevy releases the surface and finishes already submitted work.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn finish_closing_window(
+    mut requests: MessageReader<WindowCloseRequested>,
+    mut primary: Query<&mut Window, With<PrimaryWindow>>,
+    mut cameras: Query<&mut Camera>,
+    mut closing: Local<bool>,
+) {
+    for request in requests.read() {
+        if let Ok(mut window) = primary.get_mut(request.window) {
+            window.visible = false;
+            *closing = true;
+        }
+    }
+    if *closing {
+        for mut camera in &mut cameras {
+            camera.is_active = false;
+        }
+    }
+}
+
 const SCENE_SECONDS: u32 = 30;
+pub(super) fn kiosk_people_density(dynamic: bool) -> f32 {
+    if dynamic {
+        super::dynamics::KIOSK_DYNAMIC_PEOPLE_DENSITY
+    } else {
+        super::default_indoor_human_density()
+    }
+}
+
+pub(super) fn kiosk_playback_speed(dynamic_scene: bool) -> f32 {
+    // The default human clip has 160 frames at 20 Hz. Furniture and cameras
+    // follow the same eased leg, independently of the room transition timer.
+    if dynamic_scene {
+        1. / 8.
+    } else {
+        1. / SCENE_SECONDS as f32
+    }
+}
+
+pub(super) fn dynamic_playback_mode(kiosk: bool) -> PlaybackMode {
+    if kiosk {
+        PlaybackMode::Smoothstep
+    } else {
+        PlaybackMode::PingPong
+    }
+}
+
+/// A viewer traverses one physical room timeline per leg at its default speed.
+/// Capture seeks the shared clock directly and never uses this wall-clock rate.
+pub(super) fn viewer_playback_speed(config: &BevyZeroverseConfig, mode: PlaybackMode) -> f32 {
+    if !config.dynamic_scene {
+        return if config.kiosk {
+            kiosk_playback_speed(false)
+        } else {
+            0.2
+        };
+    }
+    let seconds = config
+        .indoor_camera
+        .as_deref()
+        .and_then(|s| CameraSettings::parse(s).ok())
+        .and_then(|c| c.duration_seconds)
+        .or_else(|| {
+            let motion = super::dynamics::human(true, config.human_motion.as_deref()).ok()??;
+            // The default 160-pose take spans 7.95 s. Keep the familiar 8 s tour.
+            (motion.frames != 160)
+                .then(|| (motion.frames - 1) as f32 / crate::human_motion::POSE_HZ)
+        })
+        .unwrap_or(8.);
+    1. / (seconds * if mode == PlaybackMode::Sin { 2. } else { 1. })
+}
+
+pub(super) fn apply_dynamic_playback(
+    config: &mut BevyZeroverseConfig,
+    inherit_mode: bool,
+    inherit_speed: bool,
+) {
+    if config.dynamic_scene
+        && !config.headless
+        && config.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor
+    {
+        if inherit_mode {
+            config.playback_mode = dynamic_playback_mode(config.kiosk);
+        }
+        if inherit_speed {
+            config.playback_speed = viewer_playback_speed(config, config.playback_mode);
+        }
+    }
+}
 
 pub(super) fn default_view(kiosk: bool) -> ViewState {
     ViewState {
@@ -62,14 +158,22 @@ pub(super) fn kiosk_defaults(
         };
     }
     config.kiosk = true;
+    set!(
+        dynamic_scene,
+        config.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor
+    );
     set!(num_cameras, 1);
+    set!(
+        indoor_human_density,
+        kiosk_people_density(config.dynamic_scene)
+    );
     set!(camera_grid, true);
     set!(hdr, true);
     set!(preview_aa, PreviewAa::Taa);
     set!(fullscreen, true);
     set!(regenerate_ms, SCENE_SECONDS * 1000);
     set!(playback_mode, PlaybackMode::Smoothstep);
-    set!(playback_speed, 1. / SCENE_SECONDS as f32);
+    set!(playback_speed, kiosk_playback_speed(config.dynamic_scene));
     set!(
         viewer_state,
         Some(serde_json::to_string(&default_view(true)).expect("serializable kiosk view"))
@@ -97,13 +201,19 @@ where
     {
         config.num_cameras = 1;
     }
-    Ok(if config.kiosk {
+    let mut config = if config.kiosk {
         kiosk_defaults(config, |key| {
             matches.value_source(key) != Some(ValueSource::CommandLine)
         })
     } else {
         super::studio_lens_defaults(config)
-    })
+    };
+    apply_dynamic_playback(
+        &mut config,
+        matches.value_source("playback_mode") != Some(ValueSource::CommandLine),
+        matches.value_source("playback_speed") != Some(ValueSource::CommandLine),
+    );
+    Ok(config)
 }
 
 #[cfg(test)]

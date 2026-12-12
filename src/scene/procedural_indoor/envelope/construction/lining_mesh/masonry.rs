@@ -13,17 +13,38 @@ pub(super) fn unit(
     depth: f32,
     uv: Vec2,
 ) {
+    #[derive(Clone, Copy)]
+    struct Corner {
+        local: Vec3,
+        world: Vec3,
+        uv: [f32; 2],
+    }
     let corners = |inset: f32, z: f32| {
         let lo = bounds.min + inset;
         let hi = bounds.max - inset;
-        [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)].map(|p| p.extend(z))
+        [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)].map(|p| {
+            let local = p.extend(z);
+            Corner {
+                local,
+                world: tf.transform_point(local),
+                uv: (p + uv).to_array(),
+            }
+        })
     };
     let outer = corners(trough, -depth);
     let inner = corners(half, 0.);
-    patch(tf, g, inner, uv);
+    let mut face = |v: [Corner; 4]| {
+        let world = v.map(|p| p.world);
+        if let Some(normal) = quad_normal(&world) {
+            g.vertex_quad(world, [normal; 4], v.map(|p| p.uv));
+        } else {
+            Skin::triangles(tf, g, v.map(|p| p.local), uv);
+        }
+    };
+    face(inner);
     for i in 0..4 {
         let j = (i + 1) % 4;
-        patch(tf, g, [outer[i], outer[j], inner[j], inner[i]], uv);
+        face([outer[i], outer[j], inner[j], inner[i]]);
     }
 }
 

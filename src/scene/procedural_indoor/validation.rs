@@ -183,6 +183,12 @@ fn validate_layout_integrity(
                 object.kind, object.id
             ));
         }
+        if super::objects::floor::rug::entry::Stock::of(object).is_some()
+            && (!scene.rug_supports.iter().any(|s| s.object == object.id)
+                || !super::layout::floor::entry::installation_clear(scene, object))
+        {
+            return fail("entrance mat lacks clear, level floor at the fitted door");
+        }
         if object.kind == super::layout::ObjectKind::FloorOutlet
             && !super::layout::floor::detail_clear(scene, object)
         {
@@ -214,18 +220,82 @@ fn validate_layout_integrity(
                 });
             }
         }
+        let menu = super::objects::public::signage::menu::MenuStand::tagged(object);
+        if menu && !scene.valid_service_menu(object) {
+            return fail("menu stand has no readable guest approach to its service counter");
+        }
+        if object.kind == super::layout::ObjectKind::CoffeeGrinder
+            && object.interaction_target.is_none()
+        {
+            return fail("espresso grinder missing its brewing station");
+        }
+        if object.kind == super::layout::ObjectKind::VideoBar && !scene.video_bar_mounted(object) {
+            return fail("video bar lacks a clear wall mounting beside its paired display");
+        }
+        if object.kind == super::layout::ObjectKind::ConferenceCamera
+            && !scene.conference_camera_mounted(object)
+        {
+            return fail("conference camera lacks a clear wall shelf or supported display perch");
+        }
+        if object.kind == super::layout::ObjectKind::TableMicrophoneArray
+            && !object
+                .support
+                .and_then(|id| scene.objects.get(id))
+                .is_some_and(|p| {
+                    matches!(
+                        p.kind,
+                        super::layout::ObjectKind::Table | super::layout::ObjectKind::Desk
+                    )
+                })
+        {
+            return fail("table microphone array lacks a work surface");
+        }
         if let Some(target) = object.interaction_target {
             let other = scene
                 .objects
                 .get(target)
                 .ok_or_else(|| format!("seed {}: missing interaction target", scene.seed))?;
-            let valid = if object.kind == super::layout::ObjectKind::Chair {
+            let valid = if matches!(
+                object.kind,
+                super::layout::ObjectKind::VideoBar | super::layout::ObjectKind::ConferenceCamera
+            ) {
+                other.kind == super::layout::ObjectKind::Display
+            } else if object.kind == super::layout::ObjectKind::Chair {
+                if scene.generator_version >= super::objects::chairs::METRIC_SEAT_VERSION
+                    && !super::objects::chairs::working_floor_fits(
+                        object,
+                        other,
+                        scene.generator_version,
+                    )
+                {
+                    return fail("chair and working surface occupy different floor levels");
+                }
                 matches!(
                     other.kind,
                     super::layout::ObjectKind::Desk
                         | super::layout::ObjectKind::Table
                         | super::layout::ObjectKind::CoffeeTable
+                        | super::layout::ObjectKind::ReceptionDesk
                 )
+            } else if object.kind == super::layout::ObjectKind::Locker
+                && object.variant == super::objects::public::education::ISLAND_BANK
+            {
+                scene.layout == super::layout::IndoorLayout::LockerRoom
+                    && other.kind == object.kind
+                    && other.variant == object.variant
+                    && other.interaction_target == Some(object.id)
+            } else if object.kind == super::layout::ObjectKind::Bench
+                && object.variant == super::objects::services::bench::CHANGING
+            {
+                scene.layout == super::layout::IndoorLayout::LockerRoom
+                    && other.kind == super::layout::ObjectKind::Locker
+                    && object.support.is_none()
+                    && other.support.is_none()
+            } else if object.kind == super::layout::ObjectKind::Bench
+                && object.variant == super::objects::tables::garden::VARIANT
+            {
+                scene.layout == IndoorLayout::Courtyard
+                    && super::objects::tables::garden::GardenFurniture::paired(object, other)
             } else if object.kind == super::layout::ObjectKind::Banquette {
                 other.kind == super::layout::ObjectKind::Table
                     && object.support.is_none()
@@ -237,8 +307,36 @@ fn validate_layout_integrity(
                     )
                     .next()
                     .is_some()
-            } else if object.kind == super::layout::ObjectKind::Dishware {
-                scene.valid_served_dish(object, other)
+            } else if menu {
+                other.kind == super::layout::ObjectKind::ServiceCounter
+            } else if object.kind == super::layout::ObjectKind::CoffeeGrinder {
+                other.kind == super::layout::ObjectKind::EspressoMachine
+                    && object.support == other.support
+                    && object
+                        .support
+                        .and_then(|id| scene.objects.get(id))
+                        .is_some_and(|counter| {
+                            counter.kind == super::layout::ObjectKind::ServiceCounter
+                                && [object, other]
+                                    .iter()
+                                    .all(|o| (o.yaw - counter.yaw).cos() < -0.95)
+                        })
+            } else if matches!(
+                object.kind,
+                super::layout::ObjectKind::MusicStand | super::layout::ObjectKind::StagePiano
+            ) {
+                object.support.is_none()
+                    && other.support.is_none()
+                    && super::objects::public::music::faces_player(object, other)
+            } else if object.kind == super::layout::ObjectKind::LaundryCart {
+                scene.valid_laundry_cart(object)
+            } else if object.kind == super::layout::ObjectKind::ArtistEasel {
+                scene.valid_easel_subject(object, other)
+            } else if matches!(
+                object.kind,
+                super::layout::ObjectKind::Dishware | super::layout::ObjectKind::TableNapkin
+            ) {
+                scene.valid_place_setting(object, other)
             } else if object.kind == super::layout::ObjectKind::PcTower {
                 other.kind == super::layout::ObjectKind::Monitor
                     && other.support.is_some()
@@ -251,10 +349,11 @@ fn validate_layout_integrity(
             ) {
                 other.kind == super::layout::ObjectKind::Monitor && other.support == object.support
             } else if object.kind == super::layout::ObjectKind::TrashCan {
-                use super::objects::containers::bins::{RECYCLING, WASTE_STATION};
+                use super::objects::containers::bins::{RECYCLING, TRAY_SIDE, WASTE_STATION};
+                let station = WASTE_STATION | (object.variant & TRAY_SIDE);
                 other.kind == super::layout::ObjectKind::TrashCan
-                    && object.variant == WASTE_STATION | RECYCLING
-                    && other.variant == WASTE_STATION
+                    && object.variant == station | RECYCLING
+                    && other.variant == station
                     && object.seed == other.seed
                     && object.size == other.size
                     && object.yaw == other.yaw
@@ -277,13 +376,9 @@ fn validate_layout_integrity(
             if matches!(
                 object.kind,
                 super::layout::ObjectKind::Laptop | super::layout::ObjectKind::Monitor
-            ) {
-                let direction = (other.position - object.position)
-                    .with_y(0.0)
-                    .normalize_or_zero();
-                if (Quat::from_rotation_y(object.yaw) * Vec3::Z).dot(direction) < 0.98 {
-                    return fail("screen faces away from intended user");
-                }
+            ) && !object.screen_faces_user(other.position)
+            {
+                return fail("screen faces away from intended user");
             }
         }
         if !object.neighbor
@@ -318,9 +413,9 @@ fn validate_layout_integrity(
             {
                 return fail("furniture intersects room boundary");
             }
-            if !scene.floor_support_clear(lo, hi) {
+            if !scene.installation_supported(object, lo, hi) {
                 return fail(&format!(
-                    "unsupported floor furniture: {:?} {}",
+                    "unsupported furniture: {:?} {}",
                     object.kind, object.id
                 ));
             }
@@ -336,7 +431,8 @@ fn validate_layout_integrity(
                 .skip(i + 1)
                 .filter(|o| o.solid && !o.neighbor)
             {
-                if super::layout::furniture_overlap(object, other, 0.0) {
+                if super::layout::furniture_overlap_at(object, other, 0.0, scene.generator_version)
+                {
                     return fail(&format!(
                         "furniture overlap: {} and {}",
                         object.id, other.id
@@ -348,7 +444,7 @@ fn validate_layout_integrity(
             let (lo, hi) = object.bounds();
             let ceiling = scene.minimum_ceiling_height(lo.xz(), hi.xz());
             if (object.neighbor && lo.y.abs() > 1e-5)
-                || (!object.neighbor && !scene.floor_support_clear(lo, hi))
+                || (!object.neighbor && !scene.installation_supported(object, lo, hi))
                 || hi.y > ceiling - object.overhead_clearance()
             {
                 placement_rejection.get_or_insert_with(|| {
@@ -388,7 +484,7 @@ fn validate_layout_integrity(
             let Some(parent) = scene.objects.get(support) else {
                 return fail("missing prop support");
             };
-            if !parent.kind.is_surface() {
+            if !parent.supports_item(object.kind) {
                 return fail("prop support is not a surface");
             }
             if parent.neighbor != object.neighbor || parent.id >= object.id {
@@ -431,17 +527,7 @@ fn validate_layout_integrity(
     // must not be masked by a secondary activity-furniture shortfall.
     if !scene.layout.is_public()
         && !scene.missing_kitchen_program()
-        && !scene.objects.iter().any(|o| {
-            !o.neighbor
-                && (super::layout::ObjectKind::KitchenCounter == o.kind
-                    && scene.layout.is_kitchen()
-                    || matches!(
-                        o.kind,
-                        super::layout::ObjectKind::Desk
-                            | super::layout::ObjectKind::Table
-                            | super::layout::ObjectKind::CoffeeTable
-                    ))
-        })
+        && scene.primary_activity_surface_missing()
     {
         return fail("missing primary activity furniture");
     }
@@ -451,11 +537,28 @@ fn validate_layout_integrity(
     {
         return fail("insufficient main room furniture");
     }
+    validate_camera_rig(scene)?;
+    Ok(placement_rejection)
+}
+
+pub(super) fn validate_camera_rig(scene: &IndoorManifest) -> Result<(), String> {
+    let fail = |message: &str| Err(format!("seed {}: {message}", scene.seed));
+    let clearance = super::cameras::clearance::Clearance::default();
+    let extents = scene
+        .camera_settings
+        .formats
+        .as_ref()
+        .filter(|_| !scene.cameras.is_empty())
+        .map(|policy| policy.resolve(scene.seed, scene.cameras.len()))
+        .transpose()?;
     for (index, camera) in scene.cameras.iter().enumerate() {
+        if camera.output_extent != extents.as_ref().map(|bank| bank[index]) {
+            return fail("native camera extent differs from seeded logical slot");
+        }
         if let Some(lens) = camera.fisheye {
             if lens
                 .calibration(
-                    [1024, 1024],
+                    camera.output_extent.map_or([1024, 1024], |e| e.size()),
                     camera.principal_point_offset.unwrap_or_default().to_array(),
                 )
                 .is_err()
@@ -509,12 +612,15 @@ fn validate_layout_integrity(
         {
             return fail("invalid camera intrinsics or target");
         }
-        if !scene.camera_curve_clear(camera) {
+        if !clearance.curve_clear(scene, camera) {
             return fail("camera path intersects geometry");
         }
         // Explicit samples guard the continuous sweep implementation independently.
-        for step in (0..=32).filter(|_| camera.ceiling_mount.is_none()) {
-            if !scene.camera_clear(camera.transform_at(step as f32 / 32.0).translation) {
+        if camera.ceiling_mount.is_none() {
+            let mut path = camera.runtime_trajectory();
+            if (0..=32).any(|step| {
+                !clearance.point_clear(scene, path.sample(step as f32 / 32.0).translation)
+            }) {
                 return fail("unsafe sampled camera path");
             }
         }
@@ -532,7 +638,7 @@ fn validate_layout_integrity(
             ));
         }
     }
-    Ok(placement_rejection)
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]

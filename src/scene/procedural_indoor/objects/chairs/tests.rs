@@ -2,31 +2,7 @@ use super::super::audit;
 use super::*;
 use std::collections::BTreeSet;
 
-/// Vertical intersections with the actual triangles in a set of material batches.
-pub(super) fn vertical_intersections<'a>(
-    geometry: impl IntoIterator<Item = &'a Geometry>,
-    xz: Vec2,
-) -> Vec<f32> {
-    let mut hits = Vec::new();
-    for g in geometry {
-        for tri in g.indices.as_chunks::<3>().0 {
-            let [a, b, c] =
-                [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(g.positions[i as usize]));
-            let (e, f, q) = (b.xz() - a.xz(), c.xz() - a.xz(), xz - a.xz());
-            let det = e.perp_dot(f);
-            if det.abs() < 1e-11 {
-                continue;
-            }
-            let (u, v) = (q.perp_dot(f) / det, e.perp_dot(q) / det);
-            if u >= -1e-5 && v >= -1e-5 && u + v <= 1.00001 {
-                hits.push(a.y + u * (b.y - a.y) + v * (c.y - a.y));
-            }
-        }
-    }
-    hits.sort_by(f32::total_cmp);
-    hits.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
-    hits
-}
+pub(super) use super::super::metalwork::vertical_intersections;
 
 #[test]
 fn compact_upholstered_shells_keep_the_rear_skin_outside_the_lumbar_bend() {
@@ -280,7 +256,11 @@ fn swivel_controls_move_with_the_pan_while_casters_stay_on_the_base() {
     let mut lever = Assembly::default();
     p.swivel_pedestal(&o, super::super::super::layout::GENERATOR_VERSION)
         .unwrap()
-        .upper(&mut lever, Vec2::new(width, depth), 0.47 - padding - 0.023);
+        .upper(
+            &mut lever,
+            Vec2::new(width, depth),
+            p.seat_height_m - padding - 0.023,
+        );
     for ((surface, _), geometry) in lever.parts {
         assert!(upper
             .parts
@@ -296,7 +276,7 @@ fn swivel_controls_move_with_the_pan_while_casters_stay_on_the_base() {
     let mut column = Assembly::default();
     p.swivel_pedestal(&o, super::super::super::layout::GENERATOR_VERSION)
         .unwrap()
-        .column(&mut column, 0.47 - padding - 0.023);
+        .column(&mut column, p.seat_height_m - padding - 0.023);
     for ((surface, _), geometry) in column.parts {
         assert!(base.parts.iter().filter(|(s, _)| *s == surface).any(|key| {
             a.parts[key]
@@ -312,4 +292,94 @@ fn swivel_controls_move_with_the_pan_while_casters_stay_on_the_base() {
         .iter()
         .filter(|(s, _)| *s == Surface::Rubber)
         .all(|key| a.parts[key].positions.iter().all(|p| p[1] > 0.50)));
+}
+
+#[test]
+fn metric_seat_datum_moves_the_constructed_pan_and_replays_older_chairs() {
+    use crate::scene::procedural_indoor::objects::build_object_at_version;
+    let mut heights = [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
+    for variant in [0, 1, 2, 3, 4, 5, 9, 10, 11, 12] {
+        for seed in 0..36 {
+            let mut chair = audit::fixture(ObjectKind::Chair, seed);
+            chair.variant = variant;
+            chair.size = Vec3::new(0.66, 0.82 + 0.31 * seed as f32 / 35., 0.62);
+            if is_folded(&chair) {
+                continue;
+            }
+            let height = installed_seat_height(&chair, METRIC_SEAT_VERSION).unwrap();
+            let group = match variant {
+                2..=4 => 1,
+                10..=12 => 2,
+                _ => 0,
+            };
+            heights[group].insert(height.to_bits());
+            let mut tops = [0.; 2];
+            for (i, version) in [METRIC_SEAT_VERSION - 1, METRIC_SEAT_VERSION]
+                .into_iter()
+                .enumerate()
+            {
+                let datum = seat_surface_height(&chair, version);
+                let mesh = build_object_at_version(&chair, None, version);
+                audit::check(&chair, &mesh)
+                    .unwrap_or_else(|e| panic!("{seed}/{variant}/{version}: {e}"));
+                let hits = vertical_intersections(mesh.parts.values(), Vec2::new(0.012, -0.032));
+                tops[i] = hits
+                    .into_iter()
+                    .filter(|&y| (datum - 0.04..datum + 0.025).contains(&y))
+                    .max_by(f32::total_cmp)
+                    .expect("upholstery or formed seat above pan");
+            }
+            assert!((tops[0] - UPRIGHT_SEAT_HEIGHT).abs() < 0.025);
+            assert!(
+                (tops[1] - tops[0] - (height - UPRIGHT_SEAT_HEIGHT)).abs() < 0.0001,
+                "{seed}/{variant} {tops:?} {height}"
+            );
+        }
+    }
+    assert!(heights.iter().all(|h| h.len() >= 32));
+    let mut o = audit::fixture(ObjectKind::Chair, 808);
+    o.variant = 3;
+    o.interaction_target = Some(3);
+    let mut stocks = std::collections::BTreeMap::new();
+    for seed in 0..256 {
+        o.seed = seed;
+        let height = installed_seat_height(&o, METRIC_SEAT_VERSION).unwrap();
+        *stocks.entry(height.to_bits()).or_insert(0) += 1;
+    }
+    assert!((178..240).contains(stocks.values().max().unwrap()) && stocks.len() > 18);
+}
+
+#[test]
+fn lounge_cushions_follow_installed_height_and_keep_recliner_hardware_above_floor() {
+    use super::super::{build_object_at_version, seating};
+    let mut heights = [Vec::new(), Vec::new()];
+    for seed in 0..160 {
+        let mut o = audit::fixture(ObjectKind::Chair, seed);
+        o.variant = 8;
+        o.size = Vec3::new(0.77, 1.10, if seed % 2 == 0 { 1.27 } else { 0.84 });
+        let reclined = seating::is_recliner(&o);
+        assert_eq!(supports_upright_occupant(&o), !reclined);
+        for version in [LOUNGE_SEAT_VERSION - 1, LOUNGE_SEAT_VERSION] {
+            let p = seating::parameters_at(&o, version);
+            assert_eq!(p.seat_height, seat_surface_height(&o, version));
+            if version < LOUNGE_SEAT_VERSION {
+                assert_eq!(p.seat_height, 0.47);
+            } else {
+                heights[usize::from(reclined)].push(p.seat_height);
+            }
+            let mesh = build_object_at_version(&o, None, version);
+            audit::check(&o, &mesh).unwrap();
+            assert!(mesh.bounds().0.y >= -0.0001);
+            let hits = vertical_intersections(mesh.parts.values(), Vec2::new(0.012, -0.032));
+            assert!(
+                hits.iter().any(|&y| (y - p.seat_height).abs() < 0.02),
+                "{seed}/{version}: {hits:?}, nominal {}",
+                p.seat_height
+            );
+        }
+    }
+    for mut group in heights {
+        group.sort_unstable_by(f32::total_cmp);
+        assert!(group.len() >= 16 && group.last().unwrap() - group[0] > 0.045);
+    }
 }

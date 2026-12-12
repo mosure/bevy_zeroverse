@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Native viewport integration check and screenshots of all three display modes.
 use bevy::{
     prelude::*,
@@ -76,19 +77,18 @@ fn review(world: &mut World) {
     }
     if review.frames == 180 {
         if review.lenses {
+            use bevy::ecs::system::SystemState;
+            use bevy_zeroverse::annotation::schematic::gpu::SchematicSource;
+            let mut source = SystemState::<SchematicSource>::new(world);
+            let snapshot = source.get_mut(world).unwrap().capture(0).unwrap();
+            let lenses: Vec<_> = snapshot
+                .cameras
+                .iter()
+                .map(|c| c.calibration.as_ref().unwrap().fisheye.is_some())
+                .collect();
             assert!(
-                world
-                    .query::<&Text2d>()
-                    .iter(world)
-                    .any(|t| t.0.contains("fisheye")),
-                "live schematic must identify fisheye cameras"
-            );
-            assert!(
-                world
-                    .query::<&Text2d>()
-                    .iter(world)
-                    .any(|t| t.0.contains("pinhole")),
-                "mixed rig must identify pinhole cameras"
+                lenses.contains(&true) && lenses.contains(&false),
+                "mixed calibrated optical rig: {lenses:?}"
             );
         }
         let config = world.resource::<BevyZeroverseConfig>();
@@ -143,7 +143,7 @@ fn review(world: &mut World) {
                 !world
                     .query::<&Name>()
                     .iter(world)
-                    .any(|n| n.as_str() == "schematic_graph"),
+                    .any(|n| n.as_str() == "Studio room schematic"),
                 "schematic resources survived mode switch"
             );
         }

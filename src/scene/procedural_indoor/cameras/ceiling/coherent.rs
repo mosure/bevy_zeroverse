@@ -268,6 +268,7 @@ pub(super) fn room(
         .filter(|p| p.y < start.y && p.distance(start) > 1.0 && scene.in_primary_room(*p, 0.))
         .choose(rng)?;
     let mut camera = IndoorCamera {
+        output_extent: None,
         roll_radians: 0.,
         ceiling_mount: None,
         fisheye: scene.camera_settings.lens_for(scene.seed, index),

@@ -18,6 +18,7 @@ mod keyboard;
 pub mod kitchen;
 pub mod literature;
 pub mod luminaires;
+mod metalwork;
 pub mod presentation;
 pub mod public;
 pub mod seating;
@@ -79,11 +80,23 @@ pub(super) fn append_at(a: &mut Assembly, child: Assembly, tf: Transform) {
         for n in &mut g.normals {
             *n = (tf.rotation * Vec3::from_array(*n)).to_array();
         }
-        a.part(surface, &label).append(g);
+        a.append_part(surface, label, g);
     }
 }
 
 impl Assembly {
+    /// Adopt the first mesh for a finish, then rebase indices for subsequent pieces.
+    pub(super) fn append_part(&mut self, surface: Surface, label: String, g: Geometry) {
+        match self.parts.entry((surface, label)) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(g);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().append(g);
+            }
+        }
+    }
+
     pub fn part(&mut self, surface: Surface, label: &str) -> &mut Geometry {
         self.parts.entry((surface, label.to_owned())).or_default()
     }
@@ -208,10 +221,16 @@ pub(crate) fn build_object_with_motion(
 
 /// Rebuild an object with the archived motion policy and sheet registration.
 pub fn build_manifest_object(scene: &super::layout::IndoorManifest, o: &IndoorObject) -> Assembly {
-    build_object_at_version(
+    let driven_station = matches!(o.kind, ObjectKind::StationaryBike | ObjectKind::Treadmill)
+        && scene
+            .supported_activities
+            .iter()
+            .any(|v| v.support_id == o.id);
+    build_product(
         o,
         scene.indoor_motion.as_ref().map(|m| &m.policy),
         scene.generator_version,
+        driven_station,
     )
 }
 
@@ -220,11 +239,23 @@ pub(super) fn build_object_at_version(
     policy: Option<&super::motion::IndoorMotionConfig>,
     version: u32,
 ) -> Assembly {
+    build_product(o, policy, version, false)
+}
+fn build_product(
+    o: &IndoorObject,
+    policy: Option<&super::motion::IndoorMotionConfig>,
+    version: u32,
+    driven_station: bool,
+) -> Assembly {
     let mut a = Assembly {
         motion_policy: policy.cloned(),
         ..default()
     };
-    routing::build(&mut a, o, version);
+    if driven_station {
+        public::cardio::driven_station(&mut a, o);
+    } else {
+        routing::build(&mut a, o, version);
+    }
     if matches!(o.kind, ObjectKind::CoffeeMaker | ObjectKind::DrinkDispenser) {
         a.box_part(
             Surface::Rubber,

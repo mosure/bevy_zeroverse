@@ -145,7 +145,7 @@ mod tests {
             let (g, _) = bevy::tasks::block_on(SceneGeometry::build(&scene));
             let measure = |scoped| {
                 let start = std::time::Instant::now();
-                let tree = if scoped {
+                let mut tree = if scoped {
                     Tree::for_admission(&scene, &g)
                 } else {
                     Tree::new(&scene, &g)

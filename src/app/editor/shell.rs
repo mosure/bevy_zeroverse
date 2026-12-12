@@ -249,6 +249,9 @@ pub(super) fn build(world: &mut World, state: &EditorState) {
                 match item {
                     fields::Item::Section(_) => unreachable!("sections partitioned into groups"),
                     fields::Item::Field(field) => widgets::control(world, body, field, state),
+                    fields::Item::SensorDistribution(kind) => {
+                        distribution_preview::build_sensor(world, body, kind)
+                    }
                     fields::Item::Distribution(kind) => {
                         distribution_preview::build(world, body, kind)
                     }

@@ -274,3 +274,64 @@ For example, `cargo run --example indoor_bench -- --scenes 1024 --warmup-scenes 
 native quality with static people and all geometry labels. Compare late windows
 and replay matching seeds before accepting a memory or throughput change. A
 finite qualification run is not a guarantee of unlimited-process stability.
+
+### Native camera formats
+
+A procedural indoor dataset can sample a different sensor size for each logical
+camera. Put `formats` in the existing `indoor_camera` policy. For example, this
+generator configuration gives landscape and portrait sensors equal weight and
+includes square sensors at half that frequency.
+
+```toml
+indoor_camera = '{"formats":{"mode":"weighted","choices":[{"width":512,"height":384,"weight":2},{"width":384,"height":512,"weight":2},{"width":256,"height":256,"weight":1}]}}'
+```
+
+The same JSON works with `--indoor-camera`. Omission uses the configured global
+width and height. Four other modes are available.
+
+| Mode | Example policy | Sampling |
+| --- | --- | --- |
+| Fixed | `{"mode":"fixed","width":640,"height":480}` | One size for every camera |
+| Range | `{"mode":"range","width":[256,640],"height":[256,512],"step":32}` | Independent integer dimensions, in steps from each minimum |
+| Aspect range | `{"mode":"aspect_range","height":[256,512],"step":32,"aspect_ratio":[0.75,1.6]}` | Uniform native height, then a uniform integer width within the specified width/height ratio |
+| Per camera | `{"mode":"per_camera","extents":[{"width":512,"height":384},{"width":384,"height":512}]}` | Exact sizes in logical camera order |
+
+The room seed and logical camera index select the format before placement.
+Camera count, request sequence, artifact roles, playback instant and worker
+lifetime do not enter the format draw. The pinhole sampler holds vertical FOV
+fixed. A fisheye retains its sampled angular diameter and fit convention. A
+circular disk fits inside the shorter axis. Read each view's pixel-space
+`calibration.k`, `image_size` (width, height) and lens parameters. Use
+`CameraCalibration::in_image` for calibrated sensor support. Different formats
+can lead to different admitted camera poses because the overlap and clearance
+checks use the actual sensor.
+
+For exact replay, set `CaptureRequest.camera_extents` to an ordered list of
+`{width,height}` entries. The list overrides the sampler for that request and
+must have one entry per camera. A GPU session reserves its maximum raw capture
+storage once, using the configured policy. Exact overrides must fit that
+reservation. Widths need not be multiples of 16. Raw GPU RGBA32F rows align to
+256 bytes. The returned HWC view tensors exclude that padding. CUDA IPC reports
+the extent, row pitch, offset and byte length for each view, in timestep-major
+order. The dense room batch is available for equal shapes. For mixed banks,
+use `GpuSample.views[timestep * camera_count + camera]` directly.
+
+The room manifest records each camera's `output_extent`. The capture receipt
+records the policy, ordered extents, pixel count per instant and per-camera
+SSAA. Demand-controlled consumers also receive `resolved_camera_extents` in the
+completion event for each successful opt-in capture. Filesystem archives store
+each camera at its native shape. Mixed safetensors chunks carry
+`native_camera_shape_v1` with the room, timestep and
+camera counts and plane flags. Each `native_{room}_{view}_{plane}` tensor has
+its own shape and byte range. The flattened view index is timestep-major.
+Calibrations and poses retain their usual room/timestep/camera axes. The Rust
+archive loaders expose the same `Sample.views` interface for either layout.
+Python readers return mixed-size images under `native_views[timestep][camera]`
+in each sample, alongside ordered calibration tensors. Rooms in a uniform chunk
+retain the dense tensor interface.
+The Python live dataset accepts the same policy as an `indoor_camera` dictionary.
+
+Primary rendering and transfer use the individual sensor dimensions. When
+co-visibility is requested, its shared GPU scratch texture arrays use the largest
+width and height in the rig. Their layers can include unused space for cameras
+with different aspect ratios.

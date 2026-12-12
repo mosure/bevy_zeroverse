@@ -145,10 +145,15 @@ fn emitted_face_matches_the_audit_and_legacy_mesh_replays_its_old_registration()
         let label = worktop_finish::table_label(&o, p.top_surface);
         let key = (p.top_surface, label.into_owned());
         let (g, reference) = (&live.parts[&key], &old.parts[&key]);
+        // Isolate registration across the original transition. Newer
+        // frames omit the plastic service housing on occupied cable bays.
+        scene.generator_version = REGISTERED_SHEET_VERSION;
+        let registered = build_manifest_object(&scene, &o);
         assert_eq!(
-            live.parts.keys().collect::<Vec<_>>(),
+            registered.parts.keys().collect::<Vec<_>>(),
             old.parts.keys().collect::<Vec<_>>()
         );
+        assert_eq!(g.uvs, registered.parts[&key].uvs);
         assert_eq!(
             (&g.positions, &g.normals, &g.indices),
             (&reference.positions, &reference.normals, &reference.indices)

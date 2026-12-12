@@ -125,46 +125,13 @@ impl IndoorManifest {
 
     fn hall_seating(&mut self, hall: &Zone, r: &mut ChaCha8Rng) {
         let a = across(hall);
-        let t = 1 - a;
         let stations = if r.random_bool(0.26 + 0.48 * self.density as f64) {
             r.random_range(1..=3)
         } else {
             0
         };
         self.assembly_diagnostics.programs[0].requested_capacity = stations;
-        for _ in 0..stations {
-            let size = geometry::dimensions(ObjectKind::Banquette, r.random());
-            for _ in 0..6 {
-                let low = r.random_bool(0.5);
-                let yaw = match (a, low) {
-                    (0, true) => FRAC_PI_2,
-                    (0, false) => -FRAC_PI_2,
-                    (_, true) => 0.,
-                    (_, false) => PI,
-                };
-                let gap = size.z * 0.5 + r.random_range(0.12..0.32);
-                let mut p = Vec2::ZERO;
-                p[a] = if low {
-                    hall.min[a] + gap
-                } else {
-                    hall.max[a] - gap
-                };
-                p[t] = r.random_range(hall.min[t] + size.x * 0.55..hall.max[t] - size.x * 0.55);
-                if self
-                    .public_fit(
-                        0,
-                        ObjectKind::Banquette,
-                        Vec3::new(p.x, 0., p.y),
-                        size,
-                        yaw,
-                        r,
-                    )
-                    .is_some()
-                {
-                    break;
-                }
-            }
-        }
+        self.waiting_seats(0, a, stations);
     }
 
     fn hall_suite(&mut self, index: usize, zone: &Zone, r: &mut ChaCha8Rng) {
@@ -175,7 +142,32 @@ impl IndoorManifest {
             (max - min).element_product() > 21. && r.random_bool(0.56 * self.density as f64),
         );
         self.assembly_diagnostics.programs[index].requested_capacity = requested;
-        for _ in 0..requested {
+        let mut frontage = stream(self.seed, u64::from_le_bytes(*b"DeskSite") ^ index as u64);
+        let station = if work && self.generator_version >= 432 && frontage.random_bool(0.72) {
+            let program = self.program.as_ref().unwrap();
+            program.partitions.iter().find_map(|wall| {
+                let a = wall.axis;
+                let inward = -crate::scene::procedural_indoor::program::hallway::front_normal(
+                    &program.zones[0],
+                    wall,
+                )?;
+                (wall.access
+                    == crate::scene::procedural_indoor::program::PartitionAccess::OpenPassage
+                    && wall.door_width >= 2.85
+                    && (zone.min[a] == wall.coordinate || zone.max[a] == wall.coordinate)
+                    && (zone.min[1 - a]..zone.max[1 - a]).contains(&wall.door_center))
+                .then_some((
+                    a,
+                    inward,
+                    wall.coordinate,
+                    wall.door_center,
+                    wall.door_width,
+                ))
+            })
+        } else {
+            None
+        };
+        for ordinal in 0..requested {
             let size = if work {
                 Vec3::new(
                     r.random_range(1.02..1.64),
@@ -190,10 +182,24 @@ impl IndoorManifest {
             let mut installed = false;
             for offset in 0..2 {
                 for (k, &q) in points.iter().enumerate() {
-                    let pos = (min + Vec2::splat(0.48)) + (max - min - Vec2::splat(0.96)) * q;
-                    let pos = Vec3::new(pos.x, 0., pos.y);
-                    let yaw =
+                    let mut pos = (min + Vec2::splat(0.48)) + (max - min - Vec2::splat(0.96)) * q;
+                    let mut yaw =
                         ((phase + k + offset) % 4) as f32 * FRAC_PI_2 + r.random_range(-0.14..0.14);
+                    if let Some((a, inward, boundary, opening, width)) =
+                        station.filter(|_| ordinal == 0 && offset == 0 && k < 3)
+                    {
+                        // A visitor-facing station sits beyond the clear entrance, offset
+                        // from the passage rather than blocking it with a desk or chair.
+                        pos[a] = boundary + inward * frontage.random_range(1.65..2.75);
+                        pos[1 - a] = opening
+                            + (if frontage.random_bool(0.5) { -1. } else { 1. })
+                                * width
+                                * frontage.random_range(0.22..0.64);
+                        let mut outward = Vec2::ZERO;
+                        outward[a] = -inward;
+                        yaw = outward.x.atan2(outward.y) + frontage.random_range(-0.72..0.72);
+                    }
+                    let pos = Vec3::new(pos.x, 0., pos.y);
                     if work {
                         let first = self.objects.len();
                         let assemblies = self.assembly_diagnostics.accepted.len();

@@ -95,6 +95,7 @@ mod tests {
             (
                 inherit::<Exposure>,
                 inherit::<AmbientLight>,
+                inherit::<ColorGrading>,
                 inherit::<RenderLayers>,
                 inherit::<Smaa>,
             ),
@@ -104,6 +105,7 @@ mod tests {
             .spawn((
                 LensCamera::test_camera(),
                 Exposure { ev100: 7. },
+                crate::scene::procedural_indoor::domain::auto_daylight_grading(2.3),
                 AmbientLight {
                     brightness: 37.,
                     ..default()
@@ -118,6 +120,14 @@ mod tests {
         app.update();
         assert!(app.world().get::<Smaa>(face).unwrap().preset == SmaaPreset::Ultra);
         assert_eq!(app.world().get::<Exposure>(face).unwrap().ev100, 7.);
+        assert_eq!(
+            app.world()
+                .get::<ColorGrading>(face)
+                .unwrap()
+                .highlights
+                .gamma,
+            2.3
+        );
         assert_eq!(
             app.world().get::<AmbientLight>(face).unwrap().brightness,
             37.

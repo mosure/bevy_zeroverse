@@ -1,10 +1,46 @@
 //! Distinct installed devices, rather than recolors of a single alarm box.
 use super::*;
 pub mod detector;
+pub(crate) mod face;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;
 #[cfg(test)]
 mod tests;
 
 pub const FINISH_BASE: usize = 300;
+/// The reserved XY face is the manufactured casing of an installed manual station.
+pub(crate) const FITTED_STATION: u32 = 1 << 4;
+
+fn actuator_heights(style: u32) -> [f32; 5] {
+    if style < 2 {
+        [1.067, 1.082, 1.145, 1.202, 1.218]
+    } else {
+        [1.04, 1.12, 1.35, 1.415, 1.46]
+    }
+}
+
+pub(crate) fn station_stock(r: &mut impl Rng) -> (u32, Vec3, f32) {
+    use crate::scene::procedural_indoor::domain::metric_quantiles;
+    let style = r.random_range(0..4);
+    let (width, aspect) = if style < 2 {
+        (
+            metric_quantiles(r, [0.076, 0.084, 0.102, 0.115, 0.127]),
+            r.random_range(1.22..1.52),
+        )
+    } else {
+        (
+            metric_quantiles(r, [0.078, 0.085, 0.091, 0.103, 0.116]),
+            r.random_range(0.94..1.09),
+        )
+    };
+    let size = Vec3::new(width, width * aspect, r.random_range(0.032..0.067));
+    (
+        FITTED_STATION | style,
+        size,
+        metric_quantiles(r, actuator_heights(style)),
+    )
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct FireProgram {
     pub style: u32,
@@ -22,6 +58,19 @@ pub struct FireProgram {
     pub control_height: f32,
 }
 
+impl FireProgram {
+    /// Center of the lever or resettable face in the reserved object's local frame.
+    pub(crate) fn actuator_y(&self, envelope_height_m: f32) -> f32 {
+        let body_height = envelope_height_m * self.body_fraction.y;
+        (envelope_height_m - body_height) * 0.5 + body_height * self.control_center
+    }
+
+    pub(crate) fn reachable(&self, above_floor_m: f32) -> bool {
+        let bounds = actuator_heights(self.style);
+        (bounds[0] - 1e-4..=bounds[4] + 1e-4).contains(&above_floor_m)
+    }
+}
+
 pub fn program(o: &IndoorObject) -> FireProgram {
     let mut r = stream(o.seed, 0x4649524550524f47);
     let style = o.variant % 4;
@@ -30,7 +79,7 @@ pub fn program(o: &IndoorObject) -> FireProgram {
         ObjectKind::FirePullStation => &[0, 0, 0, 1, 4],
         _ => &[0, 0, 1, 1, 2, 4],
     };
-    FireProgram {
+    let mut p = FireProgram {
         style,
         finish: FINISH_BASE + colors[r.random_range(0..colors.len())],
         bevel: r.random_range(0.025..0.12),
@@ -48,15 +97,23 @@ pub fn program(o: &IndoorObject) -> FireProgram {
         control_center: r.random_range(0.36..0.49),
         control_width: r.random_range(0.55..0.77),
         control_height: r.random_range(0.28..0.43),
+    };
+    if o.kind == ObjectKind::FirePullStation && o.variant & FITTED_STATION != 0 {
+        p.body_fraction = Vec3::ONE;
     }
+    p
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if o.kind == ObjectKind::FireDetector {
         detector::build(a, o);
         return;
     }
     let p = program(o);
+    if version >= 456 {
+        face::build(a, o, &p);
+        return;
+    }
     let mut fitted = o.clone();
     fitted.size *= p.body_fraction;
     // Keep the rear mounting face anchored while fitting the wall housing.

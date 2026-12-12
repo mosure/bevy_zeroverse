@@ -2,6 +2,21 @@
 use super::*;
 
 pub(super) trait PartSink {
+    // Both profiles fit this exact box. An inclined round post fits the
+    // capsule along its centreline even at its horizontal end cuts.
+    fn section(&mut self, center: Vec3, size: Vec3, _oval: bool, _taper: f32) {
+        self.cuboid(size, 0., Transform::from_translation(center));
+    }
+    fn post(&mut self, foot: Vec3, top: Vec3, base: f32, head: f32, aspect: f32) {
+        self.rod(foot, top, base.max(head) * aspect.max(1.));
+    }
+    fn end_loops(&mut self, path: &[Vec3], radius: f32, half: f32) {
+        for x in [-half, half] {
+            for pair in path.windows(2) {
+                self.rod(pair[0].with_x(x), pair[1].with_x(x), radius);
+            }
+        }
+    }
     fn cuboid(&mut self, size: Vec3, bevel: f32, tf: Transform);
     fn cylinder(&mut self, radius: f32, height: f32, tf: Transform);
     fn lathe(&mut self, profile: &[(f32, f32)], segments: u32, tf: Transform);
@@ -45,6 +60,46 @@ impl StructureSink for Assembly {
     }
 }
 impl PartSink for Geometry {
+    fn section(&mut self, center: Vec3, size: Vec3, oval: bool, taper: f32) {
+        let half = size * 0.5;
+        let tf = Transform::from_translation(center);
+        if oval {
+            self.lathe(
+                &[
+                    (0., -half.y),
+                    (half.x, -half.y),
+                    (half.x * taper, half.y),
+                    (0., half.y),
+                ],
+                16,
+                tf.with_scale(Vec3::new(1., 1., half.z / half.x)),
+            );
+        } else {
+            super::super::metalwork::stock(
+                self,
+                &[(-half.y, half.xz()), (half.y, half.xz() * taper)],
+                tf,
+            );
+        }
+    }
+    fn post(&mut self, foot: Vec3, top: Vec3, base: f32, head: f32, aspect: f32) {
+        super::super::metalwork::shaped_post(
+            self,
+            foot,
+            top,
+            Vec2::splat(base),
+            Vec2::splat(head),
+            false,
+            aspect,
+        );
+    }
+    fn end_loops(&mut self, path: &[Vec3], radius: f32, half: f32) {
+        let mut runner = Geometry::default();
+        runner.planar_tube(path, radius, 12, Vec3::X);
+        for x in [-half, half] {
+            self.append_translated(&runner, Vec3::X * x, Vec2::ZERO);
+        }
+    }
     fn cuboid(&mut self, size: Vec3, bevel: f32, tf: Transform) {
         Geometry::cuboid(self, size, bevel, tf);
     }

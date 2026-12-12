@@ -1,9 +1,15 @@
 use super::*;
 mod capacity;
 mod cardio;
+mod changing;
+mod classroom;
 mod courtyard;
 mod gymnasium;
 mod hallway;
+mod laundry;
+mod local_activity;
+mod presenter;
+mod rehearsal;
 mod retail;
 mod stair_hall;
 mod venues;
@@ -83,6 +89,7 @@ fn mounted_lights_and_hoods_vary_without_losing_their_hosts() {
 #[test]
 fn public_suites_realize_diverse_complete_adjacencies() {
     let mut pairs = std::collections::BTreeSet::new();
+    let (mut open, mut enclosed, mut off_center) = (0, 0, 0);
     for seed in 0..64 {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::PublicSuite, 0.65, 0, 0.)
@@ -94,8 +101,52 @@ fn public_suites_realize_diverse_complete_adjacencies() {
             "{:?}/{:?}",
             programs[0].activity, programs[1].activity
         ));
-        assert!(!scene.room_topology().open_connections.is_empty());
+        let topology = scene.room_topology();
+        assert!(topology.boundary_partitions.is_empty(), "seed {seed}");
+        assert!(topology
+            .open_connections
+            .iter()
+            .all(|connection| connection.regions == [0, 1]));
+        if topology.portals.is_empty() {
+            assert!(
+                !topology.open_connections.is_empty(),
+                "disconnected suite {seed}"
+            );
+            open += 1;
+        } else {
+            assert_eq!(topology.portals.len(), 1);
+            let portal = &topology.portals[0];
+            assert_eq!(portal.regions, [0, 1]);
+            if programs
+                .iter()
+                .any(|p| p.activity == IndoorLayout::Classroom)
+            {
+                assert!(portal.door.is_some(), "missing classroom door at {seed}");
+            }
+            assert!(portal.headroom_m > 1.8 && portal.width_m >= 0.9);
+            enclosed += 1;
+        }
+        let zones = &scene.program.as_ref().unwrap().zones;
+        for (i, z) in zones.iter().enumerate() {
+            assert_eq!(z.activity, programs[i].activity);
+            assert_eq!(
+                z.furnishing,
+                Some(
+                    crate::scene::procedural_indoor::program::furnishing::FurnishingField::sample(
+                        seed, i, z.activity
+                    )
+                )
+            );
+        }
+        assert_ne!(zones[0].orientation, zones[1].orientation);
+        let share = (zones[0].max - zones[0].min).element_product()
+            / (scene.room_size.x * scene.room_size.z);
+        off_center += usize::from(!(0.44..=0.56).contains(&share));
     }
+    assert!(
+        open >= 12 && enclosed >= 12 && off_center >= 12,
+        "open {open} enclosed {enclosed} off-center {off_center}"
+    );
     assert!(
         pairs.len() >= 20,
         "accepted suite adjacency collapsed: {pairs:?}"
@@ -138,15 +189,29 @@ fn functional_receipts_reject_missing_anchors_and_blocked_routes() {
 }
 #[test]
 fn lecture_supports_match_floor_query_and_keep_headroom() {
-    for seed in 0..32 {
+    let (mut compact, mut tall) = (false, false);
+    let mut fitted = 0;
+    for seed in 0..64 {
         let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::LectureHall, 0.65, 0, 0.)
             .unwrap();
+        let envelope = s.envelope.as_ref().unwrap();
+        let section = &envelope.tier_guard.as_ref().unwrap().section;
+        let open = section.panel_mount.is_none();
+        assert_eq!(
+            section.balusters.is_some(),
+            open && !envelope.tier_guards().is_empty(),
+            "seed {seed}"
+        );
+        fitted += usize::from(section.balusters.is_some());
         for p in support_regions(&s).into_iter().skip(1) {
             let center = (p.min + p.max) * 0.5;
             assert_eq!(s.floor_height(center), p.elevation_metres);
-            assert!(s.ceiling_height(center) - p.elevation_metres >= 2.2);
+            assert!(s.minimum_ceiling_height(p.min, p.max) - p.elevation_metres >= 2.2);
         }
+        compact |= s.room_size.y < 5.0;
+        tall |= s.room_size.y > 6.0;
     }
+    assert!(compact && tall && fitted > 0);
 }
 
 #[test]

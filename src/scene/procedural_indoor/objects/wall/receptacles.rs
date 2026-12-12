@@ -17,6 +17,7 @@ pub struct OutletBank {
     pub switched: bool,
     pub case_size: Vec3,
     pub module_size: Vec2,
+    pub module_pitch_m: f32,
     pub socket_spacing_m: f32,
     /// Aperture dimensions use metres in a local XY plane facing +Z.
     pub contact_scale: f32,
@@ -40,11 +41,14 @@ impl OutletBank {
             u64::from_le_bytes(*b"JackFace"),
         );
         let case_size = o.size * Vec3::new(p.case_fraction.x, p.case_fraction.y, 1.);
-        let spare = p.gangs < 3 && case_size.x / (p.gangs + 1) as f32 >= 0.060;
+        let spare = plate::slots(o.variant).map_or_else(
+            || p.gangs < 3 && case_size.x / (p.gangs + 1) as f32 >= 0.060,
+            |count| count > p.gangs,
+        );
         let slots = p.gangs + usize::from(spare);
         let blank_slot =
             spare.then(|| stream(o.seed, u64::from_le_bytes(*b"BlankBay")).random_range(0..slots));
-        let pitch = case_size.x / slots as f32;
+        let pitch = plate::module_pitch(o, slots, case_size.x);
         let usb = p.style >= 3;
         let rows =
             if face == OutletFace::Polarized && case_size.y >= 0.074 && stock.random_bool(0.79) {
@@ -58,7 +62,7 @@ impl OutletBank {
             OutletFace::RoundWell => stock.random_range(0.048_f32..0.057),
             OutletFace::ThreePin => stock.random_range(0.047_f32..0.063),
         }
-        .min(pitch * 0.84);
+        .min(if slots > 1 { pitch } else { case_size.x } * 0.84);
         let h = match face {
             OutletFace::Polarized if rows == 2 => stock.random_range(0.066_f32..0.081),
             OutletFace::Polarized => stock.random_range(0.047..0.063),
@@ -87,10 +91,15 @@ impl OutletBank {
         } else {
             h
         };
-        let contact_scale = match face {
-            OutletFace::Polarized => (w / 0.034).min(useful_h / 0.034).min(1.04),
-            OutletFace::RoundWell => (w / 0.049).min(useful_h / 0.045).min(1.10),
-            OutletFace::ThreePin => (w / 0.046).min(useful_h / 0.036).min(1.09),
+        let contact_scale = if plate::slots(o.variant).is_some() {
+            // A stock plug fits every bay, including oversized cover plates.
+            1.
+        } else {
+            match face {
+                OutletFace::Polarized => (w / 0.034).min(useful_h / 0.034).min(1.04),
+                OutletFace::RoundWell => (w / 0.049).min(useful_h / 0.045).min(1.10),
+                OutletFace::ThreePin => (w / 0.046).min(useful_h / 0.036).min(1.09),
+            }
         };
         let insert = if finish.random_bool(0.16) {
             Surface::Ceramic
@@ -106,6 +115,7 @@ impl OutletBank {
             switched,
             case_size,
             module_size: Vec2::new(w, h),
+            module_pitch_m: pitch,
             socket_spacing_m: row_pitch,
             contact_scale,
             face_z_m,
@@ -127,9 +137,8 @@ impl OutletBank {
 
     fn slot_center(&self, slot: usize) -> Vec2 {
         let count = self.plate_slots();
-        let pitch = self.case_size.x / count as f32;
         Vec2::new(
-            (slot as f32 - (count - 1) as f32 * 0.5) * pitch,
+            (slot as f32 - (count - 1) as f32 * 0.5) * self.module_pitch_m,
             self.case_size.y * 0.5,
         )
     }

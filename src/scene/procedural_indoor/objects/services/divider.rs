@@ -3,7 +3,7 @@ use super::*;
 pub mod desktop;
 mod hardware;
 mod plan;
-mod stock;
+use super::stock;
 #[cfg(test)]
 mod tests;
 

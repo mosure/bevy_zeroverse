@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn coffers(
-    a: &mut Assembly,
+    mesh: Option<&mut Assembly>,
     f: &Frame,
     aspect: f32,
     beam: f32,
@@ -16,6 +16,10 @@ pub(super) fn coffers(
     let dz = (f.width - 0.02) / nz as f32;
     let bw = dx.min(dz) * beam;
     let top = f.height * 0.92;
+    let anchors = [-1., 1.]
+        .map(|sign| Vec3::new(sign * (f.length * 0.5 - 0.01 - bw * 0.5), top, 0.))
+        .to_vec();
+    let Some(a) = mesh else { return anchors };
     let low = top - f.height * recess;
     let surface = if timber {
         Surface::Wood
@@ -84,13 +88,11 @@ pub(super) fn coffers(
             );
         }
     }
-    [-1., 1.]
-        .map(|sign| Vec3::new(sign * (f.length * 0.5 - 0.01 - bw * 0.5), top, 0.))
-        .to_vec()
+    anchors
 }
 
 pub(super) fn diffuser(
-    a: &mut Assembly,
+    mesh: Option<&mut Assembly>,
     f: &Frame,
     round: bool,
     blades: u8,
@@ -98,6 +100,11 @@ pub(super) fn diffuser(
 ) -> Vec<Vec3> {
     let low = 0.006;
     let top = f.height * 0.76;
+    let anchors = vec![
+        Vec3::new(-f.length * 0.25, top + 0.016, 0.),
+        Vec3::new(f.length * 0.25, top + 0.016, 0.),
+    ];
+    let Some(a) = mesh else { return anchors };
     if round {
         let r = f.width.min(f.length) * 0.46;
         f.part(a, Surface::Metal).lathe(
@@ -182,8 +189,5 @@ pub(super) fn diffuser(
         Vec3::new(f.length * 0.62, 0.016, f.width * 0.62),
         0.002,
     );
-    vec![
-        Vec3::new(-f.length * 0.25, top + 0.016, 0.),
-        Vec3::new(f.length * 0.25, top + 0.016, 0.),
-    ]
+    anchors
 }

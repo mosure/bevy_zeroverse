@@ -152,6 +152,33 @@ fn lathe_caps_are_metric_and_tapered_stock_has_a_continuous_nonsingular_chart() 
 }
 
 #[test]
+fn adjacent_lathe_rings_match_independent_strips_across_caps_and_gaps() {
+    let profile: [(f32, f32); 10] = [
+        (-0., -0.),
+        (0.12, -0.),
+        (0.20, 0.3),
+        (0.18, 0.5),
+        (0.16, 0.5),
+        (0.16, 0.5),
+        (0., 0.45),
+        (0., 0.2),
+        (0.09, 0.15),
+        (0., 0.15),
+    ];
+    for segments in [3, 20, 49] {
+        let tf = transform(segments as usize);
+        let mut strips = Geometry::default();
+        let mut actual = Geometry::default();
+        let mut distance = 0.;
+        for pair in profile.windows(2) {
+            distance = strips.lathe_strip(pair, segments, tf, 0.20, distance);
+        }
+        actual.lathe(&profile, segments, tf);
+        assert_exact(&strips, &actual);
+    }
+}
+
+#[test]
 fn primitive_residency_is_bounded_and_large_custom_rings_are_transient() {
     assert!(std::ptr::eq(
         primitives::unit_sphere(),
