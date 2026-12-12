@@ -79,7 +79,7 @@ fn all_six_carriers_reach_the_underside_without_breaking_the_upper_skin() {
                     let mut rest = Assembly::default();
                     let mut carrier = Assembly::default();
                     pad.build(&mut rest, &p, x);
-                    upper::arm_support(&mut carrier, &p, x, Some(pad));
+                    upper::arm_support(&mut carrier, &p, x, Some(pad), None);
                     audit::check(&o, &carrier).unwrap();
                     let post = length * 0.18 + pad.offset_z_m;
                     let stations = match support {

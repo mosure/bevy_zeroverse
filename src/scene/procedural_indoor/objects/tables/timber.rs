@@ -36,6 +36,95 @@ impl StockProgram {
         }
     }
 
+    pub(super) fn across(o: &IndoorObject) -> Vec2 {
+        if o.size.x > o.size.z {
+            Vec2::Y
+        } else {
+            Vec2::X
+        }
+    }
+
+    // One chart plan for both the original clipped strips and the continuous
+    // perimeter. The perimeter can use these same boundaries to split its rim.
+    pub(super) fn cuts(self, o: &IndoorObject, cap: &[Vec2], leaf: usize) -> Vec<Cut> {
+        let mut rng = stream(o.seed, 0x5449_4d42_4348_4152 ^ leaf as u64);
+        let mut offset = Vec2::new(rng.random_range(0.0..2.7), rng.random_range(0.0..3.9));
+        let Some(pitch) = self.pitch_m else {
+            return vec![Cut {
+                start: f32::NEG_INFINITY,
+                end: f32::INFINITY,
+                offset,
+                skew: 0.,
+                stock: self.stock,
+                mirrored: false,
+            }];
+        };
+        let across = Self::across(o);
+        let (lo, hi) = cap
+            .iter()
+            .map(|v| v.dot(across))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        let count = ((hi - lo) / pitch).round().clamp(1., 32.) as usize;
+        let mut start = lo;
+        let mut skew = 0.;
+        (0..count)
+            .map(|i| {
+                let end = if i + 1 == count {
+                    hi
+                } else {
+                    let proposed = lo
+                        + (hi - lo) * (i as f32 + 1. + rng.random_range(-0.14..0.14))
+                            / count as f32;
+                    // Snap grazing seams to an existing vertex before cutting.
+                    cap.iter()
+                        .map(|v| v.dot(across))
+                        .find(|s| (*s - proposed).abs() < 0.00045)
+                        .unwrap_or(proposed)
+                };
+                if self.stock == Stock::EdgeGlued || i.is_multiple_of(2) {
+                    offset = Vec2::new(rng.random_range(0.0..2.7), rng.random_range(0.0..3.9));
+                    skew = rng.random_range(-0.025..0.025);
+                }
+                let cut = Cut {
+                    start,
+                    end,
+                    offset,
+                    skew,
+                    stock: self.stock,
+                    mirrored: self.stock == Stock::BookmatchedVeneer && i.is_multiple_of(2),
+                };
+                start = end;
+                cut
+            })
+            .collect()
+    }
+
+    pub(super) fn fitted_cuts(self, o: &IndoorObject, cap: &[Vec2]) -> Vec<Cut> {
+        let mut cuts = self.cuts(o, cap, 0);
+        let across = Self::across(o);
+        // Snapping on one side of a nearly symmetrical top can miss a
+        // vertex on the opposite side by a few ulps. Move the *whole*
+        // seam into clear stock. Each iteration passes another vertex.
+        for i in 1..cuts.len() {
+            let mut x = cuts[i].start;
+            for _ in 0..cap.len() {
+                let Some(at) = cap
+                    .iter()
+                    .map(|v| v.dot(across))
+                    .find(|v| (*v - x).abs() < 0.0002)
+                else {
+                    break;
+                };
+                x = at + 0.00025;
+            }
+            cuts[i - 1].end = x;
+            cuts[i].start = x;
+        }
+        cuts
+    }
+
     pub(super) fn build(
         self,
         g: &mut Geometry,
@@ -45,13 +134,8 @@ impl StockProgram {
         tf: Transform,
         leaf: usize,
     ) {
-        let across = if o.size.x > o.size.z {
-            Vec2::Y
-        } else {
-            Vec2::X
-        };
-        let along = Vec2::new(-across.y, across.x);
-        let mut rng = stream(o.seed, 0x5449_4d42_4348_4152 ^ leaf as u64);
+        let across = Self::across(o);
+        let along = across.perp();
         let start = g.positions.len();
         g.slab_with_profile(
             outline,
@@ -59,71 +143,24 @@ impl StockProgram {
             top::slab_profile(o, p, outline),
             tf,
             |g, outline, inset, y, tf| {
-                let phase = Vec2::new(rng.random_range(0.0..2.7), rng.random_range(0.0..3.9));
-                let Some(pitch) = self.pitch_m else {
-                    g.slab_cap(outline, inset, Vec2::ZERO, y, tf, |v| {
-                        Vec2::new(v.dot(across), v.dot(along)) + phase
-                    });
-                    return;
-                };
-                let cap: Vec<_> = outline.iter().map(|p| *p * inset).collect();
-                let lo = cap
-                    .iter()
-                    .map(|v| v.dot(across))
-                    .fold(f32::INFINITY, f32::min);
-                let hi = cap
-                    .iter()
-                    .map(|v| v.dot(across))
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let count = ((hi - lo) / pitch).round().clamp(1., 32.) as usize;
-                let mut previous = lo;
-                let mut remaining = cap.clone();
-                let mut offset = phase;
-                let mut skew = 0.;
-                for i in 0..count {
-                    let end = if i + 1 == count {
-                        hi
-                    } else {
-                        let proposed = lo
-                            + (hi - lo) * (i as f32 + 1. + rng.random_range(-0.14..0.14))
-                                / count as f32;
-                        // A seam grazing an existing polygon vertex can leave an
-                        // almost zero-length edge after world-space quantization.
-                        cap.iter()
-                            .map(|v| v.dot(across))
-                            .find(|s| (*s - proposed).abs() < 0.00045)
-                            .unwrap_or(proposed)
-                    };
-                    // A cut only subdivides the still uncharted part of the cap.
-                    // The final strip already has both boundaries.
-                    let strip = if i + 1 == count {
+                let mut remaining: Vec<_> = outline.iter().map(|v| *v * inset).collect();
+                let cuts = self.cuts(o, &remaining, leaf);
+                for (i, cut) in cuts.iter().enumerate() {
+                    let strip = if i + 1 == cuts.len() {
                         std::mem::take(&mut remaining)
                     } else {
-                        let strip = polygon::clip(&remaining, -across, -end);
-                        remaining = polygon::clip(&remaining, across, end);
+                        let strip = polygon::clip(&remaining, -across, -cut.end);
+                        remaining = polygon::clip(&remaining, across, cut.end);
                         strip
                     };
                     if strip.len() >= 3 {
-                        let center = strip.iter().sum::<Vec2>() / strip.len() as f32;
-                        if self.stock == Stock::EdgeGlued || i.is_multiple_of(2) {
-                            offset =
-                                Vec2::new(rng.random_range(0.0..2.7), rng.random_range(0.0..3.9));
-                            skew = rng.random_range(-0.025..0.025);
-                        }
-                        g.slab_cap(&strip, 1., center, y, tf, |v| {
-                            let length = v.dot(along);
-                            // Consecutive veneer sheets open like a book and share
-                            // a growth-ring intersection at their common seam.
-                            let width =
-                                if self.stock == Stock::BookmatchedVeneer && i.is_multiple_of(2) {
-                                    end - v.dot(across)
-                                } else {
-                                    v.dot(across) - previous
-                                };
-                            Vec2::new(width + skew * length, length) + offset
-                        });
+                        let center = if self.pitch_m.is_some() {
+                            strip.iter().sum::<Vec2>() / strip.len() as f32
+                        } else {
+                            Vec2::ZERO
+                        };
+                        g.slab_cap(&strip, 1., center, y, tf, |v| cut.uv(v, across));
                     }
-                    previous = end;
                 }
             },
         );
@@ -139,5 +176,32 @@ impl StockProgram {
                 g.uvs[i] = [height, -distance];
             }
         }
+    }
+}
+
+pub(super) struct Cut {
+    pub start: f32,
+    pub end: f32,
+    offset: Vec2,
+    skew: f32,
+    stock: Stock,
+    mirrored: bool,
+}
+
+impl Cut {
+    pub fn uv(&self, v: Vec2, across: Vec2) -> Vec2 {
+        let width = v.dot(across);
+        let length = v.dot(across.perp());
+        if self.stock == Stock::Continuous {
+            return Vec2::new(width, length) + self.offset;
+        }
+        // Consecutive veneer sheets open like a book and share a
+        // growth-ring intersection at their common seam.
+        let from_edge = if self.mirrored {
+            self.end - width
+        } else {
+            width - self.start
+        };
+        Vec2::new(from_edge + self.skew * length, length) + self.offset
     }
 }

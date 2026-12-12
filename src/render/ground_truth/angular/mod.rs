@@ -25,8 +25,15 @@ pub(super) struct Prepared {
     uniform: Buffer,
     layers: Buffer,
     group: BindGroup,
-    generation: u64,
+    surfaces: BufferId,
     targets: [TextureId; 2],
+}
+
+fn pending(camera: &GroundTruthCamera) -> bool {
+    !camera.empty_flow
+        && camera.is_angular()
+        && camera.frame_id != 0
+        && camera.geometry_frame() != Some(camera.frame_id)
 }
 
 fn matches_stamp(
@@ -88,13 +95,18 @@ pub(super) fn prepare(
     let instance_bytes = bytemuck::cast_slice::<_, u8>(&geometry.instances);
     if !cameras
         .iter()
-        .any(|(_, c, _, _)| c.calibration.as_ref().is_some_and(|l| l.fisheye.is_some()))
+        .any(|(_, c, _, _)| !c.empty_flow && c.is_angular())
     {
         state.stamp = None;
         state.tree = None;
         return;
     }
-    if cameras.iter().all(|(_, _, v, _)| v.is_none()) {
+    // Idle, warming and already-drawn views must not rebuild a room's tree
+    // merely because another (possibly rectilinear) camera is active.
+    if !cameras
+        .iter()
+        .any(|(_, camera, view, _)| view.is_some() && pending(camera))
+    {
         return;
     }
     if geometry.failure.is_some() {
@@ -163,9 +175,10 @@ pub(super) fn prepare(
         let Some(view) = view else {
             continue;
         };
-        let Some(lens) = camera.calibration.as_ref().filter(|l| l.fisheye.is_some()) else {
+        if !pending(camera) {
             continue;
-        };
+        }
+        let lens = camera.calibration.as_ref().unwrap();
         let (Some(a), Some(b)) = (
             images.get(&camera.world_depth),
             images.get(&camera.normal_semantic),
@@ -187,9 +200,7 @@ pub(super) fn prepare(
             .chain(std::iter::once(0))
             .collect();
         if let Some(p) = prepared.filter(|p| {
-            !changed
-                && p.generation == geometry.generation
-                && p.targets == [a.texture.id(), b.texture.id()]
+            p.surfaces == tree.surfaces.id() && p.targets == [a.texture.id(), b.texture.id()]
         }) {
             queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&uniform));
             queue.write_buffer(&p.layers, 0, bytemuck::cast_slice(&layers));
@@ -224,7 +235,7 @@ pub(super) fn prepare(
                 uniform: buffer,
                 layers,
                 group,
-                generation: geometry.generation,
+                surfaces: tree.surfaces.id(),
                 targets: [a.texture.id(), b.texture.id()],
             });
         }
@@ -279,6 +290,35 @@ pub(super) fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn acceleration_requires_a_pending_angular_geometry_consumer() {
+        let mut gt = GroundTruthCamera::new(&mut Assets::default(), UVec2::splat(32));
+        gt.frame_id = 1;
+        assert!(!pending(&gt));
+        gt.calibration = Some(
+            crate::camera::lens::LensSampling {
+                probability: 1.,
+                ..default()
+            }
+            .sample(73, 0)
+            .unwrap()
+            .calibration([32, 32], [0., 0.])
+            .unwrap(),
+        );
+        gt.frame_id = 0;
+        assert!(!pending(&gt));
+        gt.frame_id = 4;
+        assert!(pending(&gt));
+        gt.empty_flow = true;
+        assert!(!pending(&gt));
+        gt.empty_flow = false;
+        gt.status.frame.store(4, Ordering::Release);
+        gt.status.valid.store(true, Ordering::Release);
+        assert!(!pending(&gt));
+        gt.frame_id = 5;
+        assert!(pending(&gt));
+    }
+
     #[test]
     fn only_an_exact_noop_skin_update_can_reuse_the_acceleration_tree() {
         for (base, ranges, instances, reusable) in [

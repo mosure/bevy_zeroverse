@@ -48,6 +48,7 @@ pub(super) fn side(
     round.sweep(body, &stations[..=low], ProfileJoints::Smooth, tf);
     round.sweep(body, &stations[high..], ProfileJoints::Smooth, tf);
     let g = a.part(wrap.print.surface(), &wrap.print.label());
+    g.reserve_mesh((high - low + 1) * 33, (high - low) * 32 * 6);
     let start = g.positions.len();
     round.sweep(g, &stations[low..=high], ProfileJoints::Smooth, tf);
     // Derive the UV limits from the emitted rings. A yaw quaternion can round

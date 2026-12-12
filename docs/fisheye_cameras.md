@@ -295,6 +295,15 @@ accounts for the angular mapping and SSAA. Face views share scene assets,
 lighting, exposure and time. They follow the logical camera's activity gate,
 including idle/readback intervals.
 
+For built-in native headless capture, a clean 2× fisheye integrates the four
+supersamples in the angular resolve. This keeps the same subpixel rays, face
+filter and linear RGBA average while removing one full-resolution pass and its
+supersampled attachment. At 512 × 512 that saves 16 MiB per view. Cameras with
+a sensor profile keep their separate resolve even during clean exposures, so
+eligibility can change at each instant. A pinhole HDR intermediate uses the
+same RGBA16F precision as Bevy's unblended source. The public RGBA32F output
+and native annotation sizes stay fixed.
+
 Optional per-view shading settings, render layers and their removals propagate
 to every face. A native direct-draw camera keeps that policy on its auxiliary
 views. Multi-face renders add a bounded guard band for screen-space context and
@@ -322,15 +331,27 @@ Wasm retains serial construction. Certified empty skin updates retain the tree.
 Rooms that fit in one GPU storage binding use interleaved triangle records.
 Larger rooms use the same BVH leaf order in two buffers. Positions,
 labels and intersection tie-breakers occupy 64 bytes per triangle. The other
-48 bytes hold full-precision vertex normals or temporal correspondences and
+48 bytes hold full-precision vertex normals and
 are read after a ray hits. A 128 MiB storage binding can therefore address
 2,097,152 triangle-position records. Capture checks each binding against the
 actual adapter limit and reports allocation-size errors to the caller.
 All-fisheye rigs avoid uploading unused pinhole geometry/flow buffers; mixed rigs
 prepare both paths. Independent annotation preparation can run concurrently.
 All capture completion and exact-geometry checks remain in force.
-Temporal flow traces the preceding capture's surface and carries its barycentric
-correspondence forward. Render frame frequency does not select the endpoints.
+Only a pending angular geometry request can trigger an annotation BVH build.
+RGB-only rigs and pinhole-only rigs skip this tree. A single exposure requesting
+only flow, optionally alongside RGB, returns the defined invalid flow without
+tracing geometry. Lighting and camera placement have separate spatial queries.
+
+Temporal flow traces the preceding exposure's retained surfaces and nodes.
+For moving geometry, the original triangle ID indexes three new positions
+and correspondence flags (48 bytes per triangle). Fixed geometry needs no
+extra angular correspondence buffer, even when the camera moves. Target depth
+and calibration still determine visibility and projection at every exposure.
+If a client introduces the first angular camera after geometry has changed,
+the source may require a separate build. Compare successive snapshots of
+`GroundTruthDiagnostics` using `angular_bvh_builds`, `angular_flow_tree_reuses`
+and `angular_flow_tree_builds` to distinguish these cases.
 
 Native headless capture checks scene assets and pipelines both before drawing
 and before accepting that draw. A late pipeline compilation cannot qualify a

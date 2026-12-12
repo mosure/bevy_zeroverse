@@ -268,6 +268,13 @@ pub(super) fn configure(app: &mut App) {
     {
         return;
     }
+    // A windowless host can supply its own cameras and copier stamps without
+    // installing a generated scene. In that configuration the sampler has no
+    // room to pin and a SceneAabbNode may never exist. Keep the ordinary
+    // per-camera completion checks in the renderer and image copier.
+    if !args.initialize_scene && args.num_cameras == 0 {
+        return;
+    }
     let single_draw = supports_single_draw(&args.scene_type);
     let render = app.sub_app_mut(RenderApp);
     render.init_resource::<ExtractedSettling>();

@@ -28,6 +28,7 @@ fn refined_regions<const REFINEMENT: u32>(
         return result;
     }
     let cells = 32 * REFINEMENT;
+    debug_assert!(cells.is_power_of_two());
     // Identical context to the existing cone crop. Include complete bilinear
     // footprints and align postprocess mip texel phases to the original image.
     let context = (side as f64 / 16.).ceil().max(32.);
@@ -51,15 +52,10 @@ fn refined_regions<const REFINEMENT: u32>(
             let (r, theta) = angular_bounds(d);
             may_reach_sensor(c, lens, d, r, theta)
         };
-        // Refine only cells that can extend the rectangle. A uniform fine grid
-        // costs 16x as many interval evaluations; interior cells cannot change
-        // a bounding rectangle and need no evaluation at all. Bounds are still
-        // interval proofs over complete cells, never point-sampled visibility.
-        for y in (0..cells).step_by(REFINEMENT as usize) {
-            for x in (0..cells).step_by(REFINEMENT as usize) {
-                extend(UVec2::new(x, y), REFINEMENT, &mut lo, &mut hi, &reaches);
-            }
-        }
+        // Begin at the whole face. The interval bounds enclose every
+        // descendant, so even a very thin off-axis footprint can discard
+        // large empty quadrants without walking a fixed 32 x 32 grid.
+        extend(UVec2::ZERO, cells, &mut lo, &mut hi, &reaches);
         if hi == UVec2::ZERO {
             *region = URect::default();
             continue;
@@ -103,7 +99,8 @@ fn extend(
         return;
     }
     let half = size / 2;
-    for offset in [UVec2::ZERO, UVec2::X, UVec2::Y, UVec2::ONE] {
+    // Opposite corners first establish both bounds early on wide lenses.
+    for offset in [UVec2::ZERO, UVec2::ONE, UVec2::X, UVec2::Y] {
         extend(min + offset * half, half, lo, hi, reaches);
     }
 }
@@ -128,11 +125,7 @@ mod tests {
                             <= radius
                 };
                 let (mut lo, mut hi) = (UVec2::splat(128), UVec2::ZERO);
-                for y in (0..128).step_by(4) {
-                    for x in (0..128).step_by(4) {
-                        extend(UVec2::new(x, y), 4, &mut lo, &mut hi, &reaches);
-                    }
-                }
+                extend(UVec2::ZERO, 128, &mut lo, &mut hi, &reaches);
                 let (mut expected_lo, mut expected_hi) = (UVec2::splat(128), UVec2::ZERO);
                 for y in 0..128 {
                     for x in 0..128 {

@@ -464,7 +464,6 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
                 serde_json::json!(public::barrier::Installation::sample(o, &p));
             return fields;
         }
-        Vase | Bowl => return serde_json::json!(vessels::parameters(o)),
         SodaCan => return serde_json::json!(super::super::clutter::beverages::can::parameters(o)),
         Mug | CoffeeCup => {
             let p = super::super::clutter::beverages::parameters(o);
@@ -478,7 +477,9 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             use super::super::clutter::beverages::{self, bottle::Closure};
             let p = beverages::parameters(o);
             let mut program = serde_json::json!(p);
-            program["closure"] = serde_json::json!(Closure::sample(o, &p));
+            let seal = Closure::sample(o, &p);
+            program["mould"] = serde_json::json!(beverages::bottle::Mould::sample(o, &p, &seal));
+            program["closure"] = serde_json::json!(seal);
             program["liquid_height_m"] =
                 serde_json::json!((p.style <= 2 && !p.empty).then_some(o.size.y * p.fill_fraction));
             return program;
@@ -609,6 +610,9 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             if let Some(cut) = tables::sheet_cut(o, &program) {
                 data["sheet_cut"] = serde_json::json!(cut);
             }
+            if let Some(profile) = tables::worktop_profile(o, &program) {
+                data["worktop_profile"] = serde_json::json!(profile);
+            }
             data
         }
         Chair if o.variant >= 10 => {
@@ -709,8 +713,14 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             if let Some(habit) = super::super::plants::pinnate::Habit::sample(o, &growth) {
                 data["pinnate_habit"] = serde_json::json!(habit);
             }
-            use super::super::plants::upright::{Bamboo, Sword};
+            use super::super::plants::{
+                upright::{Bamboo, Sword},
+                woody,
+            };
             match o.variant % super::super::plants::SPECIES {
+                0 | 6 | 12 | 13 => {
+                    data["woody_habit"] = serde_json::json!(woody::Habit::sample(o, &growth))
+                }
                 2 => data["snake_plant"] = serde_json::json!(Sword::sample(o.seed, &growth)),
                 10 => data["bamboo"] = serde_json::json!(Bamboo::sample(o.seed, &growth)),
                 _ => {}
@@ -802,7 +812,13 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         TableNapkin => {
             return serde_json::json!(super::super::clutter::napkin::Napkin::for_object(o))
         }
-        CoffeeMaker | Kettle | Vase | Bowl => serde_json::json!(hospitality::parameters(o)),
+        Vase | Bowl => {
+            let stock = vessels::parameters(o);
+            let mut program = serde_json::json!(stock);
+            program["section"] = serde_json::json!(vessels::Section::sample(o, &stock));
+            return program;
+        }
+        CoffeeMaker | Kettle => serde_json::json!(hospitality::parameters(o)),
         DrinkingGlass => {
             return serde_json::json!(
                 super::super::clutter::beverages::glassware::Glass::for_object(o)
@@ -1045,6 +1061,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             "fill_fraction",
             "shoulder_fraction",
             "neck_fraction",
+            "mould",
         ],
         SodaCan => &[
             "opened",
@@ -1107,8 +1124,6 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         ],
         CoffeeMaker => &["style", "belly", "neck", "taper"],
         Kettle => &["style", "belly", "taper"],
-        Bowl => &["style", "taper", "belly", "flutes"],
-        Vase => &["style", "taper", "belly", "neck", "flutes"],
         _ => &[],
     };
     if keys.is_empty() {

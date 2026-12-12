@@ -75,7 +75,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = parameters(o);
     match o.kind {
         ObjectKind::Mug | ObjectKind::CoffeeCup => cups::build(a, o, &p, version),
-        ObjectKind::WaterBottle => bottle::build(a, o, &p),
+        ObjectKind::WaterBottle => bottle::build(a, o, &p, version),
         _ => unreachable!(),
     }
 }

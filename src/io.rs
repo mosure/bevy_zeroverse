@@ -679,9 +679,13 @@ pub mod image_copy {
     ) {
         for (copier, projection, lens, mut gt) in &mut cameras {
             let requested = copier.requested_id();
-            if requested != gt.frame_id && state.as_ref().is_some_and(|s| s.enabled && s.step == 0)
-            {
-                gt.flow_sequence = requested;
+            if requested != gt.frame_id {
+                gt.empty_flow = gt.flow.is_some()
+                    && gt.co_visibility.is_none()
+                    && state.as_ref().is_some_and(|s| s.only_terminal_flow());
+                if state.as_ref().is_some_and(|s| s.enabled && s.step == 0) {
+                    gt.flow_sequence = requested;
+                }
             }
             gt.frame_id = requested;
             if let Some(lens) = lens {

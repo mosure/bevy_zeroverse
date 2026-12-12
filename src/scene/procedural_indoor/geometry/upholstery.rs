@@ -134,19 +134,34 @@ impl Geometry {
         }
         let append = |g: &mut Geometry, vertices: &[ChartVertex], indices: &[u32], start: u32| {
             let base = g.positions.len() as u32;
-            g.positions.reserve(vertices.len());
-            g.normals.reserve(vertices.len());
-            g.uvs.reserve(vertices.len());
+            g.reserve_mesh(vertices.len(), indices.len());
+            let translated = tf.rotation == Quat::IDENTITY && tf.scale == Vec3::ONE;
             for &ChartVertex { source: i, boxing } in vertices {
                 let uv = if boxing {
                     Vec2::new(along[(i - 1) % COLUMNS], p[i].y + half.y)
                 } else {
                     Vec2::new(p[i].x + half.x, p[i].z + half.z)
                 };
-                g.vertex(p[i], normals[i].normalize(), lay(uv, boxing), &tf);
+                let n = normals[i].normalize();
+                let uv = lay(uv, boxing);
+                if translated {
+                    // Identity rotation adds positive zero on the axes. Keep
+                    // the same normalization and signed zeroes as vertex().
+                    g.positions
+                        .push((p[i] + Vec3::ZERO + tf.translation).to_array());
+                    g.normals
+                        .push((n + Vec3::ZERO).normalize_or_zero().to_array());
+                    g.uvs.push(uv.to_array());
+                } else {
+                    g.vertex(p[i], n, uv, &tf);
+                }
             }
-            g.indices
-                .extend(indices.iter().map(|&i| base + (i - start)));
+            if base == start {
+                g.indices.extend_from_slice(indices);
+            } else {
+                g.indices
+                    .extend(indices.iter().map(|&i| base + (i - start)));
+            }
         };
         if let Some(bottom) = underside {
             let (top_v, bottom_v) = grid.vertices.split_at(grid.underside_vertex);

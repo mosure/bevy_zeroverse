@@ -66,6 +66,9 @@ pub struct GroundTruthCamera {
     pub flow: Option<Handle<Image>>,
     /// Change this at every sequence boundary; warm-up frames never advance history.
     pub flow_sequence: u64,
+    // A single-exposure dataset request can consume just the terminal
+    // (invalid) flow plane. Never infer this from frame_id or a viewer clock.
+    pub(crate) empty_flow: bool,
     pub co_visibility: Option<super::co_visibility::CoVisibilityOutput>,
     depth: Handle<Image>,
     status: Arc<CameraStatus>,
@@ -80,6 +83,10 @@ struct CameraStatus {
 }
 
 impl GroundTruthCamera {
+    fn needs_raster(&self) -> bool {
+        !self.empty_flow && !self.is_angular()
+    }
+
     fn is_angular(&self) -> bool {
         self.calibration
             .as_ref()
@@ -91,6 +98,7 @@ impl GroundTruthCamera {
         Self {
             frame_id: 0,
             flow_sequence: 0,
+            empty_flow: false,
             status: Arc::default(),
             co_visibility: self.co_visibility.as_ref().map(|output| output.recycled()),
             ..self.clone()
@@ -150,6 +158,7 @@ impl GroundTruthCamera {
             layers: RenderLayers::default(),
             flow: None,
             flow_sequence: 0,
+            empty_flow: false,
             co_visibility: None,
             status: Arc::default(),
         }
@@ -222,6 +231,10 @@ pub struct GroundTruthStats {
     pub deformation_uploads: u64,
     pub flow_pair_uploads: u64,
     pub flow_pair_reuses: u64,
+    /// Source exposure trees shared with angular flow. A fallback build is
+    /// needed only if a source exposure had no angular annotation camera.
+    pub angular_flow_tree_reuses: u64,
+    pub angular_flow_tree_builds: u64,
     pub flow_uploaded_bytes: u64,
     pub instance_updates: u64,
     pub rendered_views: u64,
@@ -268,8 +281,8 @@ impl Plugin for GroundTruthPlugin {
             Render,
             (
                 (initialize_pipeline, prepare_geometry, prepare_cameras).chain(),
-                flow::prepare,
                 angular::prepare,
+                flow::prepare.after_ignore_deferred(angular::prepare),
             )
                 .in_set(RenderSystems::PrepareResources),
         );
@@ -369,7 +382,7 @@ fn initialize_pipeline(
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<GroundTruthPipelines>,
 ) {
-    if cameras.iter().any(|c| !c.is_angular()) && pipelines.0.is_none() {
+    if cameras.iter().any(GroundTruthCamera::needs_raster) && pipelines.0.is_none() {
         pipelines.0 = Some(GroundTruthPipeline::new(&cache));
     }
 }
@@ -503,7 +516,7 @@ fn prepare_geometry(
     // Angular cameras trace the authoritative CPU geometry with their own GPU
     // acceleration buffers. Do not also upload unused raster vertex/index data.
     // A later pinhole camera repopulates these buffers from the current epoch.
-    if cameras.iter().all(GroundTruthCamera::is_angular) {
+    if !cameras.iter().any(GroundTruthCamera::needs_raster) {
         *gpu = GpuGeometry::default();
         return;
     }
@@ -603,7 +616,7 @@ fn prepare_cameras(
         return;
     };
     for (entity, camera, view, prepared) in &cameras {
-        if camera.is_angular() {
+        if !camera.needs_raster() {
             continue;
         }
         let Some(target) = images.get(&camera.world_depth) else {
@@ -652,6 +665,24 @@ fn prepare_cameras(
     }
 }
 
+fn clear_plane(context: &mut RenderContext, view: &TextureView) {
+    context
+        .command_encoder()
+        .begin_render_pass(&RenderPassDescriptor {
+            label: Some("ground_truth_no_source"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..default()
+        });
+}
+
 fn render_ground_truth(
     world: &World,
     mut context: RenderContext,
@@ -676,7 +707,7 @@ fn render_ground_truth(
     // and complete the request without retaining or binding geometry buffers.
     // A nonempty scene still waits for its uploads and render pipelines.
     let draw_data =
-        if geometry.vertices.is_empty() || cameras.iter().all(|(c, _, _)| c.is_angular()) {
+        if geometry.vertices.is_empty() || !cameras.iter().any(|(c, _, _)| c.needs_raster()) {
             None
         } else {
             let Some(pipeline) = world.resource::<GroundTruthPipelines>().0.as_ref() else {
@@ -704,7 +735,7 @@ fn render_ground_truth(
         .filter_map(|(camera, prepared, angular)| {
             if camera.frame_id == 0
                 || camera.geometry_frame() == Some(camera.frame_id)
-                || (!camera.is_angular() && prepared.is_none())
+                || (camera.needs_raster() && prepared.is_none())
             {
                 return None;
             }
@@ -725,11 +756,16 @@ fn render_ground_truth(
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(context.command_encoder(), "indoor_ground_truth");
     for (camera, prepared, angular, world_depth, normal_semantic, depth) in active {
-        if camera
-            .calibration
-            .as_ref()
-            .is_some_and(|c| c.fisheye.is_some())
-        {
+        if camera.empty_flow {
+            let Some(output) = camera.flow.as_ref().and_then(|flow| images.get(flow)) else {
+                continue;
+            };
+            // The archive copier retains its fixed attachment layout. Never
+            // expose stale, non-requested planes from a previous capture.
+            for image in [world_depth, normal_semantic, output] {
+                clear_plane(&mut context, &image.texture_view);
+            }
+        } else if camera.is_angular() {
             if !angular::render(world, &mut context, camera, angular) {
                 continue;
             }
@@ -784,7 +820,9 @@ fn render_ground_truth(
                 }
             }
         }
-        if camera.flow.is_some() && !flow::render(world, &mut context, camera, &depth.texture_view)
+        if !camera.empty_flow
+            && camera.flow.is_some()
+            && !flow::render(world, &mut context, camera, &depth.texture_view)
         {
             continue;
         }

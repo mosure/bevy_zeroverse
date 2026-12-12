@@ -275,6 +275,30 @@ fn broad_crowns_fill_horizontal_space_without_exceeding_geometry_budget() {
 }
 
 #[test]
+fn woody_canopies_fill_the_reservation_in_plan_and_elevation() {
+    use crate::scene::procedural_indoor::objects::build_object_at_version;
+    for variant in [0, 12, 6, 13] {
+        let mut areas = [[0.; 2]; 2];
+        for seed in 0..48 {
+            let plant = fixture(variant, seed);
+            for (a, version) in areas.iter_mut().zip([woody::FITTED - 1, woody::FITTED]) {
+                let faces = triangles(&build_object_at_version(&plant, None, version));
+                a[0] += coverage(&faces, &plant, [0, 2]) / 48.;
+                a[1] += (coverage(&faces, &plant, [0, 1]) + coverage(&faces, &plant, [2, 1])) / 96.;
+            }
+        }
+        eprintln!(
+            "{} top and side leaf coverage {areas:?}",
+            species_name(variant)
+        );
+        assert!(areas[1][0] > 0.23 && areas[1][1] > 0.15);
+        if matches!(variant, 0 | 12) {
+            assert!(areas[1][0] > areas[0][0] && areas[1][1] > areas[0][1]);
+        }
+    }
+}
+
+#[test]
 fn upright_leaf_coverage_survives_splay_and_tessellation_changes() {
     // A few slender stalks can reach the envelope without filling the
     // silhouette. Keep the camera scale and the pot fixed across versions.

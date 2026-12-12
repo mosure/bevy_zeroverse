@@ -178,6 +178,158 @@ fn personal_stock_matches_the_sewn_cloth() {
     );
 }
 
+#[test]
+#[ignore = "native calibrated RGB, semantic and depth capture of bottles"]
+fn bottle_loops_buttons_and_printed_ribs_align_with_the_installed_mesh() {
+    check(
+        467064,
+        IndoorLayout::Mixed,
+        0.90,
+        0.,
+        [0, 1, 2].map(|n| (ObjectKind::WaterBottle, n)),
+        "ZV_BOTTLES",
+    );
+}
+
+#[test]
+#[ignore = "native calibrated RGB, semantic and depth capture of bottles"]
+fn bottle_cup_and_twist_lids_align_with_the_installed_mesh() {
+    check(
+        467084,
+        IndoorLayout::Mixed,
+        0.90,
+        0.,
+        [0, 1].map(|n| (ObjectKind::WaterBottle, n)),
+        "ZV_BOTTLES_CUP",
+    );
+}
+
+#[test]
+#[ignore = "native calibrated RGB, semantic and depth capture of a sports bottle"]
+fn bottle_sport_valve_aligns_with_the_installed_mesh() {
+    check(
+        467044,
+        IndoorLayout::Mixed,
+        0.32,
+        0.,
+        [(ObjectKind::WaterBottle, 0)],
+        "ZV_BOTTLES_SPORT",
+    );
+}
+
+#[test]
+#[ignore = "native calibrated RGB, semantic and depth capture of dining bowls"]
+fn vessel_bowls_show_their_openings_and_rolled_rims() {
+    check(
+        467040,
+        IndoorLayout::Mixed,
+        0.90,
+        0.,
+        [0, 1, 4].map(|n| (ObjectKind::Bowl, n)),
+        "ZV_POTTERY_BOWLS",
+    );
+}
+
+#[test]
+#[ignore = "native calibrated RGB, semantic and depth capture of fluted vases"]
+fn vessel_flasks_match_their_necks_and_recessed_shoulders() {
+    check(
+        467052,
+        IndoorLayout::Mixed,
+        0.90,
+        0.,
+        [
+            (ObjectKind::Bowl, 0),
+            (ObjectKind::Vase, 0),
+            (ObjectKind::Vase, 1),
+        ],
+        "ZV_POTTERY_FLASKS",
+    );
+}
+
+#[test]
+#[ignore = "native calibrated RGB, semantic and depth capture of oval and faceted vases"]
+fn vessel_ovals_and_facets_match_their_installed_outlines() {
+    check(
+        467072,
+        IndoorLayout::Mixed,
+        0.90,
+        0.,
+        [0, 3, 4].map(|n| (ObjectKind::Vase, n)),
+        "ZV_POTTERY_OVALS",
+    );
+}
+
+#[test]
+#[ignore = "native calibrated RGB, semantic and depth capture of tall and broad canes"]
+fn woody_studio_canopies_match_their_leaf_surfaces() {
+    inspect(
+        467036,
+        IndoorLayout::Mixed,
+        0.65,
+        0.,
+        [0, 1, 3].map(|n| (ObjectKind::Plant, n)),
+        "ZV_WOODY_STUDIO",
+        Some(0.28),
+    );
+}
+
+#[test]
+#[ignore = "native calibrated RGB, semantic and depth capture of overhead foliage"]
+fn woody_office_canopies_match_their_leaf_surfaces() {
+    inspect(
+        467044,
+        IndoorLayout::Mixed,
+        0.32,
+        0.,
+        [3, 4, 5].map(|n| (ObjectKind::Plant, n)),
+        "ZV_WOODY_OFFICE",
+        Some(1.10),
+    );
+}
+
+#[test]
+#[ignore = "native calibrated RGB, semantic and depth capture of miniature crowns"]
+fn woody_lounge_canopies_match_their_leaf_surfaces() {
+    inspect(
+        467200,
+        IndoorLayout::Lounge,
+        0.90,
+        0.,
+        [10, 13, 17].map(|n| (ObjectKind::Plant, n)),
+        "ZV_WOODY_LOUNGE",
+        Some(0.52),
+    );
+}
+
+#[test]
+#[ignore = "native lossless calibrated RGB, semantic and depth capture of low stool frames"]
+fn fitted_stool_feet_and_seat_bearings() {
+    use ObjectKind::Chair;
+    check(
+        467136,
+        IndoorLayout::Coworking,
+        0.90,
+        0.,
+        [(Chair, 0), (Chair, 1), (Chair, 2)],
+        "ZV_STOOL_FIT",
+    );
+}
+
+#[test]
+#[ignore = "native lossless calibrated RGB, semantic and depth capture of fitted upholstery"]
+fn fitted_chair_cushions_and_bolsters() {
+    use ObjectKind::Chair;
+    check(
+        467124,
+        IndoorLayout::Mixed,
+        0.65,
+        0.,
+        [(Chair, 4), (Chair, 5), (Chair, 14)],
+        "ZV_CHAIR_FIT",
+    );
+}
+
 fn check<const N: usize>(
     seed: u64,
     layout: IndoorLayout,
@@ -185,6 +337,18 @@ fn check<const N: usize>(
     people: f32,
     targets: [(ObjectKind, usize); N],
     output: &str,
+) {
+    inspect(seed, layout, density, people, targets, output, None);
+}
+
+fn inspect<const N: usize>(
+    seed: u64,
+    layout: IndoorLayout,
+    density: f32,
+    people: f32,
+    targets: [(ObjectKind, usize); N],
+    output: &str,
+    canopy_elevation: Option<f32>,
 ) {
     let _guard = SAMPLER.lock().unwrap();
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
@@ -229,12 +393,36 @@ fn check<const N: usize>(
             let (radius, h) = PotProfile::sample(o.seed).dimensions(o, &Growth::sample(o.seed));
             let target = o.position + Vec3::Y * (h * 0.77);
             let toward_center = (-o.position * Vec3::new(1., 0., 1.)).normalize_or(Vec3::X);
+            if let Some(elevation) = canopy_elevation {
+                let live = o.size.y - h;
+                let target = o.position + Vec3::Y * (h + live * 0.45);
+                let size = live.max(o.size.x.min(o.size.z) * 0.91);
+                let distance = (1.38 * size).max(0.11 + size * 0.75);
+                let (sin, cos) = elevation.sin_cos();
+                return (
+                    target + (toward_center * cos + Vec3::Y * sin) * distance,
+                    target,
+                );
+            }
             // The inspection camera has a 10 cm near plane. Include the
             // whole occupied section even on miniature desktop planters.
             let bound = (0.45 * o.size.x.min(o.size.z)).hypot(0.77 * h);
             let distance = (h.max(2. * radius) * 2.18).max(0.105 + bound);
             let offset = (toward_center + Vec3::Y * 0.41).normalize() * distance;
             return (target + offset, target);
+        }
+        if o.kind == ObjectKind::Chair {
+            let tf = o.transform();
+            let y = chairs::seat_surface_height(o, room.generator_version);
+            let (eye, height) = if matches!(o.variant, 6 | 7) {
+                (Vec3::new(-0.53, 0.245, 0.76), y * 0.56)
+            } else {
+                (Vec3::new(0.75, y + 0.032, -0.24), y - 0.015)
+            };
+            return (
+                tf.transform_point(eye),
+                tf.transform_point(Vec3::Y * height),
+            );
         }
         if o.kind == ObjectKind::CoatRack {
             let rack = utilities::racks::parameters(o);
@@ -254,6 +442,14 @@ fn check<const N: usize>(
         let (lo, hi) = build_manifest_object(&room, o).bounds();
         let target = o.transform().transform_point((lo + hi) * 0.5);
         let local = match o.kind {
+            ObjectKind::Vase => Vec3::new(0.62, 0.95, 1.38) * o.size.max_element().max(0.123),
+            ObjectKind::Bowl => Vec3::new(0.46, 0.87, 0.83) * o.size.max_element().max(0.148),
+            // Look down onto the valve and recessed button. Inspect the
+            // low coffee table from the open side, clear of its tissue box.
+            ObjectKind::WaterBottle if o.position.y < 0.5 => {
+                Vec3::new(-0.58, 0.98, -1.40) * o.size.y
+            }
+            ObjectKind::WaterBottle => Vec3::new(0.58, 0.98, 1.40) * o.size.y,
             ObjectKind::Bag => Vec3::new(0.48, 0.41, 1.33) * o.size.max_element(),
             ObjectKind::ApparelDisplay => Vec3::new(0.66, 0.21, 1.24) * o.size.y,
             PcTower if o.size.y < 0.11 => Vec3::new(0.18, 0.21, 0.34),
@@ -289,25 +485,40 @@ fn check<const N: usize>(
         .unwrap();
         let tf = o.transform();
         let mut triangles = Vec::new();
-        let mut pot = Vec::new();
+        let mut section = Vec::new();
         for ((surface, group), g) in &build_manifest_object(&room, o).parts {
             if cloth && part_label(group) != "clothes" {
                 continue;
             }
+            let selected_part = match (o.kind, canopy_elevation) {
+                (ObjectKind::Plant, Some(_)) => {
+                    matches!(surface, Surface::Leaf | Surface::LeafLight)
+                }
+                (ObjectKind::Plant, None) => matches!(
+                    surface,
+                    Surface::Ceramic
+                        | Surface::Metal
+                        | Surface::Plastic
+                        | Surface::Concrete
+                        | Surface::Terracotta
+                ),
+                _ => false,
+            };
             for tri in g.indices.as_chunks::<3>().0 {
                 let face = tri.map(|i| tf.transform_point(Vec3::from(g.positions[i as usize])));
                 triangles.push(face);
-                if o.kind == ObjectKind::Plant
-                    && matches!(
-                        surface,
-                        Surface::Ceramic
-                            | Surface::Metal
-                            | Surface::Plastic
-                            | Surface::Concrete
-                            | Surface::Terracotta
-                    )
+                if selected_part
+                    || (o.kind == ObjectKind::Chair
+                        && tri.iter().any(|&i| {
+                            let y = g.positions[i as usize][1];
+                            if matches!(o.variant, 6 | 7) {
+                                y < 0.11
+                            } else {
+                                (0.33..0.52).contains(&y)
+                            }
+                        }))
                 {
-                    pot.push(face);
+                    section.push(face);
                 }
             }
         }
@@ -317,14 +528,30 @@ fn check<const N: usize>(
         let p95 = errors[errors.len() * 95 / 100];
         eprintln!("{:?} {} pixels {} p95={p95} m", o.kind, o.id, errors.len());
         assert!(p95 < 0.001);
+        if o.kind == ObjectKind::Chair {
+            let hits =
+                labeled_depth_errors(view, &section, label.color().to_linear().to_f32_array())
+                    .partition_point(|&d| d < 0.001);
+            eprintln!("seat or lower frame {} matched {hits}", o.id);
+            assert!(hits > 20);
+        }
         if o.kind == ObjectKind::Plant {
-            // A leaf can share this label and hide the pot. Count only
-            // rays that actually reached the vessel at the recorded depth.
-            let pot_errors =
-                labeled_depth_errors(view, &pot, label.color().to_linear().to_f32_array());
-            let hits = pot_errors.partition_point(|&d| d < 0.00015);
-            eprintln!("Vessel {} matched {hits} / {}", o.id, pot_errors.len());
-            assert!(hits > 320, "plant {} visible vessel samples {hits}", o.id);
+            // The vessel, branches and leaves share a semantic class. The
+            // requested part must actually be visible at the recorded depth.
+            let selected =
+                labeled_depth_errors(view, &section, label.color().to_linear().to_f32_array());
+            let hits = selected.partition_point(|&d| d < 0.00015);
+            let (part, minimum) = if canopy_elevation.is_some() {
+                ("Foliage", 100)
+            } else {
+                ("Vessel", 320)
+            };
+            eprintln!("{part} {} matched {hits} / {}", o.id, selected.len());
+            assert!(
+                hits > minimum,
+                "plant {} visible {part} samples {hits}",
+                o.id
+            );
         }
     }
 }

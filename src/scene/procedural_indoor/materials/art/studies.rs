@@ -68,7 +68,7 @@ pub(in super::super) async fn install(
         .random();
         let mut finish = ArtFinish::sample(seed);
         finish.canvas = finish.canvas.max(0.62);
-        let color = pixels(seed, o, &board, subject);
+        let color = pixels(seed, o, &board, subject, scene.generator_version);
         let maps = finish.maps(seed, color);
         let mut material = StandardMaterial::default();
         bind(&finish, maps, &mut material, images);
@@ -79,10 +79,16 @@ pub(in super::super) async fn install(
     }
 }
 
-fn pixels(seed: u64, o: &IndoorObject, board: &Easel, subject: Option<&IndoorObject>) -> Vec<u8> {
+fn pixels(
+    seed: u64,
+    o: &IndoorObject,
+    board: &Easel,
+    subject: Option<&IndoorObject>,
+    version: u32,
+) -> Vec<u8> {
     let p = parameters(seed);
     if let Some(subject) = subject {
-        return still_life(seed, o, board, subject).0;
+        return still_life(seed, o, board, subject, version).0;
     }
     let mut r = stream(seed, u64::from_le_bytes(*b"PleinAir"));
     if r.random_bool(0.67) {
@@ -120,7 +126,13 @@ fn pixels(seed: u64, o: &IndoorObject, board: &Easel, subject: Option<&IndoorObj
     c.0
 }
 
-fn still_life(seed: u64, easel: &IndoorObject, board: &Easel, subject: &IndoorObject) -> Canvas {
+fn still_life(
+    seed: u64,
+    easel: &IndoorObject,
+    board: &Easel,
+    subject: &IndoorObject,
+    version: u32,
+) -> Canvas {
     let palettes = [
         [[193, 178, 151], [143, 101, 78], [174, 116, 72]],
         [[166, 172, 158], [112, 103, 95], [99, 131, 137]],
@@ -140,8 +152,19 @@ fn still_life(seed: u64, easel: &IndoorObject, board: &Easel, subject: &IndoorOb
     let vessel = vessels::parameters(subject);
     let knots = vessel.knots();
     let bowl = subject.kind == ObjectKind::Bowl;
+    let eye = easel.position
+        + easel.transform().rotation * Vec3::Z * (easel.size.z * 0.5 + 0.38)
+        + Vec3::Y * 1.52;
+    let study = (version >= vessels::FITTED).then(|| vessels::Study::new(subject, &vessel, eye));
+    let radius_at = |t| {
+        study.as_ref().map_or_else(
+            || vessel.radius_fraction(bowl, &knots, t),
+            |shape| shape.radius(t),
+        )
+    };
     let aspect = board.canvas_height_m / board.canvas_width_m;
-    let width_to_height = 0.94 * subject.size.x.min(subject.size.z) * aspect / subject.size.y;
+    let width_to_height = 0.94 * subject.size.x.min(subject.size.z) * aspect / subject.size.y
+        * study.as_ref().map_or(1., |s| s.width);
     let height = n * r.random_range(0.42..0.73_f32).min(0.72 / width_to_height);
     let rx = 0.5 * height * width_to_height;
     let cx = n * r.random_range(0.38..0.62);
@@ -149,18 +172,17 @@ fn still_life(seed: u64, easel: &IndoorObject, board: &Easel, subject: &IndoorOb
     let horizon = foot - height * r.random_range(0.20..0.54);
     let tilt = r.random_range(-0.05..0.05);
     let direction = if r.random_bool(0.5) { 1. } else { -1. };
-    let eye = easel.position
-        + easel.transform().rotation * Vec3::Z * (easel.size.z * 0.5 + 0.38)
-        + Vec3::Y * 1.52;
     let top = subject.position + Vec3::Y * subject.size.y;
-    let mouth_tilt = ((eye - top).normalize_or_zero().y / aspect).clamp(0.05, 0.54);
+    let mouth_tilt = ((eye - top).normalize_or_zero().y / aspect
+        * study.as_ref().map_or(1., |s| s.depth_ratio))
+    .clamp(0.05, 0.54);
     let mut canvas = Canvas::new(ink(wall));
     let bristles = field::PreparedPeriodic::new([23, 71], seed ^ 0x5041494e54, &mut 12000);
     let brush = bristles.raster::<{ N as usize }>();
     for y in 0..N {
         let level = y as f32 + 0.5;
         let t = ((foot - level) / height).clamp(0., 1.);
-        let radius = rx * vessel.radius_fraction(bowl, &knots, t);
+        let radius = rx * radius_at(t);
         let grain = brush.row(y as usize);
         let row = &mut canvas.0[(y * N * 4) as usize..((y + 1) * N * 4) as usize];
         for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -180,7 +202,7 @@ fn still_life(seed: u64, easel: &IndoorObject, board: &Easel, subject: &IndoorOb
             px[..3].copy_from_slice(&ink(bg.lerp(paint, cover) * (0.964 + 0.072 * grain[x])));
         }
     }
-    let mouth = rx * vessel.radius_fraction(bowl, &knots, 1.);
+    let mouth = rx * radius_at(1.);
     let y = foot - height;
     canvas.ellipse(
         [cx, y],
@@ -190,7 +212,11 @@ fn still_life(seed: u64, easel: &IndoorObject, board: &Easel, subject: &IndoorOb
     canvas.ellipse(
         [cx, y + 0.4],
         [
-            (mouth * (1. - vessel.wall_fraction * 1.9)).max(0.8),
+            (mouth
+                * study
+                    .as_ref()
+                    .map_or(1. - vessel.wall_fraction * 1.9, |s| s.opening))
+            .max(0.8),
             (mouth * mouth_tilt * 0.78).max(0.65),
         ],
         ink(pigment * 0.53),
@@ -202,18 +228,67 @@ fn still_life(seed: u64, easel: &IndoorObject, board: &Easel, subject: &IndoorOb
 mod tests {
     use super::*;
     use crate::scene::procedural_indoor::objects::audit;
+
+    #[test]
+    fn rotating_an_oval_subject_changes_the_painted_width_at_the_fitted_version() {
+        use crate::scene::procedural_indoor::objects::build_object;
+        let stand = audit::fixture(ObjectKind::ArtistEasel, 18);
+        let board = Easel::sample(&stand);
+        let mut vase = (0..128)
+            .map(|seed| audit::fixture(ObjectKind::Vase, seed))
+            .find(|o| {
+                vessels::Section::sample(o, &vessels::parameters(o))
+                    .axes
+                    .min_element()
+                    < 0.82
+            })
+            .unwrap();
+        vase.position = Vec3::new(0., 0.67, 2.);
+        let paint = |o, version| pixels(18, &stand, &board, Some(o), version);
+        let mut turned = vase.clone();
+        turned.yaw = std::f32::consts::FRAC_PI_2;
+        let previous = vessels::FITTED - 1;
+        assert_eq!(paint(&vase, previous), paint(&turned, previous));
+        assert_ne!(
+            paint(&vase, vessels::FITTED),
+            paint(&turned, vessels::FITTED)
+        );
+        for o in [&vase, &turned] {
+            let study = vessels::Study::new(o, &vessels::parameters(o), stand.position);
+            let a = build_object(o);
+            let g = a.parts.values().next().unwrap();
+            let widest = g
+                .positions
+                .iter()
+                .map(|&point| (o.transform().rotation * Vec3::from(point)).x.abs())
+                .fold(0., f32::max);
+            let painted = g
+                .positions
+                .iter()
+                .map(|p| study.radius(p[1] / o.size.y))
+                .fold(0., f32::max)
+                * study.width
+                * 0.47
+                * o.size.x.min(o.size.z);
+            assert!((painted - widest).abs() < 1e-6);
+        }
+    }
+
     #[test]
     fn easel_study_depends_on_its_physical_subject_and_replays() {
         let stand = audit::fixture(ObjectKind::ArtistEasel, 18);
         let board = Easel::sample(&stand);
         let mut vase = audit::fixture(ObjectKind::Vase, 39);
         vase.position = Vec3::new(2., 0.67, 0.);
-        let reference = pixels(18, &stand, &board, Some(&vase));
-        assert_eq!(reference, pixels(18, &stand, &board, Some(&vase)));
+        let reference = pixels(18, &stand, &board, Some(&vase), vessels::FITTED);
+        assert_eq!(
+            reference,
+            pixels(18, &stand, &board, Some(&vase), vessels::FITTED)
+        );
         let mut bowl = vase.clone();
         bowl.kind = ObjectKind::Bowl;
         bowl.size = Vec3::new(0.23, 0.09, 0.23);
-        let other = pixels(18, &stand, &board, Some(&bowl));
+        let other = pixels(18, &stand, &board, Some(&bowl), vessels::FITTED);
         let differences = reference
             .as_chunks::<4>()
             .0
@@ -222,7 +297,10 @@ mod tests {
             .filter(|(a, b)| *a != *b)
             .count();
         assert!((900..45000).contains(&differences));
-        assert_ne!(reference, pixels(19, &stand, &board, Some(&vase)));
-        assert_ne!(reference, pixels(18, &stand, &board, None));
+        assert_ne!(
+            reference,
+            pixels(19, &stand, &board, Some(&vase), vessels::FITTED)
+        );
+        assert_ne!(reference, pixels(18, &stand, &board, None, vessels::FITTED));
     }
 }

@@ -22,7 +22,7 @@ mod split_leaf;
 pub(super) use split_leaf::{canopy_stats as split_leaf_stats, VERSION as SPLIT_LEAF_VERSION};
 pub(super) mod upright;
 mod vines;
-mod woody;
+pub(super) mod woody;
 
 pub use pots::PotProfile;
 pub(super) use sampling::{sample_size, sample_species};

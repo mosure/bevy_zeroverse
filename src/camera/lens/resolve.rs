@@ -240,15 +240,20 @@ fn prepare(
             ],
         );
         let mut calibration = job.lens.calibration.clone();
+        let mut preview = preview_parameters(job.mode, job.preview);
         if job.mode == 0 {
-            let factor =
-                output.texture_descriptor.size.width as f32 / calibration.image_size[0] as f32;
+            // A fused output has native dimensions. Use the original
+            // supersampled pixel lattice for K and all per-ray math.
+            let size = output.texture_descriptor.size;
+            let mut lattice = [size.width, size.height];
+            if job.lens.direct_box {
+                lattice = lattice.map(|n| n * 2);
+                preview[0] = 2.;
+            }
+            let factor = lattice[0] as f32 / calibration.image_size[0] as f32;
             calibration.k[0] = calibration.k[0].map(|v| v * factor);
             calibration.k[1] = calibration.k[1].map(|v| v * factor);
-            calibration.image_size = [
-                output.texture_descriptor.size.width,
-                output.texture_descriptor.size.height,
-            ];
+            calibration.image_size = lattice;
         }
         let projection = Projection {
             lens: calibration.shader_parameters(),
@@ -269,7 +274,7 @@ fn prepare(
             ],
             bounds_min: job.bounds[0].extend(0.).to_array(),
             bounds_max: job.bounds[1].extend(0.).to_array(),
-            preview: preview_parameters(job.mode, job.preview),
+            preview,
         };
         if state
             .bindings

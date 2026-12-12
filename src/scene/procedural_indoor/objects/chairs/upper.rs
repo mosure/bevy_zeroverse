@@ -1,61 +1,6 @@
-//! Seat, arm and headrest constructions, fitted to a shared occupant datum.
+//! Arm and headrest constructions, fitted to a shared occupant datum.
 use super::*;
 use crate::scene::procedural_indoor::geometry::CushionProfile;
-
-pub(super) fn seat(a: &mut Assembly, p: &ChairProgram, width: f32, depth: f32, padding: f32) {
-    let profile = CushionProfile {
-        roundness: p.seat_roundness,
-        crown: p.seat_crown,
-        dish: p.seat_dish_m,
-    };
-    let center = Vec3::new(0., p.seat_height_m - padding * 0.5, -0.015);
-    let g = a.part(p.seat_surface, "chair");
-    if p.seat_style == 2 {
-        // Replaceable front bolster, with a real seam and a common support pan.
-        let front = depth * p.front_bolster_fraction;
-        g.cushion(
-            Vec3::new(width, padding, depth - front - 0.003),
-            profile,
-            Transform::from_translation(center + Vec3::Z * (front + 0.003) * 0.5),
-        );
-        g.cushion(
-            Vec3::new(width, padding * 0.92, front - 0.003),
-            CushionProfile {
-                roundness: 3.0,
-                dish: 0.,
-                ..profile
-            },
-            Transform::from_translation(
-                center - Vec3::Z * (depth - front + 0.003) * 0.5 - Vec3::Y * padding * 0.04,
-            ),
-        );
-    } else {
-        let first = g.positions.len();
-        g.cushion(
-            Vec3::new(width, padding, depth),
-            profile,
-            Transform::from_translation(center),
-        );
-        if p.seat_style == 1 {
-            // Continuous waterfall lip. Inverse-transpose normals follow the
-            // same smooth deformation; no displaced surface or duplicate plane.
-            for i in first..g.positions.len() {
-                let v = Vec3::from_array(g.positions[i]);
-                let t = ((center.z - v.z) / depth * 2.).max(0.);
-                let slope = if t > 0. {
-                    6. * p.waterfall_drop_m * t * t / depth
-                } else {
-                    0.
-                };
-                let normal = Vec3::from_array(g.normals[i]);
-                g.positions[i][1] -= p.waterfall_drop_m * t * t * t;
-                g.normals[i] = Vec3::new(normal.x, normal.y, normal.z - slope * normal.y)
-                    .normalize()
-                    .to_array();
-            }
-        }
-    }
-}
 
 pub(super) fn headrest(
     a: &mut Assembly,
@@ -182,13 +127,14 @@ pub(super) fn arms(
     width: f32,
     family: u32,
     pad: Option<ArmPad>,
+    mount: Option<seat::Pan>,
 ) {
     if !p.armrests {
         return;
     }
     for side in [-1., 1.] {
         let x = side * (width * 0.5 + 0.037);
-        arm_support(a, p, x, pad);
+        arm_support(a, p, x, pad, mount);
         if let Some(pad) = pad {
             pad.build(a, p, x);
             continue;
@@ -213,11 +159,18 @@ pub(super) fn arms(
     }
 }
 
-pub(super) fn arm_support(a: &mut Assembly, p: &ChairProgram, x: f32, pad: Option<ArmPad>) {
+pub(super) fn arm_support(
+    a: &mut Assembly,
+    p: &ChairProgram,
+    x: f32,
+    pad: Option<ArmPad>,
+    mount: Option<seat::Pan>,
+) {
     let frame = p.frame_surface;
     let lift = p.seat_height_m - UPRIGHT_SEAT_HEIGHT;
-    let foot_y = 0.42 + lift;
-    let plate_y = 0.44 + lift;
+    let foot_y = mount.map_or(0.42 + lift, |pan| pan.bottom + 0.014);
+    let plate_y = if mount.is_some() { foot_y } else { 0.44 + lift };
+    let foot_x = |fraction| if mount.is_some() { x } else { x * fraction };
     // A tube supports the pad at its crest; a post or panel supports it at its end.
     // A shallow insertion keeps the mounting joint closed with a faceted tube.
     let radius = |nominal: f32| {
@@ -255,11 +208,44 @@ pub(super) fn arm_support(a: &mut Assembly, p: &ChairProgram, x: f32, pad: Optio
             x + x.signum() * pad.sweep_m * (pad.offset_z_m - z) * 2. / p.arm_pad_length
         })
     };
+    // The outer flange and the fork stem must fit the same lateral
+    // allowance as the installed pad, even on a narrow replacement chair.
+    let reach = if mount.is_some() {
+        (0.44 * p.arm_pad_width_m).min(0.014)
+    } else {
+        0.014
+    };
+    if let Some(pan) = mount {
+        // The bracket enters the side wall of the pan and picks up the
+        // carrier outside the upholstery. Double carriers need two brackets.
+        let post = bearing_z(0.06);
+        let stations: &[f32] = match p.arm_support {
+            0 | 2 => &[post],
+            1 | 4 => &[-half, half],
+            _ => &[0.],
+        };
+        let inside = pan.half_span - 0.012;
+        let outside = x.abs() + reach;
+        let depth = match p.arm_support {
+            2 => 0.050,
+            5 => 0.060,
+            _ => 0.034,
+        };
+        for &z in stations {
+            a.box_part(
+                frame,
+                "chair",
+                Vec3::new(x.signum() * (inside + outside) * 0.5, pan.bottom + 0.010, z),
+                Vec3::new(outside - inside, 0.012, depth),
+                0.,
+            );
+        }
+    }
     match p.arm_support {
         0 => {
             let z = bearing_z(0.07);
             a.part(frame, "chair").rod(
-                Vec3::new(x * 0.79, foot_y, 0.09),
+                Vec3::new(foot_x(0.79), foot_y, if mount.is_some() { z } else { 0.09 }),
                 Vec3::new(bearing_x(z), top, z),
                 radius(0.012),
             );
@@ -271,12 +257,12 @@ pub(super) fn arm_support(a: &mut Assembly, p: &ChairProgram, x: f32, pad: Optio
                 0.045
             };
             let path = [
-                Vec3::new(x * 0.79, foot_y, -half),
+                Vec3::new(foot_x(0.79), foot_y, -half),
                 Vec3::new(x, top - 0.05, -half),
                 Vec3::new(x, top, -half + bend),
                 Vec3::new(x, top, half - bend),
                 Vec3::new(x, top - 0.05, half),
-                Vec3::new(x * 0.79, foot_y, half),
+                Vec3::new(foot_x(0.79), foot_y, half),
             ];
             let g = a.part(frame, "chair");
             if pad.is_some() {
@@ -312,16 +298,18 @@ pub(super) fn arm_support(a: &mut Assembly, p: &ChairProgram, x: f32, pad: Optio
                 Vec3::new(column_width, top - plate_y, 0.044),
                 0.006,
             );
-            a.part(frame, "chair").rod(
-                Vec3::new(x * 0.79, 0.425 + lift, bearing_z(0.06)),
-                Vec3::new(bearing_x(bearing_z(0.06)), 0.455 + lift, bearing_z(0.06)),
-                0.012,
-            );
+            if mount.is_none() {
+                a.part(frame, "chair").rod(
+                    Vec3::new(x * 0.79, 0.425 + lift, bearing_z(0.06)),
+                    Vec3::new(bearing_x(bearing_z(0.06)), 0.455 + lift, bearing_z(0.06)),
+                    0.012,
+                );
+            }
         }
         3 => {
             let junction = Vec3::new(x, (plate_y + top) * 0.5, 0.);
             a.part(frame, "chair")
-                .rod(Vec3::new(x * 0.8, foot_y, 0.), junction, 0.014);
+                .rod(Vec3::new(foot_x(0.8), foot_y, 0.), junction, reach);
             for end in [-1., 1.] {
                 a.part(frame, "chair").rod(
                     junction,
@@ -337,7 +325,7 @@ pub(super) fn arm_support(a: &mut Assembly, p: &ChairProgram, x: f32, pad: Optio
             // radius, a flat pad carrier, and valid inside triangles.
             let bend = (half * 0.60).min(0.045);
             let mut path = vec![
-                Vec3::new(x * 0.80, foot_y, -half),
+                Vec3::new(foot_x(0.80), foot_y, -half),
                 Vec3::new(x, top - bend, -half),
             ];
             for i in 1..=6 {
@@ -357,23 +345,30 @@ pub(super) fn arm_support(a: &mut Assembly, p: &ChairProgram, x: f32, pad: Optio
                     half - bend + bend * t.sin(),
                 ));
             }
-            path.push(Vec3::new(x * 0.80, foot_y, half));
+            path.push(Vec3::new(foot_x(0.80), foot_y, half));
             a.part(frame, "chair").tube(&path, radius(0.012), 10);
         }
         _ => {
             // Upholstered side panel, recessed inside the arm pad.
+            let lower = if mount.is_some() {
+                foot_y
+            } else {
+                0.425 + lift
+            };
             a.box_part(
                 p.seat_surface,
                 "chair",
-                Vec3::new(x, (0.425 + lift + top) * 0.5, 0.),
-                Vec3::new(panel_width, top - (0.425 + lift), panel_length),
+                Vec3::new(x, (lower + top) * 0.5, 0.),
+                Vec3::new(panel_width, top - lower, panel_length),
                 0.012,
             );
-            a.part(frame, "chair").rod(
-                Vec3::new(x * 0.80, foot_y, 0.),
-                Vec3::new(x, 0.435 + lift, 0.),
-                0.013,
-            );
+            if mount.is_none() {
+                a.part(frame, "chair").rod(
+                    Vec3::new(x * 0.80, foot_y, 0.),
+                    Vec3::new(x, 0.435 + lift, 0.),
+                    0.013,
+                );
+            }
         }
     }
 }

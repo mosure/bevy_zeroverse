@@ -55,7 +55,7 @@ fn rounded_arm_carriers_keep_valid_bend_radii_at_short_pad_extremes() {
                     p.arm_height = height;
                     p.arm_pad_length = length;
                     let mut a = Assembly::default();
-                    upper::arms(&mut a, &p, width, 2, None);
+                    upper::arms(&mut a, &p, width, 2, None, None);
                     audit::check(&o, &a).unwrap_or_else(|e| {
                         panic!(
                             "style={style}, height={height}, length={length}, width={width}: {e}"
@@ -192,7 +192,14 @@ fn base_and_seat_choices_change_actual_surfaces() {
         let mut p = p.clone();
         p.seat_style = style;
         let mut a = Assembly::default();
-        upper::seat(&mut a, &p, 0.48, 0.46, 0.06);
+        seat::build(
+            &mut a,
+            &p,
+            Vec2::new(0.48, 0.46),
+            0.06,
+            o.seed,
+            seat::FITTED,
+        );
         audit::check(&o, &a).unwrap();
         seats.push(audit::descriptor(&o, &a));
     }

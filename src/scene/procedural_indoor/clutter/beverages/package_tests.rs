@@ -151,8 +151,8 @@ fn bottle_cap_and_fill_fit_the_sampled_profile_including_ribs_and_shoulders() {
             Surface::Plastic,
             crate::scene::procedural_indoor::materials::package_print::cap(&o).into(),
         )];
-        let ymax = if p.style == 5 { 0.938 } else { 0.993 } * o.size.y;
-        let grip_y = ymax - (1. - 0.09) * c.cap_height_fraction * o.size.y;
+        let mould = bottle::Mould::sample(&o, &p, &c);
+        let grip_y = mould.grip_y_m;
         let grip: Vec<_> = closure
             .positions
             .iter()

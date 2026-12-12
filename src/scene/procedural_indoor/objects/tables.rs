@@ -8,6 +8,8 @@ pub(crate) use classroom::{
 mod clearance;
 mod compact;
 mod conference;
+mod edge;
+pub use edge::{worktop_profile, EdgeShape, WorktopProfile};
 pub mod garden;
 mod installation;
 mod linen;
@@ -306,6 +308,11 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         return;
     }
     let stock = top::TopStock::sample(o, &p, version);
+    if version >= edge::INTRODUCED && edge::single(o, &p) {
+        stock.single_piece(a, o, &p, &outline);
+        build_structure(a, o, &p, &outline, version);
+        return;
+    }
     if o.variant == SHARED_ROW_VARIANT {
         rows::top(a, o, &p, &outline, &stock);
     } else if o.variant == BOARDROOM_VARIANT {

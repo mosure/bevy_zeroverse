@@ -1,5 +1,9 @@
 //! Blow-moulded or reusable bottles. Cap knurling is one continuous shell.
 use super::*;
+mod legacy;
+mod mould;
+pub(crate) use mould::Mould;
+pub(crate) const FITTED: u32 = 471;
 use crate::scene::procedural_indoor::materials::package_print;
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -48,10 +52,30 @@ fn radius_at(profile: &[(f32, f32)], y: f32) -> f32 {
     a + (b - a) * ((y - h) / (k - h)).clamp(0., 1.)
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &BeverageProgram) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &BeverageProgram, version: u32) {
     let c = Closure::sample(o, p);
+    if version < FITTED {
+        return legacy::build(a, o, p, &c);
+    }
+    let mould = Mould::sample(o, p, &c);
+    let outer = mould.profile(p, o.size.y * p.heel_fraction);
+    shell(a, o, p, mould.body_m, outer, mould.label_band_m, None);
+    mould.close(a, o, &c);
+}
+
+/// The label replaces its section of the wall. The inner wall and drink
+/// follow the same meridian, even above the start of the shoulder.
+fn shell(
+    a: &mut Assembly,
+    o: &IndoorObject,
+    p: &BeverageProgram,
+    r: f32,
+    outer: Vec<(f32, f32)>,
+    label_band: Option<Vec2>,
+    exposed_lip: Option<(f32, f32)>,
+) {
     let h = o.size.y;
-    let r = o.size.x.min(o.size.z) * 0.45;
+    let thickness = (r * 0.035).min(0.0014);
     let clear = p.style <= 2;
     let surface = if clear {
         Surface::ContainerGlass
@@ -61,50 +85,21 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &BeverageProgram) {
         Surface::Metal
     };
     let label = o.kind.class_name();
-    let shoulder = h * p.shoulder_fraction;
-    let neck = r * p.neck_fraction;
-    let base = h * p.heel_fraction;
-    let thickness = (r * 0.035).min(0.0014);
-    let throat = 0.872 * h;
-    let cap_top = if p.style == 5 { 0.938 * h } else { 0.993 * h };
-    let cap_height = h * c.cap_height_fraction;
-    let cap_low = cap_top - cap_height;
-    let band = if c.tamper_band {
-        (cap_height * 0.18).min(0.0035)
-    } else {
-        0.
-    };
-    // The moulded neck always enters the closure, including tall caps on flasks.
-    let lip = cap_low + cap_height * 0.36;
-    let mut outer = vec![(r * 0.825, 0.)];
-    let rows = if p.style == 0 { 4 * p.ribs } else { 10 };
-    for i in 0..=rows {
-        let u = i as f32 / rows as f32;
-        let waist = 1. - (1. - p.waist) * (-(u - p.waist_height).powi(2) / 0.035).exp();
-        let rib = if p.style == 0 {
-            1. - p.rib_depth * (0.5 - 0.5 * (TAU * p.ribs as f32 * u).cos())
-        } else {
-            1.
-        };
-        outer.push((r * waist * rib, base + (shoulder - base) * u));
-    }
-    outer.extend([
-        (r * 0.90, shoulder + h * 0.023),
-        (neck * 1.05, throat.min(lip - h * 0.024)),
-        (neck, lip - h * 0.014),
-        (neck, lip),
-    ]);
     let round = outline(32);
     let g = a.part(surface, label);
+    let foot = outer[0].0;
+    let rows = 3 + outer.len() + usize::from(clear) * (outer.len() + 4);
+    g.reserve_mesh(rows * 33, rows * 32 * 6);
     round.sweep(
         g,
-        &[(0., h * 0.010), (r * 0.64, h * 0.006), (r * 0.825, 0.)],
+        &[(0., h * 0.010), (r * 0.64, h * 0.006), (foot, 0.)],
         ProfileJoints::Smooth,
         Transform::IDENTITY,
     );
     if clear {
         let floor = h * 0.019;
-        let mut inner = vec![(0., floor), (outer[0].0 - thickness, floor)];
+        let mut inner = Vec::with_capacity(outer.len() + 2);
+        inner.extend([(0., floor), (outer[0].0 - thickness, floor)]);
         inner.extend(outer[1..].iter().map(|&(rad, y)| (rad - thickness, y)));
         if !p.empty {
             let level = h * p.fill_fraction;
@@ -123,15 +118,16 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &BeverageProgram) {
             );
             let end = radius_at(&inner[1..], level) - gap;
             liquid.extend([(end, level), (0., level)]);
-            round.sweep(
-                a.part(Surface::Liquid, label),
-                &liquid,
-                ProfileJoints::Smooth,
-                Transform::IDENTITY,
-            );
+            let water = a.part(Surface::Liquid, label);
+            water.reserve_mesh(33 * (liquid.len() + 2), 32 * 6 * (liquid.len() - 2));
+            round.sweep(water, &liquid, ProfileJoints::Smooth, Transform::IDENTITY);
         }
         inner.reverse();
-        inner.insert(0, (neck, lip));
+        // The fitted cap closes the bore. Do not leave a glass ring
+        // coplanar with its underside.
+        if let Some(lip) = exposed_lip {
+            inner.insert(0, lip);
+        }
         round.sweep(
             a.part(surface, label),
             &inner,
@@ -143,54 +139,10 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &BeverageProgram) {
         a,
         (surface, label),
         outer,
-        c.label_band.map(|b| wrap::Wrap::new(o, b * h)),
+        label_band.map(|range| wrap::Wrap::new(o, range)),
         Transform::IDENTITY,
     );
-    let cap_label = package_print::cap(o);
-    let g = a.part(Surface::Plastic, cap_label);
-    // A smooth rolled seal and a separate tamper-evident band leave a visible neck reveal.
-    let cap_r = neck * 1.13;
-    if c.tamper_band {
-        let sep = band * 0.25;
-        round.sweep(
-            g,
-            &[
-                (neck, cap_low - band - sep),
-                (cap_r * 0.94, cap_low - band - sep),
-                (cap_r * 0.98, cap_low - band * 0.72 - sep),
-                (cap_r * 0.98, cap_low - sep),
-                (neck, cap_low - sep),
-            ],
-            ProfileJoints::Creased,
-            Transform::IDENTITY,
-        );
-    }
-    let closure = RevolvedOutline::round(c.flutes * 4, c.grip_depth, c.flutes);
-    closure.sweep(
-        g,
-        &[
-            (neck * 0.90, cap_low),
-            (cap_r * 0.97, cap_low),
-            (cap_r, cap_low + cap_height * 0.09),
-            (cap_r, cap_top - cap_height * 0.15),
-            (cap_r * 0.96, cap_top - cap_height * 0.035),
-            (cap_r * 0.87, cap_top),
-            (0., cap_top),
-        ],
-        ProfileJoints::Smooth,
-        Transform::IDENTITY,
-    );
-    if p.style == 5 {
-        let gauge = h * 0.0045;
-        let span = neck * 0.72;
-        let rise = (h - cap_top - gauge) * 0.92;
-        let foot = cap_top - gauge;
-        let points: Vec<_> = (0..=16)
-            .map(|i| {
-                let (sin, cos) = (PI * i as f32 / 16.).sin_cos();
-                Vec3::new(cos * span, foot + sin * rise, 0.)
-            })
-            .collect();
-        a.part(Surface::Rubber, label).tube(&points, gauge, 8);
-    }
 }
+
+#[cfg(test)]
+mod tests;

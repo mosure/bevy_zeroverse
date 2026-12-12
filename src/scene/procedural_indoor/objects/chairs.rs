@@ -17,6 +17,7 @@ pub(crate) use casters::CasterStock;
 mod fit;
 mod formed;
 mod runners;
+mod seat;
 pub mod stool;
 mod swivel;
 pub use swivel::{CastSpoke, DiscFoot, GasLift, Grip, ReleaseLever, SwivelPedestal};
@@ -454,7 +455,6 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let _ = rng.random_range(0.42..0.49_f32);
     let width = (o.size.x * program.seat_width_fraction).min(0.56);
     let depth = (o.size.z * program.seat_depth_fraction).min(0.55);
-    let label = "chair";
     let seat = program.seat_height_m;
     let padding = if family == 4 {
         0.024
@@ -462,18 +462,19 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         rng.random_range(0.044..0.075)
     };
     let pan_bottom = seat - padding - 0.023;
-    if let Some(shell) = &program.formed_seat {
+    let mount = if let Some(shell) = &program.formed_seat {
         shell.build(a, &program, width, depth);
+        None
     } else {
-        a.box_part(
-            Surface::Plastic,
-            label,
-            Vec3::new(0.0, seat - padding - 0.012, 0.0),
-            Vec3::new(width * 0.93, 0.022, depth * 0.93),
-            0.009,
-        );
-        upper::seat(a, &program, width, depth, padding);
-    }
+        seat::build(
+            a,
+            &program,
+            Vec2::new(width, depth),
+            padding,
+            o.seed,
+            version,
+        )
+    };
     let back_bottom = if family == 5 {
         0.53
     } else {
@@ -527,7 +528,14 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     } else {
         default()
     };
-    upper::arms(a, &program, width, family, program.arm_pad(o, version));
+    upper::arms(
+        a,
+        &program,
+        width,
+        family,
+        program.arm_pad(o, version),
+        mount,
+    );
     if moving {
         let policy = a.motion_policy.as_ref().unwrap();
         let mut r = stream(o.seed, 0x4348414952);

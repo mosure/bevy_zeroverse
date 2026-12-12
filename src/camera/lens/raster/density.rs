@@ -51,19 +51,12 @@ pub(super) fn angular_bounds(d: [Interval; 3]) -> (Interval, Interval) {
         d[0].abs_max().hypot(d[1].abs_max()),
     );
     let z = d[2].neg();
-    let a = [
-        r.lo.atan2(z.lo),
-        r.lo.atan2(z.hi),
-        r.hi.atan2(z.lo),
-        r.hi.atan2(z.hi),
-    ];
-    (
-        r,
-        Interval::new(
-            a.into_iter().fold(f64::INFINITY, f64::min),
-            a.into_iter().fold(0., f64::max),
-        ),
-    )
+    // atan2(r, z) decreases with z for r >= 0. For a fixed z its
+    // monotonicity in r changes only with the sign of z. Evaluate just
+    // the two extremal corners, including intervals crossing the horizon.
+    let lo = if z.hi < 0. { r.hi } else { r.lo };
+    let hi = if z.lo < 0. { r.lo } else { r.hi };
+    (r, Interval::new(lo.atan2(z.hi), hi.atan2(z.lo)))
 }
 
 pub(super) fn may_reach_sensor(
@@ -117,6 +110,53 @@ fn polynomial_bound(lens: Fisheye, theta: Interval, derivative: bool) -> f64 {
         .sum::<f64>()
 }
 
+// This is geometry of the fixed interval grid only. Lens polynomials,
+// image bounds, shifts, skew and focal axes are applied per calibration.
+// One bounded allocation on first use, independent of the number of rooms.
+struct Cell {
+    direction: [Interval; 3],
+    r: Interval,
+    theta: Interval,
+    length: f64,
+}
+
+fn source_grid() -> &'static [Cell] {
+    static GRID: std::sync::OnceLock<Box<[Cell]>> = std::sync::OnceLock::new();
+    GRID.get_or_init(|| {
+        const CELLS: u32 = 24;
+        let mut cells = Vec::with_capacity((5 * CELLS * CELLS) as usize);
+        for face in 0..5 {
+            for y in 0..CELLS {
+                for x in 0..CELLS {
+                    let interval = |i: u32| {
+                        Interval::new(
+                            -1.25 + 2.5 * i as f64 / CELLS as f64,
+                            -1.25 + 2.5 * (i + 1) as f64 / CELLS as f64,
+                        )
+                    };
+                    let (u, v) = (interval(x), interval(y));
+                    let one = Interval::point(1.);
+                    let d = match face {
+                        0 => [u, v, one.neg()],
+                        1 => [one, v, u],
+                        2 => [one.neg(), v, u.neg()],
+                        3 => [u, one, v],
+                        _ => [u, one.neg(), v.neg()],
+                    };
+                    let (r, theta) = angular_bounds(d);
+                    cells.push(Cell {
+                        direction: d,
+                        r,
+                        theta,
+                        length: (1. + u.abs_min().powi(2) + v.abs_min().powi(2)).sqrt(),
+                    });
+                }
+            }
+        }
+        cells.into_boxed_slice()
+    })
+}
+
 pub(in crate::camera::lens) fn density(c: &CameraCalibration, lens: Fisheye) -> f32 {
     // At tiny sizes a guard can be large relative to the core; use the full
     // angular bound instead of assuming the usual <=25% perspective overlap.
@@ -135,36 +175,16 @@ pub(in crate::camera::lens) fn density(c: &CameraCalibration, lens: Fisheye) -> 
         return angular(domain).max(1.) as f32;
     }
     let mut maximum = 1_f64;
-    const CELLS: u32 = 24;
-    for face in 0..5 {
-        for y in 0..CELLS {
-            for x in 0..CELLS {
-                let interval = |i: u32| {
-                    Interval::new(
-                        -1.25 + 2.5 * i as f64 / CELLS as f64,
-                        -1.25 + 2.5 * (i + 1) as f64 / CELLS as f64,
-                    )
-                };
-                let (u, v) = (interval(x), interval(y));
-                let one = Interval::point(1.);
-                let d = match face {
-                    0 => [u, v, one.neg()],
-                    1 => [one, v, u],
-                    2 => [one.neg(), v, u.neg()],
-                    3 => [u, one, v],
-                    _ => [u, one.neg(), v.neg()],
-                };
-                let (r, mut theta) = angular_bounds(d);
-                if !may_reach_sensor(c, lens, d, r, theta) {
-                    continue;
-                }
-                theta.hi = theta.hi.min(domain.hi);
-                // D(normalize([u,v,1])) has operator norm 1/|[u,v,1]|.
-                // The angular projection has radial/tangential singular values
-                // g'(theta), g(theta)/sin(theta). Bound their product per cell.
-                let length = (1. + u.abs_min().powi(2) + v.abs_min().powi(2)).sqrt();
-                maximum = maximum.max(angular(theta) / length);
-            }
+    for cell in source_grid() {
+        if cell.theta.lo > domain.hi {
+            continue;
+        }
+        let theta = Interval::new(cell.theta.lo, cell.theta.hi.min(domain.hi));
+        // D(normalize([u,v,1])) has operator norm 1/|[u,v,1]|. A cell
+        // whose bound cannot raise the maximum needs no sensor projection.
+        let bound = angular(theta) / cell.length;
+        if bound > maximum && may_reach_sensor(c, lens, cell.direction, cell.r, theta) {
+            maximum = bound;
         }
     }
     // A heavily shifted circular image may be tiny inside a large sensor.
@@ -180,6 +200,28 @@ pub(in crate::camera::lens) fn density(c: &CameraCalibration, lens: Fisheye) -> 
 mod tests {
     use super::*;
     use bevy::prelude::{default, Vec3};
+    #[test]
+    fn cached_angle_extrema_match_all_four_corners_across_the_horizon() {
+        let grid = source_grid();
+        assert_eq!(grid.len(), 5 * 24 * 24);
+        assert!(std::ptr::eq(grid, source_grid()));
+        for cell in grid {
+            let r = cell.r;
+            let z = cell.direction[2].neg();
+            let corners = [
+                r.lo.atan2(z.lo),
+                r.lo.atan2(z.hi),
+                r.hi.atan2(z.lo),
+                r.hi.atan2(z.hi),
+            ];
+            assert_eq!(
+                cell.theta.lo,
+                corners.into_iter().fold(f64::INFINITY, f64::min)
+            );
+            assert_eq!(cell.theta.hi, corners.into_iter().fold(0., f64::max));
+        }
+    }
+
     #[test]
     fn certified_density_covers_the_projection_jacobian_for_varied_sensors() {
         use crate::camera::lens::LensSampling;

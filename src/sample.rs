@@ -546,6 +546,18 @@ impl Default for SamplerState {
 }
 
 impl SamplerState {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn only_terminal_flow(&self) -> bool {
+        self.enabled
+            && self.step == 0
+            && self.timesteps.is_empty()
+            && self.render_modes.iter().any(RenderMode::is_flow)
+            && self
+                .render_modes
+                .iter()
+                .all(|mode| *mode == RenderMode::Color || mode.is_flow())
+    }
+
     const FRAME_DELAY: u32 = 1;
     const WARMUP_FRAME_DELAY: u32 = 3;
     const MAX_OVOXEL_WAIT_SECONDS: u64 = 120;
@@ -1421,14 +1433,21 @@ pub fn sample_stream(
     }));
     let human_pose_steps = std::mem::take(&mut buffered_sample.human_pose_steps);
     let views = std::mem::take(&mut buffered_sample.views);
+    // An unaugmented angular camera may integrate the box during the
+    // calibrated lens warp, with no standalone SSAA component.
+    let sampling_factor =
+        |lens: Option<&crate::camera::lens::LensCamera>,
+         ssaa: Option<&crate::render::ssaa::SsaaCamera>| {
+            lens.map_or_else(|| ssaa.map_or(1, |s| s.factor), |l| l.native_factor)
+        };
     let native_factors = indoor
         .as_ref()
         .filter(|m| m.cameras.iter().any(|c| c.output_extent.is_some()))
         .map(|_| {
             let mut factors = vec![1; camera_count];
-            for (_, index, _, _, _, _, ssaa) in &cameras {
+            for (_, index, _, _, _, lens, ssaa) in &cameras {
                 if let Some(factor) = index.and_then(|id| factors.get_mut(id.0)) {
-                    *factor = ssaa.map_or(1, |s| s.factor);
+                    *factor = sampling_factor(lens, ssaa);
                 }
             }
             factors
@@ -1443,8 +1462,7 @@ pub fn sample_stream(
         cameras
             .iter()
             .next()
-            .and_then(|camera| camera.6)
-            .map_or(1, |ssaa| ssaa.factor)
+            .map_or(1, |camera| sampling_factor(camera.5, camera.6))
     } else {
         crate::render::ssaa::effective_factor(
             UVec2::new(args.width as u32, args.height as u32),
@@ -1682,6 +1700,42 @@ fn unpack_flow(
 #[cfg(test)]
 mod capture_motion_tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn only_a_single_exposure_without_geometric_outputs_can_skip_flow_geometry() {
+        let mut sampler = SamplerState {
+            enabled: true,
+            step: 0,
+            timesteps: vec![],
+            render_modes: vec![RenderMode::Color],
+            ..default()
+        };
+        assert!(!sampler.only_terminal_flow());
+        sampler.render_modes.push(RenderMode::OpticalFlow);
+        assert!(sampler.only_terminal_flow());
+        for mode in [
+            RenderMode::Depth,
+            RenderMode::Position,
+            RenderMode::Normal,
+            RenderMode::Semantic,
+            RenderMode::CoVisibility,
+        ] {
+            sampler.render_modes.push(mode);
+            assert!(!sampler.only_terminal_flow());
+            sampler.render_modes.pop();
+        }
+        sampler.render_modes = vec![RenderMode::MotionVectors];
+        assert!(sampler.only_terminal_flow());
+        sampler.timesteps.push(0.25);
+        assert!(!sampler.only_terminal_flow());
+        sampler.timesteps.clear();
+        sampler.step = 1;
+        assert!(!sampler.only_terminal_flow());
+        sampler.step = 0;
+        sampler.enabled = false;
+        assert!(!sampler.only_terminal_flow());
+    }
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]

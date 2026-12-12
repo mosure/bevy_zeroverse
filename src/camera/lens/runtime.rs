@@ -33,8 +33,8 @@ pub struct LensCamera {
     /// intermediates; calibration and final annotation targets never change.
     #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
     pub(super) native_side: u32,
-    #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
-    pub(super) native_factor: u32,
+    pub(crate) native_factor: u32,
+    pub(super) direct_box: bool,
     pub(super) completed: Arc<AtomicU64>,
 }
 impl LensCamera {
@@ -61,6 +61,7 @@ impl LensCamera {
             regions: [URect::from_corners(UVec2::ZERO, UVec2::splat(32)); 6],
             native_side: 32,
             native_factor: 1,
+            direct_box: false,
             completed: Arc::default(),
         }
     }
@@ -88,7 +89,12 @@ impl Plugin for FisheyeCameraPlugin {
         app.add_systems(
             Update,
             (
-                setup
+                (
+                    super::super::capture_targets::specialize
+                        .run_if(resource_exists::<super::super::capture_targets::CaptureTargets>),
+                    setup,
+                )
+                    .chain()
                     .after(super::super::CameraBuildSystems::Logical)
                     .in_set(super::super::CameraBuildSystems::Lens),
                 preview,
@@ -126,6 +132,7 @@ fn setup(
             &Projection,
             &RenderTarget,
             Option<&crate::render::ssaa::SsaaCamera>,
+            Has<super::super::capture_targets::AngularBox>,
             Has<bevy::render::view::NoIndirectDrawing>,
             Option<&crate::render::sensor::CameraSensorProfile>,
         ),
@@ -138,7 +145,7 @@ fn setup(
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
     policy: Option<Res<super::super::CaptureDrawPolicy>>,
 ) {
-    for (entity, camera, projection, target, ssaa, direct, optics) in &cameras {
+    for (entity, camera, projection, target, ssaa, direct_box, direct, optics) in &cameras {
         let Some(sensor) = camera.fisheye else {
             continue;
         };
@@ -154,7 +161,11 @@ fn setup(
             continue;
         };
         let size = ssaa.map_or(output.size(), |s| s.output_size);
-        let factor = ssaa.map_or(1, |s| s.factor);
+        let factor = if direct_box {
+            2
+        } else {
+            ssaa.map_or(1, |s| s.factor)
+        };
         let calibration =
             match sensor.calibration(size.to_array(), camera.principal_point_offset.to_array()) {
                 Ok(c) => c,
@@ -300,6 +311,7 @@ fn setup(
                 regions,
                 native_side: side,
                 native_factor: factor,
+                direct_box,
                 completed: Arc::default(),
             },
             Projection::Perspective(perspective),

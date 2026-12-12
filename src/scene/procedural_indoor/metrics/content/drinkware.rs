@@ -1,6 +1,10 @@
 //! Report the formed drinking vessel, visible contents and applied stock.
 use super::*;
-use crate::scene::procedural_indoor::clutter::beverages::{self, bottle::Closure, cups::CupForm};
+use crate::scene::procedural_indoor::clutter::beverages::{
+    self,
+    bottle::{self, Closure, Mould},
+    cups::CupForm,
+};
 
 pub(super) fn glass(
     o: &IndoorObject,
@@ -149,31 +153,51 @@ pub(super) fn can(
 
 pub(super) fn bottle(
     o: &IndoorObject,
+    version: u32,
     categories: &mut Categories,
     numeric: &mut NumericCollector,
 ) -> io::Result<()> {
     let p = beverages::parameters(o);
     let cap = Closure::sample(o, &p);
-    category(
-        categories,
-        "WaterBottle_construction",
-        [
+    let (stock, height, coverage) = if version >= bottle::FITTED {
+        let m = Mould::sample(o, &p, &cap);
+        let stock = match p.style {
+            0 => "ribbed_pet",
+            1 => "printed_clear",
+            2 => "clear",
+            3 => "steel",
+            _ => "metal",
+        };
+        category(categories, "bottle_shoulder", format!("{:?}", m.shoulder));
+        category(categories, "bottle_closure", format!("{:?}", m.top));
+        numeric.push("bottle_throat_height_m", m.throat_m.into())?;
+        numeric.push("bottle_cap_diameter_m", (2. * m.cap_m).into())?;
+        (
+            stock,
+            m.lid_m - m.skirt_m,
+            m.label_band_m.map(|b| (b.y - b.x) / o.size.y),
+        )
+    } else {
+        let stock = [
             "ribbed_pet",
             "long_neck",
             "wide_neck",
             "steel",
             "metal",
             "loop_cap",
-        ][p.style as usize],
-    );
+        ][p.style as usize];
+        (
+            stock,
+            o.size.y * cap.cap_height_fraction,
+            cap.label_band.map(|b| b.y - b.x),
+        )
+    };
+    category(categories, "WaterBottle_construction", stock);
     numeric.push("bottle_cap_flutes", cap.flutes as f64)?;
-    numeric.push(
-        "bottle_cap_height_m",
-        (o.size.y * cap.cap_height_fraction) as f64,
-    )?;
+    numeric.push("bottle_cap_height_m", height.into())?;
     category(categories, "bottle_tamper_band", cap.tamper_band);
-    if let Some(band) = cap.label_band {
-        numeric.push("bottle_label_coverage", (band.y - band.x) as f64)?;
+    if let Some(ratio) = coverage {
+        numeric.push("bottle_label_coverage", ratio.into())?;
     }
     if p.style <= 2 && !p.empty {
         numeric.push("water_fill_fraction", f64::from(p.fill_fraction))?;
@@ -198,6 +222,8 @@ mod tests {
         let mut categories = Categories::new();
         let mut expected_cans = BTreeMap::new();
         let mut water = Vec::new();
+        let mut tallest = 0_f32;
+        let mut expected_caps = BTreeMap::new();
         for seed in 0..256 {
             let can = audit::fixture(ObjectKind::SodaCan, seed);
             let p = beverages::can::parameters(&can);
@@ -207,6 +233,9 @@ mod tests {
             record_object(&scene, &can, &mut categories, &mut numeric).unwrap();
             let bottle = audit::fixture(ObjectKind::WaterBottle, seed);
             let p = beverages::parameters(&bottle);
+            let m = Mould::sample(&bottle, &p, &Closure::sample(&bottle, &p));
+            *expected_caps.entry(format!("{:?}", m.top)).or_insert(0) += 1;
+            tallest = tallest.max(m.lid_m - m.skirt_m);
             if p.style <= 2 && !p.empty {
                 water.push(f64::from(p.fill_fraction));
             }
@@ -215,6 +244,10 @@ mod tests {
         let values = numeric.finish().unwrap();
         assert_eq!(expected_cans.len(), 4);
         assert_eq!(categories["SodaCan_construction"], expected_cans);
+        assert_eq!(expected_caps.len(), 5);
+        assert_eq!(categories["bottle_closure"], expected_caps);
+        assert_eq!(categories["bottle_shoulder"].len(), 4);
+        assert_eq!(values["bottle_cap_height_m"].max, f64::from(tallest));
         let dist = &values["water_fill_fraction"];
         assert_eq!(dist.count, water.len());
         assert_eq!(dist.max, water.iter().copied().reduce(f64::max).unwrap());

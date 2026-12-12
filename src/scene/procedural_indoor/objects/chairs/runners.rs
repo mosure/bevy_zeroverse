@@ -8,7 +8,7 @@ mod tests;
 
 pub(crate) const INTRODUCED: u32 = 224;
 const ARC_STEPS: usize = 5;
-const PATH_NODES: usize = 2 + 2 * (ARC_STEPS + 1);
+pub(super) const PATH_NODES: usize = 2 + 2 * (ARC_STEPS + 1);
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,7 +222,7 @@ impl RunnerStock {
 
 /// Two circular bends joined by straight stock. Limit tangent setbacks on short
 /// seat depths so adjacent bends leave a load-bearing length between them.
-fn rounded_side(c: [Vec3; 4], radius: f32, upper_setback: f32) -> [Vec3; PATH_NODES] {
+pub(super) fn rounded_side(c: [Vec3; 4], radius: f32, upper_setback: f32) -> [Vec3; PATH_NODES] {
     let mut path = [Vec3::ZERO; PATH_NODES];
     path[0] = c[0];
     path[PATH_NODES - 1] = c[3];
@@ -255,7 +255,7 @@ fn rounded_side(c: [Vec3; 4], radius: f32, upper_setback: f32) -> [Vec3; PATH_NO
 
 /// A longitudinal clip with a concave saddle. Its flat sole meets the floor,
 /// and its raised wings engage the metal tube on either side of bottom centre.
-fn tube_glide(g: &mut Geometry, x: f32, z: f32, length: f32, radius: f32, sole: f32) {
+pub(super) fn tube_glide(g: &mut Geometry, x: f32, z: f32, length: f32, radius: f32, sole: f32) {
     let strips = [-1.07_f32, -0.86, -0.50, 0., 0.50, 0.86, 1.07];
     let section = strips.map(|u| {
         let h = if u.abs() > 1. {

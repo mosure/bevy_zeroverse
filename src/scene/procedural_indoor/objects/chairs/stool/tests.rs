@@ -162,3 +162,46 @@ fn backed_stool_stays_pass_around_the_seat_and_enter_the_lower_back_rim() {
         "Seated surface penetrations in {cases} backed stools: {old_clipped} prior, zero fitted."
     );
 }
+
+#[test]
+fn splayed_stool_legs_are_socketed_in_the_pad_and_in_the_ferrules() {
+    use super::super::tests::vertical_intersections;
+    let mut cases = 0;
+    for seed in 0..320 {
+        let mut o = audit::fixture(ObjectKind::Chair, seed);
+        o.variant = 6;
+        let (span, h) = if seed % 2 == 0 {
+            (0.48, 0.845)
+        } else {
+            (0.67, 0.37)
+        };
+        o.size = Vec3::new(span, h, span);
+        let p = parameters(&o);
+        if p.base != 0 {
+            continue;
+        }
+        let mut a = Assembly::default();
+        build(&mut a, &o, FITTED);
+        let skin = &a.parts[&(p.cover, "chair".into())];
+        let frame = &a.parts[&(p.frame, "chair".into())];
+        let rubber = &a.parts[&(Surface::Rubber, "chair".into())];
+        let r = span * p.radius_fraction;
+        for i in 0..p.legs {
+            let angle = p.phase + i as f32 * TAU / p.legs as f32;
+            let dir = Vec2::new(angle.cos(), angle.sin());
+            let toe = dir * r * p.foot_spread;
+            let socket = dir * r * 0.60;
+            let pad = vertical_intersections([rubber], toe);
+            let bottom = vertical_intersections([frame], toe)[0];
+            let seat = vertical_intersections([skin], socket);
+            let top = *vertical_intersections([frame], socket).last().unwrap();
+            assert!(
+                pad[0] < bottom && bottom < pad[1],
+                "{seed} {bottom} {pad:?}"
+            );
+            assert!(seat[0] < top && top < seat[1], "{seed} {top} {seat:?}");
+            cases += 1;
+        }
+    }
+    assert!(cases > 250);
+}

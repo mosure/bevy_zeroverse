@@ -42,6 +42,8 @@ paired and terminal leaflets. Fern fronds sample age-related arching and droop;
 vines can climb or cascade beyond the pot rim without crossing its walls.
 Palmate leaves join their basal web, with pleated veins and separated outer tips.
 Leaf cuticles retain nonmetallic PBR shading with restrained wax highlights.
+The [woody foliage survey](woody_crowns.md) covers stem spacing, umbrella
+leaflet intersections, silhouette coverage and construction cost.
 
 Growth, leaf tessellation, woody crowns, vines, species-conditioned sizing and
 planters live in separate `plants/` modules. Fixed-size leaf buffers avoid
@@ -73,6 +75,8 @@ clutter and seated-person clearance use this same contour. Ten support
 constructions include hairpin frames and waisted drum pedestals. Rendering and
 collision emit from one shared structural program. Mounts are fitted to the
 actual top, rather than its rectangular envelope.
+The [worktop edge survey](worktop_edges.md) measures how much flat surface
+remains for props after cutting the rim and fitting the backing.
 
 The diagnostic object-program API records these sampled controls. Dataset
 metrics include plant crown/leaf/planter values, polygon controls, pedestal

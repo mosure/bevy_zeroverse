@@ -866,6 +866,22 @@ fn export_inner(
         }
         for plant in scene.objects.iter().filter(|o| o.kind == ObjectKind::Plant) {
             let p = super::plants::Growth::sample(plant.seed);
+            if scene.generator_version >= super::plants::woody::FITTED
+                && matches!(plant.variant % super::plants::SPECIES, 0 | 6 | 12 | 13)
+            {
+                let habit = super::plants::woody::Habit::sample(plant, &p);
+                let species = super::plants::species_name(plant.variant);
+                numeric.push(
+                    &format!("plant_{species}_tallest_shoot_fraction"),
+                    habit.tallest.into(),
+                )?;
+                let lower = if matches!(plant.variant % super::plants::SPECIES, 0 | 12) {
+                    "first_node_fraction"
+                } else {
+                    "lowest_shoot_tip_fraction"
+                };
+                numeric.push(&format!("plant_{species}_{lower}"), habit.lower.into())?;
+            }
             if scene.generator_version >= super::plants::CANOPY_VERSION {
                 use super::plants::upright::{Bamboo, Sword};
                 match plant.variant % super::plants::SPECIES {

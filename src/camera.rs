@@ -282,6 +282,7 @@ fn insert_cameras(
     render_mode: Res<RenderMode>,
     render_device: Option<Res<RenderDevice>>,
     mut capture_targets: ResMut<capture_targets::CaptureTargets>,
+    mut factors: Local<bevy::platform::collections::HashMap<UVec2, u32>>,
     live_entities: Query<()>,
 ) {
     capture_targets.retain(&args);
@@ -289,24 +290,17 @@ fn insert_cameras(
         return;
     };
     let limit = render_device.limits().max_texture_dimension_2d;
-    let mut resolved = None;
+    // Per installation batch only. Automatic blind-detail sampling may
+    // inspect the whole rig; an interleaved format bank needs it once per
+    // distinct extent, even when identical sizes are not adjacent.
+    factors.clear();
     for (entity, mut zeroverse_camera, capture_index, sensor) in zeroverse_cameras.iter_mut() {
         let resolution = zeroverse_camera.resolution
             .unwrap_or(default_zeroverse_camera.resolution.expect("DefaultZeroverseCamera resolution must be set if ZeroverseCamera resolution is not set"));
 
-        let factor = match resolved {
-            Some((size, factor)) if size == resolution => factor,
-            _ => {
-                let factor = crate::render::ssaa::capture_factor(
-                    resolution,
-                    &args,
-                    indoor.as_deref(),
-                    limit,
-                );
-                resolved = Some((resolution, factor));
-                factor
-            }
-        };
+        let factor = *factors.entry(resolution).or_insert_with(|| {
+            crate::render::ssaa::capture_factor(resolution, &args, indoor.as_deref(), limit)
+        });
         if let Err(message) = crate::render::ssaa::render_size(resolution, factor, limit) {
             error!("{message}");
             commands.insert_resource(crate::sample::CaptureFailure(Some(message)));

@@ -37,6 +37,10 @@ front surface, verify contact with every separate panel, and check that the
 stiles sit behind slats. Complete back assemblies, including their connections
 to the seat pan, are also checked straight on and at 32° to either side.
 
+[Chair pans, stool frames and floor contact](seat_bearings.md) describes how
+generator 474 fits the support hardware to each cushion and preserves seated
+pose and footrest heights.
+
 Armchairs, loveseats, sofas and sectionals combine track, rolled, swept,
 open-bentwood, flared or absent arms; tapered feet, hairpins, sleds, plinths,
 pedestals/bridge frames or block feet; loose, lumbar-split, channel, bolster-crest

@@ -2027,8 +2027,36 @@ pub(super) fn record_object(
             category(categories, "table_napkin_weave", format!("{:?}", p.weave));
             numeric.push("table_napkin_height_m", f64::from(o.size.y))?;
         }
+        ObjectKind::Bowl | ObjectKind::Vase
+            if scene.generator_version >= super::super::objects::vessels::FITTED =>
+        {
+            use super::super::objects::vessels;
+            let section = vessels::Section::sample(o, &vessels::parameters(o));
+            let kind = if o.kind == ObjectKind::Bowl {
+                "bowl"
+            } else {
+                "vase"
+            };
+            category(
+                categories,
+                &format!("{kind}_profile"),
+                format!("{:?}", section.form),
+            );
+            category(
+                categories,
+                &format!("{kind}_outline"),
+                format!("{:?}", section.outline),
+            );
+            numeric.push(
+                &format!("{kind}_minor_axis_fraction"),
+                section.axes.min_element().into(),
+            )?;
+            numeric.push(&format!("{kind}_nominal_wall_m"), section.wall_m.into())?;
+        }
         ObjectKind::SodaCan => drinkware::can(o, categories, numeric)?,
-        ObjectKind::WaterBottle => drinkware::bottle(o, categories, numeric)?,
+        ObjectKind::WaterBottle => {
+            drinkware::bottle(o, scene.generator_version, categories, numeric)?
+        }
         ObjectKind::Sponge => {
             let p = super::super::objects::kitchen::supplies::sponge::parameters(o);
             category(categories, "sponge_scouring", p.scouring);
@@ -2557,6 +2585,50 @@ pub(super) fn record_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vessel_metrics_describe_only_the_installed_sections() {
+        use super::super::super::objects::{audit, vessels};
+        let directory = tempfile::tempdir().unwrap();
+        let mut scene = IndoorManifest::generate_with_humans(
+            0,
+            super::super::IndoorLayout::Conference,
+            0.65,
+            0,
+            0.,
+        )
+        .unwrap();
+        for version in [vessels::FITTED - 1, vessels::FITTED] {
+            scene.generator_version = version;
+            let mut categories = Categories::new();
+            let mut numeric = NumericCollector::new(directory.path()).unwrap();
+            for kind in [ObjectKind::Vase, ObjectKind::Bowl] {
+                for seed in 0..128 {
+                    let o = audit::fixture(kind, seed);
+                    record_object(&scene, &o, &mut categories, &mut numeric).unwrap();
+                }
+            }
+            let stats = numeric.finish().unwrap();
+            for kind in ["vase", "bowl"] {
+                let profile = format!("{kind}_profile");
+                let outline = format!("{kind}_outline");
+                let wall = format!("{kind}_nominal_wall_m");
+                let axis = format!("{kind}_minor_axis_fraction");
+                if version == vessels::FITTED {
+                    assert_eq!(categories[&profile].len(), 6);
+                    assert_eq!(categories[&outline].len(), 5);
+                    assert_eq!(stats[&wall].count, 128);
+                    assert_eq!(stats[&axis].count, 128);
+                } else {
+                    assert!(!categories.contains_key(&profile));
+                    assert!(!categories.contains_key(&outline));
+                    assert!(!stats.contains_key(&wall));
+                    assert!(!stats.contains_key(&axis));
+                }
+            }
+        }
+    }
+
     #[test]
     fn teaching_frames_count_real_supports_and_only_auditorium_seats_fold() {
         use super::super::super::objects::{audit, chairs::underframe::INTRODUCED};

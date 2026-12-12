@@ -8,6 +8,7 @@ use std::collections::HashMap;
 struct Key {
     resolution: UVec2,
     copy: bool,
+    specialize: bool,
     #[cfg(not(target_arch = "wasm32"))]
     geometry: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -18,25 +19,31 @@ struct Key {
 impl Key {
     fn new(args: &BevyZeroverseConfig, resolution: UVec2) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        let modes = || {
-            args.render_modes
-                .iter()
-                .chain(std::iter::once(&args.render_mode))
+        // Match SamplerState. A nonempty output list supersedes the initial
+        // preview mode. A stale flow preview must not allocate geometry for RGB.
+        let modes = if args.render_modes.is_empty() {
+            std::slice::from_ref(&args.render_mode)
+        } else {
+            &args.render_modes
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let flow = modes().any(RenderMode::is_flow);
+        let flow = modes.iter().any(RenderMode::is_flow);
         #[cfg(not(target_arch = "wasm32"))]
-        let visibility = modes().any(|mode| *mode == RenderMode::CoVisibility);
+        let visibility = modes.contains(&RenderMode::CoVisibility);
         Self {
             resolution,
             copy: args.image_copiers,
+            specialize: args.headless
+                && args.image_copiers
+                && !args.editor
+                && args.scene_type != ZeroverseSceneType::Custom,
             #[cfg(not(target_arch = "wasm32"))]
             geometry: cfg!(not(target_arch = "wasm32"))
                 && args.image_copiers
                 && (flow
                     || visibility
                     || (args.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor
-                        && modes().any(|mode| *mode != RenderMode::Color))),
+                        && modes.iter().any(|mode| *mode != RenderMode::Color))),
             #[cfg(not(target_arch = "wasm32"))]
             flow,
             #[cfg(not(target_arch = "wasm32"))]
@@ -242,9 +249,250 @@ impl CaptureTargets {
     }
 }
 
+/// The lens resolve performs the 2x box itself. There is no subsequent
+/// sensor pass or full-resolution intermediate in this case.
+#[derive(Component)]
+pub(super) struct AngularBox;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Raster {
+    // Bevy's unblended HDR blit reads an RGBA16F main attachment with
+    // a non-filtering sampler. Its exact values fit in the same format.
+    Hdr,
+    // The angular warp interpolates in f32 before the sensor pass.
+    Linear,
+    AngularBox,
+}
+
+fn raster(angular: bool, sensor: bool, factor: u32) -> Raster {
+    match (angular, sensor, factor) {
+        (false, _, _) => Raster::Hdr,
+        (true, false, 2) => Raster::AngularBox,
+        _ => Raster::Linear,
+    }
+}
+
+/// Applications may revise the lens between logical allocation and optical
+/// setup. Finalize only owned, newly installed capture intermediates, before
+/// extraction can allocate them on the device. Never change the public output,
+/// the copier or any numeric attachment.
+#[allow(clippy::type_complexity)]
+pub(super) fn specialize(
+    mut commands: Commands,
+    mut pool: ResMut<CaptureTargets>,
+    mut images: ResMut<Assets<Image>>,
+    mut cameras: Query<
+        (
+            Entity,
+            &CaptureCameraIndex,
+            &ZeroverseCamera,
+            &crate::render::ssaa::SsaaCamera,
+            Has<crate::render::sensor::CameraSensorProfile>,
+            &mut RenderTarget,
+        ),
+        (
+            Added<crate::render::ssaa::SsaaCamera>,
+            With<Hdr>,
+            With<io::image_copy::ImageCopier>,
+        ),
+    >,
+) {
+    for (entity, index, camera, ssaa, sensor, mut target) in &mut cameras {
+        let Some(entry) = pool.0.get_mut(&index.0) else {
+            continue;
+        };
+        let RenderTarget::Image(target) = &mut *target else {
+            continue;
+        };
+        if !entry.key.specialize
+            || entry.owner != entity
+            || entry.targets.color != ssaa.source
+            || target.handle != ssaa.source
+            || entry
+                .targets
+                .ssaa
+                .as_ref()
+                .is_none_or(|s| s.output != ssaa.output || s.factor != ssaa.factor)
+        {
+            continue;
+        }
+        let format = match raster(camera.fisheye.is_some(), sensor, ssaa.factor) {
+            Raster::AngularBox => {
+                // Release the temporary asset before the render world sees it.
+                // Keep only the reusable final target in the pool.
+                entry
+                    .targets
+                    .set_raster(None, ssaa.output_size, &mut images);
+                images.remove(ssaa.source.id());
+                target.handle = ssaa.output.clone();
+                commands
+                    .entity(entity)
+                    .remove::<crate::render::ssaa::SsaaCamera>()
+                    .insert(AngularBox);
+                continue;
+            }
+            Raster::Hdr => TextureFormat::Rgba16Float,
+            Raster::Linear => TextureFormat::Rgba32Float,
+        };
+        // An aspect-bank slot can switch optical model between rooms.
+        if images
+            .get(&ssaa.source)
+            .is_some_and(|i| i.texture_descriptor.format != format)
+        {
+            images
+                .get_mut(&ssaa.source)
+                .unwrap()
+                .texture_descriptor
+                .format = format;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn capture_outputs_determine_whether_a_geometry_or_flow_consumer_exists() {
+        let mut config = BevyZeroverseConfig {
+            headless: true,
+            image_copiers: true,
+            editor: false,
+            scene_type: ZeroverseSceneType::ProceduralIndoor,
+            render_mode: RenderMode::OpticalFlow,
+            ..default()
+        };
+        for (modes, expected) in [
+            (vec![], (true, true, false)),
+            (vec![RenderMode::Color], (false, false, false)),
+            (vec![RenderMode::Depth], (true, false, false)),
+            (vec![RenderMode::MotionVectors], (true, true, false)),
+            (vec![RenderMode::CoVisibility], (true, false, true)),
+        ] {
+            config.render_modes = modes;
+            let key = Key::new(&config, UVec2::splat(256));
+            assert_eq!((key.geometry, key.flow, key.visibility), expected);
+        }
+    }
+
+    #[test]
+    fn a_recycled_slot_tracks_the_final_lens_without_changing_its_output() {
+        use crate::render::{sensor::SensorArtifactSettings, ssaa::SsaaCamera};
+        let config = BevyZeroverseConfig {
+            headless: true,
+            editor: false,
+            image_copiers: true,
+            scene_type: ZeroverseSceneType::ProceduralIndoor,
+            ..default()
+        };
+        let size = UVec2::new(141, 93);
+        let mut images = Assets::default();
+        let output = images.add(Targets::color_image(
+            Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            },
+            "output",
+        ));
+        let mut targets = Targets {
+            color: output.clone(),
+            ssaa: None,
+            copier: Some(io::image_copy::ImageCopier::test_idle()),
+            #[cfg(not(target_arch = "wasm32"))]
+            geometry: None,
+        };
+        let key = Key::new(&config, size);
+        let mut app = App::new();
+        app.insert_resource(config)
+            .insert_resource(images)
+            .init_resource::<CaptureTargets>()
+            .add_systems(Update, specialize);
+        let lens = lens::LensSampling {
+            probability: 1.,
+            ..default()
+        }
+        .sample(97, 0)
+        .unwrap();
+        let profile = SensorArtifactSettings {
+            probability: 1.,
+            ..default()
+        }
+        .profile(97, 0)
+        .unwrap();
+        // Use one logical slot across changes in optical model, artifact
+        // capability (including masked exposures), and SSAA density.
+        for (angular, sensor, factor, path) in [
+            (false, true, 2, Raster::Hdr),
+            (true, true, 2, Raster::Linear),
+            (false, false, 2, Raster::Hdr),
+            (true, false, 2, Raster::AngularBox),
+            (true, false, 3, Raster::Linear),
+            (true, false, 4, Raster::Linear),
+            (true, true, 1, Raster::Linear),
+            (false, true, 1, Raster::Hdr),
+        ] {
+            targets.set_raster(Some(factor), size, &mut app.world_mut().resource_mut());
+            let source = targets.color.clone();
+            let mut camera = app.world_mut().spawn((
+                CaptureCameraIndex(0),
+                ZeroverseCamera {
+                    fisheye: angular.then_some(lens),
+                    ..default()
+                },
+                targets.ssaa.clone().unwrap(),
+                targets.copier.clone().unwrap(),
+                Hdr,
+                RenderTarget::Image(ImageRenderTarget::from(source.clone())),
+            ));
+            if sensor {
+                camera.insert(profile);
+            }
+            let owner = camera.id();
+            app.world_mut().resource_mut::<CaptureTargets>().0.insert(
+                0,
+                Entry {
+                    key,
+                    owner,
+                    targets,
+                },
+            );
+            app.update();
+            let entity = app.world().entity(owner);
+            let images = app.world().resource::<Assets<Image>>();
+            let RenderTarget::Image(target) = entity.get::<RenderTarget>().unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                images.get(&output).unwrap().texture_descriptor.format,
+                TextureFormat::Rgba32Float
+            );
+            assert_eq!(entity.contains::<AngularBox>(), path == Raster::AngularBox);
+            if path == Raster::AngularBox {
+                assert_eq!(target.handle, output);
+                assert!(images.get(&source).is_none());
+                assert!(!entity.contains::<SsaaCamera>());
+            } else {
+                assert_eq!(target.handle, source);
+                let raster = images.get(&source).unwrap();
+                assert_eq!(raster.size(), size * factor);
+                assert_eq!(
+                    raster.texture_descriptor.format,
+                    if path == Raster::Hdr {
+                        TextureFormat::Rgba16Float
+                    } else {
+                        TextureFormat::Rgba32Float
+                    }
+                );
+                assert_eq!(entity.get::<SsaaCamera>().unwrap().output, output);
+            }
+            app.world_mut().despawn(owner);
+            let pool = app.world().resource::<CaptureTargets>();
+            targets = pool.0[&0].targets.recycled().unwrap();
+            assert_eq!(targets.ssaa.is_none(), path == Raster::AngularBox);
+        }
+    }
 
     #[test]
     fn automated_presentation_reuses_indexed_outputs_without_cpu_copiers() {
