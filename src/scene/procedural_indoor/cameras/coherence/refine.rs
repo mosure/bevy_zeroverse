@@ -3,7 +3,7 @@
 use crate::scene::procedural_indoor::{
     cameras::{
         coverage::{Coverage, VisibilityView},
-        multiview::{pair_samples_cached, OverlapSample, CHECK_TIMES},
+        multiview::{EdgeRule, CHECK_TIMES},
         IndoorCamera, IndoorManifest,
     },
     layout::stream,
@@ -175,32 +175,23 @@ pub(crate) fn refine(scene: &mut IndoorManifest) {
                     continue;
                 }
                 let multiview = scene.camera_settings.multiview.as_ref().unwrap();
-                let accepts_reference = |samples: &[OverlapSample]| {
-                    contract.map_or_else(
-                        || multiview.accepts(samples),
-                        |c| {
-                            c.accepts_visibility(
-                                multiview,
-                                &scene.cameras[0],
-                                &candidate,
-                                samples,
-                                reference_floors[i],
-                            )
-                        },
-                    )
-                };
+                let rule = contract.map_or_else(
+                    || EdgeRule::reference(multiview, None),
+                    |c| {
+                        EdgeRule::mixed(
+                            c,
+                            multiview,
+                            &scene.cameras[0],
+                            &candidate,
+                            reference_floors[i],
+                        )
+                    },
+                );
                 // Midpoint loss is a lower bound on the worst-time objective.
                 // Reject impossible improvements before tracing the other four
                 // poses. This pruning cannot change the accepted solution.
                 let mid = coverage.view(&candidate, scene.camera_aspect_ratio, 0.5);
-                let sample = OverlapSample {
-                    time: 0.5,
-                    reference_to_view: coverage.shared(&cache[0][2], &mid).0,
-                    view_to_reference: coverage.shared(&mid, &cache[0][2]).0,
-                    baseline_m: cache[0][2].pose.translation.distance(mid.pose.translation),
-                    mean_triangulation_degrees: 0.,
-                };
-                if !accepts_reference(&std::array::from_fn::<_, 5, _>(|_| sample.clone())) {
+                if !rule.accepts(&coverage, &cache[0][2], &mid) {
                     continue;
                 }
                 let mid_losses: Vec<_> = (0..count)
@@ -238,14 +229,14 @@ pub(crate) fn refine(scene: &mut IndoorManifest) {
                         }
                     })
                     .collect();
-                let samples = pair_samples_cached(
-                    &coverage,
-                    &scene.cameras[0],
-                    &cache[0],
-                    &candidate,
-                    &candidate_views,
-                );
-                if !accepts_reference(&samples) {
+                // The midpoint already passed. Keep the four remaining
+                // synchronized checks against the same reference.
+                if cache[0]
+                    .iter()
+                    .zip(&candidate_views)
+                    .enumerate()
+                    .any(|(k, (a, b))| CHECK_TIMES[k] != 0.5 && !rule.accepts(&coverage, a, b))
+                {
                     continue;
                 }
                 let mut next = vec![0.; count];

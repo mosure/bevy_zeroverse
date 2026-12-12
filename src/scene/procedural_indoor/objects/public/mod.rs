@@ -197,7 +197,7 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
         ObjectKind::ExerciseMatRack => mats::build_rack(a, o),
         ObjectKind::YogaBlock | ObjectKind::YogaBolster => mats::props::build(a, o),
         ObjectKind::WeightBench | ObjectKind::DumbbellRack | ObjectKind::ExerciseMat => {
-            fitness::build(a, o)
+            fitness::build(a, o, version)
         }
         ObjectKind::GroceryDisplay | ObjectKind::ApparelDisplay | ObjectKind::CheckoutCounter => {
             retail::build(a, o, version)

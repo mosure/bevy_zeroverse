@@ -76,73 +76,22 @@ impl WallComposition {
         span: f32,
         rng: &mut ChaCha8Rng,
     ) -> Vec<(ObjectKind, Vec2, Vec3)> {
-        let width = (span * self.coverage * rng.random_range(0.65..1.25))
-            .clamp(0.80, 5.8)
-            .min(span - 0.24);
-        if width < 0.65 {
+        let limit = (span - 0.24).min(5.8);
+        if limit < 0.65 {
             return Vec::new();
         }
+        // Condition the run on the usable span. Clipping the entire draw to
+        // the wall width repeated the same span on small walls and long bays.
+        let target = (span * self.coverage).clamp(0.80, limit.max(0.80));
+        let lower = (0.65 * target).max(0.65);
+        let upper = (1.25 * target).min(limit);
+        let width = lower + (upper - lower) * rng.random::<f32>();
         let gap = self.spacing_m * rng.random_range(0.8..1.2);
-        let mut panels = Vec::new();
         if family == 0 {
-            return self.art_panels(width, gap, rng);
+            self.art_panels(width, gap, rng)
         } else {
-            let kind = if rng.random_bool(0.58) {
-                ObjectKind::Whiteboard
-            } else {
-                ObjectKind::Display
-            };
-            let aspect = presentation::aspect(kind, rng);
-            let screen_width = if family == 2 {
-                width * rng.random_range(0.42..0.82)
-            } else {
-                width * rng.random_range(0.65..1.0)
-            };
-            let screen_width = screen_width.min(aspect * rng.random_range(1.20..1.90));
-            let height = screen_width / aspect;
-            let x = if family == 2 {
-                -(width - screen_width) * 0.5
-            } else {
-                0.
-            };
-            panels.push((
-                kind,
-                Vec2::new(x, -height * 0.5),
-                Vec3::new(screen_width, height, rng.random_range(0.045..0.115)),
-            ));
-            if family == 2 {
-                let side_width = width - screen_width - gap;
-                if side_width >= 0.36 {
-                    // Art beside a display has its own vertical extent; tying
-                    // both small works to the screen height made them clones.
-                    let stack_height = (height * rng.random_range(0.85..1.35)).clamp(0.65, 1.70);
-                    let side_gap = gap.min(stack_height * 0.20);
-                    let count = rng.random_range(1..=3);
-                    let weights: Vec<f32> =
-                        (0..count).map(|_| rng.random_range(0.4..1.6)).collect();
-                    let sum = weights.iter().sum::<f32>();
-                    let heights = weights
-                        .into_iter()
-                        .map(|v| v / sum * (stack_height - side_gap * (count - 1) as f32));
-                    let mut y = -stack_height * 0.5 + rng.random_range(-0.20..0.20);
-                    for side_height in heights {
-                        let pane_width =
-                            (side_width * rng.random_range(0.72..1.0)).min(side_height * 2.7);
-                        panels.push((
-                            ObjectKind::WallArt,
-                            Vec2::new(
-                                width * 0.5 - side_width * 0.5
-                                    + rng.random_range(-0.5..0.5) * (side_width - pane_width),
-                                y,
-                            ),
-                            Vec3::new(pane_width, side_height, rng.random_range(0.024..0.055)),
-                        ));
-                        y += side_height + side_gap;
-                    }
-                }
-            }
+            presentation::panels(width, gap, family == 2, rng)
         }
-        panels
     }
 }
 
@@ -220,14 +169,15 @@ impl IndoorManifest {
                     .iter()
                     .map(|(_, p, s)| p.y + s.y)
                     .fold(f32::NEG_INFINITY, f32::max);
-                let low = self.floor_height(anchor.xz()) + 0.30 - bottom;
+                let floor = self.floor_height(anchor.xz());
+                let low = floor + 0.30 - bottom;
                 let high = self.ceiling_height(anchor.xz()) - 0.25 - top;
                 if low >= high {
                     continue;
                 }
                 // Fit the complete arrangement, then retain independent group
                 // heights. Clamping each picture would recreate shared edges.
-                let target = self.floor_height(anchor.xz()) + program.eye_height_m;
+                let target = floor + program.eye_height_m;
                 let from = (target - 0.30).max(low);
                 let to = (target + 0.30).min(high);
                 let eye = if from < to {
@@ -286,3 +236,6 @@ impl IndoorManifest {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod optical;

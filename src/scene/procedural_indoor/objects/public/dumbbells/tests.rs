@@ -202,7 +202,7 @@ fn archive_replays_the_original_mesh_and_finish_seed_does_not_move_stock() {
         let mut o = audit::fixture(ObjectKind::DumbbellRack, seed);
         let mut old = Assembly::default();
         let mut replay = Assembly::default();
-        super::super::fitness::build(&mut old, &o);
+        super::super::fitness::build(&mut old, &o, VERSION - 1);
         super::super::build_at_version(&mut replay, &o, VERSION - 1);
         assert!(old.parts.keys().eq(replay.parts.keys()));
         for (key, g) in old.parts {

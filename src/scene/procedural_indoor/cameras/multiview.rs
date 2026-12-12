@@ -7,6 +7,8 @@ use crate::scene::procedural_indoor::layout::{stream, IndoorCamera, IndoorManife
 use bevy::prelude::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+mod admission;
+pub(super) use admission::EdgeRule;
 mod connected;
 pub(super) use connected::SpanningTree;
 mod recovery;
@@ -226,27 +228,22 @@ pub(super) fn accepts_metric_edge(
     candidate: &[VisibilityView],
     policy: &MultiViewSettings,
 ) -> bool {
-    let static_pair = [reference_camera, candidate_camera]
-        .iter()
-        .all(|c| c.motion.is_none() && c.start == c.end);
-    debug_assert_eq!(reference.len(), CHECK_TIMES.len());
-    debug_assert_eq!(candidate.len(), CHECK_TIMES.len());
-    let min = if policy.graph == OverlapGraph::Connected {
-        policy.min_baseline
+    let rule = if policy.graph == OverlapGraph::Connected {
+        EdgeRule::Metric {
+            min: policy.min_baseline,
+            max: policy.max_baseline,
+            overlap: [policy.min_overlap, 1.],
+        }
     } else {
-        policy.min_baseline.max(policy.min_reference_baseline)
+        EdgeRule::reference(policy, None)
     };
-    reference
-        .iter()
-        .zip(candidate)
-        .take(if static_pair { 1 } else { CHECK_TIMES.len() })
-        .all(|(a, b)| {
-            let d = a.pose.translation.distance(b.pose.translation);
-            d + 1e-5 >= min
-                && d <= policy.max_baseline + 1e-5
-                && coverage.reaches_overlap(a, b, policy.min_overlap)
-                && coverage.reaches_overlap(b, a, policy.min_overlap)
-        })
+    rule.accepts_views(
+        coverage,
+        reference_camera,
+        reference,
+        candidate_camera,
+        candidate,
+    )
 }
 
 /// Each reference-edge constraint must hold at every checkpoint. A failed
@@ -257,7 +254,7 @@ fn qualifying_peer_views(
     reference_views: &[VisibilityView],
     camera: &IndoorCamera,
     aspect: f32,
-    accepts: impl Fn(&OverlapSample) -> bool,
+    accepts: impl Fn(f32, &VisibilityView, &VisibilityView) -> bool,
 ) -> Option<Vec<VisibilityView>> {
     if reference_views.len() != CHECK_TIMES.len() {
         return None;
@@ -271,14 +268,12 @@ fn qualifying_peer_views(
         } else {
             coverage.view_at_pose(camera, aspect, trajectory.sample(time))
         };
-        let mut sample = measure_pair(coverage, anchor, &view, time);
-        if !accepts(&sample) {
+        if !accepts(time, anchor, &view) {
             return None;
         }
         if fixed && reference.motion.is_none() && reference.start == reference.end {
             for &checkpoint in &CHECK_TIMES[1..] {
-                sample.time = checkpoint;
-                if !accepts(&sample) {
+                if !accepts(checkpoint, anchor, &view) {
                     return None;
                 }
             }
@@ -523,6 +518,7 @@ impl IndoorManifest {
             } else {
                 Vec::new()
             };
+            let mut aim_pool = super::program::AimPool::default();
             let mut summaries = vec![super::program::ViewSummary::new(&views[0], self)];
             for &camera_index in &placement_order {
                 let target = targets.get(camera_index - 1);
@@ -645,10 +641,10 @@ impl IndoorManifest {
                     // heading requested for a low/negative pair. Keep the same
                     // oracle below, but propose from the requested stratum.
                     if target.is_none_or(|t| t.class == super::mixture::OverlapClass::High) {
-                        super::program::retarget(
+                        aim_pool.retarget(
                             self,
                             &mut candidate,
-                            &views,
+                            &views[0],
                             policy.target_variation,
                             count,
                             &mut rng,
@@ -723,13 +719,7 @@ impl IndoorManifest {
                         &views,
                         &candidate,
                         self.camera_aspect_ratio,
-                        |sample| {
-                            let samples = std::slice::from_ref(sample);
-                            target.map_or_else(
-                                || policy.accepts(samples),
-                                |t| t.accepts(&policy, samples),
-                            )
-                        },
+                        |_, a, b| EdgeRule::reference(&policy, target).accepts(&coverage, a, b),
                     );
                     if let Some(candidate_views) = candidate_views.filter(|candidate_views| {
                         coherence.is_none_or(|c| {
@@ -1096,16 +1086,18 @@ mod tests {
             let all = pair_samples(&coverage, a, &views, b, 1.2);
             for length in 0..=CHECK_TIMES.len() {
                 let checked = std::cell::Cell::new(0);
-                let result = qualifying_peer_views(&coverage, a, &views, b, 1.2, |s| {
-                    let i = checked.get();
-                    checked.set(i + 1);
-                    let expected = &all[i];
-                    assert_eq!(s.time, expected.time);
-                    assert_eq!(s.reference_to_view, expected.reference_to_view);
-                    assert_eq!(s.view_to_reference, expected.view_to_reference);
-                    assert_eq!(s.baseline_m, expected.baseline_m);
-                    i < length
-                });
+                let result =
+                    qualifying_peer_views(&coverage, a, &views, b, 1.2, |time, anchor, view| {
+                        let s = measure_pair(&coverage, anchor, view, time);
+                        let i = checked.get();
+                        checked.set(i + 1);
+                        let expected = &all[i];
+                        assert_eq!(s.time, expected.time);
+                        assert_eq!(s.reference_to_view, expected.reference_to_view);
+                        assert_eq!(s.view_to_reference, expected.view_to_reference);
+                        assert_eq!(s.baseline_m, expected.baseline_m);
+                        i < length
+                    });
                 assert_eq!(checked.get(), (length + 1).min(CHECK_TIMES.len()));
                 assert_eq!(
                     result.map(|v| v.len()),

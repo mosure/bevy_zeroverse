@@ -2,6 +2,10 @@
 use super::super::geometry::{ProfileJoints, RevolvedOutline};
 use super::*;
 
+mod formed;
+pub(crate) use formed::Vessel;
+pub(crate) const FORMED: u32 = 469;
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PotProfile {
     /// Desired height/diameter before reserving room for the living canopy.
@@ -84,6 +88,7 @@ pub(super) struct Fill {
     pub radius: f32,
     pub sides: u32,
     bottom: f32,
+    mouth_radius: f32,
     base_radius: f32,
     top_radius: f32,
 }
@@ -113,13 +118,15 @@ impl Fill {
             radius,
             sides: p.sides,
             bottom,
+            mouth_radius: inner(level),
             base_radius: inner(bottom) + embed,
             top_radius: inner(level) + embed,
         }
     }
 }
 
-pub(super) fn build(
+/// Original separate saucer and sealed fill for archived meshes.
+pub(super) fn legacy(
     a: &mut Assembly,
     material: Surface,
     r: f32,

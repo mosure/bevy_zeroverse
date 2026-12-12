@@ -74,10 +74,10 @@ fn clear(
 ) -> bool {
     let (lo, hi) = o.bounds();
     space.clear_with_contact(o, host, o.interaction_target)
-        && scene.humans.iter().all(|h| {
-            let (a, b) = h.bounds();
-            !(lo.cmplt(b + Vec3::splat(0.035)).all() && hi.cmpgt(a - Vec3::splat(0.035)).all())
-        })
+        && scene
+            .humans
+            .iter()
+            .all(|h| equipment::services::av_clears_person((lo, hi), h.bounds()))
         && scene.objects.iter().all(|p| match p.kind {
             ObjectKind::VideoBar => p.position.distance_squared(o.position) > 1.2_f32.powi(2),
             ObjectKind::Thermostat

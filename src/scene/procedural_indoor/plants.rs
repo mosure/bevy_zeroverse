@@ -13,7 +13,7 @@ mod habits;
 mod palm;
 pub(super) use palm::crown::FanPalm;
 pub(super) mod pinnate;
-mod pots;
+pub(crate) mod pots;
 mod rosette;
 pub(crate) use rosette::RosetteHabit;
 mod sampling;
@@ -257,15 +257,17 @@ fn build_plant(a: &mut Assembly, o: &IndoorObject, version: u32, roots: Roots) {
             } else {
                 soil::Medium::Loam
             };
-            let fill = pots::build(
-                a,
-                pot,
-                r,
-                ph,
-                growth.pot_taper,
-                &pot_program,
-                &medium.label(soil::Layer::Bed),
-            );
+            let soil_label = medium.label(soil::Layer::Bed);
+            let fill = if version >= pots::FORMED {
+                pots::Vessel::fit(o.seed, &pot_program, growth.pot_taper, r, ph).build(
+                    a,
+                    pot,
+                    &pot_program,
+                    &soil_label,
+                )
+            } else {
+                pots::legacy(a, pot, r, ph, growth.pot_taper, &pot_program, &soil_label)
+            };
             if version >= soil::INTRODUCED {
                 soil::build(a, o.seed, medium, fill);
             } else {

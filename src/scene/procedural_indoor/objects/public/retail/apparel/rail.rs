@@ -59,8 +59,12 @@ pub struct ApparelCollection {
 }
 
 impl ApparelCollection {
-    fn build(&self, a: &mut Assembly) {
-        self.cut.build_with_sleeve_dye(a, self.sleeve_finish_slot);
+    fn build(&self, a: &mut Assembly, seed: u64, version: u32) {
+        self.cut.build_dressed(
+            a,
+            self.sleeve_finish_slot,
+            self.cut.tailoring(seed, version),
+        );
     }
 }
 
@@ -176,8 +180,8 @@ impl ApparelRail {
         p
     }
 
-    pub(in super::super) fn build(&self, a: &mut Assembly, size: Vec3) {
-        self.frame(a, size);
+    pub(in super::super) fn build(&self, a: &mut Assembly, o: &IndoorObject, version: u32) {
+        self.frame(a, o.size);
         // Grade each copy of a retail line from the same sewn pattern. A rail
         // stocking six sizes need only tessellate that line once.
         let templates: Vec<_> = self
@@ -185,7 +189,7 @@ impl ApparelRail {
             .iter()
             .map(|g| {
                 let mut mesh = Assembly::default();
-                g.build(&mut mesh);
+                g.build(&mut mesh, o.seed, version);
                 mesh
             })
             .collect();

@@ -2,6 +2,7 @@
 //! height; its foot spacing and seat datum remain usable at every inclination.
 use super::*;
 use std::f32::consts::FRAC_PI_2;
+mod adjustable;
 
 pub(super) fn bench_dimensions(r: &mut impl Rng) -> Vec3 {
     let length = r.random_range(1.20..1.57);
@@ -109,8 +110,20 @@ pub(crate) fn parameters(o: &IndoorObject) -> Fit {
     }
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(crate) fn bench_metadata(o: &IndoorObject) -> serde_json::Value {
+    let Fit::Bench(fit) = parameters(o) else {
+        unreachable!()
+    };
+    let mut metadata = serde_json::json!(fit);
+    metadata["construction"] = serde_json::json!(adjustable::Bench::sample(o, &fit));
+    metadata
+}
+
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match parameters(o) {
+        Fit::Bench(fit) if version >= adjustable::VERSION => {
+            adjustable::Bench::sample(o, &fit).build(a, o, &fit);
+        }
         Fit::Bench(fit) => bench(a, o, fit),
         Fit::Rack(fit) => rack(a, o, fit),
         Fit::Mat { radius, face } => mat(a, o, radius, face),

@@ -84,7 +84,11 @@ fn passive_devices_render_as_two_objects_in_the_requested_two_view_rig() {
         let k = v.calibration.as_ref().unwrap();
         let [w, h] = k.image_size.map(|n| n as usize);
         let mut a = Assembly::default();
-        build(&mut a, o);
+        build(
+            &mut a,
+            o,
+            crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+        );
         let triangles: Vec<_> = a
             .parts
             .values()

@@ -39,6 +39,17 @@ pub(super) fn volume(
     version: u32,
 ) {
     let print = jacket::slot(version, edition.unwrap_or(seed), false);
+    with_jacket(a, seed, edition, s, tf, print);
+}
+
+pub(super) fn with_jacket(
+    a: &mut Assembly,
+    seed: u64,
+    edition: Option<u64>,
+    s: Vec3,
+    tf: Transform,
+    print: Option<usize>,
+) {
     let mut r = stream(edition.unwrap_or(seed), 0x424f_4f4b_4249_4e44);
     let paperback = r.random_bool(0.37);
     let cover = if paperback {
@@ -88,11 +99,21 @@ pub(super) fn volume(
     };
     let outer = track(half, spine);
     let inner = track(half - gauge, spine - gauge);
+    // Each ring point is used by the jacket, the rim and an adjacent face.
+    // Reuse the exact transformed corners across all three material charts.
+    let ring = |section: [Vec2; 8], y| section.map(|p| tf.transform_point(point(p, y)));
+    let outside = [ring(outer, 0.), ring(outer, s.y)];
+    let inside = [ring(inner, 0.), ring(inner, s.y)];
+    let wall = |r: &[[Vec3; 8]; 2], i: usize| [r[0][i], r[0][i + 1], r[1][i + 1], r[1][i]];
     if let Some(slot) = print {
-        let g = a.part(
-            Surface::PrintedPaper,
-            &format!("books#finish{slot}#uv_local"),
-        );
+        let g = a
+            .parts
+            .entry((
+                Surface::PrintedPaper,
+                format!("books#finish{slot}#uv_local"),
+            ))
+            .or_default();
+        g.reserve_first_quads(7);
         let arc: f32 = outer[1..7].windows(2).map(|w| w[1].distance(w[0])).sum();
         let [left, right] = jacket::SPINE;
         let mut u = 0.;
@@ -105,8 +126,7 @@ pub(super) fn volume(
                 6 => 1.,
                 _ => u + (right - left) * edge.length() / arc,
             };
-            let corners = [point(v, 0.), point(w, 0.), point(w, s.y), point(v, s.y)]
-                .map(|p| tf.transform_point(p));
+            let corners = wall(&outside, i);
             let normal = (corners[1] - corners[0])
                 .cross(corners[2] - corners[0])
                 .normalize();
@@ -119,40 +139,38 @@ pub(super) fn volume(
         }
     }
     let g = a.part(cover, &label);
-    for (i, (outside, inside)) in outer.windows(2).zip(inner.windows(2)).enumerate() {
-        let (v, w) = (outside[0], outside[1]);
-        let (u, t) = (inside[0], inside[1]);
-        let edge = w - v;
+    // Seven inner faces, fourteen rims, two fore-edges and any unprinted boards.
+    g.reserve_first_quads(if print.is_some() {
+        23
+    } else {
+        30 + usize::from(mark)
+    });
+    for (i, edge) in outer.windows(2).enumerate() {
+        let edge = edge[1] - edge[0];
         let normal = Vec3::new(-edge.y, 0., edge.x);
         if print.is_none() && i == 3 && mark {
             frame.spine_panel(g, spine, xs, [0., ys[0]]);
             frame.spine_panel(g, spine, xs, [ys[1], s.y]);
         } else if print.is_none() {
-            frame.face(
-                g,
-                [point(v, 0.), point(w, 0.), point(w, s.y), point(v, s.y)],
-                normal,
-            );
+            g.metric_quad(wall(&outside, i), tf.rotation * normal);
         }
-        frame.face(
-            g,
-            [point(u, 0.), point(t, 0.), point(t, s.y), point(u, s.y)],
-            -normal,
-        );
-        for (y, n) in [(0., Vec3::NEG_Y), (s.y, Vec3::Y)] {
-            frame.face(g, [point(v, y), point(w, y), point(t, y), point(u, y)], n);
+        g.metric_quad(wall(&inside, i), tf.rotation * (-normal));
+        for (k, n) in [Vec3::NEG_Y, Vec3::Y].into_iter().enumerate() {
+            g.metric_quad(
+                [
+                    outside[k][i],
+                    outside[k][i + 1],
+                    inside[k][i + 1],
+                    inside[k][i],
+                ],
+                tf.rotation * n,
+            );
         }
     }
     for i in [0, outer.len() - 1] {
-        frame.face(
-            g,
-            [
-                point(outer[i], 0.),
-                point(inner[i], 0.),
-                point(inner[i], s.y),
-                point(outer[i], s.y),
-            ],
-            Vec3::NEG_Z,
+        g.metric_quad(
+            [outside[0][i], inside[0][i], inside[1][i], outside[1][i]],
+            tf.rotation * Vec3::NEG_Z,
         );
     }
 

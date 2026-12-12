@@ -190,7 +190,6 @@ fn lance(
     arch: f32,
     twist: f32,
 ) {
-    const INDICES: [u32; 48] = leaf::strip_indices();
     let mut pts = [root; 14];
     let mut uv = [[0.5, 0.]; 14];
     let side = delta.cross(Vec3::Y).normalize();
@@ -207,5 +206,5 @@ fn lance(
     }
     pts[13] = root + delta;
     uv[13] = [0.5, 1.];
-    leaf::append_patch(mesh, pts, uv, &INDICES);
+    leaf::append_strip::<_, 48>(mesh, pts, uv);
 }

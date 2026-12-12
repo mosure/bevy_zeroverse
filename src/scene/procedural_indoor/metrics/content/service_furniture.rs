@@ -1,6 +1,6 @@
 //! Built service-furniture fields, including conditional banks and front sizes.
 use super::*;
-use crate::scene::procedural_indoor::objects::{public::music, services};
+use crate::scene::procedural_indoor::objects::{public::music, services, PERSONAL_ITEMS_VERSION};
 
 pub(super) fn record(
     o: &IndoorObject,
@@ -94,6 +94,13 @@ pub(super) fn record(
                 category(categories, "apparel_rail_form", format!("{:?}", rail.form));
                 numeric.push("apparel_stocked_hangers", rail.hangers.len() as f64)?;
                 for line in &rail.collections {
+                    if let Some(c) = line.cut.tailoring(o.seed, version) {
+                        category(categories, "apparel_neckline", format!("{:?}", c.neck));
+                        numeric.push(
+                            "apparel_hem_width_m",
+                            f64::from(c.hem * line.cut.shoulder_width_m),
+                        )?;
+                    }
                     category(
                         categories,
                         "apparel_sleeve_dye",
@@ -197,10 +204,16 @@ pub(super) fn record(
                 },
             );
             numeric.push("bag_yaw_rad", f64::from(o.yaw))?;
+            let cut = (version >= bags::OPEN_TOTE_VERSION)
+                .then(|| bags::ToteCut::sample(o, &p))
+                .flatten();
+            if version >= PERSONAL_ITEMS_VERSION && cut.is_none() {
+                let plan = bags::Cut::sample(o, &p);
+                category(categories, "bag_panel", format!("{:?}", plan.panel));
+                numeric.push("bag_body_height_m", f64::from(plan.height_m))?;
+                numeric.push("bag_handle_rise_m", f64::from(plan.rise_m))?;
+            }
             if p.style == bags::BagStyle::Tote {
-                let cut = (version >= bags::OPEN_TOTE_VERSION)
-                    .then(|| bags::ToteCut::sample(o, &p))
-                    .flatten();
                 category(
                     categories,
                     "tote_mouth",
@@ -229,6 +242,14 @@ pub(super) fn record(
                 "coat_rack_support",
                 if rack.rail { "rail" } else { "pegs" },
             );
+            if version >= PERSONAL_ITEMS_VERSION && !rack.rail {
+                let hat = racks::headwear::Hat::sample(o, &rack, version);
+                category(
+                    categories,
+                    "coat_stand_hat",
+                    hat.map_or_else(|| "empty".to_owned(), |h| format!("{:?}", h.style)),
+                );
+            }
             if version >= racks::dressing::INTRODUCED {
                 let items = racks::dressing::garments(o, &rack);
                 category(
@@ -243,6 +264,10 @@ pub(super) fn record(
                 numeric.push("coat_rack_garments", items.len() as f64)?;
                 for item in items {
                     category(categories, "rack_garment_kind", format!("{:?}", item.kind));
+                    if let Some(c) = item.tailoring(o.seed, version) {
+                        numeric
+                            .push("rack_hem_width_m", f64::from(c.hem * item.shoulder_width_m))?;
+                    }
                     numeric.push("rack_garment_length_m", f64::from(item.length_m))?;
                 }
             }

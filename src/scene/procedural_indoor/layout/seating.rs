@@ -323,6 +323,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn occupied_workstations_fit_the_final_shared_chair_frame() {
+        use crate::scene::procedural_indoor::validation::{validate_geometry, validate_layout};
+        // In this room the individual frame cleared a tucked heel, but
+        // the matching frame selected for the desk set obstructed it.
+        let room =
+            IndoorManifest::generate_with_humans(100_016, IndoorLayout::Coworking, 0.65, 3, 0.15)
+                .unwrap();
+        assert!(room.humans.iter().any(|person| {
+            person.chair.is_some_and(|id| {
+                let seat = &room.objects[id];
+                seat.kind == ObjectKind::Chair && seat.finish_seed.is_some()
+            })
+        }));
+        validate_layout(&room).unwrap();
+        validate_geometry(&room).unwrap();
+    }
+
+    #[test]
     fn seated_insertion_keeps_all_centred_depths_and_bounds_the_knee_bay_search() {
         let travel = Vec3::Z * 0.85;
         let side = Vec3::X * 0.14;

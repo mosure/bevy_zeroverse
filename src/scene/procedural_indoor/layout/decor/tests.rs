@@ -91,9 +91,9 @@ fn fitted_lockers_leave_visible_wall_elevations_for_decor_and_switches() {
                 .transform()
                 .with_translation(bank.position - normal * (bank.size.z * 0.5 + 0.10));
             let y = bank.position.y + bank.size.y;
-            assert!(scene.locker_covers_wall_patch(wall, 0., 0.4, y - 0.12, y + 0.15));
-            assert!(!scene.locker_covers_wall_patch(wall, 0., 0.4, y + 0.02, y + 0.2));
-            assert!(!scene.locker_covers_wall_patch(
+            assert!(scene.storage_covers_wall_patch(wall, 0., 0.4, y - 0.12, y + 0.15));
+            assert!(!scene.storage_covers_wall_patch(wall, 0., 0.4, y + 0.02, y + 0.2));
+            assert!(!scene.storage_covers_wall_patch(
                 wall,
                 bank.size.x * 0.5 + 0.25,
                 0.4,
@@ -117,4 +117,28 @@ fn fitted_lockers_leave_visible_wall_elevations_for_decor_and_switches() {
         }
     }
     assert!(sets > 10);
+}
+
+#[test]
+fn a_skewed_wall_case_hides_only_the_patch_behind_it() {
+    use crate::scene::procedural_indoor::objects::storage;
+    let mut room =
+        IndoorManifest::generate_with_humans(467234, IndoorLayout::Training, 0.32, 0, 0.).unwrap();
+    let mut unit = objects::audit::fixture(ObjectKind::Bookcase, 72);
+    unit.variant |= storage::WALL_UNIT;
+    unit.size = Vec3::new(1., 1.6, 0.45);
+    let frame = Transform::from_xyz(1., 0., -3.).with_rotation(Quat::from_rotation_y(1.2));
+    unit.position = frame.transform_point(Vec3::new(-1., 0., 0.42));
+    room.objects.clear();
+    for angle in [-0.054, 0., 0.054] {
+        unit.yaw = 1.2 + angle;
+        room.objects.push(unit.clone());
+        let check =
+            |x, bottom| room.storage_covers_wall_patch(frame, x, 0.2, bottom, bottom + 0.13);
+        assert!(check(-1., 0.55));
+        assert!(check(-1., 1.55));
+        assert!(!check(-1., 1.61));
+        assert!(!check(-0.25, 1.32));
+        room.objects.pop();
+    }
 }

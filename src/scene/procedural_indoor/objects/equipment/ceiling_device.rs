@@ -2,6 +2,8 @@
 use super::*;
 use crate::scene::procedural_indoor::materials::input_housing::{Housing, LidStock};
 
+mod access_point;
+pub(crate) use access_point::Cover;
 mod mesh;
 pub(super) use mesh::build;
 pub(super) use mesh::lens;

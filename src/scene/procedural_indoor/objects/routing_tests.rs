@@ -252,3 +252,32 @@ fn merging_transformed_parts_reuses_the_first_mesh_and_offsets_subsequent_indice
         .zip(&source.indices)
         .all(|(a, b)| *a == *b + n as u32));
 }
+
+#[test]
+fn repeated_material_lookups_preserve_distinct_finishes_and_shared_labels() {
+    let mut assembly = Assembly::default();
+    let keys = [
+        (Surface::Ceramic, "plant#finish1"),
+        (Surface::Ceramic, "plant#finish12"),
+        (Surface::Concrete, "plant#finish1"),
+        (Surface::Concrete, "plant"),
+        (Surface::Soil, "plant"),
+    ];
+    for round in 0..8 {
+        for (i, (surface, label)) in keys.iter().copied().enumerate().rev() {
+            let g = assembly.part(surface, label);
+            assert_eq!(g.positions.len(), round);
+            g.positions.push([round as f32, i as f32, 0.]);
+        }
+    }
+    assert_eq!(assembly.parts.len(), keys.len());
+    for (i, (surface, label)) in keys.into_iter().enumerate() {
+        for (round, &point) in assembly.parts[&(surface, label.into())]
+            .positions
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(point, [round as f32, i as f32, 0.]);
+        }
+    }
+}

@@ -1122,6 +1122,15 @@ fn record_equipment(
                 fixture.shade.finish
             } else {
                 let fixture = equipment::sconce::parameters(o);
+                if scene.generator_version >= equipment::sconce::FITTED {
+                    let fitting = equipment::sconce::Fitting::new(o, &fixture);
+                    numeric.push("sconce_emitting_area_m2", fixture.emitting_area_m2() as f64)?;
+                    numeric.push("sconce_arm_bend_m", fitting.bend_radius_m as f64)?;
+                    numeric.push("sconce_corner_power", fitting.corner_power as f64)?;
+                    if fitting.guard_bars > 0 {
+                        category(categories, "sconce_guard_bars", fitting.guard_bars);
+                    }
+                }
                 let width = fixture.diffuser_radius * 2.;
                 numeric.push("equipment_diffuser_width_m", width as f64)?;
                 numeric.push(
@@ -1362,7 +1371,7 @@ pub(super) fn record_object(
         && scene.generator_version >= tower::INTRODUCED
         && tower::installed(o)
     {
-        let f = tower::Fascia::sample(o, &tower::parameters(o));
+        let f = tower::Fascia::sample(o, &tower::parameters_at(o, scene.generator_version));
         category(categories, "pc_control_bank", format!("{:?}", f.bank));
         category(categories, "pc_intake", format!("{:?}", f.intake));
         category(

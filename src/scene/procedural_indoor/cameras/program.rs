@@ -89,37 +89,57 @@ pub(super) fn framing_offset(
     jitter + scale * (0.8 * sample.x * right + 0.52 * sample.y * up)
 }
 
-pub(super) fn retarget(
-    scene: &IndoorManifest,
-    camera: &mut IndoorCamera,
-    reference_views: &[VisibilityView],
-    variation: f32,
-    count: usize,
-    rng: &mut impl Rng,
-) {
-    if variation <= 0. {
-        return;
-    }
-    let probability = variation * (1. - 0.65 / count.max(2) as f32);
-    if !rng.random_bool(probability as f64) {
-        return;
-    }
-    // A surface seen through a real opening competes with every other
-    // first hit under the same configured target variation.
-    let region = visible_region(scene);
-    let points: Vec<_> = reference_views[0]
-        .surfaces()
-        .filter(|p| region.contains_projection(p.xz(), 0.) && p.distance(camera.start) >= 1.6)
-        .collect();
-    if points.is_empty() {
-        return;
-    }
-    let surface = points[rng.random_range(0..points.len())];
-    let aim = camera.target.lerp(surface, variation);
-    let delta = aim - camera.target;
-    camera.target = aim;
-    if let Some(motion) = &mut camera.motion {
-        motion.target_end += delta;
+/// One pool per admitted parent, dropped on a group restart. The ordered
+/// first hits and their membership in the room are invariant. The distance
+/// from each proposed eye is not, so filter it again before drawing an index.
+#[derive(Default)]
+pub(super) struct AimPool {
+    surfaces: Option<Vec<Vec3>>,
+    eligible: Vec<Vec3>,
+}
+
+impl AimPool {
+    pub(super) fn retarget(
+        &mut self,
+        scene: &IndoorManifest,
+        camera: &mut IndoorCamera,
+        reference: &VisibilityView,
+        variation: f32,
+        count: usize,
+        rng: &mut impl Rng,
+    ) {
+        if variation <= 0. {
+            return;
+        }
+        let probability = variation * (1. - 0.65 / count.max(2) as f32);
+        if !rng.random_bool(probability as f64) {
+            return;
+        }
+        // Keep duplicate ray hits: each one contributed to the original draw.
+        let points = self.surfaces.get_or_insert_with(|| {
+            let region = visible_region(scene);
+            reference
+                .surfaces()
+                .filter(|p| region.contains_projection(p.xz(), 0.))
+                .collect()
+        });
+        self.eligible.clear();
+        self.eligible.extend(
+            points
+                .iter()
+                .copied()
+                .filter(|p| p.distance(camera.start) >= 1.6),
+        );
+        if self.eligible.is_empty() {
+            return;
+        }
+        let surface = self.eligible[rng.random_range(0..self.eligible.len())];
+        let aim = camera.target.lerp(surface, variation);
+        let delta = aim - camera.target;
+        camera.target = aim;
+        if let Some(motion) = &mut camera.motion {
+            motion.target_end += delta;
+        }
     }
 }
 

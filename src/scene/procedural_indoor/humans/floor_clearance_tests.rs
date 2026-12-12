@@ -143,6 +143,42 @@ fn people_respect_the_same_wall_service_gap_as_fixture_admission() {
         placement_clear(&scene, &person),
         "30 mm clears the service reservation"
     );
+    for kind in [ObjectKind::VideoBar, ObjectKind::ConferenceCamera] {
+        scene.objects[0].kind = kind;
+        assert!(!placement_clear(&scene, &person), "{kind:?} needs 35 mm");
+    }
+    for kind in [
+        ObjectKind::WirelessAccessPoint,
+        ObjectKind::CeilingMicrophoneArray,
+    ] {
+        let device = &mut scene.objects[0];
+        device.kind = kind;
+        device.position = (lo + hi).with_y(0.) * 0.5 + Vec3::Y * (hi.y + 0.50);
+        assert!(
+            !placement_clear(&scene, &person),
+            "{kind:?} needs air below the case"
+        );
+        scene.objects[0].position.y += 0.035;
+        assert!(placement_clear(&scene, &person));
+    }
+}
+
+#[test]
+fn a_late_conversation_turn_keeps_the_thermostat_accessible() {
+    use super::super::{layout::IndoorLayout, validation::validate_layout};
+    let scene =
+        IndoorManifest::generate_with_humans(740_299, IndoorLayout::Mixed, 0.90, 0, 0.85).unwrap();
+    let control = scene
+        .objects
+        .iter()
+        .find(|o| o.kind == ObjectKind::Thermostat)
+        .unwrap();
+    assert!(!scene.humans.is_empty());
+    assert!(scene
+        .humans
+        .iter()
+        .all(|h| scene.clears_thermostat_access(control, h.bounds())));
+    validate_layout(&scene).unwrap();
 }
 
 #[test]

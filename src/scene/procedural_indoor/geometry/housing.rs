@@ -3,7 +3,11 @@ use super::*;
 const N: usize = 32;
 /// Shared profile for inserts fitted to the actual polygonal housing.
 pub(crate) fn housing_outline(exponent: f32) -> [Vec2; N] {
-    let angles = primitives::tube_angles(N as u32);
+    housing_outline_at::<N>(exponent)
+}
+
+pub(crate) fn housing_outline_at<const SIDES: usize>(exponent: f32) -> [Vec2; SIDES] {
+    let angles = primitives::tube_angles(SIDES as u32);
     let power = 2. / exponent;
     std::array::from_fn(|i| section_point(angles[i], power))
 }
@@ -48,8 +52,18 @@ pub(crate) fn housing_front_z(half: Vec2, exponent: f32, x: f32) -> f32 {
     0.
 }
 impl Geometry {
+    // Only complete lofts know the exact output size. Partial skins can omit
+    // whole bands and use their own backing geometry for the openings.
+    fn reserve_loft(&mut self, rings: usize, caps: usize) {
+        if rings >= 2 && self.positions.capacity() == 0 {
+            let facets = N * (rings - 1);
+            self.reserve_mesh(4 * facets + caps * (N + 1), 6 * facets + caps * 3 * N);
+        }
+    }
+
     /// Each ring is (height, half-width/depth). Caps and side normals are separate.
     pub fn housing(&mut self, rings: &[(f32, Vec2)], exponent: f32, tf: Transform) {
+        self.reserve_loft(rings.len(), 2);
         self.housing_sections(rings, &housing_outline(exponent), tf, true, None, |_, _| {
             true
         });
@@ -63,6 +77,10 @@ impl Geometry {
         exponent: f32,
         tf: Transform,
     ) {
+        self.reserve_loft(rings.len(), 1);
+        if rings.len() >= 2 {
+            top.reserve_mesh(N + 1, 3 * N);
+        }
         self.housing_sections(
             rings,
             &housing_outline(exponent),
@@ -77,6 +95,7 @@ impl Geometry {
     /// unlike a solid housing, no disk caps fill or overlap its aperture.
     pub fn housing_loop(&mut self, rings: &[(f32, Vec2)], exponent: f32, tf: Transform) {
         debug_assert_eq!(rings.first(), rings.last());
+        self.reserve_loft(rings.len(), 0);
         self.housing_sections(
             rings,
             &housing_outline(exponent),

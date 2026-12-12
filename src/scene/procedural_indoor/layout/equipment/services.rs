@@ -117,6 +117,25 @@ fn clearance_bounds(o: &IndoorObject) -> (Vec3, Vec3) {
     }
 }
 
+/// The human can turn after installation. Match the device's mounting
+/// clearance even when its physical case is outside the person's bounds.
+pub(crate) fn clears_person(o: &IndoorObject, (lo, hi): (Vec3, Vec3)) -> bool {
+    let gap = Vec3::splat(INSTALLATION_GAP);
+    let free = |(a, b): (Vec3, Vec3)| !(lo.cmplt(b + gap).all() && hi.cmpgt(a - gap).all());
+    match o.kind {
+        ObjectKind::CeilingFan | ObjectKind::StringLights => o.obstacle_bounds().all(free),
+        ObjectKind::ConferenceCamera | ObjectKind::VideoBar => {
+            av_clears_person(o.bounds(), (lo, hi))
+        }
+        _ => free(clearance_bounds(o)),
+    }
+}
+
+pub(crate) fn av_clears_person((lo, hi): (Vec3, Vec3), (a, b): (Vec3, Vec3)) -> bool {
+    let gap = Vec3::splat(0.035);
+    !(lo.cmplt(b + gap).all() && hi.cmpgt(a - gap).all())
+}
+
 /// Manual controls belong beside the actual exit at reachable height. The rear
 /// partition has independent glazing, so test its real aperture/frame extents.
 fn pull_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {

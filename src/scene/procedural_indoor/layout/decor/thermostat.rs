@@ -6,7 +6,50 @@ use crate::scene::procedural_indoor::{
     objects::wall::{self, thermostat},
 };
 
+/// Space needed to stand in front of a controller and reach its face.
+/// Keep this separate from the physical mesh used for camera visibility.
+struct Access {
+    center: Vec3,
+    stand: Vec3,
+    floor: f32,
+    zones: [(Vec3, Vec3); 3],
+}
+
+impl Access {
+    fn at(room: &IndoorManifest, o: &IndoorObject) -> Self {
+        let stand = thermostat::standing_point(o);
+        let floor = room.floor_height(stand.xz());
+        let center = o.position + Vec3::Y * (o.size.y * 0.5);
+        let hand = stand.with_y(center.y);
+        let lo = Vec3::new(stand.x - 0.18, floor, stand.z - 0.18);
+        let hi = Vec3::new(stand.x + 0.18, floor + 1.72, stand.z + 0.18);
+        Self {
+            center,
+            stand,
+            floor,
+            zones: [
+                o.bounds(),
+                (lo + Vec3::Y * 0.085, hi),
+                (
+                    center.min(hand) - Vec3::splat(0.047),
+                    center.max(hand) + Vec3::splat(0.047),
+                ),
+            ],
+        }
+    }
+
+    fn clear_of(&self, bound: (Vec3, Vec3)) -> bool {
+        self.zones
+            .iter()
+            .all(|&part| electrical::installation_clear(part, std::slice::from_ref(&bound)))
+    }
+}
+
 impl IndoorManifest {
+    pub(crate) fn clears_thermostat_access(&self, o: &IndoorObject, body: (Vec3, Vec3)) -> bool {
+        Access::at(self, o).clear_of(body)
+    }
+
     pub(in super::super) fn furnish_thermostat(&mut self) {
         let mut product = stream(self.seed, u64::from_le_bytes(*b"TstatLot"));
         let probability = match self.layout {
@@ -71,14 +114,17 @@ impl IndoorManifest {
         if o.solid || o.neighbor || o.support.is_some() || !self.wall_attachment_clear(o) {
             return false;
         }
-        let stand = thermostat::standing_point(o);
-        let floor = self.floor_height(stand.xz());
-        let center = o.position + Vec3::Y * (o.size.y * 0.5);
+        let access = Access::at(self, o);
+        let Access {
+            stand,
+            center,
+            floor,
+            ..
+        } = access;
         if !(1.10..=1.64).contains(&(center.y - floor)) || !self.in_primary_room(stand, 0.2) {
             return false;
         }
-        let lo = Vec3::new(stand.x - 0.18, floor, stand.z - 0.18);
-        let hi = Vec3::new(stand.x + 0.18, floor + 1.72, stand.z + 0.18);
+        let (lo, hi) = access.zones[1];
         if self.envelope.as_ref().is_some_and(|e| {
             // Structural support is measured at the slab. A thin entrance mat
             // can cover either foot and still leave a usable standing place.
@@ -95,20 +141,7 @@ impl IndoorManifest {
         }) {
             return false;
         }
-        let hand = stand.with_y(center.y);
-        let clearance = [
-            o.bounds(),
-            (lo + Vec3::Y * 0.085, hi),
-            (
-                center.min(hand) - Vec3::splat(0.047),
-                center.max(hand) + Vec3::splat(0.047),
-            ),
-        ];
-        let free = |bound| {
-            clearance
-                .iter()
-                .all(|&part| electrical::installation_clear(part, std::slice::from_ref(&bound)))
-        };
+        let free = |bound| access.clear_of(bound);
         if !structure.iter().copied().all(free) || !self.humans.iter().all(|h| free(h.bounds())) {
             return false;
         }

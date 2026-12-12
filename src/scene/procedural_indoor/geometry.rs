@@ -1,7 +1,8 @@
 //! Small procedural mesh vocabulary. UVs are measured in metres, not object extents.
 mod clipping;
+mod cuboid;
 mod housing;
-pub(crate) use housing::{housing_front_z, housing_outline, housing_station};
+pub(crate) use housing::{housing_front_z, housing_outline, housing_outline_at, housing_station};
 #[cfg(test)]
 pub(crate) mod preview;
 mod primitives;
@@ -64,10 +65,14 @@ impl Geometry {
         chart: impl FnOnce([Vec3; 4], Vec3) -> [[f32; 2]; 4],
     ) {
         let mut p = points;
-        if (p[1] - p[0]).cross(p[2] - p[0]).dot(outside) < 0. {
+        let mut normal = (p[1] - p[0]).cross(p[2] - p[0]);
+        if normal.dot(outside) < 0. {
             p.reverse();
+            // The reversed face starts on a different diagonal. Keep the
+            // original calculation for warped quads and archived UV charts.
+            normal = (p[1] - p[0]).cross(p[2] - p[0]);
         }
-        let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize();
+        let normal = normal.normalize();
         self.vertex_quad(p, [normal; 4], chart(p, normal));
     }
 
@@ -81,7 +86,73 @@ impl Geometry {
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
+    /// Reserve all attributes together for the first piece of a material
+    /// batch. Let normal geometric growth handle subsequent pieces.
+    pub(super) fn reserve_first_quads(&mut self, count: usize) {
+        if self.positions.capacity() == 0 {
+            self.reserve_mesh(count * 4, count * 6);
+        }
+    }
+
+    pub(super) fn reserve_mesh(&mut self, vertices: usize, indices: usize) {
+        self.positions.reserve(vertices);
+        self.normals.reserve(vertices);
+        self.uvs.reserve(vertices);
+        self.indices.reserve(indices);
+    }
+
+    /// A creased profile has two independent rings per band. Count only
+    /// nonempty bands and omit the collapsed halves of triangle fans.
+    fn reserve_creased_profile(
+        &mut self,
+        profile: &[(f32, f32)],
+        columns: usize,
+        segments: usize,
+        epsilon: f32,
+    ) {
+        if self.positions.capacity() != 0 {
+            return;
+        }
+        let mut bands = 0;
+        let mut sides = 0;
+        for pair in profile.windows(2) {
+            if pair[0] != pair[1] && pair[0].0.max(pair[1].0) > epsilon {
+                bands += 1;
+                sides += usize::from(pair[0].0 > epsilon) + usize::from(pair[1].0 > epsilon);
+            }
+        }
+        self.reserve_mesh(2 * bands * columns, 3 * sides * segments);
+    }
+
+    #[inline]
+    fn connect_rings(
+        &mut self,
+        lower: u32,
+        upper: u32,
+        segments: u32,
+        stride: u32,
+        live: [bool; 2],
+    ) {
+        for i in 0..segments {
+            let (a, b) = (lower + i * stride, upper + i * stride);
+            match live {
+                [true, true] => self.indices.extend([a, b, a + 1, a + 1, b, b + 1]),
+                [true, false] => self.indices.extend([a, b, a + 1]),
+                [false, true] => self.indices.extend([a + 1, b, b + 1]),
+                [false, false] => return,
+            }
+        }
+    }
+
     pub fn append(&mut self, other: Self) {
+        if self.positions.capacity() == 0
+            && self.normals.capacity() == 0
+            && self.uvs.capacity() == 0
+            && self.indices.capacity() == 0
+        {
+            *self = other;
+            return;
+        }
         let offset = self.positions.len() as u32;
         self.positions.extend(other.positions);
         self.normals.extend(other.normals);
@@ -189,78 +260,6 @@ impl Geometry {
         self.mapped_cuboid_faces(size, bevel, tf, |_| true, face);
     }
 
-    fn mapped_cuboid_faces<F, Chart>(
-        &mut self,
-        size: Vec3,
-        bevel: f32,
-        tf: Transform,
-        include: impl Fn(Vec3) -> bool,
-        face: F,
-    ) where
-        F: Fn(Vec3, Vec3, Vec3, f32, f32, f32) -> Chart,
-        Chart: Fn(f32, f32) -> Vec2,
-    {
-        let half = size * 0.5;
-        let radius = bevel.max(0.0).min(size.min_element() * 0.45);
-        let core = half - Vec3::splat(radius);
-        for (n, u, v) in [
-            (Vec3::X, -Vec3::Z, Vec3::Y),
-            (-Vec3::X, Vec3::Z, Vec3::Y),
-            (Vec3::Y, Vec3::X, -Vec3::Z),
-            (-Vec3::Y, Vec3::X, Vec3::Z),
-            (Vec3::Z, Vec3::X, Vec3::Y),
-            (-Vec3::Z, -Vec3::X, Vec3::Y),
-        ] {
-            if !include(n) {
-                continue;
-            }
-            let du = half.dot(u.abs());
-            let dv = half.dot(v.abs());
-            let dn = half.dot(n.abs());
-            let chart = face(n, u, v, du, dv, dn);
-            let a = if radius > 0.0 {
-                [-du, -du + radius, du - radius, du]
-            } else {
-                [-du, du, 0., 0.]
-            };
-            let b = if radius > 0.0 {
-                [-dv, -dv + radius, dv - radius, dv]
-            } else {
-                [-dv, dv, 0., 0.]
-            };
-            // Each face needs at most four coordinates. Keep these tiny tables
-            // on the stack instead of twelve heap allocations per cuboid.
-            let count = if radius > 0.0 { 4 } else { 2 };
-            let (a, b) = (&a[..count], &b[..count]);
-            let start = self.positions.len() as u32;
-            for &y in b {
-                for &x in a {
-                    let p = n * dn + u * x + v * y;
-                    let closest = p.clamp(-core, core);
-                    let normal = if radius > 0.0 {
-                        (p - closest).normalize()
-                    } else {
-                        n
-                    };
-                    let p = if radius > 0.0 {
-                        closest + normal * radius
-                    } else {
-                        p
-                    };
-                    self.vertex(p, normal, chart(x, y), &tf);
-                }
-            }
-            let nx = a.len() as u32;
-            for y in 0..b.len() as u32 - 1 {
-                for x in 0..nx - 1 {
-                    let i = start + y * nx + x;
-                    self.indices
-                        .extend([i, i + 1, i + nx + 1, i, i + nx + 1, i + nx]);
-                }
-            }
-        }
-    }
-
     pub fn mesh(&mut self, mesh: Mesh, tf: Transform) {
         self.mesh_ref(&mesh, tf);
     }
@@ -345,6 +344,7 @@ impl Geometry {
             return distance;
         }
         let angles = primitives::lathe_angles(segments);
+        self.reserve_creased_profile(profile, angles.len(), segments as usize, 0.00001);
         let mut last_planar = None;
         // Duplicate rings at profile creases: a pot rim must not average its outer
         // normal with the inward-facing inner wall or invert the lighting normal.
@@ -362,12 +362,18 @@ impl Geometry {
             // the same transformed normal, including on flat caps and under
             // nonuniform scale. Copy it before starting the next profile crease.
             let first_normal = self.normals.len();
-            self.normals.extend(angles.iter().map(|angle| {
-                let n = Vec3::new(tangent.y * angle.cos, -tangent.x, tangent.y * angle.sin);
+            let normal = |cos, sin| {
+                let n = Vec3::new(tangent.y * cos, -tangent.x, tangent.y * sin);
                 (tf.rotation * (n / tf.scale))
                     .normalize_or_zero()
                     .to_array()
-            }));
+            };
+            if tangent.y == 0. && segments >= 8 {
+                self.normals.extend(primitives::axial_ring(&angles, normal));
+            } else {
+                self.normals
+                    .extend(angles.iter().map(|a| normal(a.cos, a.sin)));
+            }
             self.normals.extend_from_within(first_normal..);
             let planar = y0 == y1;
             for (prev, r, y, along) in [
@@ -383,6 +389,12 @@ impl Geometry {
                         self.uvs.extend_from_within(self.uvs.len() - angles.len()..);
                         continue;
                     }
+                } else if r == 0. && segments >= 8 {
+                    self.positions
+                        .extend(primitives::axial_ring(&angles, |cos, sin| {
+                            tf.transform_point(Vec3::new(r * cos, y, r * sin))
+                                .to_array()
+                        }));
                 } else {
                     self.positions.extend(angles.iter().map(|a| {
                         tf.transform_point(Vec3::new(r * a.cos, y, r * a.sin))
@@ -398,16 +410,13 @@ impl Geometry {
                 }
             }
             last_planar = Some(planar);
-            for i in 0..segments {
-                let a = offset + i;
-                let b = a + segments + 1;
-                if pair[0].0 > 0.00001 {
-                    self.indices.extend([a, b, a + 1]);
-                }
-                if pair[1].0 > 0.00001 {
-                    self.indices.extend([a + 1, b, b + 1]);
-                }
-            }
+            self.connect_rings(
+                offset,
+                offset + segments + 1,
+                segments,
+                1,
+                [r0 > 0.00001, r1 > 0.00001],
+            );
             distance += length;
         }
         distance

@@ -120,8 +120,7 @@ impl Sword {
                 }
                 blade[22] = root + Vec3::Y * rise + dir * reach;
                 uv[22] = [0.5, 1.];
-                const INDICES: [u32; 84] = leaf::strip_indices();
-                leaf::append_patch(mesh, blade, uv, &INDICES);
+                leaf::append_strip::<_, 84>(mesh, blade, uv);
             }
         }
     }

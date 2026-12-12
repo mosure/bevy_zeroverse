@@ -1,4 +1,5 @@
 use super::*;
+mod formed;
 use crate::scene::procedural_indoor::objects::audit;
 use std::collections::BTreeSet;
 
@@ -23,15 +24,14 @@ fn pot_proportions_vary_independently_of_a_fixed_canopy_with_real_support() {
         saucers.insert(p.saucer);
         sides.insert(p.sides);
         let mut a = Assembly::default();
-        let fill = crate::scene::procedural_indoor::plants::pots::build(
-            &mut a,
-            Surface::Ceramic,
+        let fill = crate::scene::procedural_indoor::plants::pots::Vessel::fit(
+            seed,
+            &p,
+            growth.pot_taper,
             r,
             h,
-            growth.pot_taper,
-            &p,
-            "other_prop",
-        );
+        )
+        .build(&mut a, Surface::Ceramic, &p, "other_prop");
         let (soil, soil_radius) = (fill.level, fill.roots);
         let (lo, hi) = a.bounds();
         assert!(lo.y.abs() < 1e-6 && hi.y <= h + 1e-6);
@@ -87,12 +87,12 @@ fn crossings(
 }
 
 #[test]
-fn potting_mix_meets_the_actual_inner_wall_without_leaking_outside() {
+fn legacy_potting_mix_meets_the_actual_inner_wall_without_leaking_outside() {
     for seed in 0..64 {
         let p = PotProfile::sample(seed);
         let mut a = Assembly::default();
         let (r, h) = (0.18, 0.24);
-        let fill = crate::scene::procedural_indoor::plants::pots::build(
+        let fill = crate::scene::procedural_indoor::plants::pots::legacy(
             &mut a,
             Surface::Ceramic,
             r,

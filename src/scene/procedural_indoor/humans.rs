@@ -1443,19 +1443,23 @@ pub(crate) fn placement_clear_with_columns(
         {
             continue;
         }
-        if object.kind == ObjectKind::CeilingFan
-            || super::layout::equipment::services::is_wall_service(object)
+        if object.kind == ObjectKind::Thermostat {
+            if !scene.clears_thermostat_access(object, (lo, hi)) {
+                return false;
+            }
+            continue;
+        }
+        if matches!(
+            object.kind,
+            ObjectKind::CeilingFan | ObjectKind::ConferenceCamera | ObjectKind::VideoBar
+        ) || super::layout::equipment::services::is_wall_service(object)
         {
             // The complete rotor disk stays clear even when the sampled fan
             // is static. Raised hands cannot enter between stationary blades.
             // Wall-service admission also reserves the whole person envelope.
             // Match that contract in both directions (lecture hall seed 62),
             // before the smaller capsule broad-phase margin can skip a fixture.
-            let gap = Vec3::splat(super::layout::equipment::services::INSTALLATION_GAP);
-            if object
-                .obstacle_bounds()
-                .any(|(a, b)| lo.cmplt(b + gap).all() && hi.cmpgt(a - gap).all())
-            {
+            if !super::layout::equipment::services::clears_person(object, (lo, hi)) {
                 return false;
             }
             continue;

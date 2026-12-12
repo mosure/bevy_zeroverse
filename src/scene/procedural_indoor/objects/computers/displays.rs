@@ -201,6 +201,19 @@ fn panel_geometry(o: &IndoorObject, p: &DisplayProgram, version: u32) -> Display
         -(available_depth / height).min(0.9).asin(),
         (available_depth / height).min(0.9).asin(),
     );
+    // A downward-tilted sign is deepest at its top rear and bottom front.
+    // Fit the projected casing in height as well as depth. Keep the selected
+    // angle, glass aspect and bracket shared with the conferencing perch.
+    let (width, height) = if wall && version >= 465 && tilt != 0. {
+        let available = (s.y - thickness * tilt.sin().abs()) / tilt.cos();
+        if available > 0. && available < height {
+            (width * (available / height), available)
+        } else {
+            (width, height)
+        }
+    } else {
+        (width, height)
+    };
     let half_depth = height * tilt.sin().abs() * 0.5 + (sag + thickness) * 0.5 * tilt.cos();
     let z = if wall {
         0.
@@ -402,6 +415,24 @@ mod tests {
     }
 
     #[test]
+    fn tilted_compact_signage_fits_without_flattening_the_mount() {
+        let mut tv = audit::fixture(ObjectKind::Display, 893);
+        tv.position.y = 2.2;
+        tv.size = Vec3::new(0.48, 0.20, 0.112);
+        let p = display_parameters(&tv);
+        let old = geometry_at_version(&tv, &p, 464);
+        let (_, old_hi) = build_object_at_version(&tv, None, 464).bounds();
+        assert!(old_hi.y > tv.size.y + 0.003);
+        let fitted = display_geometry(&tv);
+        assert_eq!(old.tilt_radians, fitted.tilt_radians);
+        assert!(fitted.tilt_radians > 0.1 && fitted.height_m < old.height_m);
+        assert!((fitted.width_m / fitted.height_m - p.aspect).abs() < 1e-5);
+        let (lo, hi) = build_object(&tv).bounds();
+        assert!(lo.y >= -1e-6 && hi.y <= tv.size.y + 1e-6);
+        assert!((lo.z + tv.size.z * 0.5).abs() < 1e-6);
+    }
+
+    #[test]
     fn high_shallow_portrait_and_landscape_brackets_end_at_the_reserved_mounting_plane() {
         let mut tv =
             crate::scene::procedural_indoor::objects::audit::fixture(ObjectKind::Display, 0);
@@ -409,6 +440,7 @@ mod tests {
         for seed in 0..96 {
             tv.seed = seed;
             for size in [
+                Vec3::new(0.48, 0.20, 0.112),
                 Vec3::new(0.7067, 1.09592, 0.08506),
                 Vec3::new(0.55, 1.27, 0.037),
                 Vec3::new(2.25, 1.26, 0.092),
@@ -421,7 +453,7 @@ mod tests {
                     (lo.z + size.z * 0.5).abs() < 1e-5,
                     "rear fixing {seed}: {lo:?}, {size:?}"
                 );
-                assert!(hi.z <= size.z * 0.5 + 0.003 && lo.y >= -0.003 && hi.y <= size.y + 0.003);
+                assert!(hi.z <= size.z * 0.5 + 0.003 && lo.y >= -1e-5 && hi.y <= size.y + 1e-5);
             }
         }
     }

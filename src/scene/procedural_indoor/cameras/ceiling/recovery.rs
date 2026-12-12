@@ -8,7 +8,7 @@ use crate::scene::procedural_indoor::{
     cameras::{
         coverage::{Coverage, VisibilityView},
         diversity::Track,
-        multiview::{pair_samples_cached, CHECK_TIMES},
+        multiview::{EdgeRule, CHECK_TIMES},
         rig::MixedRigContract,
     },
     layout::{stream, IndoorManifest},

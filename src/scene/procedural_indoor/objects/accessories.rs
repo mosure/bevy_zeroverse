@@ -4,6 +4,7 @@ use super::*;
 mod audio_tests;
 pub mod fan;
 pub mod headphones;
+pub(crate) const FITTED_HARDWARE: u32 = 465;
 pub(crate) mod lamps;
 pub mod organizers;
 pub mod speaker;
@@ -50,8 +51,8 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::DeskLamp => lamps::build(a, o, &parameters(o)),
         ObjectKind::Speaker => speaker::build(a, o),
-        ObjectKind::Headphones => headphones::build(a, o),
-        ObjectKind::Stapler => stationery::stapler(a, o),
+        ObjectKind::Headphones => headphones::build(a, o, version),
+        ObjectKind::Stapler => stationery::stapler(a, o, version),
         ObjectKind::TapeDispenser => stationery::tape(a, o),
         ObjectKind::DocumentTray | ObjectKind::DeskOrganizer => organizers::build(a, o, version),
         ObjectKind::TissueBox => super::containers::tissues(a, o),

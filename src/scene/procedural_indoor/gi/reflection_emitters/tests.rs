@@ -371,3 +371,42 @@ fn pendant_and_hood_reflections_match_mesh_flux_switch_and_generator_version() {
     }
     assert!(covered.len() >= 9, "{covered:?}");
 }
+
+#[test]
+fn wall_light_reflects_only_its_outward_lens_while_lit() {
+    use objects::equipment::sconce;
+    let mut room = scene(FixtureShape::Panel);
+    let mut states = std::collections::BTreeSet::new();
+    for seed in 0..64 {
+        let mut o = objects::audit::fixture(ObjectKind::WallSconce, seed);
+        o.position = Vec3::new(0.12, 1.65, -0.83);
+        o.yaw = -0.88;
+        room.objects = vec![o.clone()];
+        room.generator_version = sconce::FITTED;
+        let p = sconce::parameters(&o);
+        let beam = objects::equipment::fixture_beam(&o);
+        let power = photometry::lamp(&room, &o);
+        let tangent = o.transform().rotation * (p.mount_rotation * Vec3::X);
+        let eye = beam.position + 0.035 * beam.direction + tangent * (p.diffuser_radius * 0.31);
+        let emitters = ReflectionEmitters::new(&room);
+        let actual = emitters.radiance(eye, -beam.direction, 0.05);
+        states.insert((beam.direction.y > 0., power.lumens > 0.));
+        if power.lumens > 0. {
+            let c = photometry::lamp_emission(&room, power, p.emitting_area_m2());
+            assert_eq!(actual, Some(Vec3::new(c.red, c.green, c.blue)));
+        } else {
+            assert!(actual.is_none());
+        }
+        assert!(emitters.radiance(eye, -beam.direction, 0.030).is_none());
+        let behind = eye - beam.direction * 0.050;
+        assert!(emitters.radiance(behind, beam.direction, 0.04).is_none());
+        assert!(emitters
+            .radiance(eye + tangent * p.diffuser_radius, -beam.direction, 0.05)
+            .is_none());
+        room.generator_version -= 1;
+        assert!(ReflectionEmitters::new(&room)
+            .radiance(eye, -beam.direction, 0.05)
+            .is_none());
+    }
+    assert_eq!(states.len(), 4);
+}

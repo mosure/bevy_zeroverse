@@ -139,7 +139,6 @@ fn finger(
     right: Rib,
     taper_from_notch: bool,
 ) {
-    const INDICES: [u32; 48] = leaf::strip_indices();
     let mut positions = [joint; 14];
     let mut uvs = [[0.5, 0.]; 14];
     let tapered = taper_from_notch.then(|| tapered_rows(left, mid, right));
@@ -171,5 +170,5 @@ fn finger(
     }
     positions[13] += mid.at(1.);
     uvs[13] = [0.5, 1.];
-    leaf::append_patch(mesh, positions, uvs, &INDICES);
+    leaf::append_strip::<_, 48>(mesh, positions, uvs);
 }

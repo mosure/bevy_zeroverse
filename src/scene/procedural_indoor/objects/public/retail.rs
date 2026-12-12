@@ -162,7 +162,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             length,
             frame,
         } if version >= DISPLAY_RAIL_VERSION => {
-            ApparelRail::sample(o, hangers, length, frame).build(a, o.size)
+            ApparelRail::sample(o, hangers, length, frame).build(a, o, version)
         }
         Installation::Rail {
             hangers,

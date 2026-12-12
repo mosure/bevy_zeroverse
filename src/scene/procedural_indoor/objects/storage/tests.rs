@@ -76,10 +76,7 @@ fn open_cabinet_contents_fit_and_rest_on_actual_shelves() {
                 let ceiling = bay.levels[level + 1] - p.panel_m * 0.5;
                 let rear = -p.body_depth_m * 0.5 + p.panel_m;
                 let front = p.body_depth_m * 0.5 - 0.045;
-                let mut children = bookcase::contents::placements(&inside, &shelves, index, level);
-                for c in &mut children {
-                    c.position.z -= 0.0225;
-                }
+                let children = bookcase::contents::placements(&inside, &shelves, index, level);
                 bookcase::tests::check_separation(
                     &children,
                     &shelves.bays[index],
@@ -143,7 +140,7 @@ fn cabinet_finishes_do_not_change_geometry_or_front_motion() {
     assert!(finishes.len() >= 8);
 }
 
-fn ray_hit(a: &Assembly, origin: Vec3, direction: Vec3) -> Option<f32> {
+pub(super) fn ray_hit(a: &Assembly, origin: Vec3, direction: Vec3) -> Option<f32> {
     a.parts
         .values()
         .flat_map(|g| {

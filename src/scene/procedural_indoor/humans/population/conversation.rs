@@ -400,7 +400,10 @@ mod tests {
         let mut room =
             IndoorManifest::generate_with_humans(93003, IndoorLayout::OpenOffice, 0.65, 0, 0.85)
                 .unwrap();
-        let h = room.humans.iter().find(|h| h.id == 111).unwrap();
+        // The eleventh occupant faces away from the divider. Final instance
+        // IDs also count the wall furnishings, which can vary independently.
+        let h = &room.humans[10];
+        assert!(free(h));
         let mut groups = Groups::default();
         assert!(!groups.at_blank_wall(&room, h));
         let mut toward = h.clone();

@@ -458,3 +458,35 @@ fn enclosed_floor_refit_replaces_exactly_its_region_at_the_original_elevation() 
             .is_err());
     }
 }
+
+#[test]
+fn courtyard_corner_at_a_path_crossing_is_one_vertex_without_losing_area() {
+    let mut room =
+        IndoorManifest::generate_with_humans(467257, IndoorLayout::Courtyard, 0.32, 0, 0.25)
+            .unwrap();
+    let check = |scene: &IndoorManifest| {
+        let mut a = Assembly::default();
+        build(&mut a, scene.envelope.as_ref().unwrap(), scene);
+        let mut area = 0_f64;
+        let mut collapsed = 0;
+        for g in a.parts.values() {
+            for tri in g.indices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
+                if [a.y, b.y, c.y] != [0.; 3] {
+                    continue;
+                }
+                let n = (b - a).cross(c - a);
+                collapsed += usize::from(n.length_squared() < 1e-20);
+                area += 0.5 * f64::from(n.y.max(0.));
+            }
+        }
+        (area, collapsed)
+    };
+    let (area, collapsed) = check(&room);
+    assert_eq!(collapsed, 0);
+    assert!((area - f64::from(room.room_size.x * room.room_size.z)).abs() < 0.0001);
+    room.generator_version = 466;
+    let (previous, prior_defects) = check(&room);
+    assert_eq!(prior_defects, 1);
+    assert!((area - previous).abs() < 0.00001);
+}

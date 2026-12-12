@@ -26,12 +26,30 @@ fn rendered(m: &mezzanine::Mezzanine) -> Vec<Collider> {
 
 #[test]
 fn finished_and_visibility_stairs_agree_on_first_hits_through_and_under_the_whole_flight() {
+    // Compare the actual tread migration as well as current construction.
+    // Since v449 a different baluster can legitimately intercept a ray that
+    // used to pass through the railing. Keep that geometry fixed in each pair.
+    for version in [367, bevy_zeroverse_capture::GENERATOR_VERSION] {
+        check_flights(version);
+    }
+}
+
+fn check_flights(version: u32) {
     let mut totals = [[0_usize; 2]; 3];
     let mut hit_count = 0;
     let mut miss_count = 0;
     for seed in 0..48 {
-        let m = Section::sample(seed).flight(seed, bevy_zeroverse_capture::GENERATOR_VERSION);
-        let old = Section::sample(seed).flight(seed, 366);
+        let m = Section::sample(seed).flight(seed, version);
+        let mut old = Section::sample(seed).flight(seed, 366);
+        if version == 367 {
+            assert_eq!(
+                old.construction.as_ref().unwrap().guard,
+                m.construction.as_ref().unwrap().guard
+            );
+        } else {
+            old.construction.as_mut().unwrap().guard =
+                m.construction.as_ref().unwrap().guard.clone();
+        }
         let mut coverage = Vec::new();
         append_stair(&m, &mut coverage);
         let banks = [rendered(&old), rendered(&m), coverage];
@@ -52,12 +70,12 @@ fn finished_and_visibility_stairs_agree_on_first_hits_through_and_under_the_whol
                 assert_eq!(
                     hit.map(|v| v.0),
                     other.map(|v| v.0),
-                    "seed {seed}, {origin:?}, {dir:?}: {hit:?}/{other:?}"
+                    "v{version} seed {seed}, bank {backup}, {origin:?}, {dir:?}: {hit:?}/{other:?}"
                 );
                 if let (Some((_, p)), Some((_, q))) = (hit, other) {
                     assert!(
                         (p - q).abs() < 0.0005,
-                        "seed {seed}, {origin:?}, {dir:?}: {hit:?}/{other:?}"
+                        "v{version} seed {seed}, bank {backup}, {origin:?}, {dir:?}: {hit:?}/{other:?}"
                     );
                 }
             }

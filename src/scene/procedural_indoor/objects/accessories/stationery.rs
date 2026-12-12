@@ -1,6 +1,7 @@
 //! Stapler levers and tape cradles retain their mechanical relationships while
 //! varying occupied dimensions, materials and operating/resting configuration.
 use super::*;
+mod lever;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct StaplerProgram {
@@ -14,6 +15,17 @@ pub struct StaplerProgram {
     pub base_finish: Surface,
 }
 pub fn stapler_parameters(o: &IndoorObject) -> StaplerProgram {
+    lever::fit(o).0
+}
+
+pub(crate) fn stapler_metadata(o: &IndoorObject) -> serde_json::Value {
+    let (p, press) = lever::fit(o);
+    let mut v = serde_json::json!(p);
+    v["press"] = serde_json::json!(press);
+    v
+}
+
+fn stock(o: &IndoorObject) -> StaplerProgram {
     let mut r = stream(o.seed, 0x535441504c455250);
     let s = o.size;
     let base = Vec3::new(
@@ -53,8 +65,13 @@ pub fn stapler_parameters(o: &IndoorObject) -> StaplerProgram {
         },
     }
 }
-pub(super) fn stapler(a: &mut Assembly, o: &IndoorObject) {
-    let p = stapler_parameters(o);
+pub(super) fn stapler(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    if version >= FITTED_HARDWARE {
+        let (p, press) = lever::fit(o);
+        press.build(a, o, &p);
+        return;
+    }
+    let p = stock(o);
     let l = o.kind.class_name();
     let b = p.base;
     let s = p.arm;

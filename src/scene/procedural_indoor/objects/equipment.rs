@@ -4,6 +4,7 @@ pub mod board_section;
 pub mod ceiling_device;
 pub mod conferencing;
 mod fixtures;
+const FORMED_HOUSINGS: u32 = 466;
 pub mod pendant;
 pub mod pinups;
 pub mod power_strip;
@@ -124,16 +125,16 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         ObjectKind::Projector => return projector::build(a, o, version),
         ObjectKind::ConferenceCamera
         | ObjectKind::TableMicrophoneArray
-        | ObjectKind::CeilingMicrophoneArray => return conferencing::build(a, o),
+        | ObjectKind::CeilingMicrophoneArray => return conferencing::build(a, o, version),
         ObjectKind::VideoBar => return video_bar::build(a, o),
         ObjectKind::SecurityCamera | ObjectKind::WirelessAccessPoint => {
-            return ceiling_device::build(a, o)
+            return ceiling_device::build(a, o, version)
         }
         ObjectKind::PowerStrip => return power_strip::build(a, o),
         ObjectKind::Cable => return wires::build(a, o),
         ObjectKind::WallShelf => return wall_shelf::build(a, o, version),
         ObjectKind::CeilingPendant => return pendant::build(a, o),
-        ObjectKind::WallSconce => return sconce::build(a, o),
+        ObjectKind::WallSconce => return sconce::build(a, o, version),
         ObjectKind::ProjectionScreen => return super::presentation::screen(a, o, version),
         _ => {}
     }

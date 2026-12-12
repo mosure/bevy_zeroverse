@@ -473,7 +473,9 @@ fn embedded_storage_boxes_follow_the_room_version_like_standalone_boxes() {
         yaw: 0.,
         lean: 0.,
         edition: None,
+        jacket_slot: None,
         bookend: None,
+        file: None,
     };
     for version in [cartons - 1, cartons, 439, 440] {
         let mut nested = Assembly::default();
@@ -487,4 +489,138 @@ fn embedded_storage_boxes_follow_the_room_version_like_standalone_boxes() {
             assert_eq!(actual.uvs, expected.uvs);
         }
     }
+}
+
+#[test]
+fn sharing_and_trim_sizes_vary_without_emptying_the_case_or_coupling_to_the_finish() {
+    #[derive(Default, Debug)]
+    struct Count {
+        bays: usize,
+        occupied: usize,
+        pieces: usize,
+        mixed: usize,
+        left: usize,
+        right: usize,
+        files: usize,
+        books: usize,
+        low: usize,
+        tall: usize,
+        on_limit: usize,
+        leaning: usize,
+    }
+    let census = |version| {
+        let mut n = Count::default();
+        for seed in 0..512 {
+            let o = audit::fixture(ObjectKind::Bookcase, seed);
+            let p = parameters_at(&o, version);
+            let mut stock = contents::Inventory::new(&o, &p, version);
+            for (index, b) in p.bays.iter().enumerate() {
+                for level in 0..b.levels.len() - 1 {
+                    let base = b.levels[level] + p.panel_m * 0.5;
+                    let top = b.levels[level + 1] - p.panel_m * 0.5;
+                    let (rear, front) = p.deck_limits(o.size.z);
+                    let children = stock.shelf(index, level);
+                    check_separation(children, b, base, top, rear, front, p.open_frame);
+                    n.bays += 1;
+                    n.occupied += usize::from(!children.is_empty());
+                    n.pieces += children.len();
+                    let mut uses = 0u32;
+                    for item in children {
+                        if item.file.is_some() {
+                            n.files += 1;
+                            uses |= 1;
+                        } else if item.upright {
+                            n.books += 1;
+                            n.low += usize::from(item.size.y < 0.55 * (top - base - 0.006));
+                            n.tall += usize::from(item.size.y > 0.95 * (top - base - 0.006));
+                            n.on_limit += usize::from(item.size.y == 0.37 || item.size.z == 0.31);
+                            n.leaning += usize::from(item.lean != 0.);
+                            uses |= 2;
+                        } else {
+                            uses |= match item.kind {
+                                ObjectKind::Books => 4,
+                                ObjectKind::Vase => 8,
+                                ObjectKind::StorageBox => 16,
+                                _ => unreachable!(),
+                            };
+                        }
+                    }
+                    n.mixed += usize::from(uses.count_ones() > 1);
+                    if uses & 3 != 0 && uses & !3 != 0 {
+                        if children[0].position.x < children.last().unwrap().position.x {
+                            n.left += 1;
+                        } else {
+                            n.right += 1;
+                        }
+                    }
+                }
+            }
+        }
+        n
+    };
+    let a = census(stock::INTRODUCED - 1);
+    let b = census(stock::INTRODUCED);
+    eprintln!("512 shelf units before {a:?}, after {b:?}");
+    assert_eq!(a.mixed, 0);
+    assert_eq!(a.bays, b.bays);
+    assert!(b.mixed * 8 > b.occupied && b.left * 3 > b.right && b.right * 3 > b.left);
+    assert!(b.occupied * 100 >= a.occupied * 95 && b.pieces * 10 >= a.pieces * 8);
+    assert!(b.files > 250 && b.books > 3000 && b.leaning * 10 > b.books);
+    assert!(b.low * 10 > b.books && b.tall * 50 > b.books && b.on_limit == 0);
+    for seed in 0..16 {
+        let mut o = audit::fixture(ObjectKind::Bookcase, seed);
+        let contents = audit::program(&o)["contents"].clone();
+        assert!(!contents.as_array().unwrap().is_empty());
+        o.finish_seed = Some(82 + seed);
+        assert_eq!(contents, audit::program(&o)["contents"]);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod optical;
+
+#[test]
+fn independent_books_do_not_repeat_a_print_within_a_row() {
+    use crate::scene::procedural_indoor::materials::paper::jacket;
+    let (mut titles, mut printed, mut sets, mut repeated) = (0, 0, 0, 0);
+    for seed in 0..512 {
+        let o = audit::fixture(ObjectKind::Bookcase, seed);
+        let p = parameters(&o);
+        let mut stock = contents::Inventory::new(&o, &p, stock::INTRODUCED);
+        for (i, bay) in p.bays.iter().enumerate() {
+            for level in 0..bay.levels.len() - 1 {
+                let row = stock.shelf(i, level);
+                let mut before = std::collections::BTreeSet::new();
+                let mut now = std::collections::BTreeSet::new();
+                for series in row.chunk_by(|a, b| a.edition.is_some() && a.edition == b.edition) {
+                    let first = &series[0];
+                    if !first.upright || first.file.is_some() {
+                        assert!(first.jacket_slot.is_none());
+                        continue;
+                    }
+                    titles += 1;
+                    if let Some(slot) = jacket::slot(
+                        stock::INTRODUCED,
+                        first.edition.unwrap_or(first.seed),
+                        false,
+                    ) {
+                        repeated += usize::from(!before.insert(slot));
+                    }
+                    assert!(series
+                        .iter()
+                        .all(|book| book.jacket_slot == first.jacket_slot));
+                    if let Some(slot) = first.jacket_slot {
+                        assert!(
+                            now.insert(slot),
+                            "{seed} bay {i} shelf {level} reused {slot}"
+                        );
+                        printed += 1;
+                        sets += usize::from(series.len() > 1);
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("upright titles={titles} printed={printed} printed sets={sets} uncoordinated duplicate slots={repeated}");
+    assert!(repeated > 100 && sets > 100 && printed * 10 > titles * 7 && printed * 10 < titles * 8);
 }

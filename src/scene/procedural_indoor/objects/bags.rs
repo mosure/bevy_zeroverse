@@ -2,7 +2,9 @@
 //! and pockets vary together; all parts retain the Bag semantic/instance owner.
 use super::*;
 mod details;
+mod fitted;
 pub(super) use details::strap as webbing_strap;
+pub(crate) use fitted::Cut;
 mod tote;
 pub(crate) use tote::ToteCut;
 pub(crate) const OPEN_TOTE_VERSION: u32 = 246;
@@ -192,6 +194,10 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             cut.build(a, o, &p);
             return;
         }
+    }
+    if version >= PERSONAL_ITEMS_VERSION {
+        Cut::sample(o, &p).build(a, o, &p);
+        return;
     }
     let s = o.size;
     let l = o.kind.class_name();

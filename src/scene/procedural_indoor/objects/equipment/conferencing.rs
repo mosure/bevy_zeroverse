@@ -10,6 +10,7 @@ use crate::scene::procedural_indoor::{
 };
 mod array;
 mod camera;
+pub(crate) use array::Construction;
 pub use array::{Array, ArrayForm};
 pub use camera::{Head, HeadForm};
 pub(crate) const VERSION: u32 = 413;
@@ -26,11 +27,11 @@ pub(crate) fn dimensions(kind: ObjectKind, seed: u64, mount: u32) -> Vec3 {
     }
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if o.kind == ObjectKind::ConferenceCamera {
         camera::build(a, o);
     } else {
-        array::build(a, o);
+        array::build(a, o, version);
     }
 }
 

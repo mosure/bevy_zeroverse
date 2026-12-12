@@ -112,6 +112,8 @@ impl Exhaust {
                 std::array::from_fn(|i| Vec2::from_angle((i as f32 / N as f32 - 0.375) * TAU))
             });
             let pos = |u: Vec2| r.center() + r.size() * 0.5 * u;
+            let sheet = a.part(stock.surface, label);
+            let inner_ring = circle.map(|u| pos(u * 0.93));
             for i in 0..N {
                 let j = (i + 1) % N;
                 let (u, v) = (circle[i], circle[j]);
@@ -120,8 +122,7 @@ impl Exhaust {
                     pos(v / v.abs().max_element()),
                 );
                 let (lip, end) = (pos(u * 0.985), pos(v * 0.985));
-                let (inner, next) = (pos(u * 0.93), pos(v * 0.93));
-                let sheet = a.part(stock.surface, label);
+                let (inner, next) = (inner_ring[i], inner_ring[j]);
                 // Keep the sheet around the circular punch flat. Sloping the
                 // entire square to the grille creates a faceted square highlight.
                 sheet.metric_quad(
@@ -142,10 +143,13 @@ impl Exhaust {
                     ],
                     plane.normal(),
                 );
+            }
+            let screen = a.part(Surface::Metal, grille);
+            for i in 0..N {
                 super::sockets::cap_triangle(
-                    a.part(Surface::Metal, grille),
+                    screen,
                     plane,
-                    [r.center(), inner, next],
+                    [r.center(), inner_ring[i], inner_ring[(i + 1) % N]],
                     d,
                 );
             }

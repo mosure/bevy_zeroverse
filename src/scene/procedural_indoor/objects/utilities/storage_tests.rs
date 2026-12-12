@@ -266,7 +266,13 @@ fn storage_finish_seeds_preserve_geometry_and_semantic_ownership() {
             assert_eq!(shape(&a), shape(&b));
             let mut expected = BTreeSet::from([kind.class_name()]);
             if kind == ObjectKind::CoatRack
-                && !racks::dressing::garments(&o, &racks::parameters(&o)).is_empty()
+                && (!racks::dressing::garments(&o, &racks::parameters(&o)).is_empty()
+                    || racks::headwear::Hat::sample(
+                        &o,
+                        &racks::parameters(&o),
+                        PERSONAL_ITEMS_VERSION,
+                    )
+                    .is_some())
             {
                 expected.insert("clothes");
             }

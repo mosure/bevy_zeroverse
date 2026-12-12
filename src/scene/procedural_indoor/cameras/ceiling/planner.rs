@@ -6,7 +6,7 @@ use crate::scene::procedural_indoor::{
     cameras::{
         coverage::{Coverage, VisibilityView},
         diversity::Track,
-        multiview::{accepts_metric_edge, checkpoint_views, pair_samples_cached, OverlapGraph},
+        multiview::{accepts_metric_edge, checkpoint_views, EdgeRule, OverlapGraph},
         program::ViewSummary,
         rig::{self, MixedRigContract},
     },
@@ -512,14 +512,7 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
                                 policy,
                             );
                         }
-                        let samples = pair_samples_cached(
-                            &coverage,
-                            &scene.cameras[parent],
-                            &views[parent],
-                            &camera,
-                            &candidate_views,
-                        );
-                        if let Some(contract) = contract.filter(|_| targets.is_empty()) {
+                        let rule = if let Some(contract) = contract.filter(|_| targets.is_empty()) {
                             let floor = *overlap_floors
                                 .entry((order[parent], index))
                                 .or_insert_with(|| {
@@ -529,19 +522,23 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
                                         scene.camera_aspect_ratio,
                                     )
                                 });
-                            contract.accepts_visibility(
+                            EdgeRule::mixed(
+                                contract,
                                 policy,
                                 &scene.cameras[parent],
                                 &camera,
-                                &samples,
                                 floor,
                             )
                         } else {
-                            targets.get(index - 1).map_or_else(
-                                || policy.accepts(&samples),
-                                |t| t.accepts(policy, &samples),
-                            )
-                        }
+                            EdgeRule::reference(policy, targets.get(index - 1))
+                        };
+                        rule.accepts_views(
+                            &coverage,
+                            &scene.cameras[parent],
+                            &views[parent],
+                            &camera,
+                            &candidate_views,
+                        )
                     };
                     if !(if policy.graph == OverlapGraph::Connected {
                         (0..stage).any(accepts)

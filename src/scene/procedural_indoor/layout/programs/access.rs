@@ -61,6 +61,17 @@ pub(in crate::scene::procedural_indoor::layout) fn envelope(
             crate::scene::procedural_indoor::objects::public::cooler::approach_m(o.seed),
             0.055,
         ),
+        ObjectKind::Cabinet | ObjectKind::Bookcase
+            if crate::scene::procedural_indoor::objects::storage::wall_unit(o) =>
+        {
+            // Hinges and drawers need a deeper approach than open shelving.
+            let front = if o.kind == ObjectKind::Cabinet {
+                0.85
+            } else {
+                0.64
+            };
+            (0.025, front, 0.)
+        }
         ObjectKind::LibraryStack => {
             let depth =
                 crate::scene::procedural_indoor::objects::storage::library_stack::browsing_depth_m(

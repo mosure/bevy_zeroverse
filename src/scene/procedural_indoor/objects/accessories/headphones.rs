@@ -1,5 +1,6 @@
 //! Folded/swivelled ear cups and a padded headband in supported resting poses.
 use super::*;
+mod fitted;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct HeadphoneProgram {
@@ -18,6 +19,17 @@ pub struct HeadphoneProgram {
     pub resting_rotation: Quat,
 }
 pub fn parameters(o: &IndoorObject) -> HeadphoneProgram {
+    fitted::program(o).0
+}
+
+pub(crate) fn metadata(o: &IndoorObject) -> serde_json::Value {
+    let (p, frame) = fitted::program(o);
+    let mut v = serde_json::json!(p);
+    v["frame"] = serde_json::json!(frame);
+    v
+}
+
+fn stock(o: &IndoorObject) -> HeadphoneProgram {
     let mut r = stream(o.seed, 0x4845414450484f4e);
     let flat = o.size.y < o.size.z * 0.70;
     let span = o.size.x * r.random_range(0.56..0.72);
@@ -61,24 +73,36 @@ pub fn parameters(o: &IndoorObject) -> HeadphoneProgram {
             * Quat::from_rotation_x(if flat { FRAC_PI_2 } else { 0. }),
     }
 }
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
-    let p = parameters(o);
-    let l = o.kind.class_name();
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let mut child = Assembly::default();
+    let l = o.kind.class_name();
+    let p = if version >= FITTED_HARDWARE {
+        let (p, frame) = fitted::program(o);
+        frame.build(&mut child, l, &p);
+        p
+    } else {
+        let p = stock(o);
+        legacy(&mut child, l, &p);
+        p
+    };
+    ground(a, child, p.resting_rotation, o.size);
+}
+
+fn legacy(child: &mut Assembly, l: &str, p: &HeadphoneProgram) {
     band(
         child.part(p.finish, l),
-        &p,
+        p,
+        0.0..PI,
         0.,
-        std::f32::consts::PI,
         0.,
         p.band_width,
         p.band_thickness,
     );
     band(
         child.part(p.cushion, l),
-        &p,
-        0.24 * std::f32::consts::PI,
-        0.76 * std::f32::consts::PI,
+        p,
+        0.24 * PI..0.76 * PI,
+        0.,
         -p.band_thickness * 0.80,
         p.band_width * 0.86,
         p.band_thickness * 0.60,
@@ -125,22 +149,25 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
             tf,
         );
     }
+}
+
+fn ground(a: &mut Assembly, mut child: Assembly, rotation: Quat, size: Vec3) {
     // Fit the sampled rigid resting pose uniformly, then ground its actual
     // lowest vertex. No anisotropic deformation or post-placement size growth.
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
     for g in child.parts.values_mut() {
         for v in &mut g.positions {
-            let p = p.resting_rotation * Vec3::from_array(*v);
+            let p = rotation * Vec3::from_array(*v);
             lo = lo.min(p);
             hi = hi.max(p);
             *v = p.to_array();
         }
         for n in &mut g.normals {
-            *n = (p.resting_rotation * Vec3::from_array(*n)).to_array();
+            *n = (rotation * Vec3::from_array(*n)).to_array();
         }
     }
-    let scale = (o.size / (hi - lo)).min_element() * 0.99;
+    let scale = (size / (hi - lo)).min_element() * 0.99;
     let offset = Vec3::new(-(lo.x + hi.x) * 0.5, -lo.y, -(lo.z + hi.z) * 0.5);
     for ((s, label), mut g) in child.parts {
         for v in &mut g.positions {
@@ -149,7 +176,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         for uv in &mut g.uvs {
             *uv = (Vec2::from_array(*uv) * scale).to_array();
         }
-        a.part(s, &label).append(g);
+        a.append_part(s, label, g);
     }
 }
 
@@ -158,30 +185,28 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
 fn band(
     g: &mut Geometry,
     p: &HeadphoneProgram,
-    start: f32,
-    end: f32,
+    arc: std::ops::Range<f32>,
+    z: f32,
     offset: f32,
     width: f32,
     thickness: f32,
 ) {
-    let rings: Vec<_> = (0..=24)
-        .map(|i| {
-            let t = start + (end - start) * i as f32 / 24.;
-            let normal = Vec3::new(t.cos() / (p.span * 0.5), t.sin() / p.rise, 0.).normalize();
-            let center = Vec3::new(p.span * 0.5 * t.cos(), p.rise * t.sin(), 0.) + normal * offset;
-            let n = normal * thickness * 0.5;
-            let z = Vec3::Z * width * 0.5;
-            (
-                center,
-                [
-                    center + n + z,
-                    center - n + z,
-                    center - n - z,
-                    center + n - z,
-                ],
-            )
-        })
-        .collect();
+    let rings: [_; 25] = std::array::from_fn(|i| {
+        let t = arc.start + (arc.end - arc.start) * i as f32 / 24.;
+        let normal = Vec3::new(t.cos() / (p.span * 0.5), t.sin() / p.rise, 0.).normalize();
+        let center = Vec3::new(p.span * 0.5 * t.cos(), p.rise * t.sin(), z) + normal * offset;
+        let n = normal * thickness * 0.5;
+        let z = Vec3::Z * width * 0.5;
+        (
+            center,
+            [
+                center + n + z,
+                center - n + z,
+                center - n - z,
+                center + n - z,
+            ],
+        )
+    });
     let mut along = 0.;
     for pair in rings.windows(2) {
         let distance = pair[1].0.distance(pair[0].0);

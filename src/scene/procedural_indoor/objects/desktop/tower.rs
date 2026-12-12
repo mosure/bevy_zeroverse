@@ -30,19 +30,34 @@ pub(crate) struct CaseProgram {
     pub intake_fraction: f32,
     pub vertical_louvers: bool,
     pub louver_pitch_m: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enclosure: Option<enclosure::Enclosure>,
 }
 
 pub(crate) fn parameters(o: &IndoorObject) -> CaseProgram {
+    parameters_at(
+        o,
+        crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+    )
+}
+
+pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> CaseProgram {
     let mut r = stream(o.seed, 0x544f574552434153);
-    CaseProgram {
+    let mut p = CaseProgram {
         feet_m: o.size.y.min(0.15) * r.random_range(0.032..0.065),
         fascia_depth_m: o.size.z * r.random_range(0.027..0.067),
         intake_fraction: r.random_range(0.46..0.73),
         vertical_louvers: r.random_bool(0.44),
         louver_pitch_m: r.random_range(0.008..0.017),
+        enclosure: None,
+    };
+    if version >= 466 && installed(o) {
+        p.enclosure = Some(enclosure::Enclosure::sample(o, &mut p.fascia_depth_m));
     }
+    p
 }
 
+mod enclosure;
 mod exhaust;
 mod face;
 mod fascia;
@@ -79,7 +94,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if version < INTRODUCED || !installed(o) {
         return legacy::build(a, o);
     }
-    let p = parameters(o);
+    let p = parameters_at(o, version);
     let fascia = Fascia::sample(o, &p);
     let stock = Housing::for_object(o);
     let label = stock.case_label(o);
@@ -96,6 +111,14 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         &stock,
         &label,
     );
+    if let Some(e) = &p.enclosure {
+        return e.feet(
+            a.part(Surface::Rubber, o.kind.class_name()),
+            o.size,
+            &p,
+            &fascia,
+        );
+    }
     // Low rubber pads bear on the actual support; wide feet on small desktops.
     for x in [-1., 1.] {
         for z in [-1., 1.] {

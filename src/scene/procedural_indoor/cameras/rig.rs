@@ -43,6 +43,19 @@ impl MixedRigContract {
         })
     }
 
+    pub(super) fn containment(
+        self,
+        policy: &MultiViewSettings,
+        a: &IndoorCamera,
+        b: &IndoorCamera,
+    ) -> f32 {
+        if a.is_ceiling_mounted() != b.is_ceiling_mounted() {
+            self.min_cross_mount_containment
+        } else {
+            policy.min_overlap
+        }
+    }
+
     pub(super) fn accepts_visibility(
         self,
         policy: &MultiViewSettings,
@@ -51,11 +64,7 @@ impl MixedRigContract {
         samples: &[OverlapSample],
         floor: f32,
     ) -> bool {
-        let containment = if a.is_ceiling_mounted() != b.is_ceiling_mounted() {
-            self.min_cross_mount_containment
-        } else {
-            policy.min_overlap
-        };
+        let containment = self.containment(policy, a, b);
         samples.len() == super::multiview::CHECK_TIMES.len()
             && samples.iter().all(|s| {
                 let lo = s.reference_to_view.min(s.view_to_reference);

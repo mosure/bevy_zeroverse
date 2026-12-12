@@ -388,6 +388,10 @@ impl IndoorObject {
             && generator >= super::objects::public::education::FITTED_VERSION
         {
             0.045
+        } else if generator >= super::objects::storage::WALL_VERSION
+            && super::objects::storage::wall_unit(self)
+        {
+            0.08
         } else if super::objects::kitchen::is_island(self) {
             0.90
         } else if self.kind.is_kitchen() && self.solid {
@@ -861,13 +865,15 @@ impl IndoorManifest {
         } else {
             scene.furnish_interior_details()
         };
+        // A shared furniture finish also selects frame, runner and caster
+        // geometry. Fit feet and settle chairs against the installed frame.
+        scene.assign_assembly_finishes();
         super::humans::populate(&mut scene, human_density);
         scene.settle_seating();
         if !open_floor {
             scene.finish_interior_details(printer);
         }
         scene.record_program_services();
-        scene.assign_assembly_finishes();
         if scene.layout == IndoorLayout::Gymnasium {
             super::program::court::FreeThrowMark::install(&mut scene);
         }
@@ -1129,11 +1135,19 @@ impl IndoorManifest {
         {
             return false;
         }
-        if object.kind.is_kitchen()
-            && object.solid
-            && super::architecture::facade::overlaps_opening(self, lo, hi, 0.03)
-        {
+        // The shared entry face has its own glazing, door hardware and switches.
+        // Reserve it even if the floor in front of the jamb happens to be clear.
+        let fitted = super::objects::storage::wall_unit(object);
+        if fitted && self.entry_door.is_some() && hi.z > half.z - 0.30 {
             return false;
+        }
+        if (object.kind.is_kitchen() || fitted) && object.solid {
+            // A low case may sit beneath a high window. Its standing space
+            // needs headroom, but does not occupy the glazing.
+            let (base, top) = if fitted { object.bounds() } else { (lo, hi) };
+            if super::architecture::facade::overlaps_opening(self, base, top, 0.03) {
+                return false;
+            }
         }
         if self
             .program

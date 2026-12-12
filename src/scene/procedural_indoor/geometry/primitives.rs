@@ -36,6 +36,25 @@ impl LatheAngle {
     }
 }
 
+/// A flat cap normal or a point on the axis has zero radial magnitude.
+/// Preserve the signs of both zero components through the transform, even
+/// at the duplicated seam, so replay gets the same attribute bits.
+pub(super) fn axial_ring(
+    angles: &[LatheAngle],
+    transform: impl Fn(f32, f32) -> [f32; 3],
+) -> impl Iterator<Item = [f32; 3]> + '_ {
+    let quadrants = [
+        transform(1., 1.),
+        transform(-1., 1.),
+        transform(1., -1.),
+        transform(-1., -1.),
+    ];
+    angles.iter().map(move |a| {
+        let i = usize::from(a.cos.is_sign_negative()) + 2 * usize::from(a.sin.is_sign_negative());
+        quadrants[i]
+    })
+}
+
 /// Bent tubes use a different established floating-point evaluation order from
 /// lathes. Share the exact same ring across their path and across objects. The
 /// cache is bounded by tessellation alone, independent of seed and room count.

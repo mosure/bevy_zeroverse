@@ -258,6 +258,87 @@ CPU, with the core crate at development optimization level zero. Other
 workstation activity can affect these times. No hardware GPU capture,
 end-to-end generation or trainer speedup was measured.
 
+## Wall installations from generator 464
+
+The previous gallery sampler clipped many unrelated frames to the same
+height. Mixed groups also always put the primary panel on the left. In
+`capture-v505`, each column samples within its usable width, aspect and row
+height limits. A matched series can still share dimensions. The mandatory
+stack in a salon hang can occur in any column. Companion prints stay close
+to either side of a board or display without reflecting text or hardware.
+Sconces sample inside the intersection of their product proportions and
+metric limits. The wall, opening, occupancy and TV budget checks still apply.
+
+For seeds 464000–464263, the first 132 requests used Mixed and the rest
+cycled through all 33 profiles four times. For zero-based index `i`, density
+cycled through 0.32, 0.65 and 0.90 by `(i + i / 33) % 3` with integer division.
+Human density cycled through 0, 0.25, 0.60 and 0.85. The zero-density
+requests each used three cameras. The rest used none to isolate generation.
+
+| Accepted placements | Generator 463 | Generator 464 |
+| --- | ---: | ---: |
+| Rooms with wall art | 178 | 186 |
+| Prints | 862 | 817 |
+| Prints exactly 22, 82 or 185 cm tall | 297 | 0 |
+| Rooms sharing the most common frame height, nearest cm | 76 | 18 |
+| Whiteboards, minimum height | 203, 10.3 cm | 185, 24.3 cm |
+| Displays, minimum height | 143, 13.6 cm | 146, 20.3 cm |
+| Sconces at a height limit | 32 of 148 | 0 of 148 |
+| Sconces at a depth limit | 36 of 148 | 0 of 148 |
+
+All 264 layouts and 198 cameras passed. Full geometry validation covered
+18,631 objects and 1,029 people, with no degenerate triangles in 154,307,384.
+The largest object overrun was 1.42 mm within the existing 3 mm trim tolerance.
+Conference seed 464231 admitted 18 people instead of 16. Replay reproduced
+the changed room. Regenerate cached scenes when adopting this identity.
+
+### Clearance after people turn
+
+An independent sweep of 1,056 requests (740000–741055) found a thermostat
+that became inaccessible when a visitor turned in Gallery 740299. The
+controller's case, standing space and reach must stay clear after a turn.
+The person test also uses the air gap below ceiling microphones and access
+points and the same gap as the installer for video bars and conference
+cameras. These spaces do not occlude optical rays.
+
+The sweep used the same density cycles, half Mixed and half cycling through
+the 33 profiles, with cameras disabled. All 1,056 layouts passed after the
+fix, retaining the individual room counts of objects and occupants (71,029
+objects and 3,863 people). See also the
+[seated clearance regression](seating_construction_space.md#installed-frames-and-seated-people-in-generator-464).
+
+### Reproduction
+
+* `constrained_runs_sample_continuous_sizes_and_both_sides` exercises 1,024
+  program seeds, six spans and three installation families. Before placement
+  checks, 1,980 mixed groups put the primary panel on the left and 1,974 on
+  the right. Another 2,048 draws exercise the sconce limits.
+* `installed_art_retains_size_height_diversity_after_clearance_and_mesh_validation`
+  checks 64 Gallery and 64 Mixed requests with three cameras and people.
+  Each room votes once per centimetre of frame height, even for a matched set.
+  Of 114 walls with multiple pictures, 83 had centres more than 20 cm apart
+  vertically, 78 had an area ratio above 1.5 and 58 had vertically stacked work.
+* The ignored native test `companion_art_on_both_sides_matches_the_mounted_geometry`
+  renders two 480 × 320 views of seed 464057. On software Vulkan, all six
+  panels had 171 or more semantic hits with a per-panel 95th percentile
+  linear depth error below 0.003 mm against the transformed triangles.
+
+### Box geometry
+
+Rounded blanks reuse the seven possible bevel directions in one octant.
+The scalar reference test checks positions, normals, UVs and indices byte
+for byte, including cut faces, rotated parts and nonuniform scales. A bevel
+that rounds away on any axis falls back to a flat box to avoid invalid normals.
+
+In an isolated Rust benchmark at optimization level 3, twelve alternating
+pairs of 30,720 boxes per case gave median CPU time reductions of 44% for
+flat boxes, 76% for translated rounded boxes, 38% for rotated rounded boxes
+and 37% for cut rounded boxes. The first room sweep comparing the two
+builders matched all 18,637 object mesh hashes. Aggregate CPU time building
+those objects at development optimization level zero was effectively flat
+(10.06 versus 10.10 seconds). These measurements do not establish a change
+in training throughput.
+
 ## Evidence and reproduction
 
 The local matched audit uses the frozen source at

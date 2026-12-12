@@ -6,6 +6,7 @@ mod artwork;
 pub(crate) const INTRODUCED: u32 = 272;
 pub(crate) const FIRST: usize = 2 * variants::COUNT;
 const BOOK_EDITIONS: usize = 8;
+const PRINT_CHANCE: f64 = 0.76;
 pub(crate) const END: usize = FIRST + BOOK_EDITIONS + 3;
 const BACK_END: i32 = 114;
 const FRONT_START: i32 = 142;
@@ -19,9 +20,37 @@ pub(crate) fn slot(version: u32, edition: u64, notebook: bool) -> Option<usize> 
     let (chance, slots) = if notebook {
         (0.39, FIRST + BOOK_EDITIONS..END)
     } else {
-        (0.76, FIRST..FIRST + BOOK_EDITIONS)
+        (PRINT_CHANCE, FIRST..FIRST + BOOK_EDITIONS)
     };
     r.random_bool(chance).then(|| r.random_range(slots))
+}
+
+/// Draw from the existing room print textures without replacement inside a shelf row.
+/// A whole set of matching volumes makes one draw. Plain bindings consume no
+/// print slot and remain available after the last distinct title.
+pub(crate) struct BookRun {
+    slots: [usize; BOOK_EDITIONS],
+    remaining: usize,
+}
+
+impl BookRun {
+    pub(crate) fn new() -> Self {
+        Self {
+            slots: std::array::from_fn(|i| FIRST + i),
+            remaining: BOOK_EDITIONS,
+        }
+    }
+
+    pub(crate) fn take(&mut self, edition: u64) -> Option<usize> {
+        let mut r = stream(edition, u64::from_le_bytes(*b"BookWrap"));
+        if self.remaining == 0 || !r.random_bool(PRINT_CHANCE) {
+            return None;
+        }
+        let index = r.random_range(0..self.remaining);
+        self.remaining -= 1;
+        self.slots.swap(index, self.remaining);
+        Some(self.slots[self.remaining])
+    }
 }
 
 pub(crate) struct Prepared {

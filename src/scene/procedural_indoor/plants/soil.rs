@@ -171,14 +171,21 @@ pub(super) fn build(a: &mut Assembly, seed: u64, medium: Medium, fill: Fill) {
         *uv = (axis.rotate(Vec2::from_array(*uv)) + offset).to_array();
     }
     let d = Dressing::sample(seed, medium, fill);
-    for accent in [false, true] {
-        let label = medium.label(if accent { Layer::Accent } else { Layer::Grain });
-        let mut grains = d.grains.iter().filter(|g| g.accent == accent).peekable();
-        if grains.peek().is_none() {
+    let accents = d.grains.iter().filter(|g| g.accent).count();
+    for (accent, count) in [(false, d.grains.len() - accents), (true, accents)] {
+        if count == 0 {
             continue;
         }
+        let label = medium.label(if accent { Layer::Accent } else { Layer::Grain });
         let g = a.part(Surface::Soil, &label);
-        for grain in grains {
+        // Loam uses the same batch for both grades. Keep the established
+        // vertex order but allow for the second grade on the first draw.
+        if medium != Medium::Loam {
+            mesh::reserve(g, medium, count);
+        } else if !accent || count == d.grains.len() {
+            mesh::reserve(g, medium, d.grains.len());
+        }
+        for grain in d.grains.iter().filter(|g| g.accent == accent) {
             mesh::append(g, *grain, medium, fill.level);
         }
     }

@@ -1,9 +1,7 @@
 //! Sensor bank is independent of where the rig can find free space and a common view.
 use super::{
     coverage::Coverage,
-    multiview::{
-        checkpoint_views, pair_samples_cached, CameraPairOverlap, OverlapGraph, SpanningTree,
-    },
+    multiview::{checkpoint_views, OverlapGraph, SpanningTree},
     sampling::requires_person,
     CameraMotion, CameraSettings, IndoorCamera, IndoorManifest,
 };
@@ -99,6 +97,7 @@ pub(super) fn fit_to_rig(scene: &mut IndoorManifest) {
         .multiview
         .as_ref()
         .filter(|p| p.graph == OverlapGraph::Connected);
+    let targets = scene.camera_pair_targets();
     let mut tree = SpanningTree::default();
     let drift_scale = settings.roll.drift() / support.min(SEARCH_BANK);
     for index in 0..scene.cameras.len() {
@@ -141,22 +140,13 @@ pub(super) fn fit_to_rig(scene: &mut IndoorManifest) {
                 // Only edges incident on this slot changed. Each test uses the
                 // actual calibrated frame, including fisheye and shifted centers.
                 let accepts = |peer: usize| {
-                    let (a, b) = if index == 0 {
-                        (&views[index], &views[peer])
-                    } else {
-                        (&views[0], &views[index])
-                    };
-                    scene.accepts_camera_pair(&CameraPairOverlap {
-                        reference: 0,
-                        camera: peer,
-                        samples: pair_samples_cached(
-                            &coverage,
-                            &scene.cameras[0],
-                            a,
-                            &scene.cameras[peer],
-                            b,
-                        ),
-                    })
+                    scene.accepts_cached_reference(
+                        &coverage,
+                        peer,
+                        &views[0],
+                        &views[peer],
+                        &targets,
+                    )
                 };
                 if index == 0 {
                     (1..views.len()).all(accepts)

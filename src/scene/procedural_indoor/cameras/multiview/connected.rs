@@ -1,6 +1,6 @@
 //! Bounded connected-view sampling. Geometry, paths and the camera-zero metric
 //! spacing contract remain unchanged; only the required visibility edges differ.
-use super::super::program::{pool_size, retarget, ViewSummary};
+use super::super::program::{pool_size, AimPool, ViewSummary};
 use super::*;
 
 pub(super) fn all_pairs(scene: &IndoorManifest) -> Vec<CameraPairOverlap> {
@@ -164,6 +164,7 @@ pub(super) fn sample(
         )];
         let mut tracks = vec![Track::new(&scene.cameras[0])];
         let mut summaries = vec![ViewSummary::new(&views[0][0], scene)];
+        let mut aim_pools = vec![AimPool::default()];
         while scene.cameras.len() < count {
             let mut best = None;
             let mut first = None;
@@ -228,10 +229,10 @@ pub(super) fn sample(
                         *point += offset;
                     }
                 }
-                retarget(
+                aim_pools[parent].retarget(
                     scene,
                     &mut candidate,
-                    &views[parent],
+                    &views[parent][0],
                     policy.target_variation,
                     count,
                     rng,
@@ -317,6 +318,7 @@ pub(super) fn sample(
             scene.cameras.push(candidate);
             tracks.push(track);
             views.push(v);
+            aim_pools.push(AimPool::default());
             summaries.push(summary);
         }
         if scene.cameras.len() == count {
@@ -378,13 +380,16 @@ impl IndoorManifest {
         if self.cameras.len() < 2 {
             return true;
         }
-        if policy.graph != OverlapGraph::Connected {
-            return self
-                .camera_overlap()
-                .iter()
-                .all(|pair| self.accepts_camera_pair(pair));
-        }
         let coverage = Coverage::new(self);
+        if policy.graph != OverlapGraph::Connected {
+            let targets = self.camera_pair_targets();
+            let reference = checkpoint_views(&coverage, &self.cameras[0], self.camera_aspect_ratio);
+            return (1..self.cameras.len()).all(|peer| {
+                let views =
+                    checkpoint_views(&coverage, &self.cameras[peer], self.camera_aspect_ratio);
+                self.accepts_cached_reference(&coverage, peer, &reference, &views, &targets)
+            });
+        }
         let views: Vec<_> = self
             .cameras
             .iter()

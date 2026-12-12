@@ -4,6 +4,7 @@ use super::super::envelope::EnvelopeProgram;
 use crate::scene::procedural_indoor::layout::{IndoorCamera, IndoorManifest};
 use bevy::prelude::*;
 use std::collections::BTreeMap;
+mod admission;
 mod index;
 mod partitions;
 mod portals;
@@ -276,41 +277,6 @@ impl Coverage {
         } else {
             view.pixel_count as f32
         }
-    }
-
-    /// Admission only needs a yes/no decision. Stop when even the unanswered
-    /// rays cannot change it. The reporting path below still measures every ray.
-    pub(super) fn reaches_overlap(
-        &self,
-        source: &VisibilityView,
-        target: &VisibilityView,
-        floor: f32,
-    ) -> bool {
-        if floor <= 0. {
-            return true;
-        }
-        if floor > 1. || floor.is_nan() {
-            return false;
-        }
-        let denominator = Self::overlap_denominator(source);
-        // At most 117 samples. Multiplication can round onto the adjacent
-        // integer. Compare its ratio using the reporting path's division.
-        let lower = (floor * denominator) as usize;
-        let required = lower + usize::from((lower as f32 / denominator) < floor);
-        let inverse = target.pose.rotation.inverse();
-        let mut hits = 0;
-        for (i, &point) in source.points.iter().enumerate() {
-            if hits + source.points.len() - i < required {
-                break;
-            }
-            if self.visible_direction(point, target, inverse).is_some() {
-                hits += 1;
-                if hits >= required {
-                    return true;
-                }
-            }
-        }
-        false
     }
 
     /// Fraction of source pixels whose first surface is also visible in target,
@@ -1063,6 +1029,22 @@ mod tests {
         for a in &views {
             for b in &views {
                 let fraction = coverage.shared(a, b).0;
+                let reverse = coverage.shared(b, a).0;
+                let min = fraction.min(reverse);
+                let max = fraction.max(reverse);
+                for (floor, containment) in [
+                    (min, max),
+                    (min.next_up(), max),
+                    (min, max.next_up()),
+                    (0., 0.),
+                    (0.03, 0.40),
+                    (0.9, 0.5),
+                ] {
+                    assert_eq!(
+                        coverage.mutual_support(a, b, floor, containment),
+                        min >= floor && max >= containment
+                    );
+                }
                 for floor in [
                     0.,
                     0.15,
@@ -1073,6 +1055,16 @@ mod tests {
                     fraction.next_up(),
                 ] {
                     assert_eq!(coverage.reaches_overlap(a, b, floor), fraction >= floor);
+                    if (0.0..=1.).contains(&floor) {
+                        assert_eq!(
+                            coverage.overlap_in_range(a, b, [0., floor]),
+                            fraction <= floor
+                        );
+                        assert_eq!(
+                            coverage.overlap_in_range(a, b, [floor, floor]),
+                            fraction == floor
+                        );
+                    }
                 }
             }
         }

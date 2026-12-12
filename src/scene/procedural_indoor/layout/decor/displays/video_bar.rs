@@ -63,10 +63,9 @@ impl Backing {
             && s.primary_region().contains_projection(o.position.xz(), 0.)
             && s.attachment_clear(self.tf, self.span, o)
             && space.clear(o, self.host)
-            && s.humans.iter().all(|h| {
-                let (a, b) = h.bounds();
-                !(lo.cmplt(b + Vec3::splat(0.035)).all() && hi.cmpgt(a - Vec3::splat(0.035)).all())
-            })
+            && s.humans
+                .iter()
+                .all(|h| equipment::services::av_clears_person((lo, hi), h.bounds()))
             && s.objects
                 .iter()
                 .filter(|p| p.kind == ObjectKind::Thermostat && !p.neighbor)

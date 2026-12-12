@@ -11,53 +11,53 @@ impl WallComposition {
         rng: &mut ChaCha8Rng,
     ) -> Vec<(ObjectKind, Vec2, Vec3)> {
         let aligned = rng.random_bool(self.aligned_fraction as f64);
-        let columns = rng
-            .random_range(1..=8)
-            .min(((width + gap) / (0.28 + gap)).floor() as usize)
-            .max(1);
+        let capacity = (((width + gap) / (0.28 + gap)).floor() as usize).clamp(1, 8);
+        let columns = rng.random_range(1..=capacity);
         let stacked = !aligned && rng.random_bool(self.stacked_fraction as f64);
-        let weights: Vec<f32> = (0..columns)
-            .map(|_| {
-                if aligned {
-                    1.
-                } else {
-                    rng.random_range(-self.size_variation..self.size_variation)
-                        .exp()
-                }
-            })
-            .collect();
+        // No privileged end of the wall. Every salon has at least one stack.
+        let stack_at = stacked.then(|| rng.random_range(0..columns));
+        let mut weights = [1.; 8];
+        let weights = &mut weights[..columns];
+        if !aligned {
+            for w in &mut *weights {
+                *w = rng
+                    .random_range(-self.size_variation..self.size_variation)
+                    .exp();
+            }
+        }
         let sum = weights.iter().sum::<f32>();
         let available = width - gap * (columns - 1) as f32 - 0.20 * columns as f32;
         let aspect = self.picture_aspect * rng.random_range(-0.40_f32..0.40).exp();
         let slope = rng.random_range(-0.18..0.18) * self.asymmetry;
-        let mut panels = Vec::with_capacity(columns * if stacked { 2 } else { 1 });
+        // A matched series shares its cut, including on a very narrow wall.
+        let series = aligned.then(|| (rng.random_range(0.60..1.), rng.random::<f32>()));
+        let mut panels = Vec::with_capacity(columns * if stacked { 3 } else { 1 });
         let mut left = -width * 0.5;
-        for (column, weight) in weights.into_iter().enumerate() {
+        for (column, &weight) in weights.iter().enumerate() {
             let strip = 0.20 + available * weight / sum;
-            let rows = if stacked && (column == 0 || rng.random_bool(0.70)) {
+            let rows = if stacked && (stack_at == Some(column) || rng.random_bool(0.70)) {
                 rng.random_range(2..=3)
             } else {
                 1
             };
-            let mut sizes = Vec::with_capacity(rows);
-            for _ in 0..rows {
-                let w = (strip
-                    * if aligned {
-                        1.
-                    } else {
-                        rng.random_range(0.65..1.0)
-                    })
-                .clamp(0.18, 3.0);
-                let a = if aligned {
-                    aspect
-                } else {
-                    (aspect * rng.random_range(-1.10_f32..1.10).exp()).clamp(0.30, 3.6)
-                };
-                sizes.push(Vec3::new(
-                    w,
-                    (w / a).clamp(0.22, if rows > 1 { 0.82 } else { 1.85 }),
-                    rng.random_range(0.024..0.060),
-                ));
+            let mut sizes = [Vec3::ZERO; 3];
+            let sizes = &mut sizes[..rows];
+            for size in &mut *sizes {
+                let (fill, quantile) = series.unwrap_or_else(|| (rng.random(), rng.random()));
+                // A strip reserves a width, not a height. Draw directly within
+                // the joint size/aspect interval, so neither a shallow stack nor
+                // a wide landscape gets forced to a fixed frame dimension.
+                let h_max: f32 = if rows > 1 { 0.82 } else { 1.85 };
+                let w_max = strip.min(3.).min(3.2 * h_max);
+                let w_min = (0.65 * w_max).max(0.18);
+                let w = w_min + (w_max - w_min) * fill;
+                let small = (w / 3.6).max(0.17);
+                let large = (w / 0.30).min(h_max);
+                let preferred = (w / aspect).clamp(small, large);
+                let lo = small.max(preferred * 0.40);
+                let hi = large.min(preferred * 2.50);
+                let height = lo * (hi / lo).powf(quantile);
+                *size = Vec3::new(w, height, rng.random_range(0.024..0.060));
             }
             let stack_gap = gap * rng.random_range(0.80..1.20);
             let height = sizes.iter().map(|s| s.y).sum::<f32>() + stack_gap * (rows - 1) as f32;
@@ -68,7 +68,7 @@ impl WallComposition {
                     + slope * (left + strip * 0.5) / width
             };
             let mut bottom = center - height * 0.5;
-            for size in sizes {
+            for &size in sizes.iter() {
                 let offset = if aligned {
                     0.
                 } else {

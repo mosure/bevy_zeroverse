@@ -87,6 +87,7 @@ fn installed_art_retains_size_height_diversity_after_clearance_and_mesh_validati
     let mut rows = Vec::new();
     let mut elevations = Vec::new();
     let mut rooms_with_art = [0; 2];
+    let mut rooms_per_height_cm = std::collections::BTreeMap::<i32, usize>::new();
     let mut multi_walls = 0;
     let mut staggered = 0;
     let mut unequal = 0;
@@ -113,8 +114,12 @@ fn installed_art_retains_size_height_diversity_after_clearance_and_mesh_validati
             }
             let walls = mounted_art_walls(&scene);
             rooms_with_art[profile] += usize::from(!walls.is_empty());
+            // A matched set votes once. Measure across rooms at a visible
+            // precision so tiny floating-point jitter cannot hide a size spike.
+            let mut seen_heights = std::collections::BTreeSet::new();
             for wall in walls {
                 for o in &wall {
+                    seen_heights.insert((o.size.y * 100.).round() as i32);
                     assert!(scene.wall_attachment_clear(o));
                     let mesh = objects::build_object(o);
                     objects::audit::check(o, &mesh)
@@ -156,6 +161,9 @@ fn installed_art_retains_size_height_diversity_after_clearance_and_mesh_validati
                     "density": density, "stats": stats
                 }));
             }
+            for height in seen_heights {
+                *rooms_per_height_cm.entry(height).or_default() += 1;
+            }
         }
     }
     let output = std::path::Path::new("out/wall_art_review");
@@ -165,6 +173,7 @@ fn installed_art_retains_size_height_diversity_after_clearance_and_mesh_validati
         serde_json::to_vec_pretty(&serde_json::json!({
             "rooms": 128, "rooms_per_requested_layout": 64, "rooms_with_art": rooms_with_art,
             "checked_art_meshes": checked_meshes,
+            "rooms_per_height_cm": rooms_per_height_cm,
             "multi_picture_walls": multi_walls, "walls_with_center_span_above_20cm": staggered,
             "walls_with_area_ratio_above_1_5": unequal, "walls_with_stacks": stacked,
             "cpu_generation_and_validation_seconds": started.elapsed().as_secs_f64(),
@@ -187,6 +196,14 @@ fn installed_art_retains_size_height_diversity_after_clearance_and_mesh_validati
     assert!(
         rooms_with_art.iter().all(|&n| n >= 20),
         "{rooms_with_art:?}"
+    );
+    let (height, rooms) = rooms_per_height_cm
+        .iter()
+        .max_by_key(|pair| pair.1)
+        .unwrap();
+    assert!(
+        rooms * 4 < rooms_with_art.iter().sum::<usize>(),
+        "a {height} cm frame recurs in {rooms} different rooms"
     );
     assert!(
         multi_walls >= 30,
@@ -244,4 +261,57 @@ fn elevation(seed: u64, scene: &IndoorManifest, wall: &[&IndoorObject], index: u
     }
     svg.push_str("<path d=\"M16 175H320\" stroke=\"#b4b9bc\"/></g>");
     svg
+}
+
+#[test]
+fn constrained_runs_sample_continuous_sizes_and_both_sides() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(17, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+    let mut heights = std::collections::HashMap::new();
+    let mut count = 0;
+    let mut left = 0;
+    let mut right = 0;
+    let mut single = 0;
+    let mut stacked = 0;
+    for seed in 0..1024 {
+        scene.seed = seed;
+        let program = WallComposition::sample(&scene);
+        let mut rng = stream(seed, 19536);
+        for span in [0.89, 1.25, 2.8, 5.3, 12., 28.] {
+            for family in [0, 1, 2] {
+                let panels = program.panels(family, span, &mut rng);
+                for &(kind, _, s) in &panels {
+                    match kind {
+                        ObjectKind::WallArt => {
+                            assert!(s.x >= 0.17999 && s.y >= 0.14999);
+                            assert!((0.29999..3.6001).contains(&(s.x / s.y)), "{seed} {s}");
+                            *heights.entry(s.y.to_bits()).or_insert(0) += 1;
+                            count += 1;
+                        }
+                        ObjectKind::Whiteboard => assert!(s.y >= 0.23999),
+                        ObjectKind::Display => assert!(s.y >= 0.19999),
+                        _ => unreachable!(),
+                    }
+                }
+                if family == 2 && panels.len() > 1 {
+                    let (_, main, s) = panels[0];
+                    left += usize::from(main.x < 0.);
+                    right += usize::from(main.x > 0.);
+                    single += usize::from(panels.len() == 2);
+                    stacked += usize::from(panels.len() > 2);
+                    for &(_, side, w) in &panels[1..] {
+                        assert!((side.x - main.x) * main.x < 0.);
+                        let gap = (side.x - main.x).abs() - (s.x + w.x) * 0.5;
+                        assert!(gap > 0.025);
+                        assert!(gap <= program.spacing_m * 1.2 + (0.55 * w.x).min(0.30) + 1e-5);
+                    }
+                }
+            }
+        }
+    }
+    assert!(count > 10000 && heights.len() * 4 > count * 3);
+    assert!(heights.values().max().unwrap() * 100 < count);
+    assert!(left.min(right) * 10 > (left + right) * 4);
+    assert!(single > 300 && stacked > 600);
+    eprintln!("frames {count}, distinct heights {}, presentation left {left}, right {right}, single {single}, stacked {stacked}", heights.len());
 }

@@ -926,6 +926,48 @@ fn export_inner(
             }
             let pot = super::plants::PotProfile::sample(plant.seed);
             let (pot_radius, pot_height) = pot.dimensions(plant, &p);
+            if scene.generator_version >= super::plants::pots::FORMED {
+                let v = super::plants::pots::Vessel::fit(
+                    plant.seed,
+                    &pot,
+                    p.pot_taper,
+                    pot_radius,
+                    pot_height,
+                );
+                for (key, value) in [
+                    ("planter_section", format!("{:?}", v.body)),
+                    ("planter_edge", format!("{:?}", v.rim)),
+                ] {
+                    *report
+                        .categories
+                        .entry(key.into())
+                        .or_default()
+                        .entry(value)
+                        .or_default() += 1;
+                }
+                numeric.push("planter_contact_radius_m", f64::from(v.contact_radius_m))?;
+                numeric.push("planter_applied_flute_depth", f64::from(v.relief))?;
+                if let Some(tray) = v.tray {
+                    *report
+                        .categories
+                        .entry("planter_tray_outline".into())
+                        .or_default()
+                        .entry(
+                            if tray.independent_round {
+                                "IndependentRound"
+                            } else {
+                                "Matched"
+                            }
+                            .into(),
+                        )
+                        .or_default() += 1;
+                    numeric.push("planter_tray_radius_m", f64::from(tray.radius_m))?;
+                    numeric.push(
+                        "planter_tray_rise_m",
+                        f64::from(tray.height_m - tray.seat_m),
+                    )?;
+                }
+            }
             if scene.generator_version >= super::plants::soil::INTRODUCED {
                 let mix = super::plants::soil::stats(plant, &pot, pot_radius, pot_height);
                 *report

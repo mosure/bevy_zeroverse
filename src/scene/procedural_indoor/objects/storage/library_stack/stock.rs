@@ -140,6 +140,7 @@ impl Book {
             )
         };
         let wrap = a.parts.entry((substrate, label)).or_default();
+        wrap.reserve_first_quads(5);
         let [left, right] = jacket::SPINE;
         let shoulder_u = (right - left) * 0.13;
         let us = [0., left, left + shoulder_u, right - shoulder_u, right, 1.];
@@ -159,6 +160,7 @@ impl Book {
             }
         }
         let pages = a.part(Surface::Paper, "books");
+        pages.reserve_first_quads(5);
         pages.metric_quad(
             [bottom[5], bottom[0], top[0], top[5]],
             self.tf.rotation * Vec3::NEG_Z,

@@ -180,8 +180,8 @@ impl IndoorManifest {
         }
         let w = self.room_size.x;
         let d = self.room_size.z;
-        if self.program.is_some() {
-            self.furnish_perimeter_services();
+        let storage = if self.program.is_some() {
+            self.furnish_perimeter_services()
         } else {
             self.add(
                 ObjectKind::Cabinet,
@@ -257,8 +257,12 @@ impl IndoorManifest {
                     );
                 }
             }
-        }
+            None
+        };
         self.complete_underfilled_activity_groups();
+        if let Some(unit) = storage {
+            self.fit_perimeter_storage(unit);
+        }
     }
 
     pub(super) fn chair(&mut self, pos: Vec3, yaw: f32, rng: &mut ChaCha8Rng) {

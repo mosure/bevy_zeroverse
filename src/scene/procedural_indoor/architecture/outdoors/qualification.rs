@@ -158,6 +158,8 @@ fn pergola_planters_replay_the_same_versioned_geometry_as_indoor_plants() {
         207,
         plants::soil::INTRODUCED - 1,
         plants::soil::INTRODUCED,
+        plants::pots::FORMED - 1,
+        plants::pots::FORMED,
     ] {
         let mut outside = Assembly::default();
         let mut inside = Assembly::default();
@@ -195,6 +197,11 @@ fn pergola_planters_replay_the_same_versioned_geometry_as_indoor_plants() {
             assert_eq!(original.normals, actual.normals);
             assert_eq!(original.uvs, actual.uvs);
             assert_eq!(original.indices, actual.indices);
+            // The pre-landscape renderer stripped a pot and translated the
+            // remaining plant. Modern in-ground plants grow from grade.
+            if version >= plants::LANDSCAPE_VERSION {
+                continue;
+            }
             if let Some(g) = rooted.parts.get(key) {
                 assert_eq!(
                     (&g.positions, &g.normals, &g.uvs, &g.indices),

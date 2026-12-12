@@ -23,7 +23,7 @@ fn apparel_rails_keep_sized_garments_inside_their_bays_and_hooks_seated() {
         let mut stock_meshes = Vec::new();
         for collection in &rack.collections {
             let mut shape = Assembly::default();
-            collection.build(&mut shape);
+            collection.build(&mut shape, o.seed, PERSONAL_ITEMS_VERSION);
             stock_meshes.push(shape);
         }
         for hanger in &rack.hangers {
@@ -191,9 +191,13 @@ fn sleeve_dyes_reassign_existing_sewn_faces_including_lining_and_cuffs() {
             };
             assert_ne!(slot, line.cut.finish_slot);
             let mut solid = Assembly::default();
-            line.cut.build(&mut solid);
+            line.cut.build_dressed(
+                &mut solid,
+                None,
+                line.cut.tailoring(o.seed, PERSONAL_ITEMS_VERSION),
+            );
             let mut contrast = Assembly::default();
-            line.build(&mut contrast);
+            line.build(&mut contrast, o.seed, PERSONAL_ITEMS_VERSION);
             assert_eq!(triangles(&solid), triangles(&contrast));
             let sleeves = &contrast.parts[&(line.cut.surface, format!("clothes#finish{slot}"))];
             assert!(sleeves

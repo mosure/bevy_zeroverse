@@ -75,7 +75,8 @@ impl GardenField {
     pub(crate) fn tiles(&self, scene: &IndoorManifest, mut emit: impl FnMut([Vec2; 4], bool)) {
         self.cells(scene, |rect, is_field| {
             if is_field {
-                self.outline.partition(rect, &mut emit);
+                self.outline
+                    .partition(rect, scene.generator_version >= 467, &mut emit);
             } else {
                 emit(outline::corners(rect), false);
             }

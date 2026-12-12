@@ -1,12 +1,18 @@
 use super::*;
 
-pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let stock = Stock::sample(o.kind, o.seed);
     let case = Housing::for_object(o);
     let s = o.size;
     let d = s.x.min(s.z);
     let shell = a.part(case.surface, &case.case_label(o));
     let mount = mount_radius(s);
+    let mut bezel = Geometry::default();
+    let mut glass = Geometry::default();
+    if version >= FORMED_HOUSINGS && o.kind == ObjectKind::WirelessAccessPoint {
+        Cover::sample(o, stock).build(shell, &mut bezel, &mut glass, stock, s);
+        return finish(a, o, bezel, glass);
+    }
     // The upper straight sleeve seats against plaster or the face of a lay-in tile.
     shell.lathe(
         &[
@@ -18,8 +24,6 @@ pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject) {
         16,
         Transform::IDENTITY,
     );
-    let mut bezel = Geometry::default();
-    let mut glass = Geometry::default();
     match stock.form {
         Form::Disc | Form::Square | Form::Oblong => {
             access_point(shell, &mut bezel, &mut glass, stock, s)
@@ -110,6 +114,10 @@ pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject) {
             lens(&mut bezel, &mut glass, center + axis * tip, axis, r * 0.70);
         }
     }
+    finish(a, o, bezel, glass);
+}
+
+fn finish(a: &mut Assembly, o: &IndoorObject, bezel: Geometry, glass: Geometry) {
     let class = o.kind.class_name();
     if !bezel.indices.is_empty() {
         a.part(

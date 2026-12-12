@@ -134,7 +134,12 @@ impl Outline {
         }
     }
 
-    pub(super) fn partition(&self, cell: Rect, mut emit: impl FnMut([Vec2; 4], bool)) {
+    pub(super) fn partition(
+        &self,
+        cell: Rect,
+        exact_joints: bool,
+        mut emit: impl FnMut([Vec2; 4], bool),
+    ) {
         if self.kind == OutlineKind::Formal {
             emit(corners(cell), true);
             return;
@@ -153,11 +158,16 @@ impl Outline {
             // of this cell is still linear. At most four crossings are possible.
             let mut breaks = [from, to, to, to, to, to];
             let mut n = 2;
-            for k in 0..2 {
-                for side in [lo.x, hi.x] {
+            // Keep the known parcel coordinate at each intersection. Inverting
+            // the line and interpolating it again can miss the parcel edge by
+            // several ULPs, turning a triangle into a nearly collapsed quad.
+            let mut crossings = [[None; 2]; 2];
+            for (k, border) in crossings.iter_mut().enumerate() {
+                for (i, side) in [lo.x, hi.x].into_iter().enumerate() {
                     if side > a.sides[k].min(b.sides[k]) && side < a.sides[k].max(b.sides[k]) {
                         let t = (side - a.sides[k]) / (b.sides[k] - a.sides[k]);
                         let cross = a.along + t * (b.along - a.along);
+                        border[i] = Some(cross);
                         if from < cross && cross < to {
                             breaks[n] = cross;
                             n += 1;
@@ -172,15 +182,24 @@ impl Outline {
                 } else {
                     a.sides.lerp(b.sides, (v - a.along) / (b.along - a.along))
                 };
-                let sides = sides.clamp(Vec2::splat(lo.x), Vec2::splat(hi.x));
+                let mut sides = sides.clamp(Vec2::splat(lo.x), Vec2::splat(hi.x));
+                if exact_joints {
+                    for (k, [left, right]) in crossings.iter().copied().enumerate() {
+                        if left == Some(v) {
+                            sides[k] = lo.x;
+                        } else if right == Some(v) {
+                            sides[k] = hi.x;
+                        }
+                    }
+                }
                 [lo.x, sides.x, sides.y, hi.x]
             };
+            let mut near = spans(from);
             for ends in breaks[..n].windows(2) {
                 let [v, w] = [ends[0], ends[1]];
                 if v == w {
                     continue;
                 }
-                let near = spans(v);
                 let far = spans(w);
                 for i in 0..3 {
                     if near[i] == near[i + 1] && far[i] == far[i + 1] {
@@ -198,6 +217,7 @@ impl Outline {
                     }
                     emit(p, i == 1);
                 }
+                near = far;
             }
         }
     }

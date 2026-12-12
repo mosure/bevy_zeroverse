@@ -3,12 +3,23 @@
 use super::*;
 use crate::scene::procedural_indoor::geometry::Geometry;
 
-pub(super) fn append(g: &mut Geometry, grain: Grain, medium: Medium, level: f32) {
-    let sides = match medium {
+fn sides(medium: Medium) -> u32 {
+    match medium {
         Medium::BarkChips => 5,
         Medium::ExpandedClay | Medium::MineralGravel => 8,
         _ => 6,
-    };
+    }
+}
+
+/// Two section rings plus one peak, with three triangles per side. A soil
+/// finish can share its bed with the grains, so reserve *additional* stock.
+pub(super) fn reserve(g: &mut Geometry, medium: Medium, count: usize) {
+    let n = sides(medium) as usize;
+    g.reserve_mesh((2 * n + 1) * count, 9 * n * count);
+}
+
+pub(super) fn append(g: &mut Geometry, grain: Grain, medium: Medium, level: f32) {
+    let sides = sides(medium);
     // Draw small shape perturbations without instantiating another RNG per grain.
     let mut state = grain.shape_seed;
     let mut unit = || {

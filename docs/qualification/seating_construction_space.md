@@ -86,6 +86,25 @@ timings exclude uploads, rendering, readback and concurrent training. Native
 and browser GPU appearance and end-to-end throughput require separate runtime
 qualification.
 
+## Installed frames and seated people in generator 464
+
+A furniture collection can select different casters, runners and leg
+positions along with its finish. Pick the collection before admitting
+occupants and settling chairs. The same underframe then governs both the
+shoe clearance test and the final mesh.
+
+Coworking seed 100016, density 0.65 and human density 0.15, exposed this
+ordering error. The initial frame admitted a 6.45 cm ankle setback that
+failed clearance on the installed chair. The repaired layout keeps all
+195 objects, 13 people and three cameras. The test
+`occupied_workstations_fit_the_final_shared_chair_frame` checks the final
+occupied layout and built geometry.
+
+In four consecutive requests per profile (seeds 100000–100131), the
+ordering change affected only 100016. The other 131 serialized scene
+manifests had matching hashes, including their cameras. All 132 passed
+layout validation with the original clearance limits.
+
 ## Local sample results
 
 The 1,056-mesh sweep passed attribute, bounds, winding, semantic and replay

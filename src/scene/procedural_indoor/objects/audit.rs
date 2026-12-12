@@ -317,15 +317,15 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
     use ObjectKind::*;
     match o.kind {
         Phone => return serde_json::json!(super::super::clutter::tabletop::phone::parameters(o)),
-        WallSconce => return serde_json::json!(equipment::sconce::parameters(o)),
+        WallSconce => return equipment::sconce::metadata(o),
         Notepad => return serde_json::json!(super::super::clutter::tabletop::pad::parameters(o)),
         Pencil => {
             return serde_json::json!(super::super::clutter::tabletop::writing::parameters(o));
         }
         Microphone => return serde_json::json!(super::super::clutter::microphone::parameters(o)),
         Speaker => return serde_json::json!(accessories::speaker::parameters(o)),
-        Headphones => return serde_json::json!(accessories::headphones::parameters(o)),
-        Stapler => return serde_json::json!(accessories::stationery::stapler_parameters(o)),
+        Headphones => return accessories::headphones::metadata(o),
+        Stapler => return accessories::stationery::stapler_metadata(o),
         TapeDispenser => return serde_json::json!(accessories::stationery::tape_parameters(o)),
         Ottoman => return serde_json::json!(services::ottoman::parameters(o)),
         Bench => {
@@ -393,7 +393,18 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         CoatRack => {
             let rack = utilities::racks::parameters(o);
             let mut report = serde_json::json!(&rack);
-            report["garments"] = serde_json::json!(utilities::racks::dressing::garments(o, &rack));
+            let garments = utilities::racks::dressing::garments(o, &rack);
+            report["garments"] = serde_json::json!(&garments);
+            for (i, item) in garments.iter().enumerate() {
+                report["garments"][i]["tailoring"] = serde_json::json!(
+                    item.tailoring(o.seed, super::super::layout::GENERATOR_VERSION)
+                );
+            }
+            report["headwear"] = serde_json::json!(utilities::racks::headwear::Hat::sample(
+                o,
+                &rack,
+                super::super::layout::GENERATOR_VERSION
+            ));
             return report;
         }
         TrashCan => return serde_json::json!(containers::bin_parameters(o)),
@@ -526,7 +537,13 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         GroceryDisplay | ApparelDisplay | CheckoutCounter => {
             let mut spec = serde_json::json!(public::retail::parameters(o));
             if let Some(rail) = public::apparel_rail(o, super::super::layout::GENERATOR_VERSION) {
-                spec["Rail"]["construction"] = serde_json::json!(rail);
+                spec["Rail"]["construction"] = serde_json::json!(&rail);
+                for (i, line) in rail.collections.iter().enumerate() {
+                    spec["Rail"]["construction"]["collections"][i]["tailoring"] =
+                        serde_json::json!(line
+                            .cut
+                            .tailoring(o.seed, super::super::layout::GENERATOR_VERSION));
+                }
             }
             if let Some(table) = public::folded_apparel(o, super::super::layout::GENERATOR_VERSION)
             {
@@ -550,7 +567,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         ExerciseMatRack => return serde_json::json!(public::mats::MatRack::for_object(o)),
         YogaBlock => return serde_json::json!(public::mats::props::Block::for_object(o)),
         YogaBolster => return serde_json::json!(public::mats::props::Bolster::for_object(o)),
-        WeightBench => return serde_json::json!(public::fitness::parameters(o)),
+        WeightBench => return public::fitness::bench_metadata(o),
         DumbbellRack => return serde_json::json!(public::dumbbells::FreeWeightRack::for_object(o)),
         BaseboardHeater => {
             let stock = services::heater::Installation::for_object(o);
@@ -630,12 +647,20 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             let p = storage::parameters(o);
             let mut data = serde_json::json!(p);
             let bank = storage::hinged::Bank::new(o, &p);
+            if p.front == 3 {
+                data["contents"] = storage::cabinet_inventory(o, &p);
+            }
             data["hinged_leaves"] = serde_json::json!((0..p.bays.len())
                 .filter_map(|i| bank.as_ref()?.leaf(o, &p, i))
                 .collect::<Vec<_>>());
             data
         }
-        Bookcase => serde_json::json!(storage::bookcase::parameters(o)),
+        Bookcase => {
+            let case = storage::bookcase::parameters(o);
+            let mut data = serde_json::json!(&case);
+            data["contents"] = storage::inventory(o, &case);
+            data
+        }
         WashingMachine | TumbleDryer => serde_json::json!(public::laundry::Machine::for_object(o)),
         MusicStand => serde_json::json!(public::music::Stand::sample(o)),
         StagePiano => serde_json::json!(public::music::Keyboard::sample(o)),
@@ -676,6 +701,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             let pot = super::super::plants::PotProfile::sample(o.seed);
             let (r, h) = pot.dimensions(o, &growth);
             let mut data = serde_json::json!({"growth":growth,
+                "vessel":super::super::plants::pots::Vessel::fit(o.seed,&pot,growth.pot_taper,r,h),
                 "pot":pot,
                 "pot_radius_height_m":(r,h),
                 "potting_medium":super::super::plants::soil::stats(o,&pot,r,h),
@@ -767,6 +793,9 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             let p = bags::parameters(o);
             let mut data = serde_json::json!(&p);
             data["open_tote"] = serde_json::json!(bags::ToteCut::sample(o, &p));
+            if data["open_tote"].is_null() {
+                data["construction"] = serde_json::json!(bags::Cut::sample(o, &p));
+            }
             data
         }
         Whiteboard => serde_json::json!(presentation::parameters(o)),
@@ -809,11 +838,21 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         }
         ConferenceCamera => return serde_json::json!(equipment::conferencing::Head::fit(o)),
         TableMicrophoneArray | CeilingMicrophoneArray => {
-            return serde_json::json!(equipment::conferencing::Array::fit(o))
+            let array = equipment::conferencing::Array::fit(o);
+            let mut meta = serde_json::json!(array);
+            meta["construction"] =
+                serde_json::json!(equipment::conferencing::Construction::sample(o, array));
+            return meta;
         }
         VideoBar => return serde_json::json!(equipment::video_bar::Program::fit(o)),
         SecurityCamera | WirelessAccessPoint => {
-            return serde_json::json!(equipment::ceiling_device::Stock::sample(o.kind, o.seed))
+            let stock = equipment::ceiling_device::Stock::sample(o.kind, o.seed);
+            let mut meta = serde_json::json!(stock);
+            if o.kind == WirelessAccessPoint {
+                meta["cover"] =
+                    serde_json::json!(equipment::ceiling_device::Cover::sample(o, stock));
+            }
+            return meta;
         }
         PowerStrip => return serde_json::json!(equipment::power_strip::parameters(o)),
         Speaker | Headphones | Stapler | TapeDispenser | DeskFan => {
@@ -1042,6 +1081,7 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         Printer => &["construction", "roundness", "split", "lid_fraction"],
         Bag => &[
             "open_tote",
+            "construction",
             "style",
             "body_height",
             "taper",
@@ -1057,7 +1097,14 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             "seam",
             "finish",
         ],
-        CoatRack => &["rail", "hooks", "hanger_x", "foot_span", "garments"],
+        CoatRack => &[
+            "rail",
+            "hooks",
+            "hanger_x",
+            "foot_span",
+            "garments",
+            "headwear",
+        ],
         CoffeeMaker => &["style", "belly", "neck", "taper"],
         Kettle => &["style", "belly", "taper"],
         Bowl => &["style", "taper", "belly", "flutes"],

@@ -10,7 +10,11 @@ fn equipment_stock_has_bounded_geometry_one_label_and_bearing_contact() {
             let o = audit::fixture(kind, seed);
             let stock = Stock::sample(kind, seed);
             let mut a = Assembly::default();
-            build(&mut a, &o);
+            build(
+                &mut a,
+                &o,
+                crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+            );
             audit::check(&o, &a).unwrap();
             forms.insert(stock.form as u32);
             let (_, hi) = o.bounds();

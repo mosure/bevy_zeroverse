@@ -1,4 +1,6 @@
 use super::*;
+mod construction;
+pub(crate) use construction::Construction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,8 +81,11 @@ impl Array {
     }
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = Array::fit(o);
+    if version >= FORMED_HOUSINGS {
+        return Construction::sample(o, p).build(a, o, p);
+    }
     let s = o.size;
     let ceiling = o.kind == ObjectKind::CeilingMicrophoneArray;
     let case = Housing::for_object(o);
