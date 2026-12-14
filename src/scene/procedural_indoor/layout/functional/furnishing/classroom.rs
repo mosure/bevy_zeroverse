@@ -177,7 +177,7 @@ impl IndoorManifest {
                 continue;
             }
             let bay = Bay {
-                min: Vec2::new(left + 0.04, lo.y + 2.65),
+                min: Vec2::new(left + 0.04, lo.y + CLASSROOM_FRONT_M),
                 max: Vec2::new(right - 0.04, hi.y - 0.04),
             };
             let span = bay.max - bay.min;

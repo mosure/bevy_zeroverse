@@ -3,8 +3,9 @@ use bevy::{prelude::Reflect, render::view::Tonemapping};
 use bevy_args::ValueEnum;
 use serde::{Deserialize, Serialize};
 
-/// RGB camera tone curve. Auto uses Tony McMapface for SDR, with highlight
-/// grading in high-contrast indoor daylight, and exposed linear light for HDR.
+/// RGB camera tone curve. Auto uses Tony McMapface for SDR with daylight
+/// highlight grading. Automatic indoor display output adapts to the room's
+/// illuminants. HDR dataset capture retains exposed linear light.
 #[derive(
     Debug, Default, Clone, Copy, PartialEq, Eq, Reflect, ValueEnum, Serialize, Deserialize,
 )]

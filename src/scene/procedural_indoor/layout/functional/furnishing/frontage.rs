@@ -2,12 +2,13 @@
 use super::*;
 
 pub(super) const APPAREL_BROWSING_DEPTH: f32 = 0.88;
+pub(super) const GROCERY_BROWSING_DEPTH: f32 = 0.96;
 
 pub(super) fn access_depth(kind: ObjectKind) -> Option<f32> {
     match kind {
         ObjectKind::WashingMachine | ObjectKind::TumbleDryer => Some(1.05),
         ObjectKind::LaundryFoldingTable => Some(0.76),
-        ObjectKind::GroceryDisplay => Some(0.96),
+        ObjectKind::GroceryDisplay => Some(GROCERY_BROWSING_DEPTH),
         ObjectKind::ApparelDisplay => Some(APPAREL_BROWSING_DEPTH),
         ObjectKind::CheckoutCounter => Some(1.04),
         ObjectKind::FittingRoom => Some(super::fitting::APPROACH_DEPTH),
@@ -16,7 +17,7 @@ pub(super) fn access_depth(kind: ObjectKind) -> Option<f32> {
 }
 
 impl IndoorManifest {
-    pub(super) fn clear_front(
+    pub(super) fn front_supported(
         &self,
         p: &ProgramAssembly,
         route: &Reservation,
@@ -32,12 +33,22 @@ impl IndoorManifest {
             && self.floor_support_clear(lower, upper)
             && self.minimum_ceiling_height(min, max) >= upper.y
             && !structure.iter().copied().any(blocks)
+    }
+
+    pub(super) fn clear_front(
+        &self,
+        p: &ProgramAssembly,
+        route: &Reservation,
+        floor: f32,
+        structure: &[(Vec3, Vec3)],
+    ) -> bool {
+        self.front_supported(p, route, floor, structure)
             && !self
                 .objects
                 .iter()
                 .filter(|o| o.solid && !o.neighbor)
                 .map(crate::scene::procedural_indoor::layout::programs::access::bounds)
-                .any(blocks)
+                .any(|(l, h)| h.y > floor && l.y < floor + 1.9 && route.overlaps(l, h))
     }
 
     pub(super) fn front_access(

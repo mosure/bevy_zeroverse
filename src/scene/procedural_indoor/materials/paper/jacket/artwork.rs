@@ -7,7 +7,7 @@ fn tint(a: Ink, b: Ink, amount: f32) -> Ink {
     std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * amount).round() as u8)
 }
 
-pub(super) fn print(seed: u64, notebook: bool) -> (Vec<u8>, Ink) {
+pub(super) fn print(seed: u64, notebook: bool, version: u32) -> (Vec<u8>, Ink) {
     let mut r = stream(seed, u64::from_le_bytes(*b"BookInks"));
     let pigments = [
         [37, 80, 87],
@@ -159,11 +159,17 @@ pub(super) fn print(seed: u64, notebook: bool) -> (Vec<u8>, Ink) {
         false,
         type_ink,
     );
-    let title = format!("{first} {second_word}");
+    // Keep the publisher, covers and back matter on the original streams.
     let size = typography.random_range(7.5..13.);
-    let spine = lettering::Type::fit(&[&title], 168., size, tracking + 0.7, 1);
     let pen = Vec2::new(128. + size * 0.5, r.random_range(11..52) as f32);
-    spine.draw(&mut c, &title, pen, true, type_ink);
+    let fitted = !notebook && version >= BINDING_VERSION;
+    if fitted {
+        spine::Design::sample(seed).draw(&mut c, [first, second_word], [ground, type_ink, accent]);
+    } else {
+        let title = format!("{first} {second_word}");
+        let spine = lettering::Type::fit(&[&title], 168., size, tracking + 0.7, 1);
+        spine.draw(&mut c, &title, pen, true, type_ink);
+    }
     let imprints = [
         "ARCHIVE PRESS",
         "SOUTH STUDIO",
@@ -180,13 +186,16 @@ pub(super) fn print(seed: u64, notebook: bool) -> (Vec<u8>, Ink) {
         false,
         type_ink,
     );
-    c.rect(
-        BACK_END + 4,
-        228,
-        FRONT_START - BACK_END - 8,
-        r.random_range(3..11),
-        accent,
-    );
+    let stripe = r.random_range(3..11);
+    if !fitted {
+        c.rect(
+            BACK_END + 4,
+            228,
+            FRONT_START - BACK_END - 8,
+            stripe,
+            accent,
+        );
+    }
     let left = r.random_range(9..27);
     let start = r.random_range(33..95);
     if notebook {

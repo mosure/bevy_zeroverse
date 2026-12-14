@@ -41,7 +41,7 @@ fn elevator_motion_replay_exposes_the_car_and_tracks_each_door_in_two_views() {
     let (mut app, scene) = load(BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
         indoor_layout: IndoorLayout::ElevatorLanding,
-        indoor_seed: Some(95503),
+        indoor_seed: Some(95502),
         indoor_density: 0.65,
         indoor_human_density: 0.,
         initialize_scene: false,
@@ -96,8 +96,8 @@ fn elevator_motion_replay_exposes_the_car_and_tracks_each_door_in_two_views() {
         .map(|offset| (target + tf.rotation * offset * car.size.x * 1.15, target));
     aim(&mut app, &shots, 50.);
     let c = record.operation_cycle.unwrap();
-    // The landing also contains a revolving entrance. The elevator returns at
-    // progress 1, but the entire room only returns to the initial state at 0.
+    // The lift completes its cycle at 1. Other mechanisms can have a
+    // different phase, so rewind the entire room to 0 for exact comparisons.
     let times = [
         0.,
         0.5 * (c.starts_at + c.reaches_stop_at),
@@ -205,5 +205,68 @@ fn elevator_motion_replay_exposes_the_car_and_tracks_each_door_in_two_views() {
         }
         eprintln!("camera {camera}: {moving} moving leaf pixels, {shared} co-visible, {dwell} dwell, worst calibrated flow error {worst} px");
         assert!(moving > 100 && shared > 50 && worst < 0.04);
+    }
+}
+
+#[test]
+#[ignore = "native lift landing RGB, semantic and depth readback"]
+fn lift_bank_replay_matches_the_fitted_offset_opening_from_each_side() {
+    use crate::render::depth::DepthFormat;
+    let _session = SAMPLER.lock().unwrap();
+    let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
+    let (mut app, scene) = load(BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_layout: IndoorLayout::ElevatorLanding,
+        indoor_seed: Some(472006),
+        indoor_density: 0.7,
+        indoor_human_density: 0.,
+        initialize_scene: false,
+        headless: true,
+        editor: false,
+        gizmos: false,
+        keybinds: false,
+        image_copiers: true,
+        num_cameras: 3,
+        width: 640.,
+        height: 360.,
+        ssaa_factor: 1,
+        indoor_camera: Some(
+            r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
+                .into(),
+        ),
+        indoor_appearance: Some(r#"{"sensor":{"probability":0}}"#.into()),
+        playback_steps: 1,
+        render_modes: modes.clone(),
+        z_depth: true,
+        depth_format: DepthFormat::Linear,
+        rotation_augmentation: false,
+        ..default()
+    });
+    let car = &scene.objects[1];
+    assert_eq!(car.kind, ObjectKind::Elevator);
+    let opening = objects::public::elevator::parameters(car);
+    assert!(!opening.centered);
+    let tf = car.transform();
+    let target = tf.transform_point(Vec3::new(
+        (opening.portal_left + opening.portal_right) * 0.42 * car.size.x,
+        1.25,
+        car.size.z * 0.48,
+    ));
+    let shots = [
+        Vec3::new(-0.45, 0.32, 4.15),
+        Vec3::new(-0.80, 0.09, 2.07),
+        Vec3::new(0.83, 0.18, 2.15),
+    ]
+    .map(|v| (target + tf.rotation * v, target));
+    aim(&mut app, &shots, 53.);
+    let sample = capture(&mut app, vec![], modes);
+    assert_eq!(sample.views.len(), shots.len());
+    save_color_gallery(&sample, shots.len(), &[0], "ZV_BANK_PNG");
+    for (i, view) in sample.views.iter().enumerate() {
+        let hits = object_depth_errors(&scene, car, view, &SemanticLabel::Door);
+        assert!(hits.len() > 60, "view {i}: {} door hits", hits.len());
+        let p99 = hits[hits.len() * 99 / 100];
+        eprintln!("view {i}: {} door hits, p99 {p99} m", hits.len());
+        assert!(p99 < 0.001);
     }
 }

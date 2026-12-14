@@ -94,6 +94,7 @@ impl MaterialSelection {
                 || cork::supports(surface, slot)
                 || potting::supports(surface, slot)
                 || sprinkler::supports(surface, slot)
+                || structural_steel::supports(surface, slot)
                 || appliance_panel::supports(surface, slot)
                 || point_of_sale::supports(surface, slot)
                 || printer_lcd::supports(surface, slot)
@@ -249,6 +250,18 @@ impl IndoorMaterials {
         selection: Option<&MaterialSelection>,
         gpu: bool,
     ) -> Self {
+        Self::build_fitted(scene, quality, images, materials, selection, None, gpu)
+    }
+
+    fn build_fitted(
+        scene: &IndoorManifest,
+        quality: super::super::IndoorQuality,
+        images: &mut impl super::super::preparation::AssetStore<Image>,
+        materials: &mut impl super::super::preparation::AssetStore<StandardMaterial>,
+        selection: Option<&MaterialSelection>,
+        clipper_lines: Option<&super::super::humans::hair::ClipperLines>,
+        gpu: bool,
+    ) -> Self {
         let definitions = definitions(scene);
         // Generate immutable maps on a bounded pool; asset insertion remains ordered.
         // Wasm uses the identical serial function and produces the same pixels.
@@ -279,6 +292,7 @@ impl IndoorMaterials {
             definitions,
             prepared,
             selection,
+            clipper_lines,
             gpu,
             false,
         ))
@@ -290,7 +304,7 @@ impl IndoorMaterials {
         images: &mut impl super::super::preparation::AssetStore<Image>,
         materials: &mut impl super::super::preparation::AssetStore<StandardMaterial>,
     ) -> Self {
-        Self::build_async_with_selection(scene, quality, images, materials, None, false).await
+        Self::build_async_with_selection(scene, quality, images, materials, None, None, false).await
     }
 
     pub(crate) async fn build_async_with_selection(
@@ -299,11 +313,20 @@ impl IndoorMaterials {
         images: &mut impl super::super::preparation::AssetStore<Image>,
         materials: &mut impl super::super::preparation::AssetStore<StandardMaterial>,
         selection: Option<&MaterialSelection>,
+        clipper_lines: Option<&super::super::humans::hair::ClipperLines>,
         gpu: bool,
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            Self::build_with_selection(scene, quality, images, materials, selection, gpu)
+            Self::build_fitted(
+                scene,
+                quality,
+                images,
+                materials,
+                selection,
+                clipper_lines,
+                gpu,
+            )
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -348,6 +371,7 @@ impl IndoorMaterials {
                 definitions,
                 maps,
                 selection,
+                clipper_lines,
                 gpu,
                 true,
             )
@@ -364,6 +388,7 @@ impl IndoorMaterials {
         definitions: [Definition; 36],
         prepared: Vec<Option<gpu::Maps>>,
         selection: Option<&MaterialSelection>,
+        clipper_lines: Option<&super::super::humans::hair::ClipperLines>,
         gpu: bool,
         cooperative: bool,
     ) -> Self {
@@ -597,6 +622,7 @@ impl IndoorMaterials {
         ));
         variants.extend(signals::build(scene, materials, selection));
         sprinkler::install(scene, materials, selection, &mut variants);
+        structural_steel::install(scene, materials, selection, &mut variants);
         sport::install(scene, materials, selection, &mut variants);
         art::studies::install(
             scene,
@@ -664,6 +690,11 @@ impl IndoorMaterials {
                 scene.material_seed(),
                 cloth_template,
                 needs_straight,
+                if scene.humans.iter().all(|h| h.portrait().is_some()) {
+                    human::SkinDetail::Portrait
+                } else {
+                    human::SkinDetail::Legacy
+                },
                 images,
                 materials,
             )
@@ -732,7 +763,7 @@ impl IndoorMaterials {
             environment,
             cloth,
             skin,
-            portraits: human::PortraitMaps::install(scene, images),
+            portraits: human::PortraitMaps::install(scene, images, clipper_lines),
             hair,
             coiled_hair,
             curl_groups,
@@ -830,6 +861,7 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
         || exterior::ground::supports(surface, slot)
         || signals::supports(surface, slot)
         || sprinkler::supports(surface, slot)
+        || structural_steel::supports(surface, slot)
         || sport::supports(surface, slot)
         || art::studies::supports(surface, slot)
         || canvas_stock::supports(surface, slot)

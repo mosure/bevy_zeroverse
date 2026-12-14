@@ -89,7 +89,7 @@ fn mounted_lights_and_hoods_vary_without_losing_their_hosts() {
 #[test]
 fn public_suites_realize_diverse_complete_adjacencies() {
     let mut pairs = std::collections::BTreeSet::new();
-    let (mut open, mut enclosed, mut off_center) = (0, 0, 0);
+    let (mut open, mut enclosed, mut twin, mut off_center) = (0, 0, 0, 0);
     for seed in 0..64 {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::PublicSuite, 0.65, 0, 0.)
@@ -114,16 +114,30 @@ fn public_suites_realize_diverse_complete_adjacencies() {
             );
             open += 1;
         } else {
-            assert_eq!(topology.portals.len(), 1);
-            let portal = &topology.portals[0];
-            assert_eq!(portal.regions, [0, 1]);
-            if programs
+            let plan = scene.program.as_ref().unwrap();
+            let classroom = programs
                 .iter()
-                .any(|p| p.activity == IndoorLayout::Classroom)
-            {
-                assert!(portal.door.is_some(), "missing classroom door at {seed}");
+                .any(|p| p.activity == IndoorLayout::Classroom);
+            assert_eq!(topology.portals.len(), plan.partitions.len());
+            if plan.two_door_divider() {
+                let [a, b] = topology.portals.as_slice() else {
+                    panic!("missing second portal at {seed}")
+                };
+                assert!(a.center.distance(b.center) >= (a.width_m + b.width_m) * 0.5 + 0.1);
+                twin += 1;
+            } else {
+                assert_eq!(topology.portals.len(), 1, "suite {seed}");
             }
-            assert!(portal.headroom_m > 1.8 && portal.width_m >= 0.9);
+            for (i, portal) in topology.portals.iter().enumerate() {
+                let wall = &plan.partitions[i];
+                assert_eq!(portal.partition, i);
+                assert_eq!(portal.center, wall.position(wall.door_center, 0.));
+                assert_eq!(portal.regions, [0, 1]);
+                if classroom {
+                    assert!(portal.door.is_some(), "missing classroom door at {seed}");
+                }
+                assert!(portal.headroom_m > 1.8 && portal.width_m >= 0.9);
+            }
             enclosed += 1;
         }
         let zones = &scene.program.as_ref().unwrap().zones;
@@ -144,8 +158,8 @@ fn public_suites_realize_diverse_complete_adjacencies() {
         off_center += usize::from(!(0.44..=0.56).contains(&share));
     }
     assert!(
-        open >= 12 && enclosed >= 12 && off_center >= 12,
-        "open {open} enclosed {enclosed} off-center {off_center}"
+        open >= 12 && enclosed >= 12 && twin > 0 && off_center >= 12,
+        "open {open} enclosed {enclosed} twin {twin} off-center {off_center}"
     );
     assert!(
         pairs.len() >= 20,

@@ -1,5 +1,7 @@
 //! Native lossless furnished-room portrait through the ordinary capture pipeline.
 use super::*;
+mod audience;
+mod collars;
 mod orbits;
 mod raster;
 mod scalp;
@@ -137,11 +139,48 @@ fn clipper_tapers_match_the_captured_head_from_the_side_and_rear() {
     capture_coworkers(CoworkerPortrait::Clipper);
 }
 
+#[test]
+#[ignore = "native calibrated portraits of a short cut with silver temples"]
+fn silver_tapers_render_on_a_naturally_sampled_wearer() {
+    // The naturally silver head and its comparison subject can be on
+    // opposite sides of a partition. Give each angle a reproducible key.
+    capture_matching_coworkers(CoworkerPortrait::Clipper, true, |people| {
+        people.iter().any(|p| {
+            p.worn_clipper().is_some()
+                && p.appearance.as_ref().is_some_and(|a| {
+                    (0.30..0.93).contains(&a.hair_grey)
+                        && a.silver_hair.is_some_and(|s| s.temples > 0.38)
+                })
+        })
+    });
+}
+
+#[test]
+#[ignore = "native frontal and oblique lower-face captures with a fitted groom"]
+fn trimmed_cheeks_and_lip_edges_match_captured_people() {
+    capture_matching_coworkers(CoworkerPortrait::Jaw, true, |_| true);
+}
+
+#[test]
+#[ignore = "native skin relief under oblique light with registered depth"]
+fn fine_facial_folds_follow_the_wearer_from_two_views() {
+    capture_matching_coworkers(CoworkerPortrait::Relief, true, |_| true);
+}
+
+#[test]
+#[ignore = "native calibrated views of two naturally parted crowns"]
+fn combed_parts_render_from_above_and_in_profile() {
+    capture_matching_coworkers(CoworkerPortrait::PartLine, true, |_| true);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CoworkerPortrait {
+    PartLine,
+    Relief,
     Face,
     Orbits,
     Profile,
+    Jaw,
     Nasal,
     Wardrobe,
     Panels,
@@ -176,6 +215,21 @@ fn hair_subjects(kind: CoworkerPortrait, people: &[IndoorHuman]) -> Option<[&Ind
     use crate::scene::procedural_indoor::humans::hair::HairStyle;
     let find = |style: HairStyle| people.iter().find(|h| h.hairstyle == style as u8);
     match kind {
+        CoworkerPortrait::PartLine => {
+            let combed = |style: HairStyle| {
+                people.iter().find(|h| {
+                    h.hairstyle == style as u8
+                        && h.appearance.as_ref().is_some_and(|a| {
+                            let p = &a.hair_program;
+                            p.scalp_cut.is_some_and(|c| c.part_width(style) > 0.001)
+                                && p.part_curve.abs() > 0.35
+                        })
+                })
+            };
+            let swept = combed(HairStyle::Swept)?;
+            let side = combed(HairStyle::SidePart)?;
+            Some([swept, side, swept, side])
+        }
         CoworkerPortrait::Fringe => {
             let find_lay = |parted| {
                 people.iter().find(|h| {
@@ -264,7 +318,45 @@ fn panel_subjects(people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
     Some([a, b, c, d])
 }
 
+fn selected_subjects(kind: CoworkerPortrait, people: &[IndoorHuman]) -> Option<[&IndoorHuman; 4]> {
+    match kind {
+        CoworkerPortrait::Relief => {
+            use crate::scene::procedural_indoor::humans::complexion::lines::Lines;
+            let mut fits = people.iter().filter(|p| Lines::exemplar(p));
+            let a = fits.next()?;
+            let b = fits.next()?;
+            Some([a, a, b, b])
+        }
+        CoworkerPortrait::Jaw => {
+            let with = |style| {
+                people.iter().find(|p| {
+                    p.appearance
+                        .as_ref()
+                        .and_then(|a| a.face.groom)
+                        .is_some_and(|g| g.style == style)
+                })
+            };
+            let boxed = with(FacialHairStyle::Boxed)?;
+            let short = with(FacialHairStyle::Stubble)?;
+            Some([boxed, boxed, short, short])
+        }
+        CoworkerPortrait::Panels => panel_subjects(people),
+        CoworkerPortrait::Collars => collar_subjects(people),
+        _ => hair_subjects(kind, people),
+    }
+}
+
 fn capture_coworkers(kind: CoworkerPortrait) {
+    capture_matching_coworkers(kind, false, |_| true);
+}
+
+fn capture_matching_coworkers(
+    kind: CoworkerPortrait,
+    fill_each_view: bool,
+    eligible: impl Fn([&IndoorHuman; 4]) -> bool,
+) {
+    let detail =
+        kind == CoworkerPortrait::Collars && std::env::var_os("ZEROVERSE_COLLAR_DETAIL").is_some();
     let wardrobe = matches!(
         kind,
         CoworkerPortrait::Wardrobe | CoworkerPortrait::Panels | CoworkerPortrait::Collars
@@ -279,6 +371,7 @@ fn capture_coworkers(kind: CoworkerPortrait) {
             kind,
             CoworkerPortrait::Gathered
                 | CoworkerPortrait::Fringe
+                | CoworkerPortrait::PartLine
                 | CoworkerPortrait::Plaits
                 | CoworkerPortrait::Bun
                 | CoworkerPortrait::Locs
@@ -288,22 +381,37 @@ fn capture_coworkers(kind: CoworkerPortrait) {
         );
     const PORTRAIT_RIG: &str =
         r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#;
-    let seed = if hair {
+    let select = hair
+        || matches!(
+            kind,
+            CoworkerPortrait::Panels
+                | CoworkerPortrait::Collars
+                | CoworkerPortrait::Jaw
+                | CoworkerPortrait::Relief
+        );
+    let seed = if select {
         let rig = CameraSettings::parse(PORTRAIT_RIG).unwrap();
         (543..799)
             .find(|&seed| {
                 super::super::super::IndoorManifest::generate_with_humans(seed, layout, 0.52, 0, 1.)
                     .is_ok_and(|mut room| {
-                        hair_subjects(kind, &room.humans).is_some()
-                            && room.resample_cameras(4, rig.clone(), 1.).is_ok()
+                        selected_subjects(kind, &room.humans).is_some_and(|subjects| {
+                            // A headrest can leave just a horizontal slit
+                            // onto the braid. Keep those chairs in the rear
+                            // contact tests and photograph the free length
+                            // where there is a sightline below the nape.
+                            eligible(subjects)
+                                && (kind != CoworkerPortrait::Plaits
+                                    || subjects[..2].iter().all(|h| {
+                                        h.chair.is_none_or(|id| {
+                                            room.objects[id].size.y < h.joints[3].y - 0.105
+                                        })
+                                    }))
+                        }) && room.resample_cameras(4, rig.clone(), 1.).is_ok()
                             && validate_layout(&room).is_ok()
                     })
             })
-            .expect(
-                "furnished portrait cohort contains the requested hairstyles and an admitted rig",
-            )
-    } else if matches!(kind, CoworkerPortrait::Panels | CoworkerPortrait::Collars) {
-        550
+            .expect("furnished portrait cohort contains the requested cuts and an admitted rig")
     } else {
         543
     };
@@ -333,12 +441,8 @@ fn capture_coworkers(kind: CoworkerPortrait) {
     // These are targeted portraits. Occupants of a furnished subroom may be
     // outside the region the ordinary reconstruction rig is allowed to use.
     scene.camera_settings.primary_room = false;
-    let people = if hair {
-        hair_subjects(kind, &scene.humans).unwrap()
-    } else if kind == CoworkerPortrait::Panels {
-        panel_subjects(&scene.humans).expect("regenerated room has the same panel samples")
-    } else if kind == CoworkerPortrait::Collars {
-        collar_subjects(&scene.humans).expect("regenerated room has all four collar cuts")
+    let people = if select {
+        selected_subjects(kind, &scene.humans).expect("regenerated room has the same subjects")
     } else if kind == CoworkerPortrait::Orbits {
         // Two unobstructed pairs of eyes, each viewed frontally and obliquely.
         [0, 0, 3, 3].map(|i| &scene.humans[i])
@@ -348,6 +452,13 @@ fn capture_coworkers(kind: CoworkerPortrait) {
     } else {
         std::array::from_fn(|i| &scene.humans[i])
     };
+    assert!(eligible(people));
+    if hair {
+        println!(
+            "room {seed}, (person, grey fraction) {:?}",
+            people.map(|p| (p.id, p.appearance.as_ref().map(|a| a.hair_grey)))
+        );
+    }
     let shots: Vec<_> = people
         .into_iter()
         .enumerate()
@@ -361,10 +472,15 @@ fn capture_coworkers(kind: CoworkerPortrait) {
             let palm = [8, 12, 8, 12][i];
             let hand = |j| h.transform().transform_point(mesh.local_joints[j]);
             let target = if kind == CoworkerPortrait::Hands {
-                hand(palm) + (hand(palm) - hand(palm - 1)).normalize_or_zero() * 0.022
+                // Stay inside the metacarpals. Past the knuckles, a valid
+                // open hand can leave our centre ray in between two fingers.
+                hand(palm - 1).lerp(hand(palm), 0.68)
             } else if kind == CoworkerPortrait::Fringe {
                 eye + head * Vec3::new(0., 0.047, 0.010)
-            } else if kind == CoworkerPortrait::Coverage {
+            } else if matches!(
+                kind,
+                CoworkerPortrait::Coverage | CoworkerPortrait::PartLine
+            ) {
                 eye + head * Vec3::new(0., 0.062, 0.055)
             } else if matches!(
                 kind,
@@ -389,9 +505,10 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                     "invalid hair length bounds"
                 );
                 let mut centre = (lo + hi) * 0.5;
-                if kind == CoworkerPortrait::Plaits && i == 2 {
-                    // A close view shows the twin weave above the chair back.
-                    centre.y = lo.y.lerp(hi.y, 0.76);
+                if kind == CoworkerPortrait::Plaits {
+                    // Sight over the headrest, keeping both the weave at
+                    // the roots and the free end in the review.
+                    centre.y = lo.y.lerp(hi.y, [0.55, 0.69, 0.76, 0.82][i]);
                 }
                 if kind == CoworkerPortrait::Locs {
                     centre.y = lo.y.lerp(hi.y, [0.50, 0.64, 0.72, 0.85][i]);
@@ -408,10 +525,18 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                 eye
             } else if kind == CoworkerPortrait::Nasal {
                 eye + head * Vec3::new(0., -0.035, -0.025)
+            } else if kind == CoworkerPortrait::Jaw {
+                eye + head * Vec3::new(0., -0.064, -0.010)
+            } else if kind == CoworkerPortrait::Relief {
+                eye + head * Vec3::new(0., -0.019, 0.)
             } else if kind == CoworkerPortrait::Profile {
                 eye + head * Vec3::new(0., -0.018, 0.018)
             } else if kind == CoworkerPortrait::Collars {
-                eye - Vec3::Y * 0.24
+                if detail {
+                    collars::centre(&mesh, h).unwrap_or(eye - Vec3::Y * 0.195)
+                } else {
+                    eye - Vec3::Y * 0.24
+                }
             } else {
                 eye - Vec3::Y * if wardrobe { 0.28 } else { 0.052 }
             };
@@ -436,6 +561,13 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                     Vec3::new(side * 0.13, 0.19, -0.24)
                 };
                 target + h.transform().rotation * angle
+            } else if kind == CoworkerPortrait::PartLine {
+                let angle = if i < 2 {
+                    Vec3::new(0., 0.32, -0.105)
+                } else {
+                    Vec3::new(0.18, 0.16, -0.23)
+                };
+                target + head * angle
             } else if kind == CoworkerPortrait::Coverage {
                 target
                     + head
@@ -482,14 +614,21 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                 target + head * (orbit * Vec3::new(0., [0.06, 0.08, 0.07, 0.25][i], 0.51))
             } else if kind == CoworkerPortrait::Plaits {
                 let view = match i {
+                    1 => Vec3::new(0.17, 0.19, 0.47),
                     2 => Vec3::new(-0.17, 0.15, 0.34),
-                    3 => Vec3::new(-0.38, 0.09, 0.57),
+                    3 => Vec3::new(-0.24, 0.14, 0.28),
                     _ => Vec3::new(0.12, 0.09, 0.57),
                 };
                 target + head * view
+            } else if kind == CoworkerPortrait::Jaw {
+                let orbit = Quat::from_rotation_y([0.10, 1.16, -0.10, -1.16][i]);
+                target + head * (orbit * Vec3::new(0., -0.012, -0.32))
             } else if kind == CoworkerPortrait::Groom {
                 let orbit = Quat::from_rotation_y([0., 0.9, -1.35, 2.80][i]);
                 target + head * (orbit * Vec3::new(0., 0.045, -0.57))
+            } else if kind == CoworkerPortrait::Relief {
+                let orbit = Quat::from_rotation_y([0.10, -0.79, -0.10, 0.79][i]);
+                target + head * (orbit * Vec3::new(0., 0.004, -0.31))
             } else if kind == CoworkerPortrait::Profile {
                 let orbit = Quat::from_rotation_y([0.42, 1.42, -0.42, -1.42][i]);
                 target + head * (orbit * Vec3::new(0., -0.020, -0.34))
@@ -497,10 +636,17 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                 target + head * Vec3::new([0.035, -0.058, 0.035, -0.058][i], -0.11, -0.21)
             } else if wardrobe {
                 let horizontal = (head * Vec3::NEG_Z).with_y(0.).normalize_or(Vec3::NEG_Z);
+                // The band-collar sitter gestures across the placket. Look
+                // past the raised hand to check the buttons on the shirt.
+                let front = if kind == CoworkerPortrait::Collars && i == 3 {
+                    -0.62
+                } else {
+                    0.12
+                };
                 let mut clear = None;
                 let mut clear_position = None;
                 'angles: for angle in [
-                    0.12,
+                    front,
                     -0.28,
                     0.50,
                     -0.70,
@@ -550,7 +696,29 @@ fn capture_coworkers(kind: CoworkerPortrait) {
             (position, target)
         })
         .collect();
-    aim(&mut app, &shots, 43.);
+    aim(&mut app, &shots, if detail { 19. } else { 43. });
+    if detail || fill_each_view || kind == CoworkerPortrait::Orbits {
+        // The paired pigment test compares tiny albedo changes at a fixed
+        // exposure. Keep a soft key on both subjects, including a sitter
+        // turned away from the room light. Geometry and controls share it.
+        for &(camera, target) in shots
+            .iter()
+            .step_by(if detail || fill_each_view { 1 } else { 2 })
+        {
+            let forward = (camera - target).normalize();
+            let at = target + forward * 0.44 + forward.cross(Vec3::Y) * 0.19 + Vec3::Y * 0.13;
+            app.world_mut().spawn((
+                PointLight {
+                    intensity: 360.,
+                    radius: 0.065,
+                    range: 1.5,
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                Transform::from_translation(Quat::from_rotation_y(scene.world_yaw) * at),
+            ));
+        }
+    }
     let sample = capture(&mut app, vec![], modes.clone());
     assert_eq!(sample.views.len(), 4);
     if kind == CoworkerPortrait::Coverage {
@@ -563,6 +731,7 @@ fn capture_coworkers(kind: CoworkerPortrait) {
                 | CoworkerPortrait::Bun
                 | CoworkerPortrait::Locs
                 | CoworkerPortrait::Fringe
+                | CoworkerPortrait::PartLine
         )
     {
         scalp::verify_visible_hair(&sample, people, kind);
@@ -598,6 +767,39 @@ fn capture_coworkers(kind: CoworkerPortrait) {
             );
         }
         coverage[i] = visible;
+        if kind == CoworkerPortrait::Relief {
+            let actor = people[i];
+            let mesh = super::super::build(actor);
+            let z = raster::surface_depth(&mesh.parts[&HumanSurface::Skin], actor, view, 1);
+            let hits = z
+                .iter()
+                .zip(rgba(&view.depth))
+                .zip(rgba(&view.semantic))
+                .filter(|((z, d), s)| (**z - d[0]).abs() < 0.001 && **s == label)
+                .count();
+            println!(
+                "skin view {i}, person {}, {hits} matching samples",
+                actor.id
+            );
+            assert!(hits > 8000);
+        }
+        if kind == CoworkerPortrait::Jaw {
+            let actor = people[i];
+            let mesh = super::super::build(actor);
+            let depth =
+                raster::surface_depth(&mesh.parts[&HumanSurface::FacialHair], actor, view, 1);
+            let hits = depth
+                .iter()
+                .zip(rgba(&view.depth))
+                .zip(rgba(&view.semantic))
+                .filter(|((z, d), s)| (**z - d[0]).abs() < 0.001 && **s == label)
+                .count();
+            println!(
+                "jaw angle {i} person {} visible facial hair samples {hits}",
+                actor.id
+            );
+            assert!(hits > 500, "groom occluded in view {i}");
+        }
         if matches!(kind, CoworkerPortrait::Profile | CoworkerPortrait::Nasal) {
             let centre = 160 * 320 + 160;
             let range = shots[i].0.distance(shots[i].1);
@@ -608,7 +810,15 @@ fn capture_coworkers(kind: CoworkerPortrait) {
             let centre = 160 * 320 + 160;
             let depth = rgba(&view.depth)[centre][0];
             let range = shots[i].0.distance(shots[i].1);
-            println!("hand view {i} centre depth {depth:.4} m, joint range {range:.4} m");
+            let person = people[i];
+            let posed = super::super::build(person);
+            let surface =
+                raster::surface_depth(&posed.parts[&HumanSurface::Skin], person, view, 1)[centre];
+            println!("hand view {i} centre depth {depth:.4} m, fitted skin {surface:.4} m, joint range {range:.4} m");
+            assert!(
+                (surface - depth).abs() < 0.003,
+                "hand {i}: skin {surface}, captured {depth}"
+            );
             assert!(
                 (depth - range).abs() < 0.065 && rgba(&view.semantic)[centre] == label,
                 "hand view {i} occluded: centre {depth}, expected {range}"
@@ -620,6 +830,8 @@ fn capture_coworkers(kind: CoworkerPortrait) {
         CoworkerPortrait::Face => "ZEROVERSE_POPULATION_PNG",
         CoworkerPortrait::Orbits => "ZEROVERSE_ORBITS_PNG",
         CoworkerPortrait::Profile => "ZEROVERSE_PROFILE_PNG",
+        CoworkerPortrait::Relief => "ZEROVERSE_RELIEF_PNG",
+        CoworkerPortrait::Jaw => "ZEROVERSE_JAW_PNG",
         CoworkerPortrait::Nasal => "ZEROVERSE_NASAL_PNG",
         CoworkerPortrait::Panels => "ZEROVERSE_PANELS_PNG",
         CoworkerPortrait::Collars => "ZEROVERSE_COLLARS_PNG",
@@ -629,6 +841,7 @@ fn capture_coworkers(kind: CoworkerPortrait) {
         CoworkerPortrait::Bun => "ZEROVERSE_BUN_PNG",
         CoworkerPortrait::Locs => "ZEROVERSE_LOCS_PNG",
         CoworkerPortrait::Fringe => "ZEROVERSE_FRINGE_PNG",
+        CoworkerPortrait::PartLine => "ZEROVERSE_PART_LINE_PNG",
         CoworkerPortrait::Fall => "ZEROVERSE_FALL_PNG",
         CoworkerPortrait::CurlAndBob => "ZEROVERSE_CURL_BOB_PNG",
         CoworkerPortrait::Groom => "ZEROVERSE_GROOM_PNG",
@@ -637,6 +850,9 @@ fn capture_coworkers(kind: CoworkerPortrait) {
     };
     if let Some(path) = std::env::var_os(output) {
         sheet.save(path).unwrap();
+    }
+    if kind == CoworkerPortrait::Collars {
+        collars::verify(&sample, people);
     }
     if kind == CoworkerPortrait::Nasal {
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
@@ -780,10 +996,41 @@ fn capture_person(show_tie: bool) {
             (gather - front * 0.69 - side * 0.16, gather - Vec3::Y * 0.05),
         ]
     } else {
-        [
+        // These hand-aimed close-ups sit inside the usual body clearance.
+        // A seated actor looking down can put the second lens behind a
+        // monitor or a desk divider. Orbit the pair together, keeping both
+        // ranges and the actual subject while clearing the other occupants.
+        use crate::scene::procedural_indoor::layout::{segment_hits_box, IndoorObject};
+        let mut blockers = scene.camera_obstacles();
+        blockers.extend(scene.objects.iter().flat_map(IndoorObject::obstacle_bounds));
+        blockers.extend(
+            scene
+                .humans
+                .iter()
+                .filter(|p| p.id != h.id)
+                .map(IndoorHuman::bounds),
+        );
+        let base = [
             (close + front * 0.42 + side * 0.045, close),
             (upper + front * 0.92 - side * 0.17, upper),
-        ]
+        ];
+        [0., 0.24, 0.48, 0.72]
+            .into_iter()
+            .flat_map(|rise| [0., -0.38, 0.38, -0.72, 0.72].map(move |yaw| (rise, yaw)))
+            .map(|(rise, yaw)| {
+                let turn = Quat::from_rotation_y(yaw) * Quat::from_axis_angle(side, rise);
+                base.map(|(p, target)| (target + turn * (p - target), target))
+            })
+            .find(|shots| {
+                shots.iter().all(|&(p, target)| {
+                    blockers.iter().all(|&(lo, hi)| {
+                        [target, eye]
+                            .iter()
+                            .all(|&at| !segment_hits_box(p, at, lo - 0.02, hi + 0.02))
+                    })
+                })
+            })
+            .expect("a clear pair of portrait sightlines")
     };
     aim(&mut app, &shots, 43.);
     let sample = capture(&mut app, vec![], modes);

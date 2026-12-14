@@ -1,4 +1,7 @@
 use super::*;
+mod banks;
+
+pub(in super::super) use geometry::elevator::BANK_VERSION;
 
 /// Resolve the landing after admission. Program member IDs are finalized after furnishing.
 pub(super) fn identify_landing(scene: &IndoorManifest, index: usize, o: &mut IndoorObject) {
@@ -34,24 +37,29 @@ pub(super) fn identify_landing(scene: &IndoorManifest, index: usize, o: &mut Ind
     }
 }
 
-pub(super) fn door_approach(o: &IndoorObject) -> Reservation {
+pub(super) fn door_approach(o: &IndoorObject, version: u32) -> Reservation {
+    let span = if version >= BANK_VERSION {
+        geometry::elevator::approach_span(o)
+    } else {
+        [-0.32 * o.size.x, 0.32 * o.size.x]
+    };
     // Keep the established unrotated bank's exact arithmetic. A recovered bank
     // must reserve the space in front of its actual doors, not world +Z.
     let (_, hi) = o.bounds();
     if o.yaw == 0. {
         return Reservation {
             role: ReservationRole::DoorApproach,
-            min: Vec2::new(o.position.x - o.size.x * 0.32, hi.z + 0.035),
-            max: Vec2::new(o.position.x + o.size.x * 0.32, hi.z + 1.05),
+            min: Vec2::new(o.position.x + span[0], hi.z + 0.035),
+            max: Vec2::new(o.position.x + span[1], hi.z + 1.05),
         };
     }
     let mut min = Vec2::splat(f32::INFINITY);
     let mut max = Vec2::splat(f32::NEG_INFINITY);
-    for x in [-0.32, 0.32] {
+    for x in span {
         for offset in [0.035, 1.05] {
             let point = o
                 .transform()
-                .transform_point(Vec3::new(x * o.size.x, 0., o.size.z * 0.5 + offset))
+                .transform_point(Vec3::new(x, 0., o.size.z * 0.5 + offset))
                 .xz();
             min = min.min(point);
             max = max.max(point);
@@ -62,6 +70,34 @@ pub(super) fn door_approach(o: &IndoorObject) -> Reservation {
         min,
         max,
     }
+}
+
+pub(in super::super) fn validate(
+    scene: &IndoorManifest,
+    program: &ProgramAssembly,
+) -> Result<(), &'static str> {
+    let mut routes = program
+        .reservations
+        .iter()
+        .filter(|r| r.role == ReservationRole::DoorApproach);
+    for car in program
+        .members
+        .iter()
+        .filter_map(|&id| scene.objects.get(id))
+        .filter(|o| o.kind == ObjectKind::Elevator)
+    {
+        let required = door_approach(car, scene.generator_version);
+        if routes.next() != Some(&required)
+            || !required.min.cmpge(program.min).all()
+            || !required.max.cmple(program.max).all()
+        {
+            return Err("lift approach does not cover the entrance and landing station");
+        }
+    }
+    if routes.next().is_some() {
+        return Err("lift approach without a matching car");
+    }
+    Ok(())
 }
 
 impl IndoorManifest {
@@ -219,7 +255,7 @@ impl IndoorManifest {
         self.assembly_diagnostics.programs[index].reservations = p.reservations;
     }
 
-    pub(super) fn transit_program(&mut self, index: usize, r: &mut ChaCha8Rng) {
+    fn legacy_companions(&mut self, index: usize, r: &mut ChaCha8Rng) {
         let p = self.assembly_diagnostics.programs[index].clone();
         let center = (p.min + p.max) * 0.5;
         self.assembly_diagnostics.programs[index].requested_capacity = 1;
@@ -241,6 +277,24 @@ impl IndoorManifest {
                     0.,
                     r,
                 );
+            }
+        }
+    }
+
+    pub(super) fn transit_program(&mut self, index: usize, r: &mut ChaCha8Rng) {
+        if self.generator_version < BANK_VERSION {
+            self.legacy_companions(index, r);
+        } else {
+            let program = &mut self.assembly_diagnostics.programs[index];
+            if let Some(route) = program
+                .reservations
+                .iter()
+                .find(|r| r.role == ReservationRole::DoorApproach)
+            {
+                // The general facility framing sampler adds floor height and
+                // jitter. Its base target follows the accepted landing.
+                let centre = (route.min + route.max) * 0.5;
+                program.focus = Vec3::new(centre.x, 1.25, centre.y);
             }
         }
         let mut seats = stream(self.seed, u64::from_le_bytes(*b"LobbyUse") + index as u64);

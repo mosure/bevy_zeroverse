@@ -96,6 +96,16 @@ impl SceneCaptureState {
     pub fn ready(&self) -> Option<&SceneReadyForCapture> {
         self.ready.as_ref()
     }
+    /// Studio draws the grid on the same queue as the optical rig. A read
+    /// submitted after the last resolve is ordered even before its callback
+    /// reaches the CPU. Public capture consumers still require COMPLETE.
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    pub(crate) fn submitted_grid(&self) -> Option<(Entity, usize)> {
+        self.intent
+            .as_ref()
+            .filter(|i| matches!(i.completion.load(Ordering::Acquire), SUBMITTED | COMPLETE))
+            .map(|i| (i.receipt.root, i.receipt.views.len()))
+    }
     pub fn stage(&self) -> SceneCaptureStage {
         self.stage
     }
@@ -111,6 +121,27 @@ pub struct SceneCaptureReadyUpdate;
 
 pub struct SceneCaptureReadyPlugin;
 impl Plugin for SceneCaptureReadyPlugin {
+    fn build(&self, app: &mut App) {
+        install(app);
+    }
+}
+
+// The native kiosk and an embedding application's explicit public plugin
+// can coexist. Both observe the same ticket and install the render hook once.
+fn install(app: &mut App) {
+    if !app.is_plugin_added::<ReadySystems>() {
+        app.add_plugins(ReadySystems);
+    }
+}
+
+#[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+pub(crate) fn install_kiosk(app: &mut App) {
+    install(app);
+    crate::sample::camera_activity::install_kiosk(app);
+}
+
+struct ReadySystems;
+impl Plugin for ReadySystems {
     fn build(&self, app: &mut App) {
         crate::sample::install_preparation_readiness(app);
         app.add_message::<SceneReadyForCapture>()

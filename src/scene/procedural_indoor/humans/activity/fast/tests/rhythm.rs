@@ -277,3 +277,136 @@ fn paired_standing_clip_cost() {
         }
     }
 }
+
+fn standing_exercise_room(seed: u64, layout: IndoorLayout, action: Action) -> IndoorManifest {
+    let mut room = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.85).unwrap();
+    let cfg = prompt(action);
+    stage(&mut room, &cfg);
+    select(&mut room, &cfg);
+    room
+}
+
+#[test]
+fn standing_stretches_keep_their_actual_sweep_clear_next_to_the_stairs() {
+    let base = standing_exercise_room(93003, IndoorLayout::OpenOffice, Action::Stretch);
+    let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&base));
+    let mut room = base.clone();
+    motion::prepare_world(&mut room, &mut geometry);
+    let fast = room.fast_human_motion.as_ref().unwrap();
+    fast.validate(&room).unwrap();
+    assert_eq!(fast.actors.len(), 2);
+    assert!(fast.actors.iter().any(|a| a.amplitude >= 0.63));
+    for actor in &fast.actors {
+        assert_eq!(actor.action, Action::Stretch);
+        let person = room
+            .humans
+            .iter()
+            .position(|h| h.id == actor.actor_id)
+            .unwrap();
+        let tf = room.humans[person].transform();
+        let body = &geometry.humans[person];
+        let clip = body.fast_clip.as_ref().unwrap();
+        let skin = body.activity_skin.as_ref().unwrap();
+        let moving = clip.moving_bones();
+        let &[(lo, hi)] = actor.swept_bounds.as_slice() else {
+            panic!("one continuous reservation per stationary reach");
+        };
+        assert!(room.motion_reservations().any(|b| b == (lo, hi)));
+        // The first failures on bone boxes were on blocks 0, 7 and 8.
+        // Include the shared endpoints, fully raised arm and last hold.
+        let last = (fast.frames - 1) * 2;
+        let mut count = 0;
+        for half in [0, 5, 10, 70, 75, 80, 85, 90, last / 2, last - 1, last] {
+            let frame = clip.normalized(half as f32 / last as f32);
+            let palette: Vec<_> = skin
+                .palette
+                .iter()
+                .map(|b| b.first_moving_bone(&moving).map(|_| b.matrix(&frame)))
+                .collect();
+            for (part, ids) in &skin.parts {
+                for (&id, &p) in ids.iter().zip(&body.parts[part].positions) {
+                    let Some(m) = palette[id as usize] else {
+                        continue;
+                    };
+                    let v = tf.transform_point(m.transform_point3(p.into()));
+                    assert!(
+                        v.cmpge(lo - 0.00003).all() && v.cmple(hi + 0.00003).all(),
+                        "actor {} key {half}/{last} {part:?} {v}",
+                        actor.actor_id
+                    );
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 10_000);
+    }
+    // A genuine obstruction must still reject both amplitudes. Move the
+    // second standing person onto the first, without resampling either take.
+    let mut blocked = base;
+    let first = room
+        .humans
+        .iter()
+        .position(|h| h.id == fast.actors[0].actor_id)
+        .unwrap();
+    let second = room
+        .humans
+        .iter()
+        .position(|h| h.id == fast.actors[1].actor_id)
+        .unwrap();
+    blocked.humans[second].position = blocked.humans[first].position;
+    motion::prepare_world(&mut blocked, &mut geometry);
+    assert!(blocked.fast_human_motion.unwrap().actors.is_empty());
+    for i in [first, second] {
+        assert!(geometry.humans[i].fast_clip.is_none());
+    }
+}
+
+#[test]
+#[ignore = "paired clearance and CPU timing on the same people and furnished rooms"]
+fn fitted_standing_population() {
+    for action in [Action::Stretch, Action::Sway] {
+        let mut counts = [[0; 3]; 2];
+        let mut elapsed = [0.; 2];
+        let mut support_differences = 0;
+        for layout in [
+            IndoorLayout::OpenOffice,
+            IndoorLayout::Gallery,
+            IndoorLayout::Coworking,
+        ] {
+            for seed in 93000..93016 {
+                let room = standing_exercise_room(seed, layout, action);
+                let proposals = room.fast_human_motion.as_ref().unwrap().actors.len();
+                if proposals == 0 {
+                    continue;
+                }
+                let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&room));
+                let mut supports = None;
+                for i in [seed as usize % 2, 1 - seed as usize % 2] {
+                    let mut trial = room.clone();
+                    trial.generator_version = [493, 494][i];
+                    let start = std::time::Instant::now();
+                    motion::prepare_world(&mut trial, &mut geometry);
+                    elapsed[i] += start.elapsed().as_secs_f64() * 1e3;
+                    let fast = trial.fast_human_motion.as_ref().unwrap();
+                    fast.validate(&trial).unwrap();
+                    assert!(fast
+                        .actors
+                        .iter()
+                        .all(|t| t.action == action && t.swept_bounds.len() == 1));
+                    let full = fast.actors.iter().filter(|t| t.amplitude >= 0.63).count();
+                    counts[i][0] += proposals;
+                    counts[i][1] += fast.actors.len();
+                    counts[i][2] += full;
+                    if let Some(first) = &supports {
+                        support_differences += usize::from(first != &trial.supported_activities);
+                    } else {
+                        supports = Some(trial.supported_activities);
+                    }
+                }
+            }
+        }
+        eprintln!("STANDING_CLEARANCE {action:?} proposed_admitted_full={counts:?} prepare_ms={elapsed:?} other_station_changes={support_differences}");
+        assert!(counts[0][0] >= 50 && counts[0][0] == counts[1][0]);
+        assert!(counts[1][1] >= counts[0][1]);
+    }
+}

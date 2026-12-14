@@ -23,6 +23,8 @@ fn original_from_geometry(
         nodes: Vec::new(),
         #[cfg(not(target_arch = "wasm32"))]
         transport_tree: default(),
+        #[cfg(not(target_arch = "wasm32"))]
+        cpu_index: Default::default(),
         materials: Vec::new(),
         lights: Vec::new(),
         sun_direction: architecture::sun_direction(scene),

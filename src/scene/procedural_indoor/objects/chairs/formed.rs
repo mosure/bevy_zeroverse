@@ -87,16 +87,20 @@ pub struct FormedSeat {
 }
 
 impl FormedSeat {
+    pub(super) fn applies(o: &IndoorObject, surface: Surface) -> bool {
+        matches!(
+            (o.variant, surface),
+            (3, Surface::Wood) | (4, Surface::Plastic)
+        )
+    }
+
     pub(super) fn sample(
         o: &IndoorObject,
         surface: Surface,
         r: &mut rand_chacha::ChaCha8Rng,
     ) -> Option<Self> {
         use SeatStock::*;
-        if !matches!(
-            (o.variant, surface),
-            (3, Surface::Wood) | (4, Surface::Plastic)
-        ) {
+        if !Self::applies(o, surface) {
             return None;
         }
         let mut order = o

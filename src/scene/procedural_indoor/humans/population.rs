@@ -4,8 +4,12 @@ use super::*;
 use crate::scene::procedural_indoor::{layout::IndoorLayout, objects::public::furnishing::lectern};
 use rand::seq::{IteratorRandom, SliceRandom};
 use rand_chacha::ChaCha8Rng;
+pub(super) mod arms;
 mod attendance;
 pub(super) mod conversation;
+pub(super) mod desk;
+mod focus;
+mod screens;
 pub use attendance::RoomAttendance;
 pub(super) use attendance::VERSION as ATTENDANCE_VERSION;
 pub(super) mod waiting;
@@ -413,6 +417,20 @@ fn chair_occupant(
         program.stool_support = stool
             .then(|| chairs::stool::parameters_at(chair, scene.generator_version).support(chair));
         person.joints = program.solve(person.stature, person.build, person.shoulder_width, true);
+        if let Some(height) = seat.filter(|_| {
+            scene.generator_version >= poses::PAN_VERSION && matches!(chair.variant, 0..=5 | 9)
+        }) {
+            let fit = poses::PanPosture::fit(&person, height, chairs::upright_pan(chair));
+            let program = person
+                .pose_program
+                .as_mut()
+                .expect("seated person has a pose");
+            program.pan_posture = Some(fit);
+            if fit.forward_m != 0. || fit.heel_pitch_rad != 0. {
+                person.joints =
+                    program.solve(person.stature, person.build, person.shoulder_width, true);
+            }
+        }
         update_bounds(&mut person);
     }
     contextual_gaze(scene, &mut person, rng, room);
@@ -455,6 +473,7 @@ fn chair_occupant(
         let base = person.pose_program.as_ref()?;
         let mut lap = poses::PoseProgram::sample(person.seed, person.pose);
         lap.chair_seat_height_m = base.chair_seat_height_m;
+        lap.pan_posture = base.pan_posture;
         lap.stool_support = base.stool_support;
         lap.stride *= 0.35;
         let mut fit_rng = stream(person.seed, u64::from_le_bytes(*b"ChairLap"));
@@ -581,7 +600,7 @@ mod tests {
                 0.25,
             )
             .unwrap();
-            super::super::validate(&scene).unwrap();
+            super::super::validate(&scene).unwrap_or_else(|e| panic!("room {seed}: {e}"));
             for person in scene
                 .humans
                 .iter()
@@ -627,3 +646,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod worktop_audit;

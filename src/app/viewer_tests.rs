@@ -182,6 +182,7 @@ fn co_visibility_grid_uses_dedicated_preview_and_restores_rgb() {
         .add(camera_grid::GridImage {
             image: rgb.clone(),
             filter_rgb: 1,
+            headroom: 0.,
         });
     let node = app
         .world_mut()

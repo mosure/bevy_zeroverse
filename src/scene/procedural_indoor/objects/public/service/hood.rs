@@ -7,6 +7,23 @@ mod legacy;
 mod lighting;
 pub use intake::{FilterDeck, FilterStyle, LampStyle};
 pub const FITTED_INTAKE: u32 = 248;
+pub(crate) const FITTED_OUTLET: u32 = 485;
+
+// Catalog hoods have variants 0..=2. Only a constrained installation selects
+// a rear or lateral knockout. Store that choice on the object so the filter,
+// glass, lighting and roof contact can reconstruct it without the room.
+const REAR: u32 = 0x100;
+const LEFT: u32 = 0x101;
+const RIGHT: u32 = 0x102;
+
+pub(crate) fn outlet_choices(o: &IndoorObject) -> [u32; 4] {
+    let side = if o.seed & 1 == 0 {
+        [LEFT, RIGHT]
+    } else {
+        [RIGHT, LEFT]
+    };
+    [o.variant, REAR, side[0], side[1]]
+}
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct HoodProgram {
@@ -26,9 +43,11 @@ pub struct HoodProgram {
 }
 
 impl HoodProgram {
-    pub(crate) fn chimney(&self, size: Vec3) -> (Vec3, Vec2) {
+    pub(crate) fn chimney(&self, o: &IndoorObject) -> (Vec3, Vec2) {
+        let size = o.size;
+        let back = if o.variant == REAR { 0.23 } else { 0.10 };
         (
-            Vec3::new(size.x * self.chimney_x, 0., -size.z * 0.10),
+            Vec3::new(size.x * self.chimney_x, 0., -size.z * back),
             size.xz() * self.chimney_fraction,
         )
     }
@@ -68,7 +87,7 @@ fn parameters_at(o: &IndoorObject, version: u32) -> HoodProgram {
     } else {
         None
     };
-    HoodProgram {
+    let mut product = HoodProgram {
         construction: r.random_range(0..4),
         canopy_fraction: r.random_range(0.19..0.48),
         chimney_fraction: Vec2::new(r.random_range(0.20..0.48), r.random_range(0.28..0.52)),
@@ -82,7 +101,23 @@ fn parameters_at(o: &IndoorObject, version: u32) -> HoodProgram {
             stock
         },
         coated_finish_slot,
+    };
+    if version >= FITTED_OUTLET && matches!(o.variant, REAR | LEFT | RIGHT) {
+        // Retain variation in the slim duct, with a 100 mm throat on compact
+        // products and room for the motor inside the rounded glass surround.
+        let stock = product.chimney_fraction;
+        let minimum = Vec2::splat(0.10) / o.size.xz();
+        product.chimney_fraction = (Vec2::new(0.16, 0.21) + stock * 0.22)
+            .max(minimum)
+            .min(Vec2::new(0.31, 0.35));
+        let offset = 0.14 + product.chimney_x.abs() * 0.25;
+        product.chimney_x = match o.variant {
+            LEFT => -offset,
+            RIGHT => offset,
+            _ => product.chimney_x * 0.4,
+        };
     }
+    product
 }
 
 pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
@@ -91,7 +126,7 @@ pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) 
     let fitted = version >= FITTED_INTAKE;
     let base = if fitted { intake::ROOF } else { 0.018 };
     let top = p.canopy_top(s.y, version);
-    let (center, chimney) = p.chimney(s);
+    let (center, chimney) = p.chimney(o);
     let coated;
     let surface = p.finish;
     let label = if let Some(slot) = p.coated_finish_slot {

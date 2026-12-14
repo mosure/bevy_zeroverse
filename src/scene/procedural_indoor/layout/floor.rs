@@ -5,6 +5,8 @@ mod accent;
 pub mod area;
 pub(crate) mod entry;
 
+pub(super) const DETAIL_CLEARANCE_M: f32 = 0.025;
+
 fn outlet_yaw(furniture_yaw: f32, r: &mut impl Rng) -> f32 {
     if r.random_bool(0.28) {
         r.random_range(-std::f32::consts::PI..std::f32::consts::PI)
@@ -23,11 +25,12 @@ pub(crate) fn detail_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
             && super::super::objects::floor::rug::entry::Stock::of(o).is_none()
             && **s == area::RugSupport::from_object(o)
     }) {
-        return scene.placement_clear_internal(o, 0.025, true)
+        return scene.placement_clear_internal(o, DETAIL_CLEARANCE_M, true)
             && scene.floor_support_clear(o.bounds().0, o.bounds().1)
             && support.ceiling_clear(scene);
     }
-    if o.solid || o.support.is_some() || o.neighbor || !scene.placement_clear(o, 0.025) {
+    if o.solid || o.support.is_some() || o.neighbor || !scene.placement_clear(o, DETAIL_CLEARANCE_M)
+    {
         return false;
     }
     let (lo, hi) = o.bounds();
@@ -355,7 +358,36 @@ mod closure_regression {
         scene.rug_supports.clear();
         let diners = std::mem::take(&mut scene.humans);
         assert!(detail_clear(&scene, &cover));
-        scene.humans = diners;
+
+        // Keep the measured cover, but anchor the near miss to the actual
+        // seated anatomy. Moving tables must not turn this into an empty test.
+        let mut diner = diners.into_iter().find(|h| h.pose.seated()).unwrap();
+        diner.chair = None;
+        let capsules = humans::collision_capsules(&diner);
+        let rot = diner.transform().rotation;
+        let (foot, radius) = capsules
+            .iter()
+            .flat_map(|&(a, b, r)| [(a, r), (b, r)])
+            .filter(|(p, r)| p.y <= cover.size.y + *r)
+            .max_by(|(a, r), (b, s)| ((rot * *a).z + *r).total_cmp(&((rot * *b).z + *s)))
+            .unwrap();
+        // Two millimetres inside the expanded, rotated corner. The previous
+        // world-space box test (even with its margin) misses the entire leg.
+        let corner = (-0.5 * cover.size - Vec3::splat(radius - 0.002)).with_y(0.);
+        diner.position = (cover.transform().transform_point(corner) - rot * foot).with_y(0.);
+        let tf = diner.transform();
+        let (lo, hi) = cover.bounds();
+        for (a, b, r) in capsules {
+            let pad = Vec3::new(0.03, 0.005, 0.03) + Vec3::splat(r);
+            assert!(!segment_hits_box(
+                tf.transform_point(a),
+                tf.transform_point(b),
+                lo - pad,
+                hi + pad
+            ));
+        }
+        assert!(humans::placement_clear(&scene, &diner));
+        scene.humans.push(diner);
         assert!(!detail_clear(&scene, &cover));
         scene.objects.push(cover);
         assert!(scene

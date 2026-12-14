@@ -47,8 +47,15 @@ pub(crate) struct Frame {
     resolves: Vec<Draw<AssetId<Image>>>,
     started: bool,
     encoded: bool,
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    warming: bool,
 }
 impl Frame {
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    pub(crate) fn defer_presentation(&self) -> bool {
+        self.warming && !self.started
+    }
+
     fn all_drawn(&self) -> bool {
         !self.rasters.is_empty()
             && self.rasters.iter().all(|d| d.seen.load(Ordering::Relaxed))
@@ -109,12 +116,19 @@ fn encoded(frame: Res<Frame>) -> bool {
 fn extract(
     mut frame: ResMut<Frame>,
     state: Extract<Res<SceneCaptureState>>,
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))] kiosk: Extract<
+        Option<Res<crate::app::KioskPlayback>>,
+    >,
     entities: Extract<Query<&RenderEntity>>,
     faces: Extract<Query<(&LensFace, &RenderTarget, &RenderEntity)>>,
 ) {
     frame.intent = None;
     frame.started = false;
     frame.encoded = false;
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    {
+        frame.warming = kiosk.as_ref().is_some_and(|k| k.warming);
+    }
     frame.rasters.clear();
     frame.angular.clear();
     frame.resolves.clear();
@@ -153,7 +167,7 @@ fn extract(
     }
     frame.intent = Some(intent.clone());
 }
-fn begin(mut frame: ResMut<Frame>, ready: Res<CapturePipelineReadiness>) {
+pub(crate) fn begin(mut frame: ResMut<Frame>, ready: Res<CapturePipelineReadiness>) {
     frame.started = frame
         .intent
         .as_ref()
@@ -234,6 +248,21 @@ pub(super) fn trace_test_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    fn only_a_cold_presentation_may_defer_the_camera_driver() {
+        let mut world = World::new();
+        world.init_resource::<Frame>();
+        let defer = crate::sample::render_settling::defer_camera_render;
+        for warming in [false, true, false] {
+            for started in [false, true] {
+                let mut frame = world.resource_mut::<Frame>();
+                frame.warming = warming;
+                frame.started = started;
+                assert_eq!(defer(&world), warming && !started);
+            }
+        }
+    }
     #[test]
     fn a_cold_draw_requires_every_raster_lens_and_final_resolve_in_one_frame() {
         let mut world = World::new();

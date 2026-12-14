@@ -1,7 +1,7 @@
 use wgpu::{self as gpu, TextureFormat};
 
-/// A single cached float attachment is needed for surfaces that expect
-/// encoded pixels. Only its image and bind group change when the window resizes.
+/// A single attachment for encoded HDR transfers or explicit screenshots.
+/// An SDR screenshot retains the surface's native sRGB format.
 pub(super) struct Transfer {
     pipeline: gpu::RenderPipeline,
     pub view: bevy::render::render_resource::TextureView,
@@ -35,7 +35,7 @@ impl Transfer {
             multiview_mask: None,
             cache: None,
         });
-        let (view, group) = Self::target(device, size, &pipeline);
+        let (view, group) = Self::target(device, size, &pipeline, Self::source_format(format));
         Self {
             pipeline,
             view,
@@ -43,10 +43,19 @@ impl Transfer {
         }
     }
 
+    pub fn source_format(surface: TextureFormat) -> TextureFormat {
+        if surface.is_srgb() {
+            surface
+        } else {
+            TextureFormat::Rgba16Float
+        }
+    }
+
     fn target(
         device: &gpu::Device,
         [width, height]: [u32; 2],
         pipeline: &gpu::RenderPipeline,
+        format: TextureFormat,
     ) -> (bevy::render::render_resource::TextureView, gpu::BindGroup) {
         let texture = device.create_texture(&gpu::TextureDescriptor {
             label: Some("Studio linear HDR composite"),
@@ -58,7 +67,7 @@ impl Transfer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
-            format: TextureFormat::Rgba16Float,
+            format,
             usage: gpu::TextureUsages::RENDER_ATTACHMENT
                 | gpu::TextureUsages::TEXTURE_BINDING
                 | gpu::TextureUsages::COPY_SRC,
@@ -77,7 +86,8 @@ impl Transfer {
     }
 
     pub fn resize(&mut self, device: &gpu::Device, size: [u32; 2]) {
-        (self.view, self.group) = Self::target(device, size, &self.pipeline);
+        (self.view, self.group) =
+            Self::target(device, size, &self.pipeline, self.view.texture().format());
     }
 
     pub fn encode(&self, encoder: &mut gpu::CommandEncoder, output: &gpu::TextureView) {
@@ -116,8 +126,11 @@ mod tests {
         for (format, entry) in [
             (TextureFormat::Rgba16Float, "extended_srgb"),
             (TextureFormat::Rgb10a2Unorm, "bt2100_pq"),
+            (TextureFormat::Bgra8UnormSrgb, "linear_copy"),
+            (TextureFormat::Rgba8UnormSrgb, "linear_copy"),
         ] {
-            let transfer = Transfer::new(&device, [3, 2], format, entry);
+            let mut transfer = Transfer::new(&device, [2, 1], format, entry);
+            transfer.resize(&device, [3, 2]);
             let size = gpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -178,7 +191,9 @@ mod tests {
             device.poll(gpu::PollType::wait_indefinitely()).unwrap();
             rx.recv().unwrap().unwrap();
             let bytes = read.slice(..).get_mapped_range().unwrap();
-            if format == TextureFormat::Rgba16Float {
+            if format.is_srgb() {
+                super::super::screenshot::assert_sdr_pixel(format, &bytes[..4]);
+            } else if format == TextureFormat::Rgba16Float {
                 let rgb: Vec<_> = bytes[..6]
                     .as_chunks::<2>()
                     .0

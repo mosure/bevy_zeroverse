@@ -65,6 +65,103 @@ pub(super) fn dining_bays(p: &ProgramAssembly, objects: &[IndoorObject]) -> Opti
     Some(bays)
 }
 
+/// The installed service line can run along either wall. Divide each side
+/// of the aisle around it, retaining viable seating on *both* ends. Do not
+/// extend a side counter's setback across the other bank or the entire room.
+pub(in super::super) fn service_bays(
+    p: &ProgramAssembly,
+    objects: &[IndoorObject],
+) -> Option<[Vec<Rect>; 2]> {
+    let aisle = p.dining_aisle()?;
+    let banks = [(p.min.x, aisle.min.x), (aisle.max.x, p.max.x)];
+    Some(banks.map(|(left, right)| {
+        let room = Rect::new(left, p.min.y, right, p.max.y);
+        let mut lo = room.max;
+        let mut hi = room.min;
+        let mut include = |a: Vec2, b: Vec2| {
+            if a.cmplt(room.max).all() && b.cmpgt(room.min).all() {
+                lo = lo.min(a.max(room.min));
+                hi = hi.max(b.min(room.max));
+            }
+        };
+        for r in &p.reservations {
+            if matches!(
+                r.role,
+                ReservationRole::StaffAccess | ReservationRole::Browsing | ReservationRole::Queue
+            ) {
+                include(r.min, r.max);
+            }
+        }
+        for o in objects.iter().filter(|o| {
+            !o.neighbor
+                && matches!(
+                    o.kind,
+                    ObjectKind::ServiceCounter
+                        | ObjectKind::DisplayCase
+                        | ObjectKind::TrayReturn
+                        | ObjectKind::QueueBarrier
+                )
+                && o.position.xz().cmpge(p.min).all()
+                && o.position.xz().cmple(p.max).all()
+        }) {
+            let (a, b) = o.bounds();
+            include(a.xz(), b.xz());
+        }
+        let mut free = vec![room];
+        for route in &p.reservations {
+            if route.role == ReservationRole::Circulation {
+                subtract(&mut free, route.min, route.max);
+            }
+        }
+        if hi.cmpgt(lo).all() {
+            subtract(&mut free, lo, hi);
+        }
+        free
+    }))
+}
+
+/// A bent aisle can leave an entire table bank beside a short service line.
+/// Cut around each obstruction once, choosing the split that wastes less floor
+/// on slivers too narrow for even a small table. Sites are never double counted.
+fn subtract(free: &mut Vec<Rect>, min: Vec2, max: Vec2) {
+    let usable = |r: &Rect| r.width() >= 1.25 && r.height() >= 1.6;
+    for i in (0..free.len()).rev() {
+        let room = free[i];
+        let a = min.max(room.min);
+        let b = max.min(room.max);
+        if a.cmpge(b).any() {
+            continue;
+        }
+        let cut = |axis: usize| {
+            let mut center = room;
+            center.min[axis] = a[axis];
+            center.max[axis] = b[axis];
+            let mut parts = [room, room, center, center];
+            parts[0].max[axis] = a[axis];
+            parts[1].min[axis] = b[axis];
+            parts[2].max[1 - axis] = a[1 - axis];
+            parts[3].min[1 - axis] = b[1 - axis];
+            parts
+        };
+        let (cols, rows) = (cut(0), cut(1));
+        let area = |parts: &[Rect; 4]| {
+            parts
+                .iter()
+                .copied()
+                .filter(usable)
+                .map(|r| r.width() * r.height())
+                .sum::<f32>()
+        };
+        let best = if area(&cols) > area(&rows) + 0.01 {
+            cols
+        } else {
+            rows
+        };
+        free.swap_remove(i);
+        free.extend(best.into_iter().filter(usable));
+    }
+}
+
 impl DiningPlan {
     pub(super) fn sample(
         p: &ProgramAssembly,
@@ -73,9 +170,32 @@ impl DiningPlan {
         communal: bool,
     ) -> Self {
         let mut plan = Self::default();
-        let Some(bays) = dining_bays(p, objects) else {
+        let fitted = p
+            .reservations
+            .iter()
+            .any(|r| r.role == ReservationRole::Browsing);
+        let regions = if fitted {
+            service_bays(p, objects)
+        } else {
+            dining_bays(p, objects).map(|b| b.map(|v| vec![v]))
+        };
+        let Some(regions) = regions else {
             return plan;
         };
+        let bays = std::array::from_fn(|side| {
+            regions[side]
+                .iter()
+                .filter(|b| {
+                    if side == 0 {
+                        b.min.x == p.min.x
+                    } else {
+                        b.max.x == p.max.x
+                    }
+                })
+                .max_by(|a, b| a.height().total_cmp(&b.height()))
+                .copied()
+                .unwrap_or_default()
+        });
         let mut venue = stream(seed, u64::from_le_bytes(*b"CafeBays") ^ p.zone as u64);
         let looseness = venue.random_range(0.06..0.97);
         let along_aisle = venue.random_bool(0.45);
@@ -84,7 +204,7 @@ impl DiningPlan {
         let pitch = venue.random_range(if restaurant { 2.58..3.27 } else { 2.95..3.65 })
             - (p.parameters.occupancy - 0.6) * 1.30
             + if communal { 0.18 } else { 0. };
-        for bay in bays {
+        for bay in regions.into_iter().flatten() {
             let mut bank = ChaCha8Rng::seed_from_u64(venue.random());
             let heading = p.parameters.group_rotation_radians
                 + if along_aisle ^ bank.random_bool(0.22) {

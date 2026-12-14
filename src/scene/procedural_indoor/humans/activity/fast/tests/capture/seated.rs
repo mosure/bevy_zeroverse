@@ -5,6 +5,16 @@ const MEETING_CAMERA: &str = r#"{"duration_seconds":16,"primary_room":false,"mot
 #[test]
 #[ignore = "native optical replay of two seated strokes, rest and rewind"]
 fn seated_exchange_skin_and_pose_seek_together() {
+    seated_take(false);
+}
+
+#[test]
+#[ignore = "native optical replay with one hand resting on the tabletop"]
+fn a_supported_palm_stays_on_the_table_while_the_other_arm_moves() {
+    seated_take(true);
+}
+
+fn seated_take(supported: bool) {
     use crate::scene::procedural_indoor::{
         humans::body::build_for_scene,
         motion::capture_tests::{aim, capture_from, load, save_color_gallery, SAMPLER},
@@ -15,19 +25,35 @@ fn seated_exchange_skin_and_pose_seek_together() {
         scene::ZeroverseSceneType,
     };
     let _guard = SAMPLER.lock().unwrap();
-    let seed = std::env::var("ZEROVERSE_FAST_SEED")
-        .ok()
-        .map(|s| s.parse().unwrap())
-        .unwrap_or(93006);
-    let gallery = std::env::var_os("ZEROVERSE_SEATED_STRIP").is_some();
+    let seed = if supported {
+        std::env::var("ZEROVERSE_REACH_SEED")
+            .ok()
+            .map(|s| s.parse().unwrap())
+            .unwrap_or(106)
+    } else {
+        std::env::var("ZEROVERSE_FAST_SEED")
+            .ok()
+            .map(|s| s.parse().unwrap())
+            .unwrap_or(93006)
+    };
+    let strip = if supported {
+        "ZEROVERSE_REACH_STRIP"
+    } else {
+        "ZEROVERSE_SEATED_STRIP"
+    };
+    let gallery = std::env::var_os(strip).is_some();
     let n = if gallery { 96 } else { 8 };
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
     let (mut app, scene) = load(BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
         indoor_seed: Some(seed),
-        indoor_layout: IndoorLayout::Conference,
-        indoor_density: 0.65,
-        indoor_human_density: 0.85,
+        indoor_layout: if supported {
+            IndoorLayout::Mixed
+        } else {
+            IndoorLayout::Conference
+        },
+        indoor_density: if supported { 0.7 } else { 0.65 },
+        indoor_human_density: if supported { 0.7 } else { 0.85 },
         human_motion: Some(transitions::SEATED_POLICY.into()),
         indoor_camera: Some(MEETING_CAMERA.into()),
         num_cameras: 1,
@@ -45,9 +71,39 @@ fn seated_exchange_skin_and_pose_seek_together() {
         image_copiers: true,
         ..default()
     });
-    let (a, h) = transitions::seated_speaker(&scene).expect("seed retains a full seated gesture");
+    let (a, h) = if supported {
+        scene
+            .supported_activities
+            .iter()
+            .find_map(|a| {
+                a.seated_phrases.as_ref()?;
+                let h = scene.humans.iter().find(|h| h.id == a.actor_id)?;
+                let [left, right] = h.worktop_contact.as_ref()?.palms;
+                let SupportedAction::Seated { hands } = a.action else {
+                    return None;
+                };
+                let free = usize::from(left);
+                (left != right
+                    && matches!(
+                        hands[free],
+                        SeatedHandMotion::Arm | SeatedHandMotion::Forearm
+                    ))
+                .then_some((a, h))
+            })
+            .expect("seed retains a seated gesture with one supported hand")
+    } else {
+        transitions::seated_speaker(&scene).expect("seed retains a full seated gesture")
+    };
     let body = build_for_scene(&scene, h);
     let clip = Clip::new(a, h, &body);
+    if supported {
+        let free = usize::from(h.worktop_contact.as_ref().unwrap().palms[0]);
+        let wrist = 7 + 4 * free;
+        assert!(clip
+            .0
+            .iter()
+            .any(|frame| frame.joints[wrist].distance(body.local_joints[wrist]) > 0.08));
+    }
     let p = a.seated_phrases.as_ref().unwrap();
     let tf = h.transform();
     let target = tf.transform_point(body.local_joints[2].lerp(body.local_joints[4], 0.24));
@@ -90,15 +146,22 @@ fn seated_exchange_skin_and_pose_seek_together() {
     let transform =
         Transform::from_rotation(Quat::from_rotation_y(scene.world_yaw)).mul_transform(tf);
     let person = SemanticLabel::Person.color().to_linear().to_f32_array();
-    fn rgba(bytes: &[u8]) -> &[[f32; 4]] {
-        bytemuck::cast_slice(bytes)
-    }
+
     let base = rgba(&view.semantic);
     let initial = rgba(&view.depth);
     let mut changes = [0_usize; 2];
     for (i, &t) in times.iter().enumerate() {
         let frame = clip.at(a.phase(t));
         let captured = &sample.human_pose_steps[i][id];
+        if let Some(support) = &h.worktop_contact {
+            for (side, planted) in support.palms.into_iter().enumerate() {
+                if planted {
+                    for j in [7 + 4 * side, 8 + 4 * side] {
+                        assert!(frame.joints[j].distance(body.local_joints[j]) < 1e-5);
+                    }
+                }
+            }
+        }
         for (p, &j) in captured.bone_positions.iter().zip(&frame.joints) {
             assert!(Vec3::from(*p).distance(transform.transform_point(j)) < 0.001);
         }
@@ -124,17 +187,16 @@ fn seated_exchange_skin_and_pose_seek_together() {
         changes[0] > 180 && changes[1] > 100,
         "visible depth and silhouette changes {changes:?}"
     );
-    save_color_gallery(
-        &sample,
-        1,
-        &(0..n).collect::<Vec<_>>(),
-        "ZEROVERSE_SEATED_STRIP",
-    );
+    save_color_gallery(&sample, 1, &(0..n).collect::<Vec<_>>(), strip);
     save_color_gallery(
         &sample,
         1,
         &[0, n / 4, n / 2, 3 * n / 4],
-        "ZEROVERSE_SEATED_PNG",
+        if supported {
+            "ZEROVERSE_REACH_PNG"
+        } else {
+            "ZEROVERSE_SEATED_PNG"
+        },
     );
     eprintln!("SEATED_OPTICAL seed={seed} actor={} strokes={:?},{:?} max_depth_mask={changes:?} frames={n} duration_s={:.4}",h.id,p.strokes[0].kind,p.strokes[1].kind,(last-first)*16.);
 }
@@ -397,7 +459,11 @@ fn portrait(gaze: bool) {
         image_copiers: true,
         ..default()
     });
-    let (activity, h) = transitions::seated_speaker(&scene).unwrap();
+    // Listeners can raise their hands or wave too. A mouth replay needs
+    // a talking participant as well as a full seated gesture.
+    let (activity, h) = transitions::seated_gestures(&scene)
+        .find(|(a, _)| a.facial_motion.is_some_and(|face| face.speaking))
+        .expect("furnished portrait retains a speaking participant");
     let face = activity.facial_motion.unwrap();
     assert!(face.speaking);
     let body = build_for_scene(&scene, h);
@@ -642,4 +708,186 @@ fn portrait(gaze: bool) {
         .flat_map(|(active, neutral)| [active, neutral])
         .collect();
     save_color_gallery(&actual, 2, &[0, 1, 2], "ZEROVERSE_FACIAL_PNG");
+}
+
+#[test]
+#[ignore = "native RGB, depth and semantic side views of the dressed seat contact"]
+fn seated_legs_and_shoes_seen_from_both_sides() {
+    use crate::scene::procedural_indoor::motion::capture_tests::{
+        aim, capture_from, load, save_color_gallery, SAMPLER,
+    };
+    use crate::{
+        app::BevyZeroverseConfig,
+        render::{depth::DepthFormat, RenderMode},
+        scene::ZeroverseSceneType,
+    };
+    let _guard = SAMPLER.lock().unwrap();
+    let (seed, chair) = if std::env::var_os("ZEROVERSE_SEAT_COWORKING").is_some() {
+        (156, 3)
+    } else {
+        (19, 7)
+    };
+    let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
+    let (mut app, scene) = load(BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_seed: Some(seed),
+        indoor_layout: IndoorLayout::Mixed,
+        indoor_density: 0.7,
+        indoor_human_density: 0.7,
+        indoor_camera: Some(MEETING_CAMERA.into()),
+        num_cameras: 4,
+        depth_format: DepthFormat::Linear,
+        z_depth: true,
+        width: 368.,
+        height: 368.,
+        playback_steps: 1,
+        render_modes: modes.clone(),
+        initialize_scene: false,
+        headless: true,
+        editor: false,
+        keybinds: false,
+        gizmos: false,
+        image_copiers: true,
+        ..default()
+    });
+    let h = scene
+        .humans
+        .iter()
+        .find(|h| h.chair == Some(chair))
+        .unwrap();
+    let tf = h.transform();
+    let fitted = h.pose_program.as_ref().unwrap().pan_posture.unwrap();
+    assert!(fitted.forward_m > 0.02 && fitted.heel_pitch_rad > 0.25);
+    eprintln!(
+        "CHAIR_SIDES seed={seed} actor={} chair={chair} wearer={} {fitted:?}",
+        h.id, h.seed
+    );
+    let points = [-1., 1.].map(|s| {
+        (
+            tf.transform_point(Vec3::new(s * 1.0, 0.268, -0.408)),
+            tf.transform_point(Vec3::new(0., 0.293, -0.245)),
+        )
+    });
+    let detail = [-1., 1.].map(|s| {
+        (
+            tf.transform_point(Vec3::new(s * 0.540, 0.405, -0.355)),
+            tf.transform_point(Vec3::new(s * 0.10, 0.445, -0.25)),
+        )
+    });
+    let shots = [points[0], points[1], detail[0], detail[1]];
+    aim(&mut app, &shots, 46.);
+    let mut sample = capture_from(&mut app, 0., vec![], modes);
+    assert_eq!(sample.views.len(), 4);
+    let person = crate::render::semantic::SemanticLabel::Person
+        .color()
+        .to_linear()
+        .to_f32_array();
+    for v in &sample.views {
+        let depth = rgba(&v.depth);
+        let mask = rgba(&v.semantic);
+        assert!(
+            mask.iter()
+                .zip(depth)
+                .filter(|(m, d)| **m == person && d[0].is_finite() && d[0] > 0.)
+                .count()
+                > 2000
+        );
+    }
+    // Arrange left and right views in columns for the diagnostic gallery.
+    sample.views.swap(1, 2);
+    save_color_gallery(&sample, 2, &[0, 1], "ZEROVERSE_PAN_PNG");
+}
+
+#[test]
+#[ignore = "calibrated views of a long groom, upper sleeves and the back of the installed chair"]
+fn seated_hair_and_elbows_at_the_backrest() {
+    use crate::scene::procedural_indoor::motion::capture_tests::{
+        aim, capture_from, load, save_color_gallery, SAMPLER,
+    };
+    use crate::{
+        app::BevyZeroverseConfig,
+        render::{depth::DepthFormat, RenderMode},
+        scene::ZeroverseSceneType,
+    };
+    let _guard = SAMPLER.lock().unwrap();
+
+    let (seed, id) = match std::env::var("ZEROVERSE_CHAIR_FIT").as_deref() {
+        Ok("elbow") => (93006, 61),
+        Ok("arm") => (93001, 114),
+        Ok("high") => (93010, 189),
+        Ok("low") => (93009, 62),
+        _ => (93026, 205),
+    };
+    let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
+    let (mut app, scene) = load(BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_seed: Some(seed),
+        indoor_layout: IndoorLayout::Conference,
+        indoor_density: 0.65,
+        indoor_human_density: 0.85,
+        indoor_camera: Some(MEETING_CAMERA.into()),
+        num_cameras: 4,
+        depth_format: DepthFormat::Linear,
+        z_depth: true,
+        width: 368.,
+        height: 368.,
+        playback_steps: 1,
+        render_modes: modes.clone(),
+        initialize_scene: false,
+        headless: true,
+        editor: false,
+        keybinds: false,
+        gizmos: false,
+        image_copiers: true,
+        ..default()
+    });
+
+    let h = scene.humans.iter().find(|h| h.id == id).unwrap();
+    let tf = h.transform();
+    let pan = h
+        .pose_program
+        .as_ref()
+        .unwrap()
+        .chair_seat_height_m
+        .unwrap();
+    let p = |x, y, z| tf.transform_point(Vec3::new(x, y + pan, z));
+    let shots = [
+        (p(-0.85, 0.41, 0.32), p(0., 0.365, 0.045)),
+        (p(0.85, 0.435, 0.32), p(0., 0.365, 0.045)),
+        (p(-0.12, 0.52, 1.), p(0., 0.365, 0.125)),
+        (p(0.18, 1.08, 0.70), p(0., 0.435, 0.125)),
+    ];
+    eprintln!(
+        "SEAT_CHECK room={seed} actor={id} wearer={} chair={:?} style={} posture={:?}",
+        h.seed,
+        h.chair,
+        h.hairstyle,
+        h.pose_program.as_ref().unwrap().pan_posture
+    );
+    aim(&mut app, &shots, 54.);
+    let sample = capture_from(&mut app, 0., vec![], modes);
+    assert_eq!(sample.views.len(), 4);
+    let person = crate::render::semantic::SemanticLabel::Person
+        .color()
+        .to_linear()
+        .to_f32_array();
+    let mut visible = 0;
+    for v in &sample.views {
+        let depth = rgba(&v.depth);
+        let mask = rgba(&v.semantic);
+        let visible_pixels = mask
+            .iter()
+            .zip(depth)
+            .filter(|(m, d)| **m == person && d[0].is_finite() && d[0] > 0.)
+            .count();
+        visible += usize::from(visible_pixels > 1800);
+        eprintln!("UPPER surface {visible_pixels}");
+    }
+
+    save_color_gallery(&sample, 2, &[0, 1], "ZEROVERSE_CHAIR_PNG");
+    assert!(visible >= 3);
+}
+
+fn rgba(bytes: &[u8]) -> &[[f32; 4]] {
+    bytemuck::cast_slice(bytes)
 }

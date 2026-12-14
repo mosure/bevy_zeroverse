@@ -48,12 +48,16 @@ impl HandBones {
         parents: &[i64],
         transforms: &mut [Mat4],
     ) {
-        let wrist = transforms[self.wrist];
         let supported = h.worktop_contact.as_ref().is_some_and(|c| c.palms[arm]);
         let forward = heads[self.digits[2][0]] - heads[self.wrist];
         let across = heads[self.digits[4][0]] - heads[self.digits[1][0]];
         let dorsal =
             (forward.cross(across) * if arm == 0 { 1. } else { -1. }).normalize_or(Vec3::Y);
+        let wrist = transforms[self.wrist];
+        let opening = super::super::poses::PalmPose::free(h, joints, arm).map_or(0., |palm| {
+            let pointing = h.pose_program.as_ref().unwrap().index_extension[arm];
+            palm.opening * (1. - pointing)
+        });
         let posture = h.pose_program.as_ref().and_then(|p| {
             p.free_hands
                 .filter(|_| p.exercise.is_none())
@@ -118,6 +122,15 @@ impl HandBones {
                         dorsal,
                         p.digit_flexion(arm, f + 1, j + 1),
                     );
+                }
+                if opening > 0. && j == 0 && extension == 0. {
+                    // The shaped mesh has substantial resting flexion even
+                    // at zero procedural curl. Release it in the palm plane
+                    // without closing the sampled fan or moving a knuckle.
+                    let normal = wrist.transform_vector3(dorsal).normalize_or_zero();
+                    let bent = basis.transform_vector3(direction);
+                    let flat = bent.reject_from_normalized(normal);
+                    basis = rig::point_finger(basis, a, direction, flat, opening);
                 }
                 transforms[i] = if extension > 0. {
                     rig::point_finger(basis, a, direction, palm_axis, extension)

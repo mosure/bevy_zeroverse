@@ -1,6 +1,7 @@
 //! Resting eyelid aperture follows the reference rig around the eyeball centre.
 use super::{dominant_bones, AnnyBody, OnceLock};
 use bevy::prelude::*;
+pub(super) mod closure;
 
 struct LidVertex {
     index: usize,
@@ -130,6 +131,43 @@ pub(super) fn anchor_corners(
     for lid in lids(body) {
         let d = (points[lid.index][0] as f32 - eyes[lid.side]) / span;
         bindings[lid.index] = bindings[lid.index].with_lid_freedom(corner_freedom(d), lid.side);
+    }
+}
+
+/// The iris rotates in the eye chart. A wearer squinting while looking
+/// upward can otherwise show a strip of white and no pupil at all. Estimate
+/// the angular clearance at this person's upper rim before fitting the
+/// orbit. Follow high fixations, preserving natural differences between
+/// wide and narrow eyes. The blink is fitted to this new resting aperture.
+pub(super) fn follow_gaze(
+    points: &[Vec3],
+    eyes: [Vec3; 2],
+    target: Vec3,
+    aperture: &mut [[f32; 2]; 2],
+) {
+    let pitch = target.y.atan2(target.xz().length());
+    for (side, eye) in eyes.into_iter().enumerate() {
+        let offset = if eye.distance_squared(points[6768]) < eye.distance_squared(points[0]) {
+            6768
+        } else {
+            0
+        };
+        let rim = (points[offset] + points[offset + 1]) * 0.5 - eye;
+        if pitch < -0.16 {
+            // Let a downward glance lower the lash line. Without this
+            // adjustment the pupil can disappear behind the lower lid
+            // while the upper lid still exposes a wide strip of sclera.
+            let rim = (points[offset + 41] + points[offset + 36]) * 0.5 - eye;
+            let [upper, lower] = &mut aperture[side];
+            let margin = pitch - rim.y.atan2(-rim.z) - *lower;
+            let follow = ((0.075 - margin) * 0.88).clamp(0., 0.155);
+            *lower = (*lower - follow).max(-0.137);
+            *upper = (*upper + 0.4 * follow).min(0.274);
+        }
+        let upper = &mut aperture[side][0];
+        let margin = rim.y.atan2(-rim.z) - *upper - pitch;
+        let follow = (0.048 - margin).max(0.) * 0.86;
+        *upper = (*upper - follow).max(-0.17);
     }
 }
 

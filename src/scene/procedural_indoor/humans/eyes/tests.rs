@@ -282,3 +282,89 @@ fn hand_fixation_sampling_varies_with_the_activity_and_allows_looking_away() {
         println!("hand fixation {pose:?} {}/2048", active.len());
     }
 }
+
+#[test]
+fn near_tasks_share_the_turn_and_keep_the_hand_target_in_view() {
+    use super::super::rig::head_rotation;
+    for activity in [
+        HumanPoseKind::StandingReading,
+        HumanPoseKind::StandingPreparing,
+        HumanPoseKind::SeatedWorking,
+        HumanPoseKind::SeatedTalking,
+    ] {
+        let mut count = 0;
+        let mut errors = [0.; 2];
+        for seed in 0..256 {
+            let original = sample_person(
+                seed,
+                0,
+                Vec3::ZERO,
+                0.,
+                activity,
+                activity.seated().then_some(0),
+                false,
+            );
+            let mut legacy = original.clone();
+            legacy.appearance.as_mut().unwrap().face.portrait = None;
+            let mut settled = original.clone();
+            attend_to_hands(&mut settled);
+            assert_eq!(settled.joints, original.joints);
+            let Some(fixation) = original.pose_program.as_ref().unwrap().hand_fixation else {
+                assert_eq!(original, settled);
+                continue;
+            };
+            if original == settled {
+                continue;
+            }
+            let task = original.joints[8].lerp(original.joints[12], fixation.right_hand_weight);
+            for (i, person) in [&legacy, &settled].into_iter().enumerate() {
+                let frame = head_rotation(&person.joints, person);
+                let eye = Vec3::new(0., 0.046, -0.077);
+                let scale = person.stature / 1.75;
+                let ray = frame * posed_fixation(person, eye, scale).0;
+                let centre = person.joints[4] + (frame * eye - Vec3::Y * 0.055) * scale;
+                errors[i] += ray.angle_between(task - centre).to_degrees();
+            }
+            let before = legacy.clone();
+            attend_to_hands(&mut legacy);
+            assert_eq!(legacy, before);
+            count += 1;
+        }
+        if activity == HumanPoseKind::SeatedTalking {
+            assert_eq!(count, 0);
+        } else {
+            assert!(count > 64);
+            let means = errors.map(|e| e / count as f32);
+            println!("{activity:?} hand fixation over {count} people, mean angular error {means:.2?} deg");
+            assert!(means[1] < means[0], "{activity:?} {means:.2?}");
+        }
+    }
+}
+
+#[test]
+fn a_close_partner_and_a_distant_display_keep_their_own_gaze_behavior() {
+    // The old near-work heuristic split targets at 1.1 m. A partner can be
+    // closer than that, and a large external display can be farther away.
+    for (activity, distance, work) in [
+        (HumanPoseKind::SeatedListening, 0.82, false),
+        (HumanPoseKind::SeatedTalking, 0.92, false),
+        (HumanPoseKind::SeatedWorking, 1.35, true),
+    ] {
+        let mut h = sample_person(17, 0, Vec3::ZERO, 0., activity, Some(0), false);
+        let pose = h.pose_program.as_mut().unwrap();
+        pose.hand_fixation = None;
+        pose.seated_focus_m = Some(distance);
+        let encoded = serde_json::to_string(pose).unwrap();
+        h.pose_program = Some(serde_json::from_str(&encoded).unwrap());
+        let rig = body::build_expressive(&h).facial_rig.unwrap();
+        let (_, target) = rig.optics.unwrap();
+        assert_eq!(rig.work_focus.is_some(), work);
+        assert!((target.length() - distance).abs() < 1e-5);
+        assert!(
+            target
+                .normalize()
+                .distance(fixation(h.seed, activity).normalize())
+                < 1e-5
+        );
+    }
+}

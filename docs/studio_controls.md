@@ -17,7 +17,15 @@ Scene Studio uses the same validated policies as native generation and the brows
 
 In a native `--kiosk` session, press **Escape** once to close the viewer, even when a Studio control has focus. Use **F11** to leave fullscreen and keep watching. Start with `--press-esc-close=false` to disable the Escape shortcut.
 
+In the native kiosk’s viewport-only RGB grid, the current room keeps playing while the next room stages its assets and computes indirect light. At handoff Studio holds the last picture until the replacement camera draws. The grid can use that draw directly on the same GPU queue. External texture consumers still wait for completion. A cold start can take longer than later transitions. If the draw is still missing 18 seconds after installation, Studio logs a warning and resumes live display.
+
+When the OS reports that the window is covered or suspended, the kiosk pauses playback and room deadlines. Losing keyboard focus leaves a visible kiosk running. If Metal temporarily runs out of display buffers, the grid retries with the last camera colors. See [Kiosk rendering and lighting checks](qualification/kiosk_lighting.md) to record a memory and frame trace, including Metal allocation readings on macOS.
+
+On dense indoor scenes the native kiosk fits the shared spotlight and sun shadow array to a 384 MiB budget. A room with 41 shadow layers uses 1024 × 1024 per layer in place of 2048 × 2048. All shadow-casting lights stay active. Resolution stays fixed as the camera moves. Ordinary Studio and dataset captures keep the profile's original resolution.
+
 **View & playback → RGB display & anti-aliasing** offers **RGB tone mapping** and **HDR RGB output**. Automatic uses Tony McMapface for SDR and Bevy’s linear curve for HDR. You can also pick any of Bevy’s ten curves. **Linear** retains grading and exposure, while **None** bypasses the tone-mapping stage. Changes apply immediately to the editor and capture grid, including fisheye views. Numeric annotations keep their own rendering path.
+
+Automatic indoor color uses one partial white balance for the entire room. On displays that report current HDR headroom, the automatic RGB grid also compresses the brightest highlights to fit the panel. This last adjustment applies only to the displayed tile. Choose **Linear** for an uncompressed HDR preview.
 
 Native builds with `--features solari` also offer **RGB preview lighting** in this section. Select **Solari · experimental** to preview ray-traced opaque surfaces, or launch with `--preview-lighting solari`. Raster PBR is the default for Studio and dataset generation. [Lighting support and costs](procedural_indoor_gi.md#experimental-solari-preview).
 

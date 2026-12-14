@@ -328,6 +328,12 @@ impl Type {
         }
     }
 
+    pub(super) fn line_width(&self, line: &str) -> f32 {
+        line.bytes()
+            .map(|c| (f32::from(glyph(c).0) + self.tracking) * self.advance)
+            .sum()
+    }
+
     /// Keep lettering proportional when a square texture is printed on rectangular stock.
     pub(super) fn on_sheet(line: &str, width: f32, height: f32, aspect: f32, stroke: i32) -> Self {
         let mut ty = Self::fit(&[line], width * aspect, height, 2.4, stroke);
@@ -336,11 +342,20 @@ impl Type {
     }
 
     pub(super) fn draw(&self, c: &mut Canvas, line: &str, origin: Vec2, spine: bool, ink: [u8; 3]) {
-        let (along, down) = if spine {
-            (Vec2::Y, Vec2::NEG_X)
-        } else {
-            (Vec2::X, Vec2::Y)
-        };
+        self.draw_along(c, line, origin, if spine { Vec2::Y } else { Vec2::X }, ink);
+    }
+
+    /// Horizontal or either vertical reading direction. Rotate the downstroke
+    /// with the baseline, so bottom-up type never reflects the glyphs.
+    pub(super) fn draw_along(
+        &self,
+        c: &mut Canvas,
+        line: &str,
+        origin: Vec2,
+        along: Vec2,
+        ink: [u8; 3],
+    ) {
+        let down = along.perp();
         let mut pen = origin;
         for ch in line.bytes() {
             let width = self.stroke_glyph(c, ch, ink, |(x, y)| {

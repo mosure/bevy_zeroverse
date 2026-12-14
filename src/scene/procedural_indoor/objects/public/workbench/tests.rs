@@ -138,10 +138,22 @@ fn workshop_layout_keeps_operator_space_and_independent_supported_stock() {
             .collect::<Vec<_>>();
         shops += usize::from(!stations.is_empty());
         multi += usize::from(stations.len() > 1);
-        let (lo, hi) = scene.primary_room_bounds();
         for station in stations {
-            let at = station.position.xz();
-            assert!(at.cmpgt(lo).all() && at.cmplt(hi).all());
+            // A suite can have both a main shop and smaller maker bays.
+            // Test the whole station against its own activity zone.
+            let (lo, hi) = station.bounds();
+            let zone = scene
+                .program
+                .as_ref()
+                .unwrap()
+                .zone_containing(lo.xz(), hi.xz())
+                .unwrap_or_else(|| {
+                    panic!("room {seed} bench {} crosses a zone boundary", station.id)
+                });
+            assert!(
+                zone.activity == IndoorLayout::Workshop
+                    || scene.activity_room_bounds() == (zone.min, zone.max)
+            );
             assert!(scene.placement_clear(station, 0.));
             for obj in scene
                 .objects

@@ -94,3 +94,30 @@ pub(super) fn previous_profile(
         base
     }
 }
+
+#[cfg(test)]
+impl IndoorLayout {
+    /// Rounded analytical probabilities for the complete mixed catalog.
+    /// Check the cheap sampler and actual furnished rooms against the same
+    /// population, independently of the observed frequencies in either run.
+    pub(in crate::scene::procedural_indoor) fn mixed_percent(self) -> f64 {
+        use IndoorLayout::*;
+        match self {
+            OpenOffice => 8.29,
+            Conference => 7.11,
+            Coworking => 5.93,
+            FitnessRoom => 4.37,
+            LockerRoom => 1.99,
+            RehearsalRoom => 1.34,
+            Laundromat => 1.36,
+            CyclingStudio => 0.69,
+            Gymnasium => 0.92,
+            YogaStudio => 1.38,
+            Restaurant | GroceryStore | ClothingStore | Hallway | StairHall | Courtyard => 2.76,
+            Lounge | Training | Breakroom | Reception | Library | Workshop | Studio
+            | Kitchenette | Kitchen | ElevatorLanding | Cafe | Cafeteria | Classroom
+            | LectureHall | Showroom | Gallery | PublicSuite => 2.94,
+            Mixed => unreachable!(),
+        }
+    }
+}

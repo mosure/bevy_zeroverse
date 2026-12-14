@@ -265,12 +265,18 @@ fn glassware_is_admitted_on_dining_tops_with_real_footprints_and_shared_stock() 
                 .iter()
                 .filter(|o| o.kind == ObjectKind::DrinkingGlass)
             {
-                glasses += 1;
                 let table = &scene.objects[o.support.unwrap()];
-                assert!(scene.is_dining_table(table));
                 assert!((o.position.y - table.position.y - table.size.y).abs() < 1e-5);
                 assert!(scene.prop_clear(o, table, 0.012));
                 assert!(!o.solid && o.size.x == o.size.z);
+                if table.kind == ObjectKind::ServiceCounter {
+                    use crate::scene::procedural_indoor::clutter::beverages::glassware::Glass;
+                    assert_eq!(profile, IndoorLayout::Restaurant);
+                    assert!(Glass::for_object(o).water_depth_fraction.is_none());
+                    continue;
+                }
+                glasses += 1;
+                assert!(scene.is_dining_table(table));
                 let p = items::composition::parameters(&scene, table);
                 let pos = table
                     .transform()

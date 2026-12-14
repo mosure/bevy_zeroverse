@@ -217,6 +217,7 @@ type OpenPrimaryWindow = (With<PrimaryWindow>, Without<ClosingWindow>);
 #[allow(clippy::too_many_arguments)]
 fn observe(
     watch: Res<Watch>,
+    playback: Option<Res<super::KioskPlayback>>,
     args: Res<BevyZeroverseConfig>,
     generation: Option<Res<IndoorGenerationStatus>>,
     manifest: Option<Res<IndoorManifest>>,
@@ -242,6 +243,9 @@ fn observe(
     }
     state.arm(
         automated(&args)
+            // The compositor can report occlusion before the Winit event.
+            // Keep the watchdog armed for a real drawable timeout.
+            && !playback.is_some_and(|p| p.retry == Some(crate::app::display::DrawableMiss::Occluded))
             && !*hidden
             && !*suspended
             && exit.is_empty()
@@ -291,6 +295,34 @@ fn relaunch(config: &BevyZeroverseConfig, failures: u8) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_occlusion_suspends_the_drawable_deadline() {
+        use crate::app::{display::DrawableMiss, KioskPlayback};
+
+        let config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
+        let state = Arc::new(Mutex::new(State::new(config.clone(), 0, Instant::now())));
+        let mut app = App::new();
+        app.add_plugins(crate::app::viewer_window_plugin(Some(Window::default())))
+            .insert_resource(config)
+            .init_resource::<KioskPlayback>()
+            .insert_resource(Watch {
+                state: state.clone(),
+                _lifetime: mpsc::channel().0,
+            })
+            .add_systems(Last, observe);
+        for (reason, armed) in [
+            (None, true),
+            (Some(DrawableMiss::Occluded), false),
+            (Some(DrawableMiss::Timeout), true),
+            (Some(DrawableMiss::Timeout), true),
+            (None, true),
+        ] {
+            app.world_mut().resource_mut::<KioskPlayback>().retry = reason;
+            app.update();
+            assert_eq!(state.lock().unwrap().armed, armed);
+        }
+    }
 
     #[test]
     fn closing_only_the_primary_window_disarms_recovery_before_teardown() {

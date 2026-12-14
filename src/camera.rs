@@ -139,9 +139,10 @@ impl Plugin for ZeroverseCameraPlugin {
 
 /// Hidden offscreen views need no continuous rasterization in the editor.
 /// Dataset cameras retain the sampler's independent, request-driven gate.
-fn gate_interactive_views(
+pub(crate) fn gate_interactive_views(
     args: Res<BevyZeroverseConfig>,
     mode: Res<RenderMode>,
+    kiosk: Option<Res<crate::app::KioskPlayback>>,
     sampler: Option<Res<crate::sample::SamplerState>>,
     capture: Option<Res<crate::scene::capture_ready::SceneCaptureState>>,
     selection: Option<Res<crate::scene::capture_ready::SceneCaptureViews>>,
@@ -154,10 +155,13 @@ fn gate_interactive_views(
         interactive_views_needed(&args, &mode, sampler.as_ref().is_some_and(|s| s.enabled));
     let needs_draw =
         *mode == RenderMode::Color && capture.is_some_and(|state| state.wants_editor_draw());
+    let skip_optics =
+        kiosk.is_some_and(|k| k.hidden || k.display_only) && !sampler.is_some_and(|s| s.enabled);
     for (mut camera, index) in &mut cameras {
-        let active = active
-            || (needs_draw
-                && index.is_some_and(|i| selection.as_ref().is_some_and(|s| s.includes(i.0))));
+        let active = !skip_optics
+            && (active
+                || (needs_draw
+                    && index.is_some_and(|i| selection.as_ref().is_some_and(|s| s.includes(i.0)))));
         if camera.is_active != active {
             camera.is_active = active;
         }
@@ -219,6 +223,7 @@ pub struct DefaultZeroverseCamera {
 pub(crate) fn update_camera_trajectory(
     mut cameras: Query<(&mut Transform, &mut ZeroverseCamera)>,
     mut global_playback: ResMut<Playback>,
+    kiosk: Option<Res<crate::app::KioskPlayback>>,
     time: Res<Time>,
     config: Res<BevyZeroverseConfig>,
     mut regenerate_events: MessageReader<RegenerateSceneEvent>,
@@ -226,7 +231,11 @@ pub(crate) fn update_camera_trajectory(
 ) {
     let mut update_camera_playbacks =
         global_playback.is_changed() || global_playback.mode != PlaybackMode::Still;
-    global_playback.step(&time);
+    // The wakeup frame's delta belongs to the hidden interval.
+    let paused = kiosk.is_some_and(|k| k.paused() || k.resumed);
+    if !paused {
+        global_playback.step(&time);
+    }
 
     // Built-in studios can wait for asynchronous meshes, material catalogs or
     // a prepared room. The old cameras keep their clock until replacement.
@@ -255,7 +264,9 @@ pub(crate) fn update_camera_trajectory(
             camera.playback = *global_playback;
             shared_position
         } else {
-            camera.playback.step(&time);
+            if !paused {
+                camera.playback.step(&time);
+            }
             camera.playback.trajectory_progress()
         };
         *transform = camera.trajectory.sample(position);
@@ -450,17 +461,30 @@ struct CameraToneCurves {
     capture: bevy::render::view::Tonemapping,
     editor: bevy::render::view::Tonemapping,
     daylight_gamma: f32,
+    white_balance: Vec2,
 }
 
 impl CameraToneCurves {
-    fn for_camera(self, editor: bool) -> (bevy::render::view::Tonemapping, f32) {
+    fn for_camera(
+        self,
+        editor: bool,
+    ) -> (
+        bevy::render::view::Tonemapping,
+        bevy::render::view::ColorGrading,
+    ) {
+        use bevy::render::view::Tonemapping;
         let curve = if editor { self.editor } else { self.capture };
-        let gamma = if curve == bevy::render::view::Tonemapping::TonyMcMapface {
+        let gamma = if curve == Tonemapping::TonyMcMapface {
             self.daylight_gamma
         } else {
             1.
         };
-        (curve, gamma)
+        let mut grade = crate::scene::procedural_indoor::domain::auto_daylight_grading(gamma);
+        if matches!(curve, Tonemapping::TonyMcMapface | Tonemapping::Linear) {
+            grade.global.temperature = self.white_balance.x;
+            grade.global.tint = self.white_balance.y;
+        }
+        (curve, grade)
     }
 }
 
@@ -481,24 +505,25 @@ fn apply_camera_tone_curves(
         Or<(With<ZeroverseCamera>, With<ProcessedEditorCameraMarker>)>,
     >,
 ) {
-    use crate::scene::procedural_indoor::domain::auto_daylight_grading;
     let curve = crate::app::display::camera_curve(&mode, &args, display.as_deref());
     let editor_curve = if *mode == RenderMode::CoVisibility {
         crate::app::display::camera_curve(&RenderMode::Color, &args, display.as_deref())
     } else {
         curve
     };
-    let gamma = if args.scene_type == ZeroverseSceneType::ProceduralIndoor
-        && args.tonemapping == crate::render::color::RgbTonemapping::Auto
-    {
-        indoor.as_ref().map_or(1., |s| s.daylight_highlight_gamma)
-    } else {
-        1.
-    };
+    let auto = indoor.as_deref().filter(|_| {
+        args.scene_type == ZeroverseSceneType::ProceduralIndoor
+            && args.tonemapping == crate::render::color::RgbTonemapping::Auto
+    });
     let state = CameraToneCurves {
         capture: curve,
         editor: editor_curve,
-        daylight_gamma: gamma,
+        daylight_gamma: auto.map_or(1., |s| s.daylight_highlight_gamma),
+        // Keep floating-point HDR dataset exports scene-linear. Interactive
+        // HDR is a display destination, so it can adapt alongside SDR.
+        white_balance: auto
+            .filter(|_| !args.hdr || (!args.headless && !args.image_copiers && display.is_some()))
+            .map_or(Vec2::ZERO, |s| s.white_balance),
     };
     let old = previous.replace(state);
     let changed = old != Some(state) || mode.is_changed();
@@ -509,12 +534,9 @@ fn apply_camera_tone_curves(
         let (desired, next) = state.for_camera(editor);
         current.set_if_neq(desired);
         if let Some(mut grading) = grading {
-            let previous_gamma = old.map_or(1., |s| s.for_camera(editor).1);
-            // A consumer's explicit grade takes precedence over automatic SDR.
-            if (next != 1. || previous_gamma != 1.)
-                && (*grading == default() || *grading == auto_daylight_grading(previous_gamma))
-            {
-                grading.set_if_neq(auto_daylight_grading(next));
+            // A consumer's explicit grade takes precedence over automatic output.
+            if *grading == default() || old.is_some_and(|s| *grading == s.for_camera(editor).1) {
+                grading.set_if_neq(next);
             }
         }
     }
@@ -572,6 +594,77 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::render::view::Msaa;
     use bevy::MinimalPlugins;
+
+    #[test]
+    fn automatic_color_adapts_only_the_display_and_respects_explicit_grades() {
+        use crate::{
+            app::display::DisplayStatus, render::color::RgbTonemapping,
+            scene::procedural_indoor::IndoorEnvironment,
+        };
+        use bevy::render::view::{ColorGrading, Tonemapping};
+        let mut app = App::new();
+        let balance = Vec2::new(-0.042, 0.018);
+        let mut room = IndoorEnvironment::default();
+        room.white_balance = balance;
+        room.daylight_highlight_gamma = 1.7;
+        app.insert_resource(room)
+            .insert_resource(RenderMode::Color)
+            .insert_resource(BevyZeroverseConfig {
+                scene_type: ZeroverseSceneType::ProceduralIndoor,
+                tonemapping: RgbTonemapping::Auto,
+                headless: true,
+                hdr: false,
+                ..default()
+            })
+            .add_systems(Update, apply_camera_tone_curves);
+        let mut custom = ColorGrading::default();
+        custom.global.exposure = 0.35;
+        let [auto, authored] = [ColorGrading::default(), custom.clone()].map(|grade| {
+            app.world_mut()
+                .spawn((ZeroverseCamera::default(), Tonemapping::None, grade))
+                .id()
+        });
+        let check = |app: &mut App, expected, adapted| {
+            app.update();
+            let world = app.world();
+            let grade = world.get::<ColorGrading>(auto).unwrap();
+            assert_eq!(*world.get::<Tonemapping>(auto).unwrap(), expected);
+            if adapted {
+                assert_eq!(grade.global.temperature, balance.x);
+                assert_eq!(grade.global.tint, balance.y);
+                assert_eq!(grade.highlights.gamma, 1.7);
+            } else {
+                assert_eq!(*grade, ColorGrading::default());
+            }
+            assert_eq!(*world.get::<ColorGrading>(authored).unwrap(), custom);
+        };
+        check(&mut app, Tonemapping::TonyMcMapface, true);
+        app.insert_resource(RenderMode::Depth);
+        check(&mut app, Tonemapping::None, false);
+        app.insert_resource(RenderMode::Color);
+        app.world_mut().resource_mut::<BevyZeroverseConfig>().hdr = true;
+        check(&mut app, Tonemapping::Linear, false);
+        {
+            let mut cfg = app.world_mut().resource_mut::<BevyZeroverseConfig>();
+            cfg.headless = false;
+            cfg.image_copiers = false;
+        }
+        check(&mut app, Tonemapping::Linear, false);
+        // A live preview on an SDR display is tone mapped even with HDR requested.
+        app.init_resource::<DisplayStatus>();
+        check(&mut app, Tonemapping::TonyMcMapface, true);
+        app.world_mut()
+            .resource_mut::<BevyZeroverseConfig>()
+            .tonemapping = RgbTonemapping::TonyMcMapface;
+        check(&mut app, Tonemapping::TonyMcMapface, false);
+        app.world_mut()
+            .resource_mut::<BevyZeroverseConfig>()
+            .tonemapping = RgbTonemapping::Auto;
+        app.world_mut()
+            .resource_mut::<BevyZeroverseConfig>()
+            .image_copiers = true;
+        check(&mut app, Tonemapping::Linear, false);
+    }
 
     #[test]
     fn motion_prepass_follows_final_lens_and_preserves_explicit_consumers() {
@@ -720,6 +813,12 @@ mod tests {
 
         let _ = app.world_mut().run_system_once(update_render_pipeline);
 
+        for entity in [editor_camera, zeroverse_camera] {
+            let bloom = app.world().get::<Bloom>(entity).unwrap();
+            assert_eq!(bloom.intensity, Bloom::NATURAL.intensity);
+            assert!((0.0..0.5).contains(&bloom.high_pass_frequency));
+        }
+
         {
             let mut mode = app.world_mut().resource_mut::<RenderMode>();
             *mode = RenderMode::OpticalFlow;
@@ -731,6 +830,7 @@ mod tests {
         let world = app.world();
 
         let editor = world.entity(editor_camera);
+        assert!(!editor.contains::<Bloom>());
         assert!(editor.contains::<DepthPrepass>());
         assert!(
             editor.contains::<NormalPrepass>(),
@@ -738,6 +838,7 @@ mod tests {
         );
         assert!(editor.contains::<MotionVectorPrepass>());
         let zeroverse = world.entity(zeroverse_camera);
+        assert!(!zeroverse.contains::<Bloom>());
         assert!(zeroverse.contains::<DepthPrepass>());
         assert!(
             zeroverse.contains::<NormalPrepass>(),

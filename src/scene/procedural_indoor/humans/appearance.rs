@@ -1,5 +1,8 @@
 //! Continuous phenotype-independent surface and garment parameters.
 use super::*;
+mod silver;
+pub use silver::SilverHair;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Appearance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,6 +43,9 @@ pub struct Appearance {
     pub hairline_raise: f32,
     #[serde(default)]
     pub hair_grey: f32,
+    /// Pigment of the pale fibres. Absent replays the original uniform tint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silver_hair: Option<SilverHair>,
     #[serde(default)]
     pub footwear: super::footwear::FootwearProgram,
     #[serde(default)]
@@ -200,6 +206,57 @@ mod tests {
     }
 
     #[test]
+    fn fitted_features_are_seeded_with_optional_independent_legacy_defaults() {
+        let mut necks = 0;
+        for seed in 0..64 {
+            let a = Appearance::sample_dressed(seed, HumanOutfit::Tee);
+            let mut json = serde_json::to_value(&a).unwrap();
+            let round: Appearance = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(a, round);
+            let portrait = a.face.portrait.unwrap();
+            assert!(portrait.valid());
+            assert!(!PortraitFit {
+                upper_lid_share: 1.,
+                ..portrait
+            }
+            .valid());
+            assert!(!PortraitFit {
+                lip_pressure: f32::NAN,
+                ..portrait
+            }
+            .valid());
+            assert!(json["face"]
+                .as_object_mut()
+                .unwrap()
+                .remove("portrait")
+                .is_some());
+            json["hair_program"]
+                .as_object_mut()
+                .unwrap()
+                .remove("root_fade_m");
+            necks += usize::from(
+                json["garment"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("neck_binding_width_m")
+                    .is_some(),
+            );
+            let older: Appearance = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(older.face.portrait, None);
+            assert_eq!(older.garment.neck_binding_width_m, None);
+            assert_eq!(older.hair_program.root_fade_m, None);
+            assert_eq!(serde_json::to_value(older).unwrap(), json);
+            assert_eq!(
+                Appearance::sample_dressed(seed, HumanOutfit::Knitwear)
+                    .face
+                    .portrait,
+                Some(portrait)
+            );
+        }
+        assert!((8..50).contains(&necks));
+    }
+
+    #[test]
     fn wardrobe_and_face_replay_independently_with_legacy_defaults() {
         let mut necks = std::collections::HashSet::new();
         let mut irises = std::collections::HashSet::new();
@@ -218,6 +275,7 @@ mod tests {
                 "hair_volume",
                 "hairline_raise",
                 "hair_grey",
+                "silver_hair",
                 "footwear",
                 "hair_program",
                 "body_gender",
@@ -297,9 +355,34 @@ fn default_volume() -> f32 {
     1.0
 }
 
+/// Fit motion to the wearer's neutral face. Kept independent of the stream
+/// for pigment, expression, hair and body shape.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortraitFit {
+    /// Fraction of the closing movement supplied by the upper lid.
+    pub upper_lid_share: f32,
+    /// Contact of the lips at rest, from relaxed to pressed.
+    pub lip_pressure: f32,
+}
+impl PortraitFit {
+    fn sample(seed: u64) -> Self {
+        let mut r = stream(seed, u64::from_le_bytes(*b"FaceFit1"));
+        Self {
+            upper_lid_share: r.random_range(0.73..0.84),
+            lip_pressure: r.random(),
+        }
+    }
+    pub(super) fn valid(self) -> bool {
+        (0.70..=0.85).contains(&self.upper_lid_share) && (0.0..=1.0).contains(&self.lip_pressure)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FaceProgram {
+    /// Absent on saved portraits with the original lash and lip motion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portrait: Option<PortraitFit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eyewear: Option<super::eyewear::EyewearProgram>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -323,6 +406,7 @@ pub struct FaceProgram {
 impl Default for FaceProgram {
     fn default() -> Self {
         Self {
+            portrait: None,
             eyewear: None,
             optics: None,
             complexion: None,
@@ -351,13 +435,14 @@ impl FaceProgram {
         .to_srgba();
         let mut face = Self {
             eyewear: None,
+            portrait: Some(PortraitFit::sample(seed)),
             optics: Some(super::eyes::EyeOptics::sample(seed)),
             complexion: Some(super::finishes::Complexion::sample(seed)),
             iris,
             brow_width: rng.random_range(0.034..0.050),
-            brow_thickness: rng.random_range(0.0026..0.0065),
-            brow_arch: rng.random_range(0.0015..0.007),
-            brow_rise_m: Some(stream(seed, 0x42524f5752495345).random_range(0.013..0.025)),
+            brow_thickness: rng.random_range(0.0036..0.0082),
+            brow_arch: rng.random_range(0.0008..0.0065),
+            brow_rise_m: Some(stream(seed, 0x42524f5752495345).random_range(0.0115..0.0215)),
             lip_tint: rng.random_range(0.1..0.85),
             groom: None,
             stubble: if rng.random_bool(0.25) {
@@ -457,6 +542,8 @@ impl Appearance {
             HumanOutfit::Knitwear | HumanOutfit::Shirt => 0.006..0.024,
             HumanOutfit::Blazer | HumanOutfit::Cardigan => 0.013..0.030,
         };
+        let body = super::morphology::BodyProgram::sample(seed);
+        let (hair_grey, silver_hair) = SilverHair::sample(seed, body.age);
         Self {
             layers: Some(super::finishes::LayerFinishes::sample(seed)),
             form: Some(super::form::SurfaceForm::sample(seed)),
@@ -482,17 +569,21 @@ impl Appearance {
             face: FaceProgram::sample(seed),
             hair_volume: rng.random_range(0.55..1.65),
             hairline_raise: rng.random_range(-0.015..0.042),
-            hair_grey: if rng.random_bool(0.20) {
-                rng.random_range(0.12..0.85)
-            } else {
-                0.0
-            },
+            hair_grey,
+            silver_hair,
             footwear: super::footwear::FootwearProgram::sample(seed),
             hair_program: super::hair::HairProgram::sample(seed),
             body_gender: None,
-            body_program: Some(super::morphology::BodyProgram::sample(seed)),
+            body_program: Some(body),
         }
     }
+    pub(super) fn button_finish(&self) -> Option<super::garments::ButtonFinish> {
+        // The older partitioned eye shares Detail with the fasteners.
+        self.face.optics?;
+        self.layers.as_ref()?;
+        self.garment.buttons
+    }
+
     pub fn color(&self, surface: HumanSurface) -> Option<Color> {
         // Continuous pigmentation, in sRGB. This is an appearance prior, not a
         // spectral skin model or a claim of subsurface transport accuracy.
@@ -515,6 +606,7 @@ impl Appearance {
                 skin[2] * (0.86 - self.face.lip_tint * 0.22),
             ],
             HumanSurface::Top => self.top,
+            HumanSurface::Detail => self.button_finish()?.color(self.top),
             HumanSurface::Seam => self.top.map(|v| v * 0.86),
             HumanSurface::Shirt => {
                 let dye = self.layers.as_ref().map_or([0.87, 0.88, 0.86], |f| f.shirt);
@@ -526,6 +618,17 @@ impl Appearance {
             HumanSurface::Iris => self.face.iris,
             HumanSurface::Trousers => self.trousers,
             HumanSurface::Socks => self.garment.legwear?.socks?.dye,
+            HumanSurface::Hair | HumanSurface::Brow if self.silver_hair.is_some() => {
+                let silver = self.silver_hair?;
+                if let (HumanSurface::Brow, Some(value)) = (surface, self.brow_value) {
+                    silver.mix(
+                        self.hair.map(|v| v * value),
+                        self.hair_grey * silver.brow_share,
+                    )
+                } else {
+                    silver.mix(self.hair, self.hair_grey)
+                }
+            }
             HumanSurface::Brow if self.brow_value.is_some() => {
                 let grey = self.hair_grey * 0.62;
                 self.hair
@@ -542,10 +645,11 @@ impl Appearance {
                 } else {
                     0.56 + self.face.stubble * 0.38
                 };
-                std::array::from_fn(|i| {
-                    let pigment = self.hair[i] * (1. - grey) + 0.63 * grey;
-                    skin[i] + (pigment - skin[i]) * density
-                })
+                let pigment = self.silver_hair.map_or_else(
+                    || self.hair.map(|v| v * (1. - grey) + 0.63 * grey),
+                    |mix| mix.mix(self.hair, grey),
+                );
+                std::array::from_fn(|i| skin[i] + (pigment[i] - skin[i]) * density)
             }
             HumanSurface::FacialHair => std::array::from_fn(|i| {
                 skin[i] * (1.0 - self.face.stubble * 0.65) + self.hair[i] * self.face.stubble * 0.65

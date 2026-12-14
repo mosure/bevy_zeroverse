@@ -713,6 +713,7 @@ pub fn configure_sampler(app: &mut App, initial_state: SamplerState) {
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct CaptureStatus<'w> {
+    environment: Option<Res<'w, crate::scene::procedural_indoor::IndoorEnvironment>>,
     preparation: Option<Res<'w, crate::scene::procedural_indoor::preparation::PreparationTimings>>,
     prefetch: Option<Res<'w, crate::scene::procedural_indoor::preparation::IndoorPrefetch>>,
     readiness: Res<'w, CaptureReadiness>,
@@ -1500,7 +1501,12 @@ pub fn sample_stream(
             "region_topology": indoor.as_ref().filter(|s| s.program.is_some()).map(|s| s.room_topology()),
             "quality": args.indoor_quality,
             "material_synthesis": {"gpu_requested": args.indoor_gpu_materials, "gpu": capture_status.material_bake.as_deref(), "policy": "qualified GPU programs; original CPU recipes for other programs or unsupported devices"},
-            "exposure": {"ev100": indoor.as_ref().map(|s| s.ev100()), "auto_sdr_highlight_gamma": indoor.as_ref().map(|s| if args.tonemapping == crate::render::color::RgbTonemapping::Auto && !args.hdr {s.daylight_highlight_gamma(args.indoor_quality)} else {1.}), "scope": "all capture cameras; RGB only; geometry annotations unchanged"},
+            "exposure": {
+                "ev100": indoor.as_ref().map(|s| s.ev100()),
+                "auto_sdr_highlight_gamma": capture_status.environment.as_ref().map(|s| if args.tonemapping == crate::render::color::RgbTonemapping::Auto && !args.hdr {s.daylight_highlight_gamma} else {1.}),
+                "auto_sdr_temperature_tint": capture_status.environment.as_ref().map(|s| if args.tonemapping == crate::render::color::RgbTonemapping::Auto && !args.hdr {s.white_balance} else {Vec2::ZERO}),
+                "scope": "all capture cameras; RGB only; geometry annotations unchanged"
+            },
             "exterior_background": {"semantic_label": "sky", "semantic_id": crate::render::ground_truth::semantic_id(&crate::render::semantic::SemanticLabel::Sky), "proxy_radius_metres": indoor.as_ref().map(|s| crate::scene::procedural_indoor::architecture::background::radius(s)), "depth": "metric distance to finite proxy geometry; not physical astronomical sky distance", "primary_room_voxels": false},
             "ovoxel": ovoxel_metadata,
             "diffuse_gi_supported": args.indoor_quality.diffuse_gi(),

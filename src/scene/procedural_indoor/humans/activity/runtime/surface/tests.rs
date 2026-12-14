@@ -1,5 +1,8 @@
 use super::*;
-use crate::scene::procedural_indoor::layout::IndoorLayout;
+use crate::scene::procedural_indoor::{
+    humans::vertices::{tests::assert_same_triangles, VertexReuse},
+    layout::IndoorLayout,
+};
 use std::time::Instant;
 
 struct Comparison {
@@ -8,7 +11,7 @@ struct Comparison {
     full: (SurfaceRest, Mesh),
 }
 
-fn compare(layout: IndoorLayout, measure: bool) {
+fn fixture(layout: IndoorLayout) -> (HumanAssembly, Clip) {
     let mut room = IndoorManifest::generate_with_humans(93000, layout, 0.65, 0, 1.).unwrap();
     let h = room
         .humans
@@ -30,6 +33,11 @@ fn compare(layout: IndoorLayout, measure: bool) {
     room.supported_activities.push(a.clone());
     let body = crate::scene::procedural_indoor::humans::body::build_for_scene(&room, h);
     let clip = Clip::new(&a, h, &body);
+    (body, clip)
+}
+
+fn compare(layout: IndoorLayout, measure: bool) {
+    let (body, clip) = fixture(layout);
     let skin = body.activity_skin.as_ref().unwrap();
     let bones = clip.moving_bones();
     let moving: Vec<_> = skin
@@ -135,5 +143,50 @@ fn partial_surface_matches_dense_attributes_and_bounds_on_seek() {
 fn fitted_skin_playback_cost() {
     for layout in [IndoorLayout::Conference, IndoorLayout::YogaStudio] {
         compare(layout, true);
+    }
+}
+
+#[test]
+fn shared_vertices_preserve_deformed_corners_and_bounds_on_seek() {
+    for layout in [IndoorLayout::Conference, IndoorLayout::YogaStudio] {
+        let (body, clip) = fixture(layout);
+        let skin = body.activity_skin.as_ref().unwrap();
+        let bones = clip.moving_bones();
+        let moving: Vec<_> = skin
+            .palette
+            .iter()
+            .map(|b| b.first_moving_bone(&bones).is_some())
+            .collect();
+        let frames = [0.37, 0.713, 1., 0., 0.37].map(|phase| {
+            let frame = clip.normalized(phase);
+            skin.palette
+                .iter()
+                .map(|b| SkinTransform::from_matrix(b.matrix(&frame)))
+                .collect::<Vec<_>>()
+        });
+        let mut reuse = VertexReuse::default();
+        let (mut before, mut after) = (0, 0);
+        for (&part, ids) in &skin.parts {
+            if !ids.iter().any(|&i| moving[i as usize]) {
+                continue;
+            }
+            let mut mesh = body.parts[&part].clone().into_mesh();
+            let mut packed = mesh.clone();
+            let mut bindings = ids.clone();
+            reuse.compact(part, &mut packed, Some(&mut bindings));
+            let a = SurfaceRest::new(&mesh, ids, &moving);
+            let b = SurfaceRest::new(&packed, &bindings, &moving);
+            before += a.positions.len();
+            after += b.positions.len();
+            for matrices in &frames {
+                let old = a.deform(&mut mesh, ids, matrices);
+                let new = b.deform(&mut packed, &bindings, matrices);
+                assert_eq!(old.center, new.center);
+                assert_eq!(old.half_extents, new.half_extents);
+                assert_same_triangles(&mesh, &packed);
+            }
+        }
+        eprintln!("DEFORM {layout:?} updated_vertices={before}->{after}");
+        assert!(after > 0 && after < before);
     }
 }

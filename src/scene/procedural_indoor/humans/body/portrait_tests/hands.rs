@@ -419,3 +419,47 @@ fn paired_lap_and_gather_mesh_cost() {
         println!("generator {}: 8 seated listeners, 4 gathered cuts, 8 timed batches, median {:.2} ms/person, {} triangles",391+i,(t[3]+t[4])*0.5,triangles[i]);
     }
 }
+
+#[test]
+fn side_specific_turns_move_free_knuckles_without_reaching_through_the_lap_or_worktop() {
+    use crate::scene::procedural_indoor::humans::poses::PalmPose;
+    let scene =
+        IndoorManifest::generate_with_humans(549, IndoorLayout::Coworking, 0.52, 0, 1.).unwrap();
+    let mut moved = 0;
+    let mut fixed = 0;
+    let mut planted = 0;
+    for person in scene.humans.iter().filter(|h| h.pose.seated()).take(14) {
+        let mut control = person.clone();
+        control.pose_program.as_mut().unwrap().palm_pose = None;
+        let a = build_gesturing(&control);
+        let b = build_gesturing(person);
+        assert_eq!(a.local_joints, b.local_joints);
+        for side in 0..2 {
+            let [old, new] = [&a, &b].map(|v| v.hand_rig.as_ref().unwrap()[side].anchors());
+            if PalmPose::free(person, &b.local_joints, side).is_none() {
+                assert_eq!(old, new);
+                planted += usize::from(
+                    person
+                        .worktop_contact
+                        .as_ref()
+                        .is_some_and(|s| s.palms[side]),
+                );
+                fixed += 1;
+                continue;
+            }
+            let axis = (b.local_joints[8 + side * 4] - b.local_joints[7 + side * 4]).normalize();
+            let dorsal = |k: [[Vec3; 2]; 5]| axis.cross(k[4][0] - k[1][0]).normalize();
+            let turn = dorsal(new).angle_between(dorsal(old));
+            assert!(turn <= 0.941);
+            for ([o, m], [n, p]) in old.into_iter().zip(new) {
+                assert!((o.distance(m) - n.distance(p)).abs() < 1e-5);
+            }
+            assert!(new[0][1].distance(new[1][1]) > 0.012);
+            moved += usize::from(turn > 0.16);
+        }
+    }
+    assert!(
+        planted > 0 && fixed > planted && moved >= 3,
+        "fixed={fixed}, moved={moved}"
+    );
+}

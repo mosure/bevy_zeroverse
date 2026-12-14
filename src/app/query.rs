@@ -381,11 +381,15 @@ fn escape(s: &str) -> String {
 
 pub fn expand(config: &BevyZeroverseConfig) -> Value {
     let mut v = serde_json::to_value(config).expect("serializable config");
-    v["indoor_camera"] = json!(config
+    let camera = config
         .indoor_camera
         .as_deref()
         .and_then(|s| CameraSettings::parse(s).ok())
-        .unwrap_or_default());
+        .unwrap_or_default();
+    v["indoor_camera"] = json!(camera);
+    // Compact camera records omit PrimaryRoom. The editable draft and the
+    // defaults used for query diffs both need a concrete choice here.
+    v["indoor_camera"]["reconstruction_scope"] = json!(camera.reconstruction_scope);
     for key in [
         "duration_seconds",
         "handheld",

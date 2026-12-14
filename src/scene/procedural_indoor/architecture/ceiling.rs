@@ -224,7 +224,7 @@ fn overlap((a, b): (Vec3, Vec3), (c, d): (Vec3, Vec3), margin: f32) -> bool {
 pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
     if let Some(installation) = &scene.ceiling_installation {
         if let Some(frame) = &installation.framing {
-            for (key, g) in frame.geometry().parts {
+            for (key, g) in frame.geometry_for(scene.generator_version).parts {
                 a.parts.entry(key).or_default().append(g);
             }
         }

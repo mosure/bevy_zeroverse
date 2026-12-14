@@ -50,6 +50,7 @@ impl Breathing {
         let phase = self.phase + TAU * self.rate * seconds;
         let flow = 0.5 + 0.5 * (phase + 0.32 * (0.37 * phase).sin()).sin();
         action.smile *= 0.40;
+        action.squint *= 0.40;
         action.brow = action.brow.map(|b| b * 0.55);
         action.jaw = self.aperture * flow * flow;
         action.rounding = 0.38 * action.jaw;
@@ -117,7 +118,7 @@ impl Rig {
             JAW => jaw(),
             UPPER_LID..LOWER_LID => {
                 let side = index - UPPER_LID;
-                self.closure[side][0].abs() * radius(self.eyes[side])
+                self.closure[side][0].abs() * radius(self.eyes[side]) + self.lid_clearance_m()
             }
             LOWER_LID..UPPER_CORNER => {
                 let side = index - LOWER_LID;

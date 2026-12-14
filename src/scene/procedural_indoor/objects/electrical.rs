@@ -283,6 +283,31 @@ fn round_well(a: &mut Assembly, b: &Contact, label: &str, c: Vec2) {
     }
 }
 
+// Keep installed, portable and archived contact layouts on the same centers.
+pub(super) fn three_pin(c: Vec2, k: f32) -> [Rect; 3] {
+    let blade = |sign: f32| {
+        Rect::new(
+            c + Vec2::new(sign * 0.0111, -0.004) * k,
+            Vec2::new(0.0069, 0.0043) * k,
+        )
+    };
+    [
+        blade(-1.),
+        blade(1.),
+        Rect::new(c + Vec2::Y * 0.010 * k, Vec2::new(0.0044, 0.0086) * k),
+    ]
+}
+
+pub(super) fn polarized(c: Vec2, k: f32) -> ([Rect; 2], Vec2) {
+    let pins = [(-1., 0.0082), (1., 0.0067)].map(|(sign, len)| {
+        Rect::new(
+            c + Vec2::new(sign * 0.00635, 0.003) * k,
+            Vec2::new(0.0023, len) * k,
+        )
+    });
+    (pins, c - Vec2::Y * 0.0090 * k)
+}
+
 /// One uninterrupted panel around the mains contacts and optional USB opening.
 pub(super) fn insert(
     a: &mut Assembly,
@@ -299,26 +324,11 @@ pub(super) fn insert(
     for (&c, ground) in centers.iter().zip(&mut grounds) {
         match b.face {
             OutletFace::RoundWell => cup = Some(c),
-            OutletFace::ThreePin => {
-                for sign in [-1., 1.] {
-                    pins.push(Rect::new(
-                        c + Vec2::new(sign * 0.0111, -0.004) * k,
-                        Vec2::new(0.0069, 0.0043) * k,
-                    ));
-                }
-                pins.push(Rect::new(
-                    c + Vec2::Y * 0.010 * k,
-                    Vec2::new(0.0044, 0.0086) * k,
-                ));
-            }
+            OutletFace::ThreePin => pins.extend(three_pin(c, k)),
             OutletFace::Polarized => {
-                for (sign, len) in [(-1., 0.0082), (1., 0.0067)] {
-                    pins.push(Rect::new(
-                        c + Vec2::new(sign * 0.00635, 0.003) * k,
-                        Vec2::new(0.0023, len) * k,
-                    ));
-                }
-                *ground = c - Vec2::Y * 0.0090 * k;
+                let (blades, center) = polarized(c, k);
+                pins.extend(blades);
+                *ground = center;
             }
         }
     }

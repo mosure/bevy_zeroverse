@@ -761,3 +761,77 @@ fn generated_fan_clearance_rejects_only_after_integrity_validation() {
         );
     }
 }
+
+#[test]
+fn one_pass_furniture_pairs_match_independent_placement_with_early_and_late_floor_details() {
+    use super::super::layout::{furniture_overlap, RoomObstacles};
+    let mut checked = 0;
+    let mut blocked = 0;
+    let mut saw_floor = [false; 2];
+    for (i, layout) in IndoorLayout::PROFILES.into_iter().enumerate() {
+        let original =
+            IndoorManifest::generate_with_humans(480000 + i as u64, layout, 0.9, 0, 0.2).unwrap();
+        let solids = original
+            .objects
+            .iter()
+            .filter(|o| o.solid && !o.neighbor)
+            .map(|o| o.id)
+            .collect::<Vec<_>>();
+        let Some(&first) = solids.first() else {
+            continue;
+        };
+        for perturbation in 0..4 {
+            let mut scene = original.clone();
+            if perturbation > 0 && solids.len() > 1 {
+                let target = solids[solids.len() - 1];
+                let offset = match perturbation {
+                    1 => Vec3::ZERO,
+                    2 => Vec3::X * 0.16,
+                    _ => Vec3::Z * 1.2,
+                };
+                scene.objects[target].position = scene.objects[first].position + offset;
+            }
+            let obstacles = RoomObstacles::default();
+            let candidates = scene
+                .objects
+                .iter()
+                .filter(|o| o.blocks_placement(false))
+                .collect::<Vec<_>>();
+            let mut full = true;
+            let mut reduced = true;
+            for &k in &solids {
+                let obj = &scene.objects[k];
+                for detail in &candidates {
+                    if !detail.solid {
+                        saw_floor[usize::from(detail.id > k)] = true;
+                    }
+                }
+                full &= scene.placement_clear(obj, 0.)
+                    && scene.objects[k + 1..]
+                        .iter()
+                        .filter(|o| o.solid && !o.neighbor)
+                        .all(|o| !furniture_overlap(obj, o, 0.));
+                reduced &= scene.placement_clear_among(
+                    obj,
+                    0.,
+                    &obstacles.structure,
+                    candidates.iter().copied().filter(|o| !o.solid || o.id > k),
+                );
+                checked += 1;
+            }
+            assert_eq!(
+                full, reduced,
+                "seed {} perturbation {perturbation}",
+                scene.seed
+            );
+            if !full {
+                blocked += 1;
+                assert!(validate_layout(&scene).is_err());
+            }
+        }
+    }
+    assert!(
+        checked > 128 && blocked > 20 && saw_floor == [true; 2],
+        "{checked} {blocked} {saw_floor:?}"
+    );
+}

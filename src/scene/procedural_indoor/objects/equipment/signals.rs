@@ -1,6 +1,8 @@
 //! Wall-mounted life-safety and decorative electrical fixtures. Dimensions are
 //! metric placement envelopes; all faces are separated, never coplanar decals.
 use super::*;
+pub(crate) const ENTRY_APPROACH_VERSION: u32 = 478;
+
 pub mod exit;
 mod lettering;
 
@@ -11,7 +13,7 @@ pub use strings::program as string_program;
 
 pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
-        ObjectKind::ExitSign => exit::build(a, o),
+        ObjectKind::ExitSign => exit::build(a, o, version),
         ObjectKind::FireExtinguisher => extinguisher::build(a, o),
         ObjectKind::FireAlarm | ObjectKind::FireDetector | ObjectKind::FirePullStation => {
             fire::build(a, o, version)

@@ -12,6 +12,7 @@ fn actor(seed: u64) -> IndoorHuman {
         false,
     )
 }
+mod facial_hair;
 mod hands;
 mod legwear;
 mod orbits;
@@ -292,6 +293,49 @@ mod form;
 #[cfg(not(target_arch = "wasm32"))]
 mod optical;
 
+// Measure downward-facing front cloth. Use the person's actual shoulder
+// frame, excluding sleeves, neckline, waist seam and the chair.
+fn folded_area(mesh: &HumanAssembly) -> [f32; 5] {
+    let pelvis = mesh.local_joints[0];
+    let shoulders = (mesh.local_joints[5] + mesh.local_joints[9]) * 0.5;
+    let lateral = mesh.local_joints[5] - shoulders;
+    let half_width = lateral.length();
+    let right = lateral / half_width;
+    let up = (shoulders - pelvis).normalize();
+    let mut front = right.cross(up).normalize();
+    if front.z > 0. {
+        front = -front;
+    }
+    let torso = pelvis.distance(shoulders);
+    let mut folded = [0.; 5];
+    let mut area = 0.;
+    for part in [HumanSurface::Top, HumanSurface::Shirt]
+        .into_iter()
+        .filter_map(|surface| mesh.parts.get(&surface))
+    {
+        for tri in part.indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|i| Vec3::from_array(part.positions[i as usize]));
+            let p = (a + b + c) / 3. - pelvis;
+            if !(0.24..0.87).contains(&(p.dot(up) / torso))
+                || p.dot(right).abs() > 0.76 * half_width
+                || p.dot(front) < 0.035
+            {
+                continue;
+            }
+            let n = (b - a).cross(c - a);
+            let normal = n.normalize_or_zero();
+            if normal.dot(front) > 0.05 {
+                let weight = n.length() * 0.5;
+                area += weight;
+                let row = (((p.dot(up) / torso - 0.24) / 0.63 * 5.) as usize).min(4);
+                folded[row] += weight * (-normal.dot(up) - 0.35).max(0.);
+            }
+        }
+    }
+    assert!(area > 0.01, "measured cloth area {area}");
+    folded
+}
+
 #[test]
 fn front_fall_relaxes_returning_fabric_on_real_dressed_torsos() {
     // The four seated actors from the original room-543 drape qualification.
@@ -304,48 +348,6 @@ fn front_fall_relaxes_returning_fabric_on_real_dressed_torsos() {
         (10_208_896_358_588_315_558, HumanPoseKind::SeatedListening),
     ]
     .map(|(seed, pose)| sample_person(seed, 0, Vec3::ZERO, 0., pose, Some(0), false));
-    // Measure downward-facing front cloth. Use the person's actual shoulder
-    // frame, excluding sleeves, neckline, waist seam and the chair.
-    let folded_area = |mesh: &HumanAssembly| {
-        let pelvis = mesh.local_joints[0];
-        let shoulders = (mesh.local_joints[5] + mesh.local_joints[9]) * 0.5;
-        let lateral = mesh.local_joints[5] - shoulders;
-        let half_width = lateral.length();
-        let right = lateral / half_width;
-        let up = (shoulders - pelvis).normalize();
-        let mut front = right.cross(up).normalize();
-        if front.z > 0. {
-            front = -front;
-        }
-        let torso = pelvis.distance(shoulders);
-        let mut folded = [0.; 5];
-        let mut area = 0.;
-        for part in [HumanSurface::Top, HumanSurface::Shirt]
-            .into_iter()
-            .filter_map(|surface| mesh.parts.get(&surface))
-        {
-            for tri in part.indices.as_chunks::<3>().0 {
-                let [a, b, c] = tri.map(|i| Vec3::from_array(part.positions[i as usize]));
-                let p = (a + b + c) / 3. - pelvis;
-                if !(0.24..0.87).contains(&(p.dot(up) / torso))
-                    || p.dot(right).abs() > 0.76 * half_width
-                    || p.dot(front) < 0.035
-                {
-                    continue;
-                }
-                let n = (b - a).cross(c - a);
-                let normal = n.normalize_or_zero();
-                if normal.dot(front) > 0.05 {
-                    let weight = n.length() * 0.5;
-                    area += weight;
-                    let row = (((p.dot(up) / torso - 0.24) / 0.63 * 5.) as usize).min(4);
-                    folded[row] += weight * (-normal.dot(up) - 0.35).max(0.);
-                }
-            }
-        }
-        assert!(area > 0.01, "measured cloth area {area}");
-        folded
-    };
     let mut combined = [0.; 2];
     let mut bands = [[0.; 5]; 2];
     for mut person in seated.into_iter().chain((13..19).map(actor)) {
@@ -484,4 +486,85 @@ fn vermilion_chart_preserves_the_shaped_static_and_motion_rest_surface() {
             );
         }
     }
+}
+mod ribbing;
+
+fn compare_panel_tension(seeds: u64) {
+    let mut old = Vec::new();
+    let mut new = Vec::new();
+    let mut active = 0;
+    for seed in 0..seeds {
+        let pose = [
+            HumanPoseKind::StandingRelaxed,
+            HumanPoseKind::SeatedWorking,
+            HumanPoseKind::SeatedTalking,
+            HumanPoseKind::SeatedListening,
+        ][seed as usize % 4];
+        let mut person = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            pose,
+            pose.seated().then_some(0),
+            false,
+        );
+        let mesh = build_uncached(&person, reference());
+        let program = &mut person.appearance.as_mut().unwrap().garment;
+        assert!(program.panel_tension.take().is_some());
+        let control = build_uncached(&person, reference());
+        assert_eq!(control.local_joints, mesh.local_joints);
+        for surface in [HumanSurface::Eye, HumanSurface::Shoes, HumanSurface::Lip] {
+            assert!(control.parts[&surface].positions == mesh.parts[&surface].positions);
+        }
+        let pair = [&control, &mesh].map(|m| folded_area(m).iter().sum::<f32>() * 1e4);
+        active += usize::from(pair[1] < pair[0]);
+        old.push(pair[0]);
+        new.push(pair[1]);
+    }
+    let stats = [&mut old, &mut new].map(|v| {
+        v.sort_by(f32::total_cmp);
+        [
+            v.iter().sum::<f32>() / v.len() as f32,
+            v[v.len() * 95 / 100],
+            *v.last().unwrap(),
+        ]
+    });
+    println!("SHIRT {seeds} actors, {active} reduced, weighted downward front area in cm2 before/after (mean,p95,worst) {stats:?}");
+    assert!(stats[1][0] < 0.89 * stats[0][0]);
+    assert!(stats[1][1] < stats[0][1]);
+}
+#[test]
+fn local_tension_keeps_a_sewn_front_across_body_shapes() {
+    compare_panel_tension(16);
+}
+
+#[test]
+fn thick_blazer_spans_the_chest_in_the_cycling_studio() {
+    use crate::scene::procedural_indoor::layout::{IndoorLayout, IndoorManifest};
+    let room =
+        IndoorManifest::generate_with_humans(93010, IndoorLayout::CyclingStudio, 0.65, 0, 1.)
+            .unwrap();
+    let mut person = room
+        .humans
+        .into_iter()
+        .find(|h| h.seed == 11_234_857_918_153_659_624)
+        .expect("standing adult in the second equipment view");
+    assert_eq!(person.outfit, super::super::HumanOutfit::Blazer);
+    let jacket = build_uncached(&person, reference());
+    person.appearance.as_mut().unwrap().garment.panel_tension = None;
+    let control = build_uncached(&person, reference());
+    let areas = [&control, &jacket].map(|m| folded_area(m).iter().sum::<f32>() * 1e4);
+    println!("Standing blazer, weighted returning area in cm² {areas:?}");
+    assert!(areas[0] > 5. && areas[1] < 0.4 * areas[0]);
+    assert_eq!(control.local_joints, jacket.local_joints);
+    for surface in [HumanSurface::Eye, HumanSurface::Hair, HumanSurface::Shoes] {
+        assert!(control.parts[&surface].positions == jacket.parts[&surface].positions);
+    }
+}
+
+#[test]
+#[ignore = "paired fitted-surface measurements on 128 actual dressed people"]
+fn qualify_overhanging_cloth_on_seated_and_standing_people() {
+    compare_panel_tension(128);
 }

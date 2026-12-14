@@ -83,8 +83,9 @@ pub(super) fn string_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {
         .all(|q| {
             scene.in_primary_room(Vec3::new(q.x, lo.y, q.y), 0.08)
                 && hi.y <= scene.ceiling_height(q) + 0.003
-                && lo.y > scene.floor_height(q) + 2.12
-        }) && lo.y > architecture::ceiling::highest_floor(scene, lo.xz(), hi.xz()) + 2.12
+                && lo.y > scene.floor_height(q) + SUSPENDED_HEADROOM
+        }) && lo.y
+            > architecture::ceiling::highest_floor(scene, lo.xz(), hi.xz()) + SUSPENDED_HEADROOM
     })
 }
 

@@ -15,14 +15,21 @@ pub(super) struct RibCage {
 
 impl RibCage {
     pub(super) fn fitted(body: &HumanAssembly) -> Self {
-        Self::new(body, false)
+        Self::new(body, false, false)
     }
 
     pub(super) fn hair(body: &HumanAssembly) -> Self {
-        Self::new(body, true)
+        Self::new(body, true, false)
     }
 
-    fn new(body: &HumanAssembly, hair: bool) -> Self {
+    /// Include every fitted forearm and finger vertex, even when the hand
+    /// uses the independent gesture palette. Sampling misses cuff contacts
+    /// when a seam or garment tessellation changes the vertex order.
+    pub(super) fn dressed_arms(body: &HumanAssembly) -> Self {
+        Self::new(body, false, true)
+    }
+
+    fn new(body: &HumanAssembly, hair: bool, full_arms: bool) -> Self {
         let skin = body.activity_skin.as_ref().unwrap();
         let j = &body.local_joints;
         let rest_from_actor = Mat4::from_rotation_translation(
@@ -71,7 +78,7 @@ impl RibCage {
             } else {
                 0..part.positions.len()
             };
-            for i in sampled.step_by(if hair { 1 } else { 23 }) {
+            for i in sampled.step_by(if hair || full_arms { 1 } else { 23 }) {
                 let v = vertex(i);
                 let k = skin.palette[v.1].bones[0];
                 if hair {
@@ -81,6 +88,19 @@ impl RibCage {
                         points.push((3, v));
                     }
                     continue;
+                }
+                if full_arms {
+                    let bone = digits::body_bone(k as usize);
+                    if matches!(
+                        surface,
+                        HumanSurface::Skin | HumanSurface::Shirt | HumanSurface::Top
+                    ) && matches!(bone, 6..=8 | 10..=12)
+                    {
+                        points.push((1, v));
+                    }
+                    if i % 23 != 0 || matches!(bone, 6..=8 | 10..=12) {
+                        continue;
+                    }
                 }
                 let group = match (surface, k) {
                     (HumanSurface::Lip | HumanSurface::Eye | HumanSurface::Brow, _) => 0,
@@ -147,29 +167,10 @@ impl RibCage {
         if candidates.is_empty() {
             return worst;
         }
-        for tri in &self.triangles {
-            let [a, b, c] = tri.map(at);
-            let lo = a.min(b).min(c);
-            let hi = a.max(b).max(c);
-            let (ab, ac) = (b - a, c - a);
-            let det = ab.xy().perp_dot(ac.xy());
-            if det.abs() < 1e-9 {
-                continue;
-            }
-            for (_, p, front, back) in &mut candidates {
-                if p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y {
-                    continue;
-                }
-                let d = p.xy() - a.xy();
-                let u = d.perp_dot(ac.xy()) / det;
-                let v = ab.xy().perp_dot(d) / det;
-                if u >= 0. && v >= 0. && u + v <= 1. {
-                    let z = a.z + u * ab.z + v * ac.z;
-                    *front = front.min(z);
-                    *back = back.max(z);
-                }
-            }
-        }
+        project(
+            &mut candidates,
+            self.triangles.iter().map(|tri| tri.map(at)),
+        );
         for (group, p, front, back) in candidates {
             let intrusion = if group == 3 {
                 // A lone collar/neck face also intersects rays outside the
@@ -347,4 +348,150 @@ fn long_hair_stays_outside_the_dressed_back_during_reach_walk_and_head_turns() {
     }
     eprintln!("HAIR_RESULT samples={samples} deepest_m={worst:.5}");
     assert!(worst < 0.003, "hair inside dressed back: {worst}");
+}
+
+// Each surface triangle only needs to visit points in its horizontal span.
+fn project(candidates: &mut [(usize, Vec3, f32, f32)], triangles: impl Iterator<Item = [Vec3; 3]>) {
+    candidates.sort_unstable_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    for [a, b, c] in triangles {
+        let lo = a.min(b).min(c);
+        let hi = a.max(b).max(c);
+        let (ab, ac) = (b - a, c - a);
+        let det = ab.xy().perp_dot(ac.xy());
+        if det.abs() < 1e-9 {
+            continue;
+        }
+        let first = candidates.partition_point(|v| v.1.x < lo.x);
+        for (_, p, front, back) in &mut candidates[first..] {
+            if p.x > hi.x {
+                break;
+            }
+            if p.y < lo.y || p.y > hi.y {
+                continue;
+            }
+            let d = p.xy() - a.xy();
+            let u = d.perp_dot(ac.xy()) / det;
+            let v = ab.xy().perp_dot(d) / det;
+            if u >= 0. && v >= 0. && u + v <= 1. {
+                let z = a.z + u * ab.z + v * ac.z;
+                *front = front.min(z);
+                *back = back.max(z);
+            }
+        }
+    }
+}
+
+/// Probe the lower locks against both the moving torso and the
+/// independently built chair. Screen-space proximity alone cannot
+/// distinguish the two sides of a slat or a turn through open air.
+#[test]
+#[ignore = "seated hair, shoulder and backrest during full fast takes"]
+fn seated_locks_clear_both_the_jacket_and_the_chair_during_turns() {
+    use crate::scene::procedural_indoor::{motion, objects, preparation::SceneGeometry};
+    let cfg = HumanMotionConfig::parse(transitions::SEATED_POLICY).unwrap();
+    let mut tested = 0;
+    let mut moving = 0;
+    let mut total = 0;
+    let mut max_shirt = 0_f32;
+    let mut max_chair = 0_f32;
+    let mut crossings = 0;
+    let mut tested_locks = 0;
+    for seed in (93000..93036).chain(0..24).chain([28, 99, 116, 256]) {
+        let (layout, density, people) = if seed >= 93000 {
+            (IndoorLayout::Conference, 0.65, 0.85)
+        } else {
+            (IndoorLayout::Mixed, 0.7, 0.7)
+        };
+        let mut scene =
+            IndoorManifest::generate_with_humans(seed, layout, density, 0, people).unwrap();
+        stage(&mut scene, &cfg);
+        select(&mut scene, &cfg);
+        let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&scene));
+        motion::prepare_world(&mut scene, &mut geometry);
+        for (h, b) in scene.humans.iter().zip(&geometry.humans) {
+            if !h
+                .pose_program
+                .as_ref()
+                .is_some_and(|p| p.pan_posture.is_some())
+                || b.groom_binding.rear_locks.is_empty()
+            {
+                continue;
+            }
+            let Some(act) = scene
+                .supported_activities
+                .iter()
+                .find(|a| a.actor_id == h.id)
+            else {
+                continue;
+            };
+            let chair = &scene.objects[h.chair.unwrap()];
+            let seat = objects::chairs::seat_surface_height(chair, scene.generator_version);
+            let seat_mesh = objects::build_object(chair);
+            let mut triangles = Vec::new();
+            for g in seat_mesh.parts.values() {
+                for face in g.indices.as_chunks::<3>().0 {
+                    let tri = face.map(|i| Vec3::from(g.positions[i as usize]));
+                    if tri.iter().any(|p| p.y > seat + 0.054) && tri.iter().any(|p| p.z >= 0.030) {
+                        triangles.push(tri);
+                    }
+                }
+            }
+            let contact = RibCage::hair(b);
+            if contact.points.is_empty() {
+                continue;
+            }
+            let clip = b.fast_clip.as_ref().unwrap();
+            let skin = b.activity_skin.as_ref().unwrap();
+            let mut shirt = 0_f32;
+            let mut depth = 0_f32;
+            let mut outside = 0_f32;
+            let mut turn = 0_f32;
+            let first = clip.at(act.phase(0.)).head;
+            for t in 0..=24 {
+                let frame = clip.at(act.phase(t as f32 / 24.));
+                turn = turn.max(first.angle_between(frame.head));
+                shirt = shirt.max(contact.depth(b, &frame)[3]);
+                let m: Vec<_> = skin
+                    .palette
+                    .iter()
+                    .map(|binding| binding.matrix(&frame))
+                    .collect();
+                let mut locks: Vec<_> = contact
+                    .points
+                    .iter()
+                    .map(|&(g, v)| {
+                        (
+                            g,
+                            m[v.1].transform_point3(v.0),
+                            f32::INFINITY,
+                            f32::NEG_INFINITY,
+                        )
+                    })
+                    .collect();
+                project(&mut locks, triangles.iter().copied());
+                for (_, p, front, rear) in locks {
+                    if !front.is_finite() || front < 0.03 || p.y < seat + 0.054 {
+                        continue;
+                    }
+                    tested_locks += 1;
+                    depth = depth.max(p.z - front);
+                    outside = outside.max(p.z - rear);
+                }
+                total += 1;
+            }
+            eprintln!("BOTH_SIDES {seed} {} cut={} turn={:.2} shirt={shirt:.5} chair={depth:.5} beyond={outside:.5}",h.id,h.hairstyle,turn.to_degrees());
+            tested += 1;
+            moving += usize::from(turn > 0.1);
+            crossings += usize::from(outside > 0.001);
+            max_shirt = max_shirt.max(shirt);
+            max_chair = max_chair.max(depth);
+        }
+    }
+    eprintln!("BOTH_SIDES {tested} sitters {moving} turns {total} frames {tested_locks} lock samples over chair {crossings} through, shoulder {max_shirt:.6} chair {max_chair:.6}");
+    assert!(tested >= 125 && moving >= 100 && total >= 3100 && tested_locks > 4_000_000);
+    // Allow surface contact and modest compression against the cushion.
+    // Passing through the rear of the backrest is always a failure.
+    assert!(max_chair < 0.019);
+    assert!(max_shirt < 0.003);
+    assert_eq!(crossings, 0);
 }

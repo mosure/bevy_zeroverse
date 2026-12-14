@@ -113,7 +113,10 @@ impl CeilingFraming {
         sampling::sample(scene, reserved)
     }
     pub fn geometry(&self) -> Assembly {
-        geometry::build(self)
+        self.geometry_for(crate::scene::procedural_indoor::layout::GENERATOR_VERSION)
+    }
+    pub(super) fn geometry_for(&self, version: u32) -> Assembly {
+        geometry::build(self, version)
     }
     pub fn bounds(&self) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
         self.members.iter().map(FrameMember::bounds)

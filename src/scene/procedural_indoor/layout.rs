@@ -24,13 +24,13 @@ mod programs;
 pub(crate) mod refreshments;
 mod sampling;
 mod seating;
+pub(super) use seating::SeatFit;
 pub(crate) mod surfaces;
 pub(crate) mod wall_composition;
 mod wall_runs;
 mod waste;
 #[cfg(test)]
 pub(crate) use seating::furniture_overlap;
-pub(crate) use seating::furniture_overlap_at;
 #[cfg(test)]
 mod tests;
 use bevy::prelude::*;
@@ -51,6 +51,32 @@ pub const NEIGHBOR_DEPTH: f32 = 3.2;
 /// Architecture is immutable while admitting a group of fixtures. Furniture
 /// and walkway occupancy still come from the current manifest on every trial.
 pub(super) type PlacementStructure = std::cell::OnceCell<Vec<(Vec3, Vec3)>>;
+
+/// Static geometry and occupants during one immutable validation or a batch of
+/// cable-only insertions. Peers (including previously accepted cables), ports
+/// and support assignments stay live. Never carry this across a pose change.
+#[derive(Default)]
+pub(super) struct RoomObstacles {
+    pub(super) structure: PlacementStructure,
+    capsules: std::cell::OnceCell<Vec<(Vec3, Vec3, f32)>>,
+}
+
+impl RoomObstacles {
+    pub(super) fn occupants(&self, scene: &IndoorManifest) -> &[(Vec3, Vec3, f32)] {
+        self.capsules.get_or_init(|| {
+            scene
+                .humans
+                .iter()
+                .flat_map(|h| {
+                    let tf = h.transform();
+                    super::humans::collision_capsules(h)
+                        .into_iter()
+                        .map(move |(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r))
+                })
+                .collect()
+        })
+    }
+}
 
 #[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int))]
 #[derive(
@@ -359,6 +385,14 @@ impl IndoorObject {
     pub(super) fn screen_faces_user(&self, user: Vec3) -> bool {
         let direction = (user - self.position).with_y(0.).normalize_or_zero();
         (Quat::from_rotation_y(self.yaw) * Vec3::Z).dot(direction) >= 0.98
+    }
+
+    /// Floor sockets and rugs have thickness even though they are not solid
+    /// navigation obstacles. Allowing other furniture never skips these.
+    pub(super) fn blocks_placement(&self, allow_furniture: bool) -> bool {
+        !self.neighbor
+            && ((self.solid && !allow_furniture)
+                || matches!(self.kind, ObjectKind::Rug | ObjectKind::FloorOutlet))
     }
 
     pub fn bounds(&self) -> (Vec3, Vec3) {
@@ -877,7 +911,7 @@ impl IndoorManifest {
         if scene.layout == IndoorLayout::Gymnasium {
             super::program::court::FreeThrowMark::install(&mut scene);
         }
-        scene.settle_folded_table_fronts();
+        scene.settle_merchandise_fronts();
         if scene.layout == IndoorLayout::Studio
             && scene.generator_version >= super::objects::public::easel::VERSION
         {
@@ -897,6 +931,7 @@ impl IndoorManifest {
         super::program::room_signs::install(&mut scene);
         super::materials::flooring::refit::finish_workshop_floors(&mut scene);
         super::humans::orient_conversations(&mut scene);
+        super::humans::settle_task_poses(&mut scene, &service_structure);
         scene.meter_indoor_lighting();
         scene.sample_cameras(cameras)?;
         Ok(scene)
@@ -1107,6 +1142,42 @@ impl IndoorManifest {
         allow_furniture: bool,
         structure: &PlacementStructure,
     ) -> bool {
+        self.placement_clear_fitting(object, margin, allow_furniture, structure, None)
+    }
+
+    fn placement_clear_fitting(
+        &self,
+        object: &IndoorObject,
+        margin: f32,
+        allow_furniture: bool,
+        structure: &PlacementStructure,
+        fit: Option<&SeatFit>,
+    ) -> bool {
+        let peers = self
+            .objects
+            .iter()
+            .filter(|o| o.id != object.id && o.blocks_placement(allow_furniture));
+        self.placement_clear_among_fitting(object, margin, structure, peers, fit)
+    }
+
+    pub(super) fn placement_clear_among<'a>(
+        &self,
+        object: &IndoorObject,
+        margin: f32,
+        structure: &PlacementStructure,
+        peers: impl Iterator<Item = &'a IndoorObject>,
+    ) -> bool {
+        self.placement_clear_among_fitting(object, margin, structure, peers, None)
+    }
+
+    fn placement_clear_among_fitting<'a>(
+        &self,
+        object: &IndoorObject,
+        margin: f32,
+        structure: &PlacementStructure,
+        mut peers: impl Iterator<Item = &'a IndoorObject>,
+        fit: Option<&SeatFit>,
+    ) -> bool {
         use super::footprint::Footprint;
         let access = programs::access::envelope(object);
         let footprint = access.map_or_else(|| Footprint::object(object), |a| a.footprint);
@@ -1207,27 +1278,16 @@ impl IndoorManifest {
         {
             return false;
         }
-        !self
-            .objects
-            .iter()
-            // Early service mats and floor sockets have real thickness even
-            // though they are not navigation obstacles. Later furnishings must
-            // respect the clear floor area under which they were admitted.
-            .filter(|o| {
-                ((o.solid && !allow_furniture)
-                    || matches!(o.kind, ObjectKind::Rug | ObjectKind::FloorOutlet))
-                    && !o.neighbor
-                    && o.id != object.id
-            })
-            .any(|other| {
-                programs::access::blocks_with_approach(object, access.as_ref(), other)
-                    || seating::furniture_overlap_at(
-                        object,
-                        other,
-                        seating::furniture_margin(object, other, margin),
-                        self.generator_version,
-                    )
-            })
+        !peers.any(|other| {
+            programs::access::blocks_with_approach(object, access.as_ref(), other)
+                || seating::furniture_overlap_fitting(
+                    object,
+                    other,
+                    seating::furniture_margin(object, other, margin),
+                    self.generator_version,
+                    fit,
+                )
+        })
     }
 
     fn assign_work_surfaces(&mut self) {

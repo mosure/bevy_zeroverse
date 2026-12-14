@@ -199,20 +199,15 @@ impl IndoorManifest {
                 self.prop(&support, drink, offset, size, yaw, &mut r);
             }
         }
-        let anchors: Vec<_> = self
-            .objects
-            .iter()
-            .filter(|o| {
-                matches!(
-                    o.kind,
-                    ObjectKind::ExhibitPlinth
-                        | ObjectKind::ExhibitionPanel
-                        | ObjectKind::InformationStand
-                )
-            })
-            .cloned()
-            .collect();
-        for o in anchors {
+        let structure = PlacementStructure::new();
+        for o in self.objects.iter().filter(|o| {
+            matches!(
+                o.kind,
+                ObjectKind::ExhibitPlinth
+                    | ObjectKind::ExhibitionPanel
+                    | ObjectKind::InformationStand
+            )
+        }) {
             let Some(index) = self
                 .functional_programs()
                 .iter()
@@ -229,25 +224,44 @@ impl IndoorManifest {
             };
             let p = &self.functional_programs()[index];
             if self.layout == IndoorLayout::StairHall
-                && (self.columns().iter().any(|&(lo, hi)| {
-                    lo.y < o.position.y + 1.90
-                        && hi.y > o.position.y + 0.001
-                        && route.overlaps(lo, hi)
-                }) || !self.envelope.as_ref().is_some_and(|e| {
-                    crate::scene::procedural_indoor::envelope::polygon::box_inside(
-                        &e.footprint,
-                        route.min,
-                        route.max,
-                        0.06,
-                    )
-                }))
+                && (structure
+                    .get_or_init(|| self.columns())
+                    .iter()
+                    .any(|&(lo, hi)| {
+                        lo.y < o.position.y + 1.90
+                            && hi.y > o.position.y + 0.001
+                            && route.overlaps(lo, hi)
+                    })
+                    || !self.envelope.as_ref().is_some_and(|e| {
+                        crate::scene::procedural_indoor::envelope::polygon::box_inside(
+                            &e.footprint,
+                            route.min,
+                            route.max,
+                            0.06,
+                        )
+                    }))
             {
                 continue;
             }
-            if route.min.cmpge(p.min).all()
-                && route.max.cmple(p.max).all()
+            // This optional viewing spot is added *after* operational
+            // fixtures. A standing visitor cannot take the dispenser's apron.
+            let supported = if self.generator_version >= transit::BANK_VERSION {
+                self.front_supported(
+                    p,
+                    &route,
+                    o.position.y,
+                    structure.get_or_init(|| self.columns()),
+                )
+            } else {
+                route.min.cmpge(p.min).all() && route.max.cmple(p.max).all()
+            };
+            if supported
                 && self.objects.iter().filter(|o| o.solid).all(|o| {
-                    let (a, b) = o.bounds();
+                    let (a, b) = if self.generator_version >= transit::BANK_VERSION {
+                        crate::scene::procedural_indoor::layout::programs::access::bounds(o)
+                    } else {
+                        o.bounds()
+                    };
                     !route.overlaps(a, b)
                 })
             {

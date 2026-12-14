@@ -12,7 +12,7 @@ fn rack(o: &IndoorObject) -> Gondola {
     else {
         panic!("dry gondola fixture")
     };
-    Gondola::sample(o, levels, facings, stock)
+    Gondola::sample(o, levels, facings, stock, GROCERY_FRONTS_VERSION)
 }
 
 #[test]
@@ -22,33 +22,60 @@ fn dry_stock_fits_the_real_decks_including_both_faces_and_rear_copies() {
         o.variant &= !REFRIGERATED;
         for size in [Vec3::new(1.0, 1.15, 0.64), Vec3::new(2.68, 1.94, 0.93)] {
             o.size = size;
-            let rack = rack(&o);
-            let mut boxes: Vec<(usize, Vec2, Vec2)> = Vec::new();
-            let mut seen = [false; 4];
-            rack.place(|p| {
-                let size = rack.products[p.sku].1;
-                let deck = rack.decks[p.row / 2];
-                let (sn, cs) = p.yaw.sin_cos();
-                let half = 0.5 * (size.xz() * cs.abs() + Vec2::new(size.z, size.x) * sn.abs());
-                let lo = p.base.xz() - half;
-                let hi = p.base.xz() + half;
-                assert!(lo.x >= -rack.width * 0.5 && hi.x <= rack.width * 0.5);
-                assert!(p.base.z.abs() - half.y > rack.spine * 0.5);
-                assert!(p.base.z.abs() + half.y < rack.spine * 0.5 + deck.projection);
-                assert_eq!(p.base.y, deck.top);
-                assert!(size.y < deck.clearance && p.base.y + size.y <= o.size.y);
-                assert!(
-                    boxes.iter().all(|&(level, l, h)| level != p.row / 2
-                        || !lo.cmplt(h).all()
-                        || !hi.cmpgt(l).all()),
-                    "two packs intersect at seed {seed}, row {}",
-                    p.row
+            for front_only in [false, true] {
+                o.variant = if front_only { SINGLE_BROWSING_FACE } else { 0 };
+                let rack = rack(&o);
+                let report = gondola_stock(&o, GROCERY_FRONTS_VERSION).unwrap();
+                assert_eq!(
+                    report.rows.len(),
+                    rack.decks.len() * if front_only { 1 } else { 2 }
                 );
-                seen[p.sku] = true;
-                boxes.push((p.row / 2, lo, hi));
-            });
-            assert!(seen.into_iter().all(|v| v));
-            assert!(boxes.len() <= 4 * rack.decks.len() * rack.facings);
+                assert_eq!(front_only, rack.front_only);
+                let mut counts = vec![0; report.rows.len()];
+                let mut boxes: Vec<(usize, Vec2, Vec2)> = Vec::new();
+                let mut seen = [false; 4];
+                rack.place(|p| {
+                    let size = rack.products[p.sku].1;
+                    let level = if front_only { p.row } else { p.row / 2 };
+                    let positive = front_only || p.row % 2 == 1;
+                    let deck = rack.decks[level];
+                    let row = &report.rows[p.row];
+                    assert_eq!((row.level, row.positive_z), (level, positive));
+                    assert_eq!(row.slots[p.slot], Some(p.sku));
+                    counts[p.row] += 1;
+                    let (sn, cs) = p.yaw.sin_cos();
+                    let half = 0.5 * (size.xz() * cs.abs() + Vec2::new(size.z, size.x) * sn.abs());
+                    let lo = p.base.xz() - half;
+                    let hi = p.base.xz() + half;
+                    assert!(lo.x >= -rack.width * 0.5 && hi.x <= rack.width * 0.5);
+                    let z = if positive { p.base.z } else { -p.base.z };
+                    assert_eq!(cs > 0., positive);
+                    assert!(z - half.y > rack.root_z);
+                    assert!(z + half.y < rack.root_z + deck.projection);
+                    assert!(lo.y > -o.size.z * 0.5 && hi.y < o.size.z * 0.5);
+                    assert_eq!(p.base.y, deck.top);
+                    assert!(size.y < deck.clearance && p.base.y + size.y <= o.size.y);
+                    assert!(
+                        boxes.iter().all(|&(other, l, h)| other != level
+                            || !lo.cmplt(h).all()
+                            || !hi.cmpgt(l).all()),
+                        "two packs intersect at seed {seed}, row {}",
+                        p.row
+                    );
+                    seen[p.sku] = true;
+                    boxes.push((level, lo, hi));
+                });
+                assert!(seen.into_iter().all(|v| v));
+                assert!(boxes.len() <= 2 * report.rows.len() * rack.facings);
+                for (count, row) in counts.into_iter().zip(&report.rows) {
+                    assert_eq!(
+                        count,
+                        row.slots.iter().flatten().count()
+                            + row.rear_copies
+                            + row.side_by_side_copies
+                    );
+                }
+            }
         }
     }
 }
@@ -70,7 +97,7 @@ fn edge_slots_can_sell_out_and_do_not_predict_the_product_lot() {
         let spec = gondola_stock(&o, VERSION).unwrap();
         let fixture = rack(&o);
         fixture.place(|p| {
-            let front = fixture.spine * 0.5 + fixture.decks[p.row / 2].projection;
+            let front = fixture.root_z + fixture.decks[p.row / 2].projection;
             has_recess |= p.facing == stock::Facing::Front
                 && front - p.base.z.abs() - fixture.products[p.sku].1.z * 0.5 > 0.10;
         });
@@ -173,4 +200,189 @@ fn printed_gusset_bag_is_one_closed_surface_with_consistent_triangle_winding() {
     assert!(edges.values().all(|&v| v == (2, 0)));
     assert_eq!(low.y, 0.);
     assert!((high - low - size).abs().max_element() < 1e-6);
+}
+
+// The body, cap and print all have drink-container finish slots. Only
+// the print carries the package-local UV chart.
+fn drink_wrap(label: &str) -> bool {
+    label.starts_with("drink_container#finish") && label.ends_with("#uv_local")
+}
+
+#[test]
+fn a_blocked_back_reduces_work_and_preserves_original_islands_on_replay() {
+    use crate::scene::procedural_indoor::objects::build_object_at_version;
+    let mut compared = 0;
+    let mut triangles = [0; 2];
+    for seed in 0..72 {
+        let mut o = audit::fixture(ObjectKind::GroceryDisplay, seed);
+        o.size.y = o.size.y.max(1.27);
+        o.variant = 0;
+        let old = build_object_at_version(&o, None, GROCERY_FRONTS_VERSION - 1);
+        let current = build_object_at_version(&o, None, GROCERY_FRONTS_VERSION);
+        let original = gondola_stock(&o, GROCERY_FRONTS_VERSION).unwrap();
+        o.variant = SINGLE_BROWSING_FACE;
+        let archived = build_object_at_version(&o, None, GROCERY_FRONTS_VERSION - 1);
+        assert_eq!(
+            gondola_stock(&o, GROCERY_FRONTS_VERSION - 1).unwrap(),
+            original
+        );
+        for (other, original_wrap) in [(&archived, true), (&current, false)] {
+            assert_eq!(old.parts.len(), other.parts.len());
+            for (key, mesh) in &old.parts {
+                let new = &other.parts[key];
+                assert_eq!(mesh.positions, new.positions);
+                assert_eq!(mesh.indices, new.indices);
+                assert_eq!(mesh.normals, new.normals);
+                if original_wrap || !drink_wrap(&key.1) {
+                    assert_eq!(mesh.uvs, new.uvs);
+                }
+            }
+        }
+        let stocked = build_object_at_version(&o, None, GROCERY_FRONTS_VERSION);
+        let before = audit::check(&o, &old).unwrap();
+        let after = audit::check(&o, &stocked).unwrap();
+        assert!(after.batches <= before.batches);
+        triangles[0] += before.triangles;
+        triangles[1] += after.triangles;
+        let report = gondola_stock(&o, GROCERY_FRONTS_VERSION).unwrap();
+        assert_eq!(report.package_forms, original.package_forms);
+        assert_eq!(report.deck_heights_m, original.deck_heights_m);
+        assert!(report
+            .deck_depths_m
+            .iter()
+            .zip(&original.deck_depths_m)
+            .all(|(a, b)| a > b));
+        compared += 1;
+    }
+    assert_eq!(compared, 72);
+    assert!(triangles[1] * 3 < triangles[0] * 2, "{triangles:?}");
+}
+
+#[test]
+fn ambient_drink_wordmarks_face_customers_on_both_sides() {
+    use crate::scene::procedural_indoor::objects::build_object_at_version;
+    let mut copies = [0; 2];
+    let mut phases = std::collections::BTreeSet::new();
+    for seed in 0..24 {
+        let mut o = audit::fixture(ObjectKind::GroceryDisplay, seed);
+        o.size.y = o.size.y.max(1.27);
+        o.variant = 0;
+        let old = build_object_at_version(&o, None, GROCERY_FRONTS_VERSION - 1);
+        let current = build_object_at_version(&o, None, GROCERY_FRONTS_VERSION);
+        for (key, mesh) in &current.parts {
+            if !drink_wrap(&key.1) {
+                continue;
+            }
+            // A cylindrical print consists of two rings, each with a duplicate
+            // vertex for its UV seam. Turned copies still face their own aisle.
+            assert!(mesh.uvs.len().is_multiple_of(26));
+            for i in (0..mesh.uvs.len()).step_by(26) {
+                let z = mesh.normals[i + 3][2];
+                assert!(z.abs() > 0.98);
+                copies[usize::from(z > 0.)] += 1;
+                assert_eq!(old.parts[key].uvs[i + 3][0], 0.75);
+                let u = mesh.uvs[i + 3][0];
+                phases.insert((u * 100.).round() as usize);
+                assert!((0.28..0.47).contains(&u));
+                assert!((0.78..0.97).contains(&mesh.uvs[i + 9][0].rem_euclid(1.)));
+                assert!((mesh.uvs[i][0] - mesh.uvs[i + 12][0] - 1.).abs() < 1e-6);
+                assert_eq!(mesh.uvs[i + 3][1], 1.);
+                assert_eq!(mesh.uvs[i + 16][1], 0.);
+            }
+        }
+    }
+    assert!(
+        copies.into_iter().all(|n| n > 50) && phases.len() >= 7,
+        "{copies:?} {phases:?}"
+    );
+}
+
+#[test]
+fn shelf_cards_follow_real_stock_on_the_correct_side_and_leave_the_packages_unchanged() {
+    use crate::scene::procedural_indoor::{
+        materials::package_print::tickets, objects::build_object_at_version,
+    };
+    let (mut plain, mut marked, mut cards, mut fronts) = (0, 0, 0, 0);
+    for seed in 0..64 {
+        let mut o = audit::fixture(ObjectKind::GroceryDisplay, seed);
+        o.size.y = o.size.y.max(1.27);
+        o.finish_seed = Some(seed / 2);
+        o.variant = if seed % 2 == 0 {
+            0
+        } else {
+            SINGLE_BROWSING_FACE
+        };
+        let old = build_object_at_version(&o, None, tickets::VERSION - 1);
+        let current = build_object_at_version(&o, None, tickets::VERSION);
+        audit::check(&o, &current).unwrap();
+        let tagged = tickets::used(&o, tickets::VERSION);
+        assert_eq!(current.parts.len(), old.parts.len() + usize::from(tagged));
+        for (key, mesh) in &old.parts {
+            let new = &current.parts[key];
+            if tagged && crate::scene::procedural_indoor::objects::part_label(&key.1) == FIXTURE {
+                // A finish suffix still belongs to the frame. Only shorten
+                // its depth, without moving its bearings or the product mesh.
+                assert_eq!(mesh.indices, new.indices);
+                assert_eq!(mesh.positions.len(), new.positions.len());
+                for (p, q) in mesh.positions.iter().zip(&new.positions) {
+                    assert_eq!(&p[..2], &q[..2]);
+                    assert!((p[2] - q[2]).abs() <= rail::HOLDER + 1e-6);
+                }
+            } else {
+                assert_eq!(mesh.positions, new.positions);
+                assert_eq!(mesh.normals, new.normals);
+                assert_eq!(mesh.indices, new.indices);
+                assert_eq!(mesh.uvs, new.uvs);
+            }
+        }
+        if !tagged {
+            plain += 1;
+            continue;
+        }
+        marked += 1;
+        let mesh = &current.parts[&(Surface::Paper, tickets::LABEL.to_string())];
+        let rack = rack(&o);
+        let mut stock: Vec<_> = (0..rack.row_count()).map(|_| Vec::new()).collect();
+        rack.place(|p| {
+            if p.facing == stock::Facing::Front {
+                stock[p.row].push(p);
+            }
+        });
+        let mut i = 0;
+        for (row, items) in stock.iter().enumerate() {
+            fronts += items.len();
+            let (level, positive) = rack.face(row);
+            let sign = if positive { 1. } else { -1. };
+            let deck = rack.decks[level];
+            let mut previous = None;
+            let mut spans: Vec<(f32, f32)> = Vec::new();
+            for item in items {
+                let sku = rack.products[item.sku].0;
+                let chart = tickets::chart(sku.pack.face().0, sku.lot);
+                let next = Some((item.slot, chart));
+                if previous.is_some_and(|(slot, uv)| item.slot.abs_diff(slot) == 1 && chart == uv) {
+                    previous = next;
+                    continue;
+                }
+                previous = next;
+                let [a, b, c, d] = std::array::from_fn(|j| Vec3::from(mesh.positions[i + j]));
+                assert_eq!(mesh.uvs[i..i + 4], chart);
+                assert!((b - a).cross(c - a).z * sign > 0.);
+                assert!(mesh.normals[i..i + 4].iter().all(|n| n[2] == sign));
+                assert!(d.y > a.y && (b.x - a.x) * sign > 0.);
+                assert!(a.y > deck.top - rack.thickness - rack.lip && c.y < deck.top);
+                assert_eq!(a.z, sign * (rack.root_z + deck.projection));
+                let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+                assert!(spans.iter().all(|&(l, h)| h < lo || l > hi));
+                spans.push((lo, hi));
+                i += 4;
+            }
+        }
+        cards += i / 4;
+        assert!(i > 0);
+        assert_eq!(i, mesh.positions.len());
+    }
+    assert!(plain > 0 && marked >= 40);
+    assert!(cards >= 300 && cards < fronts);
+    eprintln!("{marked} marked, {plain} plain, {cards} price cards for {fronts} occupied slots");
 }

@@ -88,7 +88,7 @@ impl TorsoFit {
         }
     }
 
-    pub(super) fn front_half_width(&self, y: f32) -> f32 {
+    pub(in crate::scene::procedural_indoor::humans) fn front_half_width(&self, y: f32) -> f32 {
         let t =
             ((y - self.bottom) / (self.top - self.bottom)).clamp(0., 1.) * (SECTIONS - 1) as f32;
         let i = (t as usize).min(SECTIONS - 2);
@@ -210,7 +210,7 @@ impl TorsoFit {
     }
 }
 
-pub(super) fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
+pub(in crate::scene::procedural_indoor::humans) fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
     let t = ((x - lo) / (hi - lo).max(1e-5)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

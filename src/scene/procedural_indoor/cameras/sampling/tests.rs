@@ -509,3 +509,87 @@ fn person_fallback_accepts_authored_rotation_only_handheld_with_zero_minimum_pat
     }
     assert_eq!(scene.camera_settings.duration_seconds, Some(1.2));
 }
+
+#[test]
+fn peer_context_is_reserved_for_late_ordinary_reference_retries() {
+    use crate::scene::procedural_indoor::cameras::{
+        mixture::OverlapMixture, multiview::OverlapGraph,
+    };
+    let mut room =
+        IndoorManifest::generate_with_humans(472290, IndoorLayout::ElevatorLanding, 0.2, 0, 0.7)
+            .unwrap();
+    room.camera_diagnostics.person_framing_camera = Some(2);
+    for restarts in 0..12 {
+        room.camera_diagnostics.group_restarts = restarts;
+        assert_eq!(peer_context(&room, 0), restarts >= 4 && restarts % 2 == 0);
+        assert!(!peer_context(&room, 1) && !peer_context(&room, 2));
+        assert!(requires_person(&room, 2) && !requires_person(&room, 0));
+    }
+    room.camera_diagnostics.group_restarts = 4;
+    room.camera_settings.overlap_mixture = Some(OverlapMixture::default());
+    assert!(!peer_context(&room, 0));
+    room.camera_settings.overlap_mixture = None;
+    room.camera_settings.multiview.as_mut().unwrap().graph = OverlapGraph::Connected;
+    assert!(!peer_context(&room, 0));
+    room.camera_settings.multiview = Some(default());
+    room.camera_settings.primary_room = false;
+    assert!(!peer_context(&room, 0));
+    room.camera_settings.primary_room = true;
+    room.camera_settings
+        .multiview
+        .as_mut()
+        .unwrap()
+        .target_variation = 0.;
+    assert!(!peer_context(&room, 0) && shared_person_landmark(&room));
+    room.camera_settings.multiview = Some(default());
+    room.camera_diagnostics.person_framing_camera = Some(0);
+    assert!(!peer_context(&room, 0));
+    room.camera_diagnostics.person_framing_camera = Some(2);
+    room.generator_version = 479;
+    assert!(!peer_context(&room, 0));
+}
+
+#[test]
+fn corner_occupants_keep_their_camera_role_and_full_overlap_contract() {
+    for (seed, density) in [(472290, 0.2), (472335, 0.45), (472002, 0.7)] {
+        let mut s = IndoorManifest::generate_with_humans(
+            seed,
+            IndoorLayout::ElevatorLanding,
+            density,
+            0,
+            0.7,
+        )
+        .unwrap();
+        let role = person_slot(&s, 3).unwrap();
+        assert_ne!(role, 0);
+        let settings = s.camera_settings.clone();
+        s.resample_cameras(3, settings.clone(), 1.).unwrap();
+        validate_layout(&s).unwrap();
+        assert_eq!(s.camera_diagnostics.person_framing_camera, Some(role));
+        assert!(s.accepts_camera_geometry() && s.accepts_camera_visibility());
+        let coverage = Coverage::new(&s);
+        for (i, c) in s.cameras.iter().enumerate() {
+            assert!(s.camera_curve_clear(c) && coverage.suitable(c, i == role));
+            assert!(
+                settings.accepts_motion(seed, i, c) && settings.intrinsics.contains(c.fov_degrees)
+            );
+        }
+        let links = s.camera_overlap();
+        assert_eq!(links.len(), 2);
+        assert!(links
+            .iter()
+            .all(|l| l.samples.len() == 5
+                && settings.multiview.as_ref().unwrap().accepts(&l.samples)));
+        assert!(s.camera_diagnostics.peer_proposals < 10000);
+        let replay = IndoorManifest::generate_with_humans(
+            seed,
+            IndoorLayout::ElevatorLanding,
+            density,
+            3,
+            0.7,
+        )
+        .unwrap();
+        assert_eq!(s.cameras, replay.cameras);
+        assert_eq!(s.camera_diagnostics, replay.camera_diagnostics);
+    }
+}

@@ -547,6 +547,19 @@ impl IndoorManifest {
                     }
                 }
             }
+            if self.generator_version >= furnishing::dining::SERVICE_VERSION
+                && matches!(
+                    p.activity,
+                    IndoorLayout::Cafe | IndoorLayout::Cafeteria | IndoorLayout::Restaurant
+                )
+            {
+                furnishing::dining::validate(self, p).map_err(fail)?;
+            }
+            if self.generator_version >= furnishing::transit::BANK_VERSION
+                && p.activity == IndoorLayout::ElevatorLanding
+            {
+                furnishing::transit::validate(self, p).map_err(fail)?;
+            }
             if self.generator_version >= super::super::super::objects::public::beam_seating::VERSION
                 && matches!(
                     p.activity,

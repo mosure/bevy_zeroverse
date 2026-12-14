@@ -25,9 +25,9 @@ fn optical_hand(kind: StrokeKind) {
         .ok()
         .map(|s| s.parse().unwrap())
         .unwrap_or(if kind == StrokeKind::Count {
-            93006
+            93066
         } else {
-            93003
+            93015
         });
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
     let (mut app, scene) = load(BevyZeroverseConfig {

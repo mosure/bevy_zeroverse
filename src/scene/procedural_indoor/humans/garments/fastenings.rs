@@ -49,21 +49,66 @@ pub(super) fn buttons<'a>(
         + (f.fastening_density * count_range as f32)
             .floor()
             .min((count_range - 1) as f32) as usize;
-    (0..rows).map(move |i| {
-        let t = if rows == 1 {
-            0.55
-        } else {
-            i as f32 / (rows - 1) as f32
-        };
-        let y = low + (high - low) * t;
-        let radius = f.button_radius * radius;
-        let x = if outfit.open_front() {
-            f.button_side
-                * (cut.opening_half_width(y)
-                    + (radius + 0.001).max(cut.program.placket_width * 0.60))
-        } else {
-            0.
-        };
-        (Vec2::new(x, y), radius)
-    })
+    // Tucking a shirt covers its lower fastenings. Preserve the pitch and
+    // the position of every remaining button, including the neckline.
+    let hem = if cut.program.buttons.is_some() {
+        cut.front_hem()
+            + if outfit == HumanOutfit::Blazer {
+                0.
+            } else {
+                0.008
+            }
+    } else {
+        f32::NEG_INFINITY
+    };
+    (0..rows)
+        .map(move |i| {
+            let t = if rows == 1 {
+                0.55
+            } else {
+                i as f32 / (rows - 1) as f32
+            };
+            let y = low + (high - low) * t;
+            let radius = f.button_radius * radius;
+            let x = if outfit.open_front() {
+                f.button_side
+                    * (cut.opening_half_width(y)
+                        + (radius + 0.001).max(cut.program.placket_width * 0.60))
+            } else {
+                0.
+            };
+            (Vec2::new(x, y), radius)
+        })
+        .filter(move |(p, r)| p.y - r > hem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{tests::test_cut, ButtonFinish, ShirtTuck};
+    use super::*;
+
+    #[test]
+    fn tucked_front_hides_only_the_fasteners_below_the_visible_opening() {
+        for seed in 0..96 {
+            let mut cut = test_cut();
+            let f = LayerFinishes::sample(seed);
+            cut.program.buttons = ButtonFinish::sample(seed, HumanOutfit::Shirt);
+            let untucked: Vec<_> = buttons(&cut, HumanOutfit::Shirt, &f).collect();
+            cut.program.tuck = Some(ShirtTuck {
+                rise_m: 0.065,
+                front_offset_m: None,
+            });
+            let tucked: Vec<_> = buttons(&cut, HumanOutfit::Shirt, &f).collect();
+            assert!(!tucked.is_empty() && tucked.len() < untucked.len());
+            assert!(tucked
+                .iter()
+                .all(|(p, r)| p.y - r > cut.waist + 0.065 + 0.008));
+            assert!(untucked.ends_with(&tucked));
+            cut.program.buttons = None;
+            assert_eq!(
+                buttons(&cut, HumanOutfit::Shirt, &f).collect::<Vec<_>>(),
+                untucked
+            );
+        }
+    }
 }

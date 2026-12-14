@@ -179,7 +179,12 @@ fn assert_same_material(
         ($field:ident) => {
             let ah = a.$field.take();
             let bh = b.$field.take();
-            assert_eq!(ah.is_some(), bh.is_some(), stringify!($field));
+            assert_eq!(
+                ah.is_some(),
+                bh.is_some(),
+                "{context}: {}",
+                stringify!($field)
+            );
             if let (Some(ah), Some(bh)) = (ah, bh) {
                 let ai = all_images.get(&ah).unwrap();
                 let bi = images.get(&bh).unwrap();
@@ -696,9 +701,14 @@ fn garments_keep_opaque_geometry_and_resolvable_maps_for_every_outfit() {
             h.id = i;
             h.seed = h.seed.wrapping_add(i as u64);
             h.outfit = outfit;
+            let garment = &mut h.appearance.as_mut().unwrap().garment;
+            *garment = humans::garments::GarmentProgram::sample_for(h.seed, outfit);
+            if let Some(front) = &mut garment.outer_front {
+                // Exercise both solid-dyed and printed inner shirts.
+                front.plain_underlayer = outfit == Blazer;
+            }
             if outfit == Tee {
                 use humans::garments::{LegCut, Legwear, Socks};
-                let garment = &mut h.appearance.as_mut().unwrap().garment;
                 garment.trouser_coverage = -0.34;
                 garment.legwear = Some(Legwear {
                     cut: LegCut::TrainingShorts,
@@ -738,6 +748,10 @@ fn garments_keep_opaque_geometry_and_resolvable_maps_for_every_outfit() {
             ] {
                 let Some(g) = body.parts.get(&surface) else {
                     assert!(person.outfit != Tee || surface != HumanSurface::Socks);
+                    assert!(
+                        !matches!(person.outfit, Blazer | Cardigan)
+                            || surface != HumanSurface::Shirt
+                    );
                     assert!(!matches!(
                         surface,
                         HumanSurface::Top | HumanSurface::Trousers
@@ -762,14 +776,22 @@ fn garments_keep_opaque_geometry_and_resolvable_maps_for_every_outfit() {
                     (m.alpha_mode, m.base_color.alpha(), m.specular_transmission),
                     (AlphaMode::Opaque, 1., 0.)
                 );
+                let solid = person.outfit == Blazer && surface == HumanSurface::Shirt;
+                assert_eq!(m.base_color_texture.is_none(), solid);
+                if solid {
+                    assert_eq!(m.base_color, person.material_color(surface));
+                }
                 for handle in [
-                    m.base_color_texture,
                     m.normal_map_texture,
                     m.metallic_roughness_texture,
                     m.occlusion_texture,
-                ] {
+                ]
+                .into_iter()
+                .map(Option::unwrap)
+                .chain(m.base_color_texture)
+                {
                     assert!(
-                        images.contains(handle.unwrap().id()),
+                        images.contains(handle.id()),
                         "{:?} {surface:?}, gpu={gpu}",
                         person.outfit
                     );

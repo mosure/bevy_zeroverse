@@ -8,6 +8,8 @@
 mod assembly;
 pub(crate) use assembly::GeometryTransport;
 mod bvh;
+#[cfg(not(target_arch = "wasm32"))]
+mod cpu;
 mod probe_domain;
 mod probe_filter;
 mod relocation;
@@ -237,6 +239,7 @@ impl GiPrefetch {
                     &mut images,
                     &mut materials,
                     Some(&selection),
+                    Some(&geometry.clipper_lines(&scene)),
                     false,
                 )
                 .await;
@@ -540,6 +543,10 @@ pub struct BakeScene {
     // one lazily constructed SAH tree, instead of separately rebuilding it.
     #[cfg(not(target_arch = "wasm32"))]
     transport_tree: std::sync::OnceLock<TransportTree>,
+    // Busy CPU-only bakes can query the original triangles through a
+    // compact index, without materializing another copy of all geometry.
+    #[cfg(not(target_arch = "wasm32"))]
+    cpu_index: std::sync::OnceLock<Option<cpu::Index>>,
     materials: Vec<DiffuseMaterial>,
     lights: Vec<LocalLight>,
     sun_direction: Vec3,
@@ -599,7 +606,19 @@ impl BakeScene {
         if let Some(tree) = self.transport_tree.get() {
             return tree.occluded(origin, direction, max);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(Some(index)) = self.cpu_index.get() {
+            return index.trace::<true>(self, origin, direction, max).is_some();
+        }
         self.hit(origin, direction, max, true).is_some()
+    }
+
+    fn bounce_hit(&self, origin: Vec3, direction: Vec3, max: f32) -> Option<(usize, f32, Vec2)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(Some(index)) = self.cpu_index.get() {
+            return index.trace::<false>(self, origin, direction, max);
+        }
+        self.hit(origin, direction, max, false)
     }
 
     pub(crate) fn visible_reflections(
@@ -845,7 +864,10 @@ impl BakeScene {
     fn build_bvh(&mut self) -> Vec<bvh::Primitive> {
         // Compact transport indices refer to this exact median permutation.
         #[cfg(not(target_arch = "wasm32"))]
-        self.transport_tree.take();
+        {
+            self.transport_tree.take();
+            self.cpu_index.take();
+        }
         let (nodes, primitives) = bvh::build_probe_tree_and_primitives(&mut self.triangles);
         self.nodes = nodes;
         primitives
@@ -899,7 +921,7 @@ impl BakeScene {
         let mut throughput = Vec3::ONE;
         let mut light = Vec3::ZERO;
         for _ in 0..bounces {
-            let Some((index, distance, bary)) = self.hit(origin, direction, 1000.0, false) else {
+            let Some((index, distance, bary)) = self.bounce_hit(origin, direction, 1000.0) else {
                 // Only upper-hemisphere sky is an emitter. Geometry (including
                 // the generated exterior ground/facades) handles the lower half.
                 if direction.y > 0.0 {
@@ -1029,17 +1051,21 @@ impl BakeScene {
             if !wanted() {
                 return None;
             }
-            // Only boolean shadow rays use this tree. Closest hits, UVs, solid
-            // classification and the random sequence keep the original traversal.
-            if self.transport_tree.get().is_none()
-                && TransportTree::worthwhile_for_cpu(
+            // The compact GPU tree can already serve shadow rays. Only
+            // prepare a separate CPU index for heavy CPU-only volumes.
+            if self.transport_tree.get().is_none() {
+                let sah_shadows = TransportTree::worthwhile_for_cpu(
                     self.triangles.len(),
                     self.lights.len(),
                     valid_probes,
                     settings,
-                )
-            {
-                self.gpu_transport();
+                );
+                if cpu::Index::worthwhile(self.triangles.len(), valid_probes, settings) {
+                    self.cpu_index
+                        .get_or_init(|| cpu::Index::build(&self.triangles, sah_shadows));
+                } else if self.cpu_index.get().is_none() && sah_shadows {
+                    self.gpu_transport();
+                }
                 if !wanted() {
                     return None;
                 }
@@ -1049,6 +1075,11 @@ impl BakeScene {
                     .transport_tree
                     .get()
                     .map_or(0, TransportTree::resident_bytes)
+                + self
+                    .cpu_index
+                    .get()
+                    .and_then(Option::as_ref)
+                    .map_or(0, cpu::Index::resident_bytes)
         };
         let links = self.probe_links(resolution, &points, &valid);
         let mut raw = vec![[Vec4::ZERO; 6]; count];
@@ -1071,19 +1102,28 @@ impl BakeScene {
                 .max(1)
                 .min(std::thread::available_parallelism().map_or(1, usize::from))
                 .min(count);
-            std::thread::scope(|scope| {
-                for (chunk, output) in raw.chunks_mut(count.div_ceil(workers)).enumerate() {
-                    let calculate = &calculate;
-                    let wanted = &wanted;
-                    scope.spawn(move || {
-                        for (j, value) in output.iter_mut().enumerate() {
-                            if !wanted() {
-                                break;
-                            }
-                            *value = calculate(chunk * count.div_ceil(workers) + j);
-                        }
-                    });
+            // A contiguous half of a volume can include a mostly empty annex
+            // while the other covers a crowded hall. Distribute short spans
+            // across the same worker budget, retaining the global probe index
+            // for both the RNG and the destination. No lock during ray tracing.
+            let span = count.div_ceil(workers).min(8);
+            let pending = std::sync::Mutex::new(raw.chunks_mut(span).enumerate());
+            let integrate = || loop {
+                let Some((chunk, output)) = pending.lock().unwrap().next() else {
+                    break;
+                };
+                for (j, value) in output.iter_mut().enumerate() {
+                    if !wanted() {
+                        return;
+                    }
+                    *value = calculate(chunk * span + j);
                 }
+            };
+            std::thread::scope(|scope| {
+                for _ in 1..workers {
+                    scope.spawn(integrate);
+                }
+                integrate();
             });
         }
         #[cfg(target_arch = "wasm32")]
@@ -1323,6 +1363,8 @@ mod tests {
             nodes: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             transport_tree: default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            cpu_index: Default::default(),
             materials: Vec::new(),
             lights: Vec::new(),
             sun_direction: Vec3::Y,
@@ -1423,6 +1465,23 @@ mod tests {
                 .iter()
                 .map(|&(p, _, _)| transport.inside_solid(p))
                 .collect();
+            let indexed = cpu::Index::build(&transport.triangles, false)
+                .expect("room fits shadow index budget");
+
+            assert!(transport.cpu_index.set(Some(indexed)).is_ok());
+            for (i, &(p, d, max)) in queries.iter().enumerate() {
+                assert_eq!(
+                    transport.occluded(p, d, max),
+                    median[i],
+                    "indexed shadow: seed={seed}, ray={i}"
+                );
+                assert_eq!(
+                    transport.bounce_hit(p, d, max),
+                    closest[i],
+                    "indexed bounce: seed={seed}, ray={i}"
+                );
+            }
+            transport.cpu_index.take();
             transport.gpu_transport();
             let tree_address = std::ptr::from_ref(transport.gpu_transport());
             transport.gpu_transport();

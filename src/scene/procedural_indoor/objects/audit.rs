@@ -6,6 +6,36 @@ use serde::Serialize;
 pub const RESOLUTION: usize = 24;
 pub const DISTANCE_THRESHOLDS: [f32; 3] = [0.005, 0.015, 0.03];
 
+/// Require a closed, consistently oriented genus-zero skin. Join exact
+/// positions across UV, material and normal seams. A hidden closed block
+/// also passes edge pairing, but adds two to the Euler characteristic.
+#[cfg(test)]
+pub(super) fn check_shell(a: &Assembly) -> usize {
+    use std::collections::BTreeSet;
+    let mut vertices = BTreeSet::new();
+    let mut edges = BTreeMap::new();
+    let mut faces = 0;
+    for g in a.parts.values() {
+        for tri in g.indices.as_chunks::<3>().0 {
+            let points = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
+            let uv = tri.map(|i| Vec2::from_array(g.uvs[i as usize]));
+            let normal = (points[1] - points[0]).cross(points[2] - points[0]);
+            assert!((uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs() > 1e-12);
+            let keys = points.map(|p| p.to_array().map(f32::to_bits));
+            for i in 0..3 {
+                assert!(normal.dot(Vec3::from_array(g.normals[tri[i] as usize])) > 0.);
+                let (u, v) = (keys[i], keys[(i + 1) % 3]);
+                vertices.insert(u);
+                edges.entry((u.min(v), u.max(v))).or_insert([0; 2])[usize::from(u < v)] += 1;
+            }
+            faces += 1;
+        }
+    }
+    assert!(edges.values().all(|pair| *pair == [1, 1]));
+    assert_eq!(vertices.len() + faces, edges.len() + 2);
+    faces
+}
+
 /// Metric, category-appropriate review fixtures; these are not placement priors.
 pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
     use ObjectKind::*;

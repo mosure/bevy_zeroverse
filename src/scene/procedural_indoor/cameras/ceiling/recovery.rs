@@ -221,7 +221,7 @@ pub(super) fn sample(
     }
     conditioned::expand(
         scene,
-        coverage,
+        (coverage, space),
         prototypes,
         &mut pools,
         &solver,

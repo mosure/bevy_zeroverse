@@ -7,6 +7,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_2, TAU};
 mod construction;
+mod flex;
 use construction::Last;
 pub use construction::ShoeConstruction;
 
@@ -23,11 +24,22 @@ pub(super) fn seated_soles(human: &super::IndoorHuman) -> [(Vec3, Vec3, f32); 2]
         );
         let height = support + 0.043 * scale;
         let ankle = human.joints[i].with_y(height);
+        // The back of a pitched last rises farther than the ankle centre.
+        // Retain the nominal toe-box length as a conservative floor reserve.
+        let heel_lift = if human
+            .pose_program
+            .as_ref()
+            .is_some_and(|p| p.pan_posture.is_some())
+        {
+            (human.joints[i].y - 0.105) * 1.30
+        } else {
+            0.
+        };
         let forward = (human.joints[i + 1] - human.joints[i])
             .with_y(0.)
             .normalize_or(Vec3::NEG_Z);
         (
-            ankle - forward * (0.045 * scale),
+            ankle - forward * (0.045 * scale) + Vec3::Y * heel_lift,
             ankle + forward * (0.223 * scale),
             0.090 * scale,
         )
@@ -195,6 +207,7 @@ impl Section {
 
 /// The source points are foot/ankle vertices only, in the unscaled Anny frame.
 pub(super) struct FootFrame {
+    pub heel_pitch: f32,
     pub ankle: Vec3,
     pub toe: Vec3,
     pub posed_from_rest: Mat4,
@@ -210,6 +223,7 @@ pub(super) fn append(
     mesh: &mut HumanAssembly,
 ) {
     let FootFrame {
+        heel_pitch,
         ankle,
         toe,
         posed_from_rest,
@@ -357,15 +371,22 @@ pub(super) fn append(
         }
     }
     let mut transform = posed_from_rest * basis;
-    // The anatomical toes deform, whereas a shoe is rigid and its toe may
-    // curve upwards. Ground the actual outsole at this foot's contact height.
-    // Translating the whole shoe preserves its shape and a lifted foot's gap.
+    // Ground the measured outsole. A raised heel at a chair rolls through
+    // the forefoot. A lifted foot in a moving gait retains its posed gap.
     let y = transform.row(1);
     let bottom = sole
         .positions
         .iter()
         .map(|p| y.dot(Vec3::from_array(*p).extend(1.)))
         .fold(f32::INFINITY, f32::min);
+    let bottom = if heel_pitch > 0. {
+        flex::Forefoot::fit(&last, heel_pitch, transform, sole_top, collar_top)
+            .map_or(bottom, |flex| {
+                flex.support(&mut sole, &mut upper, &mut laces, transform, bottom)
+            })
+    } else {
+        bottom
+    };
     transform.w_axis.y += contact_height - bottom;
     let normal = Mat3::from_mat4(transform).inverse().transpose();
     for g in [&mut upper, &mut sole, &mut laces] {
@@ -591,6 +612,7 @@ mod tests {
                 &p,
                 &points,
                 FootFrame {
+                    heel_pitch: 0.,
                     ankle: Vec3::new(0., 0.09, 0.),
                     toe: Vec3::new(0., 0.015, -0.14),
                     posed_from_rest: Mat4::from_rotation_x(pitch),

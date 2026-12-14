@@ -8,6 +8,8 @@ use std::sync::{Mutex, OnceLock};
 mod eyelids;
 mod hands;
 mod lap;
+mod nails;
+mod panel;
 mod saddle;
 mod seat_fit;
 
@@ -346,8 +348,11 @@ fn build_impl(
             rest_chest,
             expression,
         );
-        let aperture =
+        let mut aperture =
             expression.lid_angles(form.lid_angles, gaze.map_or(0., |(_, (_, follow))| follow));
+        if let Some((_, (target, _))) = gaze.filter(|_| h.portrait().is_some()) {
+            eyelids::follow_gaze(&vertices, eyes, target, &mut aperture);
+        }
         eyelids::fit(body, &mut vertices, eyes, aperture);
     }
     let dominant = dominant_bones(body);
@@ -364,6 +369,9 @@ fn build_impl(
         .map_or(eyes, |orbits| {
             orbits.fit(body, &mut vertices, eyes, dominant)
         });
+    if let Some(fit) = h.portrait() {
+        super::oral::contact::fit(&mut vertices, fit.lip_pressure);
+    }
     let hand_bones = (!motion_rest
         && (h.worktop_contact.is_some() || h.pose_program.is_some() || fingers))
         .then(|| ["L", "R"].map(|side| hands::HandBones::new(index, side)));
@@ -433,13 +441,19 @@ fn build_impl(
                             scale,
                         )
                     } else {
-                        segment(
-                            bone("wrist"),
-                            bone("finger3-1"),
-                            p[arm + 2],
-                            p[arm + 3],
-                            scale,
-                        )
+                        let rest = bone("wrist");
+                        let knuckle = bone("finger3-1");
+                        let m = segment(rest, knuckle, p[arm + 2], p[arm + 3], scale);
+                        let which = (arm - 5) / 4;
+                        if let Some(palm) =
+                            super::poses::PalmPose::free(h, p, which).filter(|_| !motion_rest)
+                        {
+                            let across = (bone("finger5-1") - bone("finger2-1"))
+                                * if which == 0 { 1. } else { -1. };
+                            palm.turn(m, (knuckle - rest).cross(across), p, which)
+                        } else {
+                            m
+                        }
                     };
                 } else if name.starts_with("upperleg") {
                     transforms[i] = segment(
@@ -654,19 +668,49 @@ fn build_impl(
         *n = n.normalize_or(Vec3::Y);
     }
     let uv = &body.metadata().static_data.texture_coordinates.data;
-    let activity_sources = activity_rig.map(|rig| activity_bindings(rig.fingers(), rig.face()));
+    let fitted_blink = activity_rig
+        .filter(|rig| rig.face())
+        .and_then(|_| h.portrait())
+        .map(|fit| eyelids::closure::fit(&vertices, fitted_eyes, fit.upper_lid_share));
+    let sources = activity_rig.map(|rig| {
+        let base = activity_bindings(rig.fingers(), rig.face());
+        match &fitted_blink {
+            Some(blink) => {
+                let mut weights = blink.bind(base);
+                super::oral::contact::bind(&mut weights);
+                std::borrow::Cow::Owned(weights)
+            }
+            None => std::borrow::Cow::Borrowed(base),
+        }
+    });
+    let activity_sources = sources.as_deref();
     let mut mesh = HumanAssembly {
         fitted_surfaces: bind_activity.then(Default::default),
         facial_rig: activity_rig.filter(|rig| rig.face()).map(|_| {
+            use super::activity::facial::WorkFocus;
             let fitted = |p| neck.transform_point3(p) - Vec3::Y * floor;
             let eyes = fitted_eyes.map(fitted);
-            let closure = eyelids::blink_angles(&posed, eyes, head_rotation);
+            let closure = fitted_blink.as_ref().map_or_else(
+                || eyelids::blink_angles(&posed, eyes, head_rotation),
+                |blink| blink.angles,
+            );
             Box::new(super::activity::facial::Rig {
                 eyes,
                 take_seconds: None,
                 generator_version: bevy_zeroverse_capture::GENERATOR_VERSION,
                 optics: gaze.map(|(optics, (target, _))| (optics, target)),
+                work_focus: if h
+                    .pose_program
+                    .as_ref()
+                    .is_some_and(|p| p.seated_focus_m.is_some())
+                {
+                    (h.pose == HumanPoseKind::SeatedWorking).then_some(WorkFocus::Display)
+                } else {
+                    gaze.filter(|(_, (target, _))| target.length() < 1.1)
+                        .map(|_| WorkFocus::Hands)
+                },
                 closure,
+                fitted_closure: fitted_blink.is_some(),
                 head: head_rotation,
                 jaw: fitted(head("jaw")),
                 scale,
@@ -757,10 +801,11 @@ fn build_impl(
     if h.outfit.collared() && garment.collar.is_none() {
         garment.neckline_depth *= 0.18;
     }
-    let cut = super::garments::GarmentCut {
+    let mut cut = super::garments::GarmentCut {
         waist,
         lap_rise: garment.hem.map_or([0.; 2], |hem| hem.seated_rise(h)),
         neck: head("neck01").y,
+        neck_binding: None,
         chest: rest_chest.y - 0.03,
         depth_center: (front + back) * 0.5,
         fit: super::garments::fit::TorsoFit::new(&torso_vertices, waist, rest_chest.y)
@@ -894,14 +939,27 @@ fn build_impl(
             let surface = vertex_cuts[i].1;
             let mut rest_delta = cut.ease(vertices[i], surface);
             let mut thickness = offsets[i];
-            if matches!(surface, HumanSurface::Top | HumanSurface::Shirt) && rest_delta.y < 0. {
-                // A suspended front has its own outside direction. Applying
-                // the skin's returning normal to the full fabric thickness
-                // prints the underside of the anatomical fold back onto it.
-                let t = (-rest_delta.y / 0.025).min(1.);
-                let supported = thickness * t * t * (3. - 2. * t);
-                thickness -= supported;
-                rest_delta.z -= supported / scale;
+            // The edge is cut *between* vertices. Abruptly dropping a full
+            // offset to bare skin at the next vertex makes a serrated collar
+            // and pulls exposed skin into the shirt. Roll both the loose
+            // shell and the chest shaping back into the same shared rim.
+            if let Some(depth) = cut.program.facing_depth_m.filter(|&d| {
+                -vertex_cuts[i].0 < d && matches!(surface, HumanSurface::Top | HumanSurface::Shirt)
+            }) {
+                let t = (-vertex_cuts[i].0 / depth).clamp(0., 1.);
+                let weight = 0.10 + 0.90 * t * t * (3. - 2. * t);
+                thickness *= weight;
+                rest_delta *= weight;
+            }
+            if matches!(surface, HumanSurface::Top | HumanSurface::Shirt) {
+                thickness = panel::shell(
+                    &cut,
+                    vertices[i],
+                    vertex_cuts[i].0,
+                    scale,
+                    thickness,
+                    &mut rest_delta,
+                );
             }
             let shell = *p + normals[i] * thickness;
             if rest_delta == Vec3::ZERO {
@@ -929,6 +987,10 @@ fn build_impl(
         if let Some(pan) = h.pose_program.as_ref().and_then(|p| p.chair_seat_height_m) {
             seat_fit::settle_clothing(
                 pan,
+                h.pose_program
+                    .as_ref()
+                    .and_then(|p| p.pan_posture)
+                    .map(|fit| fit.front_m),
                 mesh.local_joints[0],
                 rest_pelvis,
                 scale,
@@ -980,6 +1042,29 @@ fn build_impl(
             }
         }
     }
+    if let Some(tension) = cut.program.panel_tension.filter(|v| *v > 0.) {
+        // Reuse the thickness scratch once the shell is complete. All seams,
+        // buttons and material boundaries must follow the finished surface.
+        panel::settle(
+            &cut,
+            &vertices,
+            &vertex_cuts,
+            &posed,
+            &mut garment_positions,
+            torso.transform_vector3(Vec3::NEG_Z).normalize_or_zero(),
+            tension,
+            &mut offsets,
+        );
+    }
+    // Bind once after clothing thickness and seated support fitting. The
+    // resulting colour boundaries move with the same animation as the cloth.
+    cut.fit_binding(
+        &vertices,
+        &garment_positions,
+        h.stature / 1.75,
+        faces,
+        &vertex_cuts,
+    );
     normals.fill(Vec3::ZERO);
     for q in faces.as_chunks::<4>().0 {
         for tri in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
@@ -1016,6 +1101,7 @@ fn build_impl(
                 facial_topology,
                 [head("eye.L"), head("eye.R")],
                 a.face.groom,
+                a.face.portrait.is_some(),
             )
         });
     let uv_faces = &body
@@ -1051,6 +1137,14 @@ fn build_impl(
                 .map(move |&(i, w)| (i, w.map(|t| if t >= 0. { upper * t } else { -lower * t })))
         });
     let mut next_margin = margins.next();
+    let mut lash_charts = Vec::new();
+    let mut plates =
+        if h.portrait().is_some() && h.face_pigment().is_some_and(|p| p.finish.is_some()) {
+            nails::charts()
+        } else {
+            &[]
+        };
+
     for (i, (q, texture_indices)) in faces
         .as_chunks::<4>()
         .0
@@ -1078,25 +1172,39 @@ fn build_impl(
                 binding: activity_sources.map(|sources| sources[i]),
             }
         });
-        let skin_uv = if let Some((_, weights)) = next_nasal.filter(|(face, _)| i == *face) {
-            next_nasal = nasal_faces.next();
-            Some((
-                weights,
-                super::complexion::nasal_uv as fn(Vec2, f32) -> Vec2,
-            ))
-        } else if let Some((_, weights)) = next_margin.filter(|(face, _)| i == *face) {
+        if let Some((_, weights)) = next_margin.filter(|(face, _)| i == *face) {
             next_margin = margins.next();
-            Some((
-                weights,
-                super::complexion::lid_margin_uv as fn(Vec2, f32) -> Vec2,
-            ))
-        } else {
-            None
-        };
-        if let Some((weights, chart)) = skin_uv {
-            for (v, w) in corners.iter_mut().zip(weights) {
-                v.uv = chart(v.uv, w);
+            // Relief uses the continuous face chart on both sides of the
+            // lashes. Save the pigment strip by drawn corner so it follows
+            // any vertex splits at hard creases, including a closed eye.
+            let strip: [_; 4] = std::array::from_fn(|k| {
+                super::complexion::lid_margin_uv(corners[k].uv, weights[k]).to_array()
+            });
+            for tri in [[0, 1, 2], [0, 2, 3]] {
+                let start = mesh.part(HumanSurface::Skin).indices.len();
+                super::garments::emit(&tri.map(|k| corners[k]), HumanSurface::Skin, &mut mesh);
+                if mesh.part(HumanSurface::Skin).indices.len() > start {
+                    lash_charts.push((start, tri.map(|k| strip[k])));
+                }
             }
+            continue;
+        }
+        let fitted = if let Some((_, weights)) = next_nasal.filter(|(face, _)| i == *face) {
+            next_nasal = nasal_faces.next();
+            for (v, w) in corners.iter_mut().zip(weights) {
+                v.uv = super::complexion::nasal_uv(v.uv, w);
+            }
+            true
+        } else if let Some((_, uv)) = plates.first().filter(|(id, _)| *id == i) {
+            for (v, &point) in corners.iter_mut().zip(uv) {
+                v.uv = point;
+            }
+            plates = &plates[1..];
+            true
+        } else {
+            false
+        };
+        if fitted {
             for tri in [[0, 1, 2], [0, 2, 3]] {
                 super::garments::emit_with_uv(
                     &tri.map(|k| corners[k]),
@@ -1182,6 +1290,14 @@ fn build_impl(
             &footwear,
             &points,
             super::footwear::FootFrame {
+                heel_pitch: if motion_rest {
+                    0.
+                } else {
+                    h.pose_program
+                        .as_ref()
+                        .and_then(|p| p.pan_posture)
+                        .map_or(0., |p| p.heel_pitch_rad)
+                },
                 ankle: head(&format!("foot.{side}")),
                 toe: head(&format!("toe2-1.{side}")),
                 posed_from_rest: transforms[index(&format!("foot.{side}"))],
@@ -1274,19 +1390,22 @@ fn build_impl(
         &posed,
         &garment_positions,
         &normals,
-        faces,
+        body,
         dominant,
         labels,
         head_rotation,
         super::hair::HairFrame {
             groom_bounds,
+            eye_level: h
+                .portrait()
+                .map(|_| fitted_eyes[0].midpoint(fitted_eyes[1]).y),
             forehead,
             animated: motion_rest || bind_activity,
             head: posed_from_head,
             torso: Mat4::from_translation(-Vec3::Y * floor) * torso,
             head_origin: head("head"),
         },
-        mesh.part(HumanSurface::Hair),
+        &mut mesh,
     );
     // The deformed surface contains sharp creases at bent joints. Split their
     // shading normals instead of interpolating a normal through the back face.
@@ -1331,6 +1450,21 @@ fn build_impl(
     }
     if bind_activity || motion_rest {
         mesh.groom_binding = groom_binding;
+    } else {
+        // Pigment baking needs the projected edge even on a static head.
+        mesh.groom_binding.clipper_line = groom_binding.clipper_line;
+    }
+    // Work on the final UVs, including the fitted hairline. Delaying this
+    // until after the crease split keeps vertex and motion indices unchanged.
+    if let Some(skin) = mesh.parts.get_mut(&HumanSurface::Skin) {
+        if let Some(lines) = super::complexion::lines::Lines::for_wearer(h) {
+            lines.shade(skin, head_rotation);
+        }
+        for (start, strip) in lash_charts {
+            for (&index, uv) in skin.indices[start..start + 3].iter().zip(strip) {
+                skin.uvs[index as usize] = uv;
+            }
+        }
     }
     // Append the constructed teeth after source crease splitting. Each rigid arch
     // stays contiguous, including in the learned rig's rest-weight transfer.

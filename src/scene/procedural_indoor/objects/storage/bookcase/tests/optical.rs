@@ -5,7 +5,7 @@ use crate::{
     render::{depth::DepthFormat, RenderMode},
     scene::{
         procedural_indoor::{
-            layout::IndoorLayout,
+            layout::{IndoorLayout, IndoorManifest},
             motion::capture_tests::{
                 aim, capture, labeled_depth_errors, load, save_color_gallery, SAMPLER,
             },
@@ -67,34 +67,7 @@ fn inspect(
 ) {
     let _session = SAMPLER.lock().unwrap();
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
-    let (mut app, room) = load(BevyZeroverseConfig {
-        scene_type: ZeroverseSceneType::ProceduralIndoor,
-        indoor_layout: layout,
-        indoor_seed: Some(seed),
-        indoor_density: density,
-        indoor_human_density: people,
-        initialize_scene: false,
-        headless: true,
-        editor: false,
-        gizmos: false,
-        keybinds: false,
-        image_copiers: true,
-        indoor_camera: Some(
-            r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
-                .into(),
-        ),
-        indoor_appearance: Some(r#"{"sensor":{"probability":0}}"#.into()),
-        rotation_augmentation: false,
-        z_depth: true,
-        depth_format: DepthFormat::Linear,
-        num_cameras: 3,
-        playback_steps: 1,
-        ssaa_factor: 2,
-        width: 512.,
-        height: 384.,
-        render_modes: modes.clone(),
-        ..default()
-    });
+    let (mut app, room) = load_shelf(seed, layout, density, people, 3, &modes);
     let o = &room.objects[id];
     assert!(matches!(o.kind, ObjectKind::Bookcase | ObjectKind::Cabinet) && !o.neighbor);
     let tf = o.transform();
@@ -136,18 +109,7 @@ fn inspect(
             .color()
             .to_linear()
             .to_f32_array();
-        let triangles = part
-            .parts
-            .iter()
-            .filter(|((_, n), _)| part_label(n) == name)
-            .flat_map(|(_, g)| {
-                g.indices
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|t| t.map(|k| tf.transform_point(g.positions[k as usize].into())))
-            })
-            .collect::<Vec<_>>();
+        let triangles = surfaces(part, tf, name, |_| true);
         for (index, view) in sample.views.iter().enumerate() {
             let errors = labeled_depth_errors(view, &triangles, label);
             let n = errors.len();
@@ -165,4 +127,101 @@ fn inspect(
             }
         }
     }
+}
+
+fn load_shelf(
+    seed: u64,
+    layout: IndoorLayout,
+    density: f32,
+    people: f32,
+    count: usize,
+    modes: &[RenderMode],
+) -> (App, IndoorManifest) {
+    load(BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_layout: layout,
+        indoor_seed: Some(seed),
+        indoor_density: density,
+        indoor_human_density: people,
+        initialize_scene: false,
+        headless: true,
+        editor: false,
+        gizmos: false,
+        keybinds: false,
+        image_copiers: true,
+        indoor_camera: Some(
+            r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
+                .into(),
+        ),
+        indoor_appearance: Some(r#"{"sensor":{"probability":0}}"#.into()),
+        rotation_augmentation: false,
+        z_depth: true,
+        depth_format: DepthFormat::Linear,
+        num_cameras: count,
+        playback_steps: 1,
+        ssaa_factor: 2,
+        width: 512.,
+        height: 384.,
+        render_modes: modes.to_vec(),
+        ..default()
+    })
+}
+
+#[test]
+#[ignore = "native calibrated color, depth and semantic capture"]
+fn printed_spines_align_with_exported_depth_from_opposite_angles() {
+    let _session = SAMPLER.lock().unwrap();
+    let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
+    let (mut app, room) = load_shelf(467026, IndoorLayout::Mixed, 0.90, 0.6, 2, &modes);
+    let o = &room.objects[10];
+    assert_eq!(o.kind, ObjectKind::Bookcase);
+    let tf = o.transform();
+    let shots = [
+        (Vec3::new(0.13, 0.87, 0.54), Vec3::new(0.32, 0.805, 0.06)),
+        (Vec3::new(0.49, 1.75, 0.54), Vec3::new(0.36, 1.70, 0.06)),
+    ]
+    .map(|(eye, target)| (tf.transform_point(eye), tf.transform_point(target)));
+    aim(&mut app, &shots, 42.);
+    let sample = capture(&mut app, vec![], modes);
+    assert_eq!(sample.views.len(), 2);
+    save_color_gallery(&sample, 2, &[0], "ZV_PRINTED_SPINES");
+    // Folders, loose pages and plain boards carry the same semantic class.
+    // Only count rays whose nearest visible surface agrees with a printed jacket.
+    let a = build_manifest_object(&room, o);
+    let jackets = surfaces(&a, tf, "books", |s| s == Surface::PrintedPaper);
+    let books = surfaces(&a, tf, "books", |_| true);
+    let label = SemanticLabel::Books.color().to_linear().to_f32_array();
+    for (i, view) in sample.views.iter().enumerate() {
+        let all = labeled_depth_errors(view, &books, label);
+        assert!(all.len() > 1000);
+        let p95 = all[all.len() * 19 / 20];
+        assert!(p95 < 0.001, "view {i}: p95={p95}");
+        let errors = labeled_depth_errors(view, &jackets, label);
+        let hits = errors.partition_point(|&e| e < 0.0001);
+        eprintln!(
+            "view {i}: {} book samples, p95={p95}, {hits}/{} printed jacket depth matches",
+            all.len(),
+            errors.len()
+        );
+        assert!(hits > 1000 && hits * 3 > errors.len() * 2);
+    }
+}
+
+fn surfaces(
+    a: &Assembly,
+    tf: Transform,
+    name: &str,
+    include: impl Fn(Surface) -> bool,
+) -> Vec<[Vec3; 3]> {
+    a.parts
+        .iter()
+        .filter(|((surface, tag), _)| part_label(tag) == name && include(*surface))
+        .flat_map(|(_, g)| {
+            g.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| tri.map(|i| tf.transform_point(g.positions[i as usize].into())))
+        })
+        .collect()
 }

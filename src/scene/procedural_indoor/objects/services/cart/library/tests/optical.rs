@@ -15,7 +15,7 @@ fn shots(room: &IndoorManifest, o: &IndoorObject) -> Option<[(Vec3, Vec3); 2]> {
     let mut facing = [0u32; 2];
     let mut center = [Vec3::ZERO; 2];
     for level in 0..p.shelf_tops.len() - 1 {
-        BookShelf::new(o, &p, level).books(INTRODUCED, |book| {
+        BookShelf::new(o, &p, level).books(room.generator_version, |book| {
             let index = usize::from((book.tf.rotation * Vec3::Z).z > 0.);
             facing[index] += 1;
             center[index] += book.tf.translation;

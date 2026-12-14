@@ -58,7 +58,7 @@ pub(crate) fn smoothstep(lo: f32, hi: f32, v: f32) -> f32 {
 pub(crate) const CHART_EXTENT: f32 = 1.65;
 
 /// A shared metric fixation point relative to the midpoint of the two eyes.
-fn fixation(seed: u64, pose: HumanPoseKind) -> Vec3 {
+pub(super) fn fixation(seed: u64, pose: HumanPoseKind) -> Vec3 {
     let mut rng = stream(seed, u64::from_le_bytes(*b"Fixation"));
     let near = matches!(
         pose,
@@ -108,9 +108,51 @@ impl HandFixation {
     }
 }
 
+/// Share a near fixation between the neck and the eyes. Work in the
+/// shoulder frame after both hands have settled, independent of cameras.
+/// The orientation is saved with the pose. A seek never integrates another
+/// correction or changes hand placement.
+pub(super) fn attend_to_hands(h: &mut IndoorHuman) {
+    if !matches!(
+        h.pose,
+        HumanPoseKind::StandingReading
+            | HumanPoseKind::StandingPreparing
+            | HumanPoseKind::SeatedWorking
+    ) || h.exercise_support().is_some()
+        || h.portrait().is_none()
+    {
+        return;
+    }
+    let Some(pose) = h.pose_program.as_mut() else {
+        return;
+    };
+    let Some(focus) = pose.hand_fixation else {
+        return;
+    };
+    let hands = h.joints[8].lerp(h.joints[12], focus.right_hand_weight);
+    let frame = super::rig::cranial_rotation(&h.joints, 0.);
+    let near = frame.inverse() * (hands - h.joints[4]);
+    if near.z > -0.07 {
+        return;
+    }
+    let yaw = (-near.x).atan2(-near.z);
+    let pitch = near.y.atan2(near.xz().length());
+    // Keep a little independent neck variation. Preserve room to look
+    // further down with the eyes, especially at a desk or a low phone.
+    h.head_yaw = h
+        .head_yaw
+        .lerp(0.72 * yaw.clamp(-0.70, 0.70), focus.engagement);
+    pose.head_pitch = pose
+        .head_pitch
+        .lerp((0.66 * pitch).clamp(-0.455, 0.10), focus.engagement);
+}
+
 /// Head-local target and the upper eyelid follow angle in radians.
 pub(super) fn posed_fixation(h: &IndoorHuman, eye_from_pivot: Vec3, scale: f32) -> (Vec3, f32) {
     let usual = fixation(h.seed, h.pose);
+    if let Some(distance) = h.pose_program.as_ref().and_then(|p| p.seated_focus_m) {
+        return (usual.normalize() * distance, 0.);
+    }
     let Some(focus) = h.pose_program.as_ref().and_then(|p| p.hand_fixation) else {
         return (usual, 0.);
     };
@@ -134,10 +176,15 @@ pub(super) fn posed_fixation(h: &IndoorHuman, eye_from_pivot: Vec3, scale: f32) 
     // Eye rotation supplements head pitch. Looking down at a desk must not turn
     // the iris into the back of the orbit or require extreme near convergence.
     let yaw = direction.x.atan2(-direction.z).clamp(-0.38, 0.38);
-    let pitch = direction
-        .y
-        .atan2(direction.xz().length())
-        .clamp(-0.52, 0.24);
+    let pitch = direction.y.atan2(direction.xz().length()).min(0.24);
+    let (pitch, follow) = if h.portrait().is_some() {
+        // A common hard stop put almost every reader at exactly -0.52 rad.
+        // Ease into the lower limit while preserving the ordering of targets.
+        let extra = (-pitch - 0.23).max(0.);
+        (pitch.max(-0.23) - extra / (1. + extra / 0.19), 0.25)
+    } else {
+        (pitch.max(-0.52), 0.20)
+    };
     let (sy, cy) = yaw.sin_cos();
     let (sp, cp) = pitch.sin_cos();
     (
@@ -145,7 +192,7 @@ pub(super) fn posed_fixation(h: &IndoorHuman, eye_from_pivot: Vec3, scale: f32) 
             * usual
                 .length()
                 .lerp(target.length().clamp(0.33, 1.10), focus.engagement),
-        0.20 * (-pitch).max(0.),
+        follow * (-pitch).max(0.),
     )
 }
 

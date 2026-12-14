@@ -64,7 +64,7 @@ pub(super) fn hosts_match(
 }
 
 impl IndoorManifest {
-    pub(super) fn connect_workstation_data(&mut self) {
+    pub(super) fn connect_workstation_data(&mut self, obstacles: &RoomObstacles) {
         if !matches!(
             self.layout,
             IndoorLayout::OpenOffice | IndoorLayout::Coworking
@@ -119,7 +119,7 @@ impl IndoorManifest {
                 if !powered_laptops.contains(&i) {
                     if let Some(&display) = monitors.get(&(Some(parent), source.interaction_target))
                     {
-                        self.try_data_connection(parent, i, display, &mut rng);
+                        self.try_data_connection(parent, i, display, &mut rng, obstacles);
                     }
                 }
                 continue;
@@ -153,7 +153,7 @@ impl IndoorManifest {
                 }
             }
             for target in targets.into_iter().flatten() {
-                if self.try_data_connection(parent, i, target, &mut rng) {
+                if self.try_data_connection(parent, i, target, &mut rng, obstacles) {
                     break;
                 }
             }
@@ -165,6 +165,7 @@ impl IndoorManifest {
         src: usize,
         dst: usize,
         r: &mut ChaCha8Rng,
+        obstacles: &RoomObstacles,
     ) -> bool {
         let (source, target, desk) = (
             &self.objects[src],
@@ -245,7 +246,7 @@ impl IndoorManifest {
                 path.push(b);
             }
             path.push(end);
-            if wires::archive_world_path(&mut o, &path, 0.32) && cable_route_clear(self, &o) {
+            if wires::archive_world_path(&mut o, &path, 0.32) && route_clear(self, &o, obstacles) {
                 self.objects.push(o);
                 return true;
             }

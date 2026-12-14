@@ -79,6 +79,8 @@ impl RugSupport {
             .ceiling_installation
             .as_ref()
             .is_none_or(|ceiling| ceiling.admits_floor_support(self.min, self.max, self.top))
+            && self.top + equipment::services::SUSPENDED_HEADROOM
+                < equipment::services::headroom_above(scene, self.min, self.max)
     }
 }
 

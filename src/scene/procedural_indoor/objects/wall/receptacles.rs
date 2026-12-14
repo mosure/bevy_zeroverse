@@ -3,6 +3,7 @@
 use super::*;
 
 mod mesh;
+mod molded;
 #[cfg(test)]
 mod tests;
 
@@ -163,7 +164,11 @@ impl OutletBank {
         Some(center.extend(self.face_z_m - self.well_depth_m))
     }
 
-    pub(super) fn build(&self, a: &mut Assembly, label: &str) {
-        mesh::build(self, a, label);
+    pub(super) fn build(&self, a: &mut Assembly, o: &IndoorObject, version: u32) {
+        if version >= molded::VERSION && plate::slots(o.variant).is_some() {
+            molded::build(self, a, o);
+        } else {
+            mesh::build(self, a, o.kind.class_name());
+        }
     }
 }

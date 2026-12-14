@@ -163,7 +163,7 @@ fn fitted_teeth_are_occluded_at_rest_and_follow_the_correct_arch() {
             let enamel = Tissue::Enamel as usize;
             eprintln!("ORAL_FIT seed={seed} yaw={yaw:.2} rest={a:?} open={b:?} tongue_tip_mm={tongue_mm:.2}");
             assert!(
-                a[enamel] < 40,
+                a[enamel] < 20,
                 "teeth through closed lips {seed} {yaw} {a:?}"
             );
             opened += usize::from(b[enamel] > a[enamel] + 15);
@@ -229,3 +229,57 @@ fn oral_appearance_replays_and_older_lip_programs_have_no_dentition() {
         drawn.parts.len()
     );
 }
+
+#[test]
+#[ignore = "mouth coverage on a population of talkers"]
+fn measure_resting_mouth() {
+    let count = std::env::var("ZV_EYE_COUNT").map_or(64, |s| s.parse().unwrap());
+    for seed in 0..count {
+        let mut h = sample_person(
+            seed,
+            seed as usize,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::SeatedTalking,
+            Some(0),
+            false,
+        );
+        if std::env::var_os("ZV_PORTRAIT_LEGACY").is_some() {
+            h.appearance.as_mut().unwrap().face.portrait = None;
+        }
+        let body = body::build_expressive(&h);
+        let rig = body.facial_rig.as_ref().unwrap();
+        let frame = |a| Frame {
+            joints: body.local_joints.clone().try_into().unwrap(),
+            bones: [Mat4::IDENTITY; 21],
+            fingers: Default::default(),
+            face: Some(Box::new(rig.matrices(a, Mat4::IDENTITY))),
+            head: body.local_head_rotation,
+        };
+        for yaw in [0., 0.43] {
+            let rest = visible(&body, &frame(Action::default()), yaw);
+            let wide = visible(
+                &body,
+                &frame(Action {
+                    jaw: 1.,
+                    upper_lip_lift: 0.65,
+                    ..default()
+                }),
+                yaw,
+            );
+            let smile = visible(
+                &body,
+                &frame(Action {
+                    smile: 0.7,
+                    ..default()
+                }),
+                yaw,
+            );
+            println!(
+                "MOUTH {}",
+                serde_json::json!({"seed":seed,"yaw":yaw,"rest":rest,"wide":wide,"smile":smile})
+            );
+        }
+    }
+}
+mod animation;

@@ -55,11 +55,12 @@ pub(super) fn admit(
         let tf = h.transform();
         // Respect the authored hand contacts even if only the head can move.
         let mut allowed = None;
+        let mut head_regions = None;
         // A blocked cardio user can keep the fitted pedal/stride without upper-body
         // movement. At shared tables try a fixed-elbow gesture before reducing
         // to wrist motion, even for a sitter who hasn't turned toward a peer.
         // Each retry rechecks the whole moving skin, including shoulder seams.
-        let elbow_gestures = h.meeting_table(scene).is_some();
+        let elbow_gestures = h.elbow_gestures(scene);
         let shared = elbow_gestures
             && scene.generator_version >= super::super::super::humans::activity::facial::VERSION;
         let mut compact_stroke = shared;
@@ -78,6 +79,18 @@ pub(super) fn admit(
             } else {
                 &[]
             };
+            let mut installed = |shape: Sweep, bb: Bounds, excluded: &[usize]| {
+                tree.hits_context(
+                    shape,
+                    bb,
+                    None,
+                    &[],
+                    None,
+                    Some(h.position.y),
+                    None,
+                    excluded,
+                )
+            };
             let mut blocked = [false; 2];
             let mut head_blocked = false;
             let mut has_motion = false;
@@ -93,30 +106,40 @@ pub(super) fn admit(
                     shape: SweepShape::Box,
                 };
                 let bb = shape.world();
-                if cameras.iter().any(|&b| overlaps(b, bb))
+                let actor_blocked = cameras.iter().any(|&b| overlaps(b, bb))
                     || people
                         .iter()
                         .enumerate()
-                        .any(|(idx, &b)| idx != i && overlaps(b, bb))
-                    || tree.hits_context(
-                        shape,
-                        bb,
-                        None,
-                        &[],
-                        None,
-                        Some(h.position.y),
-                        None,
-                        ignore,
-                    )
-                {
-                    if matches!(a.action, SupportedAction::Seated { .. }) && (5..13).contains(&bone)
-                    {
-                        blocked[(bone - 5) / 4] = true;
-                    } else {
-                        head_blocked = bone == 4;
-                        blocked = [true; 2];
-                        break;
+                        .any(|(idx, &b)| idx != i && overlaps(b, bb));
+                if !actor_blocked {
+                    if !installed(shape, bb, ignore) {
+                        continue;
                     }
+                    // A combined box over the turning face and trailing hair
+                    // can enclose the backrest between them. Only dispute a
+                    // hit confined to this occupant's chair. Check the fitted
+                    // regions against every installed obstacle, chair included.
+                    if bone == 4
+                        && shared
+                        && scene.generator_version >= 494
+                        && h.chair == Some(a.support_id)
+                        && !installed(shape, bb, std::slice::from_ref(&a.support_id))
+                        && head_regions
+                            .get_or_insert_with(|| skin.head_regions(body))
+                            .clear(&clip, |local| {
+                                let region = Sweep { local, ..shape };
+                                installed(region, region.world(), ignore)
+                            })
+                    {
+                        continue;
+                    }
+                }
+                if matches!(a.action, SupportedAction::Seated { .. }) && (5..13).contains(&bone) {
+                    blocked[(bone - 5) / 4] = true;
+                } else {
+                    head_blocked = bone == 4;
+                    blocked = [true; 2];
+                    break;
                 }
             }
             if !has_motion {

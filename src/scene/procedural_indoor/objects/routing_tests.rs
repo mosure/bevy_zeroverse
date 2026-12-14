@@ -132,7 +132,9 @@ fn original_route(a: &mut Assembly, o: &IndoorObject) {
             storage::build(a, o, super::super::layout::GENERATOR_VERSION)
         }
         ObjectKind::Thermostat => wall::thermostat::build(a, o),
-        ObjectKind::WallOutlet | ObjectKind::LightSwitch => wall::fixture(a, o),
+        ObjectKind::WallOutlet | ObjectKind::LightSwitch => {
+            wall::fixture(a, o, super::super::layout::GENERATOR_VERSION)
+        }
         ObjectKind::Keyboard | ObjectKind::Mouse | ObjectKind::PcTower => {
             desktop::build(a, o, super::super::layout::GENERATOR_VERSION)
         }

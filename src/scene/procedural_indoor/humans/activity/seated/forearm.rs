@@ -128,9 +128,9 @@ impl SupportedActivity {
             bend = angle;
         }
         let end = clip.0.len() - 1;
-        for (i, f) in clip.0[1..end].iter_mut().enumerate() {
+        let effort_at = |i: usize| {
             let phase = (i + 1) as f32 / end as f32;
-            let effort = if let Some(p) = &self.seated_phrases {
+            if let Some(p) = &self.seated_phrases {
                 let t = phase * p.period_s;
                 p.strokes
                     .iter()
@@ -155,8 +155,44 @@ impl SupportedActivity {
                     } else {
                         0.52 - 0.27 * sin
                     }
-            };
-            let rot = hinge.rotation(bend * effort * self.amplitude);
+            }
+        };
+
+        // A pronating hand is not collinear with its two arm links. Fit
+        // the whole stroke to the most restrictive finger pose so the
+        // elbow never flattens abruptly in the middle of a gesture.
+        if let Some(hand) = body.hand_rig.as_ref().filter(|_| {
+            bend > 0.
+                && h.pose_program
+                    .as_ref()
+                    .is_some_and(|p| p.palm_pose.is_some())
+        }) {
+            for (i, f) in clip.0[1..end].iter().enumerate() {
+                let effort = effort_at(i);
+                if effort <= 0. {
+                    continue;
+                }
+                let tips = hand[side].fingertips(f, side);
+                let blocked = |limit| {
+                    let q = hinge.rotation(limit * effort * self.amplitude);
+                    tips.iter().any(|&p| near_ribs(elbow + q * (p - elbow)))
+                };
+                if blocked(bend) && !blocked(0.) {
+                    let (mut lo, mut hi) = (0., bend);
+                    for _ in 0..5 {
+                        let mid = (lo + hi) * 0.5;
+                        if blocked(mid) {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    bend = lo;
+                }
+            }
+        }
+        for (i, f) in clip.0[1..end].iter_mut().enumerate() {
+            let rot = hinge.rotation(bend * effort_at(i) * self.amplitude);
             let m = pose::around(rot, elbow, elbow);
             f.bones[k + 1] = m;
             // Carry the free hand's wrist and finger articulation with the

@@ -8,9 +8,15 @@ pub use apparel::folded::{
     folded_apparel, DisplayTableStand, FoldedCut, FoldedDisplay, FoldedGarment, FoldedLayer,
     FoldedPile,
 };
-pub(crate) use apparel::folded::{
-    wants_opposite_face, FOLDED_APPAREL_VERSION, SINGLE_BROWSING_FACE,
-};
+pub(crate) use apparel::folded::{wants_opposite_face, FOLDED_APPAREL_VERSION};
+/// The opposite face has no connected browsing aisle. Stored on the fixture
+/// so mesh construction and merchandise replay don't have to query the room.
+pub(crate) const SINGLE_BROWSING_FACE: u32 = 1 << 21;
+pub(crate) const GROCERY_FRONTS_VERSION: u32 = 481;
+
+pub(crate) fn dry_gondola(o: &IndoorObject) -> bool {
+    o.kind == ObjectKind::GroceryDisplay && o.size.y >= 1.15 && !is_refrigerated(o)
+}
 const RAIL_MIN_HEIGHT: f32 = 1.22;
 pub use apparel::rail::{apparel_rail, ApparelRail, RailForm, DISPLAY_RAIL_VERSION};
 pub(crate) mod checkout;
@@ -137,7 +143,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             stock,
             frame,
         } if version >= grocery::gondola::VERSION => {
-            grocery::gondola::build(a, o, levels, facings, stock, frame);
+            grocery::gondola::build(a, o, levels, facings, stock, frame, version);
         }
         Installation::Gondola {
             levels,

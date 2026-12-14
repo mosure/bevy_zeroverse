@@ -133,7 +133,7 @@ pub(super) fn arms(
         return;
     }
     for side in [-1., 1.] {
-        let x = side * (width * 0.5 + 0.037);
+        let x = side * ArmPad::mount_x(width);
         arm_support(a, p, x, pad, mount);
         if let Some(pad) = pad {
             pad.build(a, p, x);

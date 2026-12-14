@@ -2,6 +2,11 @@
 //! Activity labels describe the support context; they are not pose lookup tables.
 use super::*;
 pub(super) mod lap;
+mod palm;
+mod pan;
+pub use palm::PalmPose;
+pub use pan::PanPosture;
+pub(in crate::scene::procedural_indoor) use pan::VERSION as PAN_VERSION;
 pub(super) mod table;
 /// A zero-based place in an installed waiting bank. The height is measured
 /// from its supporting floor to the top of the seat, in metres.
@@ -28,6 +33,10 @@ impl WaitingSeat {
 pub struct PoseProgram {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand_fixation: Option<super::eyes::HandFixation>,
+    /// Distance in metres from the eyes to the selected display or tablemate.
+    /// Head orientation already encodes the direction. No scene IDs are needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seated_focus_m: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression: Option<super::expression::Expression>,
     #[serde(default)]
@@ -35,6 +44,9 @@ pub struct PoseProgram {
     /// Fitted chair pan above the local floor. Older poses retain their original datum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chair_seat_height_m: Option<f32>,
+    /// A deep seat or high front edge can call for a forward perch or heel lift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan_posture: Option<PanPosture>,
     /// Distance drawn back from the usual floor-supported ankle position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seated_ankle_setback_m: Option<f32>,
@@ -77,6 +89,9 @@ pub struct PoseProgram {
     /// Thumb opposition and knuckle spread of each unsupported hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_hands: Option<[HandPosture; 2]>,
+    /// Elbow-relative presentation of unoccupied hands. Omitted on older poses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palm_pose: Option<[PalmPose; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,6 +187,7 @@ impl PoseProgram {
         let mut program = Self {
             limb_proportions: morphology::LimbProportions::sample(seed),
             chair_seat_height_m: None,
+            pan_posture: None,
             seated_ankle_setback_m: None,
             stool_support: None,
             waiting_seat: None,
@@ -220,6 +236,7 @@ impl PoseProgram {
             },
             expression: Some(super::expression::Expression::sample(seed, pose)),
             hand_fixation: super::eyes::HandFixation::sample(seed, pose),
+            seated_focus_m: None,
             head_roll: rng.random_range(-0.10..0.10),
             finger_curl: std::array::from_fn(|i| {
                 let open = rng.random_range(0.08..0.32);
@@ -232,6 +249,7 @@ impl PoseProgram {
             },
             index_extension: pointing,
             free_hands: Some(HandPosture::sample(seed, pose, pointing)),
+            palm_pose: PalmPose::sample(seed, pose),
         };
         program.fit_free_arms(seed, pose);
         program
@@ -301,6 +319,11 @@ impl PoseProgram {
         let cycle = self.exercise.as_ref().and_then(|v| v.cycle());
         let hip_half_span = 0.092 * build.sqrt() * s;
         let support = self.stool_support.filter(|_| seated);
+        let foot = Vec3::new(0., -0.06, -0.17 * s);
+        let (forward, lift, toe_offset) = self
+            .pan_posture
+            .filter(|_| seated)
+            .map_or((0., 0., foot), |posture| posture.pivot(foot));
         let mut pelvis = Vec3::new(
             self.weight_shift,
             if let Some(place) = self.waiting_seat.filter(|_| seated) {
@@ -312,7 +335,7 @@ impl PoseProgram {
             } else {
                 support.map_or(0.585, |p| p.seat_height_m + 0.115)
             },
-            0.015,
+            0.015 - forward,
         );
         if !seated {
             let horizontal = [-1.0, 1.0]
@@ -386,9 +409,9 @@ impl PoseProgram {
             let stride = side * self.stride * self.phase.sin();
             let goal = Vec3::new(
                 side * self.stance * 0.5,
-                0.105,
+                0.105 + lift,
                 if seated {
-                    -0.34 * s + stride + self.seated_ankle_setback_m.unwrap_or(0.)
+                    -0.34 * s + stride + self.seated_ankle_setback_m.unwrap_or(0.) - forward
                 } else {
                     stride
                 },
@@ -404,9 +427,7 @@ impl PoseProgram {
             let lateral = if cycle.is_some() { 0.43 } else { 0.12 };
             let (knee, ankle) =
                 two_bone(hip, goal, Vec3::new(side * lateral, 0.0, -1.0), thigh, shin);
-            let toe = ankle
-                + Quat::from_rotation_y(-side * self.foot_splay[i])
-                    * Vec3::new(0.0, -0.06, -0.17 * s);
+            let toe = ankle + Quat::from_rotation_y(-side * self.foot_splay[i]) * toe_offset;
             joints.extend([hip, knee, ankle, toe]);
         }
         if seated && self.free_hands.is_some() && self.exercise.is_none() {
@@ -538,14 +559,18 @@ mod tests {
             "finger_cascade",
             "free_hands",
             "expression",
+            "palm_pose",
             "hand_fixation",
+            "seated_focus_m",
             "index_extension",
             "limb_proportions",
         ] {
             json.as_object_mut().unwrap().remove(key);
         }
         let decoded: PoseProgram = serde_json::from_value(json).unwrap();
+        assert!(decoded.palm_pose.is_none());
         assert!(decoded.hand_fixation.is_none());
+        assert!(decoded.seated_focus_m.is_none());
         assert_eq!(decoded.head_pitch, 0.);
         assert_eq!(decoded.head_roll, 0.);
         assert_eq!(decoded.finger_curl, [0.; 2]);

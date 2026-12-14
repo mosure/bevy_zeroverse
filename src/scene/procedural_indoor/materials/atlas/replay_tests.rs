@@ -549,6 +549,7 @@ fn material_recipe_cpu_profile() {
                 scene.material_seed(),
                 StandardMaterial::default(),
                 true,
+                human::SkinDetail::Portrait,
                 &mut images,
                 &mut materials,
             );

@@ -2,6 +2,9 @@
 use super::*;
 
 mod artwork;
+mod spine;
+
+pub(crate) const BINDING_VERSION: u32 = 476;
 
 pub(crate) const INTRODUCED: u32 = 272;
 pub(crate) const FIRST: usize = 2 * variants::COUNT;
@@ -60,9 +63,9 @@ pub(crate) struct Prepared {
     coat: f32,
 }
 
-pub(crate) fn prepare(seed: u64, slot: usize) -> Prepared {
+pub(crate) fn prepare(seed: u64, slot: usize, version: u32) -> Prepared {
     debug_assert!((FIRST..END).contains(&slot));
-    let (rgba, accent) = artwork::print(seed, slot >= FIRST + BOOK_EDITIONS);
+    let (rgba, accent) = artwork::print(seed, slot >= FIRST + BOOK_EDITIONS, version);
     let mut stock = stream(seed, u64::from_le_bytes(*b"BookCoat"));
     let (roughness, coat) = match stock.random_range(0..6) {
         0 => (stock.random_range(0.25..0.40), 0.42),
@@ -156,8 +159,8 @@ mod tests {
         let mut varnished = 0;
         let mut colors = BTreeSet::new();
         for seed in 0..24 {
-            let jacket = prepare(seed, FIRST);
-            let (pixels, accent) = artwork::print(seed, false);
+            let jacket = prepare(seed, FIRST, BINDING_VERSION);
+            let (pixels, accent) = artwork::print(seed, false, BINDING_VERSION);
             let base = &jacket.color.data.as_ref().unwrap()[..256 * 256 * 4];
             assert_eq!(base, pixels);
             colors.insert((accent, pixels[..3].to_vec()));

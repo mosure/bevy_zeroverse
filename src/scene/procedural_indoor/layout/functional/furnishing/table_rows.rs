@@ -60,62 +60,95 @@ impl IndoorManifest {
         let policy = &p.parameters.table_rows;
         let axis = p.longitudinal_axis();
         let half_aisle = p.parameters.aisle_metres * 0.5;
-        let rows = if double_sided {
-            let minimum = policy.dining_depth_metres + 1.94 + policy.aisle_metres;
-            p.parameters.lecture_seating.rows_with_clearance(
-                p.min.y + 3.2,
-                p.max.y - 0.25,
-                minimum + r.random_range(0.12..0.40),
-                minimum,
-            )
+        let mut sites = Vec::new();
+        let dining = double_sided && self.generator_version >= dining::SERVICE_VERSION;
+        let minimum = policy.dining_depth_metres + 1.94 + policy.aisle_metres;
+        let pitch = if double_sided {
+            minimum + r.random_range(0.12..0.40)
         } else {
-            p.parameters.lecture_rows(p.min.y + 3., p.max.y - 1.)
+            0.
         };
-        let mut tables = 0;
-        let order = RowOrder::sample(self.seed, index);
-        for (course, [front, back]) in rows.into_iter().enumerate() {
-            for (side, (lo, hi)) in [(p.min.x, axis - half_aisle), (axis + half_aisle, p.max.x)]
-                .into_iter()
-                .enumerate()
-            {
-                let route = Reservation {
-                    role: ReservationRole::Circulation,
-                    min: Vec2::new(lo, back - policy.aisle_metres),
-                    max: Vec2::new(hi, back),
-                };
-                if self.objects.iter().filter(|o| o.solid).any(|o| {
-                    let (a, b) = o.bounds();
-                    route.overlaps(a, b)
-                }) {
-                    continue;
-                }
-                let row = Row {
-                    min: Vec2::new(lo, front),
-                    max: Vec2::new(hi, route.min.y),
-                    double_sided,
-                    product: order.product(course * 2 + side),
-                };
-                let before = self.assembly_diagnostics.programs[index].requested_capacity;
-                let mut planned = 0;
-                // A column, door approach or unhelpful table/leg sample can lose
-                // an otherwise viable bank. Retry the complete transaction, not
-                // just a chair after leaving its incompatible table in place.
-                let fitted = (0..3).any(|_| {
-                    self.assembly_diagnostics.programs[index].requested_capacity = before;
-                    let fitted = self.furnish_table_row(index, &row, r);
-                    planned = planned
-                        .max(self.assembly_diagnostics.programs[index].requested_capacity - before);
-                    fitted
-                });
-                self.assembly_diagnostics.programs[index].requested_capacity = before + planned;
-                if fitted {
-                    self.assembly_diagnostics.programs[index]
-                        .reservations
-                        .push(route);
-                    tables += 1;
+        if dining {
+            let Some(banks) = dining::service_bays(&p, &self.objects) else {
+                return 0;
+            };
+            for (side, regions) in banks.into_iter().enumerate() {
+                for (section, bay) in regions.into_iter().enumerate() {
+                    let rows = p.parameters.lecture_seating.rows_with_clearance(
+                        bay.min.y + 0.045,
+                        bay.max.y - 0.045,
+                        pitch,
+                        minimum,
+                    );
+                    for (course, [front, back]) in rows.into_iter().enumerate() {
+                        sites.push((
+                            section * 16 + course * 2 + side,
+                            bay.min.x,
+                            bay.max.x,
+                            front,
+                            back,
+                        ));
+                    }
                 }
             }
+            sites.sort_unstable_by_key(|row| row.0);
+        } else {
+            let rows = if double_sided {
+                p.parameters.lecture_seating.rows_with_clearance(
+                    p.min.y + 3.2,
+                    p.max.y - 0.25,
+                    pitch,
+                    minimum,
+                )
+            } else {
+                p.parameters.lecture_rows(p.min.y + 3., p.max.y - 1.)
+            };
+            for (course, [front, back]) in rows.into_iter().enumerate() {
+                sites.push((course * 2, p.min.x, axis - half_aisle, front, back));
+                sites.push((course * 2 + 1, axis + half_aisle, p.max.x, front, back));
+            }
         }
+        let mut tables = 0;
+        let order = RowOrder::sample(self.seed, index);
+        for (slot, lo, hi, front, back) in sites {
+            let route = Reservation {
+                role: ReservationRole::Circulation,
+                min: Vec2::new(lo, back - policy.aisle_metres),
+                max: Vec2::new(hi, back),
+            };
+            if self.objects.iter().filter(|o| o.solid).any(|o| {
+                let (a, b) = o.bounds();
+                route.overlaps(a, b)
+            }) {
+                continue;
+            }
+            let row = Row {
+                min: Vec2::new(lo, front),
+                max: Vec2::new(hi, route.min.y),
+                double_sided,
+                product: order.product(slot),
+            };
+            let before = self.assembly_diagnostics.programs[index].requested_capacity;
+            let mut planned = 0;
+            // A column, door approach or unhelpful table/leg sample can lose
+            // an otherwise viable bank. Retry the complete transaction, not
+            // just a chair after leaving its incompatible table in place.
+            let fitted = (0..3).any(|_| {
+                self.assembly_diagnostics.programs[index].requested_capacity = before;
+                let fitted = self.furnish_table_row(index, &row, r);
+                planned = planned
+                    .max(self.assembly_diagnostics.programs[index].requested_capacity - before);
+                fitted
+            });
+            self.assembly_diagnostics.programs[index].requested_capacity = before + planned;
+            if fitted {
+                self.assembly_diagnostics.programs[index]
+                    .reservations
+                    .push(route);
+                tables += 1;
+            }
+        }
+
         tables
     }
 
@@ -153,7 +186,10 @@ impl IndoorManifest {
         } else {
             ObjectKind::Desk
         };
-        let Some(id) = self.public_fit_with(
+        // The structural envelope is fixed for this group. Moving seats
+        // and the table still take part in the live peer collision check.
+        let structure = PlacementStructure::new();
+        let Some(id) = self.public_fit_with_structure(
             index,
             FloorProposal {
                 kind,
@@ -162,6 +198,7 @@ impl IndoorManifest {
                 yaw,
             },
             r,
+            &structure,
             |o| {
                 o.variant = SHARED_ROW_VARIANT;
                 o.finish_seed = Some(row.product);
@@ -218,7 +255,14 @@ impl IndoorManifest {
                 );
                 let position = table.position + Quat::from_rotation_y(table.yaw) * offset;
                 let facing = table.yaw + if side < 0. { PI } else { 0. } + turn;
-                let variant = if regular {
+                // Straight rows describe the layout. A cafeteria still buys
+                // loose dining chairs, not auditorium seats with folding pans.
+                let variant = if regular
+                    && row.double_sided
+                    && self.generator_version >= dining::SERVICE_VERSION
+                {
+                    3 + (row.product & 1) as u32
+                } else if regular {
                     11
                 } else if r.random_bool(0.5) {
                     3
@@ -226,7 +270,7 @@ impl IndoorManifest {
                     4
                 };
                 if self
-                    .public_fit_with(
+                    .public_fit_with_structure(
                         index,
                         FloorProposal {
                             kind: ObjectKind::Chair,
@@ -235,6 +279,7 @@ impl IndoorManifest {
                             yaw: facing,
                         },
                         r,
+                        &structure,
                         |o| {
                             o.variant = variant;
                             o.interaction_target = Some(id);

@@ -9,42 +9,51 @@ use crate::scene::procedural_indoor::{
 
 #[test]
 fn installed_work_light_projects_onto_its_own_cooking_surface() {
-    for seed in [5203, 5204, 5211, 5217] {
+    let mut checked = 0;
+    for seed in 5200..5220 {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Kitchen, 0.65, 3, 0.25)
                 .unwrap();
-        let hood = scene
+        // An occupied ceiling bay can legitimately have no hood. Exercise all
+        // installed units, including kitchens with more than one range.
+        for hood in scene
             .objects
             .iter()
-            .find(|o| o.kind == ObjectKind::ExtractionHood)
-            .unwrap();
-        let mount = scene
-            .assembly_diagnostics
-            .mounts
-            .iter()
-            .find(|m| m.object == hood.id)
-            .unwrap();
-        let host = &scene.objects[mount.host];
-        let (target, _) = kitchen::appliances::cooking_surface(host, &kitchen::parameters(host));
-        let deck = FilterDeck::installed(hood);
-        let beam = deck.beam(&scene, hood);
-        let t = (target.y - beam.position.y) / beam.direction.y;
-        assert!(t > 0. && t < 2.5);
-        assert!(target.distance(beam.position + t * beam.direction) < 1e-5);
-        assert!(
-            beam.inner > 0. && beam.inner < beam.outer && beam.outer < std::f32::consts::FRAC_PI_2
-        );
-        let mut archived = scene.clone();
-        archived.generator_version = FITTED_INTAKE;
-        assert_eq!(photometry::lamp(&archived, hood).lumens, 0.);
-        assert!(!photometry::spot_fixtures(&archived).any(|(o, _)| o.id == hood.id));
-        assert_eq!(
-            photometry::spot_fixtures(&scene)
-                .filter(|(o, _)| o.id == hood.id)
-                .count(),
-            1
-        );
+            .filter(|o| o.kind == ObjectKind::ExtractionHood)
+        {
+            checked += 1;
+            let mount = scene
+                .assembly_diagnostics
+                .mounts
+                .iter()
+                .find(|m| m.object == hood.id)
+                .unwrap();
+            let host = &scene.objects[mount.host];
+            let (target, _) =
+                kitchen::appliances::cooking_surface(host, &kitchen::parameters(host));
+            let deck = FilterDeck::installed(hood);
+            let beam = deck.beam(&scene, hood);
+            let t = (target.y - beam.position.y) / beam.direction.y;
+            assert!(t > 0. && t < 2.5);
+            assert!(target.distance(beam.position + t * beam.direction) < 1e-5);
+            assert!(
+                beam.inner > 0.
+                    && beam.inner < beam.outer
+                    && beam.outer < std::f32::consts::FRAC_PI_2
+            );
+            let mut archived = scene.clone();
+            archived.generator_version = FITTED_INTAKE;
+            assert_eq!(photometry::lamp(&archived, hood).lumens, 0.);
+            assert!(!photometry::spot_fixtures(&archived).any(|(o, _)| o.id == hood.id));
+            assert_eq!(
+                photometry::spot_fixtures(&scene)
+                    .filter(|(o, _)| o.id == hood.id)
+                    .count(),
+                1
+            );
+        }
     }
+    assert!(checked >= 12, "only tested {checked} work lights");
 }
 
 #[test]
@@ -120,8 +129,14 @@ fn first_face(a: &Assembly, origin: Vec3, direction: Vec3) -> Option<(Surface, &
 #[test]
 fn work_lights_are_exposed_and_filter_slots_have_real_depth() {
     let mut shapes = std::collections::BTreeSet::new();
-    for seed in 0..128 {
+    for seed in 0..256 {
         let mut o = audit::fixture(ObjectKind::ExtractionHood, seed);
+        let version = if seed < 128 {
+            FITTED_INTAKE
+        } else {
+            o.variant = [REAR, LEFT, RIGHT][(seed / 3) as usize % 3];
+            FITTED_OUTLET
+        };
         // Include a compact cooktop next to the full catalogue envelopes.
         if seed % 3 == 0 {
             o.size = Vec3::new(0.42, 0.31, 0.34);
@@ -129,8 +144,13 @@ fn work_lights_are_exposed_and_filter_slots_have_real_depth() {
         let p = hood_parameters(&o);
         let d = FilterDeck::fit(&o, &p);
         assert_eq!(d, FilterDeck::fit(&o, &p));
-        let a = build_object_at_version(&o, None, FITTED_INTAKE);
+        let a = build_object_at_version(&o, None, version);
         audit::check(&o, &a).unwrap();
+        let lamp = if version >= photometry::TASK_APERTURES {
+            format!("lamp#source{}", o.id)
+        } else {
+            "lamp".to_owned()
+        };
         for i in 0..d.lamps {
             let c = d.lens_center(i);
             for eye in [
@@ -141,7 +161,7 @@ fn work_lights_are_exposed_and_filter_slots_have_real_depth() {
                 let (surf, label, distance) = first_face(&a, c + eye, -eye.normalize()).unwrap();
                 assert_eq!(
                     (surf, label),
-                    (Surface::Light, "lamp"),
+                    (Surface::Light, lamp.as_str()),
                     "seed {seed} lamp {i} from {eye:?}, lens at {}, hit at {distance}",
                     eye.length()
                 );

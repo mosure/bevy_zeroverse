@@ -5,6 +5,32 @@ use super::super::{
     objects::{chairs, tables},
 };
 use super::*;
+use std::cell::OnceCell;
+
+/// One insertion search changes the chair transform and occupant pose, never
+/// the local product geometry. Keep these lazily built shapes for that search
+/// only. Other desks in reach of the occupant still need their own solids.
+pub(crate) struct SeatFit {
+    chair_id: usize,
+    table_id: usize,
+    solid: OnceCell<tables::Clearance>,
+    boxes: OnceCell<Vec<(Vec3, Vec3)>>,
+}
+
+impl SeatFit {
+    pub(crate) fn new(chair_id: usize, table_id: usize) -> Self {
+        Self {
+            chair_id,
+            table_id,
+            solid: OnceCell::new(),
+            boxes: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn worktop(&self, id: usize) -> Option<&OnceCell<tables::Clearance>> {
+        (id == self.table_id).then_some(&self.solid)
+    }
+}
 
 /// Pair-specific clearance is symmetric, including when a later floor detail
 /// is inserted beside furniture that has already been admitted.
@@ -12,10 +38,20 @@ pub(super) fn furniture_margin(a: &IndoorObject, b: &IndoorObject, margin: f32) 
     if super::super::objects::kitchen::is_island(a) || super::super::objects::kitchen::is_island(b)
     {
         margin.max(0.90)
-    } else if tables::classroom_mates(a, b) {
+    } else if tables::classroom_mates(a, b)
+        || super::super::objects::public::elevator::shared_facade(a, b)
+    {
         margin.min(0.001)
     } else if a.kind == ObjectKind::Plant || b.kind == ObjectKind::Plant {
         margin.max(0.06)
+    } else if matches!(
+        (a.kind, b.kind),
+        (ObjectKind::Chair, ObjectKind::FloorOutlet | ObjectKind::Rug)
+            | (ObjectKind::FloorOutlet | ObjectKind::Rug, ObjectKind::Chair)
+    ) {
+        // A final posture adjustment can move the chair after floor
+        // installation. Preserve the same clearance in either order.
+        margin.max(super::floor::DETAIL_CLEARANCE_M)
     } else {
         margin
     }
@@ -32,9 +68,22 @@ pub(crate) fn furniture_overlap_at(
     margin: f32,
     version: u32,
 ) -> bool {
-    let (lo, hi) = a.bounds();
-    let (bl, bh) = b.bounds();
-    if lo.y >= bh.y || hi.y <= bl.y || !Footprint::object(a).overlaps(Footprint::object(b), margin)
+    furniture_overlap_fitting(a, b, margin, version, None)
+}
+
+pub(super) fn furniture_overlap_fitting(
+    a: &IndoorObject,
+    b: &IndoorObject,
+    margin: f32,
+    version: u32,
+    fit: Option<&SeatFit>,
+) -> bool {
+    // The vertical bounds are exact support-plane endpoints. The horizontal
+    // test below already builds the rotated footprints, so do not also compute
+    // two yawed world boxes just to read their heights.
+    if a.position.y >= b.position.y + b.size.y
+        || a.position.y + a.size.y <= b.position.y
+        || !Footprint::object(a).overlaps(Footprint::object(b), margin)
     {
         return false;
     }
@@ -49,12 +98,20 @@ pub(crate) fn furniture_overlap_at(
         if chair.interaction_target == Some(table.id)
             && matches!(table.kind, ObjectKind::Table | ObjectKind::Desk)
         {
-            let solid = tables::Clearance::at_version(table, version);
+            let scratch = SeatFit::new(chair.id, table.id);
+            let fit = fit
+                .filter(|f| f.chair_id == chair.id && f.table_id == table.id)
+                .unwrap_or(&scratch);
+            let solid = fit
+                .solid
+                .get_or_init(|| tables::Clearance::at_version(table, version));
             let tf =
                 table.transform().compute_affine().inverse() * chair.transform().compute_affine();
-            return chairs::clearance_boxes_at(chair, version)
-                .into_iter()
-                .any(|(lo, hi)| {
+            return fit
+                .boxes
+                .get_or_init(|| chairs::clearance_boxes_at(chair, version))
+                .iter()
+                .any(|&(lo, hi)| {
                     let mut a = Vec3::splat(f32::INFINITY);
                     let mut b = Vec3::splat(f32::NEG_INFINITY);
                     for x in [lo.x, hi.x] {
@@ -149,7 +206,12 @@ impl IndoorManifest {
             let depth = if occupant.is_some() {
                 rng.random_range(0.85..1.10)
             } else {
-                rng.random_range(0.35..1.05)
+                let low = if self.generator_version >= humans::poses::PAN_VERSION {
+                    0.455
+                } else {
+                    0.35
+                };
+                rng.random_range(low..1.05)
             };
             let movement = delta / distance * (distance + 0.15) * depth;
             let desired_yaw = (-delta.x).atan2(-delta.z);
@@ -196,7 +258,12 @@ impl IndoorManifest {
                 .collect();
             // Bounded backtracking retains a sampled insertion depth, never
             // forces a collision or changes the person's body dimensions to make it fit.
+            let fit = SeatFit::new(id, table.id);
+            let clear_person = |scene: &IndoorManifest, h: &humans::IndoorHuman| {
+                humans::placement_clear_at_seat(scene, h, &structure, Some(&fit))
+            };
             let mut free_gestures = Vec::new();
+            let mut reaches = humans::EdgeReaches::default();
             let feet_back = std::cell::OnceCell::new();
             let clear_frame = std::cell::OnceCell::new();
             for (offset, pivot) in
@@ -205,7 +272,7 @@ impl IndoorManifest {
                 let mut moved = chair.clone();
                 moved.position += offset;
                 moved.yaw += turn + pivot;
-                if !self.placement_clear_with_structure(&moved, 0.014, false, &structure) {
+                if !self.placement_clear_fitting(&moved, 0.014, false, &structure, Some(&fit)) {
                     continue;
                 }
                 self.objects[id] = moved.clone();
@@ -223,20 +290,21 @@ impl IndoorManifest {
                 // Empty chairs and rotating screens can also enter a standing
                 // person's space or another occupied seat. Check affected people
                 // before accepting the whole placement transaction.
-                let others_clear = self
-                    .humans
-                    .iter()
-                    .filter(|h| Some(h.id) != occupant.map(|i| self.humans[i].id))
-                    .all(|h| {
-                        let (lo, hi) = h.bounds();
-                        let affected = std::iter::once(&self.objects[id])
-                            .chain(screens.iter().map(|s| &self.objects[s.id]))
-                            .any(|o| {
-                                let (a, b) = o.bounds();
-                                lo.cmplt(b).all() && hi.cmpgt(a).all()
-                            });
-                        !affected || humans::placement_clear_with_columns(self, h, &structure)
-                    });
+                let others_clear = clear_screens
+                    && self
+                        .humans
+                        .iter()
+                        .filter(|h| Some(h.id) != occupant.map(|i| self.humans[i].id))
+                        .all(|h| {
+                            let (lo, hi) = h.bounds();
+                            let affected = std::iter::once(&self.objects[id])
+                                .chain(screens.iter().map(|s| &self.objects[s.id]))
+                                .any(|o| {
+                                    let (a, b) = o.bounds();
+                                    lo.cmplt(b).all() && hi.cmpgt(a).all()
+                                });
+                            !affected || clear_person(self, h)
+                        });
                 let moved_person = occupant.and_then(|i| {
                     if !clear_screens || !others_clear {
                         return None;
@@ -269,39 +337,53 @@ impl IndoorManifest {
                             let h = &mut free_gestures[proposal as usize];
                             h.position = moved.position;
                             h.yaw = moved.yaw;
-                            return humans::placement_clear_with_columns(self, h, &structure)
-                                .then(|| h.clone());
+                            return clear_person(self, h).then(|| h.clone());
                         }
                         let mut h = self.humans[i].clone();
                         h.position = moved.position;
                         h.yaw = moved.yaw;
                         humans::fit_worktop(&mut h, &table, proposal, self.generator_version);
-                        humans::placement_clear_with_columns(self, &h, &structure).then_some(h)
+                        clear_person(self, &h).then_some(h)
                     });
-                    ordinary.or_else(|| {
-                        // Only a chair at the edge of the worktop needs this
-                        // pose. Its undercarriage and the legs move together,
-                        // so their geometry is checked at most once per seat.
-                        if distance - offset.dot(delta / distance) > chair.size.z * 0.5 {
-                            return None;
-                        }
-                        let mut h = feet_back
-                            .get_or_init(|| {
-                                humans::drawn_feet_at_worktop(
-                                    &self.humans[i],
-                                    &table,
-                                    self.generator_version,
-                                )
-                            })
-                            .clone()?;
-                        h.position = moved.position;
-                        h.yaw = moved.yaw;
-                        (humans::placement_clear_with_columns(self, &h, &structure)
-                            && *clear_frame.get_or_init(|| {
-                                humans::drawn_feet_clear_chair(&h, &chair, self.generator_version)
-                            }))
-                        .then_some(h)
-                    })
+                    ordinary
+                        .or_else(|| {
+                            let edge = distance - offset.dot(delta / distance);
+                            if self.generator_version < humans::poses::PAN_VERSION
+                                || !(0.158..=0.32).contains(&edge)
+                                || self.humans[i].fitted_pan_height().is_none()
+                            {
+                                return None;
+                            }
+                            reaches.find(&self.humans[i], &moved, &table, |h| clear_person(self, h))
+                        })
+                        .or_else(|| {
+                            // Only a chair at the edge of the worktop needs this
+                            // pose. Its undercarriage and the legs move together,
+                            // so their geometry is checked at most once per seat.
+                            if distance - offset.dot(delta / distance) > chair.size.z * 0.5 {
+                                return None;
+                            }
+                            let mut h = feet_back
+                                .get_or_init(|| {
+                                    humans::drawn_feet_at_worktop(
+                                        &self.humans[i],
+                                        &table,
+                                        self.generator_version,
+                                    )
+                                })
+                                .clone()?;
+                            h.position = moved.position;
+                            h.yaw = moved.yaw;
+                            (clear_person(self, &h)
+                                && *clear_frame.get_or_init(|| {
+                                    humans::drawn_feet_clear_chair(
+                                        &h,
+                                        &chair,
+                                        self.generator_version,
+                                    )
+                                }))
+                            .then_some(h)
+                        })
                 });
                 if clear_screens && others_clear && (occupant.is_none() || moved_person.is_some()) {
                     if let (Some(i), Some(h)) = (occupant, moved_person) {
@@ -321,6 +403,64 @@ impl IndoorManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitting_reuses_only_local_solids_and_retests_each_pose() {
+        let mut trials = 0;
+        let mut outcomes = [false; 2];
+        for (layout, seed) in [
+            (IndoorLayout::Cafeteria, 487_313),
+            (IndoorLayout::Cafeteria, 487_861),
+            (IndoorLayout::Coworking, 100_016),
+        ] {
+            let room = IndoorManifest::generate_with_humans(seed, layout, 0.75, 0, 1.).unwrap();
+            let structure = PlacementStructure::new();
+            for person in &room.humans {
+                let Some(id) = person.chair else { continue };
+                let chair = &room.objects[id];
+                let Some(table_id) = chair.interaction_target else {
+                    continue;
+                };
+                let table = &room.objects[table_id];
+                if chair.kind != ObjectKind::Chair
+                    || !matches!(table.kind, ObjectKind::Desk | ObjectKind::Table)
+                {
+                    continue;
+                }
+                let fit = SeatFit::new(id, table_id);
+                assert!(fit.worktop(chair.id).is_none());
+                // Move the chair through the table, not just through valid poses.
+                for t in [0., 0.2, 0.45, 1.0, 0.] {
+                    let mut moved = chair.clone();
+                    moved.position = chair.position.lerp(table.position, t);
+                    moved.yaw += 0.45 * t;
+                    let hit = furniture_overlap_at(&moved, table, 0.014, room.generator_version);
+                    assert_eq!(
+                        hit,
+                        furniture_overlap_fitting(
+                            table,
+                            &moved,
+                            0.014,
+                            room.generator_version,
+                            Some(&fit)
+                        )
+                    );
+                    outcomes[usize::from(hit)] = true;
+                    let mut pose = person.clone();
+                    pose.position += moved.position - chair.position;
+                    pose.yaw += moved.yaw - chair.yaw;
+                    assert_eq!(
+                        humans::placement_clear_with_columns(&room, &pose, &structure),
+                        humans::placement_clear_at_seat(&room, &pose, &structure, Some(&fit))
+                    );
+                }
+                assert!(fit.solid.get().is_some() && fit.boxes.get().is_some());
+                trials += 1;
+            }
+        }
+        assert!(trials >= 5, "{trials} seat fits");
+        assert_eq!(outcomes, [true, true]);
+    }
 
     #[test]
     fn occupied_workstations_fit_the_final_shared_chair_frame() {

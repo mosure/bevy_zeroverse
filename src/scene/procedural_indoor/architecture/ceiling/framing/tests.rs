@@ -5,6 +5,46 @@ use crate::scene::procedural_indoor::{
 };
 use std::collections::BTreeSet;
 
+#[test]
+fn roof_finish_only_follows_metal_members_of_the_same_open_web_lot() {
+    use crate::scene::procedural_indoor::materials::{registered_finish, structural_steel};
+    let member = |z: f32, section, material, finish| {
+        let mut m = fixture(section);
+        m.top = m.top.map(|p| p + z * Vec3::Z);
+        m.material = material;
+        m.finish = finish;
+        m
+    };
+    let frame = CeilingFraming {
+        roof_material: Surface::Metal,
+        members: vec![
+            member(0., FrameSection::OpenWeb, Surface::Metal, 2),
+            member(1., FrameSection::Solid, Surface::Metal, 2),
+            member(2., FrameSection::Solid, Surface::Metal, 3),
+            member(3., FrameSection::Solid, Surface::Wood, 2),
+        ],
+    };
+    let current = structural_steel::INTRODUCED;
+    let old = frame.geometry_for(current - 1);
+    let new = frame.geometry_for(current);
+    let lots = structural_steel::lots(&frame, current);
+    let steel = structural_steel::slot(&lots, Surface::Metal, 2);
+    assert!(steel > 11 && registered_finish(Surface::Metal, steel));
+    assert_eq!(structural_steel::slot(&lots, Surface::Metal, 3), 3);
+    assert_eq!(structural_steel::slot(&lots, Surface::Wood, 2), 2);
+    assert_eq!(old.parts.len(), new.parts.len());
+    for ((surface, mut label), before) in old.parts {
+        if surface == Surface::Metal && label == "ceiling#finish2" {
+            label = format!("ceiling#finish{steel}");
+        }
+        let after = &new.parts[&(surface, label)];
+        assert_eq!(before.positions, after.positions);
+        assert_eq!(before.normals, after.normals);
+        assert_eq!(before.uvs, after.uvs);
+        assert_eq!(before.indices, after.indices);
+    }
+}
+
 pub(super) fn check(frame: &CeilingFraming) -> usize {
     frame.validate_integrity().unwrap();
     let bounds: Vec<_> = frame.bounds().collect();

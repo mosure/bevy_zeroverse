@@ -23,6 +23,30 @@ impl Sightlines {
         })
     }
 
+    /// Exclude just the target object's own box. The glass is inside it.
+    /// All architecture, peer objects and other people still block the ray.
+    pub(super) fn visible_object(
+        &mut self,
+        scene: &IndoorManifest,
+        h: &IndoorHuman,
+        object: usize,
+        eye: Vec3,
+        target: Vec3,
+    ) -> bool {
+        let all = self.blockers(scene);
+        let start = all.len() - scene.objects.len() - scene.humans.len();
+        let (before, rest) = all.split_at(start + object);
+        debug_assert_eq!(rest[0].1, scene.objects[object].bounds());
+        clear(
+            scene,
+            h,
+            h.id,
+            eye,
+            target,
+            before.iter().chain(&rest[1..]).copied(),
+        )
+    }
+
     /// During fitting people may turn in place. Their IDs and order stay fixed.
     pub(super) fn refresh(&mut self, scene: &IndoorManifest, index: usize) {
         if let Some(boxes) = &mut self.blockers {
@@ -47,6 +71,30 @@ impl Sightlines {
             eye,
             world,
             self.blockers(scene).iter().copied(),
+        )
+    }
+
+    /// A clear centre ray can graze a partition or monitor and leave one
+    /// pupil unable to see the face. Test the bundle once, keeping room for
+    /// both orbits at the origin and the chosen facial landmark at the far end.
+    pub(super) fn clear_face(
+        &mut self,
+        scene: &IndoorManifest,
+        h: &IndoorHuman,
+        peer: usize,
+        eyes: Vec3,
+        face: Vec3,
+    ) -> bool {
+        let gap = Vec3::new(0.080, 0.060, 0.080);
+        clear(
+            scene,
+            h,
+            peer,
+            eyes,
+            face,
+            self.blockers(scene)
+                .iter()
+                .map(|&(id, (lo, hi))| (id, (lo - gap, hi + gap))),
         )
     }
 }

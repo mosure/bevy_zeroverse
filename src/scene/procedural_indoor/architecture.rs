@@ -361,8 +361,26 @@ pub fn spawn_lights(
     root: Entity,
     commands: &mut Commands,
 ) {
+    spawn_metered_lights(scene, quality, root, commands);
+}
+
+/// Also measure the primary room's installed electric lighting in linear RGB.
+/// Keep the reading independent of the instantaneous animated dimmers.
+pub(super) fn spawn_metered_lights(
+    scene: &IndoorManifest,
+    quality: super::IndoorQuality,
+    root: Entity,
+    commands: &mut Commands,
+) -> Vec3 {
     let positions = fixture_positions(scene);
+    let primary = primary_fixture_count(scene, &positions);
+    let mut electric = Vec3::ZERO;
     for (i, p, c, lumens) in powered_ceiling_fixtures(scene, &positions) {
+        let color = source_color(scene, c);
+        if i < primary {
+            let rgb = color.to_linear();
+            electric += lumens * Vec3::new(rgb.red, rgb.green, rgb.blue);
+        }
         let light = fixtures::light_source(scene, i, p);
         let (inner, outer) = light.angles;
         let mut intensity = spot_intensity_for_lumens(lumens, inner, outer);
@@ -371,7 +389,7 @@ pub fn spawn_lights(
             Name::new(format!("indoor_luminaire_{i}")),
             IndoorSpotlight,
             SpotLight {
-                color: source_color(scene, c),
+                color,
                 // Bevy divides spot intensity by 4π before applying a squared
                 // angular falloff. Normalize that cone so these are fixture lumens.
                 intensity,
@@ -410,11 +428,11 @@ pub fn spawn_lights(
                 0.0
             },
             shadow_maps_enabled: quality.shadows(),
-            // Deterministic contact-hardening shadow filtering. Cameras retain
-            // Gaussian/non-temporal filtering so capture is independent of FPS
-            // and history; this is a raster approximation, not a solar-disk tracer.
+            // PCSS overrides the camera's Gaussian filter with a sparse,
+            // screen-space rotated kernel. Keep that path for old manifests
+            // only. New rigs use the same stable spatial filter on every face.
             #[cfg(not(target_arch = "wasm32"))]
-            soft_shadow_size: quality.shadows().then_some(4.0),
+            soft_shadow_size: (quality.shadows() && scene.generator_version < 495).then_some(4.0),
             shadow_depth_bias: 0.015,
             shadow_normal_bias: DirectionalLight::DEFAULT_SHADOW_NORMAL_BIAS,
             ..default()
@@ -553,6 +571,7 @@ pub fn spawn_lights(
             ));
         }
     }
+    electric
 }
 
 pub(crate) fn spot_intensity_for_lumens(lumens: f32, inner: f32, outer: f32) -> f32 {
@@ -904,7 +923,7 @@ mod lighting_tests {
         let sun = world.query::<&DirectionalLight>().single(&world).unwrap();
         assert!(sun.shadow_maps_enabled);
         #[cfg(not(target_arch = "wasm32"))]
-        assert_eq!(sun.soft_shadow_size, Some(4.0));
+        assert_eq!(sun.soft_shadow_size, None);
         let (_, light, transform) = world
             .query::<(&Name, &SpotLight, &Transform)>()
             .iter(&world)

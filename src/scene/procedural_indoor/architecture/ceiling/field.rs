@@ -154,12 +154,23 @@ impl CeilingGrid {
         p: Vec2,
         radius: f32,
     ) -> Option<f32> {
+        self.fixture_support_box(scene, p, Vec2::splat(radius))
+    }
+
+    /// Use the projected half extents of a rectangular plate. A wide rail can
+    /// fit along a narrow bay even when its circumscribed disk cannot.
+    pub(crate) fn fixture_support_box(
+        &self,
+        scene: &IndoorManifest,
+        p: Vec2,
+        half: Vec2,
+    ) -> Option<f32> {
         let cell = self.cell_at(p);
         let (lo, hi) = self.cell_bounds(scene.room_size.xz(), cell);
         let margin =
-            radius + self.tile.flange_width_m * 0.5 + self.tile.clearance_m + self.tile.drop_m;
-        let inset = (p - lo).min(hi - p).min_element();
-        (inset > margin
+            half + self.tile.flange_width_m * 0.5 + self.tile.clearance_m + self.tile.drop_m;
+        let inset = (p - lo).min(hi - p);
+        (inset.cmpgt(margin).all()
             && !self.troffers.iter().any(|t| t.cell == cell)
             && !self.air_terminals.iter().any(|t| t.cell == cell))
         .then(|| self.mount_height(scene, p))

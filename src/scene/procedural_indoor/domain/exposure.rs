@@ -10,6 +10,7 @@ use crate::scene::procedural_indoor::{
 };
 mod borrowed;
 mod highlights;
+mod white_balance;
 pub(crate) use highlights::auto_daylight_grading;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

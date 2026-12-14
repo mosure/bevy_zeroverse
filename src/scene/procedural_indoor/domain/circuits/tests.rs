@@ -79,8 +79,33 @@ fn partitions_and_mezzanine_levels_do_not_share_switches_across_the_wall_or_deck
 #[test]
 fn occupied_dining_tables_can_call_for_a_second_bank_without_forcing_it_in_daylight() {
     let mut scene = cafeteria();
-    let mounts = architecture::fixture_positions(&scene);
-    let primary = architecture::primary_fixture_count(&scene, &mounts);
+    // Two dining bays with equal task demand and one switch budgeted.
+    // A real cafeteria can also place all its tables under the first switch.
+    scene.envelope = None;
+    controls(&mut scene).active_fraction = 0.5;
+    scene.target_lux = 231.;
+    let program = scene.program.as_mut().unwrap();
+    let mut bay = program.zones[0].clone();
+    bay.min = Vec2::new(-3., -2.);
+    bay.max = Vec2::new(0., 2.);
+    program.zones = vec![bay.clone(), bay];
+    program.zones[1].min.x = 0.;
+    program.zones[1].max.x = 3.;
+    program.primary_zone = Some(0);
+    let mounts = [Vec3::new(-1.5, 3., 0.), Vec3::new(1.5, 3., 0.)];
+    let table = scene
+        .objects
+        .iter()
+        .find(|o| o.kind == crate::scene::procedural_indoor::layout::ObjectKind::Table)
+        .unwrap()
+        .clone();
+    scene.objects = vec![table.clone(), table];
+    for (id, table) in scene.objects.iter_mut().enumerate() {
+        table.id = id;
+        table.position = mounts[id].with_y(0.);
+        table.size = Vec3::new(1.2, 0.75, 0.8);
+    }
+    let primary = mounts.len();
     let live = |scene: &IndoorManifest, daylight: f32| {
         let plan = CeilingCircuits::sample(scene, &mounts, &[], daylight);
         (0..primary)

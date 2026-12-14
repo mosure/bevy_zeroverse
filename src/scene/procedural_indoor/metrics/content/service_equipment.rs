@@ -127,7 +127,7 @@ pub(super) fn record(
             numeric.push("hot_food_pan_depth_m", pan.depth.into())?;
         }
     } else if o.kind == ObjectKind::DrinkDispenser {
-        let p = dispenser::parameters(o);
+        let p = dispenser::parameters_at(o, version);
         category(categories, "dispenser_construction", p.construction);
         category(categories, "dispenser_finish", format!("{:?}", p.finish));
         category(categories, "dispenser_trim", format!("{:?}", p.trim));
@@ -149,10 +149,12 @@ pub(super) fn record(
         } else {
             numeric.push("dispenser_tank_count", p.tanks as f64)?;
             if p.construction < 2 {
-                numeric.push(
-                    "dispenser_fill_fraction",
-                    p.fill.min(p.shoulder - 0.03) as f64,
-                )?;
+                for tank in 0..p.tanks {
+                    numeric.push(
+                        "dispenser_fill_fraction",
+                        p.fill_at(o, tank, version) as f64,
+                    )?;
+                }
             }
         }
     }

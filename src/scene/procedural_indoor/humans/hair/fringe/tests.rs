@@ -2,6 +2,28 @@ use super::*;
 use crate::scene::procedural_indoor::humans::hair::{HairProgram, HairStyle};
 
 #[test]
+fn fitted_roots_turn_with_the_head_without_flattening_the_ends() {
+    let lobes = [Vec3::new(0.3, 0.4, -0.8), Vec3::new(-0.6, 0.2, -0.7)].map(Vec3::normalize);
+    let roots = Roots(lobes.iter().map(|&n| [n; COLS]).collect());
+    for rotation in [Quat::IDENTITY, Quat::from_rotation_y(-1.8)] {
+        let front = (rotation * Vec3::NEG_Z).to_array();
+        let back = (rotation * Vec3::Z).to_array();
+        let mut normals = [[front; 2 * SHEET]; 2];
+        for panel in &mut normals {
+            panel[SHEET..].fill(back);
+        }
+        roots.shade(normals.as_flattened_mut(), rotation);
+        for (lock, normal) in normals.iter().zip(lobes) {
+            let near = Vec3::from(lock[COLS]);
+            assert!(near.dot(rotation * normal) > 0.98);
+            assert!((near.length_squared() - 1.).abs() < 1e-5);
+            assert!(lock[4 * COLS..SHEET].iter().all(|&n| n == front));
+            assert!(lock[SHEET..].iter().all(|&n| n == back));
+        }
+    }
+}
+
+#[test]
 fn hem_only_enters_worn_programs_and_old_records_round_trip() {
     let mut worn = 0;
     let mut fullness = [1_f32, 0.];
@@ -183,6 +205,10 @@ fn population_of_worn_fringes_has_complete_supported_sections() {
 fn natural_fringes(per_layout: usize) {
     use crate::scene::procedural_indoor::humans::{build_human, sample_person, HumanPoseKind};
     let mut layouts = [0usize; 3];
+    let mut segments = Vec::new();
+    let mut widths = Vec::new();
+    let mut triangles = 0;
+    let mut knots = 0;
     for seed in 0..per_layout * 150 {
         let h = sample_person(
             seed as u64,
@@ -220,10 +246,68 @@ fn natural_fringes(per_layout: usize) {
         assert!(drawn
             .iter()
             .all(|&v| Vec3::from(mesh.positions[v as usize]).is_finite()));
+        let hair = &mesh.positions[body.groom_binding.fringe_vertices.clone()];
+        for chunk in hair.as_chunks::<{ 2 * SHEET }>().0 {
+            let edge = &chunk[ends::START..SHEET];
+            let mut length = 0.;
+            for pair in edge.windows(2) {
+                let a = Vec3::from_array(pair[0]);
+                let b = Vec3::from_array(pair[1]);
+                let step = a.distance(b);
+                assert!(
+                    step > 1e-7 && step < 0.04,
+                    "seed {seed} terminal step {step}"
+                );
+                segments.push(step * 1000.);
+                length += step;
+            }
+            widths.push(length * 1000.);
+            knots += 1;
+        }
+        triangles += drawn.len() / 3;
+        for tri in drawn.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|v| Vec3::from_array(mesh.positions[v as usize]));
+            assert!(
+                (b - a).cross(c - a).length_squared() > 1e-23,
+                "degenerate fringe on {seed}"
+            );
+        }
         layouts[family] += 1;
         if layouts == [per_layout; 3] {
             break;
         }
     }
     assert_eq!(layouts, [per_layout; 3]);
+    segments.sort_unstable_by(f32::total_cmp);
+    widths.sort_unstable_by(f32::total_cmp);
+    assert_eq!(segments.len(), knots * (ends::COUNT - 1));
+    assert!(triangles <= knots * (2 * 2 * SHEET - 4));
+    println!("FRINGE_EDGES layouts={layouts:?} locks={knots} triangles={triangles} sections={} span_median_mm={:.3} edge_median_mm={:.3} p95_mm={:.3} max_mm={:.3}",segments.len(),widths[knots/2],segments[segments.len()/2],segments[segments.len()*95/100],segments.last().unwrap());
+}
+
+// Check emitted front and lining triangles in the local head frame, before
+// skinning rotates their normals away from the forehead. Exclude the rim.
+pub(super) fn check_winding(g: &Geometry, (base, indices): (usize, usize), seed: u64) {
+    let mut faces = [0; 2];
+    for &tri in g.indices[indices..].as_chunks::<3>().0 {
+        let sides = tri.map(|v| (v as usize - base) / SHEET);
+        if sides != [sides[0]; 3] {
+            continue;
+        }
+        let [a, b, c] = tri.map(|v| Vec3::from_array(g.positions[v as usize]));
+        let projected = (b - a).cross(c - a).z;
+        assert!(
+            if sides[0] == 0 {
+                projected < 0.
+            } else {
+                projected > 0.
+            },
+            "folded fringe on seed {seed}: {a} {b} {c}"
+        );
+        faces[sides[0]] += 1;
+    }
+    assert_eq!(
+        faces,
+        [2 * (ROWS - 3) * (COLS - 1) + ends::COUNT + COLS - 2; 2]
+    );
 }

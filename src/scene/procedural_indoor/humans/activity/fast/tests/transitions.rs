@@ -323,7 +323,13 @@ fn beckoning_curls_and_reopens_four_fitted_fingers_with_an_open_thumb() {
 pub(super) const SEATED_POLICY: &str = r#"{"engine":"procedural","fraction":1,"frames":320,"max_actors":8,"locomotion_fraction":0,"prompt_sampling":{"gesture":1}}"#;
 
 pub(super) fn seated_speaker(scene: &IndoorManifest) -> Option<(&SupportedActivity, &IndoorHuman)> {
-    scene.supported_activities.iter().find_map(|a| {
+    seated_gestures(scene).next()
+}
+
+pub(super) fn seated_gestures(
+    scene: &IndoorManifest,
+) -> impl Iterator<Item = (&SupportedActivity, &IndoorHuman)> {
+    scene.supported_activities.iter().filter_map(|a| {
         let p = a.seated_phrases.as_ref()?;
         let SupportedAction::Seated { hands } = a.action else {
             return None;

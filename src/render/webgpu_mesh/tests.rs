@@ -19,7 +19,7 @@ fn batching_preserves_seed401_with_independent_bevy_draw_commands() {
 fn qualify(probability: f32, seed: u64, cameras: usize, size: f32) {
     use crate::{
         app::BevyZeroverseConfig,
-        camera::{lens::LensSampling, Playback, PlaybackMode},
+        camera::{lens::LensSampling, PlaybackMode},
         headless::{create_app, setup_globals},
         scene::{procedural_indoor::cameras::CameraSettings, ZeroverseSceneType},
     };
@@ -61,41 +61,7 @@ fn qualify(probability: f32, seed: u64, cameras: usize, size: f32) {
     // The end-to-end benchmark separately exercises the pipelined production path.
     app.remove_sub_app(bevy::render::pipelined_rendering::RenderExtractApp);
     app.cleanup();
-    let device = app
-        .world()
-        .resource::<bevy::render::renderer::RenderDevice>()
-        .clone();
-    let start = std::time::Instant::now();
-    for frame in 0..6000 {
-        app.world_mut().resource_mut::<Playback>().progress = 0.5;
-        app.update();
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        assert!(
-            start.elapsed().as_secs() < 60,
-            "scene did not become renderable"
-        );
-        if frame >= 80
-            && app
-                .world()
-                .resource::<crate::sample::CaptureReadiness>()
-                .scene_ready()
-            && app
-                .world()
-                .resource::<crate::io::image_copy::CapturePipelineReadiness>()
-                .ready()
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(app
-        .world()
-        .resource::<crate::io::image_copy::CapturePipelineReadiness>()
-        .ready());
-    assert!(app
-        .world()
-        .resource::<crate::sample::CaptureReadiness>()
-        .scene_ready());
+    warm(&mut app, 81..=6000, std::time::Duration::from_secs(60));
     let before = capture(&mut app);
     let original_grids: Vec<_> = app
         .world_mut()
@@ -266,6 +232,51 @@ fn assert_proxies_absent_from_camera_queues(app: &mut App, camera_count: usize) 
     assert_eq!(leaked, 0, "shadow proxies entered camera render queues");
 }
 
+// Keep the full warm-up for the independent renderer comparison. Its
+// deliberate extra draws can cost much more than startup on software Vulkan.
+// Bound time to readiness separately, including after a pipeline change.
+fn warm(app: &mut App, frames: std::ops::RangeInclusive<usize>, deadline: std::time::Duration) {
+    let device = app
+        .world()
+        .resource::<bevy::render::renderer::RenderDevice>()
+        .clone();
+    let start = std::time::Instant::now();
+    let mut first = None;
+    for frame in 1..=*frames.end() {
+        app.world_mut()
+            .resource_mut::<crate::camera::Playback>()
+            .progress = 0.5;
+        app.update();
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(deadline),
+            })
+            .unwrap();
+        let scene = app
+            .world()
+            .resource::<crate::sample::CaptureReadiness>()
+            .scene_ready();
+        let pipelines = app
+            .world()
+            .resource::<crate::io::image_copy::CapturePipelineReadiness>()
+            .ready();
+        let elapsed = start.elapsed();
+        if first.is_none() || !scene || !pipelines {
+            assert!(elapsed < deadline, "frame {frame} at {elapsed:?}: scene={scene}, pipelines={pipelines}, first ready={first:?}");
+        }
+        if scene && pipelines {
+            first.get_or_insert((frame, elapsed));
+            if frames.contains(&frame) {
+                println!("first ready {first:?}, warmed {frame} frames in {elapsed:?}");
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("scene did not settle in {} frames", frames.end());
+}
+
 fn capture(app: &mut App) -> Vec<Vec<f32>> {
     use crate::{
         camera::{lens::LensCamera, CaptureCameraIndex, ZeroverseCamera},
@@ -277,28 +288,7 @@ fn capture(app: &mut App) -> Vec<Vec<f32>> {
         .world()
         .resource::<bevy::render::renderer::RenderDevice>()
         .clone();
-    let started = std::time::Instant::now();
-    for frame in 0..500 {
-        app.update();
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        if frame >= 20
-            && app
-                .world()
-                .resource::<crate::io::image_copy::CapturePipelineReadiness>()
-                .ready()
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        assert!(
-            started.elapsed().as_secs() < 30,
-            "changed view failed readiness"
-        );
-    }
-    assert!(app
-        .world()
-        .resource::<crate::io::image_copy::CapturePipelineReadiness>()
-        .ready());
+    warm(app, 21..=500, std::time::Duration::from_secs(30));
     let mut targets: Vec<_> = app
         .world_mut()
         .query_filtered::<(
@@ -342,7 +332,12 @@ fn capture(app: &mut App) -> Vec<Vec<f32>> {
             let start = std::time::Instant::now();
             let bytes = loop {
                 app.update();
-                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(std::time::Duration::from_secs(20)),
+                    })
+                    .unwrap();
                 assert!(copier.failure().is_none(), "{:?}", copier.failure());
                 if let Some(frame) = copier.take(1) {
                     break frame.planes.into_iter().next().unwrap();

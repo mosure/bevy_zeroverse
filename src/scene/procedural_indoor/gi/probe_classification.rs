@@ -19,6 +19,8 @@ fn fixture() -> BakeScene {
         nodes: Vec::new(),
         #[cfg(not(target_arch = "wasm32"))]
         transport_tree: default(),
+        #[cfg(not(target_arch = "wasm32"))]
+        cpu_index: Default::default(),
         materials: Vec::new(),
         lights: Vec::new(),
         sun_direction: Vec3::Y,

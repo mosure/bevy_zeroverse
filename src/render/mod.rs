@@ -105,7 +105,14 @@ impl RenderMode {
 
     pub fn bloom(&self) -> Option<Bloom> {
         match self {
-            RenderMode::Color => Bloom::default().into(),
+            // The coarsest mips can spread a bright opening across almost
+            // the whole attachment. Adjacent fisheye faces then disagree on
+            // the same ray. Keep the near halo and taper the wide scatter
+            // for every projection. Indoor lighting installs its own preset.
+            RenderMode::Color => Some(Bloom {
+                high_pass_frequency: 0.30,
+                ..Bloom::NATURAL
+            }),
             _ => None,
         }
     }

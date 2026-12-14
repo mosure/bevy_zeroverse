@@ -606,9 +606,29 @@ fn dressed_shoulders_follow_seated_mat_cardio_walk_and_pickup_clips() {
                     free.unwrap().clip(cfg.frames, h, &body)
                 };
                 let probes = Probes::new(&body);
-                let ribs = contact::RibCage::fitted(&body);
+                let pickup = free.filter(|a| a.action == Action::PickUp);
+                let ribs = if pickup.is_some() {
+                    contact::RibCage::dressed_arms(&body)
+                } else {
+                    contact::RibCage::fitted(&body)
+                };
                 let back = contact::RibCage::hair(&body);
-                for (index, f) in clip.0.iter().enumerate().step_by(6) {
+                for (index, f) in clip.0.iter().enumerate() {
+                    // A fully extended forearm can briefly cut through a
+                    // shirt as the ball is approached or released. Exercise
+                    // every such source frame, including the shorter actors.
+                    if index % 6 != 0
+                        && !pickup.is_some_and(|a| {
+                            let grip = a
+                                .pickup
+                                .unwrap()
+                                .movement(index as f32 / 20., a.frequency_hz)
+                                .0;
+                            grip > 0. && grip < 1.
+                        })
+                    {
+                        continue;
+                    }
                     hair_depths[kind] = hair_depths[kind].max(back.depth(&body, f)[3]);
                     let depths = ribs.depth(&body, f);
                     assert!(depths[..3].iter().all(|&d| d < 0.012),
@@ -1013,3 +1033,5 @@ fn solo_walkers_flex_their_hands_without_losing_contact_or_folding_into_clothes(
     assert!(peak[0] < 0.003 && peak[1] < 0.003 && closest > 0.20);
     assert!(peak[2] < 12. && peak[3] < 4. && peak[4] < 20.);
 }
+
+mod desks;

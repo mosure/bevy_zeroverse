@@ -188,7 +188,7 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
         ObjectKind::DisplayCase | ObjectKind::TrayReturn | ObjectKind::ExhibitPlinth => {
             casework::build(a, o, version)
         }
-        ObjectKind::DrinkDispenser => dispenser::build(a, o),
+        ObjectKind::DrinkDispenser => dispenser::build(a, o, version),
         ObjectKind::ServiceCounter => service::counter(a, o),
         ObjectKind::ExtractionHood => service::hood::build(a, o, version),
         ObjectKind::StationaryBike | ObjectKind::Treadmill => cardio::build(a, o, version),

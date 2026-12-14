@@ -121,11 +121,26 @@ pub(super) fn append(
     };
     let world = |p: Vec3| origin + rotation * p;
     let pigmented = h.face_pigment().is_some();
+    // A shared cut with modest bilateral differences. Keep the outer end
+    // finer than the nasal end, even when the expression raises one brow.
+    let mut brows = super::stream(h.seed, u64::from_le_bytes(*b"BrowSide"));
+    let fullness = brows.random_range(0.50..0.93);
+    let corner = brows.random_range(0.04..0.70);
     for (eye_index, &eye) in eyes.iter().enumerate() {
         let eye = inverse * (eye - origin);
         let mut bindings = Vec::new();
         let g = mesh.part(HumanSurface::Brow);
         let base = g.positions.len() as u32;
+        let fitted = program.portrait.is_some();
+        let (curve, thickness, tip) = if fitted {
+            (
+                brows.random_range(-0.034..0.034),
+                brows.random_range(0.91..1.09),
+                brows.random_range(-0.0008..0.0008),
+            )
+        } else {
+            (0., 1., 0.)
+        };
         // One opaque fitted strip per brow. Taper its ends, retain a substantial
         // middle, and keep it clear of the skin with a real millimetre offset.
         for i in 0..=16 {
@@ -134,14 +149,18 @@ pub(super) fn append(
             let outward = if eye.x < 0. { 1. - t } else { t };
             let expression_rise = action.map_or(0., |a| a.brow_lift(eye_index, outward)) * scale;
             let (rise, width) = if let Some(c) = &program.complexion {
-                let t_peak = if outward < c.brow_peak {
-                    outward / c.brow_peak
+                let peak = c.brow_peak + curve;
+                let t_peak = if outward < peak {
+                    outward / peak
                 } else {
-                    (1. - outward) / (1. - c.brow_peak)
+                    (1. - outward) / (1. - peak)
                 };
-                let arch = t_peak * (2. - t_peak);
+                let mut arch = t_peak * (2. - t_peak);
+                if fitted {
+                    arch += corner * (t_peak - arch);
+                }
                 let head = (outward / 0.17).clamp(0., 1.);
-                let tail = ((1. - outward) / 0.66).clamp(0., 1.);
+                let tail = ((1. - outward) / if fitted { fullness } else { 0.66 }).clamp(0., 1.);
                 (
                     (arch * program.brow_arch + c.brow_slope * (outward - 0.5)) * scale,
                     (0.50 + 0.50 * head) * (0.08 + 0.92 * tail),
@@ -157,7 +176,8 @@ pub(super) fn append(
                     + brow_rise
                     + expression_rise
                     + rise
-                    + side * brow_thickness * width * 0.5;
+                    + tip * outward * scale
+                    + side * brow_thickness * thickness * width * 0.5;
                 let hit = patch.support(Vec2::new(x, y));
                 if let Some(sources) = sources {
                     bindings.push(hit.as_ref().map(|hit| {
@@ -184,7 +204,7 @@ pub(super) fn append(
                 g.normals.push((rotation * normal).to_array());
                 let across = (side + 1.) * 0.5;
                 let uv = if h.face_pigment().is_some_and(|p| p.finish.is_some()) {
-                    super::complexion::paired_brow_uv(eye_index, outward, across)
+                    super::complexion::paired_brow_uv(eye_index, outward, across, fitted)
                 } else if pigmented {
                     super::complexion::brow_uv(outward, across)
                 } else {

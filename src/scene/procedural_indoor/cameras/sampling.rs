@@ -58,6 +58,35 @@ pub(super) fn shared_person_landmark(scene: &IndoorManifest) -> bool {
             })
 }
 
+// A required peer may be looking back across the room at a visitor while
+// ordinary reference proposals look towards the feature wall. After failed
+// groups, alternate a contextual view near the visitor with ordinary anchors.
+// This is a proposal only. Do not move the required role or constrain the
+// reference to see a person. Preserve authored paths and overlap strata.
+fn peer_context(scene: &IndoorManifest, index: usize) -> bool {
+    let restarts = scene.camera_diagnostics.group_restarts;
+    if scene.generator_version < 480 || index != 0 || restarts < 4 || !restarts.is_multiple_of(2) {
+        return false;
+    }
+    let settings = &scene.camera_settings;
+    settings.overlap_mixture.is_none()
+        && settings.handheld.is_none()
+        && settings.primary_room
+        && settings.multiview.as_ref().is_some_and(|policy| {
+            policy.graph == super::multiview::OverlapGraph::Reference
+                && policy.min_overlap > 0.
+                && policy.target_variation > 0.
+        })
+        && scene
+            .camera_diagnostics
+            .person_framing_camera
+            .is_some_and(|slot| {
+                slot != 0
+                    && !settings.ceiling_mounted(scene.seed, slot)
+                    && !settings.ceiling_mounted(scene.seed, 0)
+            })
+}
+
 pub(super) fn guides_person(scene: &IndoorManifest, index: usize) -> bool {
     requires_person(scene, index) || (index == 0 && shared_person_landmark(scene))
 }
@@ -276,7 +305,9 @@ impl IndoorManifest {
             // with the existing visitor/tread composition. Only the peer is
             // required to see the person. Preserve explicit overlap strata.
             let restarts = self.camera_diagnostics.group_restarts;
+            let context = stairs.is_none() && !people.is_empty() && peer_context(self, index);
             let guide_person = guides_person(self, index)
+                || context
                 || (self.generator_version >= 452
                     && stairs.is_some()
                     && index == 0
@@ -503,9 +534,16 @@ impl IndoorManifest {
                 } else if guide_person {
                     let human = people[rng.random_range(0..people.len())];
                     let subject = human.transform().transform_point(human.joints[2]);
-                    stair_view.map_or(subject, |(_, _, tread)| {
-                        frame_person(p, subject, tread, frame_scale)
-                    })
+                    if context {
+                        let midpoint = (primary_lo + primary_hi) * 0.5;
+                        let backdrop =
+                            purpose_target.unwrap_or(Vec3::new(midpoint.x, subject.y, midpoint.y));
+                        frame_person(p, subject, backdrop, frame_scale)
+                    } else {
+                        stair_view.map_or(subject, |(_, _, tread)| {
+                            frame_person(p, subject, tread, frame_scale)
+                        })
+                    }
                 } else if let Some((_, _, target)) = stair_view {
                     target
                 } else if let Some(hall) = zone.filter(|z| {

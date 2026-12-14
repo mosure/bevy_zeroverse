@@ -80,6 +80,7 @@ pub(in super::super) fn stock(
             body: r.random_range(-1.0..1.0),
             closure: r.random_range(-1.0..1.0),
             chilled: true,
+            front_u: Some(0.375),
         }))
     } else {
         legacy::place(o, case, stock.map(|(_, s)| s), |i, _, p| {

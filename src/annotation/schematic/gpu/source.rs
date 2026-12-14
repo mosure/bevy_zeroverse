@@ -97,6 +97,7 @@ impl SchematicExposure {
         }
         p
     }
+    #[cfg(feature = "viewer")]
     pub(crate) fn same_drawing(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.room, &other.room)
             && self.footprints == other.footprints

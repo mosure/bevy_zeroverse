@@ -18,9 +18,11 @@ pub(super) enum Pack {
 pub(super) struct PackageShape {
     pub body: f32,
     pub closure: f32,
-    /// Current cold stock presents the wordmark to the aisle and uses a rigid
-    /// polymer overcap on tubs. Archive templates retain their original finish and wrap.
+    /// Chilled products have their own paper and polymer finishes.
     pub chilled: bool,
+    /// Coordinate at the center of the aisle-facing label. None replays
+    /// the archived wrap, with its print seam on local +X.
+    pub front_u: Option<f32>,
 }
 
 impl Pack {
@@ -178,7 +180,7 @@ impl Pack {
         let g = a.part(surface, print);
         let start = g.uvs.len();
         g.lathe(&[(r, low), (r, high)], segments, tf);
-        printed_wrap(&mut g.uvs[start..], shape.chilled);
+        printed_wrap(&mut g.uvs[start..], shape.front_u);
     }
 }
 
@@ -239,8 +241,8 @@ fn gable(a: &mut Assembly, s: Vec3, tf: Transform, print: &str, shape: PackageSh
 }
 
 /// The +Z aisle ray crosses segment three of this twelve-sided wrap.
-fn printed_wrap(uvs: &mut [[f32; 2]], chilled: bool) {
-    let start_u = if chilled { 0.625 } else { 1. };
+fn printed_wrap(uvs: &mut [[f32; 2]], front_u: Option<f32>) {
+    let start_u = front_u.map_or(1., |u| u + 0.25);
     for (i, uv) in uvs.iter_mut().enumerate() {
         *uv = [
             start_u - (i % 13) as f32 / 12.,
@@ -256,7 +258,7 @@ fn tub(a: &mut Assembly, size: Vec3, tf: Transform, print: &str, shape: PackageS
     let side = a.part(Surface::Plastic, print);
     let start = side.uvs.len();
     side.lathe(&[(base * r, h * 0.045), (0.945 * r, rim_y)], 12, tf);
-    printed_wrap(&mut side.uvs[start..], shape.chilled);
+    printed_wrap(&mut side.uvs[start..], shape.front_u);
     let body = a.part(Surface::Plastic, "food");
     body.lathe(
         &[

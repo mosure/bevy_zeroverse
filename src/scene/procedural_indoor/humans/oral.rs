@@ -1,6 +1,7 @@
 //! The pinned body supplies a continuous inner mouth and a separate tongue.
 //! Fit the visible dental arches inside the individual lip opening and use
 //! guarded cells in the existing lip material for the different tissues.
+pub(super) mod contact;
 mod dentition;
 
 use super::{activity::binding::Binding, activity::facial, stream, HumanAssembly};

@@ -256,7 +256,7 @@ pub(crate) fn build(a: &mut Assembly, parent: &IndoorObject, c: &Content, versio
             let pose = Transform::from_translation(tf.transform_point(local))
                 .with_rotation(tf.rotation * q * Quat::from_rotation_z(-FRAC_PI_2));
             if selected {
-                binding::with_jacket(a, seed, None, size, pose, prints.take(seed));
+                binding::with_jacket(a, seed, None, size, pose, prints.take(seed), version);
             } else {
                 binding::volume(a, seed, None, size, pose, version);
             }
@@ -281,7 +281,7 @@ pub(crate) fn build(a: &mut Assembly, parent: &IndoorObject, c: &Content, versio
         return;
     }
     if selected {
-        binding::with_jacket(a, c.seed, c.edition, c.size, tf, c.jacket_slot);
+        binding::with_jacket(a, c.seed, c.edition, c.size, tf, c.jacket_slot, version);
     } else {
         binding::volume(a, c.seed, c.edition, c.size, tf, version);
     }

@@ -265,7 +265,7 @@ fn optical(subject: Subject) {
         .map(|s| s.parse().expect("ZEROVERSE_FAST_SEED is a room seed"))
         .unwrap_or(match subject {
             Subject::Waiting => 94301,
-            Subject::FloorReach => 93007,
+            Subject::FloorReach => 93017,
             Subject::Gesture | Subject::Look | Subject::Stretch | Subject::Sway => 93003,
             Subject::Conversation => 94300,
             Subject::WalkingGreeting => 93075,

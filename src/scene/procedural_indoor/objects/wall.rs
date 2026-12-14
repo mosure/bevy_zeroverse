@@ -50,11 +50,11 @@ pub mod switches;
 pub(crate) use super::electrical::installed_variant;
 pub use super::electrical::OutletFace;
 pub mod thermostat;
-pub(super) fn fixture(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn fixture(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if o.kind == ObjectKind::Thermostat {
         thermostat::build(a, o);
     } else {
-        fixtures::build(a, o);
+        fixtures::build(a, o, version);
     }
 }
 pub(crate) use fixtures::outlet_port_local;

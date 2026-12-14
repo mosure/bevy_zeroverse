@@ -114,12 +114,12 @@ fn control_setting(seed: u64, gang: usize) -> f32 {
     stream(seed, 0x5357_4954_4348_0000 + gang as u64).random_range(-1_f32..1.)
 }
 
-pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = parameters(o);
     let s = case_size(o, &p);
     let label = o.kind.class_name();
     if let Some(bank) = p.bank.as_ref() {
-        bank.build(a, label);
+        bank.build(a, o, version);
         return;
     }
     if let Some(bank) = &p.switch_bank {

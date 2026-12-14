@@ -25,30 +25,39 @@ fn lash_root_pigment_preserves_existing_geometry_and_only_remaps_lid_skin() {
             .as_mut()
             .unwrap()
             .lid_margins = None;
-        let old = build_uncached(&legacy, reference());
-        let fitted = build_uncached(person, reference());
-        assert_eq!(old.parts.len(), fitted.parts.len());
-        let mut remapped = 0;
-        for (s, g) in &fitted.parts {
-            let base = &old.parts[s];
-            assert!(
-                g.positions == base.positions
-                    && g.indices == base.indices
-                    && g.normals == base.normals,
-                "{s:?}"
-            );
-            // Shading-crease splits can leave unused originals in the vertex
-            // array. Count the actual drawn corners of the expected lid quads.
-            for &index in &g.indices {
-                let (uv, original) = (&g.uvs[index as usize], &base.uvs[index as usize]);
-                if uv != original {
-                    assert_eq!(*s, HumanSurface::Skin);
-                    assert!((0.05..0.30).contains(&uv[0]) && (1.51..1.55).contains(&uv[1]));
-                    remapped += 1;
+        for animated in [false, true] {
+            let build = |h: &IndoorHuman| {
+                if animated {
+                    build_expressive(h)
+                } else {
+                    build_uncached(h, reference())
+                }
+            };
+            let old = build(&legacy);
+            let fitted = build(person);
+            assert_eq!(old.parts.len(), fitted.parts.len());
+            let mut remapped = 0;
+            for (s, g) in &fitted.parts {
+                let base = &old.parts[s];
+                assert!(
+                    g.positions == base.positions
+                        && g.indices == base.indices
+                        && g.normals == base.normals,
+                    "{s:?}"
+                );
+                // Shading-crease splits can leave unused originals in the vertex
+                // array. Count the actual drawn corners of the expected lid quads.
+                for &index in &g.indices {
+                    let (uv, original) = (&g.uvs[index as usize], &base.uvs[index as usize]);
+                    if uv != original {
+                        assert_eq!(*s, HumanSurface::Skin);
+                        assert!((0.05..0.30).contains(&uv[0]) && (1.51..1.55).contains(&uv[1]));
+                        remapped += 1;
+                    }
                 }
             }
+            assert_eq!(remapped, 6 * eyelids::margins(reference()).len());
         }
-        assert_eq!(remapped, 6 * eyelids::margins(reference()).len());
     }
 }
 

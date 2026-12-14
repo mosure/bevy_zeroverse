@@ -2343,6 +2343,9 @@ fn export_inner(
                         }
                     }
                 }
+                if let Some(tension) = a.garment.panel_tension {
+                    numeric.push("human_cloth_panel_tension", tension.into())?;
+                }
                 if let Some(fall) = a.garment.front_fall {
                     numeric.push("human_cloth_front_fall", fall.into())?;
                 }
@@ -2439,6 +2442,18 @@ fn export_inner(
                 if let Some(width) = a.garment.binding_width_m {
                     numeric.push("human_cuff_neck_binding_m", width.into())?;
                 }
+                if let Some(width) = a.garment.stitch_width_m {
+                    numeric.push("human_flat_stitch_width_m", width.into())?;
+                }
+                if let Some(depth) = a.garment.facing_depth_m {
+                    numeric.push("human_garment_facing_depth_m", depth.into())?;
+                }
+                if let Some(slack) = a.garment.waist_slack_m {
+                    numeric.push("human_garment_waist_slack_m", slack.into())?;
+                }
+                if let Some(width) = a.garment.neck_binding_width_m {
+                    numeric.push("human_neck_rib_rest_m", width.into())?;
+                }
                 if let Some(c) = &a.footwear.construction {
                     numeric.push("human_shoe_toe_spring_rest_m", f64::from(c.toe_spring))?;
                     numeric.push("human_shoe_medial_bias", f64::from(c.toe_bias))?;
@@ -2505,6 +2520,12 @@ fn export_inner(
             }
             let scalp = if let Some(c) = human.worn_scalp_coverage() {
                 numeric.push("human_scalp_feather_chart_units", c.feather.into())?;
+                if let Some(t) = c.thinning {
+                    numeric.push("human_scalp_spread_chart_units", t.spread.into())?;
+                    if c.front_depth > 0. {
+                        numeric.push("human_temple_shift_chart_units", t.temple_shift.into())?;
+                    }
+                }
                 if c.front_depth > 0. {
                     numeric.push("human_scalp_front_depth_chart_units", c.front_depth.into())?;
                 }
@@ -2893,6 +2914,14 @@ mod tests {
         assert_eq!(
             count("human_scalp_feather_chart_units"),
             people - people_in("bare") - people_in("full_cut")
+        );
+        assert_eq!(
+            count("human_scalp_spread_chart_units"),
+            count("human_scalp_feather_chart_units")
+        );
+        assert_eq!(
+            count("human_temple_shift_chart_units"),
+            count("human_scalp_front_depth_chart_units")
         );
         assert_eq!(
             count("human_tuck_rise_rest_m"),

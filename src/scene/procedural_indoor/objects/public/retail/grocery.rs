@@ -80,10 +80,9 @@ fn build_lots(
     a: &mut Assembly,
     products: [(Sku, Vec3); 4],
     lots: [Vec<(Vec3, f32, f32)>; 4],
-    chilled_shapes: Option<[package::PackageShape; 4]>,
+    shapes: Option<[package::PackageShape; 4]>,
 ) {
-    let shaped = chilled_shapes.is_some();
-    let shapes = chilled_shapes.unwrap_or_default();
+    let shapes = shapes.unwrap_or_default();
     for (((sku, size), instances), shape) in products.into_iter().zip(lots).zip(shapes) {
         let mut template = Assembly::default();
         sku.pack.build_shaped(
@@ -94,7 +93,7 @@ fn build_lots(
             &format!(
                 "{}#finish{}#uv_local",
                 sku.pack.face().1,
-                sku.print_slot(shaped)
+                sku.print_slot(shape.chilled)
             ),
             shape,
         );

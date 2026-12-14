@@ -1,5 +1,5 @@
 //! Bevy's window screenshot extractor only recognizes its own SDR SurfaceData.
-//! Keep the public Screenshot/ScreenshotCaptured contract on HDR swap chains.
+//! Keep the public Screenshot/ScreenshotCaptured contract on Studio-owned swap chains.
 //! Read the display-linear composite before PQ or extended-sRGB encoding.
 use super::{BevyZeroverseConfig, DisplayStatus};
 use bevy::{
@@ -51,11 +51,8 @@ fn requests(
     requested: Query<(Entity, &Screenshot), Without<Capturing>>,
     pending: Query<(Entity, &HdrScreenshot), Without<Captured>>,
 ) {
-    let hdr = config.hdr
-        && config.render_mode == crate::render::RenderMode::Color
-        && !config.room_schematic
-        && !display.sdr_fallback();
-    if hdr {
+    let managed = display.owns_surface(&config);
+    if managed {
         for (entity, screenshot) in &requested {
             if matches!(&screenshot.0, RenderTarget::Window(WindowRef::Primary))
                 || matches!(&screenshot.0, RenderTarget::Window(WindowRef::Entity(w)) if primary.contains(*w))
@@ -82,7 +79,7 @@ fn requests(
                     image: *image,
                 });
             }
-            Stage::Queued if !hdr => {
+            Stage::Queued if !managed => {
                 commands
                     .entity(entity)
                     .remove::<(Capturing, HdrScreenshot)>();
@@ -117,7 +114,11 @@ pub(super) fn read(
         return;
     }
     let size = source.size();
-    let row = size.width * 8;
+    let format = source.format();
+    let row = size.width
+        * format
+            .block_copy_size(None)
+            .expect("uncompressed display image");
     let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let bytes = u64::from(stride) * u64::from(size.height);
     let tickets = shots.0.clone();
@@ -172,7 +173,7 @@ pub(super) fn read(
                     size,
                     wgpu::TextureDimension::D2,
                     pixels,
-                    wgpu::TextureFormat::Rgba16Float,
+                    format,
                     RenderAssetUsages::MAIN_WORLD,
                 )
             };
@@ -188,6 +189,17 @@ pub(super) fn read(
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn assert_sdr_pixel(format: wgpu::TextureFormat, pixel: &[u8]) {
+    let (red, blue) = if format == wgpu::TextureFormat::Bgra8UnormSrgb {
+        (2, 0)
+    } else {
+        (0, 2)
+    };
+    assert!(pixel[red].abs_diff(118) <= 1, "{format:?} {pixel:?}");
+    assert_eq!([pixel[1], pixel[blue], pixel[3]], [255; 3]);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) fn verify_readback(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) {
     let device = RenderDevice::from(device.clone());
     let jobs = Shots(vec![HdrScreenshot::default(), HdrScreenshot::default()]);
@@ -199,9 +211,18 @@ pub(super) fn verify_readback(device: &wgpu::Device, queue: &wgpu::Queue, textur
             panic!("HDR screenshot did not complete")
         };
         let bytes = image.data.as_ref().unwrap();
-        assert_eq!(bytes.len(), 3 * 2 * 8);
-        for pixel in bytes.as_chunks::<8>().0 {
-            assert_eq!(half::f16::from_le_bytes([pixel[4], pixel[5]]).to_f32(), 4.);
+        let format = texture.format();
+        assert_eq!(image.texture_descriptor.format, format);
+        if format.is_srgb() {
+            assert_eq!(bytes.len(), 3 * 2 * 4);
+            for pixel in bytes.as_chunks::<4>().0 {
+                assert_sdr_pixel(format, pixel);
+            }
+        } else {
+            assert_eq!(bytes.len(), 3 * 2 * 8);
+            for pixel in bytes.as_chunks::<8>().0 {
+                assert_eq!(half::f16::from_le_bytes([pixel[4], pixel[5]]).to_f32(), 4.);
+            }
         }
     }
 }

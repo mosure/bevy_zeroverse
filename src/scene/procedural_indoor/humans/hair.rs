@@ -16,7 +16,7 @@ mod tied;
 use super::{super::geometry::Geometry, IndoorHuman};
 use bevy::prelude::*;
 pub use clipper::ClipperTaper;
-pub use coverage::ScalpCoverage;
+pub use coverage::{ScalpCoverage, ScalpThinning};
 pub use cut::ScalpCut;
 pub(super) use fringe::ForeheadLandmarks;
 pub use fringe::FringeHem;
@@ -41,6 +41,26 @@ pub(super) fn finish_material(material: &mut StandardMaterial, h: &IndoorHuman) 
         }
     } else if let Some(a) = &h.appearance {
         material.perceptual_roughness = 0.64 + 0.10 * (a.hair_curl / 0.06).clamp(0., 1.);
+        if a.hair_program.root_fade_m.is_some()
+            && h.hairstyle != HairStyle::Buzz as u8
+            && h.worn_clipper().is_none()
+            && h.worn_scalp_coverage().is_none()
+        {
+            // Reuse one mipmapped fibre atlas. Change bundle width, length,
+            // sheen and phase independently per head, keeping V along the
+            // strands. Close cuts and textured curls have their own charts.
+            use rand::Rng;
+            let mut rng = super::stream(h.seed, u64::from_le_bytes(*b"HairSilk"));
+            let gloss = rng.random_range(0.0..1.0_f32);
+            material.reflectance = 0.20 + 0.12 * gloss;
+            material.perceptual_roughness += 0.09 - 0.15 * gloss;
+            material.anisotropy_strength *= rng.random_range(0.65..1.22);
+            material.uv_transform = bevy::math::Affine2::from_scale_angle_translation(
+                Vec2::new(rng.random_range(0.52..1.18), rng.random_range(0.44..1.13)),
+                0.,
+                Vec2::new(rng.random(), rng.random()),
+            ) * material.uv_transform;
+        }
         if h.hairstyle == HairStyle::Buzz as u8 {
             if let Some(cut) = a.hair_program.scalp_cut {
                 let coverage = cut.buzz_coverage();
@@ -55,11 +75,39 @@ pub(super) fn finish_material(material: &mut StandardMaterial, h: &IndoorHuman) 
     }
 }
 
+/// Reuse the face atlas for the fine hairs between exposed forehead and
+/// opaque groom. Match its first few rows to this head's actual cut, once
+/// at fitting. Do not apply a second hairline to a taper, buzz or bald head.
+fn map_roots(skin: &mut Geometry, groom: &groom::Groom, head: Mat4) {
+    let from_actor = head.inverse();
+    for (&position, uv) in skin.positions.iter().zip(&mut skin.uvs) {
+        // Body, nail, nostril and eyelid UVs are in separate charts.
+        let [u, v] = *uv;
+        const BASE: f32 = 0.22;
+        if !(0.06..0.94).contains(&u) || !(0.0..BASE).contains(&v) {
+            continue;
+        }
+        let p = from_actor.transform_point3(position.into());
+        let distance = -groom.hairline_field(p);
+        let root = super::complexion::ROOT_V;
+        let brow = (BASE - v) / 3.45;
+        let mapped = if distance < 0. {
+            // Return to neutral skin under an open part.
+            (root + 2.5 * distance).max(0.006)
+        } else {
+            root + (BASE - root) * distance / (distance + brow).max(0.020)
+        };
+        let blend = cut::smooth(brow / 0.015) * cut::smooth((0.44 - (u - 0.5).abs()) / 0.085);
+        uv[1] = v + blend * (mapped - v);
+    }
+}
+
 pub(super) struct HairFrame<'a> {
     pub head: Mat4,
     pub torso: Mat4,
     pub head_origin: Vec3,
     pub groom_bounds: Option<(Vec3, Vec3)>,
+    pub eye_level: Option<f32>,
     pub forehead: Option<(ForeheadLandmarks, &'a super::face::projection::Topology)>,
     pub animated: bool,
 }
@@ -85,8 +133,14 @@ pub(super) fn groom_bounds(
     }
     Some((lo, hi))
 }
+/// Hairline segments in the equiareal scalp chart, shared with pigment baking.
+/// Never refitted from the current pose or included in the room manifest.
+pub(crate) type ClipperLine = std::sync::Arc<[[Vec2; 2]]>;
+pub(crate) type ClipperLines = std::collections::BTreeMap<usize, ClipperLine>;
+
 #[derive(Clone, Default)]
 pub(crate) struct GroomBinding {
+    pub clipper_line: Option<ClipperLine>,
     /// Quantized upper-back support in the original anatomy, including split seams.
     pub torso_weights: Vec<u8>,
     /// Generated rear locks, excluding the scalp, fringe and front panels.
@@ -105,30 +159,43 @@ pub(super) fn append(
     posed: &[Vec3],
     garment: &[Vec3],
     normals: &[Vec3],
-    faces: &[i64],
+    body: &burn_human::AnnyBody,
     dominant: &[usize],
     labels: &[String],
     rotation: Quat,
     frame: HairFrame<'_>,
-    g: &mut Geometry,
+    mesh: &mut super::HumanAssembly,
 ) -> GroomBinding {
     let Some((lo, hi)) = frame.groom_bounds else {
+        mesh.part(super::HumanSurface::Hair);
         return GroomBinding::default();
     };
     let style = HairStyle::from_id(h.hairstyle).expect("validated hair style");
     let head = |i: usize| labels[dominant[i]] == "head";
+    let faces = &body.faces_quads().data;
+    let skull = if h.portrait().is_some() {
+        scalp::source::exterior(body, head)
+    } else {
+        faces
+    };
     let mut groom = groom::Groom::new(h, lo, hi);
-    groom.fit_temples(rest);
+    groom.fit_head(rest, frame.eye_level);
+    if h.has_forehead_roots() {
+        if let Some(skin) = mesh.parts.get_mut(&super::HumanSurface::Skin) {
+            map_roots(skin, &groom, frame.head);
+        }
+    }
+    let g = mesh.part(super::HumanSurface::Hair);
     let inv_rotation = rotation.inverse();
     let scale = frame.head.x_axis.truncate().length();
-    scalp::append(
-        &groom, style, rest, posed, normals, faces, head, rotation, frame.head, g,
+    let perimeter = scalp::append(
+        &groom, style, rest, posed, normals, skull, head, rotation, frame.head, g,
     );
     let start = g.positions.len();
     let first_index = g.indices.len();
     let mut rear_end = start;
     if style.loose() {
-        rear_end = curtain::append(h, &groom, rest, faces, dominant, labels, g);
+        rear_end = curtain::append(h, &groom, rest, skull, dominant, labels, g);
     }
     if style.tied() {
         let scalp: Vec<_> = rest
@@ -142,6 +209,7 @@ pub(super) fn append(
         rear_end = g.positions.len();
     }
     let fringe_start = g.positions.len();
+    let mut roots = None;
     #[cfg(test)]
     let fall_indices = first_index..g.indices.len();
     if let (Some((landmarks, topology)), Some(hem)) = (frame.forehead, groom.program.fringe_hem) {
@@ -162,9 +230,12 @@ pub(super) fn append(
             crown_faces,
         ) {
             forehead.append(&groom, hem, g);
+            if groom.program.root_fade_m.is_some() {
+                roots = Some(forehead.roots(&g.positions[fringe_start..]));
+            }
         }
     } else if groom.program.wears_fringe(style) {
-        let mut triangles: Vec<_> = faces
+        let mut triangles: Vec<_> = skull
             .as_chunks::<4>()
             .0
             .iter()
@@ -204,6 +275,10 @@ pub(super) fn append(
     if falling {
         weights.resize(start, 0); // The scalp and all root attachment faces follow the head.
     }
+    let seated = h
+        .pose_program
+        .as_ref()
+        .is_some_and(|p| p.pan_posture.is_some());
     for (i, raw) in g.positions[start..].iter_mut().enumerate() {
         let p = Vec3::from(*raw);
         let below = (frame.head_origin.y - p.y) * scale;
@@ -217,7 +292,11 @@ pub(super) fn append(
             // At the nape a lock transitions to the upper back. Compute this
             // from its original anatomy, once, before head rotation or grounding.
             let short = matches!(style, HairStyle::Bob | HairStyle::AsymmetricBob);
-            let (start, span) = if short && !frame.animated {
+            let (start, span) = if seated && frame.animated {
+                // When the lengths rest between a shoulder and the chair,
+                // the collar supports them earlier during a head turn.
+                (0.020, 0.107)
+            } else if short && !frame.animated {
                 (0.068, 0.165)
             } else {
                 (0.026, 0.133)
@@ -236,6 +315,7 @@ pub(super) fn append(
             .to_array();
     }
     let binding = GroomBinding {
+        clipper_line: (!perimeter.is_empty()).then(|| perimeter.into()),
         torso_weights: weights,
         rear_locks: start..rear_end,
         #[cfg(test)]
@@ -252,6 +332,7 @@ pub(super) fn append(
             &mut g.positions[binding.rear_locks.clone()],
             &binding.torso_weights[binding.rear_locks.clone()],
             &frame,
+            seated,
         );
     }
     strands::recompute_normals(g, start, first_index);
@@ -281,6 +362,9 @@ pub(super) fn append(
             blend
         });
     }
+    if let Some(roots) = roots {
+        roots.shade(&mut g.normals[fringe_start..], rotation);
+    }
     binding
 }
 
@@ -288,6 +372,87 @@ pub(super) fn append(
 mod tests {
     use super::super::{build_human, sample_person, HumanPoseKind, HumanSurface};
     use bevy::prelude::*;
+
+    #[test]
+    fn an_internal_oral_loop_cannot_project_a_seam_across_the_crown() {
+        // A head in room 546 whose palate was projected across the pole
+        // of the scalp map. Use its own identity independent of attendance.
+        let mut actor = sample_person(
+            18315754652349141796,
+            76,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        actor.set_hairstyle(super::HairStyle::Buzz);
+        assert!(actor.worn_scalp_coverage().is_none());
+        let shell = build_human(&actor);
+        let perimeter = shell.groom_binding.clipper_line.unwrap();
+        assert!(perimeter.len() > 100);
+        for &[a, b] in perimeter.iter() {
+            let d = b - a;
+            let p = Vec2::splat(0.5) - a;
+            let near = p - d * (p.dot(d) / d.length_squared().max(1e-12)).clamp(0., 1.);
+            assert!(near.length() > 0.15, "internal scalp edge {a} {b}");
+        }
+    }
+
+    #[test]
+    fn full_grooms_replay_fibre_spacing_phase_and_sheen_without_touching_archived_cuts() {
+        use bevy::math::Affine2;
+        let finish = |person: &super::IndoorHuman| {
+            let mut m = StandardMaterial {
+                uv_transform: Affine2::from_scale(Vec2::splat(25.)),
+                anisotropy_strength: 0.55,
+                ..default()
+            };
+            super::finish_material(&mut m, person);
+            (
+                m.uv_transform,
+                m.reflectance,
+                m.perceptual_roughness,
+                m.anisotropy_strength,
+            )
+        };
+        let mut sheens = [false; 6];
+        let mut frequencies = [false; 6];
+        for seed in 0..96 {
+            let mut h = sample_person(
+                seed,
+                0,
+                Vec3::ZERO,
+                0.,
+                HumanPoseKind::StandingRelaxed,
+                None,
+                false,
+            );
+            h.set_hairstyle(super::HairStyle::AsymmetricBob);
+            let p = &mut h.appearance.as_mut().unwrap().hair_program;
+            p.coverage = None;
+            p.clipper = None;
+            let (uv, sheen, roughness, anisotropy) = finish(&h);
+            assert_eq!((uv, sheen, roughness, anisotropy), finish(&h));
+            assert!(
+                uv.translation.cmpge(Vec2::ZERO).all() && uv.translation.cmplt(Vec2::ONE).all()
+            );
+            assert_eq!(uv.matrix2.x_axis.y, 0.);
+            assert_eq!(uv.matrix2.y_axis.x, 0.);
+            assert!((0.20..=0.32).contains(&sheen));
+            assert!((0.57..=0.84).contains(&roughness));
+            assert!((0.35..=0.68).contains(&anisotropy));
+            sheens[((sheen - 0.20) * 50.) as usize] = true;
+            frequencies[((uv.matrix2.x_axis.x / 25. - 0.52) / 0.11) as usize] = true;
+            h.appearance.as_mut().unwrap().hair_program.root_fade_m = None;
+            let (uv, sheen, _, energy) = finish(&h);
+            assert_eq!(
+                (uv, sheen, energy),
+                (Affine2::from_scale(Vec2::splat(25.)), 0.28, 0.55)
+            );
+        }
+        assert!(sheens.into_iter().all(|b| b) && frequencies.into_iter().all(|b| b));
+    }
 
     #[test]
     fn changing_cuts_replays_the_wearers_own_groom_and_bounds() {

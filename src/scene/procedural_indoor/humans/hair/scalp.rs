@@ -3,6 +3,7 @@
 use super::{groom::Groom, HairStyle};
 use crate::scene::procedural_indoor::geometry::Geometry;
 use bevy::prelude::*;
+pub(super) mod source;
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -26,7 +27,8 @@ pub(super) fn append(
     rotation: Quat,
     head_transform: Mat4,
     g: &mut Geometry,
-) {
+) -> Vec<[Vec2; 2]> {
+    let mut perimeter = Vec::new();
     let inv_rotation = rotation.inverse();
     let head_scale = head_transform.x_axis.truncate().length();
     let fibres = groom
@@ -69,6 +71,14 @@ pub(super) fn append(
     let first_vertex = g.positions.len();
     let first_index = g.indices.len();
     let scalp_chart = groom.coverage.is_some() || groom.clipper.is_some();
+    // A clipper or thinning map already controls the root transition. Wear
+    // the other fitted styles down to the same skin triangles without
+    // replacing the strand UVs by the short-cut chart.
+    let fade = if scalp_chart {
+        Some(0.012)
+    } else {
+        groom.root_contact()
+    };
     let period = fibres.map_or_else(|| groom.uv_period(), |(f, _)| f.period());
     let mut samples =
         bevy::platform::collections::HashMap::<(usize, usize, usize), Vertex>::default();
@@ -119,7 +129,7 @@ pub(super) fn append(
                     let (height, normal) = if let Some(curls) = &curls {
                         let t = (field / 0.021).clamp(0., 1.);
                         (height + t * t * (3. - 2. * t) * curls.height(p), n)
-                    } else if groom.gathered() || scalp_chart {
+                    } else if groom.gathered() || fade.is_some() {
                         (height, n)
                     } else {
                         let rn = inv_rotation * n;
@@ -145,8 +155,8 @@ pub(super) fn append(
                         outer + n * (0.0004 * scale)
                     };
                     let mut surface = outer + n * (height * scale);
-                    if scalp_chart && field < 0.012 {
-                        surface = inner.lerp(surface, super::cut::smooth(field / 0.012));
+                    if let Some(width) = fade.filter(|&width| field < width) {
+                        surface = inner.lerp(surface, super::cut::smooth(field / width));
                     }
                     let uv = fibres.map_or(uv, |(f, inverse)| {
                         f.crown(inverse.transform_point3(surface))
@@ -215,9 +225,10 @@ pub(super) fn append(
                         cut_triangle(
                             tri.map(|i| quad[i]),
                             touches_part,
-                            scalp_chart,
+                            fade.is_some(),
                             min_area_squared,
                             g,
+                            groom.clipper.is_some().then_some(&mut perimeter),
                         );
                     }
                 }
@@ -248,7 +259,21 @@ pub(super) fn append(
         });
     } else if groom.gathered() {
         super::strands::recompute_normals(g, first_vertex, first_index);
+    } else if fade.is_some() {
+        // Weld the normals across diced cells and UV seams. This uses the
+        // actual shape at the roots and part and avoids four extra samples
+        // of the procedural volume at every vertex for finite differences.
+        super::strands::shade_normals(g, first_vertex, first_index, |skin, shell, _| {
+            skin.lerp(shell, 0.78).normalize_or(skin)
+        });
     }
+    if let Some(cut) = groom.coverage {
+        // Recession and crown openings already have a graded transition.
+        // Clipping can create a second closed contour inside the scalp.
+        // Preserve the original pigment there, even in sparse regions.
+        perimeter.retain(|&[a, b]| cut.distance(super::ScalpCoverage::point(a.midpoint(b))) >= 0.);
+    }
+    perimeter
 }
 
 fn skin_point(posed: &[Vec3], [a, b, c, d]: [usize; 4], u: f32, v: f32) -> Vec3 {
@@ -318,9 +343,10 @@ impl Edge {
             Self::Hairline => c.field = 0.,
             Self::Bank(side) => c.bank.x = side * c.bank.y,
         }
-        if projected {
-            // Interpolating the heights on either side can leave a visible shelf
-            // at the cut. Let the fibres emerge from beneath the actual skin triangle.
+        // Where the part ends, both banks meet on an uncut edge of the
+        // next triangle. Keep that split on its original chord. Pulling it
+        // under the skin would leave a triangular hole in the crown.
+        if projected && (matches!(self, Self::Hairline) || c.bank.y > 0.) {
             c.p = c.inner;
         }
         c
@@ -348,6 +374,7 @@ fn cut_triangle(
     projected: bool,
     min_area_squared: f32,
     g: &mut Geometry,
+    perimeter: Option<&mut Vec<[Vec2; 2]>>,
 ) {
     if tri.iter().all(|v| v.field < 0.) {
         return;
@@ -357,6 +384,14 @@ fn cut_triangle(
         &tri[..]
     } else {
         clipped = Edge::Hairline.clip(&tri, projected);
+        // Keep the actual UV crossing, including at a fitted temple. Do not
+        // treat the two banks of an exposed part as a second hairline.
+        if let Some(perimeter) = perimeter {
+            let mut rim = clipped.iter().filter(|v| v.field == 0.);
+            if let (Some(a), Some(b)) = (rim.next(), rim.next()) {
+                perimeter.push([a.uv, b.uv]);
+            }
+        }
         &clipped[..]
     };
     if part && intersects_part(face) {
@@ -381,9 +416,9 @@ fn emit_cut(
         return;
     }
     append_face(face, min_area_squared, g);
-    // The cropped edge already terminates beneath the skin. The other
-    // cuts need side walls where their lifted silhouette is visible.
-    if projected {
+    // A cropped hairline is already under the skin. The tip of a part
+    // can still be raised where it rejoins the uncut surface.
+    if projected && part.is_none() {
         return;
     }
     for (i, &a) in face.iter().enumerate() {
@@ -391,21 +426,44 @@ fn emit_cut(
         let bank = part.is_some_and(|cut| {
             cut.distance(a) == 0. && cut.distance(b) == 0. && a.bank.y + b.bank.y > 0.
         });
-        if (a.field == 0. && b.field == 0.) || bank {
+        if projected && a.p == a.inner && b.p == b.inner {
+            continue;
+        }
+        if (!projected && a.field == 0. && b.field == 0.) || bank {
             let points = [a.p, a.inner, b.inner, b.p];
+            // At the tip only one of the wall triangles has area.
+            let diagonal = points[2] - points[0];
             let n = (points[1] - points[0])
-                .cross(points[2] - points[0])
-                .normalize_or(a.n);
-            let u = a.p.distance(b.p);
+                .cross(diagonal)
+                .try_normalize()
+                .unwrap_or_else(|| diagonal.cross(points[3] - points[0]).normalize_or(a.n));
             let base = g.positions.len() as u32;
             g.positions.extend(points.map(|p| p.to_array()));
             g.normals.extend([n.to_array(); 4]);
-            g.uvs.extend([
-                [0., a.p.distance(a.inner)],
-                [0., 0.],
-                [u, 0.],
-                [u, b.p.distance(b.inner)],
-            ]);
+            if projected {
+                // The root pigment is local to this bank, especially on a
+                // thinning crown. Turn a small strip of the same chart into
+                // the seam, keeping the outer edge continuous and avoiding
+                // a zero-area texture triangle at the lifted tip.
+                let centre = face.iter().map(|v| v.uv).sum::<Vec2>() / face.len() as f32;
+                let root = |v: Vertex| {
+                    if v.p == v.inner {
+                        v.uv
+                    } else {
+                        v.uv.lerp(centre, 0.25)
+                    }
+                };
+                g.uvs
+                    .extend([a.uv, root(a), root(b), b.uv].map(|uv| uv.to_array()));
+            } else {
+                let u = a.p.distance(b.p);
+                g.uvs.extend([
+                    [0., a.p.distance(a.inner)],
+                    [0., 0.],
+                    [u, 0.],
+                    [u, b.p.distance(b.inner)],
+                ]);
+            }
             for tri in [[0, 1, 2], [0, 2, 3]] {
                 let [p, q, r] = tri.map(|j| points[j]);
                 if (q - p).cross(r - p).length_squared() > min_area_squared {

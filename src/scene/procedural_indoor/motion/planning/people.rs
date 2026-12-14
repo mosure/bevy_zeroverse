@@ -7,6 +7,8 @@ use crate::scene::procedural_indoor::humans::activity::{
     Clip, FacialMotion, SupportedSkin,
 };
 
+const STANDING_SWEEP_VERSION: u32 = 494;
+
 /// A walker and its rest pose have different lifetimes. Keep the rest
 /// reservation even if a participant is missing while assets are uploaded.
 pub(super) struct Walker {
@@ -99,6 +101,22 @@ impl Clearance<'_> {
         (!self.obstructed(b, block) && !self.hits(sweep, b)).then_some(b)
     }
 
+    fn fit_oriented(&mut self, block: usize, sweep: Sweep, direct: Bounds) -> Option<Bounds> {
+        let (lo, hi) = sweep.world();
+        // Both boxes contain the dressed person. Reserve their intersection
+        // and let either prove triangle clearance.
+        let b = (lo.max(direct.0), hi.min(direct.1));
+        if self.obstructed(b, block) {
+            return None;
+        }
+        let room = Sweep {
+            frame: Transform::IDENTITY,
+            local: b,
+            shape: SweepShape::Box,
+        };
+        (!self.hits(sweep, b) || !self.hits(room, b)).then_some(b)
+    }
+
     fn sections(
         &mut self,
         take: &Take,
@@ -110,6 +128,8 @@ impl Clearance<'_> {
         // Walking can be diagonal to the skeleton. Bound the posed bones in
         // room axes first to avoid rotating the empty corners of a local box.
         let world = (self.walking && self.version >= 459).then(|| tf.to_matrix());
+        let standing = self.version >= STANDING_SWEEP_VERSION
+            && matches!(take.action, Action::Stretch | Action::Sway);
         let refine = (self.version >= 378 && take.floor_motion.is_some())
             || take.walking_form.is_some_and(|f| f.carriage.is_some());
         let rest_box = |local| Sweep {
@@ -126,6 +146,7 @@ impl Clearance<'_> {
         let padded = |(lo, hi): Bounds| (lo - 0.00002, hi + 0.00002);
         let mut all = EMPTY_BOUNDS;
         let mut sections = Vec::new();
+        let mut room_blocks = None;
         for (block, bb) in skin.pose_sweeps(clip, world).enumerate() {
             let broad = if world.is_some() {
                 let b = padded(bb);
@@ -135,24 +156,24 @@ impl Clearance<'_> {
                 self.fit(block, sweep, sweep.world())
             };
             let b = broad.or_else(|| {
+                // A wide reach can cross a neighbour or stair in the empty
+                // corner of a rotated box. Retain the first fit when clear.
+                // Only on conflict, bound the same bones directly in the
+                // room axes. Visit each block at most once per orientation.
+                if standing {
+                    let (_, direct) = room_blocks
+                        .get_or_insert_with(|| {
+                            skin.pose_sweeps(clip, Some(tf.to_matrix())).enumerate()
+                        })
+                        .find(|&(i, _)| i == block)?;
+                    return self.fit_oriented(block, rest_box(bb), padded(direct));
+                }
                 if !refine {
                     return None;
                 }
                 if let Some(world) = world {
                     return skin.fit_walk_sweep(clip, block, world, |local, direct| {
-                        let sweep = rest_box(local);
-                        let (lo, hi) = sweep.world();
-                        let direct = padded(direct);
-                        // Both boxes contain the dressed person. Reserve their
-                        // intersection and let either prove triangle clearance.
-                        let b = (lo.max(direct.0), hi.min(direct.1));
-                        if self.obstructed(b, block)
-                            || (self.hits(sweep, b) && self.hits(room_box(b), b))
-                        {
-                            None
-                        } else {
-                            Some(b)
-                        }
+                        self.fit_oriented(block, rest_box(local), padded(direct))
                     });
                 }
                 let sweep = rest_box(skin.blended_sweep(clip, block));

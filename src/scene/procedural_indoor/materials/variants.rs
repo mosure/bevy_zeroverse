@@ -151,7 +151,7 @@ pub(super) async fn build(
             |keys| keys.contains(&(surface, slot)),
         )
     };
-    let mut content = content::queue(seed, wants);
+    let mut content = content::queue(seed, scene.generator_version, wants);
     let structures = structures(scene, images, used, gpu, requests, cooperative).await;
     let mut result = BTreeMap::new();
     for surface in SURFACES {

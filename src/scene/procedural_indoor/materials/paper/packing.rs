@@ -1,6 +1,5 @@
 //! Shared paperboard liner and packing film. Neither needs an object-specific texture.
 use super::*;
-use crate::scene::procedural_indoor::layout::ObjectKind;
 use std::collections::BTreeMap;
 
 pub(crate) const VERSION: u32 = 380;
@@ -21,13 +20,9 @@ pub(crate) fn install(
     selection: Option<&MaterialSelection>,
     variants: &mut BTreeMap<(Surface, usize), Handle<StandardMaterial>>,
 ) {
-    if scene.generator_version < VERSION
-        || (selection.is_none()
-            && !scene
-                .objects
-                .iter()
-                .any(|o| o.kind == ObjectKind::StorageBox))
-    {
+    // A cart can carry a parcel built as part of its own mesh. Top-level
+    // object kinds do not describe the full set of referenced finishes.
+    if scene.generator_version < VERSION {
         return;
     }
     for (surface, slot) in [(Surface::Paper, LINER), (Surface::Plastic, FILM)] {
@@ -63,8 +58,9 @@ mod tests {
     use super::*;
     #[test]
     fn packing_finishes_share_paper_maps_and_only_install_requested_stock() {
-        let scene =
+        let mut scene =
             IndoorManifest::generate_with_humans(22, Default::default(), 0.5, 0, 0.).unwrap();
+        scene.objects.clear();
         let mut assets = Assets::<StandardMaterial>::default();
         let base: Vec<_> = Surface::ALL
             .iter()
@@ -104,5 +100,17 @@ mod tests {
         assert_eq!(tape.metallic, 0.);
         assert_eq!(tape.alpha_mode, AlphaMode::Opaque);
         assert!(tape.base_color_texture.is_none());
+        let finish = (tape.base_color, tape.perceptual_roughness);
+        variants.clear();
+        install(&scene, &base, &mut assets, None, &mut variants);
+        assert_eq!(variants.len(), 2);
+        let tape = assets.get(&variants[&(Surface::Plastic, FILM)]).unwrap();
+        assert_eq!((tape.base_color, tape.perceptual_roughness), finish);
+        assert!(tape.base_color_texture.is_none());
+        assert!(tape.normal_map_texture.is_none());
+        scene.generator_version = VERSION - 1;
+        variants.clear();
+        install(&scene, &base, &mut assets, None, &mut variants);
+        assert!(variants.is_empty());
     }
 }

@@ -48,6 +48,23 @@ pub struct ArmPad {
 }
 
 impl ChairProgram {
+    pub(super) fn pan_width(&self, o: &IndoorObject) -> f32 {
+        (o.size.x * self.seat_width_fraction).min(0.56)
+    }
+
+    /// The two pads mirror each other in the occupied chair's local frame.
+    /// Include the loft's sweep, flared tips, mount height and fore-aft offset.
+    pub(crate) fn arm_pad_bounds(&self, o: &IndoorObject, version: u32) -> Option<(Vec3, Vec3)> {
+        let pad = self.arm_pad(o, version)?;
+        let half = Vec3::new(self.arm_pad_width_m, pad.gauge_m, self.arm_pad_length) * 0.5;
+        let middle = Vec3::new(
+            ArmPad::mount_x(self.pan_width(o)),
+            pad.underside(self) + half.y,
+            pad.offset_z_m,
+        );
+        Some((middle - half, middle + half))
+    }
+
     pub fn arm_pad(&self, o: &IndoorObject, version: u32) -> Option<ArmPad> {
         if version < INTRODUCED
             || !self.armrests
@@ -119,6 +136,10 @@ impl ChairProgram {
 }
 
 impl ArmPad {
+    pub(super) fn mount_x(width: f32) -> f32 {
+        width * 0.5 + 0.037
+    }
+
     pub(super) fn underside(self, p: &ChairProgram) -> f32 {
         p.arm_height + 0.010 - self.gauge_m
     }

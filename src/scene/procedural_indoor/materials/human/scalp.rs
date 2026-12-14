@@ -2,6 +2,7 @@
 //! cut edge use the same field in rest space, including under animation.
 use super::*;
 use crate::scene::procedural_indoor::humans::{
+    appearance::SilverHair,
     hair::{ClipperTaper, HairStyle, ScalpCoverage},
     HumanSurface, IndoorHuman,
 };
@@ -9,7 +10,22 @@ use std::collections::BTreeMap;
 
 const SIZE: usize = 128;
 
+#[cfg(test)]
 fn chart(person: &IndoorHuman, cut: Option<ScalpCoverage>, taper: Option<ClipperTaper>) -> Image {
+    fitted_chart(person, cut, taper, &[])
+}
+
+mod hairline;
+
+fn fitted_chart(
+    person: &IndoorHuman,
+    cut: Option<ScalpCoverage>,
+    taper: Option<ClipperTaper>,
+    line: &[[Vec2; 2]],
+) -> Image {
+    let boundary = taper
+        .filter(|_| !line.is_empty())
+        .map(|t| hairline::feather(line, t));
     let pigment = |color: Color| {
         let c = color.to_linear();
         Vec3::new(c.red, c.green, c.blue)
@@ -26,6 +42,18 @@ fn chart(person: &IndoorHuman, cut: Option<ScalpCoverage>, taper: Option<Clipper
     // colour already includes scalp show-through and would apply it twice.
     let (max_coverage, hair) =
         buzz.unwrap_or_else(|| (1., pigment(person.material_color(HumanSurface::Hair))));
+    // Vary the share of pale fibres in the existing pigment chart. Skin and
+    // cut coverage remain independent, including completely bald texels.
+    let silver = person.appearance.as_ref().and_then(|a| {
+        let mix = a.silver_hair?;
+        let g = SilverHair::fraction(a.hair_grey);
+        if !(0. < g && g < 1.) {
+            return None;
+        }
+        let linear = |[r, g, b]: [f32; 3]| pigment(Color::srgb(r, g, b));
+        let delta = linear(mix.tint) - linear(a.hair);
+        Some((delta * g.min(1. - g), mix.temples))
+    });
     let mut budget = 16 * 1024;
     let comb = buzz.is_none().then(|| {
         (
@@ -41,6 +69,9 @@ fn chart(person: &IndoorHuman, cut: Option<ScalpCoverage>, taper: Option<Clipper
             let uv = (Vec2::new(x as f32, y as f32) + 0.5) / SIZE as f32;
             let p = ScalpCoverage::point(uv);
             let coverage = cut.map_or(1., |c| c.density(c.distance(p)));
+            let coverage = boundary.as_ref().map_or(coverage, |mask| {
+                coverage * (f32::from(mask[y * SIZE + x]) / 255.)
+            });
             let guard = taper.map_or(1., |t| t.guard(p));
             let roots = if taper.is_some() {
                 // Sub-texel fibres aggregate into short, irregular flecks. Their
@@ -48,6 +79,18 @@ fn chart(person: &IndoorHuman, cut: Option<ScalpCoverage>, taper: Option<Clipper
                 super::super::hash(x as u32, y as u32, person.seed ^ 0xcb71) - 0.5
             } else {
                 0.
+            };
+            let fibre = |cluster: f32| {
+                if let Some((delta, temples)) = silver {
+                    // A soft band running up from both ears. Keep the original
+                    // fibre direction so silver follows the comb and taper.
+                    let side = (p.x.abs() - 0.90) / 0.48;
+                    let front = (p.y + 0.22) / 0.68;
+                    let temple = (1. - side * side - front * front).max(0.).powi(2);
+                    hair + delta * (temples * temple + 0.82 * cluster).clamp(-1., 1.)
+                } else {
+                    hair
+                }
             };
             let base = if coverage == 0. {
                 skin
@@ -62,13 +105,14 @@ fn chart(person: &IndoorHuman, cut: Option<ScalpCoverage>, taper: Option<Clipper
                 let texture = guard * (2.3 * grain + 1.3 * bundle) + (1. - guard) * 1.70 * roots;
                 let amount = (occupied + texture * occupied * (1. - occupied)).clamp(0., 1.);
                 skin.lerp(
-                    hair * (0.90 + 0.73 * (guard * grain) + 0.52 * (guard * bundle)),
+                    fibre(guard * bundle + (1. - guard) * roots)
+                        * (0.90 + 0.73 * (guard * grain) + 0.52 * (guard * bundle)),
                     amount,
                 )
             } else {
                 let occupied = max_coverage * coverage * guard;
                 let amount = occupied + 1.70 * roots * occupied * (1. - occupied);
-                skin.lerp(hair, amount)
+                skin.lerp(fibre(roots), amount)
             };
             bytes.extend(base.to_array().map(|v| transfer.encode(v.clamp(0., 1.))));
             bytes.push(255);
@@ -88,6 +132,7 @@ fn chart(person: &IndoorHuman, cut: Option<ScalpCoverage>, taper: Option<Clipper
 pub(super) fn install(
     scene: &IndoorManifest,
     images: &mut impl AssetStore<Image>,
+    lines: Option<&crate::scene::procedural_indoor::humans::hair::ClipperLines>,
 ) -> BTreeMap<usize, Handle<Image>> {
     scene
         .humans
@@ -95,8 +140,36 @@ pub(super) fn install(
         .filter_map(|person| {
             let cut = person.worn_scalp_coverage();
             let taper = person.worn_clipper();
-            (cut.is_some() || taper.is_some())
-                .then(|| (person.id, images.add(chart(person, cut, taper))))
+            if cut.is_none() && taper.is_none() {
+                return None;
+            }
+            let line = if taper.is_some()
+                && person
+                    .appearance
+                    .as_ref()
+                    .is_some_and(|a| a.face.portrait.is_some())
+            {
+                if let Some(lines) = lines {
+                    lines.get(&person.id).cloned()
+                } else {
+                    // The standalone palette builder has no prepared geometry.
+                    // Share the same cached fit as its subsequent GI assembly.
+                    crate::scene::procedural_indoor::humans::build_human(person)
+                        .groom_binding
+                        .clipper_line
+                }
+            } else {
+                None
+            };
+            Some((
+                person.id,
+                images.add(fitted_chart(
+                    person,
+                    cut,
+                    taper,
+                    line.as_deref().unwrap_or_default(),
+                )),
+            ))
         })
         .collect()
 }
@@ -138,6 +211,62 @@ mod tests {
             assert!(m.normal_map_texture.is_none() && m.metallic_roughness_texture.is_none());
             assert_eq!(m.uv_transform, bevy::math::Affine2::IDENTITY);
             assert_eq!(m.alpha_mode, AlphaMode::Opaque);
+        }
+    }
+
+    #[test]
+    fn local_silver_follows_both_temples_but_never_fills_the_crown_opening() {
+        let mut h = IndoorManifest::generate_with_humans(543, IndoorLayout::Coworking, 0.52, 0, 1.)
+            .unwrap()
+            .humans
+            .remove(0);
+        let cut = ScalpCoverage {
+            front_depth: 0.,
+            temple_width: 0.72,
+            forelock: 0.12,
+            crown_radius: 0.55,
+            crown_aspect: 1.,
+            crown_center: [0., 0.],
+            feather: 0.09,
+            thinning: None,
+        };
+        for style in [HairStyle::Buzz, HairStyle::SidePart] {
+            h.set_hairstyle(style);
+            let a = h.appearance.as_mut().unwrap();
+            a.hair = [0.131, 0.101, 0.077];
+            a.hair_grey = 0.49;
+            a.silver_hair = Some(SilverHair {
+                tint: [0.78, 0.77, 0.75],
+                brow_share: 0.53,
+                temples: 0.,
+            });
+            let taper = h.worn_clipper();
+            let uniform = chart(&h, Some(cut), taper).data.unwrap();
+            h.appearance
+                .as_mut()
+                .unwrap()
+                .silver_hair
+                .as_mut()
+                .unwrap()
+                .temples = 0.79;
+            let pixels = chart(&h, Some(cut), taper).data.unwrap();
+            assert_eq!(pixels, chart(&h, Some(cut), taper).data.unwrap());
+            let mut raised = [0; 2];
+            for i in 0..SIZE * SIZE {
+                let p = ScalpCoverage::point(
+                    (Vec2::new((i % SIZE) as f32, (i / SIZE) as f32) + 0.5) / SIZE as f32,
+                );
+                let before = &uniform[4 * i..4 * i + 4];
+                let after = &pixels[4 * i..4 * i + 4];
+                if cut.density(cut.distance(p)) == 0. || p.x.abs() < 0.41 || p.y > 0.47 {
+                    assert_eq!(before, after);
+                }
+                if after[1].saturating_sub(before[1]) > 5 {
+                    raised[usize::from(p.x > 0.)] += 1;
+                }
+            }
+            assert!(raised.into_iter().all(|n| n > 200), "{style:?} {raised:?}");
+            assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         }
     }
 
@@ -253,6 +382,7 @@ mod tests {
             crown_aspect: 0.98,
             crown_center: [0.02, 0.20],
             feather: 0.15,
+            thinning: None,
         };
         for (i, h) in room.humans.iter_mut().enumerate() {
             h.hairstyle = if i == 2 {
@@ -264,7 +394,7 @@ mod tests {
             h.appearance.as_mut().unwrap().hair_program.clipper = None;
         }
         let mut images = Assets::<Image>::default();
-        let maps = install(&room, &mut images);
+        let maps = install(&room, &mut images, None);
         let h = &room.humans[0];
         assert_eq!(images.len(), 1);
         let im = images.get(&maps[&h.id]).unwrap();

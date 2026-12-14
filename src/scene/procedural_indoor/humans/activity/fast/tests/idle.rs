@@ -28,7 +28,7 @@ fn standing_looks_have_distinct_turns_and_fixed_supports() {
                 speaking: false,
                 articulated: true,
             });
-            let clip = t.body_clip(160, &h, &body);
+            let clip = t.body_clip(160, &h, &body, bevy_zeroverse_capture::GENERATOR_VERSION);
             let mut shoulder_m = 0f32;
             let mut changes = Vec::new();
             for (k, f) in clip.0.iter().enumerate() {
@@ -76,7 +76,7 @@ fn standing_looks_have_distinct_turns_and_fixed_supports() {
             }
             assert_ne!(changes.iter().min(), changes.iter().max());
             tracks.insert(changes);
-            let replay = t.body_clip(160, &h, &body);
+            let replay = t.body_clip(160, &h, &body, bevy_zeroverse_capture::GENERATOR_VERSION);
             assert!(clip
                 .0
                 .iter()
@@ -121,7 +121,7 @@ fn pre_attention_manifest_keeps_the_original_look() {
     let prior = t.clip(160, &h, &old);
     let reference = skeleton::Rig::fit(&old);
     for (i, f) in prior.0.iter().enumerate() {
-        let legacy = skeleton::frame(&t, &h, &reference, None, &[], i);
+        let legacy = skeleton::frame(&t, &h, &reference, None, &[], i, 0);
         assert_eq!(legacy.joints, f.joints);
         assert_eq!(legacy.head, f.head);
     }
@@ -175,7 +175,7 @@ fn free_attention_is_in_progress_at_entry_and_keeps_contact_and_speech_timing() 
             let old = t.clip(frames, &h, &body);
             body.facial_rig.as_mut().unwrap().generator_version = 462;
             let current = t.clip(frames, &h, &body);
-            let base = t.body_clip(frames, &h, &body);
+            let base = t.body_clip(frames, &h, &body, bevy_zeroverse_capture::GENERATOR_VERSION);
             for (edge, k) in [0, frames - 1].into_iter().enumerate() {
                 let f = &current.0[k];
                 assert!(old.0[k].face.is_none());

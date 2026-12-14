@@ -9,25 +9,31 @@ impl IndoorManifest {
     /// Only merchandise facing an additional aisle needs a rear approach. All
     /// static furnishings have settled by now, so this cannot displace a rack
     /// or consume random draws from placement or camera admission.
-    pub(in crate::scene::procedural_indoor::layout) fn settle_folded_table_fronts(&mut self) {
-        use geometry::retail::{wants_opposite_face, FOLDED_APPAREL_VERSION, SINGLE_BROWSING_FACE};
+    pub(in crate::scene::procedural_indoor::layout) fn settle_merchandise_fronts(&mut self) {
+        use geometry::retail::{
+            dry_gondola, wants_opposite_face, FOLDED_APPAREL_VERSION, GROCERY_FRONTS_VERSION,
+            SINGLE_BROWSING_FACE,
+        };
         if self.generator_version < FOLDED_APPAREL_VERSION {
             return;
         }
         let structure = PlacementStructure::new();
         let mut front_only = Vec::new();
         for (index, zone) in self.functional_programs().iter().enumerate() {
-            if zone.activity != IndoorLayout::ClothingStore {
-                continue;
-            }
+            let depth = match zone.activity {
+                IndoorLayout::ClothingStore => super::frontage::APPAREL_BROWSING_DEPTH,
+                IndoorLayout::GroceryStore if self.generator_version >= GROCERY_FRONTS_VERSION => {
+                    super::frontage::GROCERY_BROWSING_DEPTH
+                }
+                _ => continue,
+            };
             for &id in &zone.members {
                 let o = &self.objects[id];
-                if !wants_opposite_face(o) {
+                if !wants_opposite_face(o) && !dry_gondola(o) {
                     continue;
                 }
                 let mut reverse = o.clone();
                 reverse.yaw += PI;
-                let depth = super::frontage::APPAREL_BROWSING_DEPTH;
                 if self
                     .front_access(
                         index,
@@ -241,6 +247,9 @@ fn assign_refrigeration(displays: &mut [IndoorObject], lo: Vec2, hi: Vec2, seed:
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +304,55 @@ mod tests {
             }
         }
         assert!(open > 0 && blocked > 0, "{open} open, {blocked} blocked");
+    }
+
+    #[test]
+    fn dry_goods_only_face_clear_connected_aisles() {
+        let mut counts = [0; 2];
+        let mut merchandise = 0;
+        for seed in 486000..486064 {
+            let i = seed - 486000;
+            let scene = IndoorManifest::generate_with_humans(
+                seed,
+                IndoorLayout::GroceryStore,
+                [0.2, 0.45, 0.72, 1.][i as usize % 4],
+                0,
+                [0., 0.2, 0.7][i as usize / 4 % 3],
+            )
+            .unwrap();
+            let columns = scene.columns();
+            for (index, zone) in scene.functional_programs().iter().enumerate() {
+                if zone.activity != IndoorLayout::GroceryStore {
+                    continue;
+                }
+                for &id in &zone.members {
+                    let o = &scene.objects[id];
+                    let blocked = o.variant & SINGLE_BROWSING_FACE != 0;
+                    let Some(report) = geometry::gondola_stock(o, scene.generator_version) else {
+                        if o.kind == ObjectKind::GroceryDisplay {
+                            assert!(!blocked);
+                        }
+                        continue;
+                    };
+                    let mut rear = o.clone();
+                    rear.yaw += PI;
+                    let width = super::super::frontage::GROCERY_BROWSING_DEPTH;
+                    let access = scene.front_access(index, &rear, width, &columns);
+                    assert_eq!(blocked, access.is_none(), "{seed}/{id}");
+                    assert_eq!(report.rows.iter().any(|r| !r.positive_z), !blocked);
+                    assert!(report.rows.iter().any(|r| r.positive_z));
+                    counts[usize::from(blocked)] += 1;
+                    merchandise += report
+                        .rows
+                        .iter()
+                        .map(|r| r.slots.iter().flatten().count())
+                        .sum::<usize>();
+                }
+            }
+        }
+        assert!(
+            counts.iter().all(|n| *n > 20) && merchandise > 500,
+            "{counts:?} {merchandise}"
+        );
     }
 }

@@ -23,6 +23,10 @@ const TONGUE: usize = 13;
 pub(crate) const MANDIBLE: u8 = (START + JAW) as u8;
 pub(crate) const TONGUE_BLADE: u8 = (START + TONGUE) as u8;
 
+pub(in crate::scene::procedural_indoor::humans) fn lid_index(side: usize, upper: bool) -> u8 {
+    (START + if upper { UPPER_LID } else { LOWER_LID } + side) as u8
+}
+
 pub(super) fn lid_bone(bone: u8, side: usize) -> bool {
     let i = usize::from(bone);
     i == START + UPPER_LID + side || i == START + LOWER_LID + side
@@ -105,6 +109,8 @@ pub(crate) struct Action {
     pub blink: f32,
     pub jaw: f32,
     pub smile: f32,
+    /// Sustained narrowing from the cheeks, independent of lip shapes.
+    pub squint: f32,
     pub rounding: f32,
     pub upper_lip_lift: f32,
     pub tongue: f32,
@@ -119,6 +125,7 @@ struct Accent {
     pace: f32,
     phase: f32,
     smile: f32,
+    squint: f32,
     rounding: f32,
     brow: [f32; 2],
     sounds: Option<[MouthShape; 6]>,
@@ -219,6 +226,7 @@ impl Track {
         }
         let mut r = stream(program.seed, u64::from_le_bytes(*b"FaceBeat"));
         let mut mouth = stream(program.seed, u64::from_le_bytes(*b"OralBeat"));
+        let mut warmth = stream(program.seed, u64::from_le_bytes(*b"EyeSmile"));
         let mut accents = Vec::new();
         t = r.random_range(0.02..0.36) * seconds.min(2.);
         while t < seconds {
@@ -239,6 +247,7 @@ impl Track {
                 pace: r.random_range(2.1..4.4),
                 phase: r.random_range(0.0..TAU),
                 smile: r.random_range(-0.32..0.85),
+                squint: warmth.random_range(-0.24..1_f32).max(0.),
                 rounding: r.random_range(0.0..1.),
                 brow: [
                     (lift + different).clamp(-0.75, 1.),
@@ -290,6 +299,9 @@ impl Track {
                     * b.rounding
                     * (0.5 + 0.5 * (0.56 * syllable + b.phase).sin());
                 a.smile = envelope * b.smile;
+                // A social smile may move only the mouth. When the eyes
+                // join in, follow the phrase, never each spoken vowel.
+                a.squint = envelope * b.squint * ease((b.smile - 0.09) / 0.72);
                 a.brow = b.brow.map(|v| v * envelope);
                 if let Some(shapes) = &b.sounds {
                     let beat = (syllable / TAU).rem_euclid(shapes.len() as f32);
@@ -311,6 +323,14 @@ impl Track {
     }
 }
 
+/// The cue for small eye movements and when to steady them against a
+/// head turn. Distance alone cannot separate a speaker from a monitor.
+#[derive(Clone, Copy)]
+pub(crate) enum WorkFocus {
+    Hands,
+    Display,
+}
+
 /// Rest points are in the fitted actor frame after inclination, facial
 /// morphology, orbital spacing and floor anchoring have been applied.
 #[derive(Clone)]
@@ -318,6 +338,7 @@ pub(crate) struct Rig {
     pub eyes: [Vec3; 2],
     /// Fitted head-local target in metres and the original optical chart.
     pub optics: Option<(eyes::EyeOptics, Vec3)>,
+    pub work_focus: Option<WorkFocus>,
     /// Replay the room's expression and attention rules, including legacy takes.
     pub generator_version: u32,
     /// Duration of the fast take, independent of each station's cycle.
@@ -325,6 +346,8 @@ pub(crate) struct Rig {
     pub jaw: Vec3,
     pub head: Quat,
     pub closure: [[f32; 2]; 2],
+    /// The resting skin has fitted lip and eyelid margins.
+    pub fitted_closure: bool,
     pub scale: f32,
 }
 impl Rig {
@@ -336,7 +359,23 @@ impl Rig {
         self.generator_version >= FREE_TAKE_VERSION && self.take_seconds.is_some()
     }
 
-    pub(crate) fn matrices(&self, a: Action, parent: Mat4) -> Matrices {
+    fn lid_clearance_m(&self) -> f32 {
+        if self.fitted_closure {
+            0.0012 * self.scale
+        } else {
+            0.
+        }
+    }
+
+    pub(crate) fn matrices(&self, mut a: Action, parent: Mat4) -> Matrices {
+        if self.fitted_closure {
+            // Upper corners pull harder than lower ones. Give a downturn
+            // or a pursed lip a little mandibular clearance as speech closes,
+            // and carry the centre of the upper lip through a broad smile.
+            // These are floors, so open vowels keep their requested travel.
+            a.jaw = a.jaw.max(0.30 * (-a.smile).max(0.) + 0.16 * a.rounding);
+            a.upper_lip_lift = a.upper_lip_lift.max(0.125 * a.smile);
+        }
         let axis = self.head * Vec3::X;
         let rotate =
             |centre, angle| pose::around(Quat::from_axis_angle(axis, angle), centre, centre);
@@ -354,10 +393,40 @@ impl Rig {
             * Mat4::from_translation(
                 self.head * Vec3::new(0., 0.0032, 0.0006) * (self.scale * a.tongue),
             );
+        // Preserve partial blinks. Ease a complete blink into contact
+        // over the last part of the stroke, without overshooting at its peak.
+        let mut blink = a.blink;
+        if self.fitted_closure && blink > 0.8 {
+            let t = ((blink - 0.8) / 0.16).min(1.);
+            blink = 0.8 + t * (0.16 + t * (0.28 - 0.24 * t));
+        }
+        // Raise the lower margin as the cheek rises. Already lowered
+        // glances need room under the pupil. Use only the remaining
+        // travel, so a blink always lands at the same fitted seam.
+        let squint = if self.fitted_closure {
+            a.squint * (1. - blink)
+        } else {
+            0.
+        };
+        let mut upper_travel = blink;
+        let mut lower_travel = blink;
+        if squint > 0. {
+            let down = self.optics.map_or(0., |(_, target)| {
+                (-target.y / target.length().max(1e-5)).max(0.)
+            });
+            upper_travel += 0.045 * squint;
+            lower_travel += 0.55 * squint * (1. - eyes::smoothstep(0.10, 0.40, down));
+        }
+        let mut upper_parent = parent;
+        if self.fitted_closure && upper_travel > 0. {
+            upper_parent *= Mat4::from_translation(
+                self.head * Vec3::NEG_Z * (self.lid_clearance_m() * upper_travel),
+            );
+        }
         for side in 0..2 {
             let [upper, lower] = self.closure[side];
-            m[UPPER_LID + side] = parent * rotate(self.eyes[side], -upper * a.blink);
-            m[LOWER_LID + side] = parent * rotate(self.eyes[side], lower * a.blink);
+            m[UPPER_LID + side] = upper_parent * rotate(self.eyes[side], -upper * upper_travel);
+            m[LOWER_LID + side] = parent * rotate(self.eyes[side], lower * lower_travel);
             let sign = if side == 0 { -1. } else { 1. };
             let lift = self.head * Vec3::new(sign * 0.0028, 0.004, 0.0005) * self.scale * a.smile;
             let gather =

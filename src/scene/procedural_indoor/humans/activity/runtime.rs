@@ -43,6 +43,18 @@ impl SkinTransform {
     }
 }
 impl Participant {
+    /// Compact the palette references together with the final mesh before the
+    /// first exposure snapshots its bind pose.
+    pub(in crate::scene::procedural_indoor) fn prepare_surface(
+        &mut self,
+        reuse: &mut super::super::vertices::VertexReuse,
+        surface: HumanSurface,
+        mesh: &mut Mesh,
+    ) {
+        debug_assert!(self.surfaces.is_empty());
+        reuse.compact(surface, mesh, self.skin.parts.get_mut(&surface));
+    }
+
     #[cfg(test)]
     pub(crate) fn fitted_clip(&self) -> &Clip {
         &self.clip

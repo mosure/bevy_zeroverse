@@ -250,13 +250,14 @@ fn distribution_is_valid_and_covers_all_families() {
         report.plant_species_counts.len(),
         super::plants::SPECIES as usize
     );
-    let probability = 1. / IndoorLayout::PROFILES.len() as f64;
-    let expected = 1024. * probability;
-    let tolerance = 6. * (1024. * probability * (1. - probability)).sqrt();
-    for count in report.layout_counts.values() {
+    for layout in IndoorLayout::PROFILES {
+        let probability = layout.mixed_percent() / 100.;
+        let expected = 1024. * probability;
+        let tolerance = 6. * (1024. * probability * (1. - probability)).sqrt();
+        let count = report.layout_counts[&format!("{layout:?}")];
         assert!(
-            (*count as f64 - expected).abs() <= tolerance,
-            "layout distribution collapsed: {report:?}"
+            (count as f64 - expected).abs() <= tolerance,
+            "{layout:?} observed {count}, expected {expected:.1} ± {tolerance:.1} in 1024 rooms"
         );
     }
     assert!(report.camera_height_range[0] < 0.85 && report.camera_height_range[1] > 2.1);
@@ -993,9 +994,30 @@ fn actual_architecture_preserves_door_opening_and_camera_clearance() {
     }
 }
 
+fn check_everyday_poses(poses: &[super::humans::HumanPoseKind]) {
+    use super::humans::HumanPoseKind;
+    let expected_poses = [
+        HumanPoseKind::SeatedWorking,
+        HumanPoseKind::SeatedListening,
+        HumanPoseKind::SeatedTalking,
+        HumanPoseKind::StandingRelaxed,
+        HumanPoseKind::StandingPresenting,
+        HumanPoseKind::StandingConversation,
+        HumanPoseKind::StandingReading,
+        HumanPoseKind::StandingWalking,
+        HumanPoseKind::StandingPreparing,
+    ];
+    // Mixed includes recreation programs. Their exercise poses have their own
+    // station/contact checks and may appear alongside the everyday poses.
+    assert!(
+        expected_poses.iter().all(|pose| poses.contains(pose)),
+        "{poses:?}"
+    );
+}
+
 #[test]
 fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
-    use super::humans::{build_human, HumanPoseKind, HUMAN_BONE_NAMES};
+    use super::humans::{build_human, HUMAN_BONE_NAMES};
     use std::collections::BTreeSet;
     let mut poses = Vec::new();
     let mut outfits = BTreeSet::new();
@@ -1063,7 +1085,9 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                             | ObjectKind::FloorOutlet
                             | ObjectKind::Thermostat
                             | ObjectKind::VideoBar
-                            | ObjectKind::FireExtinguisher => false,
+                            | ObjectKind::FireExtinguisher
+                            | ObjectKind::CeilingMicrophoneArray
+                            | ObjectKind::TableMicrophoneArray => false,
                             ObjectKind::Rug => {
                                 super::objects::floor::rug::entry::Stock::of(o).is_none()
                                     && s.rug_supports.iter().any(|rug| rug.object == o.id)
@@ -1077,6 +1101,7 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                     .cloned()
                     .collect::<Vec<_>>()
             };
+            assert!(scene.objects.iter().enumerate().all(|(i, o)| o.id == i));
             let (actual_furniture, original_furniture) = (furniture(&scene), furniture(&empty));
             if actual_furniture.len() != original_furniture.len() {
                 let missing = |from: &[IndoorObject], other: &[IndoorObject]| {
@@ -1100,6 +1125,13 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                 if actual.kind == ObjectKind::Chair && actual.interaction_target.is_some() {
                     actual.position = original.position;
                     actual.yaw = original.yaw;
+                } else if actual.kind == ObjectKind::ConferenceCamera {
+                    // The seated audience determines which display or wall
+                    // has a usable sightline. Keep both physical mount checks.
+                    assert!(scene.conference_camera_mounted(&actual));
+                    assert!(empty.conference_camera_mounted(original));
+                    actual.position = original.position;
+                    actual.yaw = original.yaw;
                 } else if matches!(actual.kind, ObjectKind::Laptop | ObjectKind::Monitor) {
                     actual.yaw = original.yaw;
                 } else if actual.kind == ObjectKind::DeskFan
@@ -1109,6 +1141,9 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                     actual.yaw = original.yaw;
                     actual.interaction_target = original.interaction_target;
                 }
+                // Late installations shift subsequent vector indices. Keep
+                // every product in order and compare its support and target.
+                actual.id = original.id;
                 assert_eq!(
                     &actual, original,
                     "seed {seed}, people {density}: occupancy perturbed unrelated furnishings"
@@ -1116,8 +1151,15 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
             }
             // These installations use the final room. The camera bar needs a
             // sightline to the seated audience, and the extinguisher needs an
-            // accessible operating position. Their sampled products stay fixed.
-            for kind in [ObjectKind::VideoBar, ObjectKind::FireExtinguisher] {
+            // accessible operating position. A microphone samples from final
+            // seat locations and can switch mounts when a table is occupied.
+            // When the same installation fits, its product must stay fixed.
+            for kind in [
+                ObjectKind::VideoBar,
+                ObjectKind::FireExtinguisher,
+                ObjectKind::CeilingMicrophoneArray,
+                ObjectKind::TableMicrophoneArray,
+            ] {
                 let product = |s: &IndoorManifest| {
                     s.objects
                         .iter()
@@ -1180,23 +1222,7 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
         counts[1] > 128 && counts[2] > counts[1],
         "human population collapsed: {counts:?}"
     );
-    let expected_poses = [
-        HumanPoseKind::SeatedWorking,
-        HumanPoseKind::SeatedListening,
-        HumanPoseKind::SeatedTalking,
-        HumanPoseKind::StandingRelaxed,
-        HumanPoseKind::StandingPresenting,
-        HumanPoseKind::StandingConversation,
-        HumanPoseKind::StandingReading,
-        HumanPoseKind::StandingWalking,
-        HumanPoseKind::StandingPreparing,
-    ];
-    // Mixed includes recreation programs. Their exercise poses have their own
-    // station/contact checks and may appear alongside the everyday poses.
-    assert!(
-        expected_poses.iter().all(|pose| poses.contains(pose)),
-        "{poses:?}"
-    );
+    check_everyday_poses(&poses);
     assert_eq!(outfits.len(), 6);
     assert_eq!(skin.len(), 8);
     assert_eq!(hair.len(), super::humans::hair::HairStyle::ALL.len());
@@ -1220,12 +1246,52 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
     );
 }
 
+/// Floor, foot rail and exercise stations have different contact heights.
+/// Compare the lowest dressed vertex with the intended support in actor space.
+fn check_foot_contact(seed: u64, human: &super::humans::IndoorHuman, lo: Vec3) {
+    let expected = human.foot_support_height();
+    assert!(
+        (lo.y - expected).abs() <= 0.003,
+        "foot support seed={seed} id={} pose={:?} expected={expected} min={lo:?}",
+        human.id,
+        human.pose
+    );
+}
+
+#[test]
+fn elevated_shoes_touch_their_support_in_a_furnished_room() {
+    let seed = 1;
+    let room = IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0., 4, 1.).unwrap();
+    let mut elevated = 0;
+    for human in &room.humans {
+        let height = human.foot_support_height();
+        if height > 0.02 {
+            let (lo, _) = super::humans::build_human(human).bounds();
+            check_foot_contact(seed, human, lo);
+            assert!(
+                human.exercise_support().is_some()
+                    || human
+                        .pose_program
+                        .as_ref()
+                        .is_some_and(|p| p.stool_support.is_some())
+            );
+            println!(
+                "SUPPORT {seed} {:?} id={} pose={:?} expected={height:.5} observed={:.5}",
+                room.layout, human.id, human.pose, lo.y
+            );
+            elevated += 1;
+        }
+    }
+    assert!(elevated > 0);
+}
+
 #[test]
 #[ignore = "bounded 4096-scene full-occupancy geometry qualification"]
 fn broad_full_human_occupancy_preserves_geometry_and_layout() {
     use super::humans::{build_human, HumanOutfit};
     use std::collections::{BTreeMap, BTreeSet};
-    let mut poses = BTreeSet::new();
+    let mut failures = Vec::new();
+    let mut poses = Vec::new();
     let mut outfits = BTreeSet::new();
     let mut skin = BTreeSet::new();
     let mut hair = BTreeSet::new();
@@ -1238,18 +1304,37 @@ fn broad_full_human_occupancy_preserves_geometry_and_layout() {
         let mut min_people = usize::MAX;
         let mut max_people = 0;
         for seed in 0..1024 {
-            let scene =
-                IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, density, 4, 1.0)
-                    .unwrap();
-            validate_layout(&scene).unwrap_or_else(|error| {
-                panic!("full human occupancy seed={seed} furniture_density={density}: {error}")
-            });
+            if seed % 128 == 0 {
+                println!(
+                    "furniture density {density} through {seed} rooms, {people} dressed people"
+                );
+            }
+            let scene = match IndoorManifest::generate_with_humans(
+                seed,
+                IndoorLayout::Mixed,
+                density,
+                4,
+                1.0,
+            ) {
+                Ok(scene) => scene,
+                Err(error) => {
+                    eprintln!("failed generation seed={seed} density={density}: {error}");
+                    failures.push((seed, density, error.to_string()));
+                    continue;
+                }
+            };
+            if let Err(error) = validate_layout(&scene) {
+                eprintln!("invalid layout seed={seed} density={density}: {error}");
+                failures.push((seed, density, error));
+            }
             *layouts.entry(format!("{:?}", scene.layout)).or_default() += 1;
             people += scene.humans.len();
             min_people = min_people.min(scene.humans.len());
             max_people = max_people.max(scene.humans.len());
             for human in &scene.humans {
-                poses.insert(format!("{:?}", human.pose));
+                if !poses.contains(&human.pose) {
+                    poses.push(human.pose);
+                }
                 outfits.insert(format!("{:?}", human.outfit));
                 skin.insert(human.skin_tone);
                 hair.insert(human.hairstyle);
@@ -1259,14 +1344,10 @@ fn broad_full_human_occupancy_preserves_geometry_and_layout() {
                 assert!(
                     lo.cmpge(human.bounds_min - Vec3::splat(0.001)).all()
                         && hi.cmple(human.bounds_max + Vec3::splat(0.001)).all(),
-                    "human geometry outside placement envelope seed={seed} id={}",
-                    human.id
+                    "human geometry outside placement envelope seed={seed} density={density} id={} pose={:?} actual={lo:?}..{hi:?} bounds={:?}..{:?}",
+                    human.id, human.pose, human.bounds_min,human.bounds_max
                 );
-                assert!(
-                    (-0.001..=0.02).contains(&lo.y),
-                    "human floor contact seed={seed} id={} min={lo:?}",
-                    human.id
-                );
+                check_foot_contact(seed, human, lo);
                 for geometry in assembly.parts.values() {
                     assert_eq!(geometry.positions.len(), geometry.normals.len());
                     assert_eq!(geometry.positions.len(), geometry.uvs.len());
@@ -1297,7 +1378,11 @@ fn broad_full_human_occupancy_preserves_geometry_and_layout() {
             "full human density=1 furniture_density={density}: scenes=1024 cameras=4096 people={people} neighbor_people={neighbors} per_scene_min={min_people} per_scene_max={max_people} layouts={layouts:?}"
         );
     }
-    assert_eq!(poses.len(), 8);
+    assert!(
+        failures.is_empty(),
+        "invalid occupied layouts: {failures:?}"
+    );
+    check_everyday_poses(&poses);
     assert_eq!(
         outfits,
         [

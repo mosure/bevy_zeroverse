@@ -2,6 +2,8 @@ use super::*;
 use crate::scene::procedural_indoor::humans::body;
 use bevy::mesh::VertexAttributeValues;
 
+mod displays;
+
 fn motion(seed: u64) -> FacialMotion {
     FacialMotion {
         seed,

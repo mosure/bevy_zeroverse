@@ -602,6 +602,26 @@ fn camera_presets_retain_valid_continuous_policies() {
     state.config().unwrap();
 }
 #[test]
+fn reconstruction_bounds_edit_both_ways_without_changing_the_rig() {
+    let mut state = EditorState::new(&BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_camera: Some(r#"{"baseline":0.6,"primary_room":false}"#.into()),
+        ..default()
+    });
+    let scope = "/indoor_camera/reconstruction_scope";
+    assert_eq!(value(&state, scope), "primary_room");
+    let initial = state.draft.clone();
+    edit(&mut state, scope, json!("main_envelope")).unwrap();
+    let wider = state.config().unwrap();
+    assert_eq!(model::expand(&wider), state.draft);
+    assert!(share::query(&wider, &state.view).contains("camera.reconstruction_scope=main_envelope"));
+    edit(&mut state, scope, json!("primary_room")).unwrap();
+    assert_eq!(state.draft, initial);
+    assert!(!state.pending());
+    assert!(!share::query(&state.config().unwrap(), &state.view).contains("reconstruction_scope"));
+}
+
+#[test]
 fn share_query_roundtrips_nested_policies_seed_and_view_state() {
     let config = BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,

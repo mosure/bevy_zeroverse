@@ -339,7 +339,13 @@ impl Coverage {
         .all(|p| self.sees_body_point(view, p))
     }
 
-    pub(in super::super) fn person_in_view(&self, view: &VisibilityView) -> Option<Vec3> {
+    /// Shared body landmark and, if both landmarks are unobstructed, a
+    /// second composition at the head of that same person. Select the person
+    /// using the original landmark, including for recorded camera policies.
+    pub(in super::super) fn person_in_view(
+        &self,
+        view: &VisibilityView,
+    ) -> Option<(Vec3, Option<Vec3>)> {
         let eye = view.pose.translation;
         let inverse = view.pose.rotation.inverse();
         let (people, _) = self.body_points.as_chunks::<3>();
@@ -349,15 +355,15 @@ impl Coverage {
                 let visible =
                     |p| view.in_frame(inverse * (p - eye)) && self.body_unobstructed(eye, p);
                 match (visible(torso), visible(head)) {
-                    (true, true) => Some(torso.lerp(head, 0.4)),
-                    (true, false) => Some(torso),
-                    (false, true) => Some(head),
-                    _ => visible(upper_head).then_some(upper_head),
+                    (true, true) => Some((torso.lerp(head, 0.4), Some(head))),
+                    (true, false) => Some((torso, None)),
+                    (false, true) => Some((head, None)),
+                    _ => visible(upper_head).then_some((upper_head, None)),
                 }
             })
             .min_by(|a, b| {
-                eye.distance_squared(*a)
-                    .total_cmp(&eye.distance_squared(*b))
+                eye.distance_squared(a.0)
+                    .total_cmp(&eye.distance_squared(b.0))
             })
     }
 
@@ -745,5 +751,53 @@ mod tests {
         });
         coverage.index = Some(index::Index::new(&coverage.colliders));
         assert!(!subject.seen_from(&coverage, &desk, eye, point));
+    }
+    #[test]
+    fn portrait_retry_uses_the_same_visible_person_and_never_a_hidden_head() {
+        use crate::scene::procedural_indoor::layout::IndoorLayout;
+        let scene = IndoorManifest::generate(910093, IndoorLayout::Hallway, 0.65, 0).unwrap();
+        let mut coverage = Coverage::new(&scene);
+        coverage.shell = None;
+        coverage.colliders.clear();
+        coverage.index = None;
+        let view = VisibilityView {
+            lens: None,
+            pose: Transform::IDENTITY,
+            scale: Vec2::ONE,
+            offset: Vec2::ZERO,
+            points: vec![],
+            pixel_count: 0,
+        };
+        let torso = Vec3::new(0., 0., -2.);
+        let head = torso + Vec3::Y * 0.5;
+        let upper_head = head + Vec3::Y * 0.08;
+        let away = Vec3::new(-1.5, 0., -1.);
+        coverage.body_points = vec![
+            torso + away,
+            head + away,
+            upper_head + away,
+            torso,
+            head,
+            upper_head,
+        ];
+        assert_eq!(
+            coverage.person_in_view(&view),
+            Some((torso.lerp(head, 0.4), Some(head)))
+        );
+        coverage.colliders.push(Collider {
+            center: Vec3::new(0., 0.25, -1.),
+            half: Vec3::splat(0.08),
+            inverse: Quat::IDENTITY,
+            shape: ColliderShape::Box,
+            label: "partition",
+        });
+        assert_eq!(coverage.person_in_view(&view), Some((torso, None)));
+        coverage.colliders[0].center.y = 0.;
+        assert_eq!(coverage.person_in_view(&view), Some((head, None)));
+        coverage.colliders[0].half.y = 0.4;
+        assert_eq!(
+            coverage.person_in_view(&view),
+            Some(((torso + away).lerp(head + away, 0.4), Some(head + away)))
+        );
     }
 }

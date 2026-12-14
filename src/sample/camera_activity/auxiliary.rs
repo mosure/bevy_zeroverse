@@ -1,11 +1,12 @@
 //! Bevy retains point/spot shadow views independently of capture cameras.
 //! Their Core3d schedules still dispatch preprocessing during preparation and
-//! readback-only updates. Temporarily unhook those roots when there is no camera
-//! to shade; restore them immediately after the driver, without touching their
-//! textures, visibility, preparation, or the next capture's shadows.
+//! readback-only updates and the kiosk's 2D handoff. Temporarily unhook those
+//! roots when there is no 3D camera to shade. Restore them after the driver,
+//! without touching textures, visibility, or the next capture's shadows.
 use bevy::{
-    core_pipeline::schedule::{camera_driver, RootNonCameraView},
+    core_pipeline::schedule::{camera_driver, Core2d, RootNonCameraView},
     diagnostic::{Diagnostic, DiagnosticMeasurement, DiagnosticPath, DiagnosticsStore},
+    ecs::schedule::{InternedScheduleLabel, ScheduleLabel},
     pbr::LightEntity,
     prelude::*,
     render::{
@@ -20,7 +21,10 @@ use std::sync::{
 };
 
 #[derive(Resource, Default)]
-struct Enabled(bool);
+struct Policy {
+    enabled: bool,
+    compositor: Option<InternedScheduleLabel>,
+}
 
 #[derive(Resource, Default)]
 struct Suspended(Vec<(Entity, RootNonCameraView)>, Option<SortedCameras>);
@@ -41,19 +45,34 @@ pub(super) fn install(app: &mut App) {
     if !args.headless || args.editor || !args.image_copiers {
         return;
     }
+    install_graph(app, false);
+}
+
+#[cfg(feature = "viewer")]
+pub(crate) fn install_kiosk(app: &mut App) {
+    install_graph(app, true);
+}
+
+fn install_graph(app: &mut App, kiosk: bool) {
     let counts = Counts::default();
     app.insert_resource(counts.clone());
     app.init_resource::<DiagnosticsStore>();
     app.add_systems(Last, publish);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.insert_resource(counts);
-        render.init_resource::<Enabled>();
         render.init_resource::<Suspended>();
-        render.add_systems(ExtractSchedule, extract);
+        render.insert_resource(Policy {
+            enabled: kiosk,
+            compositor: kiosk.then(|| Core2d.intern()),
+        });
+        if !kiosk {
+            render.add_systems(ExtractSchedule, extract);
+        }
         render.add_systems(
             RenderGraph,
             suspend
                 .after(super::super::render_settling::CaptureRenderReadiness)
+                .after(crate::scene::capture_ready::render::begin)
                 .before(camera_driver)
                 .in_set(RenderGraphSystems::Render),
         );
@@ -66,8 +85,8 @@ pub(super) fn install(app: &mut App) {
     }
 }
 
-fn extract(args: Extract<Res<crate::app::BevyZeroverseConfig>>, mut enabled: ResMut<Enabled>) {
-    enabled.0 = args.headless && !args.editor && args.image_copiers;
+fn extract(args: Extract<Res<crate::app::BevyZeroverseConfig>>, mut policy: ResMut<Policy>) {
+    policy.enabled = args.headless && !args.editor && args.image_copiers;
 }
 
 fn suspend(world: &mut World) {
@@ -76,9 +95,11 @@ fn suspend(world: &mut World) {
 }
 
 fn suspend_views(world: &mut World, unready: bool) {
-    if !world.resource::<Enabled>().0 {
+    let policy = world.resource::<Policy>();
+    if !policy.enabled {
         return;
     }
+    let compositor = policy.compositor;
     let camera_count = world
         .query_filtered::<(), With<ExtractedCamera>>()
         .iter(world)
@@ -90,7 +111,17 @@ fn suspend_views(world: &mut World, unready: bool) {
         counts
             .camera_views
             .fetch_add(camera_count as u64, Ordering::Relaxed);
-        return;
+        // The first grid frame samples an already rendered rig. It still
+        // needs to present the 2D image, but rerunning every light schedule
+        // here would shade no pixels. Preserve custom and mixed 3D views.
+        if compositor.is_none_or(|grid| {
+            world
+                .query::<&ExtractedCamera>()
+                .iter(world)
+                .any(|camera| camera.schedule != grid)
+        }) {
+            return;
+        }
     }
     world.resource_scope(|world, mut suspended: Mut<Suspended>| {
         debug_assert!(suspended.0.is_empty());

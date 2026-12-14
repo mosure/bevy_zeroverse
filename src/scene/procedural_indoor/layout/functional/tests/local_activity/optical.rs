@@ -376,14 +376,90 @@ fn hallway_occupant_has_another_view_at_each_exposure() {
     assert_eq!(scene.humans.iter().filter(|h| !h.neighbor).count(), 1);
     assert!(scene.accepts_camera_geometry() && scene.accepts_camera_visibility());
     assert!(scene.cameras.iter().all(|c| scene.camera_curve_clear(c)));
+    assert!(scene.camera_diagnostics.shared_subject_updates <= 1);
+    assert!(scene.camera_diagnostics.shared_subject_candidates <= 40);
+    for (i, camera) in scene.cameras.iter().enumerate() {
+        let settings = &scene.camera_settings;
+        assert_eq!(camera.fisheye, settings.lens_for(scene.seed, i));
+        assert_eq!(
+            camera.is_ceiling_mounted(),
+            settings.ceiling_mounted(scene.seed, i)
+        );
+        assert!(settings.accepts_motion(scene.seed, i, camera));
+    }
     let sample = capture(&mut app, vec![0.5, 1.], modes);
     assert_eq!(sample.views.len(), 48);
+    crate::scene::procedural_indoor::motion::capture_tests::save_color_gallery(
+        &sample,
+        16,
+        &[0, 1, 2],
+        "ZV_HALL_PNG",
+    );
+    assert_shared_occupant::<16>(&scene, &sample, 224 * 176);
+}
+
+#[test]
+#[ignore = "three native views, no manual poses, three synchronized exposures"]
+fn off_axis_lobby_visitor_has_calibrated_peer_support() {
+    use crate::scene::procedural_indoor::{
+        cameras::CameraSettings, motion::capture_tests::save_color_gallery,
+    };
+    let _session = SAMPLER.lock().unwrap();
+    let modes = vec![
+        RenderMode::Color,
+        RenderMode::Semantic,
+        RenderMode::Position,
+        RenderMode::CoVisibility,
+    ];
+    let (mut app, scene) = load(BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_layout: IndoorLayout::ElevatorLanding,
+        indoor_seed: Some(472290),
+        indoor_density: 0.2,
+        indoor_human_density: 0.7,
+        indoor_camera: Some(serde_json::to_string(&CameraSettings::default()).unwrap()),
+        indoor_appearance: Some(r#"{"sensor":{"probability":0}}"#.into()),
+        indoor_quality: IndoorQuality::Portable,
+        num_cameras: 3,
+        width: 320.,
+        height: 320.,
+        ssaa_factor: 1,
+        playback_steps: 3,
+        playback_mode: PlaybackMode::Still,
+        rotation_augmentation: false,
+        headless: true,
+        initialize_scene: false,
+        editor: false,
+        gizmos: false,
+        keybinds: false,
+        image_copiers: true,
+        render_modes: modes.clone(),
+        ..default()
+    });
+    assert_eq!(scene.humans.iter().filter(|h| !h.neighbor).count(), 1);
+    assert!(scene.accepts_camera_geometry() && scene.accepts_camera_visibility());
+    assert!(scene.cameras.iter().all(|c| scene.camera_curve_clear(c)));
+    assert!(scene
+        .camera_diagnostics
+        .person_framing_camera
+        .is_some_and(|i| i > 0));
+    let sample = capture(&mut app, vec![0.5, 1.], modes);
+    assert_eq!(sample.views.len(), 9);
+    save_color_gallery(&sample, 3, &[0, 1, 2], "ZV_PEER_PNG");
+    assert_shared_occupant::<3>(&scene, &sample, 320 * 320);
+}
+
+fn assert_shared_occupant<const N: usize>(
+    scene: &IndoorManifest,
+    sample: &crate::sample::Sample,
+    pixels: usize,
+) {
     let person = SemanticLabel::Person.color().to_linear().to_f32_array();
     let [lo, hi] = sample.aabb.map(Vec3::from_array);
     let role = scene.camera_diagnostics.person_framing_camera.unwrap();
-    for views in sample.views.as_chunks::<16>().0 {
-        let mut shared = [0usize; 16];
-        let mut verified = [0usize; 16];
+    for views in sample.views.as_chunks::<N>().0 {
+        let mut shared = [0usize; N];
+        let mut verified = [0usize; N];
         let peers = views.each_ref().map(|v| {
             let labels: &[[f32; 4]] = bytemuck::cast_slice(&v.semantic);
             let positions: &[[f32; 4]] = bytemuck::cast_slice(&v.position);
@@ -397,7 +473,7 @@ fn hallway_occupant_has_another_view_at_each_exposure() {
         for (i, view) in views.iter().enumerate() {
             let (_, _, labels, positions) = peers[i];
             let visibility: &[[f32; 4]] = bytemuck::cast_slice(&view.co_visibility);
-            assert_eq!(labels.len(), 224 * 176);
+            assert_eq!(labels.len(), pixels);
             assert_eq!(visibility.len(), labels.len());
             assert_eq!(positions.len(), labels.len());
             assert_eq!(view.color.len(), std::mem::size_of_val(labels));
@@ -435,7 +511,7 @@ fn hallway_occupant_has_another_view_at_each_exposure() {
             }
         }
         eprintln!(
-            "hallway time={} role={role} shared={shared:?} class_and_surface={verified:?}",
+            "room time={} role={role} shared={shared:?} class_and_surface={verified:?}",
             views[0].time
         );
         assert!(verified[role] > 0 && verified.iter().filter(|&&n| n > 0).count() >= 2);

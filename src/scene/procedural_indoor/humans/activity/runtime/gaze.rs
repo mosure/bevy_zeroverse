@@ -13,15 +13,17 @@ struct Site {
     point: Vec3,
     uv: Vec2,
 }
-/// Rest-space midpoint and near-work point. Both wrists must remain
-/// stationary for this target to stay valid throughout a take.
+/// Actor-local work point. A fitted screen can hold attention while the
+/// wrists move. A hand target is reliable only with stationary wrists.
 struct WorkPoint {
+    kind: facial::WorkFocus,
     midpoint: Vec3,
     point: Vec3,
 }
 
 pub(super) struct Gaze {
     work: Option<WorkPoint>,
+    work_focus: bool,
     seconds: f32,
     ongoing: bool,
     lead_seconds: f32,
@@ -94,7 +96,11 @@ impl Gaze {
         };
         let mut at = rng.random_range(0.13..0.46) - lead;
         let pace = rng.random_range(0.77..1.31) * if clock.speaking { 0.84 } else { 1. };
-        let span = if rest.length() < 1.1 { 0.055 } else { 0.14 };
+        let span = if rig.work_focus.is_some() {
+            0.055
+        } else {
+            0.14
+        };
         while at < seconds {
             let angles = if rng.random_bool(0.24) {
                 Vec2::ZERO
@@ -108,15 +114,23 @@ impl Gaze {
             });
             at += pace * rng.random_range(0.52..1.65);
         }
-        // The fitted binocular target includes the actor's sampled interest
-        // in their hands. Keep it in the work area as the head turns.
-        let work =
-            (fixed_wrists && take.is_none() && ongoing && rest.length() < 1.1).then(|| WorkPoint {
+        let work = rig
+            .work_focus
+            .filter(|kind| {
+                ongoing
+                    && match kind {
+                        facial::WorkFocus::Hands => fixed_wrists && take.is_none(),
+                        facial::WorkFocus::Display => take.is_some(),
+                    }
+            })
+            .map(|kind| WorkPoint {
+                kind,
                 midpoint: center,
                 point: center + rig.head * rest,
             });
         Some(Self {
             work,
+            work_focus: rig.work_focus.is_some(),
             seconds,
             ongoing,
             lead_seconds: if ongoing {
@@ -177,7 +191,7 @@ impl Gaze {
         let ahead = clip.head_at(station.map_or(future, |a| a.phase(future) / TAU));
         let lead = angles(frame.head.inverse() * (ahead * Vec3::NEG_Z));
         let distance = self.rest.length();
-        let near = distance < 1.1;
+        let near = self.work_focus;
         shift += lead * if near { 0.24 } else { 0.70 };
         let offset = shift.clamp_length_max(if near { 0.074 } else { 0.18 }) * weight;
         let (aim, distance) = if let Some(work) = &self.work {
@@ -186,10 +200,17 @@ impl Gaze {
             // Limit counter-rotation on large glances. Preserve the separate
             // saccade offsets and both eyes' convergence at the new distance.
             let rest = self.rest_angles;
-            (
-                rest + (angles(target) - rest).clamp_length_max(0.22),
-                target.length().clamp(0.30, 1.2),
-            )
+            let delta = angles(target) - rest;
+            let range = target.length().clamp(0.30, (distance + 0.1).max(1.2));
+            match work.kind {
+                facial::WorkFocus::Hands => (rest + delta.clamp_length_max(0.22), range),
+                facial::WorkFocus::Display => {
+                    // Follow the original panel through a small nod. Release
+                    // fixation smoothly for a deliberate look down or away.
+                    let gain = 0.9 * (1. - eyes::smoothstep(0.095, 0.29, delta.length()));
+                    (rest + delta * gain, distance + (range - distance) * gain)
+                }
+            }
         } else {
             if offset.length_squared() < 1e-12 {
                 return self.rest;

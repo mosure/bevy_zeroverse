@@ -110,8 +110,22 @@ impl Book {
         let half = self.size * 0.5;
         let w = half.x;
         let d = half.z;
-        let shoulder = w * 0.30;
-        let crown = w * 0.23;
+        // Keep the tooling consistent for copies, even on opposite aisles.
+        // Mix low bits into the upper bytes for sequential edition IDs.
+        let (shoulder, crown) = if version >= jacket::BINDING_VERSION {
+            let bytes = self
+                .edition
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .to_le_bytes();
+            let roll = f32::from(bytes[7]) / 255.;
+            let square = f32::from(bytes[5]) / 255.;
+            (
+                w * (0.09 + 0.38 * roll),
+                w * (0.036 + roll * 0.21 + square * 0.13),
+            )
+        } else {
+            (w * 0.30, w * 0.23)
+        };
         let track = [
             (-w, -d),
             (-w, d - crown),
@@ -142,7 +156,12 @@ impl Book {
         let wrap = a.parts.entry((substrate, label)).or_default();
         wrap.reserve_first_quads(5);
         let [left, right] = jacket::SPINE;
-        let shoulder_u = (right - left) * 0.13;
+        let shoulder_u = if print.is_some() && version >= jacket::BINDING_VERSION {
+            let arc = Vec2::new(shoulder, crown).length();
+            (right - left) * arc / (2. * (w - shoulder + arc))
+        } else {
+            (right - left) * 0.13
+        };
         let us = [0., left, left + shoulder_u, right - shoulder_u, right, 1.];
         for i in 0..track.len() - 1 {
             let points = [bottom[i], bottom[i + 1], top[i + 1], top[i]];

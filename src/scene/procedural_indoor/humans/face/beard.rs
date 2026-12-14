@@ -14,6 +14,7 @@ pub(in crate::scene::procedural_indoor::humans) struct BeardRegion {
     half_width: f32,
     chin: f32,
     cut: Option<FacialGroom>,
+    wrap_cheeks: bool,
 }
 impl BeardRegion {
     pub fn new(
@@ -22,6 +23,7 @@ impl BeardRegion {
         topology: &super::projection::Topology,
         eyes: [Vec3; 2],
         cut: Option<FacialGroom>,
+        wrap_cheeks: bool,
     ) -> Self {
         let eye = (eyes[0] + eyes[1]) * 0.5;
         let scale = (eyes[0].distance(eyes[1]) / 0.064).clamp(0.65, 1.55);
@@ -51,6 +53,7 @@ impl BeardRegion {
             half_width,
             chin: (chin - eye.y) / scale,
             cut,
+            wrap_cheeks,
         }
     }
     #[cfg(test)]
@@ -63,6 +66,7 @@ impl BeardRegion {
             half_width: 0.025,
             chin: -0.12,
             cut: None,
+            wrap_cheeks: false,
         }
     }
     // Centre the chart on this mouth. Map its corners, lower edge and the chin
@@ -77,7 +81,30 @@ impl BeardRegion {
         } else if y < 0. {
             y *= 0.012 / mouth_height;
         }
-        Vec2::new(x, y)
+        if !self.wrap_cheeks {
+            return Vec2::new(x, y);
+        }
+        // Face x flattens out and then reverses near the ear. A planar chart
+        // leaves the side of a beard dark all the way up to the depth cut.
+        // Keep the fitted lip corners, then unwrap the cheek towards the
+        // sideburn. The last texels must reach bare skin on any jaw width.
+        let side = (x.abs() - 0.025).max(0.);
+        let along = x.abs().min(0.025) + side * (self.half_width / 0.025);
+        let behind = (p.z - self.eye.z) / self.scale - 0.016;
+        let edge = (0.073 + behind).clamp(0., 0.076);
+        let cheek = ((x.abs() - 0.023) / 0.012).clamp(0., 1.);
+        let spread = (edge - along).max(0.) * cheek * cheek * (3. - 2. * cheek);
+        let lateral = along + spread;
+        // On the underside of the chin a vertical projection folds back
+        // onto the patch under the lower lip. Continue down the chart as
+        // the surface recedes and meet bare skin before the neck cut.
+        let chin = ((-y - 0.018) / 0.019).clamp(0., 1.);
+        if chin > 0. && lateral < 0.055 {
+            let bottom = -0.063 + 0.042 * (lateral / 0.067).powi(2);
+            let turn = (y - (bottom - 0.002 - behind)).max(0.);
+            y -= turn * chin * chin * (3. - 2. * chin) * ((0.055 - lateral) / 0.013).min(1.);
+        }
+        Vec2::new(lateral.copysign(x), y)
     }
     pub(super) fn field(&self, point: Vec3) -> f32 {
         let Some(cut) = self.cut else {

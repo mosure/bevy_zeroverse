@@ -1,9 +1,10 @@
 //! One opaque, prefiltered colour atlas serves the existing skin and brow
 //! draws. Pigment is bound to the actor's fitted head, independently of view.
 use super::super::{mip_image, ImageAddressMode, ImageSampler, MapType};
+use crate::scene::procedural_indoor::humans::complexion::{lines::Lines, FACE_CHART_SIZE as SIZE};
 use crate::scene::procedural_indoor::{
     humans::{
-        complexion::{brow_uv, face_uv, paired_brow_uv, FacePigment},
+        complexion::{brow_uv, face_uv, paired_brow_uv, FacePigment, NAIL_ROOT, NAIL_SPAN, ROOT_V},
         HumanSurface, IndoorHuman,
     },
     layout::{stream, IndoorManifest},
@@ -13,6 +14,7 @@ use bevy::prelude::*;
 use rand::Rng;
 use std::collections::BTreeMap;
 
+mod freckles;
 mod occlusion;
 mod surface;
 
@@ -20,8 +22,6 @@ pub(crate) struct SkinMaps {
     pub color: Handle<Image>,
     pub occlusion: Option<Handle<Image>>,
 }
-
-const SIZE: usize = 128;
 
 fn lobe(x: f32, y: f32) -> f32 {
     (1. - x * x - y * y).max(0.).powi(2)
@@ -61,6 +61,75 @@ fn mark(center: Vec2, radius: Vec2, mut paint: impl FnMut(usize, f32)) {
     }
 }
 
+/// Sparse, directional roots under the last millimetres of the opaque
+/// groom. Each column spans about two millimetres on the fitted forehead.
+/// Preserve the neutral outer texels used by unrelated surfaces.
+fn paint_roots(pixels: &mut [[u8; 4]], person: &IndoorHuman, skin: Vec3) {
+    let tint = person.material_color(HumanSurface::Hair).to_srgba();
+    let legacy = (Vec3::new(tint.red, tint.green, tint.blue) * 0.78).min(skin * 1.18);
+    // Fine, light fibres have to meet a silver or blond groom even on
+    // darker skin. Estimate their area coverage in linear light, keeping
+    // the natural shadow at the base independent of the skin pigment.
+    let roots = person.portrait().map(|_| {
+        let c = LinearRgba::from(tint);
+        let mut r = stream(person.seed, u64::from_le_bytes(*b"RootDye1"));
+        Vec3::new(c.red, c.green, c.blue) * r.random_range(0.53..0.73_f32)
+    });
+    let linear = super::super::mipmaps::srgb8_table();
+    let mut transfer = super::super::mip_transfer::ColorTransfer::new();
+    let mut r = stream(person.seed, u64::from_le_bytes(*b"EdgeGrow"));
+    let density = r.random_range(0.42..0.78);
+    let drift = r.random_range(-0.65..0.65);
+    let reach = r.random_range(3.0..5.8);
+    let length: [f32; SIZE] = std::array::from_fn(|_| r.random_range(0.50..1.30));
+    for y in 1..13 {
+        let t = y as f32 + 0.5 - SIZE as f32 * ROOT_V;
+        for x in 8..SIZE - 8 {
+            let u = x as f32 / SIZE as f32 - 0.5;
+            let part = (drift + 0.9 * u) * t;
+            let i = (x as f32 - part).clamp(1., (SIZE - 2) as f32) as usize;
+            let fine = length[i];
+            let width = reach * (fine * 0.75 + length[i - 1] * 0.25);
+            let amount = (1. - t.abs() / if t < 0. { 3. } else { width }).clamp(0., 1.);
+            let edge = ((0.42 - u.abs()) * 13.).clamp(0., 1.);
+            let weight = edge * amount * amount * (3. - 2. * amount) * (density * fine).min(0.84);
+            if weight > 0. {
+                let i = y * SIZE + x;
+                let [r, g, b, _] = pixels[i];
+                pixels[i] = if let Some(roots) = roots {
+                    let base = Vec3::from_array([r, g, b].map(|c| linear[c as usize]));
+                    // At the scalp the fine fringe overlaps the undercoat.
+                    // Away from the cut, only the isolated ends remain.
+                    let fill = weight + 0.84 * amount * weight * (1. - weight);
+                    let [r, g, b] = base
+                        .lerp(roots, fill)
+                        .to_array()
+                        .map(|v| transfer.encode(v));
+                    [r, g, b, 255]
+                } else {
+                    let base = Vec3::new(r as f32, g as f32, b as f32) / 255.;
+                    rgb(base.lerp(legacy, weight))
+                };
+            }
+        }
+    }
+}
+
+/// Thin the inner roots over the first few millimetres of the fitted brow.
+/// A fibre can extend outside the undercoat. Keep that detail just inside
+/// the strip instead of truncating a dark stroke at the edge of the mesh.
+fn brow_taper(u: f32, v: f32, density: f32) -> f32 {
+    // Both texels sampled at the boundary of the strip should be bare skin.
+    let edge = 1. / (0.92 * SIZE as f32);
+    let root = 0.16 - 0.075 * density;
+    let t = ((u - edge) / root)
+        .min((1. - u - edge) / 0.09)
+        .min(v / 0.15)
+        .min((1. - v) / 0.18)
+        .clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     let srgb = |surface| {
         let c = person.material_color(surface).to_srgba();
@@ -85,34 +154,48 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     if let Some(finish) = pigment.finish {
         surface::pigment(&mut pixels, person.seed, finish);
     }
-    let mut rng = stream(person.seed, u64::from_le_bytes(*b"Freckles"));
-    for _ in 0..(pigment.freckles * 155.).round() as u32 {
-        let side = if rng.random() { -1. } else { 1. };
-        let angle = (rng.random::<f32>() + rng.random::<f32>()) * 0.52 * side;
-        let y = -0.021 - 0.012 * angle.abs() + (rng.random::<f32>() - rng.random::<f32>()) * 0.018;
-        let center = face_uv(angle, y) * SIZE as f32;
-        let width = rng.random_range(0.48..1.20);
-        let radius = Vec2::new(width, width * rng.random_range(0.70..1.28));
-        let strength = rng.random_range(0.13..0.37);
-        mark(center, radius, |i, w| {
-            let p = pixels[i];
-            let old = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 255.;
-            pixels[i] = rgb(old * (Vec3::ONE - Vec3::new(0.74, 0.91, 1.) * (strength * w)));
-        });
+    // Reuse this quarter-chart scratch buffer for brow coverage below.
+    let mut coverage = vec![0.0_f32; SIZE * (SIZE / 4)];
+    if person.portrait().is_some() {
+        freckles::paint(&mut pixels, &mut coverage, person.seed, pigment);
+    } else {
+        let mut rng = stream(person.seed, u64::from_le_bytes(*b"Freckles"));
+        for _ in 0..(pigment.freckles * 155.).round() as u32 {
+            let side = if rng.random() { -1. } else { 1. };
+            let angle = (rng.random::<f32>() + rng.random::<f32>()) * 0.52 * side;
+            let y =
+                -0.021 - 0.012 * angle.abs() + (rng.random::<f32>() - rng.random::<f32>()) * 0.018;
+            let center = face_uv(angle, y) * SIZE as f32;
+            let width = rng.random_range(0.48..1.20);
+            let radius = Vec2::new(width, width * rng.random_range(0.70..1.28));
+            let strength = rng.random_range(0.13..0.37);
+            mark(center, radius, |i, w| {
+                let p = pixels[i];
+                let old = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 255.;
+                pixels[i] = rgb(old * (Vec3::ONE - Vec3::new(0.74, 0.91, 1.) * (strength * w)));
+            });
+        }
+    }
+
+    if let Some(lines) = Lines::for_wearer(person) {
+        lines.tint(&mut pixels);
+    }
+    if person.has_forehead_roots() {
+        paint_roots(&mut pixels, person, skin);
     }
 
     // Inner hairs grow upwards. Along the outer brow they flatten and sweep
     // toward the temple. Independent roots break up the silhouette of the
     // existing fitted strip without transparent cards.
     let paired = pigment.finish.is_some();
+    let fitted = person.portrait().is_some();
     let brow_at = |side, x, y| {
         if paired {
-            paired_brow_uv(side, x, y)
+            paired_brow_uv(side, x, y, fitted)
         } else {
             brow_uv(x, y)
         }
     };
-    let mut coverage = vec![0.0_f32; SIZE * (SIZE / 4)];
     let row_start = SIZE * (SIZE * 3 / 4);
     for side in 0..if paired { 2 } else { 1 } {
         let salt = if side == 0 {
@@ -148,17 +231,20 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     }
     let a = Color::srgb(skin.x, skin.y, skin.z).to_linear();
     let b = Color::srgb(brow.x, brow.y, brow.z).to_linear();
-    let ramp: [[u8; 4]; 256] = std::array::from_fn(|i| {
+    let mut ramp: [[u8; 4]; 256] = std::array::from_fn(|i| {
         let t = i as f32 / 255.;
         let c = Srgba::from(a.mix(&b, t));
         rgb(Vec3::new(c.red, c.green, c.blue))
     });
+    if paired && fitted {
+        ramp[0] = neutral;
+    }
     for (i, hair) in coverage.into_iter().enumerate() {
         let u = (((i % SIZE) as f32 + 0.5) / SIZE as f32 - 0.04) / 0.92;
         let y = ((i / SIZE + 3 * SIZE / 4) as f32 + 0.5) / SIZE as f32;
         let v = if paired {
-            let side = usize::from(y > 0.883);
-            (y - paired_brow_uv(side, 0., 0.).y) / 0.079
+            let side = usize::from(y > if fitted { 0.864 } else { 0.883 });
+            (y - paired_brow_uv(side, 0., 0., fitted).y) / 0.079
         } else {
             (y - 0.80) / 0.17
         };
@@ -174,7 +260,11 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
             0.27 + 0.51 * pigment.brow_density
         };
         let base = outline * undercoat;
-        pixels[row_start + i] = ramp[((base + (1. - base) * hair) * 255.).round() as usize];
+        let mut coverage = base + (1. - base) * hair;
+        if paired && fitted {
+            coverage *= brow_taper(u, v, pigment.brow_density);
+        }
+        pixels[row_start + i] = ramp[(coverage * 255.).round() as usize];
     }
 
     let mut image = mip_image(
@@ -189,6 +279,9 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     if pigment.lid_margins.is_some() {
         image.texture_descriptor.label = Some("Indoor facial pigment with lid margins");
         paint_lid_ramp(&mut image, skin, brow);
+    }
+    if fitted && paired {
+        paint_nails(&mut image, person, skin);
     }
     // Body UVs address the far-right border. Keep that border neutral under
     // minification, including the last texel of the mip chain.
@@ -218,6 +311,52 @@ fn paint_lid_ramp(image: &mut Image, skin: Vec3, brow: Vec3) {
             let c = Srgba::from(base.mix(&root, t));
             let i = offset + ((size - 1) * size + x) * 4;
             data[i..i + 4].copy_from_slice(&rgb(Vec3::new(c.red, c.green, c.blue)));
+        }
+        offset += size * size * 4;
+        size /= 2;
+    }
+}
+
+/// The lower edge is shared with the eyelid ramp. Use its empty right half
+/// for the colour under the nail and the paler free edge. Write filtered
+/// colours at each mip so a distant hand fades to skin instead of glittering.
+fn paint_nails(image: &mut Image, person: &IndoorHuman, skin: Vec3) {
+    let mut r = stream(person.seed, u64::from_le_bytes(*b"NailBeds"));
+    let bed = skin.lerp(Vec3::new(0.83, 0.56, 0.55), r.random_range(0.24..0.52));
+    let edge = bed.lerp(Vec3::new(0.96, 0.90, 0.82), r.random_range(0.30..0.62));
+    let length = r.random_range(0.05..0.18);
+    let enamel = if r.random_bool(0.13) {
+        // A single manicure across the hands. Some sheer, some opaque.
+        let swatch = match r.random_range(0..8) {
+            0..=2 => Vec3::new(0.58, 0.10, 0.16),
+            3..=5 => Vec3::new(0.83, 0.58, 0.55),
+            6 => Vec3::new(0.14, 0.22, 0.27),
+            _ => Vec3::new(0.38, 0.13, 0.25),
+        };
+        Some((swatch, r.random_range(0.49..0.96)))
+    } else {
+        None
+    };
+    let data = image.data.as_mut().unwrap();
+    let mut offset = 0;
+    let mut size = SIZE;
+    while size >= 8 {
+        let fade = ((size as f32 - 8.) / 24.).clamp(0., 1.);
+        let half = 0.5 / (size as f32 * NAIL_SPAN);
+        for x in 0..size {
+            let u = (x as f32 + 0.5) / size as f32;
+            if !(0.42..0.91).contains(&u) {
+                continue;
+            }
+            let t = (u - NAIL_ROOT) / NAIL_SPAN;
+            let smooth = |a: f32| ((t - a + half) / (2. * half)).clamp(0., 1.);
+            let mut tone = bed.lerp(edge, smooth(1. - length));
+            if let Some((v, opacity)) = enamel {
+                tone = tone.lerp(v, opacity);
+            }
+            let coverage = smooth(0.025) * (1. - smooth(1.07)) * fade;
+            let i = offset + ((size - 1) * size + x) * 4;
+            data[i..i + 4].copy_from_slice(&rgb(skin.lerp(tone, coverage)));
         }
         offset += size * size * 4;
         size /= 2;
@@ -282,6 +421,119 @@ pub(in crate::scene::procedural_indoor::materials) fn install(
 mod tests {
     use super::*;
     use crate::scene::procedural_indoor::layout::IndoorLayout;
+
+    #[test]
+    fn bright_and_dark_forehead_roots_meet_the_same_wearers_fibres() {
+        use crate::scene::procedural_indoor::materials::mipmaps::srgb8_table;
+        let luma = Vec3::new(0.2126, 0.7152, 0.0722);
+        let linear = srgb8_table();
+        let value = |[r, g, b, _]: [u8; 4]| {
+            Vec3::from_array([r, g, b].map(|i| linear[i as usize])).dot(luma)
+        };
+        let mut counts = [0usize; 2];
+        let mut contrast = [[0.; 2]; 2];
+        for seed in 543..555 {
+            let scene =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Coworking, 0.52, 0, 1.)
+                    .unwrap();
+            for mut h in scene
+                .humans
+                .into_iter()
+                .filter(IndoorHuman::has_forehead_roots)
+            {
+                let c = h.material_color(HumanSurface::Skin).to_srgba();
+                let skin = Vec3::new(c.red, c.green, c.blue) * 0.985;
+                let neutral = rgb(skin);
+                let base = value(neutral);
+                let f = h.material_color(HumanSurface::Hair).to_linear();
+                let fibre = Vec3::new(f.red, f.green, f.blue).dot(luma) * 0.68;
+                if (fibre - base).abs() < 0.035 {
+                    continue;
+                }
+                let group = usize::from(fibre > base);
+                counts[group] += 1;
+                let mut pixels = vec![neutral; SIZE * SIZE];
+                for version in [1, 0] {
+                    if version == 0 {
+                        h.appearance.as_mut().unwrap().face.portrait = None;
+                    }
+                    pixels.fill(neutral);
+                    paint_roots(&mut pixels, &h, skin);
+                    assert!(pixels[13 * SIZE..].iter().all(|c| *c == neutral));
+                    assert!(pixels
+                        .as_chunks::<SIZE>()
+                        .0
+                        .iter()
+                        .all(|row| row[0] == neutral && row[SIZE - 1] == neutral));
+                    let y = (SIZE as f32 * ROOT_V) as usize;
+                    let centre = &pixels[y * SIZE + SIZE / 4..y * SIZE + SIZE * 3 / 4];
+                    let edge = centre.iter().map(|&c| value(c)).sum::<f32>() / centre.len() as f32;
+                    contrast[group][version] += (edge - fibre).abs() / (base - fibre).abs();
+                }
+            }
+        }
+        for (group, [old, new]) in contrast.into_iter().enumerate() {
+            let n = counts[group];
+            println!(
+                "HAIR_CONTACT light={} n={} remaining contrast {:.4} -> {:.4}",
+                group == 1,
+                n,
+                old / n as f32,
+                new / n as f32
+            );
+            assert!(n >= 4);
+            assert!(new < n as f32 * 0.74);
+        }
+    }
+
+    #[test]
+    fn fingertip_colour_stays_in_its_own_strip_and_fades_to_skin() {
+        let scene = IndoorManifest::generate_with_humans(543, IndoorLayout::Coworking, 0.52, 0, 1.)
+            .unwrap();
+        let mut person = scene.humans[0].clone();
+        let pigment = person.face_pigment().unwrap();
+        let mut beds = std::collections::BTreeSet::new();
+        let mut natural = 0;
+        let skin = Vec3::new(0.53, 0.38, 0.28);
+        let mut plain = chart(&person, pigment);
+        plain.data.as_mut().unwrap().fill(91);
+        for seed in 0..128 {
+            person.seed = seed;
+            let mut image = plain.clone();
+            paint_nails(&mut image, &person, skin);
+            let bytes = image.data.as_deref().unwrap();
+            let at = |t: f32| {
+                let i =
+                    4 * (SIZE * (SIZE - 1) + ((NAIL_ROOT + t * NAIL_SPAN) * SIZE as f32) as usize);
+                &bytes[i..i + 3]
+            };
+            beds.insert(at(0.5).to_vec());
+            natural += usize::from(at(0.98)[1] > at(0.5)[1] + 10);
+            if seed == 0 {
+                let mut size = SIZE;
+                let mut offset = 0;
+                while size > 0 {
+                    for i in 0..size * size {
+                        let u = ((i % size) as f32 + 0.5) / size as f32;
+                        let idx = offset + i * 4;
+                        let c = &bytes[idx..idx + 4];
+                        if size >= 8 && i / size == size - 1 && (0.42..0.91).contains(&u) {
+                            assert_eq!(c[3], 255);
+                            if size == 8 {
+                                assert_eq!(c, rgb(skin));
+                            }
+                        } else {
+                            assert_eq!(c, [91; 4]);
+                        }
+                    }
+                    offset += 4 * size * size;
+                    size /= 2;
+                }
+            }
+        }
+        assert!(beds.len() > 24);
+        assert!((80..125).contains(&natural));
+    }
 
     #[test]
     fn lid_pigment_stays_in_its_filtered_color_strip() {
@@ -399,6 +651,43 @@ mod tests {
     }
 
     #[test]
+    fn actual_brow_strips_fade_to_skin_at_the_inner_corner_and_keep_the_core() {
+        let room = IndoorManifest::generate_with_humans(543, IndoorLayout::Coworking, 0.52, 0, 1.)
+            .unwrap();
+        let mut tested = 0;
+        for person in &room.humans {
+            let pigment = person.face_pigment().unwrap();
+            let image = chart(person, pigment);
+            let rgba = image.data.as_ref().unwrap();
+            let skin = &rgba[4 * (SIZE - 1)..4 * SIZE];
+            let difference = |side, u: f32, v: f32| {
+                let uv = paired_brow_uv(side, u, v, true);
+                let p = (uv * SIZE as f32).as_uvec2();
+                let i = 4 * (p.y as usize * SIZE + p.x as usize);
+                (0..3)
+                    .map(|j| u32::from(skin[j].abs_diff(rgba[i + j])))
+                    .sum::<u32>()
+            };
+            for side in [0, 1] {
+                let mut inner = 0;
+                let mut centre = 0;
+                for y in 2..=8 {
+                    let v = y as f32 / 10.;
+                    inner += difference(side, 0.016, v);
+                    centre += difference(side, 0.35, v);
+                    assert_eq!(difference(side, 0., v), 0);
+                    assert_eq!(brow_taper(0.35, v, pigment.brow_density), 1.);
+                }
+                if centre > 48 {
+                    assert!(inner * 4 < centre, "inner {inner}, centre {centre}");
+                    tested += 1;
+                }
+            }
+        }
+        assert!(tested >= 4);
+    }
+
+    #[test]
     fn pigment_varies_over_the_face_and_brows_have_independent_fibres() {
         let room = IndoorManifest::generate_with_humans(543, IndoorLayout::Coworking, 0.52, 0, 1.)
             .unwrap();
@@ -436,8 +725,14 @@ mod tests {
         let mut differences = 0;
         for x in 8..90 {
             for y in 2..8 {
-                let pair =
-                    [0, 1].map(|side| at(paired_brow_uv(side, x as f32 / 100., y as f32 / 10.)));
+                let pair = [0, 1].map(|side| {
+                    at(paired_brow_uv(
+                        side,
+                        x as f32 / 100.,
+                        y as f32 / 10.,
+                        person.portrait().is_some(),
+                    ))
+                });
                 differences += usize::from(pair[0].abs_diff(pair[1]) > 3);
             }
         }

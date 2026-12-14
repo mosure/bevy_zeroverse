@@ -175,6 +175,31 @@ pub(in crate::scene::procedural_indoor) fn capture_from(
     }
 }
 
+/// Project the installed object in the same world frame as the capture.
+/// Intersect raw triangles so the check is independent of annotation acceleration.
+pub(in crate::scene::procedural_indoor) fn object_depth_errors(
+    scene: &IndoorManifest,
+    o: &super::super::layout::IndoorObject,
+    view: &crate::sample::View,
+    label: &crate::render::semantic::SemanticLabel,
+) -> Vec<f32> {
+    use super::super::objects;
+    let frame = o.transform();
+    let mesh = objects::build_manifest_object(scene, o);
+    let triangles: Vec<_> = mesh
+        .parts
+        .values()
+        .flat_map(|g| {
+            g.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| t.map(|k| frame.transform_point(Vec3::from(g.positions[k as usize]))))
+        })
+        .collect();
+    labeled_depth_errors(view, &triangles, label.color().to_linear().to_f32_array())
+}
+
 /// Compare the interior of one semantic class to independent world-space
 /// triangle hits at the exact exported pixel centers. Errors are in metres.
 pub(in crate::scene::procedural_indoor) fn labeled_depth_errors(

@@ -80,6 +80,7 @@ fn installed_packaging_matches_consumed_parts_and_replays_filtered_ink_per_lot()
         scene.objects.push(fixture);
     }
     assert!(retail_finishes.iter().any(|(s, _)| *s == Surface::Paper));
+    assert!(retail_finishes.contains(&(Surface::Paper, tickets::FINISH)));
     sel.finishes = retail_finishes;
     let retail = bake(&scene, None);
     assert_eq!(retail.0, sel.finishes);
@@ -89,6 +90,16 @@ fn installed_packaging_matches_consumed_parts_and_replays_filtered_ink_per_lot()
             .0
             .iter()
             .any(|&(surface, i)| surface == s && chilled_print(surface, i)));
+    }
+    // Archived two-sided merchandise still uses exactly the original
+    // package artwork when replayed from immediately before shelf tickets.
+    scene.generator_version = tickets::VERSION - 1;
+    sel.finishes.remove(&(Surface::Paper, tickets::FINISH));
+    let plain = bake(&scene, None);
+    assert_eq!(plain, bake(&scene, Some(&sel)));
+    assert_eq!(plain.0, sel.finishes);
+    for (k, v) in &plain.1 {
+        assert_eq!(retail.1.get(k), Some(v));
     }
     // An old manifest still installs exactly the original artwork for these
     // same objects, through either material preparation path.
@@ -112,16 +123,59 @@ fn installed_packaging_matches_consumed_parts_and_replays_filtered_ink_per_lot()
     let single = bake(&scene, Some(&sel));
     assert_eq!(single.0, sel.finishes);
     assert_eq!(single.1, BTreeMap::from([(key, full.1[&key])]));
+
+    // The non-selective Studio path and filtered capture path must agree
+    // on a single atlas and exactly the juice finishes used in these tanks.
+    use crate::scene::procedural_indoor::objects::public::dispenser;
+    scene.objects.clear();
+    sel.finishes.clear();
+    scene.generator_version = dispenser::VERSION;
+    for seed in 0..64 {
+        let o = audit::fixture(ObjectKind::DrinkDispenser, seed);
+        for (surface, label) in build_object(&o).parts.into_keys() {
+            if let Some(slot) = finish_slot(surface, &label).filter(|i| supports(surface, *i)) {
+                sel.finishes.insert((surface, slot));
+            }
+        }
+        scene.objects.push(o);
+    }
+    let signs = bake(&scene, None);
+    assert_eq!(signs.0, sel.finishes);
+    assert_eq!(signs.1.len(), 1);
+    assert!(signs.1.contains_key(&(Surface::Plastic, drinks::FINISH)));
+    assert_eq!(
+        sel.finishes
+            .iter()
+            .filter(|(s, _)| *s == Surface::Drink)
+            .count(),
+        5
+    );
+    assert_eq!(signs, bake(&scene, Some(&sel)));
+    let mut print = stream(930, u64::from_le_bytes(*b"MenuCard"));
+    let first = drinks::pixels(&mut print);
+    assert_ne!(first, drinks::pixels(&mut print));
+    scene.generator_version -= 1;
+    assert!(bake(&scene, None).0.is_empty());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 #[ignore = "paired CPU preparation of furnished grocery rooms including material and GI requests"]
 fn measure_furnished_grocery_preparation() {
-    use crate::scene::procedural_indoor::{
-        objects::public::refrigerated_case,
-        preparation::{PreparedIndoor, StagedAssets},
-    };
+    use crate::scene::procedural_indoor::objects::public::refrigerated_case;
+    furnished_grocery_pair(359, |o| refrigerated_case(o).is_some());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "paired CPU preparation of matched stores before and after price cards"]
+fn measure_furnished_price_cards() {
+    furnished_grocery_pair(tickets::VERSION - 1, |o| tickets::used(o, tickets::VERSION));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn furnished_grocery_pair(version: u32, include: impl Fn(&IndoorObject) -> bool) {
+    use crate::scene::procedural_indoor::preparation::{PreparedIndoor, StagedAssets};
     use std::time::Instant;
     crate::headless::setup_globals(None);
     let rooms: Vec<_> = (56100..56164)
@@ -129,11 +183,7 @@ fn measure_furnished_grocery_preparation() {
             let scene =
                 IndoorManifest::generate_with_humans(seed, IndoorLayout::GroceryStore, 0.65, 0, 0.)
                     .unwrap();
-            scene
-                .objects
-                .iter()
-                .any(|o| refrigerated_case(o).is_some())
-                .then_some(scene)
+            scene.objects.iter().any(&include).then_some(scene)
         })
         .take(8)
         .collect();
@@ -146,7 +196,7 @@ fn measure_furnished_grocery_preparation() {
             counts[i] = 0;
             for template in &rooms {
                 let mut room = template.clone();
-                room.generator_version = 359 + i as u32;
+                room.generator_version = version + i as u32;
                 let owners = (
                     Assets::<Image>::default(),
                     Assets::<StandardMaterial>::default(),
@@ -163,12 +213,23 @@ fn measure_furnished_grocery_preparation() {
                     true,
                 ))
                 .unwrap();
+                if version == tickets::VERSION - 1 {
+                    assert_eq!(
+                        staged
+                            .material_set
+                            .variants
+                            .contains_key(&(Surface::Paper, tickets::FINISH)),
+                        i == 1
+                    );
+                }
                 counts[i] += staged
                     .material_set
                     .variants
                     .keys()
                     .filter(|&&(s, k)| {
-                        (FIRST..FIRST + LOTS).contains(&k) && supports(s, k) || chilled_print(s, k)
+                        (FIRST..FIRST + LOTS).contains(&k) && supports(s, k)
+                            || chilled_print(s, k)
+                            || k == tickets::FINISH
                     })
                     .count();
                 std::hint::black_box(staged);
@@ -182,7 +243,7 @@ fn measure_furnished_grocery_preparation() {
         samples[i].sort_by(f64::total_cmp);
         eprintln!(
             "furnished_prep version={} rooms={} package_maps={} wall_ms={:?}",
-            359 + i,
+            version + i as u32,
             rooms.len(),
             counts[i],
             samples[i]

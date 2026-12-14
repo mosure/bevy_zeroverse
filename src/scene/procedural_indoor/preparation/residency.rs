@@ -550,8 +550,7 @@ impl PreparedIndoor {
             .entries
             .values()
             .map(|(_, mesh)| {
-                mesh.get_vertex_buffer_size() as u64
-                    + mesh.indices().map_or(0, |indices| indices.len() as u64 * 4)
+                mesh.get_vertex_buffer_size() as u64 + super::indices::upload_bytes(mesh)
             })
             .sum();
         #[cfg(not(target_arch = "wasm32"))]

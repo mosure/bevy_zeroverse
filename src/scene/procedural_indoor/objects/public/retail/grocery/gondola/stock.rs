@@ -20,25 +20,41 @@ pub(super) struct Placement {
 impl Gondola {
     pub(super) fn place(&self, mut put: impl FnMut(Placement)) {
         let mut r = stream(self.seed, u64::from_le_bytes(*b"ShopFace"));
-        let rows = self.decks.len() * 2;
-        // Reserve one facing of each print lot somewhere on the entire
-        // fixture. With distinct rows no two reservations can conflict.
-        let mut anchors = vec![None; rows];
-        for (sku, row) in index::sample(&mut r, rows, self.products.len())
+        // A one-sided rack can have only three rows for four print lots.
+        // Reserve distinct half rows there. Islands keep the original draw
+        // per row and consume the exact same random numbers as before.
+        let mut anchors = vec![[None; 2]; self.row_count()];
+        let mid = self.facings / 2;
+        for (sku, zone) in index::sample(&mut r, self.decks.len() * 2, self.products.len())
             .iter()
             .enumerate()
         {
-            anchors[row] = Some((r.random_range(0..self.facings), sku));
+            let (row, slot, lanes) = if !self.front_only {
+                (zone, 0, 0..self.facings)
+            } else if zone % 2 == 0 {
+                (zone / 2, 0, 0..mid)
+            } else {
+                (zone / 2, 1, mid..self.facings)
+            };
+            anchors[row][slot] = Some((r.random_range(lanes), sku));
         }
-        for (row, anchor) in anchors.into_iter().enumerate() {
-            let deck = self.decks[row / 2];
-            let sign = if row % 2 == 0 { -1. } else { 1. };
+        for (row, [left, right]) in anchors.into_iter().enumerate() {
+            let (level, positive) = self.face(row);
+            let deck = self.decks[level];
+            let sign = if positive { 1. } else { -1. };
             let axis = if r.random_bool(0.5) { -1. } else { 1. };
             let row_fill = (self.stock + r.random_range(-0.13..0.12)).clamp(0.15, 0.99);
             let mut first = 0;
             while first < self.facings {
-                let end = (first + r.random_range(1..=5)).min(self.facings);
-                let run_anchor = anchor.filter(|(slot, _)| (first..end).contains(slot));
+                let mut end = (first + r.random_range(1..=5)).min(self.facings);
+                let first_lot = left.filter(|(slot, _)| (first..end).contains(slot));
+                if first_lot.is_some() {
+                    if let Some((next, _)) = right {
+                        end = end.min(next);
+                    }
+                }
+                let run_anchor =
+                    first_lot.or_else(|| right.filter(|(slot, _)| (first..end).contains(slot)));
                 let sku = run_anchor.map_or_else(|| r.random_range(0..4), |(_, sku)| sku);
                 let size = self.products[sku].1;
                 let fill = if r.random_bool(0.15) {
@@ -65,8 +81,8 @@ impl Gondola {
                     + self.pitch * first as f32
                     + footprint * 0.5
                     + spare.max(0.) * r.random_range(0.03..0.97);
-                let near = self.spine * 0.5 + depth * 0.5 + 0.005;
-                let far = self.spine * 0.5 + deck.projection - depth * 0.5 - 0.008;
+                let near = self.root_z + depth * 0.5 + 0.005;
+                let far = self.root_z + deck.projection - depth * 0.5 - 0.008;
                 let setback = if r.random_bool(0.24) {
                     r.random_range(0.20..0.76)
                 } else {

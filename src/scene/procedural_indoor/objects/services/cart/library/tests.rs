@@ -1,6 +1,6 @@
 use super::*;
 use crate::scene::procedural_indoor::{
-    layout::{IndoorLayout, IndoorManifest},
+    layout::{IndoorLayout, IndoorManifest, GENERATOR_VERSION},
     motion::IndoorMotionConfig,
     objects::{audit, part_label},
     validation,
@@ -46,12 +46,12 @@ fn return_shelves_support_every_volume_and_fit_the_cart_motion_envelope() {
             pitch = [pitch[0].min(shelf.pitch_deg), pitch[1].max(shelf.pitch_deg)];
             let mut count = 0;
             let mut last_binding = [None, None];
-            shelf.books(INTRODUCED, |book| {
+            shelf.books(GENERATOR_VERSION, |book| {
                 let front = book.tf.rotation * Vec3::Z;
                 let face = u8::from(front.z.signum() != shelf.first_side);
                 let rack = shelf.transform(face).compute_affine().inverse();
                 let mut mesh = Assembly::default();
-                book.build(&mut mesh, INTRODUCED);
+                book.build(&mut mesh, GENERATOR_VERSION);
                 let binding = mesh
                     .parts
                     .keys()
@@ -91,9 +91,6 @@ fn return_shelves_support_every_volume_and_fit_the_cart_motion_envelope() {
                 cart_fraction: 1.,
                 ..default()
             };
-            let moving = build_object_at_version(&o, Some(&policy), INTRODUCED);
-            assert_eq!(moving.joints.len(), 1);
-            assert_eq!(moving.joints[0].parts.len(), still.parts.len());
             let points = |a: &Assembly| {
                 let mut positions: Vec<_> = a
                     .parts
@@ -104,7 +101,14 @@ fn return_shelves_support_every_volume_and_fit_the_cart_motion_envelope() {
                 positions.sort_unstable();
                 positions
             };
-            assert_eq!(points(&still), points(&moving));
+            // Articulation must preserve the load for each generation of the binding.
+            let archived = build_object_at_version(&o, None, INTRODUCED);
+            for (version, parked) in [(INTRODUCED, &archived), (GENERATOR_VERSION, &still)] {
+                let moving = build_object_at_version(&o, Some(&policy), version);
+                assert_eq!(moving.joints.len(), 1);
+                assert_eq!(moving.joints[0].parts.len(), parked.parts.len());
+                assert_eq!(points(parked), points(&moving));
+            }
             let old = build_object_at_version(&o, None, INTRODUCED - 1);
             CartJob::Utility.write(&mut o);
             let control = build_object_at_version(&o, None, INTRODUCED);

@@ -358,6 +358,11 @@ dimensions, shade coverage and near-full-height classification. Architecture
 metrics and `architecture.jsonl` record polygon outlines, roof slopes, floor
 patches, pillars, arches and mezzanines; see the [architectural evaluation](architecture_v22.md).
 
+From generator 496, a solid partition beside a doorway uses continuous plaster
+from floor to ceiling. A sill and its rails interrupt this surface only where
+the wall has glazing. Regenerate RGB and geometric annotations together when
+upgrading. Older manifests retain the original split at the nominal sill.
+
 Single and paired swing doors record their installation in `program.swing_hanging`.
 The leaf closes against stops inside the frame. The stationary hinge pin and the
 moving leaf share the rotation axis used for motion, navigation and schematics.
@@ -797,9 +802,18 @@ The rooted-plant height distribution includes these trees. The separate
 
 Automatic SDR output gives high-contrast daylight scenes a highlight shoulder
 above exposed white. All cameras in the room share the response. Sample metadata
-records the sampled exponent in `exposure.auto_sdr_highlight_gamma`; one gives
-the ordinary tone curve. Explicit tone curves and linear HDR use their selected
-response. Exposure and light intensity retain their metric meanings.
+records the exponent in `exposure.auto_sdr_highlight_gamma`. A value of one
+leaves the ordinary tone curve intact.
+
+From generator 495, automatic SDR also uses a partial white balance sampled
+once per room. It meters electric light from the primary ceiling fixtures,
+diffuse daylight and the available direct sun. All views and instants share
+the result, so a moving person or a camera turn cannot change the correction.
+`exposure.auto_sdr_temperature_tint` gives the two Bevy color-grading offsets,
+in temperature and tint order. Zeroes mean no adjustment. Explicit curves and
+linear HDR exports retain their selected response. The raster sun uses spatial
+Gaussian shadow filtering for stable penumbrae across camera poses. Exposure
+and light intensity retain their metric meanings.
 
 Recorded qualifications retain their configuration, build and adapter identity.
 Re-run the commands above to qualify a deployment; archived results do not establish

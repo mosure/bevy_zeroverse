@@ -163,6 +163,7 @@ fn cold_package_tooling_varies_silhouettes_with_the_same_prints_and_mesh_budget(
                     body,
                     closure,
                     chilled: true,
+                    front_u: Some(0.375),
                 },
             );
             a

@@ -71,7 +71,7 @@ pub(super) fn share_occupant(
     coverage: &Coverage,
     views: &mut [Vec<VisibilityView>],
 ) {
-    let Some(point) = coverage.person_in_view(&views[slot][0]) else {
+    let Some((point, head)) = coverage.person_in_view(&views[slot][0]) else {
         return;
     };
     let times = &multiview::CHECK_TIMES;
@@ -110,11 +110,23 @@ pub(super) fn share_occupant(
     let mut rng = stream(scene.seed, u64::from_le_bytes(*b"BodyPeer"));
     let mut graph_tests = 0;
     let direction = (point - origin).with_y(0.).normalize_or_zero();
-    for trial in 0..4 {
+    // A narrow doorway may expose the torso but little else when looking
+    // straight at it. Before moving any eye, try the same person's head at
+    // the original baseline. Two successive gaze steps still respect a
+    // reduced target variation. No additional route draws or graph budget.
+    let portrait = head.filter(|_| scene.generator_version >= 480);
+    let gaze_trials = 1 + usize::from(portrait.is_some());
+    for trial in 0..gaze_trials + 3 {
+        let move_eye = trial >= gaze_trials;
+        let step = policy.target_variation;
+        let (aim, variation) = match (trial, portrait) {
+            (1, Some(head)) => (head, step + step * (1. - step)),
+            _ => (point, step),
+        };
         for &i in peers.iter().take(8) {
             let mut camera = scene.cameras[i].clone();
             scene.camera_diagnostics.shared_subject_candidates += 1;
-            if trial > 0 {
+            if move_eye {
                 // Translate a slot's own route to another bearing on the opening.
                 // Rotate the horizontal travel direction while preserving its arc length.
                 // Keep the sampled distance and height to the subject camera.
@@ -144,9 +156,9 @@ pub(super) fn share_occupant(
                 }
             }
             if sampled_baseline {
-                camera.target = camera.target.lerp(point, policy.target_variation);
+                camera.target = camera.target.lerp(aim, variation);
                 if let Some(m) = &mut camera.motion {
-                    m.target_end = m.target_end.lerp(point, policy.target_variation);
+                    m.target_end = m.target_end.lerp(aim, variation);
                 }
             } else {
                 camera.aim_at(point);
@@ -154,15 +166,18 @@ pub(super) fn share_occupant(
                     m.target_end = point;
                 }
             }
-            if ![0, 2, 4]
-                .into_iter()
-                .all(|k| coverage.sees_body_patch(&coverage.frustum_at(&camera, times[k]), point))
+            // Retain support for the original body patch, even on the
+            // head-framing retry. Check intermediate poses there as well.
+            let sees_patch =
+                |k: usize| coverage.sees_body_patch(&coverage.frustum_at(&camera, times[k]), point);
+            if ![0, 2, 4].into_iter().all(sees_patch)
+                || (trial == 1 && !move_eye && ![1, 3].into_iter().all(sees_patch))
                 || !coverage.suitable(&camera, false)
                 || !coverage.clearance.curve_clear(scene, &camera)
             {
                 continue;
             }
-            if trial > 0 && !group_spacing(&scene.cameras, i, &camera, policy) {
+            if move_eye && !group_spacing(&scene.cameras, i, &camera, policy) {
                 continue;
             }
             if !original_tree {

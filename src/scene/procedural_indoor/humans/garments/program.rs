@@ -118,15 +118,35 @@ pub struct GarmentProgram {
     /// Downward fall of front cloth per metre of recess below its chest support.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub front_fall: Option<f32>,
+    /// Fraction of neighbour tension carried by a supported shirt front.
+    /// Older cuts retain the purely pointwise fitted surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_tension: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outer_front: Option<super::OuterFront>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub neckline_shape: Option<NecklineShape>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hem: Option<ShirtHem>,
-    /// Width of an optional second-colour neck and cuff binding in rest metres.
+    /// Width of the cuff binding, also used at the neck on earlier cuts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub binding_width_m: Option<f32>,
+    /// Ribbed trim measured across the fabric from the neck opening in rest metres.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub neck_binding_width_m: Option<f32>,
+    /// Full width across a raised flat stitch, in metres. Absent on round piping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stitch_width_m: Option<f32>,
+    /// Matching fasteners. Earlier cuts use the original dark ellipsoids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buttons: Option<super::ButtonFinish>,
+    /// Available depth for cloth to gather above a tucked hem or bent hip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waist_slack_m: Option<f32>,
+    /// Distance over which a loose shell draws in to its neck and sleeve
+    /// openings. Older cuts step directly from the full thickness to skin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_depth_m: Option<f32>,
     pub torso_ease_m: f32,
     pub waist_taper: f32,
     pub neckline_width: f32,
@@ -159,10 +179,16 @@ impl Default for GarmentProgram {
             upper_panels: None,
             front_suspension: None,
             front_fall: None,
+            panel_tension: None,
             outer_front: None,
             neckline_shape: None,
             hem: None,
             binding_width_m: None,
+            neck_binding_width_m: None,
+            stitch_width_m: None,
+            buttons: None,
+            waist_slack_m: None,
+            facing_depth_m: None,
             torso_ease_m: 0.008,
             waist_taper: 0.94,
             neckline_width: 0.075,
@@ -190,6 +216,28 @@ impl GarmentProgram {
     }
     pub(crate) fn fit_top(&mut self, seed: u64, outfit: HumanOutfit) {
         self.collar = super::ShirtCollar::sample(seed, outfit);
+        self.buttons = super::ButtonFinish::sample(seed, outfit);
+        let seam = match outfit {
+            HumanOutfit::Shirt | HumanOutfit::Blazer => 0.0012..0.0025,
+            HumanOutfit::Tee | HumanOutfit::Polo => 0.0015..0.0034,
+            HumanOutfit::Knitwear | HumanOutfit::Cardigan => 0.0018..0.0044,
+        };
+        self.stitch_width_m =
+            Some(super::super::stream(seed, u64::from_le_bytes(*b"StitchSz")).random_range(seam));
+        let slack = match outfit {
+            HumanOutfit::Blazer => 0.001..0.004,
+            HumanOutfit::Cardigan | HumanOutfit::Knitwear => 0.002..0.0065,
+            _ => 0.0015..0.0075,
+        };
+        self.waist_slack_m =
+            Some(super::super::stream(seed, u64::from_le_bytes(*b"ClothHip")).random_range(slack));
+        let facing = match outfit {
+            HumanOutfit::Tee | HumanOutfit::Knitwear => 0.027..0.044,
+            HumanOutfit::Polo | HumanOutfit::Shirt => 0.032..0.055,
+            HumanOutfit::Cardigan | HumanOutfit::Blazer => 0.040..0.062,
+        };
+        self.facing_depth_m =
+            Some(super::super::stream(seed, u64::from_le_bytes(*b"TurnBack")).random_range(facing));
         self.tuck = ShirtTuck::sample(seed, outfit);
         self.upper_panels = super::UpperPanels::sample(seed, outfit);
         let range = match outfit {
@@ -202,6 +250,14 @@ impl GarmentProgram {
         self.front_suspension = Some(suspension);
         let mut fabric = super::super::stream(seed, u64::from_le_bytes(*b"FrontLay"));
         self.front_fall = Some(fabric.random_range(0.42..0.94) + 0.56 * suspension);
+        // Stiffer cloth spans local folds. Preserve the softer shape of a
+        // close-fitting tee, with variation even within a given cut.
+        let tension = match outfit {
+            HumanOutfit::Knitwear | HumanOutfit::Tee => 0.44..0.67,
+            HumanOutfit::Polo | HumanOutfit::Cardigan => 0.54..0.74,
+            HumanOutfit::Shirt | HumanOutfit::Blazer => 0.63..0.81,
+        };
+        self.panel_tension = Some(fabric.random_range(tension) + 0.12 * suspension);
         self.hem = Some(ShirtHem::sample(seed, outfit));
         self.outer_front = super::OuterFront::sample(seed, outfit);
         let mut neck = super::super::stream(seed, 0x4e45434b43555256);
@@ -239,6 +295,23 @@ impl GarmentProgram {
         self.binding_width_m = binding
             .random_bool(frequency)
             .then(|| binding.random_range(0.005..0.023));
+        // A ringer tee can have matching cuffs. A contrast rib band
+        // also occurs on its own, especially on finer knits.
+        let mut rib = super::super::stream(seed, u64::from_le_bytes(*b"NeckRib1"));
+        self.neck_binding_width_m = matches!(outfit, HumanOutfit::Tee | HumanOutfit::Knitwear)
+            .then(|| match self.binding_width_m {
+                Some(width) => Some((width * rib.random_range(0.76..1.32)).clamp(0.006, 0.025)),
+                None if rib.random_bool(if outfit == HumanOutfit::Tee {
+                    0.16
+                } else {
+                    0.22
+                }) =>
+                {
+                    Some(rib.random_range(0.006..0.019))
+                }
+                _ => None,
+            })
+            .flatten();
     }
     pub(crate) fn sample_for(seed: u64, outfit: HumanOutfit) -> Self {
         let mut program = Self::sewn_base(seed, outfit);
@@ -258,10 +331,16 @@ impl GarmentProgram {
             upper_panels: None,
             front_suspension: None,
             front_fall: None,
+            panel_tension: None,
             outer_front: None,
             neckline_shape: None,
             hem: None,
             binding_width_m: None,
+            neck_binding_width_m: None,
+            stitch_width_m: None,
+            buttons: None,
+            waist_slack_m: None,
+            facing_depth_m: None,
             torso_ease_m: fit.random_range(0.004..0.022),
             waist_taper: fit.random_range(0.85..1.04),
             neckline_width: rng.random_range(0.058..0.115),

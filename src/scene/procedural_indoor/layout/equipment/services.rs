@@ -6,11 +6,49 @@ mod devices;
 mod exits;
 mod extinguishers;
 mod microphones;
+mod stations;
 mod suspended;
 mod wall_audio;
 use crate::scene::procedural_indoor::{architecture, objects::equipment::signals};
 
 pub(crate) const INSTALLATION_GAP: f32 = 0.025;
+/// Measured from the finished surface, including loose floor coverings.
+pub(in crate::scene::procedural_indoor::layout) const SUSPENDED_HEADROOM: f32 = 2.12;
+
+/// Wall services are placed before floor finishes. Limit a later covering
+/// against the same suspended bodies as the final placement check. A wall
+/// plaque has no overhead span, and a festoon's low point is local to a span.
+pub(in crate::scene::procedural_indoor::layout) fn headroom_above(
+    scene: &IndoorManifest,
+    min: Vec2,
+    max: Vec2,
+) -> f32 {
+    let mut lowest = f32::INFINITY;
+    for o in &scene.objects {
+        let intersects =
+            |(lo, hi): (Vec3, Vec3)| min.cmplt(hi.xz()).all() && max.cmpgt(lo.xz()).all();
+        match o.kind {
+            ObjectKind::ExitSign if signals::exit::mount(o) != signals::exit::ExitMount::Wall => {
+                let bounds = o.bounds();
+                if intersects(bounds) {
+                    lowest = lowest.min(bounds.0.y);
+                }
+            }
+            ObjectKind::StringLights
+                if signals::strings::suspended(o) && intersects(o.bounds()) =>
+            {
+                for (lo, hi) in o.obstacle_bounds() {
+                    if intersects((lo, hi)) {
+                        lowest = lowest.min(lo.y);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    lowest
+}
+pub(in crate::scene::procedural_indoor::layout) use signals::ENTRY_APPROACH_VERSION;
 
 pub(crate) fn is_wall_service(o: &IndoorObject) -> bool {
     matches!(
@@ -142,7 +180,7 @@ fn pull_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     let Some(door) = &scene.entry_door else {
         return false;
     };
-    if o.position.xz().distance(door.center.xz()) > 2.2 {
+    if o.position.xz().distance(door.center.xz()) > stations::RADIUS {
         return false;
     }
     let reachable = if o.variant & signals::fire::FITTED_STATION != 0 {
@@ -154,7 +192,9 @@ fn pull_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     if !reachable {
         return false;
     }
-    scene.entry_wall_attachment_clear(o) || scene.wall_attachment_clear(o)
+    // Older manifests also tried the generic perimeter after a rejected entry pier.
+    (scene.generator_version < ENTRY_APPROACH_VERSION && scene.entry_wall_attachment_clear(o))
+        || scene.wall_attachment_clear(o)
 }
 
 impl IndoorManifest {
@@ -164,48 +204,6 @@ impl IndoorManifest {
             &mut sampling::Domain::ExitSigns.rng(self.seed),
             structure,
         );
-    }
-
-    pub(in super::super::super) fn furnish_pull_station(&mut self, structure: &[(Vec3, Vec3)]) {
-        let Some(door) = self.entry_door.clone() else {
-            return;
-        };
-        let mut r = sampling::Domain::PullStations.rng(self.seed);
-        let (variant, size, height) = signals::fire::station_stock(&mut r);
-        let mut o = self.candidate(ObjectKind::FirePullStation, Vec3::ZERO, size, 0., &mut r);
-        o.variant = variant;
-        o.solid = false;
-        let control_y = signals::fire::program(&o).actuator_y(size.y);
-        for i in 0..32 {
-            let (position, yaw) = if i < 20 {
-                (
-                    Vec3::new(
-                        door.center.x
-                            + if i % 2 == 0 { 1. } else { -1. }
-                                * (door.width * 0.5 + r.random_range(0.18..0.95)),
-                        0.,
-                        door.center.z - size.z * 0.5 - 0.001,
-                    ),
-                    PI,
-                )
-            } else {
-                let (tf, span) = self.attachment_wall(&mut r);
-                (
-                    tf.transform_point(Vec3::new(
-                        r.random_range(-0.40..0.40) * span,
-                        0.,
-                        size.z * 0.5 + 0.001,
-                    )),
-                    tf.rotation.to_euler(EulerRot::YXZ).0,
-                )
-            };
-            o.position = position.with_y(self.floor_height(position.xz()) + height - control_y);
-            o.yaw = yaw;
-            if mounted_clear_against(self, &o, structure) {
-                self.objects.push(o);
-                break;
-            }
-        }
     }
 }
 
@@ -262,6 +260,10 @@ mod tests {
         let started = std::time::Instant::now();
         let mut distribution = std::collections::BTreeMap::<String, usize>::new();
         let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        let mut jambs = [0_usize; 2];
+        let mut returns = 0;
+        let mut oblique = [0; 2];
+        let mut lateral = 0;
         let mut supported = 0;
         let mut supported_kinds = std::collections::BTreeMap::<String, usize>::new();
         let mut rugs = 0;
@@ -294,7 +296,17 @@ mod tests {
                     sample_seeds.entry(name).or_insert(seed);
                     let a = super::super::super::super::objects::build_object(o);
                     super::super::super::super::objects::audit::check(o, &a).unwrap();
+                    if o.kind == ObjectKind::FirePullStation {
+                        let door = scene.entry_door.as_ref().unwrap();
+                        if o.yaw.sin().abs() > 0.5 {
+                            returns += 1;
+                        } else {
+                            jambs[usize::from(o.position.x > door.center.x)] += 1;
+                        }
+                    }
                     if o.kind == ObjectKind::ExitSign {
+                        let door = scene.entry_door.as_ref().unwrap();
+                        assert!(o.position.y - door.height < 1.35, "high sign: {seed}");
                         let p = signals::exit::parameters(o);
                         for value in [
                             format!("exit_mount_{:?}", p.mount),
@@ -305,8 +317,14 @@ mod tests {
                         }
                         let mut floating = o.clone();
                         if p.mount == signals::exit::ExitMount::Wall {
+                            assert!((o.yaw - PI).abs() < 1e-5);
                             floating.position.z -= 0.1;
                         } else {
+                            if o.yaw.cos().abs() < 1e-5 {
+                                lateral += 1;
+                            } else if o.yaw.sin().abs() > 0.1 {
+                                oblique[usize::from(o.yaw > PI)] += 1;
+                            }
                             floating.position.y -= 0.1;
                         }
                         assert!(!mounted_clear(&scene, &floating));
@@ -416,9 +434,18 @@ mod tests {
                 );
             }
         }
+        let total = jambs.iter().sum::<usize>();
+        assert!(
+            total > 240 && jambs.iter().all(|n| n * 10 > total * 4),
+            "{jambs:?}"
+        );
+        assert!(
+            returns > 0 && lateral > 0 && oblique.iter().all(|&n| n > 0),
+            "returns {returns}, lateral {lateral}, oblique {oblique:?}"
+        );
         println!(
             "room services audit: {}",
-            serde_json::json!({"rooms":ROOMS,"counts":counts,"area_rugs":rugs,"supported_furniture":supported,"supported_kinds":supported_kinds,"max_rug_area_m2":max_rug_area,"sample_seeds":sample_seeds,"distributions":distribution,"elapsed_s":started.elapsed().as_secs_f64()})
+            serde_json::json!({"rooms":ROOMS,"jambs":jambs,"returns":returns,"oblique":oblique,"lateral":lateral,"counts":counts,"area_rugs":rugs,"supported_furniture":supported,"supported_kinds":supported_kinds,"max_rug_area_m2":max_rug_area,"sample_seeds":sample_seeds,"distributions":distribution,"elapsed_s":started.elapsed().as_secs_f64()})
         );
         for kind in [
             "ExitSign",

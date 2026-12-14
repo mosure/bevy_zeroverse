@@ -67,10 +67,11 @@ pub(super) fn fit(
 }
 
 /// Settle the dressed contact patch after cloth ease and folds are known.
-/// Only soft tissue and clothing immediately below the hips deform. Both
+/// Only the soft underside of the hips and thighs deforms. Both
 /// ankles, the skeleton and the rest of the garment retain their positions.
 pub(super) fn settle_clothing(
     pan: f32,
+    nose: Option<f32>,
     pelvis: Vec3,
     rest_pelvis: Vec3,
     scale: f32,
@@ -103,9 +104,41 @@ pub(super) fn settle_clothing(
     // The pan's central dish lies a few millimetres below its nominal
     // elevation. Bound the residual deformation independently of leg IK.
     let correction = (pan - 0.004 - bottom).clamp(-0.018, 0.018);
-    if correction.abs() > 0.0005 {
-        for (&r, p) in rest.iter().zip(dressed) {
+    if nose.is_none() && correction.abs() <= 0.0005 {
+        return;
+    }
+    for (&r, p) in rest.iter().zip(dressed) {
+        if correction.abs() > 0.0005 {
             p.y += correction * weight(r, *p);
         }
+        if let Some(nose) = nose {
+            compress_thigh(p, (r - rest_pelvis) * scale, pelvis.x, pan, nose);
+        }
+    }
+}
+
+// Trousers and soft tissue yield at the seat edge. Use the rest-frame
+// upper leg to exclude sleeves, hands and shins, even in a tight lap pose.
+// Smooth positive part with a 5 mm knee and a nonzero residual slope keeps
+// the folds from collapsing into one coplanar patch.
+fn compress_thigh(p: &mut Vec3, local: Vec3, center: f32, pan: f32, nose: f32) {
+    if !(-0.40..0.09).contains(&local.y)
+        || local.x.abs() > 0.255
+        || p.z >= -0.075
+        || p.y > pan + 0.030
+    {
+        return;
+    }
+    // Ease the hem around the actual front of the pad. Preserve the
+    // direction of the leg instead of folding its back towards the calf.
+    let edge = (p.z + nose + 0.047) / 0.056;
+    let rear = (-p.z - 0.075) / 0.056;
+    let leg = (local.y + 0.40) / 0.065;
+    let lateral = (0.233 - (p.x - center).abs()) / 0.048;
+    let w = edge.min(rear).min(leg).min(lateral).clamp(0., 1.);
+    if w > 0. {
+        let d = p.y - (pan - 0.002);
+        let rise = 0.5 * ((d * d + 0.005_f32.powi(2)).sqrt() - d);
+        p.y += w * w * (3. - 2. * w) * 0.86 * rise.min(0.032);
     }
 }

@@ -273,7 +273,11 @@ fn build_product(
     } else {
         routing::build(&mut a, o, version);
     }
-    if matches!(o.kind, ObjectKind::CoffeeMaker | ObjectKind::DrinkDispenser) {
+    // New dispenser bodies own the inlet, if powered. The legacy rubber
+    // patch sits above the base and can float behind a gravity tank.
+    if o.kind == ObjectKind::CoffeeMaker
+        || (o.kind == ObjectKind::DrinkDispenser && version < public::dispenser::VERSION)
+    {
         a.box_part(
             Surface::Rubber,
             o.kind.class_name(),

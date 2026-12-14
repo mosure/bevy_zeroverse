@@ -77,7 +77,45 @@ impl GroupPlan {
     }
 }
 
-pub(super) async fn plan(
+/// Resolve tangents before sharing fitted corners. Native runs this in the
+/// existing mesh job alongside the transport trees and material work.
+pub(super) async fn realize(
+    manifest: &IndoorManifest,
+    geometry: SceneGeometry,
+    meshes: &mut StagedAssets<Mesh>,
+    participants: &mut std::collections::BTreeMap<usize, humans::activity::runtime::Participant>,
+) -> (Vec<GroupPlan>, f64, f64) {
+    let started = bevy::platform::time::Instant::now();
+    let (groups, jobs) = plan(manifest, geometry, meshes).await;
+    let planning_seconds = started.elapsed().as_secs_f64();
+    let started = bevy::platform::time::Instant::now();
+    meshes.realize_geometry(jobs).await;
+    let mut reuse = humans::vertices::VertexReuse::default();
+    for group in &groups {
+        if group.human.is_none() && !indices::NARROW {
+            continue;
+        }
+        let mut actor = group
+            .human
+            .as_ref()
+            .and_then(|(id, _, _)| participants.get_mut(id));
+        for part in &group.parts {
+            cooperate().await;
+            let mesh = meshes.get_mut(&part.mesh).expect("realized group mesh");
+            if let Some(surface) = part.human_surface {
+                if let Some(actor) = actor.as_deref_mut() {
+                    actor.prepare_surface(&mut reuse, surface, mesh);
+                } else {
+                    reuse.compact(surface, mesh, None);
+                }
+            }
+            indices::pack(mesh);
+        }
+    }
+    (groups, planning_seconds, started.elapsed().as_secs_f64())
+}
+
+async fn plan(
     manifest: &IndoorManifest,
     mut geometry: SceneGeometry,
     meshes: &StagedAssets<Mesh>,
@@ -516,6 +554,7 @@ mod tests {
             &mut images,
             &mut materials,
             Some(&selection),
+            Some(&geometry.clipper_lines(&manifest)),
             false,
         ));
         let (plans, jobs) = bevy::tasks::block_on(plan(&manifest, geometry, &meshes));

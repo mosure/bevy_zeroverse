@@ -9,6 +9,15 @@ pub(crate) struct SceneGeometry {
     pub humans: Vec<humans::HumanAssembly>,
 }
 impl SceneGeometry {
+    pub(crate) fn clipper_lines(&self, manifest: &IndoorManifest) -> humans::hair::ClipperLines {
+        manifest
+            .humans
+            .iter()
+            .zip(&self.humans)
+            .filter_map(|(h, body)| Some((h.id, body.groom_binding.clipper_line.clone()?)))
+            .collect()
+    }
+
     /// Geometry, rather than probabilistic object kinds, decides which texture
     /// programs are needed. Finish parent handles remain available even when a
     /// nonzero structure replaces every map and no part uses the base slot.
@@ -75,7 +84,9 @@ impl SceneGeometry {
             enum Part {
                 Architecture(objects::Assembly),
                 Object(objects::Assembly),
-                Human(humans::HumanAssembly),
+                // Only pay for the additional rig and groom data on human
+                // jobs. A room can have hundreds of ordinary object results.
+                Human(Box<humans::HumanAssembly>),
             }
             // All jobs are spawned directly by the scope: Bevy preserves this
             // order independently of completion order. Each builder owns its RNG.
@@ -95,7 +106,8 @@ impl SceneGeometry {
                 for person in &scene.humans {
                     scope.spawn(async move {
                         let start = bevy::platform::time::Instant::now();
-                        let part = Part::Human(humans::body::build_for_scene(scene, person));
+                        let part =
+                            Part::Human(Box::new(humans::body::build_for_scene(scene, person)));
                         (part, start.elapsed().as_secs_f64())
                     });
                 }
@@ -118,7 +130,7 @@ impl SceneGeometry {
                     }
                     Part::Human(a) => {
                         timings.humans.add(seconds);
-                        result.humans.push(a);
+                        result.humans.push(*a);
                     }
                 }
             }

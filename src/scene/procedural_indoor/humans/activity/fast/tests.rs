@@ -156,6 +156,22 @@ fn two_handed_pickups_fit_real_bodies_before_the_ball_leaves_the_floor() {
         a.phase = seed as f32 * 0.71;
         a.pickup = Some(prop);
         let clip = a.clip(160, &h, &body);
+        // Reach arcs change only the transition to and from a grip.
+        // Preserve exact contact, support and head animation across versions.
+        let prior = a.clip_at_version(160, &h, &body, PICKUP_ARC_VERSION - 1);
+        let mut changed = 0;
+        for (i, (before, after)) in prior.0.iter().zip(&clip.0).enumerate() {
+            let (grip, _, _) = prop.movement(i as f32 / 20., a.frequency_hz);
+            assert_eq!(&before.joints[..5], &after.joints[..5]);
+            assert_eq!(&before.joints[13..], &after.joints[13..]);
+            if grip == 0. || grip == 1. {
+                assert_eq!(before.joints, after.joints);
+                assert_eq!(before.bones, after.bones);
+            } else if before.joints != after.joints {
+                changed += 1;
+            }
+        }
+        assert!(changed > 0);
         let clear = prop.clears_body(&clip, a.frequency_hz);
         feasible += usize::from(clear);
         if !clear {

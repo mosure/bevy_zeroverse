@@ -82,6 +82,7 @@ mod signals;
 mod table_linen;
 pub(crate) use signals::{indicator_lens_finish, ALMOND_ENAMEL, GRAPHITE_ENAMEL, WHITE_ENAMEL};
 pub(crate) mod sprinkler;
+pub(crate) mod structural_steel;
 mod supplies;
 pub mod textile;
 pub mod timber;

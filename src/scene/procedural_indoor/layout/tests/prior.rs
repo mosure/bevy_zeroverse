@@ -29,23 +29,7 @@ fn mixed_prior_preserves_coverage_furnishing_rng_and_workplace_seeds() {
     }
     // Rounded analytical proposal probabilities, independent of the seed panel.
     for p in IndoorLayout::PROFILES {
-        let percent: f64 = match p {
-            OpenOffice => 8.29,
-            Conference => 7.11,
-            Coworking => 5.93,
-            FitnessRoom => 4.37,
-            LockerRoom => 1.99,
-            RehearsalRoom => 1.34,
-            Laundromat => 1.36,
-            CyclingStudio => 0.69,
-            Gymnasium => 0.92,
-            YogaStudio => 1.38,
-            Restaurant | GroceryStore | ClothingStore | Hallway | StairHall | Courtyard => 2.76,
-            Lounge | Training | Breakroom | Reception | Library | Workshop | Studio
-            | Kitchenette | Kitchen | ElevatorLanding | Cafe | Cafeteria | Classroom
-            | LectureHall | Showroom | Gallery | PublicSuite => 2.94,
-            Mixed => unreachable!(),
-        };
+        let percent = p.mixed_percent();
         let share = percent / 100.;
         let n = SAMPLES as f64;
         let count = counts[p as usize - 1] as f64;

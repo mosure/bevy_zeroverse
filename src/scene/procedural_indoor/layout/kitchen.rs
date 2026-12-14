@@ -34,6 +34,15 @@ fn counter_width(kind: ObjectKind, width: f32, scale: f32) -> f32 {
     }
 }
 
+// The door sweep changes with the fitted width and worktop height. Within
+// one pass neither depends on which wall the installation is against.
+struct RunUnit {
+    kind: ObjectKind,
+    seed: u64,
+    stock: Vec3,
+    fitted: Option<Vec3>,
+}
+
 impl IndoorManifest {
     pub(super) fn furnish_kitchen(
         &mut self,
@@ -63,7 +72,19 @@ impl IndoorManifest {
         optional.shuffle(&mut r);
         let mut walls = [0, 1, 2, 3];
         walls.shuffle(&mut r);
-        let seeds: Vec<u64> = (0..kinds.len()).map(|_| r.random()).collect();
+        let mut run: Vec<_> = kinds
+            .iter()
+            .map(|&kind| {
+                let seed = r.random();
+                RunUnit {
+                    kind,
+                    seed,
+                    stock: geometry::dimensions(kind, seed),
+                    fitted: None,
+                }
+            })
+            .collect();
+        let structure = PlacementStructure::new();
         let extent = zone.max - zone.min;
         let center = (zone.min + zone.max) * 0.5;
         let mut candidates = Vec::new();
@@ -114,15 +135,47 @@ impl IndoorManifest {
         // A sampled prep cabinet may be too wide for the room's supported
         // floor strips. Keep the original run first; only a failed run tries
         // compact cabinets. Sink/range widths, doors and clearances stay intact.
-        'fit: for counter_scale in [1.0, 0.82, 0.64] {
-            let total: f32 = kinds
+        let widths = [1.0, 0.82, 0.64];
+        let end_walls = std::cell::OnceCell::new();
+        // Exhaust the ordinary search first. A short strip between a step and
+        // a doorway may be usable only near one end of a real wall.
+        let passes = widths
+            .map(|scale| (scale, false))
+            .into_iter()
+            .chain(widths.map(|scale| (scale, true)));
+        'fit: for (counter_scale, corners) in passes {
+            for unit in &mut run {
+                unit.fitted = None;
+            }
+            let total: f32 = run
                 .iter()
-                .zip(&seeds)
-                .map(|(&kind, &seed)| {
-                    counter_width(kind, geometry::dimensions(kind, seed).x, counter_scale) + gap
-                })
+                .map(|u| counter_width(u.kind, u.stock.x, counter_scale) + gap)
                 .sum();
-            let interior = (0..192).map(|_| {
+            let (backs, free_trials) = if corners {
+                let Some(envelope) = &self.envelope else {
+                    break;
+                };
+                // The shared entrance edge is part of the perimeter but has
+                // no exterior facade. Recheck door approach on every proposal.
+                let backs = end_walls.get_or_init(|| {
+                    let points = &envelope.footprint;
+                    let mut faces: Vec<_> = (0..points.len())
+                        .map(|edge| {
+                            let tf = envelope.wall_transform(edge);
+                            let span = points[edge].distance(points[(edge + 1) % points.len()]);
+                            let back = tf.translation
+                                + tf.rotation * Vec3::Z * placement.random_range(0.060..0.115);
+                            (back, tf.rotation.to_euler(EulerRot::YXZ).0, span, true)
+                        })
+                        .collect();
+                    faces.shuffle(&mut placement);
+                    faces
+                });
+                (backs, 0)
+            } else {
+                (&candidates, 192)
+            };
+            let interior = (0..free_trials).map(|_| {
                 let wall = walls[recovery.random_range(0..walls.len())];
                 let yaw = [
                     0.,
@@ -137,26 +190,43 @@ impl IndoorManifest {
                 );
                 (back, yaw, if wall < 2 { extent.x } else { extent.y }, false)
             });
-            for (back, yaw, along, fitted) in candidates.iter().copied().chain(interior) {
-                for shift in sampling::run_shifts(along, total, &mut placement) {
+            for (back, yaw, along, fitted) in backs.iter().copied().chain(interior) {
+                let (ends, offsets);
+                let shifts: &[f32] = if corners {
+                    let Some(pair) = sampling::end_shifts(along, total, gap, &mut placement) else {
+                        continue;
+                    };
+                    ends = pair;
+                    &ends
+                } else {
+                    // Consume the same proposals even for a wall too short to
+                    // fit, preserving subsequent draws for admitted kitchens.
+                    offsets = sampling::run_shifts(along, total, &mut placement);
                     if total > along - 0.85 {
                         continue;
                     }
-                    let q = Quat::from_rotation_y(yaw);
+                    &offsets
+                };
+                let q = Quat::from_rotation_y(yaw);
+                for &shift in shifts {
                     self.objects.truncate(start);
                     let mut x = -total * 0.5 + shift;
-                    for (&kind, &seed) in kinds.iter().zip(&seeds) {
-                        let size = geometry::dimensions(kind, seed);
-                        let width = counter_width(kind, size.x, counter_scale);
-                        let pos = back + q * Vec3::new(x + width * 0.5, 0., size.z * 0.5);
-                        let mut o = self.floor_candidate(kind, pos, size, yaw, &mut r);
-                        o.seed = seed;
-                        geometry::align_worktop(&mut o, worktop_height);
-                        if width < size.x {
-                            geometry::resize_width(&mut o, width);
+                    for unit in &mut run {
+                        let width = counter_width(unit.kind, unit.stock.x, counter_scale);
+                        let pos = back + q * Vec3::new(x + width * 0.5, 0., unit.stock.z * 0.5);
+                        let mut o = self.floor_candidate(unit.kind, pos, unit.stock, yaw, &mut r);
+                        o.seed = unit.seed;
+                        if let Some(size) = unit.fitted {
+                            o.size = size;
+                        } else {
+                            geometry::align_worktop(&mut o, worktop_height);
+                            if width < unit.stock.x {
+                                geometry::resize_width(&mut o, width);
+                            }
+                            unit.fitted = Some(o.size);
                         }
-                        o.position += q * Vec3::Z * ((o.size.z - size.z) * 0.5);
-                        if !self.placement_clear(&o, 0.008)
+                        o.position += q * Vec3::Z * ((o.size.z - unit.stock.z) * 0.5);
+                        if !self.placement_clear_with_structure(&o, 0.008, false, &structure)
                             || self.objects.get(start).is_some_and(|first| {
                                 (first.position.y - o.position.y).abs() > 0.001
                             })
@@ -207,7 +277,7 @@ impl IndoorManifest {
                 o.seed = seed;
                 geometry::align_worktop(&mut o, worktop_height);
                 o.position += q * Vec3::Z * ((o.size.z - size.z) * 0.5);
-                if self.placement_clear(&o, 0.008)
+                if self.placement_clear_with_structure(&o, 0.008, false, &structure)
                     && (self.objects[start].position.y - o.position.y).abs() < 0.001
                 {
                     self.objects.push(o);
@@ -293,7 +363,7 @@ impl IndoorManifest {
             o.position.y = self.floor_height(o.position.xz());
             (o.position.y - floor).abs() < 0.001
                 && (!geometry::is_island(&o) || self.island_floor_clear(&o, floor))
-                && self.placement_clear(&o, 0.90)
+                && self.placement_clear_with_structure(&o, 0.90, false, &structure)
         });
         if placed {
             configuration = ["island", "perpendicular_station", "parallel"][choice].to_owned();
@@ -679,7 +749,15 @@ mod tests {
                 validate_geometry(&scene).unwrap();
                 assert_eq!(scene.layout, IndoorLayout::Kitchen);
                 assert!(!scene.assembly_diagnostics.kitchens.is_empty());
-                assert!(!scene.envelope.as_ref().unwrap().floor_patches.is_empty());
+                // Current seed 1942 has a level floor. Test actual support
+                // here and the raised platform explicitly in the compact run.
+                let envelope = scene.envelope.as_ref().unwrap();
+                for kitchen in &scene.assembly_diagnostics.kitchens {
+                    for &id in &kitchen.units {
+                        let (lo, hi) = scene.objects[id].bounds();
+                        assert!(envelope.support_clear(lo, hi));
+                    }
+                }
                 assert_eq!(
                     scene,
                     IndoorManifest::initial_mixed_fixture(1942, density, 3, people).unwrap(),

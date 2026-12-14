@@ -248,8 +248,10 @@ pub(crate) fn retire_rejected_capture(world: &mut World, seed: u64) -> Result<()
 }
 
 #[derive(Resource)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct IndoorEnvironment {
     pub(crate) daylight_highlight_gamma: f32,
+    pub(crate) white_balance: Vec2,
     map: EnvironmentMapLight,
     ev100: f32,
     has_gi: bool,
@@ -298,7 +300,7 @@ struct PendingIndoor {
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct SpeculativePreparation<'w, 's> {
-    time: Res<'w, Time<Real>>,
+    time: crate::app::StudioTime<'w>,
     future_assets: ResMut<'w, preparation::residency::FutureAssets>,
     material_compute: Res<'w, materials::gpu::MaterialComputeAvailable>,
     capture: Option<Res<'w, crate::sample::CaptureProgress>>,
@@ -588,12 +590,7 @@ fn regenerate(
     commands.insert_resource(DirectionalLightShadowMap {
         size: args.indoor_quality.shadow_map_size(),
     });
-    commands.insert_resource(IndoorEnvironment {
-        map: material_set.environment.clone(),
-        has_gi: prepared.probes.is_some(),
-        ev100: manifest.ev100(),
-        daylight_highlight_gamma: manifest.daylight_highlight_gamma(args.indoor_quality),
-    });
+    let has_gi = prepared.probes.is_some();
     let root = commands
         .spawn((
             Name::new(format!("procedural_indoor_{seed}")),
@@ -668,7 +665,15 @@ fn regenerate(
         commands.insert_resource(request.readiness.clone());
         commands.insert_resource(request);
     }
-    architecture::spawn_lights(manifest, args.indoor_quality, root, &mut commands);
+    let electric =
+        architecture::spawn_metered_lights(manifest, args.indoor_quality, root, &mut commands);
+    commands.insert_resource(IndoorEnvironment {
+        map: material_set.environment.clone(),
+        has_gi,
+        ev100: manifest.ev100(),
+        daylight_highlight_gamma: manifest.daylight_highlight_gamma(args.indoor_quality),
+        white_balance: manifest.auto_white_balance(args.indoor_quality, electric),
+    });
     for (index, camera) in manifest
         .cameras
         .iter()

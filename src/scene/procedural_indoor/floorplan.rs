@@ -95,7 +95,12 @@ pub fn build(scene: &IndoorManifest, a: &mut Assembly) {
             .flatten();
         for partition in &program.partitions {
             let fitted = partition.fitted_to_junctions(&program.partitions);
-            fitted.build_with_finishes(scene.room_size.y, a, program.finishes.as_ref());
+            fitted.build_with_finishes(
+                scene.room_size.y,
+                a,
+                program.finishes.as_ref(),
+                scene.generator_version,
+            );
             if let Some(guard) = &wall_guard {
                 if let Some(inward) =
                     super::program::hallway::front_normal(&program.zones[0], &fitted)

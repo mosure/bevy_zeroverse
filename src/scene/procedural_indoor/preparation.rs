@@ -5,6 +5,7 @@ mod cooperative;
 pub(crate) use cooperative::cooperate;
 mod geometry;
 mod group_plan;
+mod indices;
 mod timings;
 pub(crate) use geometry::SceneGeometry;
 pub use pipeline::{prepare_indoor, prepare_indoor_typed};
@@ -334,6 +335,7 @@ impl PreparedIndoor {
         };
         let started = bevy::platform::time::Instant::now();
         let selection = geometry.material_selection(&manifest);
+        let clipper_lines = geometry.clipper_lines(&manifest);
         wall.material_selection_seconds = started.elapsed().as_secs_f64();
         let parallel_started = bevy::platform::time::Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
@@ -361,6 +363,7 @@ impl PreparedIndoor {
             let manifest = &manifest;
             let moving_humans = &moving_humans;
             let meshes = &mut meshes;
+            let participants = &mut participants;
             let parallel_started = &parallel_started;
             let mut ready = workers::pool()
                 .scope(|scope| {
@@ -390,17 +393,14 @@ impl PreparedIndoor {
                                     )
                                 });
                                 scope.spawn(async move {
-                                    let started = bevy::platform::time::Instant::now();
-                                    let (groups, jobs) =
-                                        group_plan::plan(manifest, geometry, meshes).await;
-                                    let planning_seconds = started.elapsed().as_secs_f64();
-                                    let started = bevy::platform::time::Instant::now();
-                                    meshes.realize_geometry(jobs).await;
-                                    Independent::Meshes(
-                                        groups,
-                                        planning_seconds,
-                                        started.elapsed().as_secs_f64(),
+                                    let (groups, planning, realization) = group_plan::realize(
+                                        manifest,
+                                        geometry,
+                                        meshes,
+                                        participants,
                                     )
+                                    .await;
+                                    Independent::Meshes(groups, planning, realization)
                                 });
                             })
                             .into_iter();
@@ -434,6 +434,7 @@ impl PreparedIndoor {
                             &mut images,
                             &mut materials,
                             Some(&selection),
+                            Some(&clipper_lines),
                             gpu_materials,
                         )
                         .await;
@@ -481,6 +482,7 @@ impl PreparedIndoor {
                 &mut images,
                 &mut materials,
                 Some(&selection),
+                Some(&clipper_lines),
                 gpu_materials,
             )
             .await;
@@ -566,12 +568,11 @@ impl PreparedIndoor {
         let gi_setup_seconds =
             started.elapsed().as_secs_f64() + transport_seconds - binding_seconds;
         #[cfg(target_arch = "wasm32")]
-        let (group_plans, mesh_jobs, planning_seconds) = {
-            let started = bevy::platform::time::Instant::now();
-            let planned = group_plan::plan(&manifest, geometry, &meshes).await;
-            let planning_seconds = started.elapsed().as_secs_f64();
+        let (group_plans, planning_seconds, meshes_seconds) = {
+            let (groups, planning_seconds, meshes_seconds) =
+                group_plan::realize(&manifest, geometry, &mut meshes, &mut participants).await;
             geometry_seconds += planning_seconds;
-            (planned.0, planned.1, planning_seconds)
+            (groups, planning_seconds, meshes_seconds)
         };
         // Material identities resolve only after map synthesis; preserve the
         // original fixture/shell/object/human ordering and human material calls.
@@ -590,12 +591,6 @@ impl PreparedIndoor {
         .await;
         wall.group_binding_seconds = started.elapsed().as_secs_f64();
         geometry_seconds += wall.group_binding_seconds;
-        #[cfg(target_arch = "wasm32")]
-        let meshes_seconds = {
-            let started = bevy::platform::time::Instant::now();
-            meshes.realize_geometry(mesh_jobs).await;
-            started.elapsed().as_secs_f64()
-        };
         #[cfg(target_arch = "wasm32")]
         let material_transport_mesh_seconds =
             material_transport_seconds + planning_seconds + meshes_seconds;

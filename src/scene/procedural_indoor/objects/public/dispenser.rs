@@ -1,5 +1,15 @@
 //! Thermal urns, gravity beverage tanks and enclosed fountain dispensers.
 use super::*;
+mod service;
+pub(crate) const VERSION: u32 = 484;
+pub(crate) fn juices(o: &IndoorObject) -> impl Iterator<Item = usize> {
+    let p = parameters(o);
+    service::menu(o, &p)
+        .into_iter()
+        .take(if p.construction < 2 { p.tanks } else { 0 })
+        .filter_map(|b| b.juice())
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct DispenserProgram {
     pub construction: u8,
@@ -28,10 +38,13 @@ pub struct DispenserProgram {
     pub trim: Surface,
 }
 pub fn parameters(o: &IndoorObject) -> DispenserProgram {
+    parameters_at(o, bevy_zeroverse_capture::GENERATOR_VERSION)
+}
+pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> DispenserProgram {
     let mut r = stream(o.seed, 0x44495350454e5345);
     let mut f = stream(o.finish_seed.unwrap_or(o.seed), 0x4449535046494e);
     let construction = r.random_range(0..4);
-    DispenserProgram {
+    let mut result = DispenserProgram {
         construction,
         tanks: if construction == 1 {
             r.random_range(2..=3)
@@ -68,13 +81,18 @@ pub fn parameters(o: &IndoorObject) -> DispenserProgram {
             Surface::Plastic,
             Surface::Plastic, // More common coated/polymer housings; no wall treatment.
         ][f.random_range(0..4)],
+    };
+    if version >= VERSION {
+        result.fit(o.size);
     }
+    result
 }
 pub(crate) fn power_port(o: &IndoorObject) -> Option<Vec3> {
     (parameters(o).construction >= 2).then_some(Vec3::new(0., o.size.y * 0.035, -o.size.z * 0.485))
 }
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
-    let p = parameters(o);
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    let p = parameters_at(o, version);
+    let menu = (version >= VERSION).then(|| service::menu(o, &p));
     let s = o.size;
     let l = o.kind.class_name();
     let base = s.y * p.base_fraction;
@@ -86,11 +104,16 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         0.005,
     );
     if p.construction >= 2 {
+        let (inlet, depth) = if menu.is_some() {
+            (0.485, 0.018)
+        } else {
+            (0.482, 0.004)
+        };
         a.box_part(
             Surface::Ink,
             l,
-            Vec3::new(0., s.y * 0.035, -s.z * 0.482),
-            Vec3::new(s.x * 0.10, s.y * 0.025, s.z * 0.004),
+            Vec3::new(0., s.y * 0.035, -s.z * inlet),
+            Vec3::new(s.x * 0.10, s.y * 0.025, s.z * depth),
             0.001,
         );
     }
@@ -103,11 +126,14 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         let top = s.y * (p.top_fraction + 0.04);
         let bottom = s.y * p.bay_top;
         let front = s.z * p.front;
+        // Recess the rear shell slightly below the hood. Equal heights
+        // give the horizontal facets a broad coplanar overlap.
+        let shell = if menu.is_some() { top - 0.008 } else { top };
         a.part(p.finish, l).housing(
             &[
                 (base, Vec2::new(width * 0.48, depth * 0.5)),
-                (top * 0.92, Vec2::new(width * 0.5, depth * 0.5)),
-                (top, Vec2::new(width * 0.47, depth * 0.46)),
+                (shell * 0.92, Vec2::new(width * 0.5, depth * 0.5)),
+                (shell, Vec2::new(width * 0.47, depth * 0.46)),
             ],
             3.0 + p.neck * 6.,
             Transform::from_xyz(0., 0., rear),
@@ -122,17 +148,25 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         for i in 0..p.tap_count {
             let x = width * p.tap_span * ((i as f32 + 0.5) / p.tap_count as f32 - 0.5);
             let label_y = bottom + (top - bottom) * p.label_center;
-            a.box_part(
-                Surface::Art,
-                l,
-                Vec3::new(x, label_y, front + 0.0015),
-                Vec3::new(
-                    width * p.tap_span / p.tap_count as f32 * 0.72,
+            if let Some(choices) = &menu {
+                let cell = Vec2::new(
+                    width * p.tap_span / p.tap_count as f32,
                     (top - bottom) * p.label_height,
-                    0.002,
-                ),
-                0.0005,
-            );
+                );
+                service::selector(a, &p, Vec3::new(x, label_y, front), cell, choices[i]);
+            } else {
+                a.box_part(
+                    Surface::Art,
+                    l,
+                    Vec3::new(x, label_y, front + 0.0015),
+                    Vec3::new(
+                        width * p.tap_span / p.tap_count as f32 * 0.72,
+                        (top - bottom) * p.label_height,
+                        0.002,
+                    ),
+                    0.0005,
+                );
+            }
             let radius = (width / p.tap_count as f32 * 0.07).min(s.z * 0.03);
             let tap = Vec3::new(x, bottom + radius * 0.5, front * 0.78);
             a.part(p.trim, "faucet")
@@ -151,7 +185,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         for i in 0..count {
             let x = s.x * ((i as f32 + 0.5) / count as f32 - 0.5);
             let radius = (s.x / count as f32).min(s.z) * p.tank_radius;
-            let z = -s.z * 0.075;
+            let z = -s.z * if menu.is_some() { 0.096 } else { 0.075 };
             let bottom = s.y * p.body_bottom;
             let top = s.y * p.top_fraction;
             let metal = p.construction == 2;
@@ -182,7 +216,30 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
                 l,
             )
             .lathe(&profile, 24, tf);
-            if !metal {
+            if let Some(choices) = &menu {
+                service::badge(a, choices[i], x, z, radius, bottom + h * 0.48, h * 0.396);
+                if !metal {
+                    let liquid = if let Some(slot) = choices[i].juice() {
+                        a.part(Surface::Drink, &format!("{l}#finish{slot}"))
+                    } else {
+                        a.part(Surface::Liquid, l)
+                    };
+                    // Match the conical floor of the tank. A cylindrical
+                    // fill here protrudes through the glass at the heel.
+                    let floor = h * 0.08 + 0.0005;
+                    let level = h * p.fill_at(o, i, version) - 0.001;
+                    liquid.lathe(
+                        &[
+                            (0., 0.0045),
+                            (radius - 0.003, floor),
+                            (radius - 0.003, level),
+                            (0., level),
+                        ],
+                        24,
+                        tf,
+                    );
+                }
+            } else if !metal {
                 a.part(Surface::Liquid, l).cylinder(
                     radius - 0.003,
                     h * p.fill.min(p.shoulder - 0.03) - 0.006,
@@ -203,7 +260,11 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
                 Transform::from_xyz(x, top + s.y * 0.043, z),
             );
             let tap_y = bottom + h * (p.tap_height * 0.25);
-            let tip = Vec3::new(x, tap_y, s.z * 0.43);
+            let tip = Vec3::new(
+                x,
+                tap_y,
+                s.z * if menu.is_some() { p.spout() } else { 0.43 },
+            );
             a.part(p.finish, "faucet").rod(
                 Vec3::new(x, tap_y, z + radius * 0.90),
                 tip,
@@ -218,11 +279,17 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
             );
         }
     }
+    let tray_z = s.z
+        * if menu.is_some() {
+            p.tray_center()
+        } else {
+            0.32
+        };
     let tray = Vec2::new(s.x * p.tray_width, s.z * p.tray_depth);
     a.box_part(
         Surface::Rubber,
         l,
-        Vec3::new(0., base + 0.003, s.z * 0.32),
+        Vec3::new(0., base + 0.003, tray_z),
         Vec3::new(tray.x, 0.006, tray.y),
         0.002,
     );
@@ -242,7 +309,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         a.box_part(
             p.trim,
             l,
-            Vec3::new(0., base + 0.007, s.z * 0.32) + offset,
+            Vec3::new(0., base + 0.007, tray_z) + offset,
             size,
             0.0003,
         );

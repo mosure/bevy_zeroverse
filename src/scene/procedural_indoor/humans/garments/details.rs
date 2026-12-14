@@ -135,11 +135,24 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
         };
         for side in [-1., 1.] {
             if let Some((wing, roll)) = collar.wing(cut, side) {
-                panel::append(mesh, facing, &wing, panel::Profile::Turned(roll), &sample);
+                panel::append(
+                    mesh,
+                    facing,
+                    &wing,
+                    panel::Profile::Turned {
+                        roll,
+                        // The hem folds with the facing, independently of
+                        // the stitch strip on the rest of the shirt.
+                        edge: cut.program.buttons.map(|_| {
+                            (0.095 * roll + 0.065 * cut.program.placket_width).clamp(0.0012, 0.0024)
+                        }),
+                    },
+                    &sample,
+                );
             }
         }
     }
-    let mut panel = |surface, outline: &[Vec2; 4], lift| {
+    let panel = |mesh: &mut HumanAssembly, surface, outline: &[Vec2; 4], lift| {
         panel::append(
             mesh,
             surface,
@@ -156,11 +169,12 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
                 .filter(|_| h.outfit == HumanOutfit::Blazer)
             {
                 for piece in front.lapel(cut.waist, cut.neck, side) {
-                    panel(HumanSurface::Top, &piece, 0.009);
+                    panel(mesh, HumanSurface::Top, &piece, 0.009);
                 }
                 continue;
             }
             panel(
+                mesh,
                 if h.outfit == HumanOutfit::Blazer || cut.program.binding_width_m.is_some() {
                     HumanSurface::Shirt
                 } else {
@@ -179,6 +193,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             );
             if h.outfit == HumanOutfit::Blazer {
                 panel(
+                    mesh,
                     HumanSurface::Top,
                     &[
                         Vec2::new(side * 0.070, cut.neck - 0.032),
@@ -191,6 +206,12 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             }
         }
     }
+    let seam_len = |m: &HumanAssembly| {
+        m.parts
+            .get(&HumanSurface::Seam)
+            .map_or(0, |g| g.indices.len())
+    };
+    let band_start = seam_len(mesh);
     if matches!(
         h.outfit,
         HumanOutfit::Shirt | HumanOutfit::Polo | HumanOutfit::Cardigan
@@ -213,7 +234,8 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             for &side in sides {
                 let x0 = band_center(y0, side);
                 let x1 = band_center(y1, side);
-                panel(
+                panel::append(
+                    mesh,
                     HumanSurface::Seam,
                     &[
                         Vec2::new(x0 - half, y0),
@@ -221,16 +243,23 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
                         Vec2::new(x1 + half, y1),
                         Vec2::new(x1 - half, y1),
                     ],
-                    0.,
+                    if cut.program.buttons.is_some() {
+                        panel::Profile::Placket
+                    } else {
+                        panel::Profile::Applied(0.)
+                    },
+                    &sample,
                 );
             }
         }
     }
+    let placket = band_start..seam_len(mesh);
     if cut.program.pocket && cut.program.pocket_cut.is_none() {
         let centre = layers.map_or(0.085, |f| f.pocket_side * f.pocket_offset);
         let half = cut.program.pocket_width * 0.5;
         let top = cut.chest - 0.035;
         panel(
+            mesh,
             HumanSurface::Top,
             &[
                 Vec2::new(centre - half, top - cut.program.pocket_height),
@@ -241,6 +270,7 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
             0.001,
         );
         panel(
+            mesh,
             HumanSurface::Seam,
             &[
                 Vec2::new(centre - half, top - 0.003),
@@ -263,15 +293,34 @@ pub(in crate::scene::procedural_indoor::humans) fn append(
         }
     }
     if let Some(f) = layers.filter(|_| h.outfit.buttoned()) {
+        let buttons = h.appearance.as_ref().and_then(|a| a.button_finish());
         for (centre, r) in super::fastenings::buttons(cut, h.outfit, f) {
-            if let Some(p) = sample(centre) {
+            // A button only belongs to a visible band. If a panel did not
+            // fit, never fall back to a different material such as bare skin.
+            let anchor = if buttons.is_some() && h.outfit != HumanOutfit::Blazer {
+                panel::on_placket(mesh, placket.clone(), centre)
+            } else {
+                sample(centre)
+            };
+            if let Some(p) = anchor {
                 let detail = mesh.part(HumanSurface::Detail);
                 let start = detail.positions.len();
-                detail.ellipsoid(
-                    Vec3::new(r, r, r * 0.29),
-                    Transform::from_translation(p.position + p.normal * 0.0016)
-                        .with_rotation(Quat::from_rotation_arc(Vec3::Z, p.normal)),
-                );
+                if let Some(finish) = buttons {
+                    // Sample() includes a 4 mm facing offset. A blazer's buttons
+                    // sit directly on the jacket instead of the raised band.
+                    let offset = if h.outfit == HumanOutfit::Blazer {
+                        -0.0037
+                    } else {
+                        0.0003
+                    };
+                    finish.append(detail, p.position + p.normal * offset, p.normal, r);
+                } else {
+                    detail.ellipsoid(
+                        Vec3::new(r, r, r * 0.29),
+                        Transform::from_translation(p.position + p.normal * 0.0016)
+                            .with_rotation(Quat::from_rotation_arc(Vec3::Z, p.normal)),
+                    );
+                }
                 let count = detail.positions.len() - start;
                 mesh.record_bindings(
                     HumanSurface::Detail,

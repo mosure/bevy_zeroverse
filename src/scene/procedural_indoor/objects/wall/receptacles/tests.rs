@@ -175,3 +175,7 @@ fn archived_wall_variants_keep_their_original_connector_coordinates() {
         assert_eq!(old.z, plate.size.z * 0.52 + 0.001);
     }
 }
+
+mod fitted;
+#[cfg(not(target_arch = "wasm32"))]
+mod optical;

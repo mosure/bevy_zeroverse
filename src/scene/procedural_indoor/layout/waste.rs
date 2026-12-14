@@ -180,7 +180,9 @@ mod tests {
                 .map(|id| &room.objects[*id])
                 .find(|o| o.kind == ObjectKind::ServiceCounter)
                 .unwrap();
-            line_orders[usize::from(tray.position.x > counter.position.x)] += 1;
+            let offset =
+                counter.transform().rotation.inverse() * (tray.position - counter.position);
+            line_orders[usize::from(offset.x > 0.)] += 1;
             let bins: Vec<_> = zone
                 .members
                 .iter()

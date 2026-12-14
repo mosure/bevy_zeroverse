@@ -11,7 +11,7 @@ pub use stand::DisplayTableStand;
 mod tests;
 
 pub(crate) const FOLDED_APPAREL_VERSION: u32 = 310;
-pub(crate) const SINGLE_BROWSING_FACE: u32 = 1 << 21;
+
 /// This optional shop layout can be decided before any garments are built.
 pub(crate) fn wants_opposite_face(o: &IndoorObject) -> bool {
     o.kind == ObjectKind::ApparelDisplay

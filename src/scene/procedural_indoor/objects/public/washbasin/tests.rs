@@ -271,19 +271,29 @@ fn washbasin_molded_surfaces_share_normals_while_the_flat_deck_keeps_its_finish(
 #[test]
 fn washbasins_in_occupied_rooms_pass_full_geometry_and_camera_validation() {
     use crate::scene::procedural_indoor::validation::validate_geometry;
-    let mut people = 0;
-    for (layout, seed, density) in [
+    for (layout, first, density) in [
         (IndoorLayout::LockerRoom, 622, 0.65),
         (IndoorLayout::Studio, 614, 0.92),
         (IndoorLayout::Workshop, 629, 0.92),
     ] {
-        let room = IndoorManifest::generate_with_humans(seed, layout, density, 3, 0.45).unwrap();
+        // Both the fixture and occupancy are sampled. Select on those facts
+        // alone, then require the first match to pass the entire camera check.
+        let mut room = (first..first + 16)
+            .map(|seed| {
+                IndoorManifest::generate_with_humans(seed, layout, density, 0, 0.45).unwrap()
+            })
+            .find(|scene| {
+                !scene.humans.is_empty()
+                    && scene
+                        .objects
+                        .iter()
+                        .any(|o| o.kind == ObjectKind::HandwashBasin)
+            })
+            .unwrap_or_else(|| panic!("no occupied {layout:?} with a fitted washbasin"));
+        let seed = room.seed;
+        room.resample_cameras(3, room.camera_settings.clone(), room.camera_aspect_ratio)
+            .unwrap();
         assert_eq!(room.cameras.len(), 3);
-        people += room.humans.len();
-        assert!(room
-            .objects
-            .iter()
-            .any(|o| o.kind == ObjectKind::HandwashBasin));
         validate_layout(&room).unwrap();
         let report = validate_geometry(&room).unwrap();
         assert!(report.vertices > 1000);
@@ -293,5 +303,4 @@ fn washbasins_in_occupied_rooms_pass_full_geometry_and_camera_validation() {
             room.humans.len()
         );
     }
-    assert!(people > 0);
 }

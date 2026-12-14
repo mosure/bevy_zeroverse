@@ -168,6 +168,7 @@ mod tests {
             triangles,
             nodes: Vec::new(),
             transport_tree: Default::default(),
+            cpu_index: Default::default(),
             materials: Vec::new(),
             lights: Vec::new(),
             sun_direction: Vec3::Y,

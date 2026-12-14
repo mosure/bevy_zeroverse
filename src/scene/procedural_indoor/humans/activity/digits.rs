@@ -39,6 +39,7 @@ pub(crate) struct FittedHand {
 struct Finger {
     knuckle: Vec3,
     middle: Vec3,
+    tip: Vec3,
     open: [Quat; 2],
     curled: [Quat; 2],
     count_open: [Quat; 2],
@@ -83,6 +84,17 @@ fn limited_arc(from: Vec3, to: Vec3, limit: f32) -> Quat {
 }
 
 impl FittedHand {
+    /// Posed finger pads before the optional seated elbow bend. A thumb
+    /// can move several centimetres inside the wrist path during pronation.
+    pub(super) fn fingertips(&self, frame: &super::pose::Frame, side: usize) -> [Vec3; 5] {
+        std::array::from_fn(|i| {
+            let m = frame.fingers[side]
+                .as_ref()
+                .map_or(frame.bones[7 + 4 * side], |f| f[2 * i + 1]);
+            m.transform_point3(self.fingers[i].tip)
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn anchors(&self) -> [[Vec3; 2]; 5] {
         self.fingers.each_ref().map(|f| [f.knuckle, f.middle])
@@ -127,6 +139,9 @@ impl FittedHand {
             Finger {
                 knuckle,
                 middle,
+                // Distal skin follows the same transform as the last joint.
+                // Include the pad past its pivot in the bend envelope.
+                tip: distal + (distal - middle) * if digit == 0 { 0.66 } else { 0.8 },
                 open: fit(open - 0.055 * dorsal, open - 0.095 * dorsal, [1.15, 0.95]),
                 curled: fit(aim, bend, [1.45, 1.30]),
                 count_open: fit(

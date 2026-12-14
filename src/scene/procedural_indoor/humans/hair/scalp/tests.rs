@@ -35,6 +35,7 @@ fn scale_and_rotation_carry_the_crown_and_clipped_rims_with_the_head() {
         crown_aspect: 1.,
         crown_center: [0.03, 0.21],
         feather: 0.09,
+        thinning: None,
     };
     for (style, coverage) in [
         (HairStyle::WavyLong, None),
@@ -119,7 +120,7 @@ fn clipping_opens_both_banks_inside_a_cell_and_closes_the_visible_rims() {
     });
     let mut g = Geometry::default();
     for indices in [[0, 1, 2], [0, 2, 3]] {
-        cut_triangle(indices.map(|i| quad[i]), true, false, 1e-18, &mut g);
+        cut_triangle(indices.map(|i| quad[i]), true, false, 1e-18, &mut g, None);
     }
     let mut area = 0.;
     let mut lengths = [0.; 2];
@@ -152,6 +153,83 @@ fn clipping_opens_both_banks_inside_a_cell_and_closes_the_visible_rims() {
         lengths.iter().all(|s| (s - 0.012).abs() < 1e-7),
         "{lengths:?}"
     );
+
+    // Tapered roots retain exactly the same opening in plan, including
+    // both banks of the part, without a second vertical curtain.
+    let mut tapered = Geometry::default();
+    for indices in [[0, 1, 2], [0, 2, 3]] {
+        cut_triangle(
+            indices.map(|i| quad[i]),
+            true,
+            true,
+            1e-18,
+            &mut tapered,
+            None,
+        );
+    }
+    let mut projected = 0.;
+    for t in tapered.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| Vec3::from(tapered.positions[i as usize]));
+        for p in [a, b, c] {
+            if p.z.abs() < 1e-7 || (p.x.abs() - half_width).abs() < 1e-7 {
+                assert!((p.y + 0.00035).abs() < 1e-8);
+            }
+        }
+        let y = (b - a).cross(c - a).y;
+        assert!(y > 0.);
+        projected += 0.5 * y;
+    }
+    assert!((area - projected).abs() < 1e-9);
+    assert!(tapered.indices.len() < g.indices.len());
+}
+
+#[test]
+fn tapered_part_rejoins_the_uncut_neighbour_and_closes_both_banks() {
+    // The next cell shares AB and has no part. Its edge is still raised.
+    // Keep the test off centre so a midpoint or a flat cap would fail.
+    let tri = [
+        (-0.017, 0.010, 0.012, 0.),
+        (0.011, 0.006, 0.012, 0.),
+        (0., 0.004, -0.012, 0.002),
+    ]
+    .map(|(x, y, z, width)| Vertex {
+        p: Vec3::new(x, y, z),
+        inner: Vec3::new(x, -0.00035, z),
+        n: Vec3::Y,
+        uv: Vec2::new(0.57 + x, 0.32 + z),
+        field: 0.025,
+        bank: Vec2::new(x, width),
+    });
+    let mut g = Geometry::default();
+    cut_triangle(tri, true, true, 1e-18, &mut g, None);
+    let mut along = 0.;
+    let mut ends = [0; 2];
+    for indices in g.indices.as_chunks::<3>().0 {
+        let [a, b, c] = indices.map(|i| Vec3::from(g.positions[i as usize]));
+        let [u, v, w] = indices.map(|i| Vec2::from(g.uvs[i as usize]));
+        let normal = (b - a).cross(c - a).normalize();
+        for uv in [u, v, w] {
+            assert!((uv - Vec2::new(0.57, 0.32)).abs().max_element() < 0.018);
+        }
+        assert!((v - u).perp_dot(w - u).abs() > 1e-11);
+        if normal.y.abs() < 1e-5 {
+            // Each closing triangle faces the exposed skin in the gap.
+            assert!(normal.x * (a.x + b.x + c.x) < 0.);
+            assert!(indices
+                .iter()
+                .all(|&k| normal.dot(Vec3::from(g.normals[k as usize])) > 0.99));
+            ends[usize::from(normal.x > 0.)] += 1;
+        } else {
+            assert!(normal.y > 0.);
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if p.z == tri[0].p.z && q.z == tri[0].p.z {
+                    along += p.distance(q);
+                }
+            }
+        }
+    }
+    assert_eq!(ends, [1, 1]);
+    assert!((along - tri[0].p.distance(tri[1].p)).abs() < 1e-7);
 }
 
 #[test]

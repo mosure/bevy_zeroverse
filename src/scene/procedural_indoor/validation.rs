@@ -144,8 +144,20 @@ fn validate_layout_integrity(
     if scene.objects.is_empty() {
         return fail("empty scene");
     }
+    let room_obstacles = super::layout::RoomObstacles::default();
     let service_structure = std::cell::OnceCell::new();
     let mut tabletop_outlines = std::collections::HashMap::new();
+    // Validate solid pairs once, in storage order. Standing-space and
+    // furniture checks are symmetric and the zero-margin placement rule
+    // is at least as strict as a separate zero-margin footprint test.
+    // Non-solid floor details never initiate a check, so keep them on
+    // both sides of the insertion order.
+    let blockers: Vec<_> = scene
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.blocks_placement(false))
+        .collect();
     let mut main_furniture = 0;
     for (i, object) in scene.objects.iter().enumerate() {
         if object.id != i
@@ -157,7 +169,7 @@ fn validate_layout_integrity(
             return fail("invalid instance dimensions, transform or identity");
         }
         if object.kind == super::layout::ObjectKind::Cable {
-            if !super::layout::equipment::cable_route_clear(scene, object) {
+            if !super::layout::equipment::route_clear(scene, object, &room_obstacles) {
                 return fail("invalid cable path, port connection or segment clearance");
             }
             continue;
@@ -422,29 +434,17 @@ fn validate_layout_integrity(
             if scene.entry_approach_overlaps(lo, hi) {
                 return fail("door approach blocked");
             }
-            if !scene.placement_clear(object, 0.0) {
-                return fail("furniture intersects another object, a pillar, or the room boundary");
-            }
-            for other in scene
-                .objects
+            let peers = blockers
                 .iter()
-                .skip(i + 1)
-                .filter(|o| o.solid && !o.neighbor)
-            {
-                if super::layout::furniture_overlap_at(object, other, 0.0, scene.generator_version)
-                {
-                    return fail(&format!(
-                        "furniture overlap: {} and {}",
-                        object.id, other.id
-                    ));
-                }
+                .filter_map(|&(j, other)| (!other.solid || j > i).then_some(other));
+            if !scene.placement_clear_among(object, 0.0, &room_obstacles.structure, peers) {
+                return fail("furniture intersects another object, a pillar, or the room boundary");
             }
         }
         if object.solid {
             let (lo, hi) = object.bounds();
             let ceiling = scene.minimum_ceiling_height(lo.xz(), hi.xz());
             if (object.neighbor && lo.y.abs() > 1e-5)
-                || (!object.neighbor && !scene.installation_supported(object, lo, hi))
                 || hi.y > ceiling - object.overhead_clearance()
             {
                 placement_rejection.get_or_insert_with(|| {

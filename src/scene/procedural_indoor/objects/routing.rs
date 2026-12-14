@@ -16,7 +16,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         ObjectFamily::Chairs => chairs::build(a, o, version),
         ObjectFamily::Seating => seating::build(a, o, version),
         ObjectFamily::Storage => storage::build(a, o, version),
-        ObjectFamily::WallFixtures => wall::fixture(a, o),
+        ObjectFamily::WallFixtures => wall::fixture(a, o, version),
         ObjectFamily::Desktop => desktop::build(a, o, version),
         ObjectFamily::Tabletop => super::super::clutter::build(a, o, version),
         ObjectFamily::Plants => super::super::plants::build_at_version(a, o, version),

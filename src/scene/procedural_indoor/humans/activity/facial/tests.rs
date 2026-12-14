@@ -363,3 +363,34 @@ fn ongoing_expression_is_a_slice_of_one_long_performance() {
     }
     assert!(blink.iter().all(|n| (4..48).contains(n)));
 }
+
+mod aperture;
+
+#[test]
+fn smiling_eyes_follow_a_phrase_instead_of_each_vowel() {
+    let mut warm = 0;
+    let mut quiet = 0;
+    for seed in 0..64 {
+        let t = Track::new(FacialMotion {
+            seed,
+            seconds: 12.,
+            speaking: true,
+            articulated: true,
+        });
+        for b in &t.accents {
+            let at = |u| t.at_seconds(b.start + u * b.duration);
+            let action = at(0.5);
+            assert!((0.0..=1.).contains(&action.squint));
+            if b.smile < 0.09 {
+                assert_eq!(action.squint, 0.);
+            }
+            if b.smile > 0.62 {
+                warm += usize::from(action.squint > 0.54);
+                quiet += usize::from(action.squint == 0.);
+            }
+            assert_eq!(at(0.25).squint, at(0.70).squint);
+            assert!(at(0.08).squint <= action.squint && at(0.94).squint <= action.squint);
+        }
+    }
+    assert!(warm >= 8 && quiet >= 4, "{warm} warm vs {quiet} quiet");
+}

@@ -17,7 +17,12 @@ use bevy::{
 #[derive(Resource, Default)]
 struct ChangedSurfaces(HashSet<AssetId<Mesh>>);
 
+#[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+mod stream;
+
 pub(super) fn install(app: &mut App) {
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    let kiosk = app.world().contains_resource::<crate::app::KioskPlayback>();
     let Some(render) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
@@ -32,6 +37,10 @@ pub(super) fn install(app: &mut App) {
                 .before(prepare_assets::<RenderMesh>)
                 .run_if(|changed: Res<ChangedSurfaces>| !changed.0.is_empty()),
         );
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    if kiosk {
+        stream::install(render);
+    }
 }
 
 #[allow(clippy::type_complexity)]

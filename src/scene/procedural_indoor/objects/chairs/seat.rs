@@ -4,6 +4,8 @@ use super::*;
 use crate::scene::procedural_indoor::geometry::CushionProfile;
 
 pub(super) const FITTED: u32 = 474;
+/// Centre shift of the upholstered pad relative to the support frame.
+pub(super) const PAD_FORWARD: f32 = 0.015;
 
 /// Side bearing for arm carriers. Both dimensions come from the installed pan.
 #[derive(Clone, Copy)]
@@ -49,7 +51,8 @@ pub(super) fn build(
         // Keep the narrowest split bolster over the *flat* pan, even on
         // shallow seats. Both pad centres sit 15 mm forward of the frame.
         let nose = if p.seat_style == 2 {
-            let front_center = 0.015 + (depth * (1. - p.front_bolster_fraction) + 0.003) * 0.5;
+            let front_center =
+                PAD_FORWARD + (depth * (1. - p.front_bolster_fraction) + 0.003) * 0.5;
             nose.max((front_center + bevel + 0.002) / depth)
         } else {
             nose
@@ -65,7 +68,7 @@ pub(super) fn build(
         if p.seat_style == 1 {
             // The thinnest pad at the sharpest drop can expose the plate
             // through a front corner. Clear the rolled equator by 2 mm.
-            let t = (2. * (nose - 0.015 / depth)).max(0.);
+            let t = (2. * (nose - PAD_FORWARD / depth)).max(0.);
             let relief = p.waterfall_drop_m * t.powi(3) + engagement + 0.002 - padding * 0.5;
             if relief > 0. {
                 // Taper about the fixed lower face. Keep the centre bearing
@@ -113,7 +116,7 @@ pub(super) fn build(
         crown: p.seat_crown,
         dish: p.seat_dish_m,
     };
-    let center = Vec3::new(0., p.seat_height_m - padding * 0.5, -0.015);
+    let center = Vec3::new(0., p.seat_height_m - padding * 0.5, -PAD_FORWARD);
     let g = a.part(p.seat_surface, "chair");
     if p.seat_style == 2 {
         // Replaceable front bolster, with a real seam and a common support pan.

@@ -5,6 +5,7 @@ use crate::scene::procedural_indoor::layout::{IndoorCamera, IndoorManifest};
 use bevy::prelude::*;
 use std::collections::BTreeMap;
 mod admission;
+mod content;
 mod index;
 mod partitions;
 mod portals;
@@ -59,6 +60,7 @@ pub(crate) struct Coverage {
     aspect: f32,
     colliders: Vec<Collider>,
     index: Option<index::Index>,
+    person_proxies: std::ops::Range<usize>,
     body_points: Vec<Vec3>,
     // Current rigs place mounting-room landmarks first. Archived rigs keep their original order.
     primary_body_point_count: Option<usize>,
@@ -384,10 +386,13 @@ impl Coverage {
                 "ceiling",
             );
         }
+        let mut person_count = 0;
         for h in scene.humans.iter().filter(|h| !h.neighbor) {
             let (lo, hi) = h.bounds();
             bounds(lo, hi, "person");
+            person_count += 1;
         }
+        let person_proxies = colliders.len() - person_count..colliders.len();
         if let Some(stair) = stair_envelope.and_then(|e| e.mezzanine.as_ref()) {
             triangles::append_stair(stair, &mut colliders);
         }
@@ -636,6 +641,7 @@ impl Coverage {
             aspect: scene.camera_aspect_ratio,
             index: Some(index::Index::new(&colliders)),
             colliders,
+            person_proxies,
             body_points,
             primary_body_point_count,
             shell: scene.envelope.clone().map(|e| {
@@ -753,29 +759,42 @@ impl Coverage {
                     return false;
                 }
             }
-            let mut counts = BTreeMap::new();
             // Central square stays within standard landscape captures, so the
             // policy does not rely on peripheral content just outside the frame.
-            for y in 0..5 {
-                let row = lens.as_ref().map(|grid| grid.content_row(y));
-                for x in 0..7 {
-                    let local = if let Some(row) = row {
-                        let Some(ray) = row[x] else {
-                            continue;
-                        };
-                        ray
-                    } else {
-                        Vec3::new(
-                            ((x as f32 / 6.0 - 0.5) * 1.6 * aspect.min(1.)
-                                - 2. * offset.x * aspect)
-                                * scale,
-                            ((y as f32 / 4.0 - 0.5) * 1.6 + 2. * offset.y) * scale,
-                            -1.0,
-                        )
-                        .normalize()
+            let ray = |x: usize, y: usize| {
+                let local = if let Some(grid) = lens.as_ref() {
+                    grid.content_row(y)[x]?
+                } else {
+                    Vec3::new(
+                        ((x as f32 / 6.0 - 0.5) * 1.6 * aspect.min(1.) - 2. * offset.x * aspect)
+                            * scale,
+                        ((y as f32 / 4.0 - 0.5) * 1.6 + 2. * offset.y) * scale,
+                        -1.0,
+                    )
+                    .normalize()
+                };
+                Some(pose.rotation * local)
+            };
+            let trace = |r| self.content_label(pose.translation, r);
+            let mut known = [[None; 7]; 5];
+            if require_person
+                && (1..=4).contains(&self.person_proxies.len())
+                && !content::two_person_hits(
+                    &self.colliders[self.person_proxies.clone()],
+                    pose.translation,
+                    ray,
+                    trace,
+                    &mut known,
+                )
+            {
+                return false;
+            }
+            let mut counts = BTreeMap::new();
+            for (y, row) in known.into_iter().enumerate() {
+                for (x, saved) in row.into_iter().enumerate() {
+                    let Some(label) = saved.or_else(|| ray(x, y).map(trace)) else {
+                        continue;
                     };
-                    let ray = pose.rotation * local;
-                    let label = self.content_label(pose.translation, ray);
                     let count = counts.entry(label).or_insert(0usize);
                     *count += 1;
                     if *count > MAX_DOMINANT_CONTENT_RAYS {
@@ -962,6 +981,7 @@ mod tests {
             jitter: Vec2::ZERO,
             aspect: 1.,
             index: None,
+            person_proxies: 0..0,
             body_points: vec![],
             primary_body_point_count: Some(0),
             shell: None,
@@ -1106,6 +1126,7 @@ mod tests {
                 inverse: Quat::IDENTITY,
                 label: "wall",
             }],
+            person_proxies: 0..0,
             body_points: Vec::new(),
             primary_body_point_count: Some(0),
             shell: None,
@@ -1154,6 +1175,7 @@ mod tests {
                 inverse: Quat::IDENTITY,
                 label: "window",
             }],
+            person_proxies: 0..0,
             body_points: vec![Vec3::new(0.0, 1.5, -3.0)],
             primary_body_point_count: Some(1),
             shell: None,

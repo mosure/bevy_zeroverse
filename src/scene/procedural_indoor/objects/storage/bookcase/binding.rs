@@ -3,6 +3,11 @@
 use super::*;
 use crate::scene::procedural_indoor::materials::{letter_rows, paper::jacket, variants};
 
+mod bound;
+mod stamp;
+#[cfg(test)]
+mod tests;
+
 struct Frame(Transform);
 impl Frame {
     fn face(&self, g: &mut Geometry, p: [Vec3; 4], normal: Vec3) {
@@ -39,7 +44,7 @@ pub(super) fn volume(
     version: u32,
 ) {
     let print = jacket::slot(version, edition.unwrap_or(seed), false);
-    with_jacket(a, seed, edition, s, tf, print);
+    with_jacket(a, seed, edition, s, tf, print, version);
 }
 
 pub(super) fn with_jacket(
@@ -49,6 +54,7 @@ pub(super) fn with_jacket(
     s: Vec3,
     tf: Transform,
     print: Option<usize>,
+    version: u32,
 ) {
     let mut r = stream(edition.unwrap_or(seed), 0x424f_4f4b_4249_4e44);
     let paperback = r.random_bool(0.37);
@@ -83,6 +89,35 @@ pub(super) fn with_jacket(
     let center_y = s.y * r.random_range(0.13..0.83);
     let ys = [center_y - panel_h * 0.5, center_y + panel_h * 0.5];
     let xs = [-half * flat, half * flat];
+    let stamp = (print.is_none() && mark).then(|| {
+        let stock = if r.random_bool(0.52) {
+            Surface::Paper
+        } else {
+            cover
+        };
+        let ink = if stock != Surface::Paper && r.random_bool(0.5) {
+            Surface::Paper
+        } else {
+            Surface::Ink
+        };
+        stamp::Stamp {
+            stock,
+            ink,
+            ys,
+            glyph: letter_rows(r.random_range(b'A'..=b'Z')).unwrap(),
+        }
+    });
+    if version >= jacket::BINDING_VERSION {
+        let trim = bound::Trim {
+            paperback,
+            gauge,
+            flat,
+            crown,
+            overhang,
+        };
+        trim.build(a, (cover, &label), s, tf, print, stamp);
+        return;
+    }
     let frame = Frame(tf);
     // Two gently curved shoulders lead from the cover boards to the printable face.
     let track = |width: f32, z: f32| {
@@ -183,18 +218,10 @@ pub(super) fn with_jacket(
         0.,
         tf.with_translation(tf.transform_point(Vec3::new(0., s.y * 0.5, (back + front) * 0.5))),
     );
-    if print.is_none() && mark {
-        let stock = if r.random_bool(0.52) {
-            Surface::Paper
-        } else {
-            cover
-        };
-        let ink = if stock != Surface::Paper && r.random_bool(0.5) {
-            Surface::Paper
-        } else {
-            Surface::Ink
-        };
-        let glyph = letter_rows(r.random_range(b'A'..=b'Z')).unwrap();
+    if let Some(stamp::Stamp {
+        stock, ink, glyph, ..
+    }) = stamp
+    {
         print_mark(&frame, a.part(stock, &label), spine, xs, ys, glyph, false);
         print_mark(&frame, a.part(ink, "books"), spine, xs, ys, glyph, true);
     }

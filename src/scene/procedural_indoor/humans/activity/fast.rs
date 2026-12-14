@@ -28,6 +28,7 @@ pub use seated::SeatedPhrases;
 mod tests;
 
 const STANDING_VERSION: u32 = 463;
+const PICKUP_ARC_VERSION: u32 = 492;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -536,7 +537,7 @@ impl Take {
         let mut clip = if self.rhythmic(version) {
             skeleton::Rig::fit(body).rhythm_clip(self, h, frames)
         } else {
-            self.body_clip(frames, h, body)
+            self.body_clip(frames, h, body, version)
         };
         if let Some(face) = self.facial_motion {
             let speaker = (self.action == Action::Converse && self.gestures.is_some()).then(|| {
@@ -554,7 +555,13 @@ impl Take {
         clip
     }
 
-    fn body_clip(&self, frames: usize, h: &IndoorHuman, body: &HumanAssembly) -> Clip {
+    fn body_clip(
+        &self,
+        frames: usize,
+        h: &IndoorHuman,
+        body: &HumanAssembly,
+        version: u32,
+    ) -> Clip {
         if self.action == Action::Look && body.facial_rig.as_ref().is_some_and(|r| r.attention()) {
             if let Some(clock) = self.facial_motion {
                 return idle::clip(self, h, body, frames, clock.seed);
@@ -586,7 +593,7 @@ impl Take {
         };
         Clip(
             (0..frames)
-                .map(|i| skeleton::frame(self, h, &rig, walk.as_ref(), &holds, i))
+                .map(|i| skeleton::frame(self, h, &rig, walk.as_ref(), &holds, i, version))
                 .collect(),
         )
     }

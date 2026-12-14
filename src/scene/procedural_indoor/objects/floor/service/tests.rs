@@ -134,7 +134,9 @@ fn floor_service_routes_seat_full_plugs_and_can_use_both_sockets() {
     };
     let mut rooms_with_plugs = 0;
     let mut double_used = false;
-    for seed in 93_400..93_528 {
+    // A second successfully routed lead is rare in mixed rooms. Stop at the
+    // first two-room witness, with an upper limit of 256 consecutive rooms.
+    for seed in 93_400..93_656 {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.25).unwrap();
         let mut most = 0;

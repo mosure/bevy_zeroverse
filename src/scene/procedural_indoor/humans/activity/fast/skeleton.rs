@@ -150,6 +150,7 @@ pub(super) fn frame(
     walk: Option<&gait::Walk>,
     holds: &[usize],
     index: usize,
+    version: u32,
 ) -> Frame {
     let j = rig.joints;
     let head = rig.head;
@@ -413,6 +414,17 @@ pub(super) fn frame(
             elbow_pole = chest * Vec3::new(sign, -0.18, -0.24);
             let target = prop.center + Vec3::Y * lift + Vec3::X * (sign * prop.radius);
             wrist_goal = wrist_goal.lerp(target - hand_dir * rig.lengths[k + 2], grip);
+            if version >= PICKUP_ARC_VERSION && grip > 0. && grip < 1. {
+                // During approach and release the hips have only partially
+                // lowered. Reaching straight at a floor prop locks the elbow
+                // against the ribs, especially with a rotated trunk. Arc
+                // out and reserve a little flexion until both palms close.
+                // Keep the solved contacts and the loaded lift exact.
+                let arc = 4. * grip * (1. - grip);
+                let limit = rig.lengths[k] + rig.lengths[k + 1] - 0.019 * s * arc;
+                let reach = wrist_goal - shoulder + outward * (0.026 * s * arc);
+                wrist_goal = shoulder + reach.clamp_length_max(limit);
+            }
         }
         let end = Quat::from_euler(
             EulerRot::YXZ,

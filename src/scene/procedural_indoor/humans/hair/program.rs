@@ -302,6 +302,10 @@ pub struct HairProgram {
     pub tie: Option<HairTie>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scalp_cut: Option<super::ScalpCut>,
+    /// Length of the transition from exposed skin to full volume. Earlier
+    /// saves close the boundary with vertical faces instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_fade_m: Option<f32>,
     /// Guard progression around the sides and nape of a close cut.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clipper: Option<super::ClipperTaper>,
@@ -356,6 +360,7 @@ impl Default for HairProgram {
             comb_angle_rad: None,
             tie: None,
             scalp_cut: None,
+            root_fade_m: None,
             clipper: None,
             temple_cut: None,
             coverage: None,
@@ -409,6 +414,9 @@ impl HairProgram {
             ),
             tie: None,
             scalp_cut: Some(super::ScalpCut::sample(seed)),
+            root_fade_m: Some(
+                stream(seed, u64::from_le_bytes(*b"HairRoot")).random_range(0.008..0.018),
+            ),
             clipper: None,
             temple_cut: None,
             coverage: None,
@@ -537,6 +545,12 @@ impl HairProgram {
         }
         if self.scalp_cut.is_some_and(|cut| !cut.valid()) {
             return Err("invalid fitted scalp cut".into());
+        }
+        if self
+            .root_fade_m
+            .is_some_and(|v| !(0.005..=0.025).contains(&v))
+        {
+            return Err("invalid hairline root transition".into());
         }
         if self.temple_cut.is_some_and(|cut| !cut.valid()) {
             return Err("invalid sideburn or ear rim cut".into());

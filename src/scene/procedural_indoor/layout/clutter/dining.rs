@@ -105,7 +105,21 @@ impl NapkinStock {
     }
 }
 
+fn venue_seed(room: u64, zone: u64) -> u64 {
+    room.wrapping_add(zone.wrapping_mul(0x9e3779b97f4a7c15))
+}
+
 impl IndoorManifest {
+    /// The station carries the house lots. Individual dining tables can
+    /// still mix in a replacement lot from a different supplier.
+    pub(in crate::scene::procedural_indoor::layout) fn house_glassware(
+        &self,
+        index: usize,
+    ) -> [Stock; 2] {
+        let venue = venue_seed(self.seed, index as u64 + 1);
+        TableService::new(self.functional_programs()[index].activity, venue, venue).lots
+    }
+
     fn dining_venue(&self, table: &IndoorObject) -> Option<(IndoorLayout, u64)> {
         if table.kind != ObjectKind::Table || table.neighbor {
             return None;
@@ -127,11 +141,7 @@ impl IndoorManifest {
                 | IndoorLayout::Kitchenette
                 | IndoorLayout::Breakroom
         )
-        .then_some((
-            activity,
-            self.seed
-                .wrapping_add(zone.wrapping_mul(0x9e3779b97f4a7c15)),
-        ))
+        .then_some((activity, venue_seed(self.seed, zone)))
     }
     pub(in crate::scene::procedural_indoor::layout) fn is_dining_table(
         &self,

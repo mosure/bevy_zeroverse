@@ -106,7 +106,7 @@ impl IndoorManifest {
                 }
                 WallPass::Detectors => self.furnish_detectors(&structure),
                 WallPass::Strings => self.furnish_string_lights(&structure),
-                WallPass::PullStations => self.furnish_pull_station(&structure),
+                WallPass::PullStations => self.furnish_pull_station(&walls, &structure),
             }
         }
         // Group styling and all wall reservations are final. Changing the

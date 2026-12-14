@@ -13,6 +13,7 @@ pub(super) struct Groom {
     pub(super) part: f32,
     pub(super) curl: f32,
     style: HairStyle,
+    crest: Option<Crest>,
     pub(super) volume: f32,
     pub(super) program: HairProgram,
     pub(super) parting: Option<super::cut::Part>,
@@ -23,8 +24,52 @@ pub(super) struct Groom {
     // sin and cos of the comb heading, shared by all samples on this scalp.
     comb: Option<(f32, f32)>,
     hairline: f32,
+    forehead: Option<f32>,
     clusters: noise::OpenSimplex,
 }
+// The silhouette of a swept front comes from hair that runs back along
+// the scalp. A fixed 14 mm rise gives long cuts a steep ledge and makes
+// the sideburns swell like the crown. Resolve the main run once per head,
+// then vary its fall slightly between adjacent combed sections.
+struct Crest {
+    run: f32,
+    sweep: f32,
+}
+
+impl Crest {
+    fn fit(h: &IndoorHuman, style: HairStyle, program: &HairProgram) -> Option<Self> {
+        let base = program.root_fade_m?;
+        let a = h.appearance.as_ref()?;
+        program.scalp_cut?;
+        // Estimate lift at the front of the crown, away from a part.
+        let length = a.hair_length;
+        let height = match style {
+            HairStyle::Swept => length * 0.19 + 0.010,
+            HairStyle::SidePart => length * 0.19,
+            HairStyle::Pixie => length * 0.076,
+            // Gathered styles travel from the forehead towards the tie.
+            // The bun carries more loft than a tightly drawn ponytail.
+            HairStyle::Bun => length * 0.19,
+            s if s.tied() || s.falls() => length * 0.057,
+            _ => return None,
+        };
+        Some(Self {
+            run: (base + 2.1 * height * a.hair_volume).min(0.078),
+            sweep: program.comb_heading(style).unwrap_or(0.),
+        })
+    }
+
+    fn rise(&self, local: Vec3, field: f32, cluster: f32, clumps: f32) -> f32 {
+        let front = (-local.z).clamp(0., 1.);
+        // Keep a closer cut on the temples and nape. Comb into the lift
+        // progressively, with different entry lengths on the two sides.
+        let heading = 1. + 0.62 * local.x * self.sweep;
+        let sections = 1. + 0.28 * (cluster - 0.5) + 0.062 * clumps;
+        let run = (self.run * (0.45 + 0.75 * front) * heading * sections).max(0.012);
+        super::cut::smooth(field / run)
+    }
+}
+
 impl Groom {
     pub fn new(h: &IndoorHuman, lo: Vec3, hi: Vec3) -> Self {
         let style = HairStyle::from_id(h.hairstyle).expect("validated groom");
@@ -55,6 +100,7 @@ impl Groom {
         let size = hi - lo;
         Self {
             seed: h.seed,
+            crest: Crest::fit(h, style, &program),
             loose_fibres: super::curtain::Fibres::for_cut(style, centre, size, part, &program),
             gathered: program.tie.and_then(|t| {
                 super::tied::CombedCrown::new(style, t, program.tie_height, program.sweep)
@@ -73,27 +119,67 @@ impl Groom {
             program,
             parting,
             hairline: h.appearance.as_ref().map_or(0.0, |a| a.hairline_raise),
+            forehead: None,
             clusters: noise::OpenSimplex::new((h.seed ^ (h.seed >> 32)) as u32),
         }
     }
     pub fn uv_period(&self) -> f32 {
         TAU * self.size.x * 0.5
     }
-    pub(super) fn fit_temples(&mut self, rest: &[Vec3]) {
+    pub(super) fn fit_head(&mut self, rest: &[Vec3], eye_level: Option<f32>) {
+        // The head bounds also contain the jaw and nose. On some faces that
+        // lowered the entire front of the scalp to the eyebrows. Fit in rest
+        // space so a raised brow or a pair of glasses cannot move the roots.
+        if self.program.scalp_cut.is_some() {
+            let crown = self.centre.y + self.size.y * 0.5;
+            self.forehead =
+                eye_level.map(|eyes| eyes + 0.57 * (crown - eyes) + 0.36 * (self.hairline - 0.013));
+        }
         self.temples = self.program.worn_temple_cut(self.style).and_then(|cut| {
             super::temple::TempleLine::fit(rest, self.centre, self.size, cut, self.style)
         });
     }
+    pub(super) fn root_contact(&self) -> Option<f32> {
+        // The crest already rolls down to the skin. Only submerge the fine
+        // root edge here. Other styles keep the sampled attachment length.
+        self.program
+            .root_fade_m
+            .filter(|_| self.program.scalp_cut.is_some())
+            .map(|span| if self.crest.is_some() { 0.005 } else { span })
+    }
+
     pub(super) fn gathered(&self) -> bool {
         self.gathered.is_some()
     }
     pub(super) fn periodic_axis(&self) -> usize {
         usize::from(self.comb.is_none() && self.gathered.is_none())
     }
+
+    fn combed_part(&self) -> bool {
+        self.crest.is_some()
+            && self.parting.is_some()
+            && matches!(self.style, HairStyle::SidePart | HairStyle::Swept)
+    }
+
+    /// Use the same curved root line to cut the scalp mesh, shape the
+    /// hair on either side and turn the fibres. Small groups of roots
+    /// narrow the opening without making the hair rise off the skin.
+    fn bank(&self, cut: super::cut::Part, local: Vec3) -> (Vec2, f32) {
+        let mut bank = cut.coordinates(local, self.size.x * 0.5);
+        let active = 2. * bank.y / cut.width;
+        if active > 0. && self.combed_part() {
+            let phase = local.z * (13. + 5. * self.program.layers) + TAU * self.program.crown_whorl;
+            let (bend, pinch) = phase.sin_cos();
+            bank.x += 0.00075 * active * bend;
+            bank.y *= 0.83 + 0.17 * pinch;
+        }
+        (bank, active)
+    }
+
     pub(super) fn part_coordinates(&self, p: Vec3) -> Vec2 {
         self.parting.map_or(Vec2::ZERO, |cut| {
             let local = (p - self.centre) / (self.size * 0.5);
-            let mut bank = cut.coordinates(local, self.size.x * 0.5);
+            let (mut bank, _) = self.bank(cut, local);
             if let Some(c) = self.coverage.filter(|_| bank.y > 0.) {
                 let d = c.distance(super::ScalpCoverage::project(local));
                 bank.y *= super::cut::smooth(d / c.feather);
@@ -125,12 +211,21 @@ impl Groom {
         } else {
             0.
         };
-        let original = self.centre.y
+        let base = self.centre.y
             + self.size.y
                 * (-0.20 + front * front * 0.55 + side * side * 0.24 + 0.075 * side * front
-                    - legacy_peak)
+                    - legacy_peak);
+        let rise = self.hairline * (0.35 + front * 0.65);
+        // Fade before reaching the ear. Keep the sampled peak, hairline
+        // detail and any lower, free-hanging fringe independent of this fit.
+        let lift = self.forehead.map_or(0., |target| {
+            let weight = super::cut::smooth((front - 0.42 * side - 0.13) * 2.7);
+            (target - base - rise).max(0.) * 0.82 * weight
+        });
+        let original = base
             + irregular
-            + self.hairline * (0.35 + front * 0.65)
+            + rise
+            + lift
             + if self.style == HairStyle::Pixie {
                 front * 0.013 - side * 0.014
             } else {
@@ -184,7 +279,10 @@ impl Groom {
                     * cut
                     * (0.10 + 0.23 * crown)
                     * (0.65 + 0.30 * (local.x * self.part).clamp(-1., 1.));
-            let mut taper = super::cut::smooth(field / 0.014);
+            let mut taper = self.crest.as_ref().map_or_else(
+                || super::cut::smooth(field / 0.014),
+                |cut| cut.rise(local, field, 0.5, (sections * 330.).min(1.)),
+            );
             if let Some(part) = self.parting {
                 let bank = part.coordinates(local, self.size.x * 0.5);
                 let active = 2. * bank.y / part.width;
@@ -306,27 +404,40 @@ impl Groom {
             // Scissor-cut locks rise from the part in broad sections. Keep the
             // sides close to the ear and let the longer sections carry the crest.
             let breadth = (0.5 + 0.5 * clumps).powi(2);
-            self.length.min(0.085)
+            let loft = self.length.min(0.085)
                 * (0.035 + 0.038 * self.program.layers)
                 * breadth
                 * (0.24 + 0.76 * crown)
                 * (0.5 + 0.5 * cluster)
-                * (theta / 0.34).clamp(0., 1.)
+                * (theta / 0.34).clamp(0., 1.);
+            if self.combed_part() {
+                // Keep the undulations of the combed locks finer than the
+                // actual part, including on long, strongly layered crowns.
+                loft / (1. + (loft / 0.0022).powi(2)).sqrt()
+            } else {
+                loft
+            }
         } else {
             0.
         };
-        let part_distance =
-            (local.x - self.part * 0.65 - self.program.part_curve * local.z * 0.16).abs();
-        let part = if matches!(style, HairStyle::SidePart | HairStyle::Swept) {
-            (-part_distance * part_distance / 0.0018).exp() * crown * bulk * 0.55
+        // A fitted part already rolls both banks down to the skin below.
+        // A second, straight furrow diverges from that curve near the
+        // crown. Retain the soft depression only on uncut or legacy hair.
+        let part = if matches!(style, HairStyle::SidePart | HairStyle::Swept) && !self.combed_part()
+        {
+            let distance = local.x - self.part * 0.65 - self.program.part_curve * local.z * 0.16;
+            (-distance * distance / 0.0018).exp() * crown * bulk * 0.55
         } else {
             0.0
         };
+        let taper = self
+            .crest
+            .as_ref()
+            .map_or(taper, |cut| cut.rise(local, field, cluster, clumps));
         let mut height =
             0.0012 + taper * (bulk + curl_mass * cluster + relief + combed - part).max(0.0005);
         if let Some(cut) = self.parting {
-            let bank = cut.coordinates(local, self.size.x * 0.5);
-            let active = 2. * bank.y / cut.width;
+            let (bank, active) = self.bank(cut, local);
             let distance = (bank.x.abs() - bank.y).max(0.);
             let root = super::cut::smooth(distance / (0.007 + cut.width));
             height = 0.0012 + (height - 0.0012) * (1. - active * (1. - root));
@@ -509,3 +620,6 @@ mod fibre_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod crest_tests;

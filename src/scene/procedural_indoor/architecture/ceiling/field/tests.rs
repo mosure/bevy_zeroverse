@@ -185,3 +185,55 @@ fn fitted_manifest_replays_and_preserves_the_circuit_geometry_and_semantics() {
     previous.generator_version = 157;
     assert!(CeilingInstallation::sample(&previous).room_grid.is_none());
 }
+
+#[test]
+fn entrance_contact_pads_land_on_the_mesh_and_avoid_reserved_tiles() {
+    use crate::scene::procedural_indoor::{
+        layout::{equipment::services::mounted_clear, ObjectKind},
+        objects::equipment::signals::exit,
+    };
+    let mut s =
+        IndoorManifest::generate_with_humans(467136, IndoorLayout::Coworking, 0.9, 0, 0.).unwrap();
+    let sign = s
+        .objects
+        .iter()
+        .find(|o| o.kind == ObjectKind::ExitSign)
+        .unwrap()
+        .clone();
+    let pads = exit::parameters(&sign).canopy_boxes(sign.size);
+    assert_eq!(pads.len(), 2);
+    let grid = CeilingGrid::for_scene(&s).unwrap();
+    let mut ceiling = Assembly::default();
+    bevy::tasks::block_on(build(&mut ceiling, &s, grid, || std::future::ready(())));
+    for &(center, size) in &pads {
+        for x in [-0.49, 0., 0.49] {
+            for z in [-0.49, 0., 0.49] {
+                let p = sign
+                    .transform()
+                    .transform_point(center + size * Vec3::new(x, 0.5, z));
+                let y = ceiling
+                    .parts
+                    .values()
+                    .filter_map(|g| first_hit(g, p.xz()))
+                    .min_by(f32::total_cmp)
+                    .unwrap();
+                assert!((p.y - y).abs() < 2e-5, "{p:?} vs {y}");
+            }
+        }
+    }
+    assert!(mounted_clear(&s, &sign));
+    let mut displaced = sign.clone();
+    displaced.position.y += 0.002;
+    assert!(!mounted_clear(&s, &displaced));
+    let pad = sign.transform().transform_point(pads[1].0);
+    let cell = grid.cell_at(pad.xz());
+    let installed = s
+        .ceiling_installation
+        .as_mut()
+        .unwrap()
+        .room_grid
+        .as_mut()
+        .unwrap();
+    installed.troffers.push(RecessedLight { fixture: 0, cell });
+    assert!(!mounted_clear(&s, &sign));
+}

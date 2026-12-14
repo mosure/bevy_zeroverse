@@ -136,13 +136,16 @@ impl IndoorManifest {
 
     /// Same mounted-wall contract for generation and archived-manifest audits.
     pub(crate) fn wall_attachment_clear(&self, obj: &IndoorObject) -> bool {
-        if matches!(
+        let entry_control = matches!(
             obj.kind,
             ObjectKind::Thermostat | ObjectKind::FireExtinguisher
-        ) && self
-            .entry_door
-            .as_ref()
-            .is_some_and(|d| entry::on_entry_face(d, obj))
+        ) || (obj.kind == ObjectKind::FirePullStation
+            && self.generator_version >= equipment::services::ENTRY_APPROACH_VERSION);
+        if entry_control
+            && self
+                .entry_door
+                .as_ref()
+                .is_some_and(|d| entry::on_entry_face(d, obj))
         {
             self.entry_wall_attachment_clear(obj)
         } else if obj.kind == ObjectKind::Display {

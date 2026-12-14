@@ -95,3 +95,51 @@ fn library_stacks_fit_both_collections_on_their_decks_and_replay() {
 mod fitted;
 #[cfg(not(target_arch = "wasm32"))]
 mod optical;
+
+#[test]
+fn edition_controls_both_shoulders_and_the_unfolded_print_on_the_budget_mesh() {
+    use crate::scene::procedural_indoor::materials::paper::jacket;
+    let mut rolls = BTreeSet::new();
+    let mut depths = BTreeSet::new();
+    let w = 0.019;
+    let d = 0.108;
+    for edition in 0..256 {
+        let book = Book {
+            edition,
+            size: Vec3::new(2. * w, 0.28, 2. * d),
+            tf: Transform::IDENTITY,
+        };
+        let Some(slot) = jacket::slot(jacket::BINDING_VERSION, edition, false) else {
+            continue;
+        };
+        for version in [jacket::BINDING_VERSION - 1, jacket::BINDING_VERSION] {
+            let mut a = Assembly::default();
+            book.build(&mut a, version);
+            assert_eq!(a.parts.values().map(|g| g.indices.len()).sum::<usize>(), 60);
+            let g = &a.parts[&(
+                Surface::PrintedPaper,
+                format!("books#finish{slot}#uv_local"),
+            )];
+            let shoulder = w + g.positions[5][0];
+            let crown = d - g.positions[4][2];
+            if version < jacket::BINDING_VERSION {
+                assert!((shoulder / w - 0.30).abs() < 1e-5 && (crown / w - 0.23).abs() < 1e-5);
+                continue;
+            }
+            rolls.insert((100. * shoulder / w).round() as i32);
+            depths.insert((100. * crown / w).round() as i32);
+            let density = |i: usize| {
+                let edge = Vec3::from_array(g.positions[i + 1]) - Vec3::from_array(g.positions[i]);
+                (g.uvs[i + 1][0] - g.uvs[i][0]) / edge.length()
+            };
+            assert!((density(4) - density(8)).abs() < 1e-4);
+            assert!((density(12) - density(8)).abs() < 1e-4);
+        }
+    }
+    eprintln!(
+        "library spine profiles: {} shoulder widths, {} crown depths",
+        rolls.len(),
+        depths.len()
+    );
+    assert!(rolls.len() > 28 && depths.len() > 23);
+}

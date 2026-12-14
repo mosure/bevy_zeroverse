@@ -83,7 +83,7 @@ pub(super) fn configure(
     }
     if let SupportedAction::Seated { hands } = support.action {
         support.facial_motion = FacialMotion::sample(h, scene, seconds / support.cycles, false);
-        support.fit_seated_hands(hands, h.meeting_table(scene).is_some());
+        support.fit_seated_hands(hands, h.elbow_gestures(scene));
     } else if scene.generator_version >= facial::TAKE_VERSION {
         support.facial_motion = Some(FacialMotion {
             seed: stream(

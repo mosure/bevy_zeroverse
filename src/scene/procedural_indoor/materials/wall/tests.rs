@@ -1,5 +1,43 @@
 use super::*;
-use crate::scene::procedural_indoor::materials::program;
+use crate::scene::procedural_indoor::{envelope::polygon, materials::program};
+use bevy::math::{Vec3, Vec3Swizzles};
+
+// At an acute corner even a tiny probe along the correct normal can cross
+// the next wall. Check the finite segment and its inward normal directly.
+// Footprints are counterclockwise in XZ. Allow for world transform rounding.
+fn on_room_side(vertices: [Vec3; 3], normal: Vec3, a: Vec2, b: Vec2) -> bool {
+    let inward = (b - a).normalize().perp();
+    let tolerance = 8. * f32::EPSILON * (a.length() + b.length()).max(1.);
+    normal.y.abs() < 1e-5
+        && normal.xz().abs_diff_eq(inward, 1e-5)
+        && vertices
+            .iter()
+            .all(|p| polygon::point_segment(p.xz(), a, b) <= tolerance)
+}
+
+#[test]
+fn covering_at_an_acute_corner_rejects_back_faces_and_overhangs() {
+    // The clipped roof of seed 2 leaves a ten-micrometre strip along this edge.
+    let a = Vec2::new(-4.613572, 3.7560248);
+    let b = Vec2::new(-4.5651817, -3.2702363);
+    let points = [
+        Vec3::new(-4.613572, 4.619498, 3.7560253),
+        Vec3::new(-4.613572, 4.8231096, 3.7560148),
+        Vec3::new(-4.613572, 4.8231096, 3.7560253),
+    ];
+    let normal = Vec3::new(0.9999763, 0., 0.0068869293);
+    assert!(on_room_side(points, normal, a, b));
+    assert!(!on_room_side(points, -normal, a, b));
+    assert!(!on_room_side(
+        points.map(|p| p - normal * 0.002),
+        normal,
+        a,
+        b
+    ));
+    let mut overhang = points;
+    overhang[2].z += 0.001;
+    assert!(!on_room_side(overhang, normal, a, b));
+}
 
 #[test]
 fn patterned_coverings_are_not_bound_to_ceiling_services_or_fittings() {
@@ -9,7 +47,8 @@ fn patterned_coverings_are_not_bound_to_ceiling_services_or_fittings() {
         objects::part_label,
     };
     let mut wall_parts = 0;
-    for seed in 0..32 {
+    // Include the other narrow end triangles from the 512-room sweep.
+    for seed in (0..32).chain([163, 164, 369, 418, 491]) {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
         let a = architecture::architecture(&scene);
@@ -66,24 +105,12 @@ fn patterned_coverings_are_not_bound_to_ceiling_services_or_fittings() {
                 if let Some(envelope) = &scene.envelope {
                     let g = &a.parts[&(*surface, label.clone())];
                     for t in g.indices.as_chunks::<3>().0 {
-                        use bevy::math::{Vec3, Vec3Swizzles};
-                        let center = t
-                            .iter()
-                            .map(|&i| Vec3::from(g.positions[i as usize]))
-                            .sum::<Vec3>()
-                            / 3.;
+                        let points = t.map(|i| Vec3::from(g.positions[i as usize]));
                         let normal = Vec3::from(g.normals[t[0] as usize]);
+                        let outline = &envelope.footprint;
                         assert!(
-                            normal.y.abs() < 1e-5,
-                            "covering on a reveal/cap: seed {seed}, {label}, normal {normal}, center {center}"
-                        );
-                        assert!(
-                            crate::scene::procedural_indoor::envelope::polygon::contains(
-                                &envelope.footprint,
-                                (center + normal * 0.002).xz(),
-                                0.
-                            ),
-                            "covering faces outside room"
+                            edges.iter().any(|&i|on_room_side(points,normal,outline[i],outline[(i+1)%outline.len()])),
+                            "covering outside selected wall faces, seed {seed}, {label}, normal {normal}, points {points:?}"
                         );
                     }
                 }

@@ -177,9 +177,14 @@ pub(crate) struct CaptureRenderReadiness;
 /// Shared by the optical driver, attachment passes and final copy. Preparation
 /// continues while a headless dataset frame is waiting for this room's assets.
 pub(crate) fn defer_camera_render(world: &World) -> bool {
-    world
-        .get_resource::<ExtractedSettling>()
-        .is_some_and(|state| !state.ready_before_render)
+    if let Some(state) = world.get_resource::<ExtractedSettling>() {
+        return !state.ready_before_render;
+    }
+    #[cfg(feature = "viewer")]
+    if let Some(frame) = world.get_resource::<crate::scene::capture_ready::render::Frame>() {
+        return frame.defer_presentation();
+    }
+    false
 }
 
 pub(crate) fn defer_capture_copy(world: &World) -> bool {

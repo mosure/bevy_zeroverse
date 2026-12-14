@@ -11,7 +11,7 @@ enum Prepared {
 }
 
 impl Prepared {
-    fn new((surface, slot): (Surface, usize), seed: u64) -> Self {
+    fn new((surface, slot): (Surface, usize), seed: u64, version: u32) -> Self {
         match surface {
             Surface::Screen | Surface::PhoneScreen | Surface::Television => {
                 let kind = match surface {
@@ -24,7 +24,7 @@ impl Prepared {
             Surface::Whiteboard => Self::Board(Box::new(boards::prepare(seed))),
             Surface::Art => Self::Art(seed, Box::new(art::maps(seed))),
             Surface::PrintedPaper if (paper::jacket::FIRST..paper::jacket::END).contains(&slot) => {
-                Self::Jacket(Box::new(paper::jacket::prepare(seed, slot)))
+                Self::Jacket(Box::new(paper::jacket::prepare(seed, slot, version)))
             }
             Surface::PrintedPaper => Self::Paper(seed, Box::new(paper::prepare_slot(seed, slot))),
             _ => unreachable!("content jobs only synthesize supported surfaces"),
@@ -46,7 +46,7 @@ pub(super) struct Job {
     #[cfg(not(target_arch = "wasm32"))]
     prepared: Prepared,
     #[cfg(target_arch = "wasm32")]
-    input: ((Surface, usize), u64),
+    input: ((Surface, usize), u64, u32),
 }
 
 impl Job {
@@ -58,13 +58,14 @@ impl Job {
         #[cfg(not(target_arch = "wasm32"))]
         let prepared = self.prepared;
         #[cfg(target_arch = "wasm32")]
-        let prepared = Prepared::new(self.input.0, self.input.1);
+        let prepared = Prepared::new(self.input.0, self.input.1, self.input.2);
         prepared.apply(mat, images);
     }
 }
 
 pub(super) fn queue(
     seed: u64,
+    version: u32,
     wants: impl Fn(Surface, usize) -> bool + Copy,
 ) -> BTreeMap<(Surface, usize), Job> {
     let inputs: Vec<_> = [
@@ -94,7 +95,7 @@ pub(super) fn queue(
                         (
                             key,
                             Job {
-                                prepared: Prepared::new(key, seed),
+                                prepared: Prepared::new(key, seed, version),
                             },
                         )
                     });
@@ -106,7 +107,14 @@ pub(super) fn queue(
     #[cfg(target_arch = "wasm32")]
     inputs
         .into_iter()
-        .map(|(key, seed)| (key, Job { input: (key, seed) }))
+        .map(|(key, seed)| {
+            (
+                key,
+                Job {
+                    input: (key, seed, version),
+                },
+            )
+        })
         .collect()
 }
 
@@ -157,7 +165,11 @@ mod tests {
 
     #[test]
     fn queued_content_preserves_selection_seed_binding_and_all_pbr_values() {
-        for seed in [202, 600, u64::MAX] {
+        for (seed, version) in [
+            (202, 475),
+            (600, 476),
+            (u64::MAX, bevy_zeroverse_capture::GENERATOR_VERSION),
+        ] {
             let surfaces = [
                 Surface::Screen,
                 Surface::PhoneScreen,
@@ -176,7 +188,9 @@ mod tests {
                     (Surface::PrintedPaper, paper::score::FIRST + 1),
                 ])
                 .collect();
-            let mut jobs = queue(seed, |surface, slot| used.contains(&(surface, slot)));
+            let mut jobs = queue(seed, version, |surface, slot| {
+                used.contains(&(surface, slot))
+            });
             assert_eq!(jobs.len(), used.len());
             for (surface, slot) in used {
                 let content_seed = content_seed(seed, surface, slot);
@@ -198,7 +212,7 @@ mod tests {
                     Surface::PrintedPaper
                         if (paper::jacket::FIRST..paper::jacket::END).contains(&slot) =>
                     {
-                        paper::jacket::prepare(content_seed, slot).apply(&mut a, &mut ia)
+                        paper::jacket::prepare(content_seed, slot, version).apply(&mut a, &mut ia)
                     }
                     Surface::PrintedPaper if slot >= COUNT => paper::apply_prepared(
                         content_seed,
@@ -217,7 +231,7 @@ mod tests {
                 assert_materials_equal(&a, &ia, &b, &ib);
             }
             assert!(jobs.is_empty());
-            assert!(queue(seed, |_, _| false).is_empty());
+            assert!(queue(seed, version, |_, _| false).is_empty());
         }
     }
 }

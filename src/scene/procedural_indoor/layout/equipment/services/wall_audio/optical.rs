@@ -3,11 +3,8 @@ use crate::{
     app::BevyZeroverseConfig,
     render::{depth::DepthFormat, semantic::SemanticLabel, RenderMode},
     scene::{
-        procedural_indoor::{
-            motion::capture_tests::{
-                aim, capture, labeled_depth_errors, load, save_color_gallery, SAMPLER,
-            },
-            objects,
+        procedural_indoor::motion::capture_tests::{
+            aim, capture, load, object_depth_errors, save_color_gallery, SAMPLER,
         },
         ZeroverseSceneType,
     },
@@ -80,22 +77,7 @@ fn installed_pair_pixels_match_their_individual_mounted_meshes() {
         (1, speakers[1], SemanticLabel::Speaker),
         (2, alarm, SemanticLabel::FireAlarm),
     ] {
-        let frame = o.transform();
-        let mesh = objects::build_manifest_object(&scene, o);
-        let triangles: Vec<_> =
-            mesh.parts
-                .values()
-                .flat_map(|g| {
-                    g.indices.as_chunks::<3>().0.iter().map(|t| {
-                        t.map(|k| frame.transform_point(Vec3::from(g.positions[k as usize])))
-                    })
-                })
-                .collect();
-        let errors = labeled_depth_errors(
-            &sample.views[i],
-            &triangles,
-            label.color().to_linear().to_f32_array(),
-        );
+        let errors = object_depth_errors(&scene, o, &sample.views[i], &label);
         eprintln!(
             "view {i}, object {}, samples {}, max error {:?}",
             o.id,

@@ -27,6 +27,9 @@ pub(crate) struct Stock {
     lot: u64,
     pub(crate) size: Vec3,
 }
+// Stocked glasses share the cut and tint of the table lot, without water.
+const DRY_STOCK: u32 = 1 << 8;
+
 impl Stock {
     pub(crate) fn new(form: Form, lot: u64) -> Self {
         let mut r = stream(lot, u64::from_le_bytes(*b"GlassSku"));
@@ -46,6 +49,10 @@ impl Stock {
     }
     pub(crate) fn catalog(seed: u64) -> Self {
         Self::new(Form::ALL[(seed % 5) as usize], seed)
+    }
+    pub(crate) fn store(self, o: &mut IndoorObject) {
+        self.apply(o);
+        o.variant |= DRY_STOCK;
     }
     pub(crate) fn apply(self, o: &mut IndoorObject) {
         o.variant = self.form as u32;
@@ -82,7 +89,7 @@ impl Glass {
             u64::from_le_bytes(*b"GlassCut"),
         );
         let mut serving = stream(o.seed, u64::from_le_bytes(*b"GlassH2O"));
-        let form = Form::ALL[o.variant as usize % Form::ALL.len()];
+        let form = Form::ALL[(o.variant & !DRY_STOCK) as usize % Form::ALL.len()];
         let h = o.size.y;
         let radius = o.size.x.min(o.size.z) * 0.5;
         let (heel, mouth, floor, shoulder) = match form {
@@ -114,8 +121,7 @@ impl Glass {
             heel_radius: stock.random_range(heel) * radius,
             mouth_radius: stock.random_range(mouth) * radius,
             shoulder_height: stock.random_range(shoulder),
-            water_depth_fraction: serving
-                .random_bool(0.69)
+            water_depth_fraction: (o.variant & DRY_STOCK == 0 && serving.random_bool(0.69))
                 .then(|| serving.random_range(0.11..0.89)),
         }
     }

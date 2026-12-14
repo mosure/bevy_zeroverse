@@ -100,12 +100,15 @@ mod tests {
                 inherit::<Smaa>,
             ),
         );
+        let mut grade = crate::scene::procedural_indoor::domain::auto_daylight_grading(2.3);
+        grade.global.temperature = -0.065;
+        grade.global.tint = 0.032;
         let owner = app
             .world_mut()
             .spawn((
                 LensCamera::test_camera(),
                 Exposure { ev100: 7. },
-                crate::scene::procedural_indoor::domain::auto_daylight_grading(2.3),
+                grade.clone(),
                 AmbientLight {
                     brightness: 37.,
                     ..default()
@@ -120,14 +123,7 @@ mod tests {
         app.update();
         assert!(app.world().get::<Smaa>(face).unwrap().preset == SmaaPreset::Ultra);
         assert_eq!(app.world().get::<Exposure>(face).unwrap().ev100, 7.);
-        assert_eq!(
-            app.world()
-                .get::<ColorGrading>(face)
-                .unwrap()
-                .highlights
-                .gamma,
-            2.3
-        );
+        assert_eq!(app.world().get::<ColorGrading>(face), Some(&grade));
         assert_eq!(
             app.world().get::<AmbientLight>(face).unwrap().brightness,
             37.

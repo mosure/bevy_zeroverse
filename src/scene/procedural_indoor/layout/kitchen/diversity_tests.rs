@@ -85,15 +85,44 @@ fn continuous_kitchen_proposals_are_bounded_replayable_and_have_no_center_atom()
 }
 
 #[test]
+fn kitchen_end_proposals_use_both_returns_and_allow_for_the_trailing_gap() {
+    let mut insets = BTreeSet::new();
+    for seed in 0..64 {
+        let mut r = stream(seed, 5);
+        let span = 4.;
+        let gap = 0.042;
+        for total in [3., 3.9] {
+            let shifts = sampling::end_shifts(span, total, gap, &mut r).unwrap();
+            let mut sides = [false; 2];
+            for shift in shifts {
+                let left = (span - total) * 0.5 + shift;
+                let right = (span - total) * 0.5 - shift + gap;
+                let inset = left.min(right);
+                assert!((0.055..0.171).contains(&inset));
+                sides[usize::from(left < right)] = true;
+                insets.insert((inset * 1000.).round() as i32);
+            }
+            assert_eq!(sides, [true, true]);
+        }
+        assert!(sampling::end_shifts(span, 3.96, gap, &mut r).is_none());
+    }
+    assert!(insets.len() > 40);
+}
+
+#[test]
 fn compact_counter_recovery_preserves_appliances_and_stepped_floor_clearance() {
     let scene =
         IndoorManifest::generate_with_humans(127, IndoorLayout::Kitchen, 0.85, 3, 0.15).unwrap();
     validation::validate_layout(&scene).unwrap();
     validation::validate_geometry(&scene).unwrap();
+    let envelope = scene.envelope.as_ref().unwrap();
+    assert!(envelope.floor_patches.iter().any(|p| p.height > 0.));
     let group = scene.assembly_diagnostics.kitchens.first().unwrap();
     let mut compact = false;
     for &id in &group.units {
         let o = &scene.objects[id];
+        let (lo, hi) = o.bounds();
+        assert!(envelope.support_clear(lo, hi));
         let original = geometry::dimensions(o.kind, o.seed).x;
         if o.kind == ObjectKind::KitchenCounter && o.size.x < original - 0.001 {
             compact = true;

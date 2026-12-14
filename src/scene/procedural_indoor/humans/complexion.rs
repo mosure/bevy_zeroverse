@@ -5,6 +5,11 @@ use bevy::prelude::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod lines;
+
+/// Shared by the color mip chain and the transient facial slope grid.
+pub(crate) const FACE_CHART_SIZE: usize = 128;
+
 /// Independent controls for diffuse pigmentation and the thin lipid film on
 /// exposed facial skin. The film uses Bevy's dielectric clearcoat lobe.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,6 +154,9 @@ impl FacePigment {
     }
 }
 
+/// UV row where the opaque hair shell emerges from facial skin.
+pub(crate) const ROOT_V: f32 = 0.035;
+
 /// The front of a head occupies the upper portion of the chart. The last
 /// column is neutral skin along its full height. The brow strip is inset.
 pub(crate) fn face_uv(angle: f32, height: f32) -> Vec2 {
@@ -192,10 +200,24 @@ pub(crate) fn lip_point(uv: Vec2) -> Vec2 {
 }
 
 /// Inset independent fibre strips. Their neutral gutters protect minification.
-pub(crate) fn paired_brow_uv(side: usize, outward: f32, across: f32) -> Vec2 {
+pub(crate) fn paired_brow_uv(side: usize, outward: f32, across: f32, fitted: bool) -> Vec2 {
+    // Give the bottom row at least a texel of separation at 32x32.
+    let y = if fitted {
+        0.777 + 0.095 * side as f32
+    } else {
+        0.785 + 0.118 * side as f32
+    };
+    Vec2::new(0.04 + 0.92 * outward, y + 0.079 * across)
+}
+
+pub(crate) const NAIL_ROOT: f32 = 0.47;
+pub(crate) const NAIL_SPAN: f32 = 0.34;
+
+pub(super) fn nail_uv(along: f32, across: f32) -> Vec2 {
+    let curve = 0.035 * (1. - 2. * along) * across.abs();
     Vec2::new(
-        0.04 + 0.92 * outward,
-        0.785 + 0.118 * side as f32 + 0.079 * across,
+        NAIL_ROOT + NAIL_SPAN * (along + curve),
+        1.56 + 0.057 * across,
     )
 }
 

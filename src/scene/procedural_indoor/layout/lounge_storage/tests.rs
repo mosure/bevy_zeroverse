@@ -6,6 +6,22 @@ use crate::scene::procedural_indoor::{
 };
 use std::collections::BTreeSet;
 
+#[test]
+fn late_poses_preserve_the_readers_shelf_access() {
+    let scene =
+        IndoorManifest::generate_with_humans(124, IndoorLayout::Mixed, 0.7, 3, 0.7).unwrap();
+    assert!(!scene.humans.is_empty());
+    let mut checked = 0;
+    for obj in &scene.objects {
+        if scene.support_plane(obj) == Some(SupportPlane::LowerShelf) {
+            assert!(scene.prop_clear(obj, &scene.objects[obj.support.unwrap()], 0.));
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+    crate::scene::procedural_indoor::validation::validate_layout(&scene).unwrap();
+}
+
 fn fixture() -> IndoorManifest {
     let mut s = IndoorManifest::generate_with_humans(3, IndoorLayout::Lounge, 0.65, 0, 0.).unwrap();
     s.objects.clear();

@@ -1,6 +1,8 @@
 //! Partition construction consumes the same room-wide joinery as its neighbors.
 pub(super) mod access;
 pub(super) mod overlight;
+#[cfg(test)]
+mod tests;
 use super::Partition;
 use crate::scene::procedural_indoor::{
     architecture::{details::FinishParameters, trim},
@@ -84,7 +86,7 @@ impl Partition {
     }
 
     pub fn build(&self, height: f32, a: &mut Assembly) {
-        self.build_with_finishes(height, a, None);
+        self.build_with_finishes(height, a, None, super::super::layout::GENERATOR_VERSION);
     }
 
     pub(crate) fn build_with_finishes(
@@ -92,6 +94,7 @@ impl Partition {
         height: f32,
         a: &mut Assembly,
         finishes: Option<&FinishParameters>,
+        generator_version: u32,
     ) {
         let glazing = finishes.and_then(|f| f.interior_glazing.as_ref());
         let fw = glazing.map_or(0.035, |p| p.frame_width_m);
@@ -127,8 +130,17 @@ impl Partition {
             let top = self.sill + glazed;
             // Metal rails replace this strip of plaster. Identical thickness
             // plus overlapping extents made both surfaces compete in depth.
-            let rail_half = if glazed > 0.01 { fw * 0.5 } else { 0.0 };
-            for (bottom, upper) in [(0.0, self.sill - rail_half), (top + rail_half, height)] {
+            let has_pane = glazed > 0.01;
+            let rail_half = if has_pane { fw * 0.5 } else { 0.0 };
+            // Sampling a nominal sill does not imply a window. Two bevelled
+            // blocks used to leave a 6 mm groove across plain plaster. Match
+            // the uninterrupted slab used by camera coverage on both faces.
+            let plaster = if has_pane || generator_version < 496 {
+                [(0.0, self.sill - rail_half), (top + rail_half, height)]
+            } else {
+                [(0.0, height), (height, height)]
+            };
+            for (bottom, upper) in plaster {
                 if upper - bottom > 0.002 {
                     a.box_part(
                         Surface::Paint,
@@ -139,7 +151,7 @@ impl Partition {
                     );
                 }
             }
-            if glazed > 0.01 {
+            if has_pane {
                 a.box_part(
                     Surface::GlassInterior,
                     "window",

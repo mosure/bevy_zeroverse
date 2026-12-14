@@ -62,7 +62,11 @@ fn courtyard_frontage_population_and_archive_replay() {
             assert!(!json.contains("open_frontage"));
             assert_eq!(serde_json::from_str::<EnvelopeProgram>(&json).unwrap(), old);
             if mask == 0 {
-                assert_eq!(*e, old);
+                // Isolate the frontage change. Later generators independently
+                // vary the lining and bond of a closed masonry wall.
+                older.generator_version = INTRODUCED;
+                assert_eq!(EnvelopeProgram::sample(&mut older), old);
+                assert_eq!(EnvelopeProgram::sample(&mut room.clone()), *e);
             }
             if seed < 4 {
                 let rig = IndoorManifest::generate_with_humans(

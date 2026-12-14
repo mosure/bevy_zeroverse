@@ -16,6 +16,8 @@ mod casters;
 pub(crate) use casters::CasterStock;
 mod fit;
 mod formed;
+mod profile;
+pub(crate) use profile::BackSpace;
 mod runners;
 mod seat;
 pub mod stool;
@@ -30,6 +32,53 @@ mod upper;
 pub use audience::is_folded;
 pub(crate) use audience::TeachingSeat;
 pub(crate) use fit::view_supports;
+
+fn seat_material(o: &IndoorObject, detail: &mut rand_chacha::ChaCha8Rng) -> Surface {
+    match o.variant % FAMILIES {
+        3 => {
+            if detail.random_bool(0.60) {
+                Surface::Wood
+            } else {
+                Surface::FabricAlt
+            }
+        }
+        4 => {
+            if detail.random_bool(0.70) {
+                Surface::Plastic
+            } else {
+                Surface::Fabric
+            }
+        }
+        9 => {
+            if detail.random_bool(0.70) {
+                Surface::Leather
+            } else {
+                Surface::FabricAlt
+            }
+        }
+        _ => [Surface::Fabric, Surface::FabricAlt, Surface::Leather][detail.random_range(0..3)],
+    }
+}
+
+/// The formed shell is centred. Upholstery sits a little forward of the
+/// support frame. Derive the bearing and the lip before building the chair.
+#[derive(Clone, Copy)]
+pub(in crate::scene::procedural_indoor) struct PanSize {
+    pub depth: f32,
+    pub front: f32,
+}
+
+pub(in crate::scene::procedural_indoor) fn upright_pan(chair: &IndoorObject) -> PanSize {
+    let depth = pan_depth(chair, fit::Fit::sample(chair).0.seat_depth_fraction);
+    let formed = matches!(chair.variant, 3 | 4)
+        && FormedSeat::applies(chair, seat_material(chair, &mut stream(chair.seed, 6430)));
+    let front = depth * 0.5 + if formed { 0. } else { seat::PAD_FORWARD };
+    PanSize { depth, front }
+}
+
+fn pan_depth(chair: &IndoorObject, fraction: f32) -> f32 {
+    (chair.size.z * fraction).min(0.55)
+}
 pub use formed::{FormedSeat, SeatStock};
 pub(crate) use runners::INTRODUCED as RUNNER_VERSION;
 pub use runners::{RunnerSection, RunnerStock};
@@ -201,30 +250,7 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> ChairProgram {
     let (fit, mut rng) = fit::Fit::sample(o);
     let seat_height_m = seat_surface_height(o, version);
     let mut detail = stream(o.seed, 6430);
-    let seat_surface = match o.variant % FAMILIES {
-        3 => {
-            if detail.random_bool(0.60) {
-                Surface::Wood
-            } else {
-                Surface::FabricAlt
-            }
-        }
-        4 => {
-            if detail.random_bool(0.70) {
-                Surface::Plastic
-            } else {
-                Surface::Fabric
-            }
-        }
-        9 => {
-            if detail.random_bool(0.70) {
-                Surface::Leather
-            } else {
-                Surface::FabricAlt
-            }
-        }
-        _ => [Surface::Fabric, Surface::FabricAlt, Surface::Leather][detail.random_range(0..3)],
-    };
+    let seat_surface = seat_material(o, &mut detail);
     let back_construction = match (o.variant % FAMILIES, fit.initial_back) {
         // Keep structural/material combinations plausible. Wooden spindles are
         // a dining construction; executive backs have padded supporting shells.
@@ -362,6 +388,11 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> ChairProgram {
         p.seat_style = shell.stock.style_id();
         p.formed_seat = Some(shell);
     }
+    if version >= crate::scene::procedural_indoor::humans::poses::PAN_VERSION
+        && matches!(o.variant, 0..=5 | 9)
+    {
+        p.fit_shell(o);
+    }
     p
 }
 
@@ -401,27 +432,21 @@ pub(crate) fn clearance_boxes_at(o: &IndoorObject, version: u32) -> Vec<(Vec3, V
     if o.variant % FAMILIES == 8 {
         return vec![full];
     }
-    let lift = seat_surface_height(o, version) - UPRIGHT_SEAT_HEIGHT;
+    let seat = seat_surface_height(o, version);
+    let lift = seat - UPRIGHT_SEAT_HEIGHT;
     let mut boxes = vec![(full.0, full.1.with_y(0.50 + lift))];
     let (p, _) = fit::Fit::sample(o);
-    let family = o.variant % FAMILIES;
-    let mut rng = stream(o.seed, 70);
-    let _width = rng.random_range(0.43..0.52_f32);
-    let _depth = rng.random_range(0.42..0.49_f32);
-    if family != 4 {
-        let _padding = rng.random_range(0.044..0.075_f32);
-    }
-    let bottom = if family == 5 {
-        0.53
-    } else {
-        rng.random_range(0.56..0.65)
-    } + lift;
-    let depth = (half.z
-        - 0.02
-        - p.shell_thickness
-        - p.curvature
-        - (o.size.y - bottom) * (0.13 + p.recline.sin()).max(0.))
-    .min(0.11);
+    // A rear mounting can only move away from the worktop. Preserve
+    // conservative insertion clearance, including the front of the stays.
+    let depth = profile::Mount::fit(
+        o,
+        seat,
+        p.shell_thickness,
+        p.curvature,
+        0.13 + p.recline.sin(),
+        0.11,
+    )
+    .depth;
     let front = depth - p.recline.sin().abs() * o.size.y - 0.09;
     boxes.push((Vec3::new(-half.x, 0.48 + lift, front), full.1));
     if p.armrests {
@@ -446,21 +471,15 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         super::seating::build(a, o, version);
         return;
     }
-    let mut rng = stream(o.seed, 70);
-    let family = o.variant % FAMILIES;
     let program = parameters_at(o, version);
-    // Consume the historical stream positions used by clearance_boxes, but use
-    // the actual sampled product proportions, not two almost-fixed metric caps.
-    let _ = rng.random_range(0.43..0.52_f32);
-    let _ = rng.random_range(0.42..0.49_f32);
-    let width = (o.size.x * program.seat_width_fraction).min(0.56);
-    let depth = (o.size.z * program.seat_depth_fraction).min(0.55);
+    let profile::Mount {
+        padding,
+        bottom: back_bottom,
+        depth: back_depth,
+    } = program.mounting(o, version);
+    let width = program.pan_width(o);
+    let depth = pan_depth(o, program.seat_depth_fraction);
     let seat = program.seat_height_m;
-    let padding = if family == 4 {
-        0.024
-    } else {
-        rng.random_range(0.044..0.075)
-    };
     let pan_bottom = seat - padding - 0.023;
     let mount = if let Some(shell) = &program.formed_seat {
         shell.build(a, &program, width, depth);
@@ -475,11 +494,6 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             version,
         )
     };
-    let back_bottom = if family == 5 {
-        0.53
-    } else {
-        rng.random_range(0.56..0.65)
-    } + (seat - UPRIGHT_SEAT_HEIGHT);
     // Negative recline raises a curved rim above its unrotated datum.
     // Reserve that rise before constructing the frame, keeping metric thickness.
     let rise = (-program.recline.sin()).max(0.)
@@ -495,12 +509,6 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let back_height = back_top - back_bottom;
     let back_width = width * program.back_width_fraction;
     let recline = program.recline;
-    let back_depth = (o.size.z * 0.5
-        - 0.02
-        - program.shell_thickness
-        - program.curvature
-        - (o.size.y - back_bottom) * (0.13 + recline.sin()).max(0.0))
-    .min(0.11);
     let back = Transform::from_xyz(0.0, back_bottom, back_depth)
         .with_rotation(Quat::from_rotation_x(recline));
     back::Backrest {
@@ -509,6 +517,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     }
     .install(a, o, &program, version, Vec2::new(width, depth), pan_bottom);
     use super::super::motion::{construction as motion, MotionKind};
+    let family = o.variant % FAMILIES;
     let moving = matches!(family, 0 | 1 | 5 | 9) && a.motion_selected(MotionKind::Chair, o.seed);
     let pan = Vec2::new(width, depth);
     let swivel = program.swivel_pedestal(o, version);

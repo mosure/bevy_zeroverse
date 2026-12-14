@@ -1,7 +1,11 @@
 //! Clothing regions live in the rest body, then follow the full Anny skinning.
 //! Anatomical heights define waist/cuffs/necklines; rig ownership alone does not.
+mod button;
+pub use button::{ButtonFinish, ButtonMaterial};
 mod collar;
 pub(super) mod details;
+mod neck;
+mod stitch;
 pub use collar::{CollarStyle, ShirtCollar};
 mod fastenings;
 pub(super) mod fit;
@@ -25,6 +29,7 @@ use bevy::prelude::*;
 pub(super) struct GarmentCut {
     pub waist: f32,
     pub neck: f32,
+    pub neck_binding: Option<neck::Binding>,
     pub chest: f32,
     pub depth_center: f32,
     pub lap_rise: [f32; 2],
@@ -71,6 +76,17 @@ impl GarmentCut {
                 emit(&stand, band, mesh);
                 return;
             }
+        }
+        if let Some(binding) = &self.neck_binding {
+            let trim = |v: GarmentVertex| binding.field(v.rest, v.position);
+            if poly.iter().any(|&v| trim(v) > 0.) {
+                let (body, rib) = split_values(poly, trim, None);
+                fabric(&body, mesh);
+                emit(&rib, HumanSurface::Shirt, mesh);
+            } else {
+                fabric(poly, mesh);
+            }
+            return;
         }
         if let Some(w) = self.program.binding_width_m {
             if poly.iter().all(|v| v.skin_field >= -w) {
@@ -214,15 +230,28 @@ impl GarmentCut {
         }
         // Each source vertex owns its skin field. Adjacent triangles share that
         // value even when their first corner belongs to a different rig bone.
-        let (below_neck, skin) = split_values(&triangle, |v| v.skin_field, Some((mesh, 0.0022)));
+        // A dyed, fitted binding is itself the edge finish. A second
+        // raised strip in the base colour made every opening look outlined.
+        let bound = if is_arm(bone) || is_hand(bone) {
+            self.program.binding_width_m.is_some()
+        } else {
+            self.program.neck_binding_width_m.is_some() || self.program.collar.is_some()
+        };
+        let edge =
+            (!bound || self.program.stitch_width_m.is_none()).then(|| self.stitch(mesh, 0.0022));
+        let (below_neck, skin) = split_values(&triangle, |v| v.skin_field, edge);
         emit(&skin, HumanSurface::Skin, mesh);
-        let (legs, top) = split(&below_neck, |p| self.hem_field(p), Some((mesh, 0.0011)));
+        let (legs, top) = split(
+            &below_neck,
+            |p| self.hem_field(p),
+            Some(self.stitch(mesh, 0.0011)),
+        );
         let (shoes, legs) = split(&legs, |p| p.y - self.shoe_top, None);
         let seam = self
             .program
             .legwear
             .is_none()
-            .then_some((&mut *mesh, 0.0014));
+            .then(|| self.stitch(mesh, 0.0014));
         let (trousers, exposed) = split(&legs, |p| self.leg_field(p), seam);
         if let Some(tops) = &self.sock_tops {
             let (socks, skin) = split(&exposed, |p| self.sock_field(p, tops), None);
@@ -237,7 +266,7 @@ impl GarmentCut {
             let (shirt, jacket) = split(
                 &top,
                 |p| (p.x.abs() - self.opening_half_width(p.y)).max(p.z - self.depth_center),
-                Some((mesh, 0.0011)),
+                Some(self.stitch(mesh, 0.0011)),
             );
             emit(&shirt, HumanSurface::Shirt, mesh);
             self.emit_top(&jacket, mesh);
@@ -274,6 +303,20 @@ impl GarmentCut {
                     return fit * (1. - coverage * (1. - release)) + outward * (coverage * blouse);
                 }
             }
+            let lift = self.lap_rise[0].max(self.lap_rise[1]);
+            if self.program.panel_tension.is_some()
+                && lift > 0.
+                && p.z < self.depth_center
+                && p.y < self.waist + lift + 0.15
+            {
+                // A seated person's front hem rises with the thighs. Bring the
+                // loose shell back to the waistband at the actual cut instead
+                // of creating a step from trouser vertices to the first row of
+                // the shirt. A tucked hem already has its own release above.
+                let lap =
+                    fit::smooth(0., 0.04, lift) * fit::smooth(0., 0.050, self.depth_center - p.z);
+                return fit * (1. - 0.72 * lap * (1. - fit::smooth(0., 0.15, self.hem_field(p))));
+            }
             fit
         } else if surface == HumanSurface::Trousers {
             let side = usize::from(p.x > 0.0);
@@ -309,7 +352,7 @@ pub(super) struct GarmentVertex {
 pub(super) fn split(
     poly: &[GarmentVertex],
     field: impl Fn(Vec3) -> f32,
-    seam: Option<(&mut HumanAssembly, f32)>,
+    seam: Option<stitch::Stitch<'_>>,
 ) -> (Vec<GarmentVertex>, Vec<GarmentVertex>) {
     split_values(poly, |v| field(v.rest), seam)
 }
@@ -317,7 +360,7 @@ pub(super) fn split(
 fn split_values(
     poly: &[GarmentVertex],
     field: impl Fn(GarmentVertex) -> f32,
-    seam: Option<(&mut HumanAssembly, f32)>,
+    seam: Option<stitch::Stitch<'_>>,
 ) -> (Vec<GarmentVertex>, Vec<GarmentVertex>) {
     if poly.is_empty() {
         return (Vec::new(), Vec::new());
@@ -363,31 +406,8 @@ fn split_values(
             }
         }
     }
-    if let (Some((mesh, radius)), [a, b]) = (seam, crossings.as_slice()) {
-        let p = a.position + a.normal * 0.0012;
-        let q = b.position + b.normal * 0.0012;
-        let seam = mesh.part(HumanSurface::Seam);
-        let start = seam.positions.len();
-        seam.rod(p, q, radius);
-        if let Some((a, b)) = a.binding.zip(b.binding) {
-            // The capped cylinder has rings only at its two endpoints.
-            let seam = &mesh.parts[&HumanSurface::Seam];
-            let part = mesh
-                .fitted_surfaces
-                .as_mut()
-                .unwrap()
-                .entry(HumanSurface::Seam)
-                .or_default();
-            debug_assert_eq!(part.len(), start);
-            part.extend(seam.positions[start..].iter().map(|v| {
-                let v = Vec3::from_array(*v);
-                Some(if v.distance_squared(p) <= v.distance_squared(q) {
-                    a
-                } else {
-                    b
-                })
-            }));
-        }
+    if let (Some(stitch), [a, b]) = (seam, crossings.as_slice()) {
+        stitch.append(*a, *b);
     }
     (inside, outside)
 }
@@ -454,6 +474,7 @@ mod tests {
             waist: 1.0,
             lap_rise: [0.; 2],
             neck: 1.5,
+            neck_binding: None,
             chest: 1.4,
             depth_center: 0.0,
             fit: fit::TorsoFit::new(&[], 1.0, 1.4),
@@ -789,6 +810,7 @@ mod tests {
             waist: 1.0,
             lap_rise: [0.; 2],
             neck: 1.5,
+            neck_binding: None,
             chest: 1.4,
             depth_center: 0.,
             fit: fit::TorsoFit::new(&[], 1.0, 1.4),

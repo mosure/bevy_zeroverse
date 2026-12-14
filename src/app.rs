@@ -33,6 +33,7 @@ mod inspector;
 mod presentation;
 #[cfg(not(target_arch = "wasm32"))]
 pub use presentation::run_native_viewer;
+pub(crate) use presentation::{KioskPlayback, StudioTime};
 mod settings;
 #[cfg(feature = "viewer")]
 mod studio_shadows;
@@ -1574,6 +1575,10 @@ fn try_viewer_app(
         if !args.headless {
             camera_grid::install(&mut app);
             studio_shadows::install(&mut app);
+            #[cfg(not(target_arch = "wasm32"))]
+            if args.kiosk && args.editor && !args.image_copiers {
+                presentation::kiosk::install(&mut app);
+            }
         }
     }
 

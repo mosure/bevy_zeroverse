@@ -53,16 +53,15 @@ pub(super) fn verify_visible_hair(
     people: [&IndoorHuman; 4],
     kind: CoworkerPortrait,
 ) {
-    let stride = if matches!(
-        kind,
+    let stride = match kind {
+        // At the crown a tapered part can terminate within a single cell.
+        // Check both banks at every pixel, including their rear silhouette.
+        CoworkerPortrait::PartLine => 1,
         CoworkerPortrait::Plaits
-            | CoworkerPortrait::Bun
-            | CoworkerPortrait::Locs
-            | CoworkerPortrait::Fringe
-    ) {
-        2
-    } else {
-        4
+        | CoworkerPortrait::Bun
+        | CoworkerPortrait::Locs
+        | CoworkerPortrait::Fringe => 2,
+        _ => 4,
     };
     let label = SemanticLabel::Person.color().to_linear().to_f32_array();
     let mut ownership = std::env::var_os("ZEROVERSE_HAIR_JOIN_MASK")
@@ -133,6 +132,23 @@ pub(super) fn verify_visible_hair(
             }
             if sem[k] != label {
                 unlabelled += 1;
+                // Keep the mismatch in both totals. A small missing patch can
+                // pass the aggregate threshold, so also check the local mask.
+                let (x, y) = (k % w, k / w);
+                let mut neighbors = 0;
+                for row in y.saturating_sub(1)..=(y + 1).min(sem.len() / w - 1) {
+                    for col in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                        neighbors += usize::from(sem[row * w + col] == label);
+                    }
+                }
+                println!(
+                    "hair view {i} at ({x}, {y}), projected {z:.6} m, captured {:.6} m, {neighbors} adjacent person pixels",
+                    depth[k][0],
+                );
+                assert!(
+                    neighbors > 0,
+                    "missing person label around a visible hair probe in view {i} at ({x}, {y})"
+                );
             }
             errors.push((depth[k][0] - z).abs());
         }

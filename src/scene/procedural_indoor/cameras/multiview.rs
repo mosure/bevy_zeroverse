@@ -421,6 +421,8 @@ impl IndoorManifest {
     ) -> Result<(), String> {
         self.camera_settings.validate()?;
         let mut rng = stream(proposal_seed, 3);
+        let retrying_small_rig =
+            (3..=4).contains(&count) && !allow_overcomplete && proposal_seed != self.seed;
         let coverage = Coverage::new(self);
         self.cameras.clear();
         let Some(policy) = self.camera_settings.multiview.clone().filter(|_| count > 1) else {
@@ -461,9 +463,13 @@ impl IndoorManifest {
         // budget is bounded and thresholds are never silently relaxed.
         let mut most_placed = 0;
         let mut rejected = [0usize; 6];
-        let mut partial_groups = Vec::new();
+        let mut partial_groups: Vec<Vec<IndoorCamera>> = Vec::new();
+        // Only the designated person slot can deposit or reuse a camera.
+        // The scene, calibration and trajectory rules for it never change
+        // between anchors. Easy rigs pay no allocation or additional rays.
+        let mut person_views = Vec::<IndoorCamera>::new();
         let viewpoint = super::viewpoint::ViewpointProgram::sample(self.seed);
-        for _ in 0..if peers { 2 } else { GROUP_ATTEMPTS } {
+        for group in 0..if peers { 2 } else { GROUP_ATTEMPTS } {
             if peers
                 && (self.camera_diagnostics.peer_proposals >= 1536
                     || self.camera_diagnostics.reference_proposals >= 8192)
@@ -520,10 +526,28 @@ impl IndoorManifest {
             };
             let mut aim_pool = super::program::AimPool::default();
             let mut summaries = vec![super::program::ViewSummary::new(&views[0], self)];
+            // When most proposed paths hit an obstacle, a single legal peer
+            // already identifies usable floor space. Split the remaining
+            // attempts between that corridor and fresh origins. Keep the
+            // original exploration for easy rigs and explicit overlap strata.
+            let crowded = self.generator_version >= 494
+                && group >= 8
+                && targets.is_empty()
+                && self.camera_settings.handheld.is_none()
+                && ((5..12).contains(&count) || (count == 4 && !self.humans.is_empty()));
+            let reuse_origins = self.generator_version >= 494
+                && (3..=4).contains(&count)
+                && group >= recovery::SAVED_GROUPS
+                && !partial_groups.is_empty()
+                && targets.is_empty()
+                && self.camera_settings.handheld.is_none()
+                && self.camera_diagnostics.person_framing_camera.is_some()
+                && policy.trajectory_variation > 0.;
             for &camera_index in &placement_order {
                 let target = targets.get(camera_index - 1);
                 let mut found = None;
                 let mut first_valid = None;
+                let previous_views = person_views.len();
                 let mut accepted = 0;
                 let pool = super::program::pool_size(policy.target_variation, count);
                 for attempt in 0..VIEW_ATTEMPTS {
@@ -538,12 +562,14 @@ impl IndoorManifest {
                         break;
                     }
 
-                    // Larger rigs in concave rooms benefit from proposals near
-                    // already verified free corridors. Keep the same bounded
-                    // budget and all overlap/spread/separation constraints.
-                    let mut candidate = if count > 4
-                        && attempt >= VIEW_ATTEMPTS / 2
-                        && self.cameras.len() >= 4
+                    let mut candidate = if ((count > 4 && self.cameras.len() >= 4)
+                        || ((crowded || retrying_small_rig) && self.cameras.len() >= 2))
+                        && attempt
+                            >= if crowded {
+                                VIEW_ATTEMPTS / 4
+                            } else {
+                                VIEW_ATTEMPTS / 2
+                            }
                         && rng.random_bool(0.5)
                     {
                         let template = &self.cameras[rng.random_range(1..self.cameras.len())];
@@ -681,12 +707,38 @@ impl IndoorManifest {
                         &mut candidate,
                         &mut rng,
                     );
+                    // A person-facing peer can land outside a narrow occupied
+                    // room many times in a row. Reuse some previously clear
+                    // origins within the existing attempts. Keep the proposed
+                    // path shape, world aims, slot and optics, then recheck it.
+                    let mut clear = coverage.clearance.point_clear(self, candidate.start);
+                    // A visible person can be much rarer than a clear origin.
+                    // In the second search for an isolated triple, trade a
+                    // blocked proposal for a view that worked in isolation.
+                    // Visit each at most once per new anchor, rotating the
+                    // starting index so early exits favour different views.
+                    let retry_person = retrying_small_rig && count == 3 && require_person;
+                    let replay = retry_person
+                        && !clear
+                        && attempt.is_multiple_of(3)
+                        && attempt / 3 < previous_views;
+                    if replay {
+                        let index = (group * 7 + attempt / 3) % previous_views;
+                        candidate.clone_from(&person_views[index]);
+                        clear = true;
+                    } else if !clear && reuse_origins && attempt.is_multiple_of(6) {
+                        let index = (group + attempt / 6) % partial_groups.len();
+                        candidate.offset_path(partial_groups[index][0].start - candidate.start);
+                        clear = coverage.clearance.point_clear(self, candidate.start);
+                    }
+                    if !clear {
+                        // Count a blocked proposal once, after any relocation.
+                        rejected[0] += 1;
+                        self.camera_diagnostics.peer_rejections[0] += 1;
+                        continue;
+                    }
                     let track = Track::new(&candidate);
-                    // Cheap rejection before casts: swept collision checks still
-                    // cover the complete paths, including route segments/curves.
-                    let rejection = if !coverage.clearance.point_clear(self, candidate.start) {
-                        Some(0)
-                    } else if !super::rig::accepts_geometry(
+                    let rejection = if !super::rig::accepts_geometry(
                         &policy,
                         None,
                         &self.cameras,
@@ -712,6 +764,11 @@ impl IndoorManifest {
                         rejected[reason] += 1;
                         self.camera_diagnostics.peer_rejections[reason] += 1;
                         continue;
+                    }
+                    // Replayed candidates undergo the full trajectory, framing,
+                    // baseline, spread and pair checks for the current anchor.
+                    if retry_person && !replay && person_views.len() < VIEW_ATTEMPTS / 4 {
+                        person_views.push(candidate.clone());
                     }
                     let candidate_views = qualifying_peer_views(
                         &coverage,
@@ -810,8 +867,30 @@ impl IndoorManifest {
         // for the requested count, including rigs with varied look targets.
         // The manifest seed, viewpoint prior, motion roles, geometry and all
         // requested constraints stay fixed. Ordinary successful rigs are untouched.
-        if allow_overcomplete && targets.is_empty() && (5..12).contains(&count) {
-            return self.sample_camera_set(count, false, self.seed.wrapping_add(2), false);
+        // If no peer fit beside the anchor, spending the second search on
+        // an extra camera repeats the same origins with less free space.
+        // Give isolated triples and crowded quads an independent stream,
+        // preserving every slot's person, optics and motion requirements.
+        let isolated_peer = count == 3
+            && most_placed <= 1
+            && self.camera_settings.handheld.is_none()
+            && self
+                .camera_diagnostics
+                .person_framing_camera
+                .is_some_and(|slot| slot > 0)
+            && policy.trajectory_variation > 0.
+            && policy.target_variation > 0.;
+        let occupied_small = self.generator_version >= 494
+            && !self.humans.is_empty()
+            && (count == 4 || isolated_peer);
+        if allow_overcomplete && targets.is_empty() && ((5..12).contains(&count) || occupied_small)
+        {
+            let retry = if occupied_small && most_placed >= 2 {
+                rng.random()
+            } else {
+                self.seed.wrapping_add(2)
+            };
+            return self.sample_camera_set(count, false, retry, false);
         }
         // Greedy packing is not monotonic in camera count. One bounded
         // overcomplete search can expose a feasible set missed by the requested
@@ -1229,24 +1308,38 @@ mod tests {
     }
 
     fn assert_recovery_group(seed: u64, density: f32, human_density: f32) {
-        let mut scene = IndoorManifest::generate_with_humans(
-            seed,
-            IndoorLayout::Mixed,
-            density,
-            0,
-            human_density,
-        )
-        .unwrap();
+        check_recovery_group(seed, density, human_density, 4);
+    }
+    fn check_recovery_group(
+        seed: u64,
+        density: f32,
+        human_density: f32,
+        views: usize,
+    ) -> IndoorManifest {
+        check_group(views, |count| {
+            IndoorManifest::generate_with_humans(
+                seed,
+                IndoorLayout::Mixed,
+                density,
+                count,
+                human_density,
+            )
+            .unwrap()
+        })
+    }
+
+    fn check_group(views: usize, generate: impl Fn(usize) -> IndoorManifest) -> IndoorManifest {
+        let mut scene = generate(0);
         let objects = scene.objects.clone();
         let humans = scene.humans.clone();
         scene
-            .resample_cameras(4, CameraSettings::default(), 1.)
+            .resample_cameras(views, CameraSettings::default(), 1.)
             .unwrap();
         validate_layout(&scene).unwrap();
         assert_eq!(scene.objects, objects);
         assert_eq!(scene.humans, humans);
         let policy = scene.camera_settings.multiview.as_ref().unwrap();
-        assert_eq!(scene.cameras.len(), 4);
+        assert_eq!(scene.cameras.len(), views);
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
         assert!(scene
             .camera_overlap()
@@ -1263,18 +1356,14 @@ mod tests {
             assert!(camera.path_length() + 1e-4 >= scene.camera_settings.path_length_min);
             assert!(camera.path_length() <= scene.camera_settings.path_length_max + 1e-4);
         }
-        let replay = IndoorManifest::generate_with_humans(
-            seed,
-            IndoorLayout::Mixed,
-            density,
-            4,
-            human_density,
-        )
-        .unwrap();
+        let replay = generate(views);
         assert_eq!(
             scene.cameras, replay.cameras,
-            "seed={seed} density={density}"
+            "seed={} views={views}",
+            scene.seed
         );
+        assert_eq!(scene.camera_diagnostics, replay.camera_diagnostics);
+        scene
     }
 
     #[test]
@@ -1287,6 +1376,43 @@ mod tests {
     #[test]
     fn incomplete_reception_pair_restarts_without_relaxing_group_constraints() {
         assert_recovery_group(3779, 0.35, 0.25);
+    }
+
+    #[test]
+    fn crowded_breakroom_preserves_the_seated_group_across_camera_counts() {
+        assert_recovery_group(114, 0.65, 1.);
+    }
+
+    #[test]
+    fn isolated_breakroom_anchor_keeps_the_same_scene_and_three_camera_contract() {
+        use crate::scene::procedural_indoor::items::distribution::ClutterSettings;
+        check_group(3, |count| {
+            IndoorManifest::generate_with_clutter(
+                114,
+                IndoorLayout::Mixed,
+                0.65,
+                count,
+                0.25,
+                ClutterSettings {
+                    probability: 1.,
+                    ..default()
+                },
+            )
+            .unwrap()
+        });
+    }
+
+    #[test]
+    fn crowded_training_room_retains_the_full_audience() {
+        assert_recovery_group(894, 1., 1.);
+    }
+
+    #[test]
+    fn crowded_workshop_preserves_the_three_camera_trajectory_policy() {
+        let scene = check_recovery_group(762, 0.7, 0.7, 3);
+        let d = &scene.camera_diagnostics;
+        assert!(d.peer_rejections[0] > 0, "blocked origins went unreported");
+        assert!(d.peer_rejections.iter().sum::<usize>() <= d.peer_proposals);
     }
 
     #[test]

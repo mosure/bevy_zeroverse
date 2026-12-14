@@ -5,7 +5,7 @@ pub(super) mod changing;
 mod classroom;
 pub(super) mod courtyard;
 mod cycling;
-mod dining;
+pub(super) mod dining;
 mod exhibition;
 pub(super) mod fitness;
 pub(super) mod fitting;
@@ -28,7 +28,7 @@ mod side_room;
 pub(super) mod stair_hall;
 mod table_rows;
 mod teaching;
-mod transit;
+pub(super) mod transit;
 mod variation;
 pub(super) mod waiting;
 mod yoga;
@@ -373,9 +373,14 @@ impl IndoorManifest {
                     size
                 })
                 .collect();
+            let fixed_routes = self.assembly_diagnostics.programs[index].reservations.len();
+            let installed = self.generator_version >= dining::SERVICE_VERSION
+                && matches!(zone.activity, IndoorLayout::Cafe | IndoorLayout::Cafeteria)
+                && self.install_service_line(index, &sizes, &mut r);
             // The tray return can terminate either end of the serving line.
             // Its handedness and installation gap are independent of product sizes.
-            let (anchor_gap, reverse_line) = if zone.activity == IndoorLayout::Cafeteria
+            let (anchor_gap, reverse_line) = if !installed
+                && zone.activity == IndoorLayout::Cafeteria
                 && self.generator_version
                     >= crate::scene::procedural_indoor::objects::containers::bins::CONTENTS_VERSION
             {
@@ -390,8 +395,15 @@ impl IndoorManifest {
             let total = sizes.iter().map(|s| s.x).sum::<f32>()
                 + anchor_gap * sizes.len().saturating_sub(1) as f32;
             let mut cursor = center.x - total * 0.5;
-            for (i, &kind) in required.iter().enumerate() {
+            let remaining = if installed { &[][..] } else { &required[..] };
+            for (i, &kind) in remaining.iter().enumerate() {
                 let mut size = sizes[i];
+                if kind == ObjectKind::Elevator
+                    && self.generator_version >= transit::BANK_VERSION
+                    && self.install_lift_bank(index, size)
+                {
+                    continue;
+                }
                 if (zone.activity == IndoorLayout::Restaurant && kind == ObjectKind::ServiceCounter)
                     || kind == ObjectKind::CheckoutCounter
                 {
@@ -431,6 +443,12 @@ impl IndoorManifest {
                     + size.z * 0.5
                     + if kind == ObjectKind::ServiceCounter {
                         1.25
+                    } else if dining::needs_staff_access(
+                        kind,
+                        zone.activity,
+                        self.generator_version,
+                    ) {
+                        r.random_range(1.08..1.42)
                     } else {
                         r.random_range(0.14..0.48)
                     };
@@ -473,6 +491,15 @@ impl IndoorManifest {
                         self.recover_dumbbell_anchor(index, size, &mut r);
                     }
                 }
+            }
+            if self.generator_version >= 493
+                && zone.activity == IndoorLayout::Cafe
+                && !installed
+                && !required
+                    .iter()
+                    .all(|kind| self.objects[first..].iter().any(|o| o.kind == *kind))
+            {
+                self.recover_cafe_pair(index, first, fixed_routes, &sizes, &mut r);
             }
             match zone.activity {
                 IndoorLayout::ElevatorLanding => self.transit_program(index, &mut r),
@@ -695,32 +722,54 @@ impl IndoorManifest {
                     continue;
                 }
                 let id = o.id;
-                let operational = match kind {
-                    ObjectKind::ServiceCounter => Some(dining::staff_access(&o)),
-                    ObjectKind::Elevator => Some(transit::door_approach(&o)),
-                    _ => None,
-                };
-                if let Some(route) = &operational {
-                    if !(route.min.cmpge(program.min).all()
-                        && route.max.cmple(program.max).all()
-                        && self.objects.iter().filter(|o| o.solid).all(|o| {
-                            let (a, b) =
-                                crate::scene::procedural_indoor::layout::programs::access::bounds(
-                                    o,
-                                );
-                            !route.overlaps(a, b)
-                        }))
-                    {
-                        self.assembly_diagnostics.programs[index].rejected_candidates += 1;
-                        continue;
-                    }
-                }
                 if kind == ObjectKind::Elevator
                     && self.generator_version >= geometry::elevator::LANDING_VERSION
                 {
                     o.variant = geometry::elevator::Levels::sample(self.seed).core_variant();
                     if self.generator_version >= geometry::elevator::METRIC_ENTRANCE_VERSION {
                         o.variant |= geometry::elevator::METRIC_ENTRANCE;
+                    }
+                }
+                let operational = match kind {
+                    _ if dining::needs_staff_access(
+                        kind,
+                        program.activity,
+                        self.generator_version,
+                    ) =>
+                    {
+                        Some(dining::staff_access(&o))
+                    }
+                    ObjectKind::Elevator => {
+                        Some(transit::door_approach(&o, self.generator_version))
+                    }
+                    _ => None,
+                };
+                if let Some(route) = &operational {
+                    let supported = if (kind == ObjectKind::Elevator
+                        && self.generator_version >= transit::BANK_VERSION)
+                        || (route.role == ReservationRole::StaffAccess
+                            && self.generator_version >= dining::SERVICE_VERSION)
+                    {
+                        self.front_supported(
+                            program,
+                            route,
+                            o.position.y,
+                            structure.get_or_init(|| self.columns()),
+                        )
+                    } else {
+                        route.min.cmpge(program.min).all() && route.max.cmple(program.max).all()
+                    };
+                    if !supported
+                        || self.objects.iter().filter(|o| o.solid).any(|o| {
+                            let (a, b) =
+                                crate::scene::procedural_indoor::layout::programs::access::bounds(
+                                    o,
+                                );
+                            route.overlaps(a, b)
+                        })
+                    {
+                        self.assembly_diagnostics.programs[index].rejected_candidates += 1;
+                        continue;
                     }
                 }
                 if matches!(
@@ -766,6 +815,24 @@ impl IndoorManifest {
                     self.assembly_diagnostics.programs[index]
                         .reservations
                         .extend(routes.into_iter().flatten());
+                }
+                if self.generator_version >= dining::SERVICE_VERSION {
+                    if let Some(route) =
+                        dining::guest_access(self.functional_programs()[index].activity, &o)
+                    {
+                        if !self.clear_front(
+                            &self.functional_programs()[index],
+                            &route,
+                            a.y,
+                            structure.get_or_init(|| self.columns()),
+                        ) {
+                            self.assembly_diagnostics.programs[index].rejected_candidates += 1;
+                            continue;
+                        }
+                        self.assembly_diagnostics.programs[index]
+                            .reservations
+                            .push(route);
+                    }
                 }
                 if let Some(depth) = frontage::access_depth(kind) {
                     let Some(route) = self.front_access(

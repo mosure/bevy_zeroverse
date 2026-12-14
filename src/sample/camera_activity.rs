@@ -10,6 +10,8 @@ pub(crate) struct CaptureCameraGate;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod auxiliary;
+#[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+pub(crate) use auxiliary::install_kiosk;
 #[cfg(not(target_arch = "wasm32"))]
 mod submitted;
 

@@ -69,7 +69,7 @@ fn build_with_parallelism(triangles: &[Triangle], parallel: bool) -> (Vec<Triang
     )
 }
 
-fn build_mapped<T>(
+pub(super) fn build_mapped<T>(
     triangles: &[Triangle],
     mut primitives: Vec<Primitive>,
     parallel: bool,

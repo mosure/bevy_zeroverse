@@ -11,6 +11,7 @@ mod tests;
 pub(crate) use sill::Sill;
 pub(crate) use station::{Levels, Station};
 
+pub(crate) const BANK_VERSION: u32 = 479;
 pub(crate) const LANDING_VERSION: u32 = 229;
 pub(crate) const DOOR_MOTION_VERSION: u32 = 331;
 pub(crate) const METRIC_ENTRANCE: u32 = 1 << 17;
@@ -129,6 +130,22 @@ pub fn is_core(o: &IndoorObject) -> bool {
         && ((o.variant & !METRIC_ENTRANCE) == 20 || Levels::decode(o.variant).is_some())
 }
 
+/// Only co-planar masonry piers on the same floor and in the same bank can
+/// use a construction joint. Faces must remain separated in the footprint test.
+pub(crate) fn shared_facade(a: &IndoorObject, b: &IndoorObject) -> bool {
+    if !is_core(a)
+        || !is_core(b)
+        || a.finish_seed.is_none()
+        || a.finish_seed != b.finish_seed
+        || a.yaw != b.yaw
+        || (a.position.y - b.position.y).abs() > 0.001
+    {
+        return false;
+    }
+    let depth = (b.position - a.position).dot(a.transform().rotation * Vec3::Z);
+    (depth + 0.48 * (b.size.z - a.size.z)).abs() < 0.0001
+}
+
 pub fn car_height(o: &IndoorObject) -> f32 {
     if is_core(o) {
         (o.size.y - 0.16).min(2.72)
@@ -143,6 +160,24 @@ fn car_size(o: &IndoorObject) -> Vec3 {
     } else {
         o.size
     }
+}
+
+/// Clear approach in local metres, including an offset masonry opening and the
+/// complete jamb station. Retain the existing minimum on both sides.
+pub(crate) fn approach_span(o: &IndoorObject) -> [f32; 2] {
+    let p = sample(o);
+    let car = car_size(o);
+    let station = Station::sample(o, car, &p);
+    let jamb = 0.016 * o.size.x + 0.05;
+    let reach = station.plate_size_m.x * 0.5 + 0.06;
+    let min = o.size.x * 0.32;
+    [
+        (-min)
+            .min(p.portal_left * car.x - jamb)
+            .min(station.plate_center_m.x - reach),
+        min.max(p.portal_right * car.x + jamb)
+            .max(station.plate_center_m.x + reach),
+    ]
 }
 
 pub fn parameters(o: &IndoorObject) -> ElevatorProgram {
@@ -183,14 +218,28 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let l = "wall";
     // Full-height masonry/service-core enclosure, with a genuine recessed portal.
     // It replaces the exposed exterior of the car; no wall covers its doorway.
+    // Run each jamb out to the corner. Bevels down the middle of a
+    // plastered pier catch stray light and read as cracks in the wall.
+    let (side_z, length, width) = if version >= BANK_VERSION {
+        (-0.05, 0.90, 0.50)
+    } else {
+        (-0.02, 0.96, 0.42)
+    };
     for x in [-0.46, 0.46] {
-        panel(a, o, Surface::Paint, l, [x, 0.5, -0.02], [0.08, 1., 0.96]);
+        panel(
+            a,
+            o,
+            Surface::Paint,
+            l,
+            [x, 0.5, side_z],
+            [0.08, 1., length],
+        );
     }
     panel(a, o, Surface::Paint, l, [0., 0.5, -0.48], [0.84, 1., 0.04]);
     let left = p.portal_left * 0.84 - 0.016;
     let right = p.portal_right * 0.84 + 0.016;
     let portal = p.portal_top * inner.size.y;
-    for (lo, hi) in [(-0.42, left), (right, 0.42)] {
+    for (lo, hi) in [(-width, left), (right, width)] {
         if hi > lo {
             panel(
                 a,

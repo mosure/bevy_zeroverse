@@ -84,17 +84,19 @@ fn propose(scene: &IndoorManifest) -> Option<(IndoorObject, area::RugSupport)> {
     } else {
         r.random_range(0.53..1.20)
     };
-    let height = match stock {
-        Stock::Coir => r.random_range(0.008..0.012),
-        Stock::NeedlePunch => r.random_range(0.004..0.0085),
-        Stock::Scraper => r.random_range(0.005..0.010),
+    let gauge = match stock {
+        Stock::Coir => 0.008..0.012,
+        Stock::NeedlePunch => 0.004..0.0085,
+        Stock::Scraper => 0.005..0.010,
     };
+    let height = r.random_range(gauge.clone());
     let size = Vec3::new(width, height, depth);
     let mut mat = scene.candidate(ObjectKind::Rug, Vec3::ZERO, size, 0., &mut r);
     mat.variant = stock as u32;
     mat.solid = false;
     let limit = inside_limit(door);
     for _ in 0..4 {
+        mat.size.y = height;
         mat.yaw = r.random_range(-0.075..0.075);
         let half = rotated_half(size.xz(), mat.yaw);
         let x = door.center.x + r.random_range(-0.14..0.14) * width.min(door.width);
@@ -115,7 +117,20 @@ fn propose(scene: &IndoorManifest) -> Option<(IndoorObject, area::RugSupport)> {
                     mat.size.y = area::MAX_THICKNESS_M;
                 }
             }
-            let support = area::RugSupport::from_object(&mat);
+            // Keep a low-profile insert under a low sign when the same
+            // product is available in a thinner gauge. Never thin a coir
+            // mat below its sampled stock range just to fit the approach.
+            let mut support = area::RugSupport::from_object(&mat);
+            let clearance = equipment::services::headroom_above(scene, support.min, support.max)
+                - equipment::services::SUSPENDED_HEADROOM
+                - support.bottom;
+            if mat.size.y >= clearance {
+                if clearance < gauge.start + 0.0001 {
+                    continue;
+                }
+                mat.size.y = clearance - 0.0001;
+                support = area::RugSupport::from_object(&mat);
+            }
             if support.fits_without_lifting(scene) {
                 return Some((mat, support));
             }
@@ -132,6 +147,31 @@ mod tests {
     fn rewind_to_mat_placement(room: &mut IndoorManifest, mat_id: usize) {
         room.objects.truncate(mat_id);
         room.rug_supports.retain(|support| support.object < mat_id);
+    }
+
+    #[test]
+    fn low_header_preserves_finished_entrance_clearance() {
+        let room =
+            IndoorManifest::generate_with_humans(8048, IndoorLayout::Reception, 0.65, 0, 0.30)
+                .unwrap();
+        validation::validate_layout(&room).unwrap();
+        let sign = room
+            .objects
+            .iter()
+            .find(|o| o.kind == ObjectKind::ExitSign)
+            .unwrap();
+        let mat = room
+            .objects
+            .iter()
+            .find(|o| o.kind == ObjectKind::Rug && Stock::of(o).is_some())
+            .unwrap();
+        let support = area::RugSupport::from_object(mat);
+        assert!(support.ceiling_clear(&room));
+        let mut too_thick = support.clone();
+        too_thick.top += 0.002;
+        assert!(!too_thick.ceiling_clear(&room));
+        assert!(sign.bounds().0.y > support.top + equipment::services::SUSPENDED_HEADROOM);
+        assert!(mat.size.y >= 0.004);
     }
 
     #[test]

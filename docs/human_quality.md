@@ -13,6 +13,98 @@ The [long-hair review](hair_quality.md) separately qualifies the expanded cut
 programs with current front/rear galleries, construction audits and motion checks.
 The cohort and receipt below retain their own source identity.
 
+## Fitted portraits and seated activity
+
+Generator 494 uses a per-person eyelid and lip fit. Blinks close against the
+wearer's fitted eye, and broad smiles can raise the lower eyelid. Both eyes
+share a fixation. When the person is reading or working with their hands, the
+neck takes some of the turn. A seated worker can also face an unobstructed
+monitor or laptop belonging to the desk. Some speakers and listeners turn
+towards someone at the same table. Their gaze can land on the eyes, cheek
+or mouth. The saved distance determines binocular convergence, while the
+task determines the extent of subsequent eye movements. When a worker has a
+screen target, the eyes compensate for small nods independently of wrist
+gestures. A larger head turn releases that fixation. Choosing a camera never
+assigns an actor's attention.
+
+A chair can restrict the elbow even when the wrist is clear. The final seating
+pass fits free arms around the worktop, chair pads and clothed torso, allowing
+for the thumb and gathered sleeve when a forearm folds up. In tight seats the
+hand can settle beside the thigh, clear the tabletop or lift toward the chin.
+A supported shoulder can stay against the cushion as the elbow moves forward.
+Planted hands stay in place. If the chair needs to move back, the proposed
+position has to clear installed cable runs and plugs.
+
+The fitted elbow contributes to placement and camera clearance checks.
+During motion, a reduced seated gesture checks the fingers as well as the
+wrist. A two-handed pickup follows a curved approach and returns to the
+specified grip for the lift.
+
+For a standing stretch or sway, the raised arms can span a wide arc.
+If a corner of the rotated motion bounds meets a neighbour or furniture,
+the solver checks the same interval in room coordinates. It can keep the
+original gesture when the two bounds together prove clearance. A blocked
+gesture still has to pass the collision checks at a smaller amplitude.
+
+Upright sitters adjust to the height and depth of the installed seat. A
+shorter person can sit forward on a deep pad or raise their heels on a
+tall one. The seat anchor still drives chair motion. The solver checks
+leg and shoe clearance with the new pose before admitting the occupant.
+At a desk an outstretched hand can rest on the near edge while the free
+arm gestures. A seat may stay empty if those reaches or the lap pose
+would collide. These decisions can change which people fit in a room.
+A high backrest can also bring the torso forward to leave room for
+a long haircut. During a turn, the lower locks follow the shoulders
+more closely than the roots. The projected skeleton, hair surface
+and optical capture all use the same fitted posture.
+
+The skin chart includes fitted forehead roots on full cuts and pigment on
+the existing nail surfaces. Receding cuts use a common density field for
+the scalp colour, height, parting and normals. The temples can recede by
+different amounts. Thinning on the crown follows a seeded direction, with
+the transition into thicker hair wider on one side. The hairline fits the
+resting eye line and crown. Bangs can hang below it, with separate
+clearance for the brows and glasses. Each connected set of locks limits
+the sweep of its own tips to prevent folds. On swept and side-parted cuts
+the same curved line guides the exposed scalp, hair volume and fibre
+direction. Clusters of roots vary the width of the opening along its length.
+Where a part narrows to a point, the two sides join at the surface of
+the adjacent uncut hair. Small faces close the tip down to the scalp so
+an overhead camera cannot see through the part to the room.
+
+Hair can keep its pigment or include a mix of warm or cool silver fibres.
+The adult shape anchor shifts the odds of greying without selecting a cut
+or changing the underlying hair colour. Brows retain some of their original
+pigment. A beard can grey more strongly. Short cuts with their own density
+chart can have more silver near the temples. These are synthetic appearance
+priors. The shape anchor has no interpretation in years.
+
+Fine folds vary independently around the eyes, forehead and cheeks. Each
+wearer keeps the same lines through expressions, with colour and skin
+normals sampled from the same pattern. Close-cropped sides fade into the
+actual edge of the fitted scalp. On longer cuts, fine pale and dark hairs
+blend with the wearer's skin in linear light.
+
+Beard pigment follows the fitted cheek around to the ear and underneath the
+chin. The coverage of short fibres varies between the cheeks, corners of
+the mouth and centre of the chin. Highlights fade into bare skin as the
+fibres thin out. Eyebrows taper near the bridge of the nose.
+
+The wardrobe samples cuff and neck widths separately and eases loose
+fabric into the openings. Each top carries its own tension. The front hangs
+between supports, with less freedom to move at the neck, hem and side
+seams. Cloth thickness tapers in the fold between the torso and the
+sleeve. Fold depth around the lower shirt front responds to the seated
+pose. Hem detail uses a raised strip with the same endpoint
+skinning as the garment. Turned shirt collars have a folded edge. The strip
+under the buttons spans narrow creases, and tucking a shirt hides the lower
+buttons. One finish per garment keeps the set consistent, with shell, horn,
+brass, dyed and fabric-covered options.
+
+See the [seeded fit checks](qualification/portrait_fit.md) for reproduction
+commands, recorded measurements and limits. The older galleries below describe
+their original generator revisions.
+
 ![Standing wardrobe and body coverage](https://raw.githubusercontent.com/mosure/bevy_zeroverse/6cc9ee235004b0e71b7eeb69bc5990375f77d48c/docs/evidence/human_quality/final_standing_bodys.jpg)
 ![Seated wardrobe and body coverage](https://raw.githubusercontent.com/mosure/bevy_zeroverse/6cc9ee235004b0e71b7eeb69bc5990375f77d48c/docs/evidence/human_quality/final_seated_bodys.jpg)
 
@@ -76,9 +168,11 @@ forefoot. Canvas/leather finishes and upper/sole colors vary independently of
 the garment palette. Scene texture banks supply albedo, normal and roughness
 maps with metric UVs; no per-person image is allocated.
 
-During motion each shoe is rigidly attached to its own Anny foot bone; articulated
-toe bones cannot stretch the upper or laces. All parts retain the person semantic
-label and participate in person bounding boxes, export and motion admission.
+For an upright sitter with raised heels the forefoot bends into the support
+plane when the mesh is built. The sole, laces and upper share the bend, with
+the collar anchored at the ankle. During motion each fitted shoe follows its
+Anny foot bone rigidly. All parts retain the person semantic label and
+participate in person bounding boxes, export and motion admission.
 The largest sampled construction uses about 5,032 triangles per pair. These
 stylized lasts provide construction diversity, not scanned footwear fidelity.
 

@@ -397,23 +397,63 @@ mod tests {
 
     #[test]
     fn turn_away_from_the_solid_office_divider_but_keep_the_glazed_view() {
+        use crate::scene::procedural_indoor::program::{Partition, PartitionAccess};
         let mut room =
-            IndoorManifest::generate_with_humans(93003, IndoorLayout::OpenOffice, 0.65, 0, 0.85)
+            IndoorManifest::generate_with_humans(93003, IndoorLayout::OpenOffice, 0.65, 0, 0.)
                 .unwrap();
-        // The eleventh occupant faces away from the divider. Final instance
-        // IDs also count the wall furnishings, which can vary independently.
-        let h = &room.humans[10];
-        assert!(free(h));
+        // Isolate the divider. Furnishing density and the occupant's place in
+        // the population must not determine whether this ray hits plaster.
+        room.objects.clear();
+        room.floor_plan = default();
+        room.attendance = None;
+        let floor = room.envelope.as_mut().unwrap();
+        floor.floor_patches.clear();
+        floor.pillars.clear();
+        floor.mezzanine = None;
+        room.program.as_mut().unwrap().shared_aisles.clear();
+        room.program.as_mut().unwrap().partitions = vec![Partition {
+            access: PartitionAccess::Doorway,
+            axis: 0,
+            coordinate: 1.35,
+            start: -3.,
+            end: 3.,
+            door_center: 2.,
+            door_width: 1.,
+            door_height: 2.2,
+            arch_rise: 0.,
+            door: None,
+            thickness: 0.12,
+            sill: 0.7,
+            glazing_fraction: 0.,
+            mullion_pitch: 1.25,
+            transom_fraction: None,
+            door_overlight: None,
+        }];
+        let mut toward = sample_person(
+            22,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingRelaxed,
+            None,
+            false,
+        );
+        let front = rig::head_rotation(&toward.joints, &toward) * Vec3::NEG_Z;
+        toward.yaw = -PI * 0.5 - (-front.x).atan2(-front.z);
+        assert!(free(&toward));
+        room.humans = vec![toward.clone()];
         let mut groups = Groups::default();
-        assert!(!groups.at_blank_wall(&room, h));
-        let mut toward = h.clone();
-        toward.yaw = -PI * 0.5;
+        assert!(groups.fits(&room, &toward));
         assert!(groups.at_blank_wall(&room, &toward));
-        for p in &mut room.program.as_mut().unwrap().partitions {
-            p.sill = 0.7;
-            p.glazing_fraction = 0.9;
-        }
+        groups.face_room(&mut room, 0);
+        assert_ne!(room.humans[0].yaw, toward.yaw);
+        assert!(!groups.at_blank_wall(&room, &room.humans[0]));
+
+        room.program.as_mut().unwrap().partitions[0].glazing_fraction = 0.9;
+        room.humans[0] = toward.clone();
         assert!(!groups.at_blank_wall(&room, &toward));
+        groups.face_room(&mut room, 0);
+        assert_eq!(room.humans[0], toward);
     }
 
     #[test]

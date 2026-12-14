@@ -10,6 +10,7 @@ pub fn validate_geometry(scene: &IndoorManifest) -> Result<GeometryStats, String
         &mut stats,
         super::super::architecture::architecture(scene),
     )?;
+    let room_obstacles = super::super::layout::RoomObstacles::default();
     for object in &scene.objects {
         if !object.size.is_finite() || object.size.min_element() <= 0. {
             return Err(format!(
@@ -36,7 +37,7 @@ pub fn validate_geometry(scene: &IndoorManifest) -> Result<GeometryStats, String
         if object.kind == ObjectKind::Cable {
             // A lead is supported at its connected plugs and may be suspended
             // above the tabletop; ordinary props must still touch their base.
-            if !super::super::layout::equipment::cable_route_clear(scene, object) {
+            if !super::super::layout::equipment::route_clear(scene, object, &room_obstacles) {
                 return Err(format!(
                     "seed {}: disconnected or obstructed cable {}",
                     scene.seed, object.id

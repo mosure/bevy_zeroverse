@@ -1,5 +1,8 @@
 //! Sustained actual-capture benchmark. No PNG/file encoding is included in capture timing.
 #![recursion_limit = "256"]
+#[path = "support/heap.rs"]
+mod heap;
+
 use anyhow::{ensure, Context as ContextExt, Result};
 use bevy::prelude::*;
 use bevy_zeroverse::{
@@ -138,35 +141,6 @@ fn rss_bytes() -> Result<u64> {
         .parse::<u64>()?
         * 1024)
 }
-// Linux/glibc diagnostics distinguish allocator-retained pages from live allocations.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn heap_memory() -> serde_json::Value {
-    #[repr(C)]
-    struct MallInfo {
-        arena: usize,
-        ordblks: usize,
-        smblks: usize,
-        hblks: usize,
-        hblkhd: usize,
-        usmblks: usize,
-        fsmblks: usize,
-        uordblks: usize,
-        fordblks: usize,
-        keepcost: usize,
-    }
-    unsafe extern "C" {
-        fn mallinfo2() -> MallInfo;
-    }
-    // SAFETY: glibc's no-argument snapshot returns this documented ten-size_t ABI.
-    let m = unsafe { mallinfo2() };
-    serde_json::json!({"arena_bytes":m.arena,"live_heap_bytes":m.uordblks,
-        "free_heap_bytes":m.fordblks,"mapped_bytes":m.hblkhd})
-}
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn heap_memory() -> serde_json::Value {
-    serde_json::Value::Null
-}
-
 fn main() -> Result<()> {
     let app_started = Instant::now();
     let args = Args::parse();
@@ -594,7 +568,7 @@ fn main() -> Result<()> {
             "index":index,"seed":seed,"elapsed_seconds":elapsed,"request_seconds":request_seconds,
             "solari_preview":preview_stats,"material_bakes":app.world().get_resource::<procedural_indoor::materials::gpu::MaterialBakeStatistics>(),
             "preparation_stages": if args.fixed_scene && index > 0 { None } else { app.world().get_resource::<procedural_indoor::preparation::PreparationTimings>() },
-            "capture_seconds":elapsed-request_seconds,"updates":updates,"rss_bytes":rss,"heap":heap_memory(),
+            "capture_seconds":elapsed-request_seconds,"updates":updates,"rss_bytes":rss,"heap":heap::heap_memory(),
             "update_phase_seconds":update_times.iter().map(|(phase,(count,sum,max))| (phase,serde_json::json!({"count":count,"sum":sum,"max":max}))).collect::<std::collections::BTreeMap<_,_>>(),
             "ecs_entities":app.world().entities().len(),"gpu_registry":gpu_registry,
             "hal_memory":hal_memory,

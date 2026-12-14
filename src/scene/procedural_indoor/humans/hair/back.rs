@@ -104,7 +104,13 @@ impl Back {
 
     /// Fit neighbouring fibres together. One raised shoulder can support its
     /// own side of the fall while the opposite side still follows the nape.
-    pub(super) fn route(&self, points: &mut [[f32; 3]], weights: &[u8], frame: &HairFrame<'_>) {
+    pub(super) fn route(
+        &self,
+        points: &mut [[f32; 3]],
+        weights: &[u8],
+        frame: &HairFrame<'_>,
+        seated: bool,
+    ) {
         let local = frame.torso.inverse();
         let back = frame.torso.transform_vector3(Vec3::Z);
         let mut offsets = [[0.0_f32; W]; H];
@@ -128,9 +134,14 @@ impl Back {
             // An already posed static groom only needs the local cloth offset.
             let margin = if frame.animated {
                 let crossover = 4. * support * (1. - support);
-                // Relative head and shoulder rotation is largest for a
-                // shared influence. Reserve two fitted cells at the midpoint.
-                STEP + (1. - support) * 0.028 + 2. * STEP * crossover
+                if seated {
+                    // The collar supports a seated fall earlier. Keep room
+                    // for neck rotation without the larger allowance needed
+                    // for independent shoulder roll during a running stride.
+                    0.013 + (1. - support) * 0.025 + 0.020 * crossover
+                } else {
+                    STEP + (1. - support) * 0.028 + 2. * STEP * crossover
+                }
             } else {
                 0.5 * STEP
             };
@@ -150,13 +161,15 @@ impl Back {
                 row[x] = row[x].max(row[x + 1] - 0.64 * STEP);
             }
         }
+        // Below the collar the chair presses the tips back towards the
+        // shirt. The same profile fits still and movable seats.
+        let descent = if seated { 0.39 } else { 0.14 };
         for x in 0..W {
             for y in 1..H {
                 offsets[y][x] = offsets[y][x].max(offsets[y - 1][x] - 0.47 * STEP);
             }
             for y in (0..H - 1).rev() {
-                // Below the contact the free lengths hang almost vertically.
-                offsets[y][x] = offsets[y][x].max(offsets[y + 1][x] - 0.14 * STEP);
+                offsets[y][x] = offsets[y][x].max(offsets[y + 1][x] - descent * STEP);
             }
         }
         for (v, &w) in points.iter_mut().zip(weights) {
@@ -191,6 +204,7 @@ mod tests {
             torso: Mat4::IDENTITY,
             head_origin: Vec3::ZERO,
             groom_bounds: None,
+            eye_level: None,
             forehead: None,
             animated: true,
         };
@@ -199,7 +213,7 @@ mod tests {
             [0.128, 0.14, 0.018],
             [-0.128, 0.15, 0.01],
         ];
-        field.route(&mut points, &[255, 255, 0], &frame);
+        field.route(&mut points, &[255, 255, 0], &frame, false);
         assert!(points[0][2] >= 0.065 + STEP * 0.74);
         assert_eq!(points[1], [0.128, 0.14, 0.018]);
         assert_eq!(points[2], [-0.128, 0.15, 0.01]);

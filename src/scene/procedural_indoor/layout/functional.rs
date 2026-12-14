@@ -382,6 +382,10 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
     best.map_or((lo, hi), |(_, a, b)| (a, b))
 }
 
+/// Keep the teaching strip accessible even when fitting an occupant moves
+/// a loose chair after the classroom groups have been installed.
+const CLASSROOM_FRONT_M: f32 = 2.65;
+
 impl ProgramAssembly {
     /// The installed net occupies its own playing area. A low mat at the fitted
     /// hallway entrance can be walked on; equipment and side-door passages stay clear.
@@ -392,6 +396,20 @@ impl ProgramAssembly {
         lo: Vec3,
         hi: Vec3,
     ) -> bool {
+        if self.activity == IndoorLayout::Classroom
+            && scene.generator_version >= 482
+            && o.kind == ObjectKind::Chair
+            && lo.z < self.min.y + CLASSROOM_FRONT_M - 0.001
+            && o.interaction_target.is_some_and(|id| {
+                scene
+                    .objects
+                    .get(id)
+                    .is_some_and(super::super::objects::tables::is_classroom_table)
+                    && self.members.contains(&id)
+            })
+        {
+            return false;
+        }
         self.reservations.iter().all(|r| {
             !r.overlaps(lo, hi)
                 || (self.activity == IndoorLayout::Hallway

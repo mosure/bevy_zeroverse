@@ -15,6 +15,50 @@ use bevy::{
 #[cfg(not(target_arch = "wasm32"))]
 mod watchdog;
 
+#[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+pub(super) mod kiosk;
+
+/// Only installed in a native presentation window. An occluded window has
+/// no display clock. A visible room that is warming up still needs GPU work.
+#[derive(bevy::prelude::Resource, Default)]
+pub(crate) struct KioskPlayback {
+    pub(crate) hidden: bool,
+    pub(crate) warming: bool,
+    pub(crate) resumed: bool,
+    pub(crate) display_only: bool,
+    retry: Option<super::display::DrawableMiss>,
+    hidden_time: std::time::Duration,
+}
+
+impl KioskPlayback {
+    pub(crate) fn paused(&self) -> bool {
+        self.hidden || self.warming || self.retry.is_some()
+    }
+}
+
+/// Scene deadlines use real time, excluding only the period a presentation
+/// was suspended. Normal Studio and dataset clocks are unchanged.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct StudioTime<'w> {
+    real: bevy::prelude::Res<'w, bevy::prelude::Time<bevy::prelude::Real>>,
+    playback: Option<bevy::prelude::Res<'w, KioskPlayback>>,
+}
+impl StudioTime<'_> {
+    pub(crate) fn elapsed(&self) -> std::time::Duration {
+        self.real.elapsed().saturating_sub(
+            self.playback
+                .as_ref()
+                .map_or(std::time::Duration::ZERO, |p| p.hidden_time),
+        )
+    }
+    pub(crate) fn delta(&self) -> std::time::Duration {
+        self.real.delta()
+    }
+    pub(crate) fn paused(&self) -> bool {
+        self.playback.as_ref().is_some_and(|p| p.paused())
+    }
+}
+
 /// Standalone native viewer. Embedded apps retain ownership of their process.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native_viewer() -> bevy::app::AppExit {
