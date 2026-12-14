@@ -6,7 +6,7 @@ use super::{transfer::Transfer, BevyZeroverseConfig, DisplayOutput, DisplayStatu
 use bevy::{
     prelude::*,
     render::{
-        camera::SortedCameras,
+        camera::{ExtractedCamera, SortedCameras},
         renderer::{
             RenderAdapter, RenderDevice, RenderGraph, RenderGraphSystems, RenderInstance,
             RenderQueue,
@@ -15,6 +15,7 @@ use bevy::{
         view::{
             cleanup_view_targets_for_resize, clear_view_attachments,
             window::{create_surfaces, prepare_windows, ExtractedWindow, SurfaceData},
+            ViewTarget,
         },
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
     },
@@ -72,6 +73,7 @@ struct Request {
     managed_sdr: bool,
     monitor: Option<Entity>,
     status: DisplayStatus,
+    previous_miss: Option<DrawableMiss>,
     #[cfg(test)]
     simulate_miss: Option<DrawableMiss>,
 }
@@ -132,6 +134,12 @@ fn extract(
     if status.is_changed() {
         request.status = (**status).clone();
     }
+    // This is the one rendezvous between consecutive main and render
+    // updates. Reporting directly from acquire can overwrite an unread
+    // miss when a slow render and the next fast retry straddle extraction.
+    if let Some(miss) = request.previous_miss.take() {
+        request.status.missed(miss);
+    }
     if !request.enabled() {
         return;
     }
@@ -171,6 +179,7 @@ struct Owner {
     config: wgpu::SurfaceConfiguration,
     transfer: Option<Transfer>,
     output: Option<wgpu::TextureView>,
+    timeouts: u8,
     headroom_read: Option<bevy::platform::time::Instant>,
     // Last to drop: keeps the raw window alive through surface destruction.
     handle: RawHandleWrapper,
@@ -290,7 +299,7 @@ fn window_requested(sorted: &SortedCameras, window: Entity) -> bool {
 fn acquire(
     mut commands: Commands,
     shots: Res<super::screenshot::Shots>,
-    request: Res<Request>,
+    mut request: ResMut<Request>,
     mut state: SurfaceState,
     sorted: Res<SortedCameras>,
     mut windows: Query<
@@ -376,6 +385,7 @@ fn acquire(
                 config,
                 transfer,
                 output: None,
+                timeouts: 0,
                 handle: handle.clone(),
             })
         });
@@ -398,6 +408,7 @@ fn acquire(
     if size != [owner.config.width, owner.config.height] || window.present_mode_changed {
         clear_frame(&mut window);
         owner.output = None;
+        owner.timeouts = 0;
         [owner.config.width, owner.config.height] = size;
         owner.config.present_mode = present_mode(window.present_mode);
         configure(&device, &owner.surface, &owner.config);
@@ -424,18 +435,33 @@ fn acquire(
     owner.output = None;
     let frame = match request.frame(&owner.surface) {
         wgpu::CurrentSurfaceTexture::Success(frame)
-        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+            owner.timeouts = 0;
+            frame
+        }
         wgpu::CurrentSurfaceTexture::Timeout => {
-            request.status.missed(DrawableMiss::Timeout);
+            request.previous_miss = Some(DrawableMiss::Timeout);
             clear_frame(&mut window);
+            // Allow transient backpressure to clear. If a visible kiosk
+            // exhausts consecutive drawable waits, re-arm the existing
+            // layer once. Do not add another sublayer to the NSView or
+            // repeatedly drain the device while a display is unavailable.
+            owner.timeouts = owner.timeouts.saturating_add(1);
+            if request.managed_sdr && owner.timeouts == 3 {
+                warn!("Kiosk drawable timed out three times, reconfiguring the window surface");
+                configure(&device, &owner.surface, &owner.config);
+            }
             return;
         }
         wgpu::CurrentSurfaceTexture::Occluded => {
-            request.status.missed(DrawableMiss::Occluded);
+            owner.timeouts = 0;
+            request.previous_miss = Some(DrawableMiss::Occluded);
             clear_frame(&mut window);
             return;
         }
         wgpu::CurrentSurfaceTexture::Outdated => {
+            owner.timeouts = 0;
+            request.previous_miss = Some(DrawableMiss::Timeout);
             clear_frame(&mut window);
             configure(&device, &owner.surface, &owner.config);
             return;
@@ -493,16 +519,31 @@ fn encode(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     shots: Res<super::screenshot::Shots>,
+    windows: Query<(&MainEntity, &ExtractedWindow), With<PrimaryWindow>>,
+    views: Query<(&ViewTarget, &ExtractedCamera)>,
 ) {
     let Some(owner) = &mut state.owner else {
         return;
     };
-    if let (Some(transfer), Some(output)) = (&owner.transfer, owner.output.take()) {
+    if let (Some(transfer), Some(output)) = (&owner.transfer, &owner.output) {
+        // A pipeline still compiling can leave an acquired frame unwritten.
+        // Bevy retains that drawable for the next update. Keep its transfer
+        // destination too, and never encode stale colors or a stale screenshot.
+        let Ok((id, window)) = windows.single() else {
+            return;
+        };
+        if !window.needs_initial_present && !views.iter().any(|(target, camera)| {
+            matches!(&camera.target, Some(bevy::camera::NormalizedRenderTarget::Window(w)) if w.entity() == id.id())
+                && target.needs_present()
+        }) {
+            return;
+        }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Studio display transfer"),
         });
-        transfer.encode(&mut encoder, &output);
+        transfer.encode(&mut encoder, output);
         queue.submit([encoder.finish()]);
+        owner.output = None;
         super::screenshot::read(&shots, &device, &queue, transfer.view.texture());
     }
 }

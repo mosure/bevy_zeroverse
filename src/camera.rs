@@ -155,8 +155,8 @@ pub(crate) fn gate_interactive_views(
         interactive_views_needed(&args, &mode, sampler.as_ref().is_some_and(|s| s.enabled));
     let needs_draw =
         *mode == RenderMode::Color && capture.is_some_and(|state| state.wants_editor_draw());
-    let skip_optics =
-        kiosk.is_some_and(|k| k.hidden || k.display_only) && !sampler.is_some_and(|s| s.enabled);
+    let skip_optics = kiosk.is_some_and(|k| k.hidden || k.display_only || k.skip_unready)
+        && !sampler.is_some_and(|s| s.enabled);
     for (mut camera, index) in &mut cameras {
         let active = !skip_optics
             && (active

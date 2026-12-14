@@ -30,8 +30,11 @@ use std::time::Duration;
 
 mod shadows;
 
-// A missing completion callback must never turn into an indefinite freeze.
+// The first submitted optical draw has its own deadline after room installation.
 const MAX_HOLD: Duration = Duration::from_secs(18);
+// At cold start CPU lighting may still be running for an installed root.
+// Later rooms normally finish their lighting in the background.
+const COLD_HOLD: Duration = Duration::from_secs(45);
 
 pub(crate) fn install(app: &mut App) {
     capture_ready::install_kiosk(app);
@@ -136,6 +139,35 @@ struct Activity {
 
 type OpenPrimary = (With<PrimaryWindow>, Without<ClosingWindow>);
 
+// Winit reports occlusion changes as events. A lost restore event would
+// otherwise leave both the camera and the watchdog off indefinitely. Read
+// the state Winit and Metal use, only while covered or after a missed frame.
+#[cfg(target_os = "macos")]
+fn appkit_occluded(handle: &bevy::window::RawHandleWrapper) -> Option<bool> {
+    use objc2_app_kit::{NSApplication, NSWindowOcclusionState};
+    use objc2_foundation::MainThreadMarker;
+
+    let wgpu::rwh::RawWindowHandle::AppKit(raw) = handle.get_window_handle() else {
+        return None;
+    };
+    let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
+    // Winit exports the window's content view. Compare identities without
+    // dereferencing the raw pointer or assuming the primary has focus.
+    for window in &*app.windows() {
+        if window.contentView().is_some_and(|view| {
+            std::ptr::from_ref(&*view).cast() == raw.ns_view.as_ptr().cast_const()
+        }) {
+            return Some(
+                !window
+                    .occlusionState()
+                    .contains(NSWindowOcclusionState::Visible),
+            );
+        }
+    }
+    None
+}
+
+#[cfg_attr(target_os = "macos", allow(clippy::too_many_arguments))]
 fn visibility(
     windows: Query<(Entity, &Window), OpenPrimary>,
     display: Option<Res<DisplayStatus>>,
@@ -144,6 +176,8 @@ fn visibility(
     mut activity: Local<Activity>,
     mut playback: ResMut<KioskPlayback>,
     time: Res<Time<Real>>,
+    #[cfg(target_os = "macos")] _main: bevy::ecs::system::NonSendMarker,
+    #[cfg(target_os = "macos")] handles: Query<&bevy::window::RawHandleWrapper, OpenPrimary>,
 ) {
     let primary = windows.single().ok();
     for event in occlusion.read() {
@@ -156,9 +190,18 @@ fn visibility(
     }
     let was_hidden = playback.hidden || playback.retry.is_some();
     playback.retry = display.and_then(|s| s.take_miss());
-    if was_hidden || playback.retry.is_some() {
-        // Count the full interval up to the wakeup event, including a
-        // blocking drawable acquisition that returned without a picture.
+    #[cfg(target_os = "macos")]
+    if !activity.suspended && (activity.occluded.is_some() || playback.retry.is_some()) {
+        if let Some((id, _)) = primary {
+            if let Some(covered) = handles.get(id).ok().and_then(appkit_occluded) {
+                activity.occluded = covered.then_some(id);
+            }
+        }
+    }
+    if playback.hidden {
+        // Suspend room deadlines only for an OS-hidden window. A failed
+        // acquisition and its retry can alternate forever on a visible
+        // window. Charging both to hidden time would stop the Studio clock.
         playback.hidden_time += time.delta();
     }
     playback.hidden = activity.suspended
@@ -205,27 +248,59 @@ fn pace(
 struct Handoff {
     room: Option<(Entity, Duration)>,
     displayed: Option<Entity>,
+    skipped: Option<Entity>,
     withheld: Option<Entity>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Decision {
+    Hold,
+    Show,
+    Replace,
+}
+
 impl Handoff {
-    fn waiting(&mut self, root: Option<Entity>, ready: Option<Entity>, now: Duration) -> bool {
+    fn decide(
+        &mut self,
+        root: Option<Entity>,
+        ready: Option<Entity>,
+        now: Duration,
+        args: &BevyZeroverseConfig,
+    ) -> Decision {
+        let automatic = args.regenerate_ms != 0;
         let Some(root) = root else {
             self.room = None;
-            return false;
+            return Decision::Show;
         };
         if self.displayed == Some(root) {
-            return false;
+            return Decision::Show;
+        }
+        // A late draw must not briefly flash a room already being replaced.
+        if automatic && self.skipped == Some(root) {
+            return Decision::Replace;
         }
         if self.room.is_none_or(|(r, _)| r != root) {
             self.room = Some((root, now));
         }
         if ready != Some(root) {
+            let limit = if automatic
+                && args.indoor_quality.diffuse_gi()
+                && self.displayed.is_none()
+                && self.skipped.is_none()
+            {
+                COLD_HOLD
+            } else {
+                MAX_HOLD
+            };
             if self
                 .room
-                .is_some_and(|(_, t)| now.saturating_sub(t) < MAX_HOLD)
+                .is_some_and(|(_, t)| now.saturating_sub(t) < limit)
             {
-                return true;
+                return Decision::Hold;
+            }
+            if automatic {
+                self.skipped = Some(root);
+                return Decision::Replace;
             }
             warn!(
                 ?root,
@@ -233,7 +308,7 @@ impl Handoff {
             );
         }
         self.displayed = Some(root);
-        false
+        Decision::Show
     }
 }
 
@@ -244,6 +319,7 @@ fn present(
     state: Res<EditorState>,
     roots: Query<Entity, With<ZeroverseSceneRoot>>,
     ready: Res<SceneCaptureState>,
+    manifest: Option<Res<crate::scene::procedural_indoor::layout::IndoorManifest>>,
     time: Res<Time<Real>>,
     mut grid: Query<(Entity, &mut Camera), With<MaterialGridCameraMarker>>,
     mut playback: ResMut<KioskPlayback>,
@@ -258,7 +334,17 @@ fn present(
         && *mode == RenderMode::Color
         && state.view.viewport_only;
     let was_warming = playback.warming;
-    playback.warming = optical && handoff.waiting(root, submitted.map(|(entity, _)| entity), now);
+    let decision = if optical {
+        let complete = submitted.filter(|(_, n)| *n == args.num_cameras);
+        handoff.decide(root, complete.map(|(entity, _)| entity), now, &args)
+    } else {
+        Decision::Show
+    };
+    if decision == Decision::Replace && !playback.skip_unready {
+        warn!(seed = manifest.as_ref().map(|m| m.seed), ?root, stage = ?ready.stage(), "Kiosk first RGB draw missed its deadline, skipping room");
+    }
+    playback.skip_unready = decision == Decision::Replace;
+    playback.warming = decision != Decision::Show;
     playback.display_only = false;
     if let Ok((entity, mut camera)) = grid.single_mut() {
         if playback.hidden || playback.warming {

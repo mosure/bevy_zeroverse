@@ -8,7 +8,8 @@ use crate::scene::{
 use bevy::{
     prelude::*,
     render::{
-        renderer::render_system, view::window::ExtractedWindow, Render, RenderApp, RenderSystems,
+        renderer::render_system, view::window::ExtractedWindow, Extract, ExtractSchedule, Render,
+        RenderApp, RenderSystems,
     },
     window::{AppLifecycle, ClosingWindow, ExitSystems, PrimaryWindow, WindowOccluded},
 };
@@ -19,6 +20,7 @@ use std::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(60);
+const WAKE_AFTER: Duration = Duration::from_secs(3);
 const MAX_RESTARTS: u8 = 3;
 const RECOVERY_ENV: &str = "BEVY_ZEROVERSE_KIOSK_RECOVERY";
 
@@ -65,6 +67,8 @@ struct State {
     rooms: u32,
     since_launch: Instant,
     last_completion: Instant,
+    last_update: Option<Instant>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     armed: bool,
     failures: u8,
     room_timeouts: u8,
@@ -79,19 +83,38 @@ impl State {
             rooms: 0,
             since_launch: now,
             last_completion: now,
+            last_update: None,
+            wake: None,
             armed,
             failures,
             room_timeouts: 0,
         }
     }
     fn arm(&mut self, enabled: bool, now: Instant) {
+        self.last_update = enabled.then_some(now);
         if self.armed != enabled {
             self.armed = enabled;
             self.last_completion = now;
         }
     }
+    fn pending_wake(&mut self, now: Instant) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        // At most one outstanding redraw. A request to wake the OS loop
+        // is never itself evidence that a picture reached the window.
+        if now.saturating_duration_since(self.last_update?) < WAKE_AFTER {
+            return None;
+        }
+        self.last_update = None;
+        self.wake.clone()
+    }
     fn expired(&self, now: Instant) -> bool {
         self.armed && now.duration_since(self.last_completion) >= DEADLINE
+    }
+    fn presented(&mut self, seed: Option<u64>, now: Instant) {
+        self.last_completion = now;
+        if seed.is_some() && self.displayed != seed {
+            self.displayed = seed;
+            self.rooms = self.rooms.saturating_add(1);
+        }
     }
     fn recovery(&self, now: Instant) -> Option<(BevyZeroverseConfig, u8)> {
         // A permanently unavailable display must not cause an unlimited relaunch loop.
@@ -108,6 +131,42 @@ impl State {
             .map(|seed| seed.wrapping_add(1));
         Some((config, failures + 1))
     }
+}
+
+/// Follow one render extraction, even when the main world is already preparing
+/// the next frame. Bevy keeps an unwritten drawable across updates. Only
+/// `ExtractedWindow::present` consumes it during `render_system`.
+#[derive(Resource, Default)]
+struct Presentation {
+    acquired: Option<Entity>,
+    seed: Option<u64>,
+    live: bool,
+}
+impl Presentation {
+    fn completed(&self, window: Entity, retained: bool) -> bool {
+        self.live && self.acquired == Some(window) && !retained
+    }
+}
+
+fn extract_frame(
+    mut frame: ResMut<Presentation>,
+    manifest: Extract<Option<Res<IndoorManifest>>>,
+    playback: Extract<Option<Res<super::KioskPlayback>>>,
+) {
+    frame.seed = manifest.as_ref().map(|m| m.seed);
+    // A successful retry can re-present the same frozen texture. Require
+    // a live update between misses before refreshing the watchdog.
+    frame.live = playback.as_ref().is_none_or(|p| !p.paused() && !p.resumed);
+}
+
+fn acquired(
+    windows: Query<(Entity, &ExtractedWindow), With<PrimaryWindow>>,
+    mut frame: ResMut<Presentation>,
+) {
+    frame.acquired = windows
+        .single()
+        .ok()
+        .and_then(|(id, w)| w.swap_chain_texture.as_ref().map(|_| id));
 }
 
 #[derive(Resource)]
@@ -132,38 +191,48 @@ impl Watch {
     }
 
     pub(super) fn install(self, app: &mut App) {
+        // A reactive window can stop issuing redraws just as we withhold
+        // the grid for a room change. Winit's proxy wakes the main run loop
+        // on macOS without calling any window or Metal API on this thread.
+        if let Some(proxy) = app
+            .world()
+            .get_resource::<bevy::winit::EventLoopProxyWrapper>()
+        {
+            let proxy = (**proxy).clone();
+            self.state.lock().unwrap().wake = Some(Arc::new(move || {
+                let _ = proxy.send_event(bevy::winit::WinitUserEvent::WakeUp);
+            }));
+        }
         let render_state = self.state.clone();
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         // A particular driver's queue callbacks may be delayed indefinitely. Observe
         // the same SDR/HDR surface Bevy actually acquired, then the return from present.
-        #[derive(Resource, Default)]
-        struct Acquired(bool);
-        render.init_resource::<Acquired>().add_systems(
-            Render,
-            (
-                (|window: Query<&ExtractedWindow, With<PrimaryWindow>>,
-                  mut acquired: ResMut<Acquired>| {
-                    acquired.0 = window
-                        .single()
-                        .is_ok_and(|w| w.swap_chain_texture.is_some());
-                })
-                .in_set(RenderSystems::Render)
-                .before(render_system),
-                (move |acquired: Res<Acquired>, mut last: Local<Option<Instant>>| {
-                    if !acquired.0 {
-                        return;
-                    }
-                    let now = Instant::now();
-                    if last.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
-                        *last = Some(now);
-                        render_state.lock().unwrap().last_completion = now;
-                    }
-                })
-                .in_set(RenderSystems::Cleanup),
-            ),
-        );
+        let complete =
+            move |frame: Res<Presentation>,
+                  windows: Query<(Entity, &ExtractedWindow), With<PrimaryWindow>>| {
+                let Ok((id, window)) = windows.single() else {
+                    return;
+                };
+                if frame.completed(id, window.swap_chain_texture.is_some()) {
+                    render_state
+                        .lock()
+                        .unwrap()
+                        .presented(frame.seed, Instant::now());
+                }
+            };
+        render
+            .init_resource::<Presentation>()
+            .add_systems(ExtractSchedule, extract_frame)
+            .add_systems(
+                Render,
+                (
+                    acquired.before(render_system),
+                    complete.after(render_system),
+                )
+                    .in_set(RenderSystems::Render),
+            );
         // The close handler marks the window one frame before it is removed.
         // Disarm recovery as soon as teardown starts, even if present is slow.
         app.insert_resource(self)
@@ -185,6 +254,11 @@ fn monitor_render(monitor: Arc<Mutex<State>>, shutdown: mpsc::Receiver<()>) {
         // preparation pool is stuck, frames may continue to present the old room.
         let workers_stalled = state.armed && state.room_timeouts >= 3;
         if !workers_stalled && !state.expired(now) {
+            let wake = state.pending_wake(now);
+            drop(state);
+            if let Some(wake) = wake {
+                wake();
+            }
             continue;
         }
         let recovery = state.recovery(now);
@@ -194,7 +268,7 @@ fn monitor_render(monitor: Arc<Mutex<State>>, shutdown: mpsc::Receiver<()>) {
         let reason = if workers_stalled {
             "three room generation deadlines expired without a successful transition"
         } else {
-            "no completed render frame for 60 s"
+            "no live window presentation for 60 s"
         };
         eprintln!("Kiosk: {reason} (displayed {displayed:?}, attempted {attempted:?})");
         let Some((config, failures)) = recovery else {
@@ -220,18 +294,17 @@ fn observe(
     playback: Option<Res<super::KioskPlayback>>,
     args: Res<BevyZeroverseConfig>,
     generation: Option<Res<IndoorGenerationStatus>>,
-    manifest: Option<Res<IndoorManifest>>,
     windows: Query<(Entity, &Window), OpenPrimaryWindow>,
     mut occlusion: MessageReader<WindowOccluded>,
     mut lifecycle: MessageReader<AppLifecycle>,
     exit: MessageReader<AppExit>,
-    mut hidden: Local<bool>,
+    mut hidden: Local<Option<Entity>>,
     mut suspended: Local<bool>,
 ) {
     let primary = windows.single().ok();
     for event in occlusion.read() {
         if primary.is_some_and(|(entity, _)| entity == event.window) {
-            *hidden = event.occluded;
+            *hidden = event.occluded.then_some(event.window);
         }
     }
     if let Some(event) = lifecycle.read().last() {
@@ -243,14 +316,15 @@ fn observe(
     }
     state.arm(
         automated(&args)
-            // The compositor can report occlusion before the Winit event.
-            // Keep the watchdog armed for a real drawable timeout.
-            && !playback.is_some_and(|p| p.retry == Some(crate::app::display::DrawableMiss::Occluded))
-            && !*hidden
+            // An acquisition miss can precede a hang in the event loop.
+            // Only actual OS window/lifecycle events suspend recovery.
             && !*suspended
             && exit.is_empty()
-            && primary.is_some_and(|(_, window)| {
-                window.visible && window.physical_width() > 0 && window.physical_height() > 0
+            && primary.is_some_and(|(id, window)| {
+                // The kiosk reconciles potentially stale events with AppKit.
+                // Non-grid launchers only have the window events.
+                let covered = playback.as_ref().map_or(*hidden == Some(id), |p| p.hidden);
+                !covered && window.visible && window.physical_width() > 0 && window.physical_height() > 0
             }),
         Instant::now(),
     );
@@ -261,12 +335,6 @@ fn observe(
             status.attempted_seed
         };
         state.room_timeouts = status.consecutive_timeouts;
-    }
-    if let Some(scene) = manifest {
-        if state.displayed != Some(scene.seed) {
-            state.displayed = Some(scene.seed);
-            state.rooms = state.rooms.saturating_add(1);
-        }
     }
 }
 
@@ -297,6 +365,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_silent_visible_window_gets_one_wakeup_without_moving_its_render_deadline() {
+        let start = Instant::now();
+        let config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
+        let mut state = State::new(config, 0, start);
+        state.wake = Some(Arc::new(|| {}));
+        state.arm(true, start);
+        assert!(state
+            .pending_wake(start + WAKE_AFTER - Duration::from_millis(1))
+            .is_none());
+        assert!(state.pending_wake(start + WAKE_AFTER).is_some());
+        assert!(state.pending_wake(start + WAKE_AFTER * 2).is_none());
+        state.arm(true, start + WAKE_AFTER * 3);
+        assert!(state.pending_wake(start + WAKE_AFTER * 4).is_some());
+        assert!(state.expired(start + DEADLINE));
+        state.arm(false, start + DEADLINE);
+        assert!(state.pending_wake(start + DEADLINE * 2).is_none());
+    }
+
+    #[test]
     fn only_a_confirmed_occlusion_suspends_the_drawable_deadline() {
         use crate::app::{display::DrawableMiss, KioskPlayback};
 
@@ -311,17 +398,73 @@ mod tests {
                 _lifetime: mpsc::channel().0,
             })
             .add_systems(Last, observe);
-        for (reason, armed) in [
-            (None, true),
-            (Some(DrawableMiss::Occluded), false),
-            (Some(DrawableMiss::Timeout), true),
-            (Some(DrawableMiss::Timeout), true),
-            (None, true),
-        ] {
-            app.world_mut().resource_mut::<KioskPlayback>().retry = reason;
+        let start = state.lock().unwrap().last_completion;
+        for reason in [DrawableMiss::Occluded, DrawableMiss::Timeout]
+            .into_iter()
+            .cycle()
+            .take(65)
+        {
+            app.world_mut().resource_mut::<KioskPlayback>().retry = Some(reason);
             app.update();
-            assert_eq!(state.lock().unwrap().armed, armed);
+            assert!(state.lock().unwrap().expired(start + DEADLINE));
         }
+        let window = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut().remove_resource::<KioskPlayback>();
+        for occluded in [true, false] {
+            app.world_mut()
+                .write_message(WindowOccluded { window, occluded });
+            app.update();
+            assert_eq!(state.lock().unwrap().armed, !occluded);
+        }
+        // A recheck confirms that this primary is visible again even if
+        // the OS never sends the matching WindowOccluded(false).
+        app.world_mut().write_message(WindowOccluded {
+            window,
+            occluded: true,
+        });
+        app.update();
+        assert!(!state.lock().unwrap().armed);
+        app.init_resource::<KioskPlayback>();
+        app.update();
+        assert!(state.lock().unwrap().armed);
+    }
+
+    #[test]
+    fn retained_drawables_and_representing_a_frozen_grid_do_not_count_as_progress() {
+        let mut world = World::new();
+        let window = world.spawn_empty().id();
+        let other = world.spawn_empty().id();
+        let mut frame = Presentation {
+            acquired: None,
+            seed: Some(70),
+            live: true,
+        };
+        assert!(!frame.completed(window, false));
+        frame.acquired = Some(window);
+        assert!(!frame.completed(other, false));
+        assert!(!frame.completed(window, true));
+        frame.live = false;
+        assert!(!frame.completed(window, false));
+        frame.live = true;
+        assert!(frame.completed(window, false));
+
+        let now = Instant::now();
+        let config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
+        let mut state = State::new(config, 1, now);
+        for offset in [1, 3, 59] {
+            state.presented(frame.seed, now + Duration::from_secs(offset));
+        }
+        assert!(!state.expired(now + DEADLINE));
+        assert_eq!(state.rooms, 1);
+        assert!(state.expired(now + DEADLINE * 2));
+        assert_eq!(state.recovery(now + DEADLINE * 2).unwrap().1, 2);
+        state.presented(Some(71), now + DEADLINE * 2);
+        assert_eq!(state.rooms, 2);
+        assert_eq!(state.recovery(now + DEADLINE * 2).unwrap().1, 1);
     }
 
     #[test]

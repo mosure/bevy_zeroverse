@@ -12,8 +12,9 @@ use bevy::{
         schedule::{camera_driver, Core3d},
         upscaling::{upscaling, ViewUpscalingPipeline},
     },
+    pbr::LightKeyCache,
     render::{
-        camera::ExtractedCamera,
+        camera::{DirtySpecializationSystems, DirtySpecializations, ExtractedCamera},
         renderer::{CurrentView, RenderGraph, RenderGraphSystems, RenderQueue},
         sync_world::RenderEntity,
         view::ViewTarget,
@@ -79,7 +80,14 @@ impl Frame {
 pub(super) fn install(render: &mut SubApp) {
     render
         .init_resource::<Frame>()
-        .add_systems(ExtractSchedule, extract);
+        .add_systems(ExtractSchedule, extract)
+        .add_systems(
+            ExtractSchedule,
+            refresh_shadows
+                .after(extract)
+                .after(DirtySpecializationSystems::Clear)
+                .run_if(pending),
+        );
     render.add_systems(
         RenderGraph,
         (readiness::update, begin)
@@ -111,6 +119,31 @@ fn started(frame: Res<Frame>) -> bool {
 }
 fn encoded(frame: Res<Frame>) -> bool {
     frame.encoded
+}
+
+// During room preparation Bevy can specialize a shadow view before all its
+// casters are available. Binding the final GI volume changes the camera key,
+// but not the light key. Ask Bevy to reconsider the visible casters in the
+// room's retained shadow views once per optical ticket. New views already do
+// this on creation. Keep the compiled pipelines and depth allocations.
+fn refresh_shadows(
+    frame: Res<Frame>,
+    parents: Extract<Query<&ChildOf>>,
+    lights: Res<LightKeyCache>,
+    mut dirty: ResMut<DirtySpecializations>,
+    mut refreshed: Local<Option<u64>>,
+) {
+    let Some(intent) = &frame.intent else { return };
+    let receipt = &intent.receipt;
+    if *refreshed == Some(receipt.generation) {
+        return;
+    }
+    *refreshed = Some(receipt.generation);
+    dirty.views.extend(lights.keys().copied().filter(|view| {
+        parents
+            .get(view.main_entity.id())
+            .is_ok_and(|parent| parent.parent() == receipt.root)
+    }));
 }
 
 fn extract(

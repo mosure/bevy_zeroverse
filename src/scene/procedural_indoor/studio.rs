@@ -205,7 +205,16 @@ pub(super) fn advance(
         return;
     }
     let now = frame.time.elapsed();
-    if frame.time.paused() && !pending.studio.recover_empty_viewport {
+    // The last presented image still belongs to the previous room. Reuse
+    // the empty-viewport recovery path (including rejection, upload pacing
+    // and preparation deadlines) without waiting out a display interval.
+    if frame.time.needs_replacement() {
+        pending.studio.recover_empty_viewport = true;
+    }
+    if frame
+        .time
+        .defer_preparation(pending.studio.recover_empty_viewport)
+    {
         // Prioritize getting the first complete image on screen. Do not
         // compete with it for uploads or spend the new room's display time.
         if pending.studio.work.is_none() {

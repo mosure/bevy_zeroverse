@@ -116,6 +116,24 @@ the resolution to 392 square with `--ssaa-factor 2` makes both comparisons
 easier. The automatic grade is fixed across the room. Explicit tone curves,
 scene-linear captures and annotation passes skip automatic white balance.
 
+Also check the **first displayed frames** from a cold process. A settled
+screenshot can miss both a sunlight flash and several frames of missing
+geometry. Keep the default shadows and indirect lighting enabled.
+
+```sh
+cargo run --locked --release --bin bevy_zeroverse -- \
+  --kiosk --indoor-seed 90107 --width 384 --height 256 --ssaa-factor 1 \
+  --indoor-gi-rays 64 --tonemapping linear \
+  --indoor-camera '{"motion_fraction":1,"lenses":{"probability":0}}'
+```
+
+The first optical draw must already use the room's irradiance volume.
+Bevy gathers probes before uploading new images. A texture uploaded later
+in that update can only affect the next extraction. The room's retained
+shadow views also need to include casters that loaded during preparation.
+Look for continuous shading on the wall and floor as the camera starts
+moving. The person should never appear alone against the grid background.
+
 For the moving fisheye panel use seeds 90105–90108, a separate output
 directory, four audits and renders and the following additional options.
 
@@ -230,6 +248,17 @@ previously showed the empty background for 2.2 s before the image appeared.
 The same frame now shows the room. The initial application startup and
 lighting preparation still take time.
 
+In a separate software Vulkan test of seed 90107, the first draw initially
+missed the diffuse probe. On the following frame 13 lit pipelines started
+compiling. Waiting for probe extraction fixed a dropout but left a sunlight
+flash. Refreshing the room's shadow casters once at handoff fixed that
+flash as well. With the pinhole settings above, a 384 × 256 SDR window
+and automation disabled, the worst of the first 32 changed window images
+went from 95.83% near-black pixels to 1.02% (all three channels at most
+9 of 255). The largest change in mean RGB between consecutive images fell
+from 135.19 to 0.64 levels. These are screen samples during real-time
+playback. The camera poses can differ between runs.
+
 ### CPU lighting during room changes
 
 The native CPU baker can spend most of a transition finding the first surface
@@ -272,8 +301,26 @@ the 45-person room 232 took 43.7 s to reach ready, down from 128.3 s on
 this software renderer. These targeted runs do not establish a long-term
 memory ceiling across distinct rooms.
 
-A separate Linux window test simulated two occluded acquisitions and one
-timeout before requesting a drawable. Playback stayed at the same pose
-through the retries. The initial picture and three resized screenshots
-all contained the scene. Check the actual compositor and memory counters
-on macOS using the trace above.
+The Linux window tests require an X11 display and a Vulkan adapter. Run
+them separately because each owns a Winit event loop.
+
+```sh
+cargo test --locked -p bevy_zeroverse --lib window_test::managed_sdr_window -- --ignored --test-threads=1
+cargo test --locked -p bevy_zeroverse --lib window_test::automated_window -- --ignored --test-threads=1
+cargo test --locked -p bevy_zeroverse --lib window_test::cold_daylight_window -- --ignored --test-threads=1
+```
+
+The first test injects two occluded acquisitions and three timeouts on
+seed 72. It also withholds a window write after acquisition while a
+screenshot is pending. The initial picture and three resized screenshots
+must contain the scene. The second test withholds the first optical
+receipt, then supplies it late. The grid must stay closed for that room
+and show seed 73 before the five-minute display interval expires.
+The daylight test checks the irradiance binding on the optical camera
+and compares the first four window images for lost geometry and lighting
+discontinuities on seed 90107.
+
+On macOS, cover and uncover the fullscreen window, switch Spaces, then
+sleep and wake the display. Check that animation resumes, the room
+sequence advances and Escape exits. The Linux tests exercise the shared
+window path and cannot validate AppKit events or Metal memory behavior.

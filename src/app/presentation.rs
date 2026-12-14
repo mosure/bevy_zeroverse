@@ -24,6 +24,9 @@ pub(super) mod kiosk;
 pub(crate) struct KioskPlayback {
     pub(crate) hidden: bool,
     pub(crate) warming: bool,
+    /// An automated RGB handoff missed its first-draw deadline. Keep the
+    /// last window image while Studio prepares a replacement.
+    pub(crate) skip_unready: bool,
     pub(crate) resumed: bool,
     pub(crate) display_only: bool,
     retry: Option<super::display::DrawableMiss>,
@@ -54,8 +57,15 @@ impl StudioTime<'_> {
     pub(crate) fn delta(&self) -> std::time::Duration {
         self.real.delta()
     }
-    pub(crate) fn paused(&self) -> bool {
-        self.playback.as_ref().is_some_and(|p| p.paused())
+    pub(crate) fn defer_preparation(&self, recovering: bool) -> bool {
+        self.playback
+            .as_ref()
+            .is_some_and(|p| p.hidden || (!recovering && p.paused()))
+    }
+    pub(crate) fn needs_replacement(&self) -> bool {
+        self.playback
+            .as_ref()
+            .is_some_and(|p| p.skip_unready && !p.hidden)
     }
 }
 
