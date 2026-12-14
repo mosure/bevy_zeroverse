@@ -13,6 +13,10 @@ mod auxiliary;
 #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
 pub(crate) use auxiliary::install_kiosk;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use auxiliary::record_resolve;
+#[cfg(not(target_arch = "wasm32"))]
+pub use auxiliary::CaptureRenderWork;
+#[cfg(not(target_arch = "wasm32"))]
 mod submitted;
 
 /// Read the shared submission stamp at extraction time, not the earlier main
@@ -54,18 +58,32 @@ fn gate<const ALLOW_ACTIVATION: bool>(
     capture: Res<CaptureProgress>,
     readiness: Res<CaptureReadiness>,
     failure: Res<CaptureFailure>,
-    mut cameras: Query<(&mut Camera, &ImageCopier), With<ZeroverseCamera>>,
+    mut cameras: Query<
+        (
+            &mut Camera,
+            &ImageCopier,
+            Option<&crate::camera::CaptureCameraIndex>,
+        ),
+        With<ZeroverseCamera>,
+    >,
 ) {
     if !args.headless || args.editor {
         return;
     }
-    for (mut camera, copier) in &mut cameras {
+    for (mut camera, copier, index) in &mut cameras {
+        // Let the entire rig participate in current visibility, light clustering
+        // and cascade preparation. Drop omitted views before render extraction.
+        // A retiring exposure must never activate the next row in Last.
+        let selected = state.emits(index.map(|id| id.0));
         camera.is_active = (ALLOW_ACTIVATION || camera.is_active)
             && state.enabled
             && capture.ovoxel_wait_started.is_none()
             && readiness.scene_ready()
             && failure.0.is_none()
-            && capture.pending.is_none_or(|id| copier.submitted_id() != id);
+            && (ALLOW_ACTIVATION || selected)
+            && capture
+                .pending
+                .is_none_or(|id| selected && copier.submitted_id() != id);
     }
 }
 

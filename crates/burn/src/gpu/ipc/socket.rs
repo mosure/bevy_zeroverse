@@ -105,10 +105,11 @@ impl Socket {
             break n;
         };
         ensure!(
-            received > 0,
-            "IPC disconnected/read failed: {}",
+            received >= 0,
+            "IPC read failed: {}",
             std::io::Error::last_os_error()
         );
+        ensure!(received != 0, "IPC disconnected before a complete response");
         let mut fds = Vec::new();
         let mut valid = true;
         unsafe {

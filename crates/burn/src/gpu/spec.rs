@@ -2,11 +2,20 @@
 use super::*;
 use bevy_zeroverse::render::{RenderMode, depth::DepthFormat, lighting::PreviewLighting};
 use bevy_zeroverse::scene::procedural_indoor::cameras::MAX_INDOOR_CAMERAS;
+use bevy_zeroverse_capture::request::CaptureRequest;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub use bevy_zeroverse_capture::gpu::{ColorOutput, Plane};
 use bevy_zeroverse_capture::temporal::ClipKey;
+
+/// Validated once when the caller supplies a lookahead. Keep the submitted key
+/// only for noncanonical input, so a retry reuses the same immutable plan.
+pub(super) struct PlannedCapture {
+    pub request: CaptureRequest,
+    original: Option<CaptureRequest>,
+    outputs: Outputs,
+}
 
 /// Raw planes needed internally and copied to the consumer are distinct.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,12 +325,49 @@ impl ResolvedCaptureSpec {
         );
         Ok(())
     }
-    pub(super) fn validate_request(
+    pub(super) fn plan_requests(&self, requests: &[CaptureRequest]) -> Result<Vec<PlannedCapture>> {
+        ensure!(
+            requests.len() <= 5 && requests.windows(2).all(|w| w[0].sequence < w[1].sequence),
+            "invalid bounded preparation plan"
+        );
+        requests
+            .iter()
+            .map(|input| {
+                let mut request = input.clone();
+                let outputs = self.prepare_request(&mut request)?;
+                let original = (input != &request).then(|| input.clone());
+                Ok(PlannedCapture {
+                    request,
+                    original,
+                    outputs,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn prepare_or_reuse(
         &self,
-        request: &bevy_zeroverse_capture::request::CaptureRequest,
-    ) -> Result<()> {
-        request
-            .validate(
+        request: &mut CaptureRequest,
+        planned: &[PlannedCapture],
+    ) -> Result<Outputs> {
+        for entry in planned {
+            if entry.request == *request {
+                return Ok(entry.outputs.clone());
+            }
+            if entry.original.as_ref() == Some(request) {
+                request
+                    .output_cameras_by_timestep
+                    .clone_from(&entry.request.output_cameras_by_timestep);
+                return Ok(entry.outputs.clone());
+            }
+        }
+        self.prepare_request(request)
+    }
+
+    /// Resolve canonical identity before taking any credit or touching a renderer.
+    pub(super) fn prepare_request(&self, request: &mut CaptureRequest) -> Result<Outputs> {
+        let plan = request
+            .output_plan(
                 self.scene().num_cameras,
                 self.scene().playback_steps as usize,
             )
@@ -329,7 +375,14 @@ impl ResolvedCaptureSpec {
         if let Some(bank) = &request.camera_extents {
             self.check_extent_budget(bank)?;
         }
-        Ok(())
+        if plan.is_some() {
+            ensure!(
+                self.plan.copied == [Plane::Color] && self.plan.rendered == [Plane::Color],
+                "output camera selection requires RGB-only GPU capture"
+            );
+        }
+        request.output_cameras_by_timestep = plan.as_ref().map(OutputPlan::rows);
+        Ok(plan.map(Arc::new))
     }
     /// Ordered native output extents for the admitted logical cameras.
     pub fn camera_extents(

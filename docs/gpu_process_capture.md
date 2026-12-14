@@ -124,15 +124,21 @@ features = ["cuda_ipc", "gpu_tensor_fusion"]
   receiver; delivered tensors remain valid. Credit/checkpoint ownership is not
   silently transferred to the new session.
 
+[Per-exposure RGB selection](capture_admission.md#selecting-rgb-cameras-for-a-gpu-clip)
+keeps the original admission and calibration bank. The worker advertises
+`output_camera_selection` at handshake. Sparse leases cover a compact prefix
+of the arena. Only the emitted bytes enter the receiver's allocation.
+
 Each lane registers **one dedicated Vulkan arena and one binary semaphore** via
 SCM_RIGHTS. The arena reserves two raw rooms to cover active and retiring camera
 bindings. Memory/semaphore FDs are exported/imported once per session, not per
 view. Captures reference nonoverlapping camera/time ranges with session,
 incarnation, request and generation identities. The entire room uses one managed
 Burn destination reservation and one transfer-stream completion fence, even for
-40 views. Padding removal and color conversion stay on the GPU in one kernel for the
-entire room. `sample.stack(Plane::Color)` returns that contiguous allocation;
-individual view tensors share it without separate color copies.
+40 views. Padding removal and color conversion stay on the GPU. When all emitted
+views have equal native dimensions they share a conversion kernel and
+`sample.stack(Plane::Color)` returns the contiguous allocation. For mixed sizes,
+iterate over `sample.views` and use each view's original camera and timestep.
 
 The exporter releases queue-family ownership and completes its signal before
 sending `Ready`. Thus an ingress worker never waits for an unsignaled semaphore
@@ -158,6 +164,41 @@ or image readback. Pack time measures compilation/submission and metadata work,
 not asynchronous kernel execution. Producer times remain separate: `cuda` is the
 in-process producer bridge and is normally absent for IPC. Older producer receipts
 without `cuda_import` remain readable; the receiver supplies its own measurements.
+
+## Replaying the selective RGB fixture
+
+On Linux with Vulkan and CUDA on the same adapter, build the worker and
+consumer from the same checkout. This example pins the 16 recorded native
+extents of room `903770003` and keeps the full rig, eligibility and eight
+exposures fixed between arms. Use a fresh directory for each comparison.
+
+```sh
+cargo build --locked -p bevy_zeroverse_burn --features cuda_ipc,gpu_tensor_fusion \
+  --bin zeroverse_gpu_worker --example gpu_selective_rgb
+out=$(mktemp -d)
+for arm in omitted full constant varying reuse
+do
+  target/debug/examples/gpu_selective_rgb --worker target/debug/zeroverse_gpu_worker \
+    --arm "$arm" --dump "$out/$arm"
+done
+python3 scripts/compare_selective_rgb.py "$out/omitted" "$out/full" 128
+python3 scripts/compare_selective_rgb.py "$out/omitted" "$out/constant" 48
+python3 scripts/compare_selective_rgb.py "$out/omitted" "$out/varying" 28
+python3 scripts/compare_selective_rgb.py "$out/omitted" "$out/reuse" 28 128 8
+```
+
+Each arm runs one cold and two warm requests with matched sequence numbers.
+Only `--dump` reads back pixels, after timing. Omit it for throughput tests.
+The example synchronizes once per completed clip to time the device work.
+`--arm switch` changes IDs at fixed cardinality and `--arm single` keeps just
+camera 3. Add `--reject 614449169` to exercise a failed full-rig placement
+before the accepted clip on the same lane.
+
+`GpuCaptureTimings.render_work` counts scheduled camera frames, physical
+views including lens faces, lens resolves and final RGB resolves. Direct
+outputs can skip the final resolve. `cuda_import.copied_bytes` measures
+transferred RGBA32F storage including row padding. The registered arena is
+reserved separately for the lane's maximum configured bank.
 
 ## Budgets and qualification
 

@@ -102,6 +102,56 @@ resolved eligibility, the cameras processed by the optics and archive stages, an
 timestep. Explicit masks have a SHA-256 in the room metadata, and CLI resume verifies the full
 request list against `generation_config.json`. CUDA workers advertise eligibility before admission.
 
+## Selecting RGB cameras for a GPU clip
+
+With `bevy_zeroverse_burn` 0.77 or later, set `output_cameras_by_timestep` on the room request
+passed to `GpuCaptureSession::try_submit` or `CudaCaptureReceiver::try_admit`.
+The caller chooses the IDs before dispatch. A single request, credit and terminal
+outcome cover the entire clip. There are no decisions during playback.
+
+```rust
+use bevy_zeroverse_burn::generator::admission::CaptureRequest;
+
+let mut request = CaptureRequest::new(53_770_003, 903_770_003);
+let a = vec![0, 1, 2, 3, 4, 6];
+let b = vec![0, 3];
+request.output_cameras_by_timestep = Some(
+    (0..8).map(|t| if t % 3 == 0 { a.clone() } else { b.clone() }).collect()
+);
+request.rgb_artifact_eligible_cameras_by_timestep =
+    Some(vec![vec![1, 2, 4, 6, 7, 8, 10, 12]; 8]);
+```
+
+Use `Some(vec![a; 8])` for a fixed subset. Every timestep needs a nonempty
+row of unique logical IDs in range. The bridge sorts each row. Omission and
+an explicit full bank are equivalent. A subset requires RGB alone and a worker
+that advertises support. CPU archives and additional attachments reject it.
+When updating a Rust struct literal, initialize the new field to `None` or
+use `CaptureRequest::new`.
+
+The rig still has 16 members at every instant. All participate in placement,
+clearance and overlap checks, and can cause a rejection. Exact camera extents
+and artifact eligibility always address the entire rig. Only selected views
+draw their physical cameras and lens faces, resolve and copy RGB. Full scene
+preparation, visibility, lighting and target capacity can still cost as much as
+for the full bank. Camera counts alone do not predict elapsed time.
+
+`GpuSample.metadata.views` retains all 128 calibrations, poses and clocks.
+`GpuSample.views` holds 28 device images in ascending timestep and camera
+order. For each emitted `v`, look up
+`sample.metadata.views[v.timestep * sample.metadata.view_dim as usize + v.camera]`.
+The view's color tensor has the camera's native height and width. Only stack
+views with compatible shapes. The canonical rows and their SHA-256 are in
+`indoor_render_metadata.output_cameras_by_timestep` and `output_cameras_sha256`
+for a subset. The artifact receipt retains full eligibility and lists only
+emitted cameras under applied operations.
+
+Plan with the same complete request used for dispatch. Speculation can share
+room assets across assignments. It never pre-renders a different selection.
+The receiver checks the schedule and all plane identities and byte ranges
+against the pending request before copying. A timeout leaves that request
+pending. Receive its outcome before reusing the lane.
+
 ## Demand-controlled archives
 
 `bevy_zeroverse_burn::generator::run_chunk_generation_controlled(config, control)`
@@ -313,8 +363,9 @@ storage once, using the configured policy. Exact overrides must fit that
 reservation. Widths need not be multiples of 16. Raw GPU RGBA32F rows align to
 256 bytes. The returned HWC view tensors exclude that padding. CUDA IPC reports
 the extent, row pitch, offset and byte length for each view, in timestep-major
-order. The dense room batch is available for equal shapes. For mixed banks,
-use `GpuSample.views[timestep * camera_count + camera]` directly.
+order. A contiguous batch is available for equal emitted shapes. Use each
+`GpuView`’s `timestep` and `camera` to index the full metadata for mixed or
+[selective captures](#selecting-rgb-cameras-for-a-gpu-clip).
 
 The room manifest records each camera's `output_extent`. The capture receipt
 records the policy, ordered extents, pixel count per instant and per-camera

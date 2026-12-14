@@ -75,7 +75,7 @@ fn room_offsets_and_forward_flow_match_individual_views() -> Result<()> {
                 0,
             )
         });
-        let separate = pack_sample(&spec, device, metadata.clone(), individual, None)?;
+        let separate = pack_sample(&spec, device, metadata.clone(), individual, None, None)?;
         let batch = spec
             .plan
             .index(Plane::Color)
@@ -87,6 +87,7 @@ fn room_offsets_and_forward_flow_match_individual_views() -> Result<()> {
             metadata,
             (0..spec.views).map(|v| (&storage, v * planes)),
             batch,
+            None,
         )?;
         assert_eq!(separate.metadata, grouped.metadata);
         for (v, result) in grouped.views.iter().enumerate() {
@@ -192,14 +193,61 @@ fn heterogeneous_room_storage_removes_per_camera_padding() -> Result<()> {
     }
     let len = data.len();
     let storage = Tensor::from_data(TensorData::new(data, [len]), device);
-    let sample =
-        super::super::packing::from_contiguous_room(&spec, device, metadata, &extents, storage)?;
+    let sample = super::super::packing::from_contiguous_room(
+        &spec, device, metadata, &extents, storage, None,
+    )?;
     for (i, view) in sample.views.iter().enumerate() {
         for (plane_index, &plane) in spec.plan.copied.iter().enumerate() {
             equal_plane(
                 values(view.plane(plane).unwrap().clone()),
                 expected[i * spec.plan.copied.len() + plane_index].clone(),
                 "native contiguous ingress",
+            );
+        }
+    }
+    // Project into a mixed, changing bank and a uniform sparse bank. Padding
+    // and batch slices must use different indices (dense ID vs compact rank).
+    let mut rgb = spec.scene().clone();
+    rgb.render_modes = vec![RenderMode::Color];
+    let rgb = CaptureSpec::from_scene(rgb).resolve()?;
+    for rows in [vec![vec![1], vec![0, 1]], vec![vec![1]; 2]] {
+        let plan = OutputPlan::compile(Some(&rows), 2, 2).unwrap().unwrap();
+        let mut compact = Vec::new();
+        let mut indices = Vec::new();
+        for (t, row) in rows.iter().enumerate() {
+            for &id in row {
+                let i = t * 2 + id;
+                indices.push(i);
+                let e = extents[id];
+                for y in 0..e.height {
+                    for x in 0..e.padded_width() {
+                        compact.extend(if x < e.width {
+                            [i as f32, 0., x as f32, y as f32]
+                        } else {
+                            [-999.; 4]
+                        });
+                    }
+                }
+            }
+        }
+        let len = compact.len();
+        let storage = Tensor::from_data(TensorData::new(compact, [len]), device);
+        let selected = super::super::packing::from_contiguous_room(
+            &rgb,
+            device,
+            sample.metadata.clone(),
+            &extents,
+            storage,
+            Some(&plan),
+        )?;
+        assert_eq!(selected.color_batch.is_some(), indices.len() == 2);
+        assert_eq!(selected.views.len(), indices.len());
+        for (&index, v) in indices.iter().zip(&selected.views) {
+            assert_eq!((v.timestep, v.camera), (index / 2, index % 2));
+            equal_plane(
+                values(v.color.clone().unwrap()),
+                expected[index * spec.plan.copied.len()].clone(),
+                "sparse native ingress",
             );
         }
     }

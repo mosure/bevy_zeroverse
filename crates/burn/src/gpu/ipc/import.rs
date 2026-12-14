@@ -97,6 +97,7 @@ impl Importer {
         );
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn copy(
         &mut self,
         spec: &ResolvedCaptureSpec,
@@ -104,17 +105,19 @@ impl Importer {
         ranges: &[wire::ViewRange],
         extents: &[CameraExtent],
         require_extent: bool,
+        outputs: Option<&OutputPlan>,
         timeout: Duration,
     ) -> Result<(GpuSample, CudaImportTimings)> {
         let import_started = Instant::now();
         let mut timings = CudaImportTimings::default();
-        wire::validate_native_views(
+        wire::validate_output_views(
             ranges,
             extents,
             spec.scene().playback_steps as usize,
             spec.plan.copied.len(),
             self.allocation.bytes,
             require_extent,
+            outputs,
         )
         .map_err(anyhow::Error::msg)?;
         ensure!(
@@ -220,7 +223,7 @@ impl Importer {
         self.reservations.clear();
         let pack_started = Instant::now();
         let mut sample =
-            packing::from_contiguous_room(spec, &self.device, metadata, extents, storage)?;
+            packing::from_contiguous_room(spec, &self.device, metadata, extents, storage, outputs)?;
         if let Some(contract) = sample
             .metadata
             .indoor_render_metadata

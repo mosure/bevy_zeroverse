@@ -7,22 +7,24 @@ pub(super) fn from_contiguous_room(
     metadata: bevy_zeroverse::sample::Sample,
     extents: &[CameraExtent],
     storage: Tensor<1>,
+    outputs: Option<&OutputPlan>,
 ) -> Result<GpuSample> {
     ensure!(
         extents.len() == spec.scene().num_cameras && !extents.is_empty(),
         "missing camera extents"
     );
-    let words_per_step: u64 = extents.iter().map(|e| e.plane_bytes() / 4).sum();
+    let count = outputs.map_or(spec.views, OutputPlan::view_count);
+    let extent = |k| extents[outputs.map_or(k, |p| p.dense_index(k)) % extents.len()];
+    let words = (0..count).map(|i| extent(i).plane_bytes() / 4).sum::<u64>();
     ensure!(
-        words_per_step * spec.scene().playback_steps as u64 * spec.plan.copied.len() as u64
-            == storage.dims()[0] as u64,
+        words * spec.plan.copied.len() as u64 == storage.dims()[0] as u64,
         "contiguous room size differs from its native planes"
     );
     let planes = spec.plan.copied.len();
-    let first = extents[0];
-    if extents.iter().all(|e| *e == first) {
+    let first = extent(0);
+    if (0..count).all(|i| extent(i) == first) {
         let storage = storage.reshape([
-            spec.views * planes,
+            count * planes,
             first.height as usize,
             first.padded_width() as usize,
             4,
@@ -44,13 +46,14 @@ pub(super) fn from_contiguous_room(
             spec,
             device,
             metadata,
-            (0..spec.views).map(|i| (&storage, i * planes)),
+            (0..count).map(|i| (&storage, i * planes)),
             color_batch,
+            outputs,
         )
     } else {
         let mut start = 0;
-        let tensors = (0..spec.views).map(|i| {
-            let e = extents[i % extents.len()];
+        let tensors = (0..count).map(|i| {
+            let e = extent(i);
             let end = start + (e.plane_bytes() / 4) as usize * planes;
             let tensor = storage.clone().slice(start..end).reshape([
                 planes,
@@ -61,6 +64,6 @@ pub(super) fn from_contiguous_room(
             start = end;
             (tensor, 0)
         });
-        pack_sample(spec, device, metadata, tensors, None)
+        pack_sample(spec, device, metadata, tensors, None, outputs)
     }
 }

@@ -701,10 +701,12 @@ pub mod image_copy {
     #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::type_complexity)] // Extracted per-camera capture attachments.
     fn image_copy_extract(
+        sampler: Extract<Option<Res<crate::sample::SamplerState>>>,
         mut copiers: ResMut<ImageCopiers>,
         cameras: Extract<
             Query<(
                 &ImageCopier,
+                Option<&crate::camera::CaptureCameraIndex>,
                 Option<&crate::render::ground_truth::GroundTruthCamera>,
                 Option<&crate::render::ssaa::SsaaCamera>,
                 Option<&crate::camera::lens::LensCamera>,
@@ -715,7 +717,8 @@ pub mod image_copy {
         copiers.0.extend(
             cameras
                 .iter()
-                .map(|(copier, gt, ssaa, lens)| ExtractedCopier {
+                .filter(|(_, id, ..)| sampler.as_ref().is_none_or(|s| s.emits(id.map(|i| i.0))))
+                .map(|(copier, _, gt, ssaa, lens)| ExtractedCopier {
                     lens: lens.cloned(),
                     copier: copier.clone(),
                     ground_truth: gt.cloned(),

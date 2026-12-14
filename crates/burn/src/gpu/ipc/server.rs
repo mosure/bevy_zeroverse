@@ -28,6 +28,7 @@ impl GpuCaptureServer {
                 protocol: wire::PROTOCOL_VERSION,
                 rgb_artifact_eligibility: true,
                 native_camera_formats: true,
+                output_camera_selection: true,
                 session,
                 policy: spec.fingerprint.clone(),
                 device_uuid: export.exporter.uuid,
@@ -60,32 +61,39 @@ impl GpuCaptureServer {
             socket.0.set_read_timeout(None)?; // Demand waits do not consume capture deadlines.
             let (message, fds) = socket.receive()?;
             ensure!(fds.is_empty(), "unexpected command FDs");
-            let (request, lookahead, rows, exact, planned_camera_extents) = match message {
+            let (request, lookahead, rows, selected, exact, planned_camera_extents) = match message
+            {
                 Message::Stop => return Ok(()),
                 Message::Capture {
                     request,
                     lookahead,
                     rgb_artifact_eligible_cameras_by_timestep,
+                    output_cameras_by_timestep,
                     camera_extents,
                     planned_camera_extents,
                 } => (
                     request,
                     lookahead,
                     rgb_artifact_eligible_cameras_by_timestep,
+                    output_cameras_by_timestep,
                     camera_extents,
                     planned_camera_extents,
                 ),
                 _ => anyhow::bail!("unexpected GPU server command"),
             };
             ensure!(lookahead.len() <= 4, "preparation plan exceeds capacity");
-            bevy_zeroverse_capture::request::validate_eligibility(
-                rows.as_deref(),
-                spec.scene().num_cameras,
-                spec.scene().playback_steps as usize,
-            )
-            .map_err(anyhow::Error::msg)?;
+            let mut command = CaptureRequest {
+                sequence: usize::try_from(request.sequence)?,
+                seed: request.seed,
+                camera_extents: exact,
+                rgb_artifact_eligible_cameras_by_timestep: rows,
+                output_cameras_by_timestep: selected,
+            };
+            let outputs = spec.prepare_request(&mut command)?;
+            let exact = command.camera_extents;
+            let rows = command.rgb_artifact_eligible_cameras_by_timestep;
             let extents = spec.camera_extents(request.seed, exact.as_deref())?;
-            let native = spec.formats.is_some() || exact.is_some();
+            let native = spec.formats.is_some() || exact.is_some() || outputs.is_some();
             ensure!(
                 planned_camera_extents.is_empty()
                     || planned_camera_extents.len() == lookahead.len(),
@@ -104,7 +112,8 @@ impl GpuCaptureServer {
             prefetch.explicit_seeds = Some(lookahead);
             prefetch.planned_camera_extents = planned_camera_extents;
             let (mut metadata, images) =
-                match renderer.render(request.sequence, request.seed, rows, exact) {
+                match renderer.render(request.sequence, request.seed, rows, exact, outputs.clone())
+                {
                     Ok(output) => output,
                     Err(error) => {
                         if let Some(bevy_zeroverse::sample::failure::CaptureError::Rejected {
@@ -135,30 +144,37 @@ impl GpuCaptureServer {
                 };
             let ranges = images
                 .iter()
-                .enumerate()
-                .map(|(index, (actual, packet))| {
-                    ensure!(*actual == index, "GPU view order mismatch");
-                    Ok(wire::ViewRange {
-                        extent: native.then_some(extents[index % extents.len()]),
-                        bytes_per_row: native
-                            .then_some(extents[index % extents.len()].padded_width() * 16),
-                        camera: (index % spec.scene().num_cameras) as u32,
-                        timestep: (index / spec.scene().num_cameras) as u32,
-                        offset: packet.target.offset,
-                        bytes: packet.target.byte_len,
-                    })
+                .map(|&(index, ref packet)| wire::ViewRange {
+                    extent: native.then_some(extents[index % extents.len()]),
+                    bytes_per_row: native
+                        .then_some(extents[index % extents.len()].padded_width() * 16),
+                    camera: (index % spec.scene().num_cameras) as u32,
+                    timestep: (index / spec.scene().num_cameras) as u32,
+                    offset: packet.target.offset,
+                    bytes: packet.target.byte_len,
                 })
-                .collect::<Result<Vec<_>>>()?;
+                .collect::<Vec<_>>();
             let export = renderer.export.as_mut().unwrap();
-            wire::validate_native_views(
+            if let Err(reason) = wire::validate_output_views(
                 &ranges,
                 &extents,
                 spec.scene().playback_steps as usize,
                 spec.plan.copied.len(),
                 export.arena.bytes,
                 native,
-            )
-            .map_err(anyhow::Error::msg)?;
+                outputs.as_deref(),
+            ) {
+                state.poison();
+                let error = format!("Invalid GPU lease for seed {}: {reason}", request.seed);
+                let _ = socket.send(
+                    &Message::Failed {
+                        request,
+                        error: error.clone(),
+                    },
+                    &[],
+                );
+                anyhow::bail!(error);
+            }
             let completion_started = Instant::now();
             export.complete(runtime.capture_timeout)?;
             let completion_seconds = completion_started.elapsed().as_secs_f64();

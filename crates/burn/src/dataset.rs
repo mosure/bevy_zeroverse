@@ -341,9 +341,13 @@ impl LiveDataset {
                 scene.scene_type == bevy_zeroverse::scene::ZeroverseSceneType::ProceduralIndoor,
                 "indexed capture requires procedural indoor"
             );
-            request
-                .validate(scene.num_cameras, scene.playback_steps as usize)
-                .map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                request
+                    .output_plan(scene.num_cameras, scene.playback_steps as usize)
+                    .map_err(anyhow::Error::msg)?
+                    .is_none(),
+                "output camera selection requires GPU RGB capture"
+            );
         }
         self.config
             .zeroverse_config

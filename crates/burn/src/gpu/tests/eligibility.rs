@@ -86,6 +86,7 @@ fn mixed_roles(
             seed: SEED,
             camera_extents: None,
             rgb_artifact_eligible_cameras_by_timestep: Some(rows),
+            output_cameras_by_timestep: None,
         })
         .collect();
     let spec = CaptureSpec::from_scene(config).resolve()?;

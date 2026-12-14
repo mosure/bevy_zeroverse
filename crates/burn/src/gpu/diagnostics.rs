@@ -26,7 +26,10 @@ pub(super) fn timeout_context(world: &bevy::prelude::World) -> serde_json::Value
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct GpuCaptureTimings {
     pub seed: u64,
+    /// Number of emitted logical planes, independent of full rig metadata.
     pub views: usize,
+    #[serde(default)]
+    pub render_work: bevy_zeroverse::sample::CaptureRenderWork,
     pub updates: u64,
     pub waiting_updates: u64,
     pub sequence_reset_seconds: f64,

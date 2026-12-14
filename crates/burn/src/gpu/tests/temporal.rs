@@ -49,7 +49,7 @@ fn temporal_clip_10_and_30_hz_sample_the_same_dynamic_world() -> Result<()> {
             live.temporal_clip = renderer.config.temporal_clip;
         }
         renderer.spec = CaptureSpec::from_scene(renderer.config.clone()).resolve()?;
-        let result = renderer.capture(7, 93000, None, None)?;
+        let result = renderer.capture(7, 93000, None, None, None)?;
         assert_eq!(result.views.len(), hz as usize + 1);
         Ok(result)
     };
@@ -180,7 +180,7 @@ fn temporal_clip_matches_archives_and_direct_exposures() -> Result<()> {
         CaptureRuntimeOptions::default(),
         Transport::Wgpu,
     )?;
-    let gpu = renderer.capture(KEY.sequence, ROOM, Some(rows.clone()), None)?;
+    let gpu = renderer.capture(KEY.sequence, ROOM, Some(rows.clone()), None, None)?;
     let timing = renderer.last_capture_timings.as_ref().unwrap();
     assert_eq!(timing.views, 2 * N);
     assert_eq!(timing.geometry_uploads, 0);
@@ -377,7 +377,7 @@ fn temporal_clip_matches_archives_and_direct_exposures() -> Result<()> {
         args.playback_steps = N as u32;
     }
     renderer.spec = CaptureSpec::from_scene(renderer.config.clone()).resolve()?;
-    let gpu_exact = renderer.capture(KEY.sequence, ROOM, None, None)?;
+    let gpu_exact = renderer.capture(KEY.sequence, ROOM, None, None, None)?;
     let sampler = SamplerState::for_sample(&renderer.config, None, KEY).unwrap();
     let cpu_exact = cpu_capture_with(&mut renderer, ROOM, sampler);
     for (step, t) in [0., 0.5, 1.].into_iter().enumerate() {

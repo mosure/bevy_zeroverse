@@ -1,0 +1,108 @@
+{
+  "duration_seconds": 4.0,
+  "motion_fraction": 0.5,
+  "ceiling_mount": {
+    "motion_fraction": 0.5,
+    "probability": 0.10557280900008414,
+    "travel_m": [
+      0.1,
+      1.6
+    ],
+    "lenses": {
+      "anisotropy": [
+        1.0,
+        1.0
+      ],
+      "circular_probability": 0.75,
+      "distortion_strength": 1.0,
+      "elliptical_probability": 0.0,
+      "fov_bias": 0.0,
+      "fov_degrees": [
+        170.0,
+        200.0
+      ],
+      "fov_spread": 1.0,
+      "probability": 1.0
+    }
+  },
+  "formats": {
+    "mode": "weighted",
+    "choices": [
+      {
+        "height": 256,
+        "weight": 2,
+        "width": 256
+      },
+      {
+        "height": 256,
+        "weight": 2,
+        "width": 512
+      },
+      {
+        "height": 512,
+        "weight": 2,
+        "width": 256
+      },
+      {
+        "height": 512,
+        "weight": 4,
+        "width": 512
+      },
+      {
+        "height": 512,
+        "weight": 2,
+        "width": 768
+      },
+      {
+        "height": 768,
+        "weight": 2,
+        "width": 512
+      },
+      {
+        "height": 720,
+        "weight": 1,
+        "width": 1280
+      },
+      {
+        "height": 1280,
+        "weight": 1,
+        "width": 720
+      },
+      {
+        "height": 1024,
+        "weight": 1,
+        "width": 1024
+      }
+    ]
+  },
+  "lenses": {
+    "anisotropy": [
+      0.97,
+      1.03
+    ],
+    "circular_probability": 0.2,
+    "distortion_strength": 1.0,
+    "elliptical_probability": 0.0,
+    "fov_bias": 0.0,
+    "fov_degrees": [
+      140.0,
+      210.0
+    ],
+    "fov_spread": 1.0,
+    "probability": 0.25
+  },
+  "multiview": {
+    "graph": "connected",
+    "max_baseline": 8.0,
+    "min_baseline": 0.4,
+    "min_overlap": 0.2,
+    "min_reference_baseline": 1.75,
+    "min_spread": 0.25,
+    "target_variation": 0.5,
+    "trajectory_variation": 0.5
+  },
+  "primary_room": false,
+  "long_path_fraction": 0.0,
+  "path_length_min": 0.8,
+  "path_length_max": 1.6
+}

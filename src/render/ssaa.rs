@@ -569,6 +569,8 @@ fn resolve(world: &World, mut context: RenderContext) {
 }
 
 fn complete(world: &World, job: &Job) {
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::sample::camera_activity::record_resolve(world, false);
     // Copies run later in this same render graph/queue. No host fence.
     if let Some(frame) = world.get_resource::<crate::scene::capture_ready::render::Frame>() {
         frame.resolve(job.camera.output.id());

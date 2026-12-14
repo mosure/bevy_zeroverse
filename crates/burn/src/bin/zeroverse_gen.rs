@@ -957,9 +957,13 @@ fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
                 std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?,
             )?;
         for request in &mut requests {
-            request
-                .validate(cli.cameras, cli.playback_steps as usize)
-                .map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                request
+                    .output_plan(cli.cameras, cli.playback_steps as usize)
+                    .map_err(anyhow::Error::msg)?
+                    .is_none(),
+                "output camera selection requires GPU RGB capture"
+            );
             if let Some(rows) = &mut request.rgb_artifact_eligible_cameras_by_timestep {
                 for row in rows {
                     row.sort_unstable();

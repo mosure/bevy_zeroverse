@@ -36,8 +36,52 @@ struct Counts(Arc<Work>);
 struct Work {
     camera_frames: AtomicU64,
     camera_views: AtomicU64,
+    lens: AtomicU64,
+    rgb: AtomicU64,
     skipped: AtomicU64,
     unready: AtomicU64,
+}
+
+/// Cumulative work encoded for a native capture app. These are CPU-side
+/// scheduling counts. They add no device waits or timestamp queries.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct CaptureRenderWork {
+    pub camera_frames: u64,
+    /// Includes all physical faces of each drawn fisheye.
+    pub physical_views: u64,
+    pub lens_resolves: u64,
+    /// Final RGB box, sensor or focus resolves. Direct copies have no resolve.
+    pub rgb_resolves: u64,
+}
+
+impl CaptureRenderWork {
+    pub fn snapshot(world: &World) -> Self {
+        let Some(Counts(c)) = world.get_resource::<Counts>() else {
+            return Self::default();
+        };
+        Self {
+            camera_frames: c.camera_frames.load(Ordering::Relaxed),
+            physical_views: c.camera_views.load(Ordering::Relaxed),
+            lens_resolves: c.lens.load(Ordering::Relaxed),
+            rgb_resolves: c.rgb.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn since(self, earlier: Self) -> Self {
+        Self {
+            camera_frames: self.camera_frames.saturating_sub(earlier.camera_frames),
+            physical_views: self.physical_views.saturating_sub(earlier.physical_views),
+            lens_resolves: self.lens_resolves.saturating_sub(earlier.lens_resolves),
+            rgb_resolves: self.rgb_resolves.saturating_sub(earlier.rgb_resolves),
+        }
+    }
+}
+
+pub(crate) fn record_resolve(world: &World, lens: bool) {
+    if let Some(Counts(c)) = world.get_resource::<Counts>() {
+        let counter = if lens { &c.lens } else { &c.rgb };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 pub(super) fn install(app: &mut App) {

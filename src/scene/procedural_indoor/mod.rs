@@ -274,6 +274,15 @@ impl IndoorGenerationStatus {
     }
 }
 
+/// While a new room is preparing, cameras from the retiring rig may still
+/// be present (even for a replay of the same seed). They must not claim
+/// compact output storage. Lighting can still be pending after replacement.
+pub fn indoor_rig_pending(world: &World) -> bool {
+    world
+        .get_resource::<IndoorGenerationStatus>()
+        .is_some_and(|status| status.pending)
+}
+
 /// Readiness for callers that previously assumed generation finished in N ticks.
 pub fn indoor_generation_pending(world: &World) -> bool {
     world
@@ -305,12 +314,7 @@ struct SpeculativePreparation<'w, 's> {
     material_compute: Res<'w, materials::gpu::MaterialComputeAvailable>,
     capture: Option<Res<'w, crate::sample::CaptureProgress>>,
     sampler: Option<Res<'w, crate::sample::SamplerState>>,
-    copiers: Query<
-        'w,
-        's,
-        &'static crate::io::image_copy::ImageCopier,
-        With<crate::camera::ZeroverseCamera>,
-    >,
+    copiers: Query<'w, 's, crate::sample::IndexedCopier, With<crate::camera::ZeroverseCamera>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -427,7 +431,12 @@ fn regenerate(
                 #[cfg(not(target_arch = "wasm32"))]
                 let copies_submitted = capture.as_ref().is_some_and(|capture| {
                     capture.copies_submitted(
-                        copiers.iter().map(|c| (c.requested_id(), c.submitted_id())),
+                        copiers
+                            .iter()
+                            .filter(|(_, id)| {
+                                sampler.as_ref().is_none_or(|s| s.emits(id.map(|i| i.0)))
+                            })
+                            .map(|(c, _)| (c.requested_id(), c.submitted_id())),
                     )
                 });
                 #[cfg(target_arch = "wasm32")]

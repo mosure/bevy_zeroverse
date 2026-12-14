@@ -681,7 +681,7 @@ pub fn run_chunk_generation_controlled(
     config: GenConfig,
     control: Arc<CaptureControl>,
 ) -> Result<()> {
-    validate_gen_config(&config)?;
+    validate_archive_requests(&config)?;
     anyhow::ensure!(
         config.workers == 1
             && config.chunk_size == 1
@@ -713,8 +713,27 @@ pub fn run_chunk_generation_controlled(
     run_generation(config, Some(control))
 }
 
+fn validate_archive_requests(config: &GenConfig) -> Result<()> {
+    validate_gen_config(config)?;
+    if let Some(requests) = &config.capture_requests {
+        for request in requests
+            .iter()
+            .filter(|r| r.output_cameras_by_timestep.is_some())
+        {
+            anyhow::ensure!(
+                request
+                    .output_plan(config.cameras, config.playback_steps as usize)
+                    .map_err(anyhow::Error::msg)?
+                    .is_none(),
+                "output camera selection requires GPU RGB capture"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Result<()> {
-    validate_gen_config(&config)?;
+    validate_archive_requests(&config)?;
     let zeroverse_config = config.scene_config();
     let GenConfig {
         output,

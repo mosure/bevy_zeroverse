@@ -60,7 +60,7 @@ pub fn validate_views(
     view_bytes: u64,
     allocation: u64,
 ) -> Result<(), &'static str> {
-    validate_ranges(views, cameras, steps, allocation, |_, v| {
+    validate_ranges(views, cameras, steps, allocation, None, |_, v| {
         v.bytes == view_bytes
     })
 }
@@ -74,31 +74,69 @@ pub fn validate_native_views(
     allocation: u64,
     require_extent: bool,
 ) -> Result<(), &'static str> {
-    validate_ranges(views, extents.len(), steps, allocation, |slot, v| {
-        let expected = extents[slot];
-        expected.validate().is_ok()
-            && planes > 0
-            && expected.plane_bytes().checked_mul(planes as u64) == Some(v.bytes)
-            && v.extent
-                .map_or(!require_extent, |extent| extent == expected)
-            && v.bytes_per_row.map_or(!require_extent, |pitch| {
-                pitch == expected.padded_width() * 16
-            })
-    })
+    validate_output_views(
+        views,
+        extents,
+        steps,
+        planes,
+        allocation,
+        require_extent,
+        None,
+    )
+}
+
+/// Validate native layout against the receiver's own immutable request.
+pub fn validate_output_views(
+    views: &[ViewRange],
+    extents: &[crate::formats::CameraExtent],
+    steps: usize,
+    planes: usize,
+    allocation: u64,
+    require_extent: bool,
+    outputs: Option<&crate::request::OutputPlan>,
+) -> Result<(), &'static str> {
+    if outputs.is_some_and(|p| !p.matches_rig(extents.len(), steps) || planes != 1) {
+        return Err("output selection requires a matching RGB rig");
+    }
+    validate_ranges(
+        views,
+        extents.len(),
+        steps,
+        allocation,
+        outputs,
+        |slot, v| {
+            let expected = extents[slot];
+            expected.validate().is_ok()
+                && planes > 0
+                && expected.plane_bytes().checked_mul(planes as u64) == Some(v.bytes)
+                && v.extent
+                    .map_or(!require_extent, |extent| extent == expected)
+                && v.bytes_per_row.map_or(!require_extent, |pitch| {
+                    pitch == expected.padded_width() * 16
+                })
+        },
+    )
 }
 fn validate_ranges(
     views: &[ViewRange],
     cameras: usize,
     steps: usize,
     allocation: u64,
+    outputs: Option<&crate::request::OutputPlan>,
     valid: impl Fn(usize, &ViewRange) -> bool,
 ) -> Result<(), &'static str> {
-    if cameras.checked_mul(steps) != Some(views.len()) || views.is_empty() {
+    if outputs
+        .map(|p| p.view_count())
+        .or_else(|| cameras.checked_mul(steps))
+        != Some(views.len())
+        || views.is_empty()
+    {
         return Err("view count mismatch");
     }
     let mut previous_end = 0;
     let mut ordered = true;
     for (index, view) in views.iter().enumerate() {
+        let index = outputs.map_or(index, |p| p.dense_index(index));
         if view.camera as usize != index % cameras
             || view.timestep as usize != index / cameras
             || !valid(index % cameras, view)
@@ -115,6 +153,14 @@ fn validate_ranges(
         }
         ordered &= previous_end <= view.offset;
         previous_end = end;
+    }
+    if outputs.is_some()
+        && views
+            .iter()
+            .try_fold(0_u64, |sum, v| sum.checked_add(v.bytes))
+            != views.iter().map(|v| v.offset + v.bytes).max()
+    {
+        return Err("noncompact selected view ranges");
     }
     if ordered {
         return Ok(());
@@ -255,6 +301,66 @@ mod tests {
 mod native_tests {
     use super::*;
     use crate::formats::CameraExtent;
+    #[test]
+    fn compact_lease_matches_the_exact_schedule_and_uses_only_the_emitted_prefix() {
+        use crate::request::OutputPlan;
+        let bank = [
+            CameraExtent {
+                width: 17,
+                height: 35,
+            },
+            CameraExtent {
+                width: 31,
+                height: 59,
+            },
+            CameraExtent {
+                width: 17,
+                height: 35,
+            },
+        ];
+        let plan = OutputPlan::compile(Some(&[vec![2, 1], vec![0], vec![1, 0]]), 3, 3)
+            .unwrap()
+            .unwrap();
+        let mut offset = 0;
+        let ranges: Vec<_> = [(0, 1), (0, 2), (1, 0), (2, 0), (2, 1)]
+            .into_iter()
+            .map(|(t, id)| {
+                let e = bank[id];
+                let range = ViewRange {
+                    timestep: t,
+                    camera: id as u32,
+                    extent: Some(e),
+                    bytes_per_row: Some(e.padded_width() * 16),
+                    offset,
+                    bytes: e.plane_bytes(),
+                };
+                offset += range.bytes;
+                range
+            })
+            .collect();
+        let check =
+            |v: &[ViewRange]| validate_output_views(v, &bank, 3, 1, offset * 2, true, Some(&plan));
+        check(&ranges).unwrap();
+        assert!(check(&ranges[..4]).is_err());
+        assert!(
+            validate_output_views(&ranges, &bank, 3, 1, offset - 1, true, Some(&plan)).is_err()
+        );
+        for i in 0..8 {
+            let mut bad = ranges.clone();
+            match i {
+                0 => bad[1].camera = 0,
+                1 => bad[2].timestep = 0,
+                2 => bad[2].bytes += 16,
+                3 => bad[2].bytes_per_row = Some(256),
+                4 => bad[2].offset = bad[1].offset,
+                5 => bad[4].offset += 16,
+                6 => bad[2].offset = u64::MAX - 15,
+                _ => bad.swap(0, 1),
+            }
+            assert!(check(&bad).is_err(), "mutation {i}");
+        }
+    }
+
     #[test]
     fn native_layout_validates_pitch_shape_range_and_logical_order() {
         let bank = [

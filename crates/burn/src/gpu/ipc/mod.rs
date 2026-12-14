@@ -29,6 +29,8 @@ enum Message {
         rgb_artifact_eligibility: bool,
         #[serde(default)]
         native_camera_formats: bool,
+        #[serde(default)]
+        output_camera_selection: bool,
         session: wire::SessionId,
         policy: String,
         device_uuid: [u8; 16],
@@ -47,6 +49,8 @@ enum Message {
         planned_camera_extents: Vec<Option<Vec<CameraExtent>>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera_extents: Option<Vec<CameraExtent>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_cameras_by_timestep: Option<bevy_zeroverse_capture::request::CameraRows>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rgb_artifact_eligible_cameras_by_timestep:
             Option<bevy_zeroverse_capture::request::CameraRows>,
@@ -86,9 +90,85 @@ pub struct CudaCompletion {
     pub timings: Option<GpuCaptureTimings>,
 }
 struct Pending {
+    outputs: Outputs,
     request: CaptureRequest,
     permit: Permit,
 }
+
+impl Pending {
+    /// Check the receiver's immutable request before touching the CUDA allocation.
+    /// The importer then checks every range and calibration against this layout.
+    fn validate_result(
+        &self,
+        spec: &ResolvedCaptureSpec,
+        id: wire::RequestId,
+        metadata: &bevy_zeroverse::sample::Sample,
+        timings: &GpuCaptureTimings,
+        ranges: &[wire::ViewRange],
+        supports_eligibility: bool,
+    ) -> Result<(Vec<CameraExtent>, bool, Outputs)> {
+        let request = &self.request;
+        ensure!(
+            request.sequence as u64 == id.sequence && request.seed == id.seed,
+            "unknown CUDA request"
+        );
+        let manifest = metadata
+            .indoor
+            .as_ref()
+            .context("missing CUDA room manifest")?;
+        ensure!(
+            manifest.seed == id.seed && timings.seed == id.seed,
+            "CUDA metadata seed mismatch"
+        );
+        Duration::try_from_secs_f64(timings.producer_seconds)
+            .context("invalid producer duration")?;
+        let transferred = ranges.iter().try_fold(0u64, |n, r| n.checked_add(r.bytes));
+        ensure!(
+            timings.views == ranges.len() && transferred == Some(timings.captured_storage_bytes),
+            "CUDA view/byte receipt mismatch"
+        );
+        spec.verify_clip_clock(id.sequence, metadata)?;
+        verify_output_receipt(metadata, self.outputs.as_deref())?;
+
+        let rgb = bevy_zeroverse::render::sensor::captures_rgb(spec.scene());
+        let eligible = request.rgb_artifact_eligible_cameras_by_timestep.as_deref();
+        if self.outputs.is_some() || (supports_eligibility && (rgb || eligible.is_some())) {
+            let mut expected = bevy_zeroverse_capture::request::RgbArtifactReceipt::for_capture(
+                eligible,
+                spec.scene().num_cameras,
+                spec.scene().playback_steps as usize,
+                |i| {
+                    rgb && manifest.cameras.get(i).is_some_and(|camera| {
+                        manifest.appearance.as_ref().is_some_and(|a| {
+                            a.sensor
+                                .profile_for_camera(request.seed, i, camera)
+                                .is_some()
+                        })
+                    })
+                },
+            );
+            if let Some(plan) = &self.outputs {
+                expected.restrict_outputs(plan);
+            }
+            let receipt = metadata
+                .indoor_render_metadata
+                .as_ref()
+                .and_then(|m| m.get("rgb_artifacts"));
+            ensure!(
+                receipt == Some(&serde_json::to_value(expected)?),
+                "CUDA worker RGB artifact receipt differs from admitted request"
+            );
+        }
+        let exact = request.camera_extents.as_deref();
+        let native = spec.formats.is_some() || exact.is_some() || self.outputs.is_some();
+        Ok((
+            spec.camera_extents(request.seed, exact)?,
+            native,
+            self.outputs.clone(),
+        ))
+    }
+}
+
 #[derive(Default)]
 struct Inbox {
     pending: Mutex<Option<Pending>>,
@@ -112,7 +192,7 @@ impl Inbox {
 }
 fn validate_worker_request(
     request: &CaptureRequest,
-    scene: &BevyZeroverseConfig,
+    supports_outputs: bool,
     supports_eligibility: bool,
     supports_formats: bool,
 ) -> Result<()> {
@@ -124,18 +204,21 @@ fn validate_worker_request(
         supports_eligibility || request.rgb_artifact_eligible_cameras_by_timestep.is_none(),
         "CUDA worker does not support RGB artifact eligibility"
     );
-    request
-        .validate(scene.num_cameras, scene.playback_steps as usize)
-        .map_err(anyhow::Error::msg)
+    ensure!(
+        supports_outputs || request.output_cameras_by_timestep.is_none(),
+        "CUDA worker does not support output camera selection"
+    );
+    Ok(())
 }
 
 struct Lane {
+    output_camera_selection: bool,
     native_camera_formats: bool,
     rgb_artifact_eligibility: bool,
     socket: Mutex<Socket>,
     inbox: Arc<Inbox>,
     last_sequence: Option<usize>,
-    plan: Vec<CaptureRequest>,
+    plan: Vec<spec::PlannedCapture>,
     worker: Option<thread::JoinHandle<()>>,
     registered_bytes: u64,
 }
@@ -203,50 +286,59 @@ impl CudaCaptureReceiver {
             .set_read_timeout(Some(runtime.initialization_timeout))?;
         socket.0.set_write_timeout(Some(runtime.capture_timeout))?;
         let (message, fds) = socket.receive()?;
-        let (session, uuid, allocation, rgb_artifact_eligibility, native_camera_formats) =
-            match message {
-                Message::Hello {
-                    protocol,
-                    rgb_artifact_eligibility,
-                    native_camera_formats,
+        let (
+            session,
+            uuid,
+            allocation,
+            rgb_artifact_eligibility,
+            native_camera_formats,
+            output_camera_selection,
+        ) = match message {
+            Message::Hello {
+                protocol,
+                rgb_artifact_eligibility,
+                native_camera_formats,
+                output_camera_selection,
+                session,
+                policy,
+                device_uuid,
+                allocation,
+                generator,
+                core_version,
+                adapter_version,
+                provenance,
+                ..
+            } => {
+                ensure!(
+                    protocol == wire::PROTOCOL_VERSION
+                        && policy == spec.fingerprint
+                        && session.lane == lane_id
+                        && generator == bevy_zeroverse_capture::GENERATOR_VERSION
+                        && core_version == bevy_zeroverse::CRATE_VERSION
+                        && adapter_version == env!("CARGO_PKG_VERSION")
+                        && runtime
+                            .expected_generator_source
+                            .as_ref()
+                            .is_none_or(
+                                |sha| provenance["source_sha256"].as_str() == Some(sha.as_str())
+                            ),
+                    "CUDA handshake policy/version/lane mismatch"
+                );
+                ensure!(
+                    native_camera_formats || spec.formats.is_none(),
+                    "CUDA worker lacks native camera format support"
+                );
+                (
                     session,
-                    policy,
                     device_uuid,
                     allocation,
-                    generator,
-                    core_version,
-                    adapter_version,
-                    provenance,
-                    ..
-                } => {
-                    ensure!(
-                        protocol == wire::PROTOCOL_VERSION
-                            && policy == spec.fingerprint
-                            && session.lane == lane_id
-                            && generator == bevy_zeroverse_capture::GENERATOR_VERSION
-                            && core_version == bevy_zeroverse::CRATE_VERSION
-                            && adapter_version == env!("CARGO_PKG_VERSION")
-                            && runtime
-                                .expected_generator_source
-                                .as_ref()
-                                .is_none_or(|sha| provenance["source_sha256"].as_str()
-                                    == Some(sha.as_str())),
-                        "CUDA handshake policy/version/lane mismatch"
-                    );
-                    ensure!(
-                        native_camera_formats || spec.formats.is_none(),
-                        "CUDA worker lacks native camera format support"
-                    );
-                    (
-                        session,
-                        device_uuid,
-                        allocation,
-                        rgb_artifact_eligibility,
-                        native_camera_formats,
-                    )
-                }
-                _ => anyhow::bail!("missing CUDA producer handshake"),
-            };
+                    rgb_artifact_eligibility,
+                    native_camera_formats,
+                    output_camera_selection,
+                )
+            }
+            _ => anyhow::bail!("missing CUDA producer handshake"),
+        };
         allocation
             .validate(runtime.max_capture_bytes)
             .map_err(anyhow::Error::msg)?;
@@ -331,41 +423,26 @@ impl CudaCaptureReceiver {
                             lease.session == session && lease.generation == expected_generation,
                             "stale/repeated CUDA lease"
                         );
-                        let (extents, require_extent) = {
+                        let (extents, require_extent, outputs) = {
                             let pending = worker_inbox.pending.lock().unwrap();
-                            let request = &pending.as_ref().context("unknown CUDA request")?.request;
-                            ensure!(
-                                request.sequence as u64 == lease.request.sequence
-                                    && request.seed == lease.request.seed,
-                                "unknown CUDA request"
-                            );
-                            spec.verify_clip_clock(lease.request.sequence, &metadata)?;
-                            let rgb = bevy_zeroverse::render::sensor::captures_rgb(spec.scene());
-                            let eligible = request.rgb_artifact_eligible_cameras_by_timestep.as_deref();
-                            if rgb_artifact_eligibility && (rgb || eligible.is_some()) {
-                                let manifest = metadata.indoor.as_ref().context("missing CUDA room manifest")?;
-                                let expected = bevy_zeroverse_capture::request::RgbArtifactReceipt::for_capture(
-                                    eligible,
-                                    spec.scene().num_cameras,
-                                    spec.scene().playback_steps as usize,
-                                    |i| rgb && manifest.cameras.get(i).is_some_and(|camera| manifest.appearance.as_ref().is_some_and(|a|
-                                        a.sensor.profile_for_camera(request.seed, i, camera).is_some())),
-                                );
-                                let receipt = metadata.indoor_render_metadata.as_ref().and_then(|m| m.get("rgb_artifacts"));
-                                ensure!(receipt == Some(&serde_json::to_value(expected)?), "CUDA worker RGB artifact receipt differs from admitted request");
-                            }
-                            let exact = request.camera_extents.as_deref();
-                            (spec.camera_extents(request.seed, exact)?, spec.formats.is_some() || exact.is_some())
+                            let pending = pending.as_ref().context("unknown CUDA request")?;
+                            pending.validate_result(
+                                &spec,
+                                lease.request,
+                                &metadata,
+                                &timings,
+                                &ranges,
+                                rgb_artifact_eligibility,
+                            )?
                         };
-                        ensure!(
-                            metadata.indoor.as_ref().map(|m| m.seed) == Some(lease.request.seed)
-                                && timings.seed == lease.request.seed,
-                            "CUDA metadata seed mismatch"
-                        );
-                        Duration::try_from_secs_f64(timings.producer_seconds)
-                            .context("invalid producer duration")?;
                         let (sample, import_timings) = importer.copy(
-                            &spec, *metadata, &ranges, &extents, require_extent, timeout,
+                            &spec,
+                            *metadata,
+                            &ranges,
+                            &extents,
+                            require_extent,
+                            outputs.as_deref(),
+                            timeout,
                         )?;
                         timings.cuda_import = Some(import_timings);
                         socket.send(&Message::Release { lease }, &[])?;
@@ -429,6 +506,7 @@ impl CudaCaptureReceiver {
             lane_id,
             Lane {
                 native_camera_formats,
+                output_camera_selection,
                 rgb_artifact_eligibility,
                 socket: Mutex::new(writer),
                 inbox,
@@ -487,38 +565,30 @@ impl CudaCaptureReceiver {
         Ok(())
     }
     pub fn plan_requests(&mut self, lane: u32, requests: &[CaptureRequest]) -> Result<()> {
-        ensure!(
-            requests.len() <= 5 && requests.windows(2).all(|w| w[0].sequence < w[1].sequence),
-            "invalid bounded preparation plan"
-        );
         let lane = self.lanes.get_mut(&lane).context("unknown CUDA lane")?;
-        for request in requests {
+        let planned = self.spec.plan_requests(requests)?;
+        for entry in &planned {
             validate_worker_request(
-                request,
-                self.spec.scene(),
+                &entry.request,
+                lane.output_camera_selection,
                 lane.rgb_artifact_eligibility,
                 lane.native_camera_formats,
             )?;
-            if let Some(bank) = &request.camera_extents {
-                self.spec.check_extent_budget(bank)?;
-            }
         }
-        lane.plan = requests.to_vec();
+        lane.plan = planned;
         Ok(())
     }
     /// Nonblocking admission. False means a hold, no credit, or a leased lane.
-    pub fn try_admit(&mut self, lane: u32, request: CaptureRequest) -> Result<bool> {
+    pub fn try_admit(&mut self, lane: u32, mut request: CaptureRequest) -> Result<bool> {
         let lane_id = lane;
         let lane = self.lanes.get_mut(&lane).context("unknown CUDA lane")?;
+        let outputs = self.spec.prepare_or_reuse(&mut request, &lane.plan)?;
         validate_worker_request(
             &request,
-            self.spec.scene(),
+            lane.output_camera_selection,
             lane.rgb_artifact_eligibility,
             lane.native_camera_formats,
         )?;
-        if let Some(bank) = &request.camera_extents {
-            self.spec.check_extent_budget(bank)?;
-        }
         if self.outstanding.len() == self.capacity || self.outstanding.contains(&lane_id) {
             return Ok(false);
         }
@@ -540,11 +610,11 @@ impl CudaCaptureReceiver {
         let (lookahead, mut planned_camera_extents): (Vec<_>, Vec<_>) = lane
             .plan
             .iter()
-            .position(|r| r.sequence == request.sequence && r.seed == request.seed)
+            .position(|r| r.request == request)
             .map(|i| {
                 lane.plan[i + 1..]
                     .iter()
-                    .map(|r| (r.seed, r.camera_extents.clone()))
+                    .map(|r| (r.request.seed, r.request.camera_extents.clone()))
                     .unzip()
             })
             .unwrap_or_default();
@@ -559,6 +629,7 @@ impl CudaCaptureReceiver {
             },
             lookahead,
             camera_extents: request.camera_extents.clone(),
+            output_cameras_by_timestep: request.output_cameras_by_timestep.clone(),
             rgb_artifact_eligible_cameras_by_timestep: request
                 .rgb_artifact_eligible_cameras_by_timestep
                 .clone(),
@@ -571,7 +642,11 @@ impl CudaCaptureReceiver {
             return Err(error);
         }
         lane.last_sequence = Some(request.sequence);
-        *pending = Some(Pending { request, permit });
+        *pending = Some(Pending {
+            request,
+            permit,
+            outputs,
+        });
         self.outstanding.insert(lane_id);
         lane.inbox.wake.notify_one();
         Ok(true)
@@ -684,6 +759,7 @@ mod tests {
         let worker = thread::spawn(move || sent.send(waiting.wait()).unwrap());
         let request = CaptureRequest::new(4, 9);
         *inbox.pending.lock().unwrap() = Some(Pending {
+            outputs: None,
             permit: control.try_acquire(request.clone()).unwrap().unwrap(),
             request,
         });
@@ -781,19 +857,20 @@ mod rgb_eligibility_tests {
         }});
         let Message::Hello {
             rgb_artifact_eligibility,
+            output_camera_selection,
             ..
         } = serde_json::from_value(legacy).unwrap()
         else {
             unreachable!()
         };
-        assert!(!rgb_artifact_eligibility);
+        assert!(!rgb_artifact_eligibility && !output_camera_selection);
         let scene = BevyZeroverseConfig {
             num_cameras: 2,
             playback_steps: 2,
             ..default()
         };
         let mut request = CaptureRequest::new(3, 6);
-        validate_worker_request(&request, &scene, false, false).unwrap();
+        validate_worker_request(&request, false, false, false).unwrap();
         request.camera_extents = Some(vec![
             CameraExtent {
                 width: 17,
@@ -801,13 +878,21 @@ mod rgb_eligibility_tests {
             };
             scene.num_cameras
         ]);
-        assert!(validate_worker_request(&request, &scene, false, false).is_err());
-        validate_worker_request(&request, &scene, false, true).unwrap();
+        assert!(validate_worker_request(&request, false, false, false).is_err());
+        validate_worker_request(&request, false, false, true).unwrap();
         request.camera_extents = None;
         request.rgb_artifact_eligible_cameras_by_timestep = Some(vec![vec![], vec![1]]);
-        assert!(validate_worker_request(&request, &scene, false, false).is_err());
-        validate_worker_request(&request, &scene, true, false).unwrap();
+        assert!(validate_worker_request(&request, false, false, false).is_err());
+        validate_worker_request(&request, false, true, false).unwrap();
         request.rgb_artifact_eligible_cameras_by_timestep = Some(vec![vec![1, 1], vec![]]);
-        assert!(validate_worker_request(&request, &scene, true, false).is_err());
+        assert!(
+            request
+                .validate(scene.num_cameras, scene.playback_steps as usize)
+                .is_err()
+        );
+        request.rgb_artifact_eligible_cameras_by_timestep = None;
+        request.output_cameras_by_timestep = Some(vec![vec![1]; 2]);
+        assert!(validate_worker_request(&request, false, true, true).is_err());
+        validate_worker_request(&request, true, true, true).unwrap();
     }
 }

@@ -496,6 +496,8 @@ fn resolve(world: &World, mut context: RenderContext) {
             pass.set_bind_group(0, &binding.group, &[]);
             pass.draw(0..3, 0..1);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::sample::camera_activity::record_resolve(world, true);
         if let Some(frame) = world.get_resource::<crate::scene::capture_ready::render::Frame>() {
             frame.lens(job.lens.output.id());
         }

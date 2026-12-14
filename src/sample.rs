@@ -1,4 +1,6 @@
 pub(crate) mod camera_activity;
+#[cfg(not(target_arch = "wasm32"))]
+pub use camera_activity::CaptureRenderWork;
 pub mod failure;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gpu;
@@ -178,6 +180,9 @@ pub struct SamplerState {
     /// Canonical, request-scoped eligibility indexed by captured timestep and logical camera.
     pub rgb_artifact_eligible_cameras_by_timestep:
         Option<bevy_zeroverse_capture::request::CameraRows>,
+    /// Optional device RGB projection. This never changes scene or rig generation.
+    #[reflect(ignore)]
+    pub output_plan: Option<std::sync::Arc<bevy_zeroverse_capture::request::OutputPlan>>,
     pub enabled: bool,
     pub regenerate_scene: bool,
     pub frames: u32,
@@ -441,6 +446,12 @@ fn restore_sampling_motion(
     }
 }
 
+/// The same logical ID must gate both readback waits and speculative preparation.
+pub(crate) type IndexedCopier = (
+    &'static ImageCopier,
+    Option<&'static crate::camera::CaptureCameraIndex>,
+);
+
 // Service already submitted work without repeatedly extracting and submitting
 // empty frames. The deadline returns control even if mapping is not registered
 // yet or the pipelined renderer needs the main-thread executor to progress.
@@ -452,7 +463,7 @@ fn backoff_capture_poll(
     mut capture: ResMut<CaptureProgress>,
     mut failure: ResMut<CaptureFailure>,
     backoff: Res<CapturePollBackoff>,
-    copiers: Query<&ImageCopier, (With<GlobalTransform>, With<Projection>)>,
+    copiers: Query<IndexedCopier, (With<GlobalTransform>, With<Projection>)>,
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
 ) {
     if args.headless && state.enabled && capture.ovoxel_wait_started.is_some() {
@@ -475,12 +486,15 @@ fn backoff_capture_poll(
                     state.enabled,
                     pending,
                     failure.0.is_some(),
-                    copiers.iter().map(|copier| CaptureCopyPollState {
-                        requested: copier.requested_id(),
-                        submitted: copier.submitted_id(),
-                        ready: pending.is_some_and(|id| copier.ready(id)),
-                        failed: copier.failure().is_some(),
-                    }),
+                    copiers
+                        .iter()
+                        .filter(|(_, id)| state.emits(id.map(|i| i.0)))
+                        .map(|(copier, _)| CaptureCopyPollState {
+                            requested: copier.requested_id(),
+                            submitted: copier.submitted_id(),
+                            ready: pending.is_some_and(|id| copier.ready(id)),
+                            failed: copier.failure().is_some(),
+                        }),
                 )
                 .is_zero()
         },
@@ -620,6 +634,7 @@ impl SamplerState {
             enabled: true,
             regenerate_scene: true,
             rgb_artifact_eligible_cameras_by_timestep: rows,
+            output_plan: None,
             frames: Self::FRAME_DELAY,
             render_modes: if config.render_modes.is_empty() {
                 vec![config.render_mode.clone()]
@@ -631,6 +646,12 @@ impl SamplerState {
             timesteps,
             warmup_frames: Self::WARMUP_FRAME_DELAY,
             ovoxel_wait_frames: 0,
+        })
+    }
+
+    pub fn emits(&self, camera: Option<usize>) -> bool {
+        self.output_plan.as_ref().is_none_or(|plan| {
+            camera.is_some_and(|id| plan.row(self.step as usize).binary_search(&id).is_ok())
         })
     }
 
@@ -959,14 +980,14 @@ pub fn sample_stream(
         ordered_cameras.sort_by_key(|(entity, index, ..)| {
             (index.map_or(usize::MAX, |i| i.0), entity.to_bits())
         });
-        if state.temporal_clip.is_some()
+        if (state.temporal_clip.is_some() || state.output_plan.is_some())
             && ordered_cameras
                 .iter()
                 .enumerate()
                 .any(|(id, (_, index, ..))| index.map(|index| index.0) != Some(id))
         {
             failure.0 =
-                Some("temporal_clip requires one stable logical ID for every camera".into());
+                Some("scheduled capture requires one stable logical ID for every camera".into());
             state.enabled = false;
             return;
         }
@@ -1182,7 +1203,10 @@ pub fn sample_stream(
                 if let Some(settling) = &capture_status.settling {
                     settling.begin_capture(id);
                 }
-                for (_, _, _, _, copier, ..) in &cameras {
+                for (_, index, _, _, copier, ..) in &cameras {
+                    if !state.emits(index.map(|id| id.0)) {
+                        continue;
+                    }
                     #[cfg(not(target_arch = "wasm32"))]
                     if gpu_sink.is_some() && !copier.gpu_target_armed() {
                         failure.0 = Some(
@@ -1197,10 +1221,9 @@ pub fn sample_stream(
                 return;
             }
         };
-        if !cameras
-            .iter()
-            .all(|(_, _, _, _, copier, ..)| copier.ready(request_id))
-        {
+        if !cameras.iter().all(|(_, index, _, _, copier, ..)| {
+            !state.emits(index.map(|id| id.0)) || copier.ready(request_id)
+        }) {
             capture.waiting_updates += 1;
             return;
         }
@@ -1216,6 +1239,9 @@ pub fn sample_stream(
         };
 
         for (i, (_, _, _, _, image_copier, ..)) in ordered_cameras.into_iter().enumerate() {
+            if !state.emits(Some(i)) {
+                continue;
+            }
             let view_idx = i + camera_count * state.step as usize;
             let view = &mut buffered_sample.views[view_idx];
 
@@ -1588,14 +1614,28 @@ pub fn sample_stream(
             )
             .into();
         }
-        if rows.is_some() || crate::render::sensor::captures_rgb(&args) {
+        if let Some(plan) = &state.output_plan {
+            let selected = plan.rows();
+            metadata["output_cameras_sha256"] = bevy_zeroverse_capture::provenance::sha(
+                &serde_json::to_vec(&selected).expect("logical camera indices serialize"),
+            )
+            .into();
+            metadata["output_cameras_by_timestep"] = serde_json::json!(selected);
+        }
+        if state.output_plan.is_some()
+            || rows.is_some()
+            || crate::render::sensor::captures_rgb(&args)
+        {
             let profiles = &metadata["camera_sensor"]["cameras"];
-            let receipt = bevy_zeroverse_capture::request::RgbArtifactReceipt::for_capture(
+            let mut receipt = bevy_zeroverse_capture::request::RgbArtifactReceipt::for_capture(
                 rows,
                 camera_count,
                 args.playback_steps as usize,
                 |i| profiles.get(i).is_some_and(|profile| !profile.is_null()),
             );
+            if let Some(plan) = &state.output_plan {
+                receipt.restrict_outputs(plan);
+            }
             metadata["rgb_artifacts"] = serde_json::json!(receipt);
         }
     }

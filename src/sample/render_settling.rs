@@ -427,6 +427,9 @@ fn prepare(
         temporal,
     ) in &cameras
     {
+        if !state.emits(index.map(|id| id.0)) {
+            continue;
+        }
         if !clusters::coherent(clusters, cluster_config) || (indoor_scene && index.is_none()) {
             return;
         }
@@ -513,11 +516,17 @@ fn prepare(
     }
     // Match the sampler's ordering for generators with implicit camera indices.
     tokens.sort_by_key(|camera| (camera.index.unwrap_or(usize::MAX), camera.entity.to_bits()));
+    let selected = state
+        .output_plan
+        .as_ref()
+        .map(|p| p.row(state.step as usize));
     if tokens.is_empty()
-        || tokens
-            .iter()
-            .enumerate()
-            .any(|(index, camera)| camera.index.is_some_and(|slot| slot != index))
+        || selected.is_some_and(|row| row.len() != tokens.len())
+        || tokens.iter().enumerate().any(|(index, camera)| {
+            camera
+                .index
+                .is_some_and(|slot| slot != selected.map_or(index, |row| row[index]))
+        })
     {
         return;
     }
