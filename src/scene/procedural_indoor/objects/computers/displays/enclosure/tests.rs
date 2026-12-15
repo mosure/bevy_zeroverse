@@ -13,7 +13,12 @@ fn housing_and_image_are_one_closed_oriented_surface_across_the_stock_range() {
             } else {
                 [Vec3::new(0.55, 1.27, 0.037), Vec3::new(2.25, 1.26, 0.092)][seed as usize % 2]
             };
-            let p = display_parameters(&o);
+            let mut p = display_parameters(&o);
+            if kind == ObjectKind::Monitor {
+                // Exercise the die on each specified bend, independently of
+                // how frequently a desk is furnished with a curved product.
+                p.curvature_radius_m = [0., 0.8, 1.4, 2.2][seed as usize % 4];
+            }
             let d = geometry_parameters(&o, &p);
             let stock = PanelSection::sample(&o, &d);
             fits.insert(stock.glass_fit);

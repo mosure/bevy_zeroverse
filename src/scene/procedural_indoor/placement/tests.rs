@@ -262,6 +262,10 @@ fn placement_population_preserves_geometry_support_cameras_and_annotation_labels
     assert!(aligned_fixture_pairs as f64 / (fixture_pairs as f64) < 0.10);
     assert!(rooms_with_varied_fixture_size > 40);
     fixture_widths.sort_by(f32::total_cmp);
+    assert!(
+        fixture_widths[fixture_widths.len() * 19 / 20]
+            > 3. * fixture_widths[fixture_widths.len() / 20]
+    );
     let loose_sizes: std::collections::BTreeMap<_, _> = loose_sizes
         .into_iter()
         .map(|(kind, mut sizes)| {

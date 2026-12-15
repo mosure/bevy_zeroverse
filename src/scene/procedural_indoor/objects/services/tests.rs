@@ -191,6 +191,59 @@ fn benches_keep_ergonomic_seats_and_grounded_fitted_construction() {
 }
 
 #[test]
+fn upholstered_benches_have_a_continuous_pan_under_the_cushions() {
+    use crate::scene::procedural_indoor::envelope::ray_triangle;
+    let mut checked = 0;
+    for seed in 0..48 {
+        let mut o = audit::fixture(ObjectKind::Bench, seed);
+        o.size = Vec3::new(2.32, 0.88, 0.54);
+        o.variant = 0;
+        let p = bench::parameters(&o);
+        if p.slats {
+            continue;
+        }
+        let mut a = Assembly::default();
+        bench::build(
+            &mut a,
+            &o,
+            crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+        );
+        let frame = &a.parts[&(p.frame, "bench".into())];
+        let underside = p.seat_height - p.seat_thickness;
+        for x in [-0.46, -0.21, 0., 0.21, 0.46] {
+            for z in [-0.42, 0., 0.42] {
+                let origin = Vec3::new(
+                    x * o.size.x,
+                    underside + p.seat_thickness * 0.30,
+                    z * o.size.z,
+                );
+                let hit = frame
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter_map(|t| {
+                        ray_triangle(
+                            origin,
+                            Vec3::NEG_Y,
+                            t.map(|i| Vec3::from(frame.positions[i as usize])),
+                        )
+                    })
+                    .min_by(f32::total_cmp)
+                    .expect("seat pan beneath cushion");
+                let height = origin.y - hit;
+                assert!(
+                    height > underside && height < origin.y,
+                    "missing cushion bearing on {seed}"
+                );
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked > 12);
+}
+
+#[test]
 fn drawer_hardware_moves_with_fronts_and_top_remains_a_level_support() {
     let policy = IndoorMotionConfig {
         cabinet_fraction: 1.,

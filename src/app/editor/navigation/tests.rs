@@ -86,6 +86,21 @@ fn control_catalog_has_unique_groups_and_task_specific_ownership() {
         (Page::People, "/indoor_motion/fan_turns/1", "people.fans"),
         (
             Page::People,
+            "/indoor_motion/washer_spin_fraction",
+            "people.motion-selection",
+        ),
+        (
+            Page::People,
+            "/indoor_motion/washer_spin_turns/1",
+            "people.fans",
+        ),
+        (
+            Page::People,
+            "/indoor_motion/window_sash_fraction",
+            "people.motion-selection",
+        ),
+        (
+            Page::People,
             "/indoor_motion/teaching_board_fraction",
             "people.motion-selection",
         ),
@@ -116,6 +131,11 @@ fn control_catalog_has_unique_groups_and_task_specific_ownership() {
         ),
         (
             Page::People,
+            "/indoor_motion/screen_followup_fraction",
+            "people.appearance-motion",
+        ),
+        (
+            Page::People,
             "/indoor_motion/light_change_fraction",
             "people.appearance-motion",
         ),
@@ -131,6 +151,7 @@ fn control_catalog_has_unique_groups_and_task_specific_ownership() {
     }
     if cfg!(feature = "human_motion") {
         state.view.page = Page::People;
+        edit(&mut state, "/human_motion/engine", json!("ardy")).unwrap();
         assert_eq!(
             group_for(&groups(&state), "/human_motion/diffusion_steps"),
             "people.model"

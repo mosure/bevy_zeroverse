@@ -16,6 +16,10 @@ Architectural doors occupy real openings. Their serialized construction program 
 
 Lever, knob, pull, panic-bar and recessed architectural hardware have real thickness and attachment geometry. Cabinet hardware includes bar, knob, compact pull, edge pull and touch-latch fronts. Timber, coated polymer, metal and chrome roles use the procedural material system; leaf, frame and hardware finishes are independently sampled. Revolving doors use a rotor phase instead of an opening fraction.
 
+Generator 441 samples louvered doors with tall service panels, low transfer vents and upper grilles. Vent width, elevation, blade pitch, thickness and rake vary continuously. Metal inserts can have a flush perimeter and a metal-lined throat in a timber door. The vent fits between the actual leaf stiles, including on narrow telescoping leaves. Paired leaves share the same stock.
+
+Camera placement tests sightlines through the fitted opening against the beveled blade section and the reveal. A closed leaf still blocks walking and camera travel. Rendered depth, RGB and semantics use the same moving blade mesh. Archived door programs without `louver_stock` replay their original full-field construction and camera placement proxy.
+
 ## Placement and annotation contract
 
 The primary entrance moves along the shared rear wall; internal doors inherit the position and orientation of accepted partition openings. Archways remain possible. Doors are sampled before furnishing, and approach/travel regions reject incompatible furniture, people and architectural floor features. Sliding mechanisms require lateral space; unsupported interior proposals fall back to hinged construction. Revolving drums are conservative navigation obstacles: people and cameras cannot navigate between a static rotor's blades.

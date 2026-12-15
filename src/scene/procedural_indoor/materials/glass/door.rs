@@ -1,4 +1,4 @@
-//! Architectural glass mounted in a door leaf. Tint and frost come from
+//! Architectural glass cut for door leaves and fixed transoms. Tint and frost come from
 //! the room glazing recipe; the optical path comes from the installed sheet.
 use super::{GlassRecipe, SheetGauge};
 use crate::scene::procedural_indoor::{

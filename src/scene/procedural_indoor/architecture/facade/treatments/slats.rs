@@ -118,8 +118,75 @@ impl SlatLayout {
             + transition * (self.packed + fraction * (self.pitch - self.packed)).min(silhouette)
             + (gaps - full - transition) * self.packed.min(silhouette)
     }
+
+    /// Project the hanging blades and the nested stack through a span of
+    /// glass. Coordinates are measured down from the top of the first blade.
+    fn covered(self, lo: f32, hi: f32) -> f32 {
+        let width = self.top - self.bottom;
+        let hanging = self.suspended.floor() as usize + 1;
+        let stack = self.count - hanging;
+        if stack == 0 {
+            return covered_span(0., hanging, self.pitch, width, lo, hi);
+        }
+        let first = self.drop_at(hanging);
+        // Split between silhouettes so a touching blade is counted only once.
+        let split = (self.drop_at(hanging - 1) + first + width) * 0.5;
+        covered_span(0., hanging, self.pitch, width, lo, hi.min(split))
+            + covered_span(first, stack, self.packed, width, lo.max(split), hi)
+    }
 }
 
+/// Length of a clipped union of equally spaced intervals, in constant time.
+pub(super) fn covered_span(
+    start: f32,
+    count: usize,
+    pitch: f32,
+    width: f32,
+    lo: f32,
+    hi: f32,
+) -> f32 {
+    if count == 0 || lo >= hi {
+        return 0.;
+    }
+    let extent = (count - 1) as f32 * pitch + width;
+    let prefix = |x: f32| {
+        let t = (x - start).clamp(0., extent);
+        if width >= pitch {
+            return t;
+        }
+        let k = (t / pitch).floor().min((count - 1) as f32);
+        k * width + (t - k * pitch).min(width)
+    };
+    prefix(hi) - prefix(lo)
+}
+
+pub(crate) fn visible_area(f: &Facade, o: &WindowOpening, draw: f32) -> Option<f32> {
+    let p = f
+        .treatment
+        .as_ref()
+        .filter(|p| f.shade == Shade::Venetian && p.tilt_spread_rad.is_some())?;
+    let l = p.slats?.layout(
+        o.max.y - o.min.y - 0.123,
+        p.slat_pitch,
+        draw,
+        f.shade_tilt_at(o),
+    );
+    let top = o.max.y - 0.014 - super::mesh::RAIL_DROP - 0.002;
+    let rail_top = top - l.drop_at(l.count - 1) - (l.top - l.bottom) - 0.0005;
+    Some(super::super::pane::visible_pane_area_with(
+        f,
+        o,
+        |lo, hi| {
+            let overlap = |start: f32, end: f32| (hi.y.min(end) - lo.y.max(start)).max(0.);
+            let width =
+                |inset: f32| (hi.x.min(o.max.x - inset) - lo.x.max(o.min.x + inset)).max(0.);
+            width(0.033) * (l.covered(top - hi.y, top - lo.y) + overlap(rail_top - 0.014, rail_top))
+                + width(0.014) * overlap(o.max.y - 0.061, o.max.y - 0.019)
+        },
+    ))
+}
+
+/// Full-aperture approximation used by archived horizontal blinds.
 pub(crate) fn clear_fraction(f: &Facade, span: Vec2, coverage: f32) -> Option<f32> {
     let p = f.treatment.as_ref()?;
     let stock = p.slats?;

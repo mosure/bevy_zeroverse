@@ -100,7 +100,7 @@ fn installed_throws_bear_on_the_rendered_seats_and_backs() {
         let widths = module_widths_for(&o, &p);
         let mut seat = Assembly::default();
         let mut back = Assembly::default();
-        let mut start = -o.size.x * 0.5 + p.arm_width;
+        let mut start = -o.size.x * 0.5 + p.end_allowances()[0];
         for (i, w) in widths.iter().enumerate() {
             let depth = module_depth(&o, &p, i);
             let (x, width) = if p.seat_style == 1 {
@@ -124,17 +124,9 @@ fn installed_throws_bear_on_the_rendered_seats_and_backs() {
             }
             start += w;
         }
-        let width = (o.size.x - 2. * p.arm_width) / p.back_modules as f32;
-        for i in 0..p.back_modules {
-            upholstery::back(
-                &mut back,
-                &o,
-                &p,
-                (i as f32 - (p.back_modules - 1) as f32 * 0.5) * width,
-                width,
-                p.seat_height - p.cushion,
-            );
-        }
+        tailoring::back_bays(&o, &p, &widths, |x, width| {
+            upholstery::back(&mut back, &o, &p, x, width, p.seat_height - p.cushion);
+        });
         placement::install(&o, &p, &widths, |item, form| {
             let mut gaps = [f32::INFINITY; 2];
             let mut bounds = Vec::new();

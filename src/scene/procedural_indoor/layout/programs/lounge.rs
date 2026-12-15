@@ -5,14 +5,11 @@ use std::f32::consts::PI;
 impl IndoorManifest {
     pub(super) fn furnish_lounge(&mut self, tf: Transform, extent: Vec2, zone: usize) {
         let mut r = stream(self.seed, 0x4c4f_554e_4745_0000 + zone as u64);
-        let size = Vec3::new(
-            (extent.x * r.random_range(0.53..0.83)).clamp(1.6, 3.4),
-            r.random_range(0.78..1.08),
-            if extent.min_element() > 3.7 && r.random_bool(0.45) {
-                r.random_range(1.40..1.90)
-            } else {
-                r.random_range(0.80..1.08)
-            },
+        let chaise_chance = if extent.min_element() > 3.7 { 0.45 } else { 0. };
+        let size = crate::scene::procedural_indoor::objects::seating::dimensions_for_bay(
+            &mut r,
+            extent.x * 0.83,
+            chaise_chance,
         );
         let yaw = tf.rotation.to_euler(EulerRot::YXZ).0;
         let local = Vec3::new(

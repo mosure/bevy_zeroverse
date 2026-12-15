@@ -8,6 +8,18 @@ use crate::scene::procedural_indoor::{
     program::region::PrimaryRegion,
 };
 
+pub(super) fn accepts_slot(
+    scene: &IndoorManifest,
+    index: usize,
+    camera: &IndoorCamera,
+    views: &[VisibilityView],
+    coverage: &super::super::coverage::Coverage,
+) -> bool {
+    suitable(scene, camera, views)
+        && (scene.camera_diagnostics.person_framing_camera != Some(index)
+            || coverage.mounted_person_visible(views))
+}
+
 pub(super) fn suitable(
     scene: &IndoorManifest,
     camera: &IndoorCamera,

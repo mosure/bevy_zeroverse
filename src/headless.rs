@@ -36,6 +36,7 @@ fn signaled_runner(mut app: App) -> AppExit {
 
     #[cfg(not(target_arch = "wasm32"))]
     let mut preflight = preflight::Preflight::default();
+    let mut sequence = 0u64;
 
     loop {
         if EXIT_REQUESTED.load(Ordering::Acquire) {
@@ -56,9 +57,17 @@ fn signaled_runner(mut app: App) -> AppExit {
 
         match recv_result {
             Ok(mut request) => {
-                let mut state = match SamplerState::for_request(
-                    app.world().resource(),
+                let config = app.world().resource::<BevyZeroverseConfig>();
+                let key = request
+                    .clip_key
+                    .unwrap_or(bevy_zeroverse_capture::temporal::ClipKey {
+                        dataset_seed: config.indoor_seed.unwrap_or_default(),
+                        sequence,
+                    });
+                let mut state = match SamplerState::for_sample(
+                    config,
                     request.rgb_artifact_eligible_cameras_by_timestep.take(),
+                    key,
                 ) {
                     Ok(s) => s,
                     Err(error) => {
@@ -66,14 +75,31 @@ fn signaled_runner(mut app: App) -> AppExit {
                         continue;
                     }
                 };
+                if let Some(extents) = &request.camera_extents {
+                    let config = app.world().resource::<BevyZeroverseConfig>();
+                    let expected = config.num_cameras;
+                    if config.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor
+                        || request.indoor_seed.is_none()
+                        || extents.len() != expected
+                        || extents.iter().any(|e| e.validate().is_err())
+                    {
+                        channels::report_capture_failure("camera_extents requires an indexed room and a valid extent for every camera".into());
+                        continue;
+                    }
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(error) = preflight.begin_request(request.indoor_seed.is_some()) {
                     channels::report_capture_failure(error);
                     continue;
                 }
-                app.world_mut()
-                    .resource_mut::<crate::scene::procedural_indoor::preparation::IndoorPrefetch>()
-                    .depth = request.prefetch_indoor;
+                {
+                    let mut prefetch = app.world_mut().resource_mut::<crate::scene::procedural_indoor::preparation::IndoorPrefetch>();
+                    prefetch.depth = request.prefetch_indoor;
+                    prefetch.active_camera_extents =
+                        request.indoor_seed.zip(request.camera_extents.take());
+                    prefetch.planned_camera_extents =
+                        std::mem::take(&mut request.planned_camera_extents);
+                }
                 channels::take_capture_telemetry();
                 if let Some(seed) = request.indoor_seed {
                     // An indexed request explicitly replaces any startup scene.
@@ -99,6 +125,7 @@ fn signaled_runner(mut app: App) -> AppExit {
                 }
                 state.regenerate_scene = request.indoor_seed.is_none();
                 app.insert_resource(state);
+                sequence = sequence.wrapping_add(1);
 
                 let mut capture_failed = false;
                 loop {

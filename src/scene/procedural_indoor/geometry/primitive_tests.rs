@@ -152,6 +152,33 @@ fn lathe_caps_are_metric_and_tapered_stock_has_a_continuous_nonsingular_chart() 
 }
 
 #[test]
+fn adjacent_lathe_rings_match_independent_strips_across_caps_and_gaps() {
+    let profile: [(f32, f32); 10] = [
+        (-0., -0.),
+        (0.12, -0.),
+        (0.20, 0.3),
+        (0.18, 0.5),
+        (0.16, 0.5),
+        (0.16, 0.5),
+        (0., 0.45),
+        (0., 0.2),
+        (0.09, 0.15),
+        (0., 0.15),
+    ];
+    for segments in [3, 20, 49] {
+        let tf = transform(segments as usize);
+        let mut strips = Geometry::default();
+        let mut actual = Geometry::default();
+        let mut distance = 0.;
+        for pair in profile.windows(2) {
+            distance = strips.lathe_strip(pair, segments, tf, 0.20, distance);
+        }
+        actual.lathe(&profile, segments, tf);
+        assert_exact(&strips, &actual);
+    }
+}
+
+#[test]
 fn primitive_residency_is_bounded_and_large_custom_rings_are_transient() {
     assert!(std::ptr::eq(
         primitives::unit_sphere(),
@@ -331,6 +358,181 @@ fn wrap_length_tracks_rounded_rectangular_stock_and_stays_continuous_through_tap
         let cap = 8 * n + i;
         for (offset, uv) in g.uvs[cap..cap + 4].iter().enumerate() {
             assert_eq!(*uv, position(cap + offset).xz().to_array());
+        }
+    }
+}
+
+/// Independent scalar projection onto the rounded core. Comparing attributes
+/// separately catches signed zero, face-chart and nonzero index-offset changes.
+fn projected_box(g: &mut Geometry, size: Vec3, bevel: f32, tf: Transform, cut: bool) {
+    let half = size * 0.5;
+    let radius = bevel.max(0.).min(size.min_element() * 0.45);
+    let core = half - Vec3::splat(radius);
+    for (n, u, v) in [
+        (Vec3::X, -Vec3::Z, Vec3::Y),
+        (-Vec3::X, Vec3::Z, Vec3::Y),
+        (Vec3::Y, Vec3::X, -Vec3::Z),
+        (-Vec3::Y, Vec3::X, Vec3::Z),
+        (Vec3::Z, Vec3::X, Vec3::Y),
+        (-Vec3::Z, -Vec3::X, Vec3::Y),
+    ] {
+        if cut && n == Vec3::NEG_Z {
+            continue;
+        }
+        let (du, dv, dn) = (half.dot(u.abs()), half.dot(v.abs()), half.dot(n.abs()));
+        let start = g.positions.len() as u32;
+        let steps = if radius > 0. { 4 } else { 2 };
+        let at = |i: u32, extent: f32| {
+            if i == 0 {
+                -extent
+            } else if i == steps - 1 {
+                extent
+            } else if i == 1 {
+                -extent + radius
+            } else {
+                extent - radius
+            }
+        };
+        for j in 0..steps {
+            for i in 0..steps {
+                let (x, y) = (at(i, du), at(j, dv));
+                let p = n * dn + u * x + v * y;
+                let q = p.clamp(-core, core);
+                let normal = if radius > 0. { (p - q).normalize() } else { n };
+                let p = if radius > 0. { q + normal * radius } else { p };
+                g.vertex(p, normal, Vec2::new(x + du, dv - y), &tf);
+                if i + 1 < steps && j + 1 < steps {
+                    let b = start + j * steps + i;
+                    g.indices
+                        .extend([b, b + 1, b + steps + 1, b, b + steps + 1, b + steps]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bevel_below_coordinate_precision_keeps_flat_normals_and_seams() {
+    let size = Vec3::new(30., 0.002, 0.01);
+    let tf = Transform::from_xyz(-0.3, 0.25, 0.6);
+    let mut expected = Geometry::default();
+    let mut actual = Geometry::default();
+    projected_box(&mut expected, size, 0., tf, true);
+    actual.cuboid_faces(size, 1e-9, tf, |n| n != Vec3::NEG_Z);
+    assert_exact(&expected, &actual);
+}
+
+#[test]
+fn cuboid_reflections_match_projected_vertices_normals_uvs_and_indices() {
+    for i in 0..32 {
+        let mut expected = Geometry::default();
+        let mut actual = Geometry::default();
+        for tf in [
+            Transform::IDENTITY,
+            Transform::from_xyz(-0.3, 0.25, 0.6),
+            transform(i),
+        ] {
+            let size = Vec3::new(0.008 + i as f32 * 0.025, 0.16, 3.21 - i as f32 * 0.07);
+            for bevel in [0., 0.00013, 0.0047, 0.1] {
+                let cut = i % 2 == 0;
+                projected_box(&mut expected, size, bevel, tf, cut);
+                actual.cuboid_faces(size, bevel, tf, |n| !cut || n != Vec3::NEG_Z);
+            }
+        }
+        assert_exact(&expected, &actual);
+    }
+}
+
+#[test]
+fn empty_append_adopts_all_four_streams_then_rebases_the_following_mesh() {
+    let mut body = Geometry::default();
+    body.housing(
+        &[(0., Vec2::splat(0.1)), (0.2, Vec2::splat(0.12))],
+        4.,
+        transform(1),
+    );
+    let mut expected = body.clone();
+    let positions = body.positions.as_ptr();
+    let normals = body.normals.as_ptr();
+    let uvs = body.uvs.as_ptr();
+    let indices = body.indices.as_ptr();
+    let mut target = Geometry::default();
+    target.append(body);
+    assert_eq!(target.positions.as_ptr(), positions);
+    assert_eq!(target.normals.as_ptr(), normals);
+    assert_eq!(target.uvs.as_ptr(), uvs);
+    assert_eq!(target.indices.as_ptr(), indices);
+    let mut next = Geometry::default();
+    next.cylinder(0.14, 0.2, transform(2));
+    target.append(next);
+    expected.cylinder(0.14, 0.2, transform(2));
+    assert_exact(&target, &expected);
+}
+
+#[test]
+fn material_splits_match_continuous_profiles_across_collapsed_bands_and_caps() {
+    let rings = [
+        (0., 0.),
+        (0.05, 0.),
+        (0.05, 0.),
+        (0.17, 0.06),
+        (0.12, 0.09),
+        (0., 0.10),
+        (0., 0.13),
+        (0.09, 0.15),
+        (0.11, 0.25),
+        (0., 0.25),
+    ];
+    for (i, outline) in [
+        RevolvedOutline::round(16, 0.05, 5),
+        RevolvedOutline::polygon(9),
+        RevolvedOutline::superellipse(24, 6., Vec2::new(1., 1.52)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tf = transform(i);
+        for joints in [ProfileJoints::Creased, ProfileJoints::Smooth] {
+            let mut full = Geometry::default();
+            let mut parts = Geometry::default();
+            outline.sweep(&mut full, &rings, joints, tf);
+            for band in 0..rings.len() - 1 {
+                let mut piece = Geometry::default();
+                outline.sweep_range(&mut piece, &rings, band..band + 1, joints, tf);
+                if joints == ProfileJoints::Creased {
+                    let split = piece.normals.len() / 2;
+                    assert_eq!(piece.normals[..split], piece.normals[split..]);
+                }
+                parts.append(piece);
+            }
+            // Smooth sections can share a ring inside one material. Compare
+            // the actual triangles irrespective of where indices are shared.
+            assert_eq!(full.indices.len(), parts.indices.len());
+            for (&a, &b) in full.indices.iter().zip(&parts.indices) {
+                let (a, b) = (a as usize, b as usize);
+                assert_eq!(full.positions[a], parts.positions[b]);
+                assert_eq!(full.normals[a], parts.normals[b]);
+                assert_eq!(full.uvs[a], parts.uvs[b]);
+            }
+        }
+    }
+}
+
+#[test]
+fn cap_centres_and_normals_retain_signed_zero_across_the_angular_seam() {
+    let profile = [(-0., 0.), (0.25, -0.), (0.25, 0.20), (0., 0.20)];
+    for tf in [
+        Transform::IDENTITY,
+        Transform::from_scale(Vec3::new(-1., 0.5, 2.)),
+        Transform::from_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+        transform(3),
+    ] {
+        for segments in [7, 8, 9, 16, 20, 32, 33, 64] {
+            let mut original = Geometry::default();
+            let mut actual = Geometry::default();
+            original_lathe(&mut original, &profile, segments, tf);
+            actual.lathe(&profile, segments, tf);
+            assert_spatially_exact(&original, &actual);
         }
     }
 }

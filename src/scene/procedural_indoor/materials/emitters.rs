@@ -25,7 +25,12 @@ pub(crate) fn transport_slot(label: &str) -> Option<usize> {
     usize::MAX.checked_sub(id.checked_mul(8)?.checked_add(channel)?)
 }
 
+#[cfg(test)]
 pub(crate) fn area(object: &super::super::layout::IndoorObject) -> f32 {
+    area_at(object, super::super::layout::GENERATOR_VERSION)
+}
+
+fn area_at(object: &super::super::layout::IndoorObject, version: u32) -> f32 {
     match object.kind {
         ObjectKind::FloorLamp => objects::standing_lamp::emitting_area(object),
         ObjectKind::DeskLamp => objects::accessories::lamps::emitting_area(object),
@@ -37,7 +42,11 @@ pub(crate) fn area(object: &super::super::layout::IndoorObject) -> f32 {
             .emitting_area_m2(),
         ObjectKind::WallSconce => {
             let p = objects::equipment::sconce::parameters(object);
-            std::f32::consts::PI * p.diffuser_radius.powi(2)
+            if version >= objects::equipment::sconce::FITTED {
+                p.emitting_area_m2()
+            } else {
+                std::f32::consts::PI * p.diffuser_radius.powi(2)
+            }
         }
         _ => 1.,
     }
@@ -82,7 +91,8 @@ pub(super) fn build(
                     photometry::lamp_emission(scene, deck.power(scene, o), deck.emitting_area_m2());
             } else {
                 let power = photometry::lamp(scene, o);
-                material.emissive = photometry::lamp_emission(scene, power, area(o));
+                material.emissive =
+                    photometry::lamp_emission(scene, power, area_at(o, scene.generator_version));
             }
             bindings.insert((o.id, channel), materials.add(material));
         }

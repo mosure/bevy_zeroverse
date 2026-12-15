@@ -3,7 +3,7 @@
 use super::*;
 
 impl IndoorManifest {
-    pub(super) fn connect_wall_power(&mut self) {
+    pub(super) fn connect_wall_power(&mut self, obstacles: &RoomObstacles) {
         let sources: Vec<_> =
             self.objects
                 .iter()
@@ -15,6 +15,7 @@ impl IndoorManifest {
                             ObjectKind::PowerStrip
                                 | ObjectKind::PcTower
                                 | ObjectKind::HotFoodWell
+                                | ObjectKind::CoffeeGrinder
                                 | ObjectKind::Printer
                                 | ObjectKind::Monitor
                                 | ObjectKind::Projector
@@ -134,7 +135,7 @@ impl IndoorManifest {
                         }
                         path.push(end);
                         if wires::archive_world_path(&mut o, &path, 0.30)
-                            && cable_route_clear(self, &o)
+                            && route_clear(self, &o, obstacles)
                         {
                             self.objects.push(o);
                             installed = true;

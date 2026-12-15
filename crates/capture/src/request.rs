@@ -1,7 +1,11 @@
 //! Room-level capture policy, independent of scene preparation and renderer transport.
 use serde::{Deserialize, Serialize};
 
-/// A timestep-major list of logical camera indices. Empty rows request clean RGB.
+#[path = "request_output.rs"]
+mod output;
+pub use output::OutputPlan;
+
+/// Timestep-major logical camera IDs. Only artifact eligibility permits empty rows.
 pub type CameraRows = Vec<Vec<usize>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,9 +15,15 @@ pub struct CaptureRequest {
     pub sequence: usize,
     /// All timesteps and cameras in this request share this room seed.
     pub seed: u64,
+    /// Optional exact room-local bank, indexed by stable logical camera ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_extents: Option<Vec<crate::formats::CameraExtent>>,
     /// Omission permits all cameras. Eligibility never resamples the camera's optics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgb_artifact_eligible_cameras_by_timestep: Option<CameraRows>,
+    /// Device RGB only. Omission emits the full admitted rig at every exposure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_cameras_by_timestep: Option<CameraRows>,
 }
 
 impl CaptureRequest {
@@ -21,16 +31,32 @@ impl CaptureRequest {
         Self {
             sequence,
             seed,
+            camera_extents: None,
+            output_cameras_by_timestep: None,
             rgb_artifact_eligible_cameras_by_timestep: None,
         }
     }
 
     pub fn validate(&self, cameras: usize, steps: usize) -> Result<(), String> {
+        self.output_plan(cameras, steps).map(|_| ())
+    }
+
+    /// Validate the complete request and compile its output schedule together.
+    pub fn output_plan(&self, cameras: usize, steps: usize) -> Result<Option<OutputPlan>, String> {
+        if let Some(extents) = &self.camera_extents {
+            if extents.len() != cameras {
+                return Err("camera_extents requires one native extent per logical camera".into());
+            }
+            for extent in extents {
+                extent.validate()?;
+            }
+        }
         validate_eligibility(
             self.rgb_artifact_eligible_cameras_by_timestep.as_deref(),
             cameras,
             steps,
-        )
+        )?;
+        OutputPlan::compile(self.output_cameras_by_timestep.as_deref(), cameras, steps)
     }
 }
 
@@ -41,12 +67,16 @@ pub fn validate_eligibility(
 ) -> Result<(), String> {
     let Some(rows) = rows else { return Ok(()) };
     if steps == 0 || cameras == 0 || rows.len() != steps {
-        return Err(format!("RGB artifact eligibility requires one row per captured timestep ({steps}) and a nonempty rig"));
+        return Err(format!(
+            "RGB artifact eligibility requires one row per captured timestep ({steps}) and a nonempty rig"
+        ));
     }
     for (step, row) in rows.iter().enumerate() {
         for (i, &camera) in row.iter().enumerate() {
             if camera >= cameras {
-                return Err(format!("RGB artifact eligibility timestep {step}: camera {camera} outside 0..{cameras}"));
+                return Err(format!(
+                    "RGB artifact eligibility timestep {step}: camera {camera} outside 0..{cameras}"
+                ));
             }
             if row[..i].contains(&camera) {
                 return Err(format!(
@@ -108,6 +138,20 @@ impl RgbArtifactReceipt {
         }
     }
 
+    /// Eligibility and the sampled profiles stay in full rig space. Report only
+    /// actual image formation in the applied lists.
+    pub fn restrict_outputs(&mut self, outputs: &OutputPlan) {
+        for rows in [
+            &mut self.optics_applied_cameras_by_timestep,
+            &mut self.applied_cameras_by_timestep,
+            &mut self.archive_applied_cameras_by_timestep,
+        ] {
+            for (t, row) in rows.iter_mut().enumerate() {
+                row.retain(|id| outputs.row(t).binary_search(id).is_ok());
+            }
+        }
+    }
+
     pub fn mark_archive_applied(&mut self) {
         self.archive_applied_cameras_by_timestep
             .clone_from(&self.eligible_cameras_by_timestep);
@@ -149,9 +193,9 @@ mod tests {
             r.eligible_cameras_by_timestep
         );
         assert_eq!(r.optics_applied_cameras_by_timestep, [vec![2], vec![1]]);
-        assert!(serde_json::to_value(CaptureRequest::new(1, 8))
-            .unwrap()
-            .get("rgb_artifact_eligible_cameras_by_timestep")
-            .is_none());
+        assert_eq!(
+            serde_json::to_value(CaptureRequest::new(1, 8)).unwrap(),
+            serde_json::json!({"sequence":1, "seed":8})
+        );
     }
 }

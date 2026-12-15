@@ -192,10 +192,10 @@ pub(super) fn inside_triangle([a, b, c]: [Vec2; 3], p: Vec2) -> bool {
 }
 
 #[test]
-fn tablet_seat_stays_bear_on_rear_plates_without_breaking_through_the_front() {
-    for seed in 0..64 {
+fn teaching_seat_stays_bear_on_rear_plates_without_breaking_through_the_front() {
+    for (seed, variant) in (0..64).flat_map(|seed| (10..=12).map(move |variant| (seed, variant))) {
         let mut o = audit::fixture(ObjectKind::Chair, seed);
-        o.variant = 10;
+        o.variant = variant;
         let seat = TeachingSeat::sample(&o);
         let mut skin = Assembly::default();
         seat.back
@@ -234,13 +234,32 @@ fn tablet_seat_stays_bear_on_rear_plates_without_breaking_through_the_front() {
                             face[0].z + v * (face[1].z - face[0].z) + w * (face[2].z - face[0].z);
                         assert!(
                             p.z >= front_z - 1e-5,
-                            "stay pierces chair {seed} at {p:?} / {front_z}"
+                            "stay pierces chair {variant}/{seed} at {p:?} / {front_z}"
                         );
                         samples += 1;
                     }
                 }
             }
         }
-        assert!(samples > 32, "missed rear mounting plates on chair {seed}");
+        assert!(
+            samples > 32,
+            "missed rear mounting plates on chair {variant}/{seed}"
+        );
+    }
+}
+
+#[test]
+fn rehearsal_chairs_fit_the_rear_stays_inside_the_reserved_depth() {
+    for seed in 0..96 {
+        for (w, d) in [(0.475, 0.465), (0.61, 0.60)] {
+            let mut o = audit::fixture(ObjectKind::Chair, seed);
+            o.variant = super::super::ENSEMBLE_CHAIR;
+            o.size = Vec3::new(w, 0.86, d);
+            let seat = TeachingSeat::sample(&o);
+            assert!(!seat.floor_mounted && !seat.folded && seat.tablet.is_none());
+            let mut a = Assembly::default();
+            seat.build(&mut a);
+            audit::check(&o, &a).unwrap();
+        }
     }
 }

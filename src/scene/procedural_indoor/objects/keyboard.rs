@@ -4,6 +4,10 @@ use super::*;
 use crate::scene::procedural_indoor::materials::keycaps;
 mod cap;
 mod layout;
+mod legacy;
+mod mold;
+mod profile;
+pub(super) use profile::Profile;
 #[cfg(test)]
 mod tests;
 
@@ -50,23 +54,13 @@ struct Caps {
     height: f32,
 }
 
-impl Caps {
-    fn draw(&self, g: &mut Geometry, field: &Field, key: layout::Key) {
-        if field.half.is_some_and(|right| right != key.right) {
-            return;
-        }
-        let center = field.first + field.pitch * (key.at + key.size * 0.5);
-        let size = field.pitch * key.size - self.gap;
-        cap::build(g, self, field, key.legend, center, size);
-    }
-}
-
 pub(super) fn laptop(
     a: &mut Assembly,
     o: &IndoorObject,
     p: &computers::LaptopProgram,
     hinge_z: f32,
     depth: f32,
+    version: u32,
 ) {
     let mut r = stream(o.seed, 0x4b455943415053);
     let width = o.size.x * p.keyboard_fraction;
@@ -98,12 +92,13 @@ pub(super) fn laptop(
     };
     let g = a.part(Surface::Plastic, keycaps::label(o));
     let stagger = r.random_range(-0.09..0.09);
+    let mut mold = mold::Bank::new(o, &caps, function, version);
     layout::visit(p.keyboard_columns as usize, function, stagger, |key| {
-        caps.draw(g, &field, key)
+        mold.draw(g, &caps, &field, key)
     });
 }
 
-pub(super) fn desktop(a: &mut Assembly, o: &IndoorObject, p: &desktop::InputProgram) {
+pub(super) fn desktop(a: &mut Assembly, o: &IndoorObject, p: &desktop::InputProgram, version: u32) {
     let mut r = stream(o.seed, 0x4b455943415053);
     let s = o.size;
     let l = o.kind.class_name();
@@ -159,6 +154,7 @@ pub(super) fn desktop(a: &mut Assembly, o: &IndoorObject, p: &desktop::InputProg
     let stock = super::super::materials::input_housing::Housing::for_object(o);
     let case = stock.case_label(o);
     let mut left = -s.x * 0.5;
+    let mut mold = mold::Bank::new(o, &caps, function, version);
     for (i, &span) in spans.iter().enumerate() {
         let width = available * span / total;
         let tf = Transform::from_xyz(left + width * 0.5, 0., z)
@@ -195,11 +191,13 @@ pub(super) fn desktop(a: &mut Assembly, o: &IndoorObject, p: &desktop::InputProg
             slope,
         };
         let g = a.part(Surface::Plastic, keycaps::label(o));
+        mold.start_field();
         layout::visit(p.keyboard_columns, function, p.row_stagger, |key| {
             if key.legend == b' ' && split {
                 for (offset, width, right) in [(0., 3.0, false), (3.0, 3.25, true)] {
-                    caps.draw(
+                    mold.draw(
                         g,
+                        &caps,
                         &field,
                         layout::Key {
                             at: key.at + Vec2::X * offset,
@@ -210,7 +208,7 @@ pub(super) fn desktop(a: &mut Assembly, o: &IndoorObject, p: &desktop::InputProg
                     );
                 }
             } else {
-                caps.draw(g, &field, key);
+                mold.draw(g, &caps, &field, key);
             }
         });
         left += width + gap;

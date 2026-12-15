@@ -4,7 +4,9 @@
 use super::*;
 use crate::scene::procedural_indoor::{layout::stream, materials::Surface, objects::Assembly};
 use rand::Rng;
+mod balusters;
 mod mounting;
+pub use balusters::{BalusterProfile, Balusters};
 pub use mounting::{PanelMount, Retainer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +38,9 @@ pub struct GuardSection {
     /// Missing in archived guards built with butt-ended spacers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_mount: Option<PanelMount>,
+    /// Installed open stock. Earlier manifests contain square-ended bars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balusters: Option<Balusters>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,6 +51,25 @@ pub struct GuardProgram {
 
 impl GuardSection {
     pub fn sample(seed: u64) -> Self {
+        Self::for_version(
+            seed,
+            crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+        )
+    }
+
+    pub(super) fn for_version(seed: u64, version: u32) -> Self {
+        let mut section = Self::stock(seed);
+        section.fit_balusters(version);
+        section
+    }
+
+    pub(in crate::scene::procedural_indoor) fn fit_balusters(&mut self, version: u32) {
+        if version >= 449 {
+            self.balusters = Balusters::sample(self);
+        }
+    }
+
+    fn stock(seed: u64) -> Self {
         let mut r = stream(seed, 0x4755415244534543);
         let mut section = Self {
             seed,
@@ -66,6 +90,7 @@ impl GuardSection {
             panel_thickness: r.random_range(0.008..0.022),
             bottom_gap: r.random_range(0.035..0.085),
             panel_mount: None,
+            balusters: None,
         };
         section.panel_mount = PanelMount::sample(&section);
         section
@@ -100,6 +125,9 @@ impl GuardSection {
         if let Some(mount) = &self.panel_mount {
             mount.validate(self)?;
         }
+        if let Some(balusters) = self.balusters {
+            balusters.validate(self)?;
+        }
         Ok(())
     }
     pub fn padding(&self) -> f32 {
@@ -119,10 +147,20 @@ impl GuardSection {
 }
 impl GuardProgram {
     pub fn sample(seed: u64) -> Self {
-        let mut r = stream(seed, 0x4755415244484549);
+        Self::with_section(GuardSection::sample(seed))
+    }
+
+    // The plan reserves space before the seating tiers exist. Only an
+    // installed drop needs the extra stock draw and manifest record.
+    pub(super) fn planned(seed: u64) -> Self {
+        Self::with_section(GuardSection::stock(seed))
+    }
+
+    fn with_section(section: GuardSection) -> Self {
+        let mut r = stream(section.seed, 0x4755415244484549);
         Self {
             height: r.random_range(1.03..1.22),
-            section: GuardSection::sample(seed),
+            section,
         }
     }
     pub fn validate(&self) -> Result<(), String> {
@@ -248,13 +286,20 @@ pub(super) fn build(
             0.,
         );
     };
-    if let Some(mount) = &s.panel_mount {
+    let mut open = s
+        .balusters
+        .map(|stock| balusters::Run::new(a, s, stock, &run));
+    if s.panel_mount.is_some() || open.is_some() {
         let mut start = station(0, &mut bays);
         post(a, start);
         for i in 1..=count {
             let end = station(i, &mut bays);
             post(a, end);
-            mount.bay(a, s, start, end, stair_rise, height);
+            if let Some(mount) = &s.panel_mount {
+                mount.bay(a, s, start, end, stair_rise, height);
+            } else if let Some(bars) = &mut open {
+                bars.bay(a, start, end);
+            }
             start = end;
         }
         return;

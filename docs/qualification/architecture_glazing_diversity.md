@@ -5,6 +5,107 @@ in each scene manifest. Separate random streams control wall sections, opening
 returns, trim and heating fixtures. A room shares its exterior wall thickness and
 skirting installation; individual openings retain their own frame and finish.
 
+## Exterior and ceiling layout
+
+A conventional room can have square corners, a matched pair of splays, one
+splayed corner, or two splays with different depths and angles. A front recess
+can shift toward either end while keeping buildable wall returns and the
+executive seating clearance. Corridors, stair halls, sports halls and courtyards
+use their own footprint programs.
+
+Glazed walls can span the available elevation or group their bays between solid
+end piers. Galleries and teaching rooms more often keep uninterrupted wall for
+display or instruction. Cafés and showrooms more often use the full frontage.
+The building sets a shared tendency. Each wall samples its arrangement and fits
+the bay count and pane subdivisions to the remaining width. Locker rooms keep
+their privacy sill.
+
+Ceiling service runs can follow a side wall, cross a zone or pass through its
+center. Raised fields can shift within a bay, change aspect, and have a broader
+fascia along one side or two facing sides. The four returns meet edge to edge.
+The resulting slabs share their elevations with the clearance and visibility
+queries, including headroom over raised floors and stairs.
+
+### Generator 407 entrance and exterior glazing
+
+One defect affected both corridor and exterior walls. A window could extend
+across the end of an interior divider, leaving the divider visible against the
+middle of the glass. Each window now fits the widest contiguous bay in its
+original opening. The reserved solid pier accounts for the angle and thickness
+of the divider, the frame, and the projecting sill. The fitted opening drives
+the wall mesh, glazing, annotations and daylight estimate. Manifests through
+generator 406 retain their recorded window construction.
+
+The room program also influences the entrance wall. Sidelights are specified
+in metres from the jamb and can occur singly or in pairs. Office and reception
+programs can have long glazed fronts, service rooms more often keep solid
+walls, and locker rooms keep their high privacy sill. The architecture report
+records the installed condition in `entry_glazing`.
+
+For the matched comparison, seeds 0–47 were generated at density 0.65 in
+Reception, OpenOffice, Conference, Kitchen, LockerRoom, Classroom, Hallway,
+PublicSuite and Mixed. The independent check projects each actual divider
+endpoint and its thickness onto the wall and measures any overlap with a
+window opening. A separate two-camera regression at Reception seed 23 checks
+the wall and the adjacent glass in lossless position, depth and semantic
+images on both a corridor wall and an oblique exterior wall.
+The native test `reception_junctions_render_as_solid_wall_beside_their_fitted_glazing`
+also compares camera-space depth with the exported 3D positions. It accepts
+`ZEROVERSE_JUNCTION_GALLERY` as an optional path for saving both RGB views.
+
+| Matched rooms | Generator 406 | Generator 407 |
+| --- | ---: | ---: |
+| Corridor junctions crossed by a window | 75 / 137 | 0 / 137 |
+| Exterior junctions crossed by a window | 203 / 250 | 0 / 250 |
+| Rooms affected by either issue | 124 / 432 | 0 / 432 |
+| Seeds with the same entrance glazing recipe across all nine profiles | 48 / 48 | 0 / 48 |
+
+Among 48 rooms of each type, 7 reception rooms, 24 kitchens and 28 locker
+rooms had solid corridor fronts. Six reception rooms and five open offices
+had windows covering over 45% of that wall. Every glazed locker room kept a
+high sill. Installed sidelights in the matched cohort ranged from 0.37 to
+1.07 m wide, with a median of 0.61 m.
+
+Across the matched rooms, exterior window count stayed at 2,865 and combined
+rough opening area fell by 3.6%. Entrance glazing fell from 4,253 to 2,536 m²
+as more rooms received solid walls or door-sized windows. These are wall
+opening areas before subtracting frame and mullion area.
+
+More solid wall also made the classroom locker fitter choose perimeter sites
+almost exclusively. Larger teaching spaces now sometimes try a freestanding
+row first and reserve both the door approach and the rear aisle inside the
+teaching area. Across 64 classrooms at seeds 11400–11463, 45 installed banks
+were wall-backed and three were freestanding. The access tests also check
+walking routes to locker fronts in dedicated changing rooms.
+
+A second cohort sampled all 33 named profiles at three furnishing densities
+using seeds 64710–64721. All 182 measured junctions cleared the windows.
+Across the two cohorts, 828 layouts passed the layout and functional-program
+checks. Full mesh validation covered 69 rooms and 126 two-camera rigs were
+admitted. The frequencies describe this sampler and these seeds.
+
+An alternating before/after/after/before CPU benchmark generated the same 432
+furnished rooms in each pass with cameras and people disabled. The pooled
+time was 16.43 ms per room before and 16.36 ms after. The timer covers
+CPU manifest generation.
+
+### Generator 404 sampling check
+
+The comparison used seeds 0–63 at density 0.65 for each of Mixed, OpenOffice,
+Conference, Gallery, PublicSuite and LockerRoom. Each measurement counts the
+realized features in those 384 rooms.
+
+| Measurement | Generator 403 | Generator 404 |
+| --- | ---: | ---: |
+| Glazed walls with end margins differing by more than 5 cm | 0 / 1,190 | 532 / 1,186 |
+| Ceiling features offset by over 2.5% in normalized zone coordinates¹ | 0 / 205 | 110 / 182 |
+| Conventional footprints with a single splayed front corner | 0 / 380 | 51 / 380 |
+| Front recesses displaced by over 10% of the front span | 0 / 167 | 60 / 167 |
+
+¹ Divide the displacement on each axis by the zone span on that axis, then take
+the length of the resulting 2D vector. Of the 532 asymmetric glazed walls, the
+wider pier was on the left for 262 and on the right for 270.
+
 ## Construction contract
 
 - `EnvelopeProgram.wall_thickness_m` samples 0.15–0.72 m with a log-uniform scale.
@@ -21,6 +122,13 @@ skirting installation; individual openings retain their own frame and finish.
   opening. Sills span the actual wall depth. Unequal panes, multiple transoms,
   different sill/header levels and independent window treatments remain active.
   `Facade::pane_rectangles()` exposes the same clear rectangles used by meshes.
+- Interior swing-door partitions can have a fixed glazed transom above the door.
+  The optional `Partition.door_overlight` records the frame elevations, setback,
+  stock dimensions, glass gauge and divider positions. The head fits under
+  the local roof, soffits and ceiling services. Single, paired and three-pane
+  installations share the partition finish. Timber grain runs down the stiles and
+  along the rails. The glass follows the room's
+  surface/through annotation setting, while the frame and glazing seals are opaque.
 - `FinishParameters.trim` controls optional base/crown height, projection,
   shoulder, tip depth, profile, substrate, finish, construction joint and corner
   clearance. Base heights span 25–420 mm and projections 6–70 mm. Sampling spans

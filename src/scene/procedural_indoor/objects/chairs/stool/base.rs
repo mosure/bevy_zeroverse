@@ -1,6 +1,14 @@
 use super::*;
 
-pub(super) fn build(a: &mut Assembly, p: &StoolProgram, radius: f32, underside: f32, version: u32) {
+pub(super) fn build(
+    a: &mut Assembly,
+    p: &StoolProgram,
+    radius: f32,
+    version: u32,
+    seed: u64,
+    bearing: Option<&CushionSurface>,
+) {
+    let underside = p.seat_height_m - p.padding_m;
     let foot_radius = radius * p.foot_spread;
     match p.base {
         0 => {
@@ -9,6 +17,18 @@ pub(super) fn build(a: &mut Assembly, p: &StoolProgram, radius: f32, underside: 
                 let dir = Vec3::new(t.cos(), 0., t.sin());
                 let foot = dir * foot_radius + Vec3::Y * 0.016;
                 let top = dir * radius * 0.60 + Vec3::Y * underside;
+                // Extend on the original axis at both ends, preserving the
+                // intersection with the circular footrest at its exact height.
+                let sole = foot;
+                let (foot, top) = if version >= FITTED {
+                    let axis = (top - foot) / (top.y - foot.y);
+                    (
+                        foot - 0.003 * axis,
+                        top + (p.socket_height(top.xz(), bearing) - underside) * axis,
+                    )
+                } else {
+                    (foot, top)
+                };
                 if version >= FIT_VERSION && p.frame == Surface::WoodEdge {
                     let d = top - foot;
                     // Solid turned stock flares below its seat socket. The foot
@@ -32,7 +52,7 @@ pub(super) fn build(a: &mut Assembly, p: &StoolProgram, radius: f32, underside: 
                 a.part(Surface::Rubber, "chair").cylinder(
                     0.020,
                     0.016,
-                    Transform::from_translation(foot.with_y(0.008)),
+                    Transform::from_translation(sole.with_y(0.008)),
                 );
             }
             // The ring meets the actual splayed legs at this height.
@@ -88,6 +108,7 @@ pub(super) fn build(a: &mut Assembly, p: &StoolProgram, radius: f32, underside: 
                 );
             }
         }
+        _ if version >= FITTED => sled::build(a, p, radius, seed, bearing),
         _ => {
             for side in [-1., 1.] {
                 let x = side * radius * 0.66;

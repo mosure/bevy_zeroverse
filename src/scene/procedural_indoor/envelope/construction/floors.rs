@@ -3,7 +3,8 @@
 use super::*;
 mod court;
 use crate::scene::procedural_indoor::envelope::steps::{StepInstallation, StepNosing};
-use crate::scene::procedural_indoor::program::court::VolleyballCourt;
+use crate::scene::procedural_indoor::materials::flooring::refit::FloorRefit;
+use crate::scene::procedural_indoor::program::court::{FreeThrowMark, VolleyballCourt};
 
 #[derive(Clone, Copy)]
 struct Band {
@@ -93,11 +94,12 @@ fn build_top(
     footprint: Option<&[[Vec2; 3]]>,
     rect: Rect,
     y: f32,
+    surface: Surface,
     finish: Option<&StepInstallation>,
     bands: &[Band],
 ) {
     let Some(finish) = finish.filter(|_| !bands.is_empty()) else {
-        floor_top(a.part(Surface::Floor, "floor"), footprint, rect, y);
+        floor_top(a.part(surface, "floor"), footprint, rect, y);
         return;
     };
     let k = finish.run_axis.index();
@@ -120,7 +122,7 @@ fn build_top(
         let start = cursor.max(b.along.x);
         if start > cursor {
             floor_top(
-                a.part(Surface::Floor, "floor"),
+                a.part(surface, "floor"),
                 footprint,
                 interval(cursor, start),
                 y,
@@ -140,7 +142,7 @@ fn build_top(
     }
     if cursor < end {
         floor_top(
-            a.part(Surface::Floor, "floor"),
+            a.part(surface, "floor"),
             footprint,
             interval(cursor, end),
             y,
@@ -148,14 +150,33 @@ fn build_top(
     }
 }
 
-pub(super) fn build(
-    a: &mut Assembly,
-    e: &EnvelopeProgram,
-    size: Vec3,
-    volleyball: Option<VolleyballCourt>,
-) {
+pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifest) {
+    let size = scene.room_size;
     let mut xs = vec![-size.x * 0.5, size.x * 0.5];
     let mut zs = vec![-size.z * 0.5, size.z * 0.5];
+    let refit = scene.program.as_ref().and_then(|program| {
+        let refit = program.floor_refit?;
+        let zone = program.zones.get(refit.zone)?;
+        Some((refit, Rect::from_corners(zone.min, zone.max)))
+    });
+    if let Some((_, rect)) = refit {
+        xs.extend([rect.min.x, rect.max.x]);
+        zs.extend([rect.min.y, rect.max.y]);
+    }
+    let work_zones: Vec<_> = scene
+        .program
+        .iter()
+        .flat_map(|p| {
+            p.workshop_floor_zones
+                .iter()
+                .filter_map(|&i| p.zones.get(i))
+        })
+        .map(|z| Rect::from_corners(z.min, z.max))
+        .collect();
+    for r in &work_zones {
+        xs.extend([r.min.x, r.max.x]);
+        zs.extend([r.min.y, r.max.y]);
+    }
     for f in &e.floor_patches {
         xs.extend([f.min.x, f.max.x]);
         zs.extend([f.min.y, f.max.y]);
@@ -165,8 +186,54 @@ pub(super) fn build(
         v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     }
     let triangles = polygon::triangles(&e.footprint);
-    if let Some(court) = volleyball {
-        court::top(a, court, size);
+    if let Some((court, program)) = scene
+        .program
+        .as_ref()
+        .and_then(|p| p.volleyball.map(|c| (c, p)))
+    {
+        let marks = program.free_throw_marks.as_slice();
+        if let Some(gym_use) = program.gym_use {
+            court::hall::top(a, court, size, gym_use, scene.seed, marks);
+        } else {
+            court::top(
+                a,
+                court,
+                size,
+                (scene.generator_version >= FreeThrowMark::FIRST_GENERATOR).then_some(marks),
+            );
+        }
+    } else if let Some(field) = e
+        .courtyard
+        .as_ref()
+        .and_then(|roof| super::super::courtyard::ground::GardenField::sample(scene, roof))
+    {
+        let label = field.cover.label("floor");
+        field.tiles(scene, |corners, is_field| {
+            let (surface, label) = if is_field {
+                (field.cover.surface(), label.as_str())
+            } else {
+                (Surface::Floor, "floor")
+            };
+            let g = a.part(surface, label);
+            let p = corners.map(|v| Vec3::new(v.x, 0., v.y));
+            if field.outline_kind() == super::super::courtyard::ground::OutlineKind::Formal {
+                // Retain the exact historical tessellation and metric UV math for rectangular fields.
+                horizontal_quad(
+                    g,
+                    Rect {
+                        min: corners[3],
+                        max: corners[1],
+                    },
+                    0.,
+                );
+            } else if p[0] == p[1] {
+                triangle(g, [p[1], p[2], p[3]], Vec3::Y);
+            } else if p[2] == p[3] {
+                triangle(g, [p[0], p[1], p[2]], Vec3::Y);
+            } else {
+                g.vertex_quad(p, [Vec3::Y; 4], corners.map(|v| [v.x, -v.y]));
+            }
+        });
     } else {
         let bands = tread_bands(e);
         for x in xs.windows(2) {
@@ -181,11 +248,25 @@ pub(super) fn build(
                 } else {
                     Some(triangles.as_slice())
                 };
+                if let Some((stock, _)) = refit.filter(|(_, r)| r.contains(rect.center())) {
+                    floor_top(
+                        a.part(stock.surface, FloorRefit::LABEL),
+                        clip,
+                        rect,
+                        patch.map_or(0., |p| p.height),
+                    );
+                    continue;
+                }
                 build_top(
                     a,
                     clip,
                     rect,
                     patch.map_or(0., |p| p.height),
+                    if work_zones.iter().any(|r| r.contains(rect.center())) {
+                        Surface::Concrete
+                    } else {
+                        Surface::Floor
+                    },
                     finish,
                     &bands,
                 );
@@ -235,9 +316,16 @@ pub(super) fn build(
                 let high = left.max(right);
                 let low = left.min(right);
                 let finish = e.step_installation.as_ref();
-                let stock = finish.map_or(Surface::Floor, |s| s.riser_surface);
-                let nosing = finish
-                    .filter(|s| s.run_axis.index() == axis && s.is_walk_edge(edge, p[1 - axis]))
+                let walking = finish
+                    .filter(|s| s.run_axis.index() == axis && s.is_walk_edge(edge, p[1 - axis]));
+                let stock = finish.map_or(Surface::Floor, |s| {
+                    if walking.is_some() {
+                        s.riser_surface
+                    } else {
+                        s.retaining_surface.unwrap_or(s.riser_surface)
+                    }
+                });
+                let nosing = walking
                     .and_then(|s| Some((s.nosing.surface()?, s.face_return_m.min(high - low))));
                 let draw = |a: &mut Assembly, stock: Surface, top: f32, bottom: f32| {
                     // Keep the original face/diagonal for unfitted archived floors.
@@ -269,10 +357,50 @@ pub(super) fn build(
             }
         }
     }
-    exterior_apron(
-        a.part(Surface::Concrete, "floor#exterior"),
-        &e.footprint,
-        size.xz() * 0.5 + Vec2::splat(0.25),
+    let half = size.xz() * 0.5;
+    if scene.generator_version
+        >= crate::scene::procedural_indoor::materials::exterior::ground::VERSION
+    {
+        use crate::scene::procedural_indoor::materials::exterior::ground::Cover;
+        let label = format!("{}#exterior", Cover::Slab.label("floor"));
+        let g = a.part(Surface::Concrete, &label);
+        let margin = 0.5; // Landscape grade begins half a metre beyond the building.
+        exterior_apron(g, &e.footprint, half + margin);
+        adjoining_apron(g, scene, margin);
+    } else {
+        let outer = half + 0.25;
+        exterior_apron(
+            a.part(Surface::Concrete, "floor#exterior"),
+            &e.footprint,
+            outer,
+        );
+    }
+}
+
+// The stepped side returns already have landscape grade in their recesses.
+// Bridge only the exposed foundation margins, keeping the occupied floor clear.
+fn adjoining_apron(g: &mut Geometry, scene: &IndoorManifest, margin: f32) {
+    let h = scene.room_size.xz() * 0.5;
+    let bay = scene.adjoining_space();
+    let far = h.y + bay.max_depth();
+    let (left, right) = bay.step_limits();
+    for (wall, outer) in [(-h.x, -h.x - margin), (h.x, h.x + margin)] {
+        horizontal_quad(
+            g,
+            Rect::from_corners(
+                Vec2::new(wall, h.y + margin),
+                Vec2::new(outer, h.y + bay.depth_over(wall, wall)),
+            ),
+            -0.10,
+        );
+    }
+    horizontal_quad(
+        g,
+        Rect::from_corners(
+            Vec2::new(left.unwrap_or(-h.x - margin), far),
+            Vec2::new(right.unwrap_or(h.x + margin), far + margin),
+        ),
+        -0.10,
     );
 }
 

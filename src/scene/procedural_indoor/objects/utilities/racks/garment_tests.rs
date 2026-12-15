@@ -29,7 +29,7 @@ fn belongings_fit_the_admitted_volume_and_reuse_independent_fabric_finishes() {
             *kinds.entry(format!("{:?}", item.kind)).or_insert(0) += 1;
             slots.insert(item.finish_slot);
             let mut a = Assembly::default();
-            item.build(&mut a);
+            item.build_dressed(&mut a, None, item.tailoring(o.seed, PERSONAL_ITEMS_VERSION));
             let info =
                 audit::check(&o, &a).unwrap_or_else(|e| panic!("{seed} {:?}: {e}", item.kind));
             assert!(
@@ -157,7 +157,7 @@ fn outerwear_is_sewn_closed_and_rests_on_both_hanger_shoulders() {
             .filter(|g| g.kind != GarmentKind::Scarf)
         {
             let mut a = Assembly::default();
-            g.build(&mut a);
+            g.build_dressed(&mut a, None, g.tailoring(o.seed, PERSONAL_ITEMS_VERSION));
             let cloth = a
                 .parts
                 .iter()
@@ -229,4 +229,84 @@ fn entry_storage_uses_the_room_side_and_preserves_the_door_approach() {
         }
     }
     assert!(installed >= 6, "{installed} entry installations");
+}
+
+#[test]
+fn hats_are_hollow_rest_on_the_free_post_and_clear_the_hooks() {
+    let mut seen = BTreeMap::new();
+    let mut bare = 0;
+    for seed in 0..512 {
+        let o = fixture(seed);
+        let p = parameters(&o);
+        assert!(headwear::Hat::sample(&o, &p, PERSONAL_ITEMS_VERSION - 1).is_none());
+        let Some(hat) = headwear::Hat::sample(&o, &p, PERSONAL_ITEMS_VERSION) else {
+            bare += usize::from(!p.rail);
+            continue;
+        };
+        assert!(!p.rail);
+        *seen.entry(format!("{:?}", hat.style)).or_insert(0) += 1;
+        let mut a = Assembly::default();
+        hat.build(&mut a, &p);
+        let info = audit::check(&o, &a).unwrap_or_else(|e| panic!("{seed} {hat:?} {e}"));
+        assert!(info.triangles <= 720 && info.batches <= 2);
+        let (lo, hi) = a.bounds();
+        assert!(lo.y > p.height - 0.18 && hi.y < o.size.y);
+        for hook in &p.hooks {
+            assert!(lo.y > hook.path()[2].y + 1.05 * p.upright + 0.006);
+        }
+        let mut crown = Geometry::default();
+        for part in a.parts.into_values() {
+            crown.append(part);
+        }
+        let hit = |x: f32| nearest_hit(&crown, Vec3::new(x, p.height - 0.2, 0.), Vec3::Y) - 0.2;
+        // A ray from below enters the actual crown, not a disk at its brim.
+        assert!(
+            hit(0.).abs() < 0.0021 && hit(p.upright).abs() < 0.001,
+            "contact {seed} {hat:?}"
+        );
+        assert!(hit(0.034) > -0.038);
+        let rack = build_object(&o);
+        let info = audit::check(&o, &rack).unwrap();
+        assert!(info.triangles < 10000);
+    }
+    assert!(
+        bare > 50 && seen.len() == 3 && seen.values().all(|&n| n >= 7),
+        "{seen:?} bare {bare}"
+    );
+    println!("Hat supports {seen:?}, bare posts {bare}");
+}
+
+#[test]
+fn tailoring_is_scoped_to_the_collection_and_does_not_change_its_hanger() {
+    let mut cuts = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut necks = BTreeSet::new();
+    for seed in 0..384 {
+        let o = audit::fixture(ObjectKind::ApparelDisplay, seed);
+        let Some(rail) = crate::scene::procedural_indoor::objects::public::apparel_rail(
+            &o,
+            PERSONAL_ITEMS_VERSION,
+        ) else {
+            continue;
+        };
+        for line in rail.collections {
+            let item = line.cut;
+            assert!(item.tailoring(seed, PERSONAL_ITEMS_VERSION - 1).is_none());
+            let cut = item.tailoring(seed, PERSONAL_ITEMS_VERSION).unwrap();
+            necks.insert(format!("{:?}", cut.neck));
+            let mut a = Assembly::default();
+            item.build_dressed(&mut a, line.sleeve_finish_slot, Some(cut));
+            let (lo, hi) = a.bounds();
+            assert!(lo.x >= -item.half_depth_m - 0.009 && hi.x <= item.half_depth_m + 0.009);
+            let wide = item.width_m.max(item.shoulder_width_m * 1.26);
+            assert!(hi.z.max(-lo.z) <= wide * 0.5 + 1e-6);
+            cuts.entry(format!("{:?}", item.kind))
+                .or_default()
+                .insert((cut.hem * 100.).round() as i32);
+        }
+    }
+    println!(
+        "Rail hem widths in percentage points {:?}",
+        cuts.iter().map(|(k, s)| (k, s.len())).collect::<Vec<_>>()
+    );
+    assert!(necks.len() == 3 && cuts.len() == 4 && cuts.values().all(|s| s.len() >= 6));
 }

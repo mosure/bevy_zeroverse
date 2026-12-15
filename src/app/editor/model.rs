@@ -1,6 +1,6 @@
 //! UI state and validation are independent of widgets, rendering and the browser.
 use super::super::BevyZeroverseConfig;
-use crate::scene::procedural_indoor::{appearance::AppearanceSettings, cameras::CameraSettings};
+use crate::scene::procedural_indoor::cameras::CameraSettings;
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -113,13 +113,12 @@ pub fn validate(draft: &Value) -> Result<BevyZeroverseConfig, String> {
     let config: BevyZeroverseConfig =
         serde_json::from_value(draft.clone()).map_err(|e| e.to_string())?;
     CameraSettings::parse(config.indoor_camera.as_deref().unwrap_or("{}"))?;
-    AppearanceSettings::parse(config.indoor_appearance.as_deref().unwrap_or("{}"))?;
+    config.effective_indoor_appearance()?;
+    config.effective_indoor_motion()?;
+    config.effective_human_motion()?;
     crate::scene::procedural_indoor::items::distribution::ClutterSettings::parse(
         config.indoor_clutter.as_deref().unwrap_or("{}"),
     )?;
-    if let Some(m) = &config.human_motion {
-        crate::human_motion::HumanMotionConfig::parse(m)?;
-    }
     if !config.width.is_finite()
         || !config.height.is_finite()
         || !(16.0..=8192.0).contains(&config.width)

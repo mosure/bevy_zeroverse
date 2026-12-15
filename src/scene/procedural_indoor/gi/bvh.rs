@@ -201,6 +201,16 @@ pub(super) fn build_transport(
     sah::build_shadow(triangles, primitives)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn build_shadow_indices(triangles: &[Triangle]) -> (Vec<u32>, Vec<Node>) {
+    sah::build_mapped(
+        triangles,
+        primitives(triangles),
+        parallel_builds(),
+        |i, _| i as u32,
+    )
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) fn build_transport_scalar_reference(
     triangles: &[Triangle],

@@ -2,14 +2,13 @@
 //! leaflets attach to the exact emitted stem; no alpha cards or external assets.
 use super::*;
 
-pub(super) fn build(
-    a: &mut Assembly,
-    o: &IndoorObject,
-    g: &Growth,
-    base: Vec3,
-    spread: f32,
-    soil_radius: f32,
-) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, g: &Growth, space: Canopy, version: u32) {
+    let Canopy {
+        base,
+        spread,
+        roots: soil_radius,
+        ..
+    } = space;
     let mut r = stream(o.seed, 6442);
     let height = o.size.y - base.y;
     match o.variant % SPECIES {
@@ -51,6 +50,17 @@ pub(super) fn build(
             }
         }
         _ => {
+            // Opposite to subopposite ranks. Reserve a separate terminal
+            // node so the last pair never grows from the terminal leaflet.
+            let mut rank = stream(o.seed, u64::from_le_bytes(*b"WaxRanks"));
+            let current = version >= CANOPY_VERSION;
+            let spacing = rank.random_range(0.04..0.57);
+            let sweep = rank.random_range(0.22..0.53);
+            let fullness = if current {
+                rank.random_range(1.03..1.17)
+            } else {
+                1.
+            };
             for j in 0..g.count(9) {
                 let dir = radial(g.angle(j));
                 let start = base + dir * soil_radius * 0.30;
@@ -66,25 +76,38 @@ pub(super) fn build(
                 let leader = [start, start.lerp(tip, 0.42) - dir * spread * 0.06, tip];
                 stem(a, &leader, o.size.y * 0.005);
                 let pairs = r.random_range(5..=8);
+                let first = rank.random_range(0.17..0.36);
+                let leading = if rank.random_bool(0.5) { 1. } else { -1. };
                 for k in 0..pairs {
-                    let t = 0.22 + g.node(k, pairs - 1) * 0.78;
-                    let p = along(&leader, t);
                     for side in [-1., 1.] {
-                        let d = (Vec3::Y.cross(dir) * side + dir * 0.35).normalize();
+                        let (t, rake) = if current {
+                            let u = g.node(k, pairs);
+                            let step = g.node(k + 1, pairs) - u;
+                            let offset = if side == leading { spacing } else { 0. };
+                            let at = u + step * (offset + rank.random_range(0.0..0.13));
+                            (
+                                first + (1. - first) * at,
+                                sweep + rank.random_range(-0.12..0.12),
+                            )
+                        } else {
+                            (0.22 + g.node(k, pairs - 1) * 0.78, 0.35)
+                        };
+                        let p = along(&leader, t);
+                        let d = (Vec3::Y.cross(dir) * side + dir * rake).normalize();
                         let root = p + d * spread * 0.035;
-                        stem(a, &[p, root], o.size.y * 0.0013);
+                        petiole(a, p, root, o.size.y * 0.0013, version);
                         blade(
                             a,
                             root,
                             incline(
                                 d,
-                                spread * (0.43 - t * 0.14),
+                                spread * (0.43 - t * 0.14) * fullness,
                                 -0.30 + t * 0.65 + r.random_range(-0.18..0.18),
                                 root.y,
                                 base.y,
                                 o.size.y,
                             ),
-                            spread * r.random_range(0.10..0.13),
+                            spread * r.random_range(0.10..0.13) * fullness,
                             0,
                             r.random(),
                             g,

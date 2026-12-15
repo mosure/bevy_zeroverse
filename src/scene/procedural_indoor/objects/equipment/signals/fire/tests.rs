@@ -1,5 +1,51 @@
 use super::*;
 
+#[test]
+fn manual_stations_have_distinct_case_stock_and_actuators_on_the_measured_faces() {
+    use crate::scene::procedural_indoor::{
+        envelope::ray_triangle,
+        objects::{audit, build_object},
+    };
+    let mut styles = [0; 4];
+    for seed in 0..128 {
+        let o = audit::fixture(ObjectKind::FirePullStation, seed);
+        let p = program(&o);
+        let s = o.size;
+        styles[p.style as usize] += 1;
+        let a = build_object(&o);
+        let (lo, hi) = a.bounds();
+        assert!(((hi - lo).xy() - s.xy()).abs().max_element() < 1e-5);
+        let (surface, expected_z) = if p.style < 2 {
+            assert!((1.22..1.52).contains(&(s.y / s.x)));
+            (Surface::Plastic, s.z * 0.45)
+        } else {
+            assert!((0.94..1.09).contains(&(s.y / s.x)));
+            (Surface::Paper, s.z * 0.26 + 0.00175)
+        };
+        let probe = Vec3::new(s.x * 0.17, p.actuator_y(s.y), s.z);
+        let nearest = a
+            .parts
+            .iter()
+            .filter(|((m, _), _)| *m == surface)
+            .flat_map(|(_, g)| {
+                g.indices.as_chunks::<3>().0.iter().filter_map(|tri| {
+                    ray_triangle(
+                        probe,
+                        Vec3::NEG_Z,
+                        tri.map(|i| Vec3::from_array(g.positions[i as usize])),
+                    )
+                })
+            })
+            .min_by(f32::total_cmp)
+            .unwrap();
+        assert!((probe.z - nearest - expected_z).abs() < 1e-5, "seed {seed}");
+        let mut archived = o;
+        archived.variant &= !FITTED_STATION;
+        assert!(program(&archived).body_fraction.cmplt(Vec3::ONE).all());
+    }
+    assert!(styles.into_iter().all(|n| n > 12));
+}
+
 // Intersect coplanar front/back triangles, including triangles within one batched
 // material mesh. Shared edges are legitimate; overlapping positive area is not.
 fn intersection_area(mut subject: Vec<Vec2>, mut clip: [Vec2; 3]) -> f32 {
@@ -176,5 +222,80 @@ fn paired_detector_products_replay_independently_of_instance_id_and_yaw() {
             audit::descriptor(&a, &build_object(&a)),
             audit::descriptor(&b, &build_object(&b))
         );
+    }
+}
+
+#[test]
+fn grille_slots_have_open_mouths_dark_backs_and_solid_webs() {
+    use crate::scene::procedural_indoor::objects::{audit, build_object};
+    let mut counts = std::collections::BTreeSet::new();
+    for seed in 0..96 {
+        let mut o = audit::fixture(ObjectKind::FireAlarm, seed);
+        o.variant = (seed % 2) as u32;
+        let p = program(&o);
+        let s = o.size * p.body_fraction;
+        let front = -0.5 * o.size.z + 0.8 * s.z;
+        let a = build_object(&o);
+        let shell = &a.parts[&(Surface::Plastic, format!("fire_alarm#finish{}", p.finish))];
+        let lining = &a.parts[&(Surface::Ink, "fire_alarm".to_string())];
+        // Recover the actual dark rectangles. Lettering can share the ink batch.
+        let mut probes = Vec::new();
+        for ids in lining.indices.as_chunks::<3>().0 {
+            let tri = ids.map(|i| Vec3::from(lining.positions[i as usize]));
+            if tri.iter().all(|p| p.z < front - 0.001) {
+                let target = (tri[0] + tri[1] + tri[2]) / 3.;
+                let origin = target.xy().extend(o.size.z);
+                let d = first_hit(lining, origin, Vec3::NEG_Z).unwrap();
+                assert!((origin.z - d - target.z).abs() < 1e-5);
+                assert!(first_hit(shell, origin, Vec3::NEG_Z).is_none_or(|t| t > d));
+                probes.push(target);
+            }
+        }
+        assert!(probes.len() == 2 * p.slots || probes.len() == 4 * p.slots);
+        counts.insert((o.variant, probes.len()));
+        // The first two cutouts in a bank must be separated by actual casing.
+        let between = probes[..4].iter().copied().sum::<Vec3>() * 0.25;
+        let origin = between.xy().extend(o.size.z);
+        let web = first_hit(shell, origin, Vec3::NEG_Z).unwrap();
+        assert!((origin.z - web - front).abs() < 1e-5, "{seed}");
+    }
+    assert!(counts.len() >= 16);
+}
+
+#[test]
+fn guard_returns_embed_in_the_measured_case_on_both_sides() {
+    use crate::scene::procedural_indoor::objects::{audit, build_object};
+    for seed in 0..96 {
+        let mut o = audit::fixture(ObjectKind::FirePullStation, seed);
+        o.variant = FITTED_STATION | 3;
+        o.size = [
+            o.size,
+            Vec3::new(0.078, 0.083, 0.067),
+            Vec3::new(0.116, 0.11, 0.032),
+        ][seed as usize % 3];
+        let a = build_object(&o);
+        let shell = &a.parts[&(
+            Surface::Plastic,
+            format!("fire_pull_station#finish{}", program(&o).finish),
+        )];
+        let metal = a
+            .parts
+            .iter()
+            .find(|((m, _), _)| *m == Surface::Metal)
+            .unwrap()
+            .1;
+        let front = o.size.z * 0.26;
+        let mut ends = [0; 2];
+        for &v in &metal.positions {
+            let p = Vec3::from(v);
+            if p.z < front {
+                ends[usize::from(p.x > 0.)] += 1;
+                let hit = first_hit(shell, p, Vec3::Z).unwrap();
+                assert!((p.z + hit - front).abs() < 1e-5, "unseated return {seed}");
+            }
+        }
+        assert!(ends.iter().all(|&n| n >= 8), "missing guard return {seed}");
+        let (lo, hi) = a.bounds();
+        assert!(lo.z >= -o.size.z * 0.5 - 1e-6 && hi.z <= o.size.z * 0.5 + 1e-6);
     }
 }

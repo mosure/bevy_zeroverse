@@ -120,7 +120,7 @@ impl LensSampling {
 }
 
 /// Bounded inverse-CDF shape in unit coordinates before angular scaling.
-fn unit_quantile(q: f32, bias: f32, spread: f32) -> f32 {
+pub(crate) fn unit_quantile(q: f32, bias: f32, spread: f32) -> f32 {
     assert!((0.0..=1.0).contains(&q), "lens quantile must be in [0,1]");
     let center = 0.5 + 0.49 * bias as f64;
     if spread == 0. {

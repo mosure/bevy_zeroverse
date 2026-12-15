@@ -49,13 +49,18 @@ fn validate_reported_ceiling_seed(seed: u64) {
     }
 }
 
+// This archived mix has a suspended module with clear floor below it.
+pub(super) fn installed_module_fixture() -> (IndoorManifest, CeilingModule) {
+    let scene = IndoorManifest::initial_mixed_fixture(2, 0.65, 0, 0.).unwrap();
+    let module = scene.ceiling_installation.as_ref().unwrap().modules[0].clone();
+    (scene, module)
+}
+
 #[test]
 fn late_floor_support_preserves_headroom_for_partial_and_contained_footprints() {
     use crate::scene::procedural_indoor::layout::floor::area::RugSupport;
 
-    let mut scene =
-        IndoorManifest::generate_with_humans(6, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-    let module = scene.ceiling_installation.as_ref().unwrap().modules[0].clone();
+    let (mut scene, module) = installed_module_fixture();
     let plan = CeilingInstallation {
         room_grid: None,
         framing: None,
@@ -105,10 +110,23 @@ fn ceiling_program_replays_diversifies_and_contains_every_mesh() {
     let mut systems = std::collections::BTreeSet::new();
     let mut exposed = 0;
     let mut modules = 0;
-    for seed in 0..96 {
+    // Check every mesh in the first 96 rooms and search a bounded extension
+    // for infrequent systems, such as a secondary truss beside the roof framing.
+    for seed in 0..768 {
+        if seed >= 96 && systems.len() == 14 {
+            break;
+        }
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
         let plan = scene.ceiling_installation.as_ref().unwrap();
+        if seed >= 96
+            && plan
+                .modules
+                .iter()
+                .all(|m| systems.contains(&format!("{:?}", m.system)))
+        {
+            continue;
+        }
         // Installations precede area rugs. Resampling from the finished room
         // may raise a fixture because a later rug raises the clearance floor;
         // the original fixture remains valid under the same clearance check.
@@ -122,7 +140,7 @@ fn ceiling_program_replays_diversifies_and_contains_every_mesh() {
         );
         plan.validate(&scene)
             .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
-        exposed += usize::from(plan.exposed_slab);
+        exposed += usize::from(seed < 96 && plan.exposed_slab);
         for m in &plan.modules {
             modules += 1;
             systems.insert(format!("{:?}", m.system));
@@ -150,7 +168,7 @@ fn ceiling_program_replays_diversifies_and_contains_every_mesh() {
             }
         }
     }
-    assert_eq!(systems.len(), 13, "missing ceiling systems: {systems:?}");
+    assert_eq!(systems.len(), 14, "missing ceiling systems: {systems:?}");
     assert!(exposed > 12 && exposed < 80);
     assert!(modules > 160, "sparse ceiling sampling: {modules}");
 }
@@ -199,9 +217,7 @@ fn supported_props_cannot_enter_ceiling_installations() {
 
 #[test]
 fn raised_floor_inside_a_module_footprint_counts_toward_headroom() {
-    let mut scene =
-        IndoorManifest::generate_with_humans(6, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-    let module = scene.ceiling_installation.as_ref().unwrap().modules[0].clone();
+    let (mut scene, module) = installed_module_fixture();
     let lo = module.body_bounds().0;
     let patch = super::super::super::envelope::FloorPatch {
         min: module.center.xz() - Vec2::splat(0.03),
@@ -291,6 +307,7 @@ fn ceiling_shapes_have_finite_wound_faces_and_bounded_complexity() {
         CeilingSystem::CableTray,
         CeilingSystem::Coffers,
         CeilingSystem::Ventilation,
+        CeilingSystem::UtilityPipe,
     ];
     let mut winding_failures = Vec::new();
     for seed in 0..48 {
@@ -298,7 +315,10 @@ fn ceiling_shapes_have_finite_wound_faces_and_bounded_complexity() {
         for system in systems {
             let width = if matches!(
                 system,
-                CeilingSystem::SprinklerMain | CeilingSystem::Conduit | CeilingSystem::CableTray
+                CeilingSystem::SprinklerMain
+                    | CeilingSystem::Conduit
+                    | CeilingSystem::CableTray
+                    | CeilingSystem::UtilityPipe
             ) {
                 0.28
             } else {
@@ -409,9 +429,7 @@ fn ceiling_detail_validation_and_legacy_manifest_replay() {
 #[test]
 fn interior_stair_treads_and_window_coverings_keep_clearance() {
     use crate::scene::procedural_indoor::envelope::{polygon, FloorPatch, Mezzanine};
-    let mut scene =
-        IndoorManifest::generate_with_humans(6, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-    let m = scene.ceiling_installation.as_ref().unwrap().modules[0].clone();
+    let (mut scene, m) = installed_module_fixture();
     let (lo, hi) = m.body_bounds();
     let middle = m.center.xz();
     // A flight wholly inside the module footprint, missed by corner sampling.

@@ -151,3 +151,42 @@ fn camera_reactivation_always_has_current_cascades_and_late_submission_still_sus
     app.update();
     check(&app, cameras, light, [false, false]);
 }
+
+#[test]
+fn sparse_exposure_switches_after_visibility_and_never_reactivates_during_retirement() {
+    use crate::camera::CaptureCameraIndex;
+    use bevy_zeroverse_capture::request::OutputPlan;
+    let (mut app, cameras, light) = fixture();
+    configure(&mut app);
+    for (i, camera) in cameras.iter().enumerate() {
+        app.world_mut()
+            .entity_mut(*camera)
+            .insert(CaptureCameraIndex(i));
+    }
+    app.world_mut().resource_mut::<SamplerState>().output_plan =
+        OutputPlan::compile(Some(&[vec![1], vec![0]]), 2, 2)
+            .unwrap()
+            .map(std::sync::Arc::new);
+    app.world_mut().resource_mut::<CaptureReadiness>().blocker = None;
+    app.update();
+    check(&app, cameras, light, [false, true]);
+    assert!(app
+        .world()
+        .get::<Cascades>(light)
+        .unwrap()
+        .cascades
+        .contains_key(&cameras[0]));
+    app.world_mut().resource_mut::<CaptureProgress>().pending = Some(1);
+    app.world_mut().resource_mut::<LateChange>().0 = Some(Action::Submitted(cameras[1], 1));
+    app.update();
+    check(&app, cameras, light, [false, false]);
+    app.world_mut().resource_mut::<LateChange>().0 = Some(Action::Next);
+    app.update();
+    check(&app, cameras, light, [false, false]);
+    app.world_mut().resource_mut::<SamplerState>().step = 1;
+    app.update();
+    check(&app, cameras, light, [true, false]);
+    app.world_mut().resource_mut::<SamplerState>().output_plan = None;
+    app.update();
+    check(&app, cameras, light, [true, true]);
+}

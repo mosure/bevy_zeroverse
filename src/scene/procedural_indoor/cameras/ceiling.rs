@@ -1,6 +1,7 @@
 //! Ceiling-mounted overview cameras. The mounting geometry is separate
 //! from the calibrated lens, and all rig visibility constraints remain active.
 mod coherent;
+mod occupant;
 mod orientation;
 mod overview;
 mod placement;
@@ -178,7 +179,7 @@ impl IndoorCamera {
     }
 }
 
-pub(super) use placement::clear as mount_clear;
+pub(super) use placement::{clear as mount_clear, near_bounds};
 pub(super) use planner::sample;
 
 pub(crate) use trajectory::bodies_overlap;

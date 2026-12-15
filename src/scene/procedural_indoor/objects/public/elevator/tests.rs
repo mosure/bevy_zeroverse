@@ -5,6 +5,91 @@ use crate::scene::procedural_indoor::{
     objects::{audit, build_object_at_version, part_label},
 };
 use station::{Direction, ReadoutMount};
+mod motion;
+
+#[test]
+fn passenger_entrances_and_grips_fit_compact_and_full_shaft_sections() {
+    use crate::scene::procedural_indoor::envelope::ray_triangle;
+    let mut widths = Vec::new();
+    for seed in 0..192 {
+        let mut o = audit::fixture(ObjectKind::Elevator, seed);
+        o.variant = Levels::sample(seed).core_variant() | METRIC_ENTRANCE;
+        o.size = Vec3::new(
+            [MIN_FOOTPRINT.x, 2.35, 2.90][seed as usize % 3],
+            [MIN_CORE_HEIGHT, 3.05, 4.7][seed as usize / 3 % 3],
+            1.85,
+        );
+        let car = car_size(&o);
+        let mut p = parameters(&o);
+        let left = p.portal_left * car.x;
+        let right = p.portal_right * car.x;
+        let top = p.portal_top * car.y;
+        let floor = p.threshold * car.y;
+        let width = right - left;
+        assert!((0.7999..1.3201).contains(&width));
+        assert!((2.0299..2.291).contains(&(top - floor)));
+        widths.push(width);
+        let a = build_object_at_version(&o, None, METRIC_ENTRANCE_VERSION);
+        let part = |surface, tagged_exterior| {
+            a.parts
+                .iter()
+                .find_map(|((material, label), mesh)| {
+                    (*material == surface
+                        && part_label(label) == "elevator"
+                        && label.split('#').any(|t| t == "exterior") == tagged_exterior)
+                        .then_some(mesh)
+                })
+                .unwrap()
+        };
+        let grip = part(Surface::Chrome, true);
+        let grip_top = grip
+            .positions
+            .iter()
+            .map(|v| v[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((0.864..0.966).contains(&(grip_top - floor)));
+        assert!((grip_top - p.rail_height * car.y - p.rail_radius_m).abs() < 0.001);
+        let surround = part(p.surround, false);
+        let has_jamb = |x, y| {
+            let eye = Vec3::new(x, y, o.size.z);
+            surround.indices.as_chunks::<3>().0.iter().any(|tri| {
+                ray_triangle(
+                    eye,
+                    Vec3::NEG_Z,
+                    tri.map(|i| Vec3::from_array(surround.positions[i as usize])),
+                )
+                .is_some()
+            })
+        };
+        for (x, y, present) in [
+            (left - 0.006, 1.3, true),
+            (left + 0.006, 1.3, false),
+            (right - 0.006, 1.3, false),
+            (right + 0.006, 1.3, true),
+            ((left + right) * 0.5, top - 0.006, false),
+            ((left + right) * 0.5, top + 0.006, true),
+        ] {
+            assert_eq!(has_jamb(x, y), present, "seed {seed}, point {x}, {y}");
+        }
+        p.opening = 1.;
+        for (center, size) in leaf_bounds(&p) {
+            let lo = center[0] - size[0] * 0.5;
+            let hi = center[0] + size[0] * 0.5;
+            assert!(lo >= -0.46 && hi <= 0.46 && (hi <= p.portal_left || lo >= p.portal_right));
+        }
+        o.variant &= !METRIC_ENTRANCE;
+        let archived = parameters(&o);
+        assert!(archived.rail_wall_gap_m.is_none());
+        assert!((0.78..0.89).contains(&archived.portal_top));
+        assert!((0.33..0.45).contains(&archived.rail_height));
+        assert_eq!(
+            Levels::decode(o.variant),
+            Levels::decode(o.variant | METRIC_ENTRANCE)
+        );
+    }
+    widths.sort_unstable_by(f32::total_cmp);
+    assert!(widths[9] < 0.88 && widths[182] > 1.10);
+}
 
 #[test]
 fn cars_on_a_landing_share_service_directions_even_after_manifest_roundtrip() {

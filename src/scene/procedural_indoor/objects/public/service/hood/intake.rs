@@ -52,7 +52,7 @@ impl FilterDeck {
 
     pub fn fit(o: &IndoorObject, p: &HoodProgram) -> Self {
         let mut cut = stream(o.seed, u64::from_le_bytes(*b"HoodDeck"));
-        let (flue_center, flue_size) = p.chimney(o.size);
+        let (flue_center, flue_size) = p.chimney(o);
         // The rectangular cassette bay must fit the opaque motor, including
         // inside an elliptical glass wing or a rounded bell.
         let (center, size) = match p.construction {

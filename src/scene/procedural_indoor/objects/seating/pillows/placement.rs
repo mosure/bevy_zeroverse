@@ -47,9 +47,7 @@ impl Supports {
         });
         let into_back = Quat::from_rotation_x(FRAC_PI_2 - p.back_tilt);
         let mut back = Vec::with_capacity(p.back_modules * 2);
-        let w = (o.size.x - p.arm_width * 2.) / p.back_modules as f32;
-        for i in 0..p.back_modules {
-            let x = (i as f32 - (p.back_modules - 1) as f32 * 0.5) * w;
+        tailoring::back_bays(o, p, widths, |x, w| {
             let top = upholstery::back_top(o, p, x, p.seat_height - p.cushion);
             upholstery::back_pads(o, p, x, w, top, |size, profile, tf| {
                 back.push(Pad {
@@ -58,7 +56,7 @@ impl Supports {
                     surface: CushionSurface::new(size, profile),
                 });
             });
-        }
+        });
         Self {
             seats,
             back,

@@ -1,5 +1,8 @@
 use super::SolariPreviewStatus;
-use crate::render::semantic::SemanticLabel;
+use crate::{
+    render::semantic::SemanticLabel,
+    scene::procedural_indoor::humans::activity::runtime::Participant,
+};
 use bevy::{
     material::OpaqueRendererMethod,
     mesh::{
@@ -79,10 +82,12 @@ pub(super) fn synchronize(
             Has<MeshMorphWeights>,
             Has<MorphWeights>,
             Option<&RaytracingMesh3d>,
+            Option<&ChildOf>,
         ),
         With<SemanticLabel>,
     >,
     owned: Query<Entity, With<ManagedInstance>>,
+    participants: Query<(), With<Participant>>,
     #[cfg(feature = "human_motion")] moving_people: Query<
         (),
         With<crate::human_motion::MotionPart>,
@@ -114,9 +119,22 @@ pub(super) fn synchronize(
                 }
             }
         }
-        for (entity, mesh, material, visibility, label, skinned, morph, mesh_morph, existing) in
-            &instances
+        for (
+            entity,
+            mesh,
+            material,
+            visibility,
+            label,
+            skinned,
+            morph,
+            mesh_morph,
+            existing,
+            parent,
+        ) in &instances
         {
+            let skinned = skinned
+                || (*label == SemanticLabel::Person
+                    && parent.is_some_and(|p| participants.contains(p.parent())));
             #[cfg(feature = "human_motion")]
             let skinned = skinned || moving_people.contains(entity);
             let visible = visibility.get();

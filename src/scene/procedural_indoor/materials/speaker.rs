@@ -9,9 +9,21 @@ use crate::scene::procedural_indoor::{
 use rand::Rng;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod grille;
+const FILTERED_VERSION: u32 = 368;
 const DARK: usize = 480;
 const PALE: usize = 481;
 const YOKE: usize = 482;
+const ALT_DARK: usize = 483;
+const ALT_PALE: usize = 484;
+pub(crate) fn grille_slot(pale: bool, alternate: bool) -> usize {
+    match (alternate, pale) {
+        (false, false) => DARK,
+        (false, true) => PALE,
+        (true, false) => ALT_DARK,
+        (true, true) => ALT_PALE,
+    }
+}
 pub(crate) const DARK_LABEL: &str = "speaker#finish480#uv_local";
 pub(crate) const PALE_LABEL: &str = "speaker#finish481#uv_local";
 pub(crate) const DAMPER_LABEL: &str = DARK_LABEL;
@@ -42,11 +54,13 @@ pub(super) fn supports(s: Surface, slot: usize) -> bool {
             DARK | PALE
         ) | (Surface::Metal, YOKE)
             | (Surface::Rubber, DARK)
+            | (Surface::Fabric | Surface::Metal, ALT_DARK | ALT_PALE)
     )
 }
 
 struct Facing {
     cloth: bool,
+    alternate: bool,
     pitch: Vec2,
     width: f32,
     pigment: Vec3,
@@ -69,6 +83,7 @@ impl Facing {
         let tint = r.random_range(-0.046..0.060);
         Self {
             cloth,
+            alternate: false,
             pitch: Vec2::new(
                 pitch,
                 pitch
@@ -102,11 +117,14 @@ impl Facing {
             let q = local / self.width;
             let h = (Vec2::ONE - q * q).max(Vec2::ZERO);
             let yarn = Vec2::new(h.x.sqrt(), h.y.sqrt());
-            let sign = if cell.floor().as_ivec2().element_sum() & 1 == 0 {
-                1.
+            let crossing_index = cell.floor().as_ivec2().element_sum();
+            // Two-over-two diagonal twill has a four-thread repeat.
+            let over = if self.alternate {
+                crossing_index.rem_euclid(4) < 2
             } else {
-                -1.
+                crossing_index & 1 == 0
             };
+            let sign = if over { 1. } else { -1. };
             let crossing = sign * (1. - 4. * local.x * local.x) * (1. - 4. * local.y * local.y);
             let crown = (yarn.x * (0.82 + 0.18 * crossing)).max(yarn.y * (0.82 - 0.18 * crossing));
             (
@@ -118,7 +136,12 @@ impl Facing {
             // Punched metal in staggered rows. A graded lip meets dark acoustic backing.
             let shift = (cell.y.floor() as i32 & 1) as f32 * 0.5;
             let dx = (cell.x - shift).rem_euclid(1.) - 0.5;
-            let radial = Vec2::new(dx, local.y * self.pitch.y / self.pitch.x).length();
+            let dy = local.y * self.pitch.y / self.pitch.x;
+            let radial = if self.alternate {
+                Vec2::new((dx.abs() - 0.17).max(0.), dy).length() * 1.44
+            } else {
+                Vec2::new(dx, dy).length()
+            };
             let coat = ((radial - self.width + 0.06) / 0.1).clamp(0., 1.);
             (
                 self.backing.lerp(self.pigment, coat),
@@ -131,6 +154,7 @@ impl Facing {
 
 fn material(
     seed: u64,
+    version: u32,
     s: Surface,
     slot: usize,
     images: &mut impl AssetStore<Image>,
@@ -140,7 +164,17 @@ fn material(
         u64::from_le_bytes(*b"AcousPBR") ^ ((s as u64) << 12) ^ slot as u64,
     );
     if slot != YOKE && matches!(s, Surface::Fabric | Surface::Metal) {
-        let face = Facing::sample(s == Surface::Fabric, slot == PALE, &mut r);
+        let mut face = Facing::sample(
+            s == Surface::Fabric,
+            matches!(slot, PALE | ALT_PALE),
+            &mut r,
+        );
+        face.alternate = matches!(slot, ALT_DARK | ALT_PALE);
+        if version >= FILTERED_VERSION {
+            let period = 4. * face.pitch;
+            let maps = grille::images(&face, period);
+            return sheet::material_from_maps(images, period, 0., 1., maps);
+        }
         return sheet::sheet_material::<32>(images, 4. * face.pitch, 0., 1., |uv| face.point(uv));
     }
     let (v, roughness) = match (s, slot) {
@@ -173,11 +207,28 @@ pub(super) fn install(
             .collect()
     } else {
         let mut keys = BTreeSet::new();
-        for o in scene
-            .objects
-            .iter()
-            .filter(|o| o.kind == ObjectKind::Speaker)
-        {
+        for o in scene.objects.iter().filter(|o| {
+            matches!(
+                o.kind,
+                ObjectKind::Speaker
+                    | ObjectKind::VideoBar
+                    | ObjectKind::TableMicrophoneArray
+                    | ObjectKind::CeilingMicrophoneArray
+            )
+        }) {
+            if matches!(
+                o.kind,
+                ObjectKind::TableMicrophoneArray | ObjectKind::CeilingMicrophoneArray
+            ) {
+                let p = super::super::objects::equipment::conferencing::Array::fit(o);
+                keys.insert((p.facing, p.grille_slot));
+                continue;
+            }
+            if o.kind == ObjectKind::VideoBar {
+                let p = super::super::objects::equipment::video_bar::Program::fit(o);
+                keys.insert((p.facing, grille_slot(p.light_facing, p.alternate_grille)));
+                continue;
+            }
             let p = enclosure::parameters(o);
             let slot = if p.light_facing { PALE } else { DARK };
             keys.insert((
@@ -224,7 +275,13 @@ pub(super) fn install(
     for (s, i) in keys {
         variants.insert(
             (s, i),
-            materials.add(material(scene.material_seed(), s, i, images)),
+            materials.add(material(
+                scene.material_seed(),
+                scene.generator_version,
+                s,
+                i,
+                images,
+            )),
         );
     }
 }
@@ -237,10 +294,10 @@ mod tests {
     #[test]
     fn acoustic_stock_replays_in_metric_units_and_filters_to_opaque_dielectric() {
         for s in [Surface::Fabric, Surface::Metal] {
-            for slot in [DARK, PALE] {
-                let bake = |seed| {
+            for slot in [DARK, PALE, ALT_DARK, ALT_PALE] {
+                let bake = |seed, version| {
                     let mut images = Assets::default();
-                    let m = material(seed, s, slot, &mut images);
+                    let m = material(seed, version, s, slot, &mut images);
                     assert_eq!(m.metallic, 0.);
                     let pitch_x = 0.25 / m.uv_transform.matrix2.x_axis.x;
                     assert!((0.00079..0.00351).contains(&pitch_x));
@@ -267,9 +324,25 @@ mod tests {
                     assert!(n[0].abs_diff(127) < 10 && n[1].abs_diff(127) < 10 && n[2] > 250);
                     (pitch_x, maps)
                 };
-                let a = bake(4);
-                assert_eq!(a, bake(4));
-                assert_ne!(a, bake(5));
+                let a = bake(4, FILTERED_VERSION);
+                assert_eq!(a, bake(4, FILTERED_VERSION));
+                assert_ne!(a, bake(5, FILTERED_VERSION));
+                let original = bake(4, FILTERED_VERSION - 1);
+                assert_eq!(a.0, original.0);
+                for (now, old) in a.1.iter().zip(&original.1) {
+                    let texels = now.as_chunks::<4>().0;
+                    assert_eq!(&now[..32 * 32 * 4], &old[..32 * 32 * 4]);
+                    assert!(texels[32 * 32 + 16 * 16..]
+                        .iter()
+                        .all(|p| Some(p) == texels.last()));
+                }
+                let contrast = |color: &[u8]| {
+                    let range = color.as_chunks::<4>().0[1024..1280]
+                        .iter()
+                        .map(|p| srgb8_table()[p[1] as usize]);
+                    range.clone().reduce(f32::max).unwrap() - range.reduce(f32::min).unwrap()
+                };
+                assert!(contrast(&a.1[0]) < 0.58 * contrast(&original.1[0]));
             }
         }
     }
@@ -318,25 +391,38 @@ mod tests {
         selection.finishes.clear();
         assert_eq!(install_keys(&scene, Some(&selection)), (BTreeSet::new(), 0));
 
-        // Laptop grilles use the same four opaque sheets. Register exactly
-        // the slots requested by realized geometry, including archive replay.
-        scene.objects.clear();
-        for seed in 0..96 {
-            let mut o = audit::fixture(ObjectKind::Laptop, seed);
-            o.finish_seed = Some(seed);
-            for (surface, label) in build_object(&o).parts.into_keys() {
-                if let Some(slot) = finish_slot(surface, &label).filter(|i| supports(surface, *i)) {
-                    selection.finishes.insert((surface, slot));
+        // A standalone bar or a room of laptops needs only the realized stocks.
+        for kind in [
+            ObjectKind::VideoBar,
+            ObjectKind::TableMicrophoneArray,
+            ObjectKind::CeilingMicrophoneArray,
+            ObjectKind::Laptop,
+        ] {
+            scene.objects.clear();
+            selection.finishes.clear();
+            for seed in 0..96 {
+                let mut o = audit::fixture(kind, seed);
+                o.finish_seed = Some(seed);
+                for (surface, label) in build_object(&o).parts.into_keys() {
+                    if let Some(slot) =
+                        finish_slot(surface, &label).filter(|i| supports(surface, *i))
+                    {
+                        selection.finishes.insert((surface, slot));
+                    }
                 }
+                scene.objects.push(o);
             }
-            scene.objects.push(o);
+            let count = if kind == ObjectKind::Laptop { 4 } else { 8 };
+            assert_eq!(selection.finishes.len(), count);
+            assert_eq!(
+                install_keys(&scene, None),
+                (selection.finishes.clone(), count * 3)
+            );
+            assert_eq!(
+                install_keys(&scene, Some(&selection)),
+                install_keys(&scene, None)
+            );
         }
-        assert_eq!(selection.finishes.len(), 4);
-        assert_eq!(install_keys(&scene, None), (selection.finishes.clone(), 12));
-        assert_eq!(
-            install_keys(&scene, Some(&selection)),
-            install_keys(&scene, None)
-        );
         let current_version = scene.generator_version;
         scene.generator_version = super::super::super::objects::computers::speakers::INTRODUCED - 1;
         assert_eq!(install_keys(&scene, None), (BTreeSet::new(), 0));

@@ -16,11 +16,29 @@ pub(crate) struct DiningPlace {
 }
 
 impl IndoorManifest {
-    pub(crate) fn valid_served_dish(&self, dish: &IndoorObject, seat: &IndoorObject) -> bool {
-        let Some(table) = dish.support.and_then(|id| self.objects.get(id)) else {
+    /// A chair can settle with a personal laptop if the same user can still
+    /// reach the keyboard and see the unchanged screen.
+    pub(crate) fn chair_item_in_reach(&self, item: &IndoorObject, chair: &IndoorObject) -> bool {
+        if item.kind == ObjectKind::Laptop
+            && self.generator_version
+                >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
+        {
+            return chair.kind == ObjectKind::Chair
+                && item.interaction_target == Some(chair.id)
+                && item.support.is_some()
+                && item.support == chair.interaction_target
+                && chair.position.xz().distance_squared(item.position.xz())
+                    <= MAX_DINING_REACH_M.powi(2)
+                && item.screen_faces_user(chair.position);
+        }
+        self.valid_place_setting(item, chair)
+    }
+
+    pub(crate) fn valid_place_setting(&self, item: &IndoorObject, seat: &IndoorObject) -> bool {
+        let Some(table) = item.support.and_then(|id| self.objects.get(id)) else {
             return false;
         };
-        if dishware::served_style(dish).is_none()
+        if (item.kind != ObjectKind::TableNapkin && dishware::served_style(item).is_none())
             || table.kind != ObjectKind::Table
             || seat.interaction_target != Some(table.id)
         {
@@ -28,13 +46,13 @@ impl IndoorManifest {
         }
         let reach = MAX_DINING_REACH_M + 1e-4;
         match seat.kind {
-            ObjectKind::Chair => seat.position.xz().distance(dish.position.xz()) <= reach,
+            ObjectKind::Chair => seat.position.xz().distance(item.position.xz()) <= reach,
             ObjectKind::Banquette => {
                 let pos = table
                     .transform()
                     .compute_affine()
                     .inverse()
-                    .transform_point3(dish.position)
+                    .transform_point3(item.position)
                     .xz();
                 booth_places(table, seat, &tables::outline(table))
                     .any(|place| place.position.distance(pos) <= reach)
@@ -135,6 +153,26 @@ fn facing_edge(outline: &[Vec2], seat: Vec2, front: Vec2) -> Option<(Vec2, Vec2)
             ((0.0..=0.70).contains(&distance) && (0.0..=1.0).contains(&u))
                 .then_some((seat + distance * front, tangent))
         })
+}
+
+/// Closest point and CCW tangent on the admitted top, in the table's own frame.
+pub(super) fn nearest_edge(outline: &[Vec2], seat: Vec2) -> Option<(Vec2, Vec2)> {
+    outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .filter_map(|(&a, &b)| {
+            let edge = b - a;
+            let squared = edge.length_squared();
+            (squared > 1e-12).then(|| {
+                let point = a + edge * ((seat - a).dot(edge) / squared).clamp(0., 1.);
+                (point, edge)
+            })
+        })
+        .min_by(|(a, _), (b, _)| {
+            a.distance_squared(seat)
+                .total_cmp(&b.distance_squared(seat))
+        })
+        .map(|(point, edge)| (point, edge.normalize()))
 }
 
 #[cfg(test)]

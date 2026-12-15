@@ -3,6 +3,11 @@
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CameraSamplingDiagnostics {
+    /// Zero-based logical slot admitted for person framing, after any search recovery.
+    /// A ceiling camera is eligible when the mounting room has an occupant. A
+    /// connected mixed rig can switch free slots to frame a side-room occupant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_framing_camera: Option<usize>,
     /// Bounded redraws from the configured pinhole PDF after fixed-lens recovery.
     /// Fisheye assignments and explicitly fixed FOVs are never redrawn.
     #[serde(default)]
@@ -40,6 +45,11 @@ pub struct CameraSamplingDiagnostics {
     pub peer_framing_candidates: usize,
     #[serde(default)]
     pub peer_framing_updates: usize,
+    /// Optional peer-camera proposals and accepted revisions to share a visible occupant.
+    #[serde(default)]
+    pub shared_subject_candidates: usize,
+    #[serde(default)]
+    pub shared_subject_updates: usize,
     #[serde(default)]
     pub peer_weak_pairs_before: usize,
     #[serde(default)]

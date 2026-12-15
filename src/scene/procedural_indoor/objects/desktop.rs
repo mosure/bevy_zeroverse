@@ -61,7 +61,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let s = o.size;
     let l = o.kind.class_name();
     if o.kind == ObjectKind::Keyboard {
-        super::keyboard::desktop(a, o, &p);
+        super::keyboard::desktop(a, o, &p, version);
     } else if version >= pointer::INTRODUCED {
         pointer::build(a, o, &p);
         return;

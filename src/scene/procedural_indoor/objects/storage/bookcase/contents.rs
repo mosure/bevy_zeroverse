@@ -1,8 +1,9 @@
 //! Small bounded shelf assemblies. Sampling and mesh tests use the same occupied volumes.
 use super::*;
+use crate::scene::procedural_indoor::materials::paper::jacket::BookRun;
 use crate::scene::procedural_indoor::placement::{rotated_half, Footprint, SurfacePattern};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct Content {
     pub kind: ObjectKind,
     pub upright: bool,
@@ -13,7 +14,10 @@ pub(crate) struct Content {
     /// Rotation about the shelf depth axis, with the origin at the book's lower edge.
     pub lean: f32,
     pub edition: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) jacket_slot: Option<usize>,
     pub bookend: Option<runs::Bookend>,
+    pub(super) file: Option<filing::Folder>,
 }
 
 impl Content {
@@ -27,17 +31,70 @@ impl Content {
             yaw,
             lean: 0.,
             edition: None,
+            jacket_slot: None,
             bookend: None,
+            file: None,
         }
     }
 }
 
+/// Keep one placement buffer and one set of stock preferences per unit.
+/// Only the current compartment is live during mesh assembly.
+pub(in super::super) struct Inventory<'a> {
+    object: &'a IndoorObject,
+    case: &'a BookcaseProgram,
+    mix: Option<stock::Mix>,
+    items: Vec<Content>,
+}
+
+impl<'a> Inventory<'a> {
+    pub(in super::super) fn new(
+        object: &'a IndoorObject,
+        case: &'a BookcaseProgram,
+        version: u32,
+    ) -> Self {
+        Self {
+            object,
+            case,
+            mix: (version >= stock::INTRODUCED).then(|| stock::Mix::sample(object)),
+            items: Vec::new(),
+        }
+    }
+    pub(in super::super) fn shelf(&mut self, bay: usize, level: usize) -> &[Content] {
+        if let Some(mix) = &self.mix {
+            self.items.clear();
+            mix.place(self.object, self.case, bay, level, &mut self.items);
+        } else {
+            self.items = legacy(self.object, self.case, bay, level);
+        }
+        // Cabinet deck coordinates exclude the front track; report and
+        // render in the same parent-local frame as the physical boards.
+        if self.object.kind == ObjectKind::Cabinet {
+            for child in &mut self.items {
+                child.position.z -= cabinet::OPEN_CLEARANCE * 0.5;
+            }
+        }
+        &self.items
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn placements(
     o: &IndoorObject,
     p: &BookcaseProgram,
     bay: usize,
     level: usize,
 ) -> Vec<Content> {
+    let mut inventory = Inventory::new(
+        o,
+        p,
+        crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+    );
+    inventory.shelf(bay, level);
+    inventory.items
+}
+
+fn legacy(o: &IndoorObject, p: &BookcaseProgram, bay: usize, level: usize) -> Vec<Content> {
     let mut r = stream(o.seed, 0x424f_4f4b_434f_4e54 + (bay * 16 + level) as u64);
     let b = &p.bays[bay];
     let (rear, front) = p.deck_limits(o.size.z);
@@ -104,7 +161,7 @@ pub(crate) fn placements(
                 }
             }
         }
-        runs::arrange(o, p, bay, level, &mut result);
+        runs::arrange(o, p, bay, level, &mut result, true);
         return result;
     }
     let pattern = SurfacePattern::sample(&mut r);
@@ -150,7 +207,9 @@ pub(crate) fn placements(
                 yaw,
                 lean: 0.,
                 edition: None,
+                jacket_slot: None,
                 bookend: None,
+                file: None,
             });
             break;
         }
@@ -161,15 +220,27 @@ pub(crate) fn placements(
 pub(crate) fn build(a: &mut Assembly, parent: &IndoorObject, c: &Content, version: u32) {
     let tf = Transform::from_translation(c.position)
         .with_rotation(Quat::from_rotation_y(c.yaw) * Quat::from_rotation_z(c.lean));
+    if let Some(file) = c.file {
+        file.build(a, c.size, tf);
+        return;
+    }
+    // Classroom lockers use the same bindings, but own their stock sampler.
+    let selected = version >= stock::INTRODUCED
+        && matches!(parent.kind, ObjectKind::Bookcase | ObjectKind::Cabinet);
     if c.kind == ObjectKind::Books && !c.upright {
         // Bound volumes share one construction in either orientation. Avoid
         // expanding a shelf stack into many rings of spiral-notebook geometry.
         let mut r = stream(c.seed, 0x424f_4f4b_5354_414b);
         let n = r.random_range(2..=4);
-        let weights: Vec<f32> = (0..n).map(|_| r.random_range(0.7..1.3)).collect();
+        let mut weights = [0_f32; 4];
+        let weights = &mut weights[..n as usize];
+        for w in weights.iter_mut() {
+            *w = r.random_range(0.7..1.3);
+        }
         let total: f32 = weights.iter().sum();
         let mut y = 0.;
-        for weight in weights {
+        let mut prints = BookRun::new();
+        for &weight in weights.iter() {
             let h = c.size.y * weight / total;
             let angle: f32 = r.random_range(-0.12..0.12);
             let width = c.size.x * r.random_range(0.82..1.);
@@ -180,29 +251,40 @@ pub(crate) fn build(a: &mut Assembly, parent: &IndoorObject, c: &Content, versio
             let w = width * fit;
             let q = Quat::from_rotation_y(angle);
             let local = q * Vec3::new(-w * 0.5, y + h * 0.5, 0.);
-            binding::volume(
-                a,
-                r.random(),
-                None,
-                Vec3::new(h, w, depth * fit),
-                Transform::from_translation(tf.transform_point(local))
-                    .with_rotation(tf.rotation * q * Quat::from_rotation_z(-FRAC_PI_2)),
-                version,
-            );
+            let seed = r.random();
+            let size = Vec3::new(h, w, depth * fit);
+            let pose = Transform::from_translation(tf.transform_point(local))
+                .with_rotation(tf.rotation * q * Quat::from_rotation_z(-FRAC_PI_2));
+            if selected {
+                binding::with_jacket(a, seed, None, size, pose, prints.take(seed), version);
+            } else {
+                binding::volume(a, seed, None, size, pose, version);
+            }
             y += h;
         }
         return;
     }
     if !c.upright {
         let mut child = parent.clone();
+        if super::super::wall_unit(parent) {
+            child.variant &= !super::super::WALL_UNIT;
+        }
         child.kind = c.kind;
         child.seed = c.seed;
         child.finish_seed = None;
         child.size = c.size;
-        super::super::super::public::append_at(a, build_object(&child), tf);
+        super::super::super::public::append_at(
+            a,
+            build_object_at_version(&child, None, version),
+            tf,
+        );
         return;
     }
-    binding::volume(a, c.seed, c.edition, c.size, tf, version);
+    if selected {
+        binding::with_jacket(a, c.seed, c.edition, c.size, tf, c.jacket_slot, version);
+    } else {
+        binding::volume(a, c.seed, c.edition, c.size, tf, version);
+    }
     if let Some(bookend) = &c.bookend {
         bookend.build(a, parent, c);
     }

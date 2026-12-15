@@ -13,15 +13,30 @@ pub(crate) struct Clearance {
     solids: Vec<Solid>,
 }
 impl Clearance {
+    #[cfg(test)]
     pub(crate) fn new(o: &IndoorObject) -> Self {
         Self::at_version(o, bevy_zeroverse_capture::GENERATOR_VERSION)
     }
     pub(crate) fn at_version(o: &IndoorObject, version: u32) -> Self {
+        if let Some(stock) = garden::GardenFurniture::for_object(o) {
+            // Straight stock is already in table coordinates. Reuse its measured
+            // half-extents without transforming eight corners per frame member.
+            let mut solids = Vec::new();
+            stock.frame_boxes(o.size, |center, half| {
+                solids.push(Solid::Box(center - half, center + half));
+            });
+            return Self {
+                outline: outline::rectangle(o.size.xz() * 0.5).to_vec(),
+                bottom: o.size.y - stock.thickness_m,
+                top: o.size.y,
+                solids,
+            };
+        }
         let p = parameters(o);
         let outline = outline::sample(o.size.xz() * 0.5, &p);
         let mut result = Self {
             bottom: o.size.y
-                - (p.top_thickness + 0.012)
+                - (p.top_thickness + if p.classroom.is_some() { 0. } else { 0.012 })
                     .max(dining_linen(o).map_or(0., |linen| linen.max_drop_m)),
             top: o.size.y,
             ..default()
@@ -136,6 +151,12 @@ impl StructureSink for Clearance {
 }
 impl PartSink for Clearance {
     fn cuboid(&mut self, size: Vec3, _: f32, tf: Transform) {
+        if tf.rotation == Quat::IDENTITY && tf.scale == Vec3::ONE {
+            let half = size * 0.5;
+            self.solids
+                .push(Solid::Box(tf.translation - half, tf.translation + half));
+            return;
+        }
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
         for x in [-0.5, 0.5] {
@@ -257,6 +278,27 @@ fn capsule_box(a: Vec3, b: Vec3, r: f32, lo: Vec3, hi: Vec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn courtyard_frame_bounds_match_every_transformed_member() {
+        for seed in 0..40 {
+            let mut o = super::super::super::audit::fixture(ObjectKind::Table, seed);
+            o.variant = garden::VARIANT;
+            o.size = Vec3::new(1.4 + (seed % 11) as f32 * 0.13, 0.76, 0.90);
+            let stock = garden::GardenFurniture::for_object(&o).unwrap();
+            let mut reference = Clearance::default();
+            stock.frame(&mut reference, &o);
+            let measured = Clearance::new(&o);
+            assert_eq!(reference.solids.len(), measured.solids.len());
+            for (a, b) in reference.solids.iter().zip(&measured.solids) {
+                let (Solid::Box(a0, a1), Solid::Box(b0, b1)) = (a, b) else {
+                    panic!("garden frame members are straight stock")
+                };
+                assert_eq!((a0, a1), (b0, b1));
+            }
+        }
+    }
+
     #[test]
     fn rounded_limb_can_clear_a_top_edge_without_waiving_intersection() {
         let c = Clearance {

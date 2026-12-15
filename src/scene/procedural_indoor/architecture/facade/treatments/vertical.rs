@@ -20,7 +20,7 @@ pub(super) const RAIL_TOP: f32 = 0.019;
 pub(super) const RAIL_BOTTOM: f32 = 0.061;
 
 impl VerticalStock {
-    const MIN_TILT: f32 = 0.16;
+    pub(super) const MIN_TILT: f32 = 0.16;
     pub(crate) const MAX_TILT: f32 = 1.48;
 
     pub(crate) fn sample_tilt(seed: u64) -> f32 {
@@ -148,20 +148,14 @@ impl VaneLayout {
     /// Each stack is regularly spaced, so this costs the same for two or 150 vanes.
     fn blocked_width(self, lo: f32, hi: f32) -> f32 {
         let bank = |first: f32, n: usize, from: f32, to: f32| {
-            if n == 0 || from >= to {
-                return 0.;
-            }
-            let start = first - self.silhouette * 0.5;
-            let extent = (n - 1) as f32 * self.step + self.silhouette;
-            let prefix = |x: f32| {
-                let t = (x - start).clamp(0., extent);
-                if self.silhouette >= self.step {
-                    return t;
-                }
-                let k = (t / self.step).floor().min((n - 1) as f32);
-                k * self.silhouette + (t - k * self.step).min(self.silhouette)
-            };
-            prefix(to) - prefix(from)
+            super::slats::covered_span(
+                first - self.silhouette * 0.5,
+                n,
+                self.step,
+                self.silhouette,
+                from,
+                to,
+            )
         };
         let n = self.left_count;
         if n == self.count {
@@ -183,7 +177,7 @@ pub(crate) fn visible_area(f: &Facade, o: &WindowOpening, draw: f32) -> Option<f
         .treatment
         .as_ref()
         .filter(|_| f.shade == Shade::Vertical)?;
-    let layout = p.vertical?.layout(p, o, f.shade_tilt, draw);
+    let layout = p.vertical?.layout(p, o, f.shade_tilt_at(o), draw);
     Some(super::super::pane::visible_pane_area_with(
         f,
         o,

@@ -1,7 +1,9 @@
-//! Furniture families share a seating datum, but have distinct frames and backs.
+//! Seat construction, support geometry and occupant placement use the installed pan height.
 use super::*;
 
 pub const FAMILIES: u32 = 10;
+/// Freestanding armless rehearsal chair with a full-width seat and no writing tablet.
+pub(crate) const ENSEMBLE_CHAIR: u32 = 12;
 mod armrests;
 pub use armrests::{ArmPad, ArmPadStock};
 mod audience;
@@ -11,9 +13,13 @@ mod laminate;
 pub use back_mount::{BackMount, BackMountStyle};
 mod base;
 mod casters;
+pub(crate) use casters::CasterStock;
 mod fit;
 mod formed;
+mod profile;
+pub(crate) use profile::BackSpace;
 mod runners;
+mod seat;
 pub mod stool;
 mod swivel;
 pub use swivel::{CastSpoke, DiscFoot, GasLift, Grip, ReleaseLever, SwivelPedestal};
@@ -21,10 +27,58 @@ mod tension;
 pub use tension::{TensionBack, TensionInfill, WebbingDirection};
 #[cfg(test)]
 mod tests;
+pub(crate) mod underframe;
 mod upper;
 pub use audience::is_folded;
 pub(crate) use audience::TeachingSeat;
 pub(crate) use fit::view_supports;
+
+fn seat_material(o: &IndoorObject, detail: &mut rand_chacha::ChaCha8Rng) -> Surface {
+    match o.variant % FAMILIES {
+        3 => {
+            if detail.random_bool(0.60) {
+                Surface::Wood
+            } else {
+                Surface::FabricAlt
+            }
+        }
+        4 => {
+            if detail.random_bool(0.70) {
+                Surface::Plastic
+            } else {
+                Surface::Fabric
+            }
+        }
+        9 => {
+            if detail.random_bool(0.70) {
+                Surface::Leather
+            } else {
+                Surface::FabricAlt
+            }
+        }
+        _ => [Surface::Fabric, Surface::FabricAlt, Surface::Leather][detail.random_range(0..3)],
+    }
+}
+
+/// The formed shell is centred. Upholstery sits a little forward of the
+/// support frame. Derive the bearing and the lip before building the chair.
+#[derive(Clone, Copy)]
+pub(in crate::scene::procedural_indoor) struct PanSize {
+    pub depth: f32,
+    pub front: f32,
+}
+
+pub(in crate::scene::procedural_indoor) fn upright_pan(chair: &IndoorObject) -> PanSize {
+    let depth = pan_depth(chair, fit::Fit::sample(chair).0.seat_depth_fraction);
+    let formed = matches!(chair.variant, 3 | 4)
+        && FormedSeat::applies(chair, seat_material(chair, &mut stream(chair.seed, 6430)));
+    let front = depth * 0.5 + if formed { 0. } else { seat::PAD_FORWARD };
+    PanSize { depth, front }
+}
+
+fn pan_depth(chair: &IndoorObject, fraction: f32) -> f32 {
+    (chair.size.z * fraction).min(0.55)
+}
 pub use formed::{FormedSeat, SeatStock};
 pub(crate) use runners::INTRODUCED as RUNNER_VERSION;
 pub use runners::{RunnerSection, RunnerStock};
@@ -51,12 +105,74 @@ pub(crate) fn footprint(family: u32, collection: u64, instance: u64) -> Vec2 {
 
 const UPRIGHT_SEAT_HEIGHT: f32 = 0.47;
 
-/// Cushion height above the floor used by the upright occupant rig.
-pub(crate) fn seat_surface_height(o: &IndoorObject) -> f32 {
-    if matches!(o.variant, 6 | 7) {
+pub(crate) const METRIC_SEAT_VERSION: u32 = 345;
+pub(crate) const LOUNGE_SEAT_VERSION: u32 = 346;
+
+/// A rug can lift one end of a workstation slightly. A step between a
+/// dining or desk chair and its work surface makes the group unusable.
+pub(crate) fn working_floor_fits(chair: &IndoorObject, table: &IndoorObject, version: u32) -> bool {
+    if matches!(chair.variant, 6 | 7) {
+        stool::same_floor(chair, table)
+    } else {
+        version < METRIC_SEAT_VERSION
+            || !matches!(table.kind, ObjectKind::Desk | ObjectKind::Table)
+            || (chair.position.y - table.position.y).abs() <= 0.05
+    }
+}
+
+/// The height of the occupied seat pan above its own floor. A gas-lift chair
+/// can be set independently of its neighbours. Fixed school and auditorium
+/// stock follows its row's product dimensions with a smaller individual spread.
+pub(crate) fn installed_seat_height(o: &IndoorObject, version: u32) -> Option<f32> {
+    if version < METRIC_SEAT_VERSION || o.kind != ObjectKind::Chair {
+        return None;
+    }
+    use super::super::domain::{metric_quantile, seed_unit};
+    let u = seed_unit(o.seed ^ u64::from_le_bytes(*b"SeatElev")) as f32;
+    match o.variant {
+        0 | 1 | 5 | 9 => Some(metric_quantile(u, [0.39, 0.412, 0.458, 0.506, 0.536])),
+        2..=4 => {
+            // Matching fixed frames share their stock size; a replacement
+            // may carry a different frame. The lot comes from geometry, so
+            // recolouring a chair cannot change its height.
+            let product = if seed_unit(o.seed ^ u64::from_le_bytes(*b"SeatPair")) < 0.83 {
+                o.interaction_target.map(|id| {
+                    u64::from(o.size.x.to_bits()) << 32
+                        ^ u64::from(o.size.z.to_bits())
+                        ^ (id as u64).rotate_left(19)
+                        ^ u64::from(o.variant)
+                })
+            } else {
+                None
+            };
+            let v = product.map_or(u, |key| {
+                seed_unit(key ^ u64::from_le_bytes(*b"SeatSize")) as f32
+            });
+            Some(metric_quantile(v, [0.415, 0.431, 0.455, 0.479, 0.499]))
+        }
+        8 if version >= LOUNGE_SEAT_VERSION => {
+            // Lounge cushions sit lower on average. A reclining mechanism
+            // needs a little more space below the seat for its footrest links.
+            let stock = if super::seating::is_recliner(o) {
+                [0.421, 0.436, 0.463, 0.488, 0.505]
+            } else {
+                [0.382, 0.403, 0.436, 0.477, 0.495]
+            };
+            Some(metric_quantile(u, stock))
+        }
+        10..=12 => {
+            let size = ((o.size.y - 0.77) / 0.40).clamp(0., 1.);
+            Some(0.443 + 0.033 * size + (u - 0.5) * 0.027)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn seat_surface_height(o: &IndoorObject, version: u32) -> f32 {
+    if matches!(o.variant, 6 | 7) && version >= stool::FIT_VERSION {
         stool::seat(o)
     } else {
-        UPRIGHT_SEAT_HEIGHT
+        installed_seat_height(o, version).unwrap_or(UPRIGHT_SEAT_HEIGHT)
     }
 }
 
@@ -68,6 +184,8 @@ pub(crate) fn supports_upright_occupant(o: &IndoorObject) -> bool {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ChairProgram {
+    /// Nominal central pan height above floor. Upholstery may have a shallow dish.
+    pub seat_height_m: f32,
     pub back_construction: u8,
     pub armrests: bool,
     pub curvature: f32,
@@ -125,32 +243,14 @@ pub struct ChairProgram {
     pub mesh_roundness: f32,
 }
 pub fn parameters(o: &IndoorObject) -> ChairProgram {
+    parameters_at(o, super::super::layout::GENERATOR_VERSION)
+}
+
+pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> ChairProgram {
     let (fit, mut rng) = fit::Fit::sample(o);
+    let seat_height_m = seat_surface_height(o, version);
     let mut detail = stream(o.seed, 6430);
-    let seat_surface = match o.variant % FAMILIES {
-        3 => {
-            if detail.random_bool(0.60) {
-                Surface::Wood
-            } else {
-                Surface::FabricAlt
-            }
-        }
-        4 => {
-            if detail.random_bool(0.70) {
-                Surface::Plastic
-            } else {
-                Surface::Fabric
-            }
-        }
-        9 => {
-            if detail.random_bool(0.70) {
-                Surface::Leather
-            } else {
-                Surface::FabricAlt
-            }
-        }
-        _ => [Surface::Fabric, Surface::FabricAlt, Surface::Leather][detail.random_range(0..3)],
-    };
+    let seat_surface = seat_material(o, &mut detail);
     let back_construction = match (o.variant % FAMILIES, fit.initial_back) {
         // Keep structural/material combinations plausible. Wooden spindles are
         // a dining construction; executive backs have padded supporting shells.
@@ -163,13 +263,14 @@ pub fn parameters(o: &IndoorObject) -> ChairProgram {
         (_, choice) => choice,
     };
     let mut p = ChairProgram {
+        seat_height_m,
         back_construction,
         armrests: fit.armrests,
         curvature: fit.curvature,
         taper: fit.taper,
         shell_thickness: fit.shell_thickness,
         recline: fit.recline,
-        arm_height: fit.arm_height,
+        arm_height: fit.arm_height + (seat_height_m - UPRIGHT_SEAT_HEIGHT),
         spindle_pitch: fit.spindle_pitch,
         headrest: fit.headrest,
         lumbar: fit.lumbar,
@@ -279,13 +380,18 @@ pub fn parameters(o: &IndoorObject) -> ChairProgram {
         }
     }
     // Arms occupy the remainder of the sampled envelope, even for narrow
-    // workstations. Keep the shared seating/pelvis datum at 0.47 m.
+    // workstations.
     p.arm_pad_width_m = p
         .arm_pad_width_m
         .min((o.size.x * (1. - p.seat_width_fraction) - 0.080).max(0.024));
     if let Some(shell) = FormedSeat::sample(o, seat_surface, &mut proportions) {
         p.seat_style = shell.stock.style_id();
         p.formed_seat = Some(shell);
+    }
+    if version >= crate::scene::procedural_indoor::humans::poses::PAN_VERSION
+        && matches!(o.variant, 0..=5 | 9)
+    {
+        p.fit_shell(o);
     }
     p
 }
@@ -306,10 +412,15 @@ pub fn is_backless(o: &IndoorObject) -> bool {
 /// Conservative local envelopes with free space above the front of the seat.
 /// They bound the rendered shell, arms and base separately; lounge chairs retain
 /// their full upholstered envelope. Mesh coverage is qualified in tests.
+#[cfg(test)]
 pub(crate) fn clearance_boxes(o: &IndoorObject) -> Vec<(Vec3, Vec3)> {
+    clearance_boxes_at(o, super::super::layout::GENERATOR_VERSION)
+}
+
+pub(crate) fn clearance_boxes_at(o: &IndoorObject, version: u32) -> Vec<(Vec3, Vec3)> {
     let half = o.size * 0.5;
     if o.variant >= 10 {
-        return audience::clearance_boxes(o);
+        return audience::clearance_boxes_at(o, version);
     }
     let full = (
         Vec3::new(-half.x, 0., -half.z),
@@ -321,32 +432,27 @@ pub(crate) fn clearance_boxes(o: &IndoorObject) -> Vec<(Vec3, Vec3)> {
     if o.variant % FAMILIES == 8 {
         return vec![full];
     }
-    let mut boxes = vec![(full.0, full.1.with_y(0.50))];
+    let seat = seat_surface_height(o, version);
+    let lift = seat - UPRIGHT_SEAT_HEIGHT;
+    let mut boxes = vec![(full.0, full.1.with_y(0.50 + lift))];
     let (p, _) = fit::Fit::sample(o);
-    let family = o.variant % FAMILIES;
-    let mut rng = stream(o.seed, 70);
-    let _width = rng.random_range(0.43..0.52_f32);
-    let _depth = rng.random_range(0.42..0.49_f32);
-    if family != 4 {
-        let _padding = rng.random_range(0.044..0.075_f32);
-    }
-    let bottom = if family == 5 {
-        0.53
-    } else {
-        rng.random_range(0.56..0.65)
-    };
-    let depth = (half.z
-        - 0.02
-        - p.shell_thickness
-        - p.curvature
-        - (o.size.y - bottom) * (0.13 + p.recline.sin()).max(0.))
-    .min(0.11);
+    // A rear mounting can only move away from the worktop. Preserve
+    // conservative insertion clearance, including the front of the stays.
+    let depth = profile::Mount::fit(
+        o,
+        seat,
+        p.shell_thickness,
+        p.curvature,
+        0.13 + p.recline.sin(),
+        0.11,
+    )
+    .depth;
     let front = depth - p.recline.sin().abs() * o.size.y - 0.09;
-    boxes.push((Vec3::new(-half.x, 0.48, front), full.1));
+    boxes.push((Vec3::new(-half.x, 0.48 + lift, front), full.1));
     if p.armrests {
         boxes.push((
-            Vec3::new(-half.x, 0.42, -p.arm_pad_length * 0.5 - 0.013),
-            Vec3::new(half.x, p.arm_height + 0.014, 0.18),
+            Vec3::new(-half.x, 0.42 + lift, -p.arm_pad_length * 0.5 - 0.013),
+            Vec3::new(half.x, p.arm_height + lift + 0.014, 0.18),
         ));
     }
     boxes
@@ -354,7 +460,7 @@ pub(crate) fn clearance_boxes(o: &IndoorObject) -> Vec<(Vec3, Vec3)> {
 
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if o.variant >= 10 {
-        audience::build(a, o);
+        audience::build(a, o, version);
         return;
     }
     if matches!(o.variant % FAMILIES, 6 | 7) {
@@ -365,40 +471,28 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         super::seating::build(a, o, version);
         return;
     }
-    let mut rng = stream(o.seed, 70);
-    let family = o.variant % FAMILIES;
-    let program = parameters(o);
-    // Consume the historical stream positions used by clearance_boxes, but use
-    // the actual sampled product proportions, not two almost-fixed metric caps.
-    let _ = rng.random_range(0.43..0.52_f32);
-    let _ = rng.random_range(0.42..0.49_f32);
-    let width = (o.size.x * program.seat_width_fraction).min(0.56);
-    let depth = (o.size.z * program.seat_depth_fraction).min(0.55);
-    let label = "chair";
-    let seat = 0.47;
-    let padding = if family == 4 {
-        0.024
-    } else {
-        rng.random_range(0.044..0.075)
-    };
-    let frame = program.frame_surface;
+    let program = parameters_at(o, version);
+    let profile::Mount {
+        padding,
+        bottom: back_bottom,
+        depth: back_depth,
+    } = program.mounting(o, version);
+    let width = program.pan_width(o);
+    let depth = pan_depth(o, program.seat_depth_fraction);
+    let seat = program.seat_height_m;
     let pan_bottom = seat - padding - 0.023;
-    if let Some(shell) = &program.formed_seat {
+    let mount = if let Some(shell) = &program.formed_seat {
         shell.build(a, &program, width, depth);
+        None
     } else {
-        a.box_part(
-            Surface::Plastic,
-            label,
-            Vec3::new(0.0, seat - padding - 0.012, 0.0),
-            Vec3::new(width * 0.93, 0.022, depth * 0.93),
-            0.009,
-        );
-        upper::seat(a, &program, width, depth, padding);
-    }
-    let back_bottom = if family == 5 {
-        0.53
-    } else {
-        rng.random_range(0.56..0.65)
+        seat::build(
+            a,
+            &program,
+            Vec2::new(width, depth),
+            padding,
+            o.seed,
+            version,
+        )
     };
     // Negative recline raises a curved rim above its unrotated datum.
     // Reserve that rise before constructing the frame, keeping metric thickness.
@@ -415,103 +509,15 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let back_height = back_top - back_bottom;
     let back_width = width * program.back_width_fraction;
     let recline = program.recline;
-    let back_depth = (o.size.z * 0.5
-        - 0.02
-        - program.shell_thickness
-        - program.curvature
-        - (o.size.y - back_bottom) * (0.13 + recline.sin()).max(0.0))
-    .min(0.11);
     let back = Transform::from_xyz(0.0, back_bottom, back_depth)
         .with_rotation(Quat::from_rotation_x(recline));
-    let cover = program.back_surface;
-    let back_mount = program.back_mount(o, version);
-    let back_sockets = if let Some(stock) = program.tension_back(o, version) {
-        tension::build(a, &program, Vec2::new(back_width, back_height), back, stock)
-    } else if program.back_construction == 1 {
-        // Bentwood crest and individual spindles, with open space between them.
-        let count = (back_width / program.spindle_pitch).round().max(3.0) as usize;
-        for i in 0..=count {
-            let x = (i as f32 / count as f32 - 0.5) * back_width;
-            a.part(frame, label).rod(
-                back.transform_point(Vec3::new(x, 0.0, 0.0)),
-                back.transform_point(Vec3::new(x * 0.9, back_height, 0.0)),
-                0.014,
-            );
-        }
-        a.part(cover, label).cuboid(
-            Vec3::new(back_width + 0.035, 0.07, 0.04),
-            0.015,
-            back.with_translation(back.transform_point(Vec3::Y * (back_height - 0.02))),
-        );
-        if program.formed_seat.is_some() {
-            let foot = |x| back.transform_point(Vec3::X * x);
-            a.part(frame, label)
-                .rod(foot(-back_width * 0.5), foot(back_width * 0.5), 0.014);
-        }
-        // An upholstered spindle chair has no lower crossbar. Seat its stays
-        // in a real spindle rather than in the air between two spindle feet.
-        let half_span = if back_mount.is_some() {
-            back_width * (0.5 - (count as f32 / 6.).round() / count as f32)
-        } else {
-            back_width / 3.
-        };
-        [-1., 1.].map(|side| back.transform_point(Vec3::X * (side * half_span)))
-    } else if program.back_construction >= 6 {
-        back::constructed(a, &program, back_width, back_height, back)
-    } else if matches!(program.back_construction, 3..=5) {
-        back::segmented(a, &program, back_width, back_height, back)
-    } else {
-        back::shell(
-            a.part(cover, label),
-            &program,
-            back_width,
-            back_height,
-            [
-                program.curvature,
-                program.taper,
-                0.13,
-                program.shell_thickness,
-                program.lumbar,
-                program.shoulder_flare,
-            ],
-            back,
-        );
-        // At the bottom rim the lumbar, shoulder and waist terms vanish.
-        // Two thirds of the half-width lands on an authored mesh column.
-        [-1., 1.].map(|side| {
-            back.transform_point(Vec3::new(
-                side * back_width / 3.,
-                0.003,
-                program.curvature * (5. / 9.) + program.shell_thickness * 0.5,
-            ))
-        })
-    };
-
-    if program.headrest {
-        upper::headrest(a, &program, width, back_height, back);
+    back::Backrest {
+        size: Vec2::new(back_width, back_height),
+        pose: back,
     }
-    if program.formed_seat.is_some() {
-        formed::back_stays(a.part(frame, label), width, depth, back_sockets);
-    } else if let Some(mount) = back_mount {
-        let inset = back.rotation * Vec3::Y * 0.003;
-        mount.build(
-            a,
-            o,
-            frame,
-            depth,
-            pan_bottom,
-            back_sockets.map(|p| p + inset),
-        );
-    } else {
-        for side in [-1.0, 1.0] {
-            a.part(frame, label).rod(
-                Vec3::new(side * width * 0.38, seat - 0.04, 0.17),
-                back.transform_point(Vec3::new(side * back_width * 0.38, 0.045, 0.015)),
-                0.012,
-            );
-        }
-    }
+    .install(a, o, &program, version, Vec2::new(width, depth), pan_bottom);
     use super::super::motion::{construction as motion, MotionKind};
+    let family = o.variant % FAMILIES;
     let moving = matches!(family, 0 | 1 | 5 | 9) && a.motion_selected(MotionKind::Chair, o.seed);
     let pan = Vec2::new(width, depth);
     let swivel = program.swivel_pedestal(o, version);
@@ -531,7 +537,14 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     } else {
         default()
     };
-    upper::arms(a, &program, width, family, program.arm_pad(o, version));
+    upper::arms(
+        a,
+        &program,
+        width,
+        family,
+        program.arm_pad(o, version),
+        mount,
+    );
     if moving {
         let policy = a.motion_policy.as_ref().unwrap();
         let mut r = stream(o.seed, 0x4348414952);

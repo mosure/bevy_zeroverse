@@ -14,26 +14,34 @@ fn human(state: &EditorState, v: &mut Vec<Item>) {
         section(
             "people.human-motion",
             "Human motion",
-            "Optional ARDY trajectories. Static people remain available.",
+            "Animate people with fast procedural poses or the ARDY motion model.",
         ),
         toggle(
             "@motion",
             "Generate human motion",
-            "Cached models load only after an enabled policy is applied.",
+            "Applies to the next generated room.",
         ),
     ]);
-    if !cfg!(feature = "human_motion") {
-        v.push(Item::Note("Unavailable in this build. Enable --features human_motion to use ARDY. Imported policies remain available in Capture & tools.".into()));
+    if !state.draft["human_motion"].is_object() {
         return;
     }
-    if state.draft["human_motion"].is_null() {
-        return;
-    }
+    let engines: &[(&str, &str)] = if cfg!(feature = "human_motion") {
+        &[("Fast procedural", "procedural"), ("ARDY model", "ardy")]
+    } else {
+        &[("Fast procedural", "procedural")]
+    };
+    v.push(choices(
+        "/human_motion/engine",
+        "Motion source",
+        engines,
+        "Procedural poses use the CPU. ARDY generates text-conditioned clips.",
+    ));
+    let fast = state.draft["human_motion"]["engine"] == "procedural";
     for (name, key, max, step) in [
-        ("Moving fraction", "fraction", 1., 0.01),
-        ("Navigate the room", "locomotion_fraction", 1., 0.01),
-        ("Walk / action / resume", "sequence_fraction", 1., 0.01),
-        ("Energetic travel", "energetic_fraction", 1., 0.01),
+        ("People selected for motion", "fraction", 1., 0.01),
+        ("Walking share of movers", "locomotion_fraction", 1., 0.01),
+        ("Walks with action stops", "sequence_fraction", 1., 0.01),
+        ("Energetic movement", "energetic_fraction", 1., 0.01),
         ("Maximum moving people", "max_actors", 16., 1.),
     ] {
         v.push(num(
@@ -42,13 +50,72 @@ fn human(state: &EditorState, v: &mut Vec<Item>) {
             if key == "max_actors" { 1. } else { 0. },
             max,
             step,
-            "Applies on generation; collision rejection can retain a person as static.",
+            "Applies on regeneration. People move when their generated clip clears the room.",
         ));
+    }
+    for (index, name) in [
+        (0, "Minimum walking distance (m)"),
+        (1, "Maximum walking distance (m)"),
+    ] {
+        v.push(num(
+            &format!("/human_motion/travel_distance_m/{index}"),
+            name,
+            crate::human_motion::MIN_WALK_METRES,
+            crate::human_motion::MAX_WALK_METRES,
+            0.1,
+            "Total distance including turns. The default maximum is 15 m. Longer takes can include time resting at the endpoints.",
+        ));
+    }
+    if fast {
+        v.push(toggle(
+            "/human_motion/fit_room_duration",
+            "Fit take to room duration",
+            "Use the metric room duration for walking pace, gestures and exercise cadence. Capturing more exposures samples the same motion more often.",
+        ));
+        v.push(num(
+            "/human_motion/frames",
+            "Clip frames (20 Hz)",
+            40.,
+            crate::human_motion::MAX_CLIP_FRAMES as f32,
+            4.,
+            "Set an authored take length. Editing the frame count turns off automatic fitting.",
+        ));
+        v.push(toggle(
+            "/human_motion/strict",
+            "Require every selected person to move",
+            "Reject the room if clearance prevents all motion for a selected person.",
+        ));
+        v.push(Item::Action(
+            "Play motion at real time",
+            super::super::Action::ModelSpeed,
+        ));
+        v.push(section(
+            "people.procedural-actions",
+            "Standing actions",
+            "Relative sampling weights for people away from seats and exercise stations.",
+        ));
+        for (label, key) in [
+            ("Looking around", "idle"),
+            ("Hand gestures and reaching", "gesture"),
+            ("Stretching", "exercise"),
+            ("Rhythmic movement", "dance"),
+            ("Bending and floor pickups", "floor"),
+        ] {
+            v.push(num(
+                &format!("/human_motion/prompt_sampling/{key}"),
+                label,
+                0.,
+                10.,
+                0.1,
+                "Applies to the next generated room.",
+            ));
+        }
+        return;
     }
     v.push(toggle(
         "/human_motion/dense_trajectory",
-        "Constrain complete navigation path",
-        "Waypoints are planned after furniture placement.",
+        "Condition every frame on the route",
+        "Give the motion model an interpolated position and facing. Turn off to condition only at the waypoint frames.",
     ));
     v.push(section(
         "people.model",
@@ -56,7 +123,13 @@ fn human(state: &EditorState, v: &mut Vec<Item>) {
         "Inference quality, clip duration and batching. Edits never initialize models.",
     ));
     for (name, key, min, max, step) in [
-        ("Clip frames (20 Hz)", "frames", 40., 640., 4.),
+        (
+            "Clip frames (20 Hz)",
+            "frames",
+            40.,
+            crate::human_motion::MAX_CLIP_FRAMES as f32,
+            4.,
+        ),
         ("Diffusion steps", "diffusion_steps", 1., 10., 1.),
         ("History frames", "history_frames", 0., 160., 4.),
         ("Inference batch size", "batch_size", 1., 8., 1.),
@@ -144,10 +217,10 @@ fn furnishings(state: &EditorState, v: &mut Vec<Item>) {
         toggle(
             "@indoor_motion",
             "Animate furnishings",
-            "Apply to generate clearance-checked motion; no models are loaded.",
+            "Generate furniture motion on Apply. Travel, rotation and selection are adjustable below.",
         ),
     ]);
-    if state.draft["indoor_motion"].is_null() {
+    if !state.draft["indoor_motion"].is_object() {
         return;
     }
     v.push(num(
@@ -156,26 +229,28 @@ fn furnishings(state: &EditorState, v: &mut Vec<Item>) {
         1.,
         128.,
         1.,
-        "Bounds preparation and animation cost.",
+        "Maximum independently moving mechanisms in one room. A cart and its load count as one.",
     ));
     v.push(section(
         "people.motion-selection",
         "Which furnishings move",
-        "Fractions of eligible objects. Occupied or fully blocked objects remain static.",
+        "Selection probabilities for objects and people on installed supports.",
     ));
     for (key, label) in [
         ("chair_fraction", "Moving chairs"),
-        ("door_fraction", "Moving doors"),
-        ("cabinet_fraction", "Moving cabinets"),
+        ("supported_person_fraction", "Seated and exercising people"),
+        ("door_fraction", "Room and elevator doors"),
+        ("cabinet_fraction", "Cabinets, drawers & lockers"),
+        ("window_sash_fraction", "Opening and closing window sashes"),
         ("covering_fraction", "Moving blinds & curtains"),
         ("teaching_board_fraction", "Folding teaching-board wings"),
         ("projection_screen_fraction", "Operating projection screens"),
         ("fan_fraction", "Spinning ceiling fans"),
         ("desk_fan_fraction", "Spinning desk fans"),
         ("appliance_fraction", "Opening appliances"),
+        ("washer_spin_fraction", "Spinning washer baskets"),
         ("prop_fraction", "Moving portable items"),
         ("cart_fraction", "Moving carts"),
-        ("prop_pickup_fraction", "Pick up eligible moving items"),
     ] {
         v.push(num(
             &format!("/indoor_motion/{key}"),
@@ -187,13 +262,25 @@ fn furnishings(state: &EditorState, v: &mut Vec<Item>) {
         ));
     }
     v.push(num(
+        "/indoor_motion/prop_pickup_fraction", "Lift loose items", 0., 1., 0.01,
+        "Chance that a selected handheld item lifts and settles once. At zero, loose items slide or turn on their support.",
+    ));
+    v.push(num(
+        "/indoor_motion/covering_return_fraction", "Window covering return", 0., 1., 0.01,
+        "Chance that an operated blind, curtain or projection screen pauses and retraces its admitted draw.",
+    ));
+    v.push(num(
+        "/indoor_motion/reposition_return_fraction", "Return after repositioning", 0., 1., 0.01,
+        "Chance a moving chair, cart or sliding item pauses and returns along its cleared path. Riders and cargo follow.",
+    ));
+    v.push(num(
         "/indoor_motion/operation_return_fraction", "Pause and return", 0., 1., 0.01,
-        "Fraction of moving doors, drawers, appliance doors, laptop lids and board wings that hold at their stop and return during the clip.",
+        "Chance that an operated door, drawer, lid, window sash or board wing pauses and returns during the clip.",
     ));
     v.push(section(
         "people.motion-travel",
         "Travel & rotation limits",
-        "Maximum movement. Clearance and support checks may shorten it.",
+        "Chairs and carts try other directions or turn in place when their requested path is blocked.",
     ));
     for (key, label, max, step) in [
         ("chair_travel_m", "Chair travel (m)", 1.5, 0.05),
@@ -218,28 +305,41 @@ fn furnishings(state: &EditorState, v: &mut Vec<Item>) {
     ));
     v.push(num(
         "/indoor_motion/screen_change_fraction",
-        "Screens changing content",
+        "Screen page changes",
         0.,
         1.,
         0.01,
-        "Probability per active laptop, monitor, phone or TV.",
+        "Chance of changing content at each opportunity on a powered screen. Zero keeps every page fixed.",
+    ));
+    v.push(num(
+        "/indoor_motion/screen_followup_fraction",
+        "Extra TV and laptop updates",
+        0.,
+        1.,
+        0.01,
+        "Share of TVs and laptops offered a second opportunity. Each opportunity uses the page-change probability, with time to read between changes.",
     ));
     v.push(num(
         "/indoor_motion/light_change_fraction",
-        "Dimming circuits & lamps",
+        "Switching & dimming lights",
         0.,
         1.,
         0.01,
-        "Probability per ceiling circuit or powered task light.",
+        "Chance per ceiling circuit or powered lamp of switching or dimming. Some return to their initial brightness.",
     ));
     v.push(section(
         "people.fans",
-        "Fan speed",
+        "Fan & washer speed",
         "Revolutions across the shared timeline; playback speed determines real-time speed.",
     ));
-    for (index, label) in [(0, "Minimum turns"), (1, "Maximum turns")] {
+    for (key, index, label) in [
+        ("fan_turns", 0, "Minimum fan turns"),
+        ("fan_turns", 1, "Maximum fan turns"),
+        ("washer_spin_turns", 0, "Minimum washer turns"),
+        ("washer_spin_turns", 1, "Maximum washer turns"),
+    ] {
         v.push(num(
-            &format!("/indoor_motion/fan_turns/{index}"),
+            &format!("/indoor_motion/{key}/{index}"),
             label,
             0.,
             120.,

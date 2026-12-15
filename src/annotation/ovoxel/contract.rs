@@ -15,17 +15,31 @@ pub fn validate_config(
     if mode == OvoxelMode::Disabled {
         return Ok(());
     }
+    validate_static(
+        steps,
+        crate::app::dynamics::human(false, motion)?.as_ref(),
+        resolution,
+        capacity,
+    )
+}
+
+fn validate_static(
+    steps: u32,
+    motion: Option<&HumanMotionConfig>,
+    resolution: u32,
+    capacity: u32,
+) -> Result<(), String> {
     if steps != 1 {
         return Err(
             "O-voxel export requires playback_steps=1; disable O-voxel for multi-timestep captures"
                 .into(),
         );
     }
-    if let Some(json) = motion {
-        let policy = HumanMotionConfig::parse(json)?;
-        if policy.fraction > 0.0 || !policy.trajectories.is_empty() {
-            return Err("O-voxel export requires human motion disabled (no generated or explicit trajectories)".into());
-        }
+    if motion.is_some_and(|p| p.fraction > 0. || !p.trajectories.is_empty()) {
+        return Err(
+            "O-voxel export requires human motion disabled (no generated or explicit trajectories)"
+                .into(),
+        );
     }
     // Zero retains the existing 'use default resolution' convention.
     if resolution > 1536 || capacity == 0 {
@@ -39,13 +53,15 @@ pub fn validate_config(
 
 impl BevyZeroverseConfig {
     pub fn validate_ovoxel(&self) -> Result<(), String> {
-        if self.ovoxel_mode != OvoxelMode::Disabled && self.indoor_motion.is_some() {
+        if self.ovoxel_mode == OvoxelMode::Disabled {
+            return Ok(());
+        }
+        if self.effective_indoor_motion()?.is_some() {
             return Err("O-voxel requires static geometry; disable indoor_motion".into());
         }
-        validate_config(
-            self.ovoxel_mode,
+        validate_static(
             self.playback_steps,
-            self.human_motion.as_deref(),
+            self.effective_human_motion()?.as_ref(),
             self.ovoxel_resolution,
             self.ovoxel_max_output_voxels,
         )

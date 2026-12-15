@@ -110,6 +110,7 @@ mod tests {
     #[test]
     fn metric_stride_free_rotation_and_reversal_are_exact() {
         let mut camera = IndoorCamera {
+            output_extent: None,
             roll_radians: 0.,
             ceiling_mount: None,
             fisheye: None,

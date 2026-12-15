@@ -73,7 +73,14 @@ fn fitted_stock_contacts_the_pan_and_both_sockets_without_piercing_the_cushion()
             let rear = (depth * 0.465).max(depth * 0.5 - 0.015);
             let mut a = Assembly::default();
             let sockets = [-0.13, 0.13].map(|x| Vec3::new(x, socket_y, socket_z));
-            m.build(&mut a, &o, p.frame_surface, depth, bottom, sockets);
+            m.build(
+                &mut a,
+                &o,
+                p.frame_surface,
+                depth,
+                (bottom, UPRIGHT_SEAT_HEIGHT),
+                sockets,
+            );
             audit::check(&o, &a).unwrap();
             let mut reaches_pan = false;
             let mut reaches_back = [false; 2];

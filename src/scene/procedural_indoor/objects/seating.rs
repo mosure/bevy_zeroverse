@@ -4,6 +4,7 @@ pub(crate) mod foundation;
 pub(crate) mod pillows;
 pub mod recliner;
 mod structure;
+pub(crate) mod tailoring;
 #[cfg(test)]
 mod tests;
 mod upholstery;
@@ -52,8 +53,14 @@ pub struct SofaProgram {
     pub back_arch: f32,
     pub return_depth_m: f32,
     pub double_return: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tailoring: Option<tailoring::Tailoring>,
 }
 pub fn parameters(o: &IndoorObject) -> SofaProgram {
+    parameters_at(o, super::super::layout::GENERATOR_VERSION)
+}
+
+pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> SofaProgram {
     let mut rng = stream(o.seed, 3031);
     let mut p = SofaProgram {
         modules: if o.kind == ObjectKind::Chair {
@@ -67,7 +74,7 @@ pub fn parameters(o: &IndoorObject) -> SofaProgram {
         left_return: rng.random_bool(0.5),
         arm_width: rng.random_range(0.065..0.17_f32).min(o.size.x * 0.17),
         seat_height: if o.kind == ObjectKind::Chair {
-            0.47
+            super::chairs::seat_surface_height(o, version)
         } else {
             rng.random_range(0.41..0.48)
         },
@@ -102,6 +109,7 @@ pub fn parameters(o: &IndoorObject) -> SofaProgram {
         back_arch: 0.,
         return_depth_m: o.size.z.min(0.94),
         double_return: false,
+        tailoring: None,
     };
     let mut structure = stream(o.seed, 6434);
     p.arm_style = structure.random_range(0..6);
@@ -136,13 +144,53 @@ pub fn parameters(o: &IndoorObject) -> SofaProgram {
         p.seat_style = 0;
         p.pillows = false;
     }
+    if version >= tailoring::INTRODUCED {
+        p.tailoring = Some(tailoring::fit(o, &mut p));
+    }
     p
+}
+
+impl SofaProgram {
+    fn return_on(&self, left: bool) -> bool {
+        self.chaise && (self.double_return || left == self.left_return)
+    }
+
+    fn end_allowances(&self) -> [f32; 2] {
+        let Some(end) = self.tailoring.as_ref().and_then(|t| t.return_end) else {
+            return [self.arm_width; 2];
+        };
+        [true, false].map(|left| {
+            if (self.return_on(left) && end == tailoring::ReturnEnd::Open)
+                || (!self.return_on(left) && self.arm_style == 5)
+            {
+                0.025
+            } else {
+                self.arm_width
+            }
+        })
+    }
+
+    fn case_cover(&self) -> Surface {
+        self.tailoring
+            .as_ref()
+            .map_or(self.upholstery, |t| t.case_cover)
+    }
 }
 
 pub(super) fn audit_program(o: &IndoorObject) -> serde_json::Value {
     let p = parameters(o);
     let mut data = serde_json::json!(p);
     let widths = module_widths_for(o, &p);
+    if p.tailoring.is_some() && !p.recliner {
+        let mut bays = Vec::with_capacity(p.back_modules);
+        tailoring::back_bays(o, &p, &widths, |x, w| {
+            bays.push(serde_json::json!({
+                "center_x_m": x, "width_m": w
+            }))
+        });
+        data["back_bays"] = serde_json::json!(bays);
+        data["end_allowances_m"] = serde_json::json!(p.end_allowances());
+    }
     if o.kind == ObjectKind::Sofa {
         data["throw_cushions"] = serde_json::json!(pillows::metadata(o, &p, &widths));
     }
@@ -169,10 +217,9 @@ pub(crate) fn module_widths_for(o: &IndoorObject, p: &SofaProgram) -> Vec<f32> {
         .map(|_| rng.random_range(1. - p.module_asymmetry..1. + p.module_asymmetry))
         .collect();
     let total: f32 = weights.iter().sum();
-    weights
-        .into_iter()
-        .map(|w| w / total * (o.size.x - p.arm_width * 2.))
-        .collect()
+    let [left, right] = p.end_allowances();
+    let inner = o.size.x - (left + right);
+    weights.into_iter().map(|w| w / total * inner).collect()
 }
 
 /// Shared by geometry and loose-cushion support queries.
@@ -190,19 +237,32 @@ fn module_depth(o: &IndoorObject, p: &SofaProgram, index: usize) -> f32 {
 /// Metric dimensions sampled before placement, including compact loveseats and
 /// deep returns. No rescaling after a clearance rejection.
 pub(crate) fn dimensions(r: &mut impl rand::Rng) -> Vec3 {
-    let width = r.random_range(1.25..3.45);
+    dimensions_for_bay(r, 3.45, 0.32)
+}
+
+pub(crate) fn dimensions_for_bay(
+    r: &mut impl rand::Rng,
+    width_limit: f32,
+    chaise_chance: f64,
+) -> Vec3 {
+    use super::super::domain::metric_quantiles;
+    // Condition the product distribution on the available wall before sampling.
+    // Even in a very wide lounge, smaller products remain possible.
+    let width_scale = (width_limit.min(3.45) - 1.25) / (3.45 - 1.25);
+    let widths = [1.25, 1.50, 2.16, 3.05, 3.45].map(|w| 1.25 + (w - 1.25) * width_scale);
+    let width = metric_quantiles(r, widths);
     Vec3::new(
         width,
-        r.random_range(0.76..1.12),
-        if width > 2.0 && r.random_bool(0.32) {
-            r.random_range(1.35..2.05)
+        metric_quantiles(r, [0.76, 0.79, 0.88, 1.03, 1.12]),
+        if width > 2.0 && r.random_bool(chaise_chance) {
+            metric_quantiles(r, [1.35, 1.42, 1.64, 1.91, 2.05])
         } else {
-            r.random_range(0.78..1.15)
+            metric_quantiles(r, [0.78, 0.82, 0.93, 1.06, 1.15])
         },
     )
 }
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
-    let p = parameters(o);
+    let p = parameters_at(o, version);
     build_program(a, o, p, version);
 }
 
@@ -220,11 +280,9 @@ fn build_program(a: &mut Assembly, o: &IndoorObject, p: SofaProgram, version: u3
     upholstery::seats(o, &p, &widths, |center, size| {
         upholstery::seat(a, o, &p, center, size)
     });
-    let back_width = (s.x - p.arm_width * 2.) / p.back_modules as f32;
-    for i in 0..p.back_modules {
-        let x = (i as f32 - (p.back_modules - 1) as f32 * 0.5) * back_width;
-        upholstery::back(a, o, &p, x, back_width, p.seat_height - p.cushion);
-    }
+    tailoring::back_bays(o, &p, &widths, |x, width| {
+        upholstery::back(a, o, &p, x, width, p.seat_height - p.cushion);
+    });
     structure::arms(a, o, &p, base_depth);
     pillows::build(a, o, &p, &widths, version);
 }

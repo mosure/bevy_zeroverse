@@ -17,7 +17,39 @@ pub(in crate::scene::procedural_indoor) struct Uploads {
     remaining: Vec<Asset>,
     recipes: usize,
     reflection_recipes: usize,
-    slow_frames: u8,
+    cadence: Cadence,
+}
+
+#[derive(Default)]
+struct Cadence([Duration; 2]);
+
+impl Cadence {
+    /// Assets, nominal bytes and bake slices. The queue fence can separate
+    /// batches by several display frames. A single hitch must not cause a
+    /// large catch-up burst, so use the fastest of three consecutive batches.
+    fn budget(&mut self, frame: Duration) -> (usize, u64, usize) {
+        const MIB: u64 = 1024 * 1024;
+        let sustained = frame.min(self.0[0]).min(self.0[1]);
+        self.0 = [self.0[1], frame];
+        if sustained >= Duration::from_millis(48) {
+            // Aim for 24 MiB/s even near the 80 ms pacing boundary. A 79/81
+            // ms cadence used to alternate 1 MiB and 256 KiB indefinitely.
+            // At 6–7 s per draw on software adapters there may be only four
+            // full batches between the two small probes and the last fence.
+            // Bound even sustained upload credit to two seconds.
+            let ms = sustained.as_millis().min(2000) as u64;
+            let bytes = 24 * MIB * ms / 1000;
+            let assets = (ms * 2 / 5).max(24) as usize;
+            let slices = (ms / 40).clamp(1, 8) as usize + ms.saturating_sub(1000) as usize / 250;
+            (assets, bytes, slices)
+        } else if frame >= Duration::from_millis(80) {
+            (8, MIB / 4, 1)
+        } else if frame > Duration::from_millis(32) {
+            (24, MIB, 1)
+        } else {
+            (48, 2 * MIB, 2)
+        }
+    }
 }
 impl Uploads {
     pub fn new(room: &PreparedIndoor) -> Self {
@@ -26,10 +58,10 @@ impl Uploads {
         let bakes = &room.material_set.gpu_bakes;
         let mut seen = std::collections::HashSet::new();
         let destinations: Vec<_> = bakes
-            .1
+            .reflections()
             .iter()
             .flat_map(|r| &r.images)
-            .chain(bakes.0.iter().flat_map(|r| &r.images))
+            .chain(bakes.materials().iter().flat_map(|r| &r.images))
             .map(Handle::id)
             .filter(|id| room.images.entries.contains_key(id) && seen.insert(*id))
             .collect();
@@ -56,7 +88,7 @@ impl Uploads {
             remaining,
             recipes: 0,
             reflection_recipes: 0,
-            slow_frames: 0,
+            cadence: Cadence::default(),
         }
     }
     pub fn remaining_assets(&self) -> usize {
@@ -71,33 +103,16 @@ impl Uploads {
         bakes: &mut materials::gpu::Requests,
         frame: Duration,
     ) -> bool {
-        // Give the displayed scene first use of the device. Catching up on uploads
-        // after a slow frame compounds the stall, especially on integrated GPUs.
-        self.slow_frames = if frame >= Duration::from_millis(80) {
-            self.slow_frames.saturating_add(1)
+        let (limit, bytes_limit, slices) = self.cadence.budget(frame);
+        // Preserve the two-millisecond main-world cap at ordinary rates.
+        // Even with multi-second frames never block longer than six ms
+        // between individual insertions.
+        let ticks = if bytes_limit > 12 * 1024 * 1024 {
+            slices
         } else {
-            0
+            slices.min(4)
         };
-        // A software-rendered grid can take a second per displayed frame even
-        // in a static room. Maintain a bounded upload rate per wall-clock second
-        // there. A single hitch must not trigger a larger follow-up batch.
-        let (limit, bytes_limit, slices) = if self.slow_frames >= 3 {
-            // At one displayed frame per second the fast-frame byte limit
-            // would take over a minute just to stage a 128 MiB furnished room.
-            // Target ~10 MiB/s there, with 12 MiB and 2 ms batch budgets. A single asset can exceed either.
-            let periods = (frame.as_millis() / 80).clamp(1, 16) as usize;
-            (
-                16 * periods,
-                768 * 1024 * periods as u64,
-                (2 * periods).min(8),
-            )
-        } else if frame >= Duration::from_millis(80) {
-            (8, 256 * 1024, 1)
-        } else if frame > Duration::from_millis(32) {
-            (24, 1024 * 1024, 1)
-        } else {
-            (48, 2 * 1024 * 1024, 2)
-        };
+        let time_limit = Duration::from_micros(500 * ticks as u64);
         let start = Instant::now();
         let mut bytes = 0;
         // The byte budget also limits render-side pressure from a cheap main-world insert.
@@ -122,9 +137,7 @@ impl Uploads {
                     publish(&mut room.materials, materials, id, |_| 0);
                 }
             }
-            if bytes >= bytes_limit
-                || start.elapsed() >= Duration::from_micros(500 * slices.min(4) as u64)
-            {
+            if bytes >= bytes_limit || start.elapsed() >= time_limit {
                 break;
             }
         }
@@ -132,28 +145,21 @@ impl Uploads {
         // Supply a small batch per rendered frame. Each recipe shares its original
         // completion flag with the room, so promotion cannot bake it twice.
         let staged = |handle: &Handle<Image>| !room.images.entries.contains_key(&handle.id());
-        let end = self.recipes
-            + requested.0[self.recipes..]
-                .iter()
-                .take(slices)
-                .take_while(|r| r.images.iter().all(staged))
-                .count();
-        bakes.0.extend_from_slice(&requested.0[self.recipes..end]);
-        self.recipes = end;
-        let end = self.reflection_recipes
-            + usize::from(
-                requested
-                    .1
-                    .get(self.reflection_recipes)
-                    .is_some_and(|r| r.images.iter().all(staged)),
-            );
-        bakes
-            .1
-            .extend_from_slice(&requested.1[self.reflection_recipes..end]);
-        self.reflection_recipes = end;
+        self.recipes += requested.materials()[self.recipes..]
+            .iter()
+            .take(slices)
+            .take_while(|r| r.images.iter().all(staged))
+            .count();
+        self.reflection_recipes += usize::from(
+            requested
+                .reflections()
+                .get(self.reflection_recipes)
+                .is_some_and(|r| r.images.iter().all(staged)),
+        );
+        *bakes = requested.prefix(self.recipes, self.reflection_recipes);
         self.remaining.is_empty()
-            && self.recipes == requested.0.len()
-            && self.reflection_recipes == requested.1.len()
+            && self.recipes == requested.materials().len()
+            && self.reflection_recipes == requested.reflections().len()
     }
 }
 
@@ -170,4 +176,50 @@ fn publish<A: bevy::asset::Asset>(
         .expect("staged asset uses the live allocator");
     staged.resident.push(handle);
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cadence;
+    use std::time::Duration;
+    const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn slow_or_alternating_frames_keep_progress_without_an_upload_spike() {
+        let mut c = Cadence::default();
+        let mut budget = |ms| c.budget(Duration::from_millis(ms));
+        assert_eq!(budget(16), (48, 2 * MIB, 2));
+        assert_eq!(budget(4000), (8, MIB / 4, 1));
+        assert_eq!(budget(16), (48, 2 * MIB, 2));
+        budget(79);
+        budget(81);
+        for ms in [79, 81].into_iter().cycle().take(24) {
+            let (assets, bytes, slices) = budget(ms);
+            assert!((24..=48).contains(&assets));
+            assert!((MIB * 7 / 4..=MIB * 2).contains(&bytes));
+            assert!((1..=2).contains(&slices));
+        }
+        // One uncharacteristically long stall cannot itself raise the rate.
+        assert!(budget(30_000).1 <= 2 * MIB);
+        assert!(budget(30_000).1 <= 2 * MIB);
+        assert_eq!(budget(30_000), (800, 48 * MIB, 12));
+        assert_eq!(budget(12), (48, 2 * MIB, 2));
+    }
+
+    #[test]
+    fn a_slow_adapter_has_room_for_the_last_fence_before_the_deadline() {
+        let mut c = Cadence::default();
+        let mut totals = (0, 0, 0);
+        // Room 73 staged behind a full-HD fisheye on two CPU cores. Allow
+        // 10 s for construction and reserve the last draw for completion.
+        for ms in [10_000, 6500, 6500, 6500, 6500, 6500, 6500] {
+            let (assets, bytes, slices) = c.budget(Duration::from_millis(ms));
+            totals.0 += assets;
+            totals.1 += bytes;
+            totals.2 += slices;
+        }
+        assert!(totals.0 >= 1024 && totals.1 >= 144 * MIB && totals.2 >= 28);
+        assert_eq!(c.budget(Duration::from_millis(1000)), (400, 24 * MIB, 8));
+        assert_eq!(c.budget(Duration::from_millis(16)), (48, 2 * MIB, 2));
+    }
 }

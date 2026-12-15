@@ -18,13 +18,28 @@ from pathlib import Path
 from indoor_report import summarize
 
 
+def front_chamfer(a, b, half_width, half_depth):
+    # Compare the front edge with the straight bearing to its rear corner.
+    front, end = sorted((a, b), key=lambda p: p[1])
+    dx = end[0] - front[0]
+    if (abs(front[1] + half_depth) > .001 or abs(dx) < .001
+            or not front[1] + .001 < end[1] < half_depth - .001):
+        return False
+    side = math.copysign(1., dx)
+    t = (end[1] - front[1]) / (half_depth - front[1])
+    return side * (dx - (side * half_width - front[0]) * t) > .001
+
+
 def feature_flags(row):
     e = row["envelope"]
     p = e["footprint"]
     edges = [(b[0]-a[0], b[1]-a[1]) for a, b in zip(p, p[1:]+p[:1])]
     return {
         "Oblique walls": any(min(abs(x), abs(y)) > .001 for x, y in edges),
-        "Chamfered corners": len(p) in (6, 10),
+        "Chamfered corners": any(front_chamfer(a, b, row["room_size"][0]/2, row["room_size"][2]/2)
+                                 for a, b in zip(p, p[1:]+p[:1])),
+        "Recessed adjoining bay": isinstance((row.get("adjoining") or {}).get("alcove"), dict),
+        "One-sided adjoining return": isinstance((row.get("adjoining") or {}).get("side_return"), dict),
         "Exterior cut-in": any(a[0]*b[1]-a[1]*b[0] < -.0001 for a, b in zip(edges, edges[1:]+edges[:1])),
         "Sloping ceiling": math.hypot(*e["ceiling_drop"]) > .001,
         "Raised floor": any(p["height"] > .001 for p in e["floor_patches"]),
@@ -40,6 +55,8 @@ def digest(row):
     # Excludes sampled identity, finishes, and aperture detail. Includes metric
     # footprint, roof, floor levels and built structural elements.
     structural = {k: e[k] for k in ("footprint", "ceiling_drop", "floor_patches", "pillars", "mezzanine")}
+    if isinstance(row.get("adjoining_footprint"), list):
+        structural["adjoining_footprint"] = row["adjoining_footprint"]
     def quantize(v):
         if isinstance(v, float): return round(v, 2)
         if isinstance(v, list): return [quantize(x) for x in v]
@@ -74,7 +91,15 @@ def plot_plans(rows, output):
     fig, axes = plt.subplots(3,4,figsize=(14,10),layout="constrained")
     for ax, row in zip(axes.flat, rows):
         e = row["envelope"]; size = row["room_size"]; p = e["footprint"]
+        adjoining = row.get("adjoining_footprint") or []
+        if adjoining:
+            ax.add_patch(Polygon(adjoining, facecolor="#f3dfae", edgecolor="#685c42", lw=1.5))
         ax.add_patch(Polygon(p, facecolor="#e5ebef",edgecolor="#233e54",lw=2))
+        entry = next((door for door in (row.get("doors") or []) if door["id"] == 0), None)
+        if entry:
+            x, _, z = entry["center"]
+            r = entry["width"] / 2
+            ax.plot([x-r, x+r], [z, z], color="#08796d", lw=3)
         for f in e["floor_patches"]:
             ax.add_patch(Rectangle(f["min"], f["max"][0]-f["min"][0], f["max"][1]-f["min"][1],facecolor="#c96d44" if f["height"]>0 else "#538bab" if f["height"]<0 else "#e5ebef", alpha=.8))
         for pillar in e["pillars"]:
@@ -102,10 +127,11 @@ def plot_plans(rows, output):
                 ax.plot([a[0]+(b[0]-a[0])*u for u in t],[a[1]+(b[1]-a[1])*u for u in t],color="#38a5b6",lw=3)
         pitch=math.degrees(math.atan(math.hypot(e["ceiling_drop"][0]/size[0],e["ceiling_drop"][1]/size[2])))
         ax.set_title(f"Seed {row['seed']} · roof {pitch:.1f}° · height {size[1]:.1f} m",fontsize=10)
-        ax.set(xlim=(-size[0]/2-.4,size[0]/2+.4),ylim=(-size[2]/2-.4,size[2]/2+.4),aspect="equal")
+        far_z = max([size[2]/2] + [point[1] for point in adjoining])
+        ax.set(xlim=(-size[0]/2-.4,size[0]/2+.4),ylim=(-size[2]/2-.4,far_z+.4),aspect="equal")
         ax.invert_yaxis(); ax.tick_params(labelsize=7); ax.set_xlabel("x (m)",fontsize=8)
     for ax in list(axes.flat)[len(rows):]: ax.axis("off")
-    fig.suptitle("Generated architecture · cyan glazing · orange raised / blue sunken floor · violet mezzanine",fontsize=13)
+    fig.suptitle("Generated architecture · sand adjoining floor · teal doorway · cyan glazing · orange raised / blue sunken floor · violet mezzanine",fontsize=13)
     fig.savefig(output,dpi=150);plt.close(fig)
 
 
@@ -129,8 +155,13 @@ def build(root, output):
         raise ValueError("architecture rows do not match audit denominator")
     by_seed={r["seed"]:r for r in rows}
     for _, _, manifest in captures:
-        if not same_f32(manifest["envelope"],by_seed[manifest["seed"]]["envelope"]):
+        row = by_seed[manifest["seed"]]
+        if not same_f32(manifest["envelope"],row["envelope"]):
             raise ValueError("capture/audit architecture mismatch")
+        if manifest.get("generator_version", 0) >= 406:
+            for field in ("adjoining", "adjoining_elevation"):
+                if not isinstance(manifest.get(field), dict) or not same_f32(manifest[field], row.get(field)):
+                    raise ValueError(f"capture/audit {field} mismatch for room {manifest['seed']}")
     counts=Counter({k:0 for k in feature_flags(rows[0])})
     for r in rows: counts.update({k:int(v) for k,v in feature_flags(r).items()})
     output.mkdir(parents=True,exist_ok=True)
@@ -185,7 +216,7 @@ def build(root, output):
         "main_envelope_human_rooms_without_person_pixels": [m["seed"] for _,c,m in main_human_rooms if not any(v["semantic_pixel_counts"].get("person",0)>0 for v in c["views"])],
         "policy": "Person pixels are class-level visibility, not instance identity. Counts include both trajectory endpoints; statistics use all selected rooms and views.",
     }
-    summary={"generator_version":metrics["generator_version"],"audit_scenes":len(rows),"feature_room_counts":dict(counts),"quantized_structural_signatures":len({digest(r) for r in rows}),"quantization_m":.01,"plan_example_seeds":[r["seed"] for r in selected],"render_example_seeds":example_seeds,"architecture_numeric":{k:v for k,v in metrics["numeric"].items() if k.startswith(("envelope_","mezzanine_","exterior_"))},"render_check":render,"semantic_coverage":visibility,"limits":["A bounded parametric building grammar, not CAD or a building-code compliance check.","ARDY routes exclude level changes; actors on raised/depressed levels remain static unless staged onto the base floor.","Four-view native captures validate bounded alignment and scene coverage, not real-building distributions, photographic realism or 10M-sample utility.","Structural uniqueness ignores seed, material and texture identity; it is measured only within this audit."]}
+    summary={"generator_version":metrics["generator_version"],"audit_scenes":len(rows),"feature_room_counts":dict(counts),"quantized_structural_signatures":len({digest(r) for r in rows}),"quantization_m":.01,"plan_example_seeds":[r["seed"] for r in selected],"render_example_seeds":example_seeds,"architecture_numeric":{k:v for k,v in metrics["numeric"].items() if k.startswith(("envelope_","mezzanine_","exterior_","adjoining_"))},"render_check":render,"semantic_coverage":visibility,"limits":["A bounded parametric building grammar, not CAD or a building-code compliance check.","ARDY routes exclude level changes; actors on raised/depressed levels remain static unless staged onto the base floor.","Four-view native captures validate bounded alignment and scene coverage, not real-building distributions, photographic realism or 10M-sample utility.","Structural uniqueness ignores seed, material and texture identity; it is measured only within this audit."]}
     for name in ("distribution.json","metrics.json","render_selection.json","run_complete.json"):
         (output/name).write_bytes((root/name).read_bytes())
     (output/"architecture.jsonl.gz").write_bytes(gzip.compress((root/"architecture.jsonl").read_bytes(),mtime=0))

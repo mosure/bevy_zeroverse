@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: CycleFit) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: CycleFit, driven: bool) {
     let s = o.size;
     let label = o.kind.class_name();
     let base = |side: f32| Vec3::new(0., 0.091, side * s.z * 0.394);
@@ -21,9 +21,9 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: CycleFit) {
             );
         }
     }
-    let crank = Vec3::new(0., 0.292, -0.044 * s.z);
+    let crank = fit.crank(s);
     let seat = Vec3::new(0., fit.saddle_height, -fit.saddle_setback);
-    let bars = Vec3::new(0., s.y - 0.105, s.z * 0.205);
+    let bars = fit.bars(s);
     for (low, high, t) in [(crank, seat, 0.73), (base(1.), bars, 0.72)] {
         let sleeve = low.lerp(high, t);
         a.part(fit.frame, label).rod(low, sleeve, 0.043);
@@ -31,10 +31,15 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: CycleFit) {
     }
     a.part(fit.frame, label).rod(base(-1.), base(1.), 0.039);
     a.part(fit.frame, label).rod(base(-1.), crank, 0.036);
-    a.part(fit.frame, label)
-        .rod(crank, base(1.).lerp(bars, 0.62), 0.052);
+    if fit.form == CycleForm::StepThrough {
+        let low = base(1.).lerp(bars, 0.23);
+        a.part(fit.frame, label).rod(crank, low, 0.067);
+    } else {
+        a.part(fit.frame, label)
+            .rod(crank, base(1.).lerp(bars, 0.62), 0.052);
+    }
     let drive_end = if fit.rear_drive { -1. } else { 1. };
-    let wheel = Vec3::new(0., 0.124 + fit.radius, drive_end * s.z * 0.245);
+    let wheel = fit.wheel(s);
     for side in [-1., 1.] {
         let axle = wheel + Vec3::X * side * 0.055;
         a.part(fit.frame, label)
@@ -43,39 +48,97 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: CycleFit) {
     let wheel_tf = Transform::from_translation(wheel)
         .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
     let radius = fit.radius;
-    // The coated web and machined rim meet along the same circumference.
-    // Independent closed discs would leave coincident faces on the joint.
-    let face = radius * 0.72;
-    let cheek = [
-        (0., -0.046),
-        (radius * 0.20, -0.046),
-        (radius * 0.29, -0.021),
-        (face, -0.021),
-    ];
-    a.part(fit.frame, label).lathe(&cheek, 24, wheel_tf);
-    a.part(Surface::Chrome, label).lathe(
-        &[
-            (face, -0.021),
-            (radius * 0.86, -0.033),
-            (radius, -0.025),
-            (radius, 0.025),
-            (radius * 0.86, 0.033),
-            (face, 0.021),
-        ],
-        24,
-        wheel_tf,
-    );
-    a.part(fit.frame, label).lathe(
-        &[
-            (face, 0.021),
-            (radius * 0.29, 0.021),
-            (radius * 0.20, 0.046),
-            (0., 0.046),
-        ],
-        24,
-        wheel_tf,
-    );
-    let adjust = crank.lerp(base(1.).lerp(bars, 0.62), 0.77);
+    let wheel_label = if driven {
+        "fitness_equipment#drive_wheel"
+    } else {
+        label
+    };
+    match fit.form {
+        CycleForm::SpokedTrainer => {
+            a.part(Surface::Rubber, wheel_label).lathe(
+                &[
+                    (radius * 0.84, -0.029),
+                    (radius * 0.96, -0.032),
+                    (radius, -0.021),
+                    (radius, 0.021),
+                    (radius * 0.96, 0.032),
+                    (radius * 0.84, 0.029),
+                    (radius * 0.84, -0.029),
+                ],
+                28,
+                wheel_tf,
+            );
+            a.part(fit.frame, wheel_label).lathe(
+                &[(0., -0.041), (0.052, -0.041), (0.062, 0.035), (0., 0.035)],
+                16,
+                wheel_tf,
+            );
+            for i in 0..7 {
+                let turn = Quat::from_rotation_x(i as f32 * std::f32::consts::TAU / 7.);
+                a.part(Surface::Metal, wheel_label).rod(
+                    wheel + turn * Vec3::Y * 0.044,
+                    wheel + turn * Vec3::new(0., radius * 0.84, radius * 0.15),
+                    0.011,
+                );
+            }
+        }
+        CycleForm::StepThrough => {
+            a.part(Surface::Plastic, wheel_label).lathe(
+                &[
+                    (0., -0.077),
+                    (radius * 0.65, -0.073),
+                    (radius * 0.92, -0.047),
+                    (radius, -0.024),
+                    (radius, 0.024),
+                    (radius * 0.92, 0.047),
+                    (radius * 0.65, 0.073),
+                    (0., 0.077),
+                ],
+                24,
+                wheel_tf,
+            );
+        }
+        CycleForm::Flywheel => {
+            // The coated web and machined rim meet along the same circumference.
+            // Independent closed discs would leave coincident faces on the joint.
+            let face = radius * 0.72;
+            let cheek = [
+                (0., -0.046),
+                (radius * 0.20, -0.046),
+                (radius * 0.29, -0.021),
+                (face, -0.021),
+            ];
+            a.part(fit.frame, wheel_label).lathe(&cheek, 24, wheel_tf);
+            a.part(Surface::Chrome, wheel_label).lathe(
+                &[
+                    (face, -0.021),
+                    (radius * 0.86, -0.033),
+                    (radius, -0.025),
+                    (radius, 0.025),
+                    (radius * 0.86, 0.033),
+                    (face, 0.021),
+                ],
+                24,
+                wheel_tf,
+            );
+            a.part(fit.frame, wheel_label).lathe(
+                &[
+                    (face, 0.021),
+                    (radius * 0.29, 0.021),
+                    (radius * 0.20, 0.046),
+                    (0., 0.046),
+                ],
+                24,
+                wheel_tf,
+            );
+        }
+    }
+    let junction = if fit.form == CycleForm::StepThrough {
+        0.23
+    } else {
+        0.62
+    };
+    let adjust = crank.lerp(base(1.).lerp(bars, junction), 0.77);
     a.part(Surface::Chrome, label)
         .rod(adjust, adjust + Vec3::Y * 0.071, 0.011);
     a.part(Surface::Rubber, label).lathe(
@@ -94,13 +157,26 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: CycleFit) {
         .rod(crank + guard_x, wheel + guard_x, 0.048);
     for side in [-1., 1.] {
         let pivot = crank + Vec3::X * side * 0.127;
-        let (sin, cos) = fit.crank_angle.sin_cos();
-        let end = pivot + side * Vec3::new(0., sin, cos) * 0.155;
-        a.part(Surface::Metal, label).rod(pivot, end, 0.014);
+        let end = fit.pedal_end(s, side);
+        a.part(
+            Surface::Metal,
+            if driven {
+                "fitness_equipment#drive_crank"
+            } else {
+                label
+            },
+        )
+        .rod(pivot, end, 0.014);
         a.part(Surface::Metal, label).rod(crank, pivot, 0.020);
         a.box_part(
             Surface::Rubber,
-            label,
+            if !driven {
+                label
+            } else if side > 0. {
+                "fitness_equipment#drive_pedal_l"
+            } else {
+                "fitness_equipment#drive_pedal_r"
+            },
             end + Vec3::X * side * 0.038,
             Vec3::new(0.084, 0.028, 0.103),
             0.006,
@@ -117,7 +193,16 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: CycleFit) {
         (-0.093, -0.075),
     ];
     a.part(Surface::Leather, label).profile_slab(
-        &saddle.map(|(x, z)| Vec2::new(x, z)),
+        &saddle.map(|(x, z)| {
+            Vec2::new(
+                x * if fit.form == CycleForm::StepThrough {
+                    1.22
+                } else {
+                    1.
+                },
+                z,
+            )
+        }),
         0.043,
         0.012,
         Transform::from_translation(seat + Vec3::Y * 0.016),
@@ -127,7 +212,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, fit: CycleFit) {
         .rod(bars - half, bars + half, 0.019);
     for side in [-1., 1.] {
         let elbow = bars + side * half;
-        let grip = elbow + Vec3::new(-0.034 * side, 0.046, 0.118);
+        let grip = elbow + fit.grip_offset(side);
         a.part(Surface::Rubber, label).rod(elbow, grip, 0.021);
         a.part(Surface::Rubber, label).rod(
             grip,

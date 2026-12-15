@@ -1,7 +1,8 @@
 //! Small procedural mesh vocabulary. UVs are measured in metres, not object extents.
 mod clipping;
+mod cuboid;
 mod housing;
-pub(crate) use housing::{housing_front_z, housing_outline};
+pub(crate) use housing::{housing_front_z, housing_outline, housing_outline_at, housing_station};
 #[cfg(test)]
 pub(crate) mod preview;
 mod primitives;
@@ -29,6 +30,24 @@ pub struct Geometry {
     pub indices: Vec<u32>,
 }
 
+/// Indices into the two aligned skins of a tessellated chair back. Fittings
+/// read the finished vertices, including any subsequent waist or crest shaping.
+#[derive(Clone, Copy)]
+pub(crate) struct ChairBackGrid {
+    front: usize,
+    rear: usize,
+}
+
+impl ChairBackGrid {
+    pub(crate) fn point(self, mesh: &Geometry, row: usize, col: usize, depth: f32) -> Vec3 {
+        debug_assert!(row <= 8 && col <= 12);
+        let i = 13 * row + col;
+        let front = Vec3::from_array(mesh.positions[self.front + i]);
+        let rear = Vec3::from_array(mesh.positions[self.rear + i]);
+        front.lerp(rear, depth)
+    }
+}
+
 impl Geometry {
     /// A planar quad with outward winding and continuous world-metric UVs.
     pub(crate) fn metric_quad(&mut self, points: [Vec3; 4], outside: Vec3) {
@@ -46,10 +65,14 @@ impl Geometry {
         chart: impl FnOnce([Vec3; 4], Vec3) -> [[f32; 2]; 4],
     ) {
         let mut p = points;
-        if (p[1] - p[0]).cross(p[2] - p[0]).dot(outside) < 0. {
+        let mut normal = (p[1] - p[0]).cross(p[2] - p[0]);
+        if normal.dot(outside) < 0. {
             p.reverse();
+            // The reversed face starts on a different diagonal. Keep the
+            // original calculation for warped quads and archived UV charts.
+            normal = (p[1] - p[0]).cross(p[2] - p[0]);
         }
-        let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize();
+        let normal = normal.normalize();
         self.vertex_quad(p, [normal; 4], chart(p, normal));
     }
 
@@ -63,7 +86,73 @@ impl Geometry {
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
+    /// Reserve all attributes together for the first piece of a material
+    /// batch. Let normal geometric growth handle subsequent pieces.
+    pub(super) fn reserve_first_quads(&mut self, count: usize) {
+        if self.positions.capacity() == 0 {
+            self.reserve_mesh(count * 4, count * 6);
+        }
+    }
+
+    pub(super) fn reserve_mesh(&mut self, vertices: usize, indices: usize) {
+        self.positions.reserve(vertices);
+        self.normals.reserve(vertices);
+        self.uvs.reserve(vertices);
+        self.indices.reserve(indices);
+    }
+
+    /// A creased profile has two independent rings per band. Count only
+    /// nonempty bands and omit the collapsed halves of triangle fans.
+    fn reserve_creased_profile(
+        &mut self,
+        profile: &[(f32, f32)],
+        columns: usize,
+        segments: usize,
+        epsilon: f32,
+    ) {
+        if self.positions.capacity() != 0 {
+            return;
+        }
+        let mut bands = 0;
+        let mut sides = 0;
+        for pair in profile.windows(2) {
+            if pair[0] != pair[1] && pair[0].0.max(pair[1].0) > epsilon {
+                bands += 1;
+                sides += usize::from(pair[0].0 > epsilon) + usize::from(pair[1].0 > epsilon);
+            }
+        }
+        self.reserve_mesh(2 * bands * columns, 3 * sides * segments);
+    }
+
+    #[inline]
+    fn connect_rings(
+        &mut self,
+        lower: u32,
+        upper: u32,
+        segments: u32,
+        stride: u32,
+        live: [bool; 2],
+    ) {
+        for i in 0..segments {
+            let (a, b) = (lower + i * stride, upper + i * stride);
+            match live {
+                [true, true] => self.indices.extend([a, b, a + 1, a + 1, b, b + 1]),
+                [true, false] => self.indices.extend([a, b, a + 1]),
+                [false, true] => self.indices.extend([a + 1, b, b + 1]),
+                [false, false] => return,
+            }
+        }
+    }
+
     pub fn append(&mut self, other: Self) {
+        if self.positions.capacity() == 0
+            && self.normals.capacity() == 0
+            && self.uvs.capacity() == 0
+            && self.indices.capacity() == 0
+        {
+            *self = other;
+            return;
+        }
         let offset = self.positions.len() as u32;
         self.positions.extend(other.positions);
         self.normals.extend(other.normals);
@@ -71,19 +160,94 @@ impl Geometry {
         self.indices
             .extend(other.indices.into_iter().map(|i| i + offset));
     }
+    /// Place another copy of a manufactured part. Rigid placement preserves
+    /// the unit normals and the metric texture coordinates of the blank.
+    pub(crate) fn append_rigid(&mut self, blank: &Self, rotation: Quat, translation: Vec3) {
+        let offset = self.positions.len() as u32;
+        self.positions.extend(
+            blank
+                .positions
+                .iter()
+                .map(|&p| (rotation * Vec3::from_array(p) + translation).to_array()),
+        );
+        self.normals.extend(
+            blank
+                .normals
+                .iter()
+                .map(|&n| (rotation * Vec3::from_array(n)).to_array()),
+        );
+        self.uvs.extend_from_slice(&blank.uvs);
+        self.indices
+            .extend(blank.indices.iter().map(|&i| i + offset));
+    }
+
+    /// Place stock whose bearing axis is vertical. All vertices in a part use
+    /// the same planar rotation, preserving height and the vertical normal component.
+    pub(crate) fn append_yaw(&mut self, blank: &Self, (sin, cos): (f32, f32), translation: Vec3) {
+        let first = self.positions.len() as u32;
+        let [tx, ty, tz] = translation.to_array();
+        self.positions.extend(
+            blank
+                .positions
+                .iter()
+                .map(|&[x, y, z]| [cos * x + sin * z + tx, y + ty, cos * z - sin * x + tz]),
+        );
+        self.normals.extend(
+            blank
+                .normals
+                .iter()
+                .map(|&[x, y, z]| [cos * x + sin * z, y, cos * z - sin * x]),
+        );
+        self.uvs.extend_from_slice(&blank.uvs);
+        self.indices
+            .extend(blank.indices.iter().map(|&i| first + i));
+    }
+
+    /// Translate a duplicate part cut from another position on the same material sheet.
+    pub(crate) fn append_translated(&mut self, blank: &Self, translation: Vec3, uv_offset: Vec2) {
+        let offset = self.positions.len() as u32;
+        self.positions.extend(
+            blank
+                .positions
+                .iter()
+                .map(|&p| (Vec3::from_array(p) + translation).to_array()),
+        );
+        self.normals.extend_from_slice(&blank.normals);
+        self.uvs.extend(
+            blank
+                .uvs
+                .iter()
+                .map(|&uv| (Vec2::from_array(uv) + uv_offset).to_array()),
+        );
+        self.indices
+            .extend(blank.indices.iter().map(|&i| i + offset));
+    }
+
     fn vertex(&mut self, p: Vec3, n: Vec3, uv: Vec2, tf: &Transform) {
         self.positions.push(tf.transform_point(p).to_array());
-        self.normals.push(
-            (tf.rotation * (n / tf.scale))
-                .normalize_or_zero()
-                .to_array(),
-        );
+        self.normals
+            .push(Self::transformed_normal(n, tf).to_array());
         self.uvs.push(uv.to_array());
+    }
+
+    fn transformed_normal(n: Vec3, tf: &Transform) -> Vec3 {
+        (tf.rotation * (n / tf.scale)).normalize_or_zero()
     }
 
     /// Rounded edges catch highlights without requiring a high-poly imported mesh.
     pub fn cuboid(&mut self, size: Vec3, bevel: f32, tf: Transform) {
-        self.mapped_cuboid(size, bevel, tf, |_, _, _, du, dv, _| {
+        self.cuboid_faces(size, bevel, tf, |_| true);
+    }
+
+    /// Partition a beveled blank between finishes without adding a second skin.
+    pub(crate) fn cuboid_faces(
+        &mut self,
+        size: Vec3,
+        bevel: f32,
+        tf: Transform,
+        include: impl Fn(Vec3) -> bool,
+    ) {
+        self.mapped_cuboid_faces(size, bevel, tf, include, |_, _, _, du, dv, _| {
             move |x, y| Vec2::new(x + du, dv - y)
         });
     }
@@ -93,62 +257,7 @@ impl Geometry {
         F: Fn(Vec3, Vec3, Vec3, f32, f32, f32) -> Chart,
         Chart: Fn(f32, f32) -> Vec2,
     {
-        let half = size * 0.5;
-        let radius = bevel.max(0.0).min(size.min_element() * 0.45);
-        let core = half - Vec3::splat(radius);
-        for (n, u, v) in [
-            (Vec3::X, -Vec3::Z, Vec3::Y),
-            (-Vec3::X, Vec3::Z, Vec3::Y),
-            (Vec3::Y, Vec3::X, -Vec3::Z),
-            (-Vec3::Y, Vec3::X, Vec3::Z),
-            (Vec3::Z, Vec3::X, Vec3::Y),
-            (-Vec3::Z, -Vec3::X, Vec3::Y),
-        ] {
-            let du = half.dot(u.abs());
-            let dv = half.dot(v.abs());
-            let dn = half.dot(n.abs());
-            let chart = face(n, u, v, du, dv, dn);
-            let a = if radius > 0.0 {
-                [-du, -du + radius, du - radius, du]
-            } else {
-                [-du, du, 0., 0.]
-            };
-            let b = if radius > 0.0 {
-                [-dv, -dv + radius, dv - radius, dv]
-            } else {
-                [-dv, dv, 0., 0.]
-            };
-            // Each face needs at most four coordinates. Keep these tiny tables
-            // on the stack instead of twelve heap allocations per cuboid.
-            let count = if radius > 0.0 { 4 } else { 2 };
-            let (a, b) = (&a[..count], &b[..count]);
-            let start = self.positions.len() as u32;
-            for &y in b {
-                for &x in a {
-                    let p = n * dn + u * x + v * y;
-                    let closest = p.clamp(-core, core);
-                    let normal = if radius > 0.0 {
-                        (p - closest).normalize()
-                    } else {
-                        n
-                    };
-                    let p = if radius > 0.0 {
-                        closest + normal * radius
-                    } else {
-                        p
-                    };
-                    self.vertex(p, normal, chart(x, y), &tf);
-                }
-            }
-            let nx = a.len() as u32;
-            for y in 0..b.len() as u32 - 1 {
-                for x in 0..nx - 1 {
-                    let i = start + y * nx + x;
-                    self.indices
-                        .extend([i, i + 1, i + nx + 1, i, i + nx + 1, i + nx]);
-                }
-            }
-        }
+        self.mapped_cuboid_faces(size, bevel, tf, |_| true, face);
     }
 
     pub fn mesh(&mut self, mesh: Mesh, tf: Transform) {
@@ -235,6 +344,8 @@ impl Geometry {
             return distance;
         }
         let angles = primitives::lathe_angles(segments);
+        self.reserve_creased_profile(profile, angles.len(), segments as usize, 0.00001);
+        let mut last_planar = None;
         // Duplicate rings at profile creases: a pot rim must not average its outer
         // normal with the inward-facing inner wall or invert the lighting normal.
         for pair in profile.windows(2) {
@@ -242,35 +353,70 @@ impl Geometry {
             let step = Vec2::new(r1 - r0, y1 - y0);
             let length = step.length();
             if length == 0. || r0.max(r1) <= 0.00001 {
+                last_planar = None;
                 continue;
             }
             let offset = self.positions.len() as u32;
             let tangent = step * length.recip();
-            for (r, y, along) in [(r0, y0, distance), (r1, y1, distance + length)] {
-                for angle in angles.iter() {
-                    let normal =
-                        Vec3::new(tangent.y * angle.cos, -tangent.x, tangent.y * angle.sin);
-                    let point = Vec3::new(r * angle.cos, y, r * angle.sin);
-                    // A horizontal cap or annular rim is a planar cut through
-                    // the material. Cylindrical UVs pinch at the centre.
-                    let uv = if y0 == y1 {
-                        point.xz()
-                    } else {
-                        Vec2::new(angle.radians * radius, along)
-                    };
-                    self.vertex(point, normal, uv, &tf);
+            // At a given azimuth both ends of a ruled strip have exactly
+            // the same transformed normal, including on flat caps and under
+            // nonuniform scale. Copy it before starting the next profile crease.
+            let first_normal = self.normals.len();
+            let normal = |cos, sin| {
+                let n = Vec3::new(tangent.y * cos, -tangent.x, tangent.y * sin);
+                (tf.rotation * (n / tf.scale))
+                    .normalize_or_zero()
+                    .to_array()
+            };
+            if tangent.y == 0. && segments >= 8 {
+                self.normals.extend(primitives::axial_ring(&angles, normal));
+            } else {
+                self.normals
+                    .extend(angles.iter().map(|a| normal(a.cos, a.sin)));
+            }
+            self.normals.extend_from_within(first_normal..);
+            let planar = y0 == y1;
+            for (prev, r, y, along) in [
+                (last_planar, r0, y0, distance),
+                (None, r1, y1, distance + length),
+            ] {
+                // Adjacent strips meet at the same profile knot. Keep their
+                // separate normals and the UV seam between a cap and a side.
+                if let Some(was_planar) = prev {
+                    self.positions
+                        .extend_from_within(self.positions.len() - angles.len()..);
+                    if was_planar == planar {
+                        self.uvs.extend_from_within(self.uvs.len() - angles.len()..);
+                        continue;
+                    }
+                } else if r == 0. && segments >= 8 {
+                    self.positions
+                        .extend(primitives::axial_ring(&angles, |cos, sin| {
+                            tf.transform_point(Vec3::new(r * cos, y, r * sin))
+                                .to_array()
+                        }));
+                } else {
+                    self.positions.extend(angles.iter().map(|a| {
+                        tf.transform_point(Vec3::new(r * a.cos, y, r * a.sin))
+                            .to_array()
+                    }));
+                }
+                if planar {
+                    self.uvs
+                        .extend(angles.iter().map(|a| [r * a.cos, r * a.sin]));
+                } else {
+                    self.uvs
+                        .extend(angles.iter().map(|a| [a.radians * radius, along]));
                 }
             }
-            for i in 0..segments {
-                let a = offset + i;
-                let b = a + segments + 1;
-                if pair[0].0 > 0.00001 {
-                    self.indices.extend([a, b, a + 1]);
-                }
-                if pair[1].0 > 0.00001 {
-                    self.indices.extend([a + 1, b, b + 1]);
-                }
-            }
+            last_planar = Some(planar);
+            self.connect_rings(
+                offset,
+                offset + segments + 1,
+                segments,
+                1,
+                [r0 > 0.00001, r1 > 0.00001],
+            );
             distance += length;
         }
         distance
@@ -354,6 +500,16 @@ impl Geometry {
         profile: [f32; 6],
         tf: Transform,
     ) {
+        self.chair_back_grid(width, height, profile, tf);
+    }
+
+    pub(crate) fn chair_back_grid(
+        &mut self,
+        width: f32,
+        height: f32,
+        profile: [f32; 6],
+        tf: Transform,
+    ) -> ChairBackGrid {
         let [curvature, taper, rake, thickness, lumbar, flare] = profile;
         let offset = self.positions.len() as u32;
         for row in 0..=8 {
@@ -426,6 +582,10 @@ impl Geometry {
             }
             self.indices
                 .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+        }
+        ChairBackGrid {
+            front: offset as usize,
+            rear: inner as usize,
         }
     }
 

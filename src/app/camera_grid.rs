@@ -15,6 +15,8 @@ pub(super) struct GridImage {
     pub image: Handle<Image>,
     #[uniform(1)]
     pub filter_rgb: u32,
+    #[uniform(1)]
+    pub headroom: f32,
 }
 
 impl UiMaterial for GridImage {
@@ -39,6 +41,8 @@ pub(super) fn install(app: &mut App) {
 #[allow(clippy::type_complexity)]
 pub(super) fn update_images(
     mode: Res<RenderMode>,
+    args: Option<Res<BevyZeroverseConfig>>,
+    status: Option<Res<display::DisplayStatus>>,
     cameras: Query<(
         &RenderTarget,
         Option<&crate::render::ground_truth::GroundTruthCamera>,
@@ -55,6 +59,12 @@ pub(super) fn update_images(
         &MaterialNode<GridImage>,
     )>,
 ) {
+    let filter_rgb = u32::from(*mode == RenderMode::Color);
+    let headroom = status
+        .as_deref()
+        .zip(args.as_deref())
+        .filter(|_| filter_rgb != 0)
+        .map_or(0., |(display, config)| display.grid_headroom(config));
     for (source, tile, mut image, material) in &mut images {
         let Ok((RenderTarget::Image(target), gt, ssaa, lens, preview, sensor)) =
             cameras.get(source.0)
@@ -72,7 +82,6 @@ pub(super) fn update_images(
         } else {
             &target.handle
         };
-        let filter_rgb = u32::from(*mode == RenderMode::Color);
         // The existing area filter can resolve the high-resolution raster
         // directly to an enlarged RGB tile. Keep the final sensor image for
         // layout, exports, and effects applied by the sensor resolve.
@@ -85,13 +94,13 @@ pub(super) fn update_images(
                     && tile.size().cmpgt(s.output_size.as_vec2() + 0.5).any()
             })
             .map_or(handle, |s| &s.source);
-        if materials
-            .get(material.id())
-            .is_some_and(|m| m.image != *display || m.filter_rgb != filter_rgb)
-        {
+        if materials.get(material.id()).is_some_and(|m| {
+            m.image != *display || m.filter_rgb != filter_rgb || m.headroom != headroom
+        }) {
             let mut m = materials.get_mut(material.id()).unwrap();
             m.image = display.clone();
             m.filter_rgb = filter_rgb;
+            m.headroom = headroom;
         }
         if image.image != *handle {
             image.image = handle.clone();
@@ -199,6 +208,7 @@ fn setup_camera_grid(
                         MaterialNode(materials.add(GridImage {
                             image: texture.handle.clone(),
                             filter_rgb: 1,
+                            headroom: 0.,
                         })),
                         // Keep Bevy's intrinsic image sizing and grid aspect.
                         // The material draws the tile; a transparent ImageNode is never extracted.
@@ -212,6 +222,9 @@ fn setup_camera_grid(
             });
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;
 
 #[cfg(test)]
 mod tests {
@@ -256,6 +269,7 @@ mod tests {
             .add(GridImage {
                 image: output.clone(),
                 filter_rgb: 1,
+                headroom: 0.,
             });
         let tile = app
             .world_mut()

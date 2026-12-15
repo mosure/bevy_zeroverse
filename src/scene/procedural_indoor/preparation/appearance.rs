@@ -38,16 +38,25 @@ pub(super) async fn bind(
             continue;
         };
         let material = materials.add(base.clone());
-        let next = images.add(materials::screens::next_page(
-            change.initial_content_seed,
-            device,
-            change.next_page_seed,
-        ));
+        let mut page = |seed| {
+            images.add(materials::screens::next_page(
+                change.initial_content_seed,
+                device,
+                seed,
+            ))
+        };
+        let next = page(change.next_page_seed);
+        let followup = if let Some(later) = change.followup {
+            cooperate().await;
+            page(later.content_seed)
+        } else {
+            Handle::default()
+        };
         first.material = material.clone();
         for face in faces {
             face.material = material.clone();
         }
-        playback.screen(change.at, material, [previous, next]);
+        playback.screen(change, material, [previous, next, followup]);
         cooperate().await;
     }
     for light in &tracks.lights {
@@ -56,11 +65,10 @@ pub(super) async fn bind(
             LightSource::Object(id) => set.object_emitter(id),
         };
         if let Some(handle) = handle {
-            let emission = materials
-                .get(handle)
-                .expect("prepared emitter material")
-                .emissive;
-            playback.aperture(light.curve, handle.clone(), emission);
+            let material = materials
+                .get_mut(handle)
+                .expect("prepared emitter material");
+            playback.aperture(light.curve, handle.clone(), material);
         }
     }
     Some(playback)

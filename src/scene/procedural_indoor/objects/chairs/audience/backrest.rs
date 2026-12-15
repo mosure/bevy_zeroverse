@@ -54,8 +54,15 @@ pub(super) struct Backrest {
 }
 
 impl Backrest {
-    pub(super) fn sample(o: &IndoorObject, w: f32, z: f32, fixed: bool, r: &mut impl Rng) -> Self {
-        let bottom = r.random_range(0.545..0.615);
+    pub(super) fn sample(
+        o: &IndoorObject,
+        w: f32,
+        z: f32,
+        fixed: bool,
+        lift: f32,
+        r: &mut impl Rng,
+    ) -> Self {
+        let bottom = r.random_range(0.545..0.615) + lift;
         let available = o.size.z * 0.5 - z - 0.006;
         let cup = available * r.random_range(0.26..0.43);
         let mut back = Self {

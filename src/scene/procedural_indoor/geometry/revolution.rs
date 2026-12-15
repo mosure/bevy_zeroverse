@@ -30,16 +30,23 @@ impl RevolvedOutline {
         if exponent == 2. && aspect == Vec2::ONE {
             return outline;
         }
-        let mut distance = 0.;
-        let mut previous = None;
-        for m in &mut outline.columns {
-            let unit = m.point;
-            if exponent != 2. {
+        if exponent != 2. {
+            for m in &mut outline.columns {
+                let unit = m.point;
                 let abs = unit.abs();
                 let gradient = Vec2::new(abs.x.powf(exponent - 1.), abs.y.powf(exponent - 1.));
                 m.point = unit * abs.dot(gradient).powf(-1. / exponent);
                 m.outward = unit.signum() * gradient;
             }
+        }
+        outline.scaled(aspect)
+    }
+
+    /// Rescale before cutting the stock so a folded edge keeps its actual pitch.
+    pub(crate) fn scaled(mut self, aspect: Vec2) -> Self {
+        let mut distance = 0.;
+        let mut previous = None;
+        for m in &mut self.columns {
             // The outline is physical before charting it. Glaze texels keep
             // their metric footprint across an oval face and around its rim.
             m.point *= aspect;
@@ -51,7 +58,7 @@ impl RevolvedOutline {
             m.along = distance;
             previous = Some(m.point);
         }
-        outline
+        self
     }
 
     /// Support along an arbitrary axis, including asymmetric polygon tessellations.
@@ -174,70 +181,104 @@ impl RevolvedOutline {
             let (next_r, next_y) = profile[i + 1];
             Vec2::new(next_r - r, next_y - y)
         };
+        // Two knots on the axis delimit disconnected shells. The absent band
+        // contributes neither texture distance nor a smoothing neighbour, even
+        // when the following material is emitted in a separate sweep.
+        let has_surface = |i: usize| profile[i].0.max(profile[i + 1].0) > 0.;
         let join = |a: Vec2, b: Vec2| {
             // A horizontal lip, foot or floor owns a separate planar chart.
             (joints == ProfileJoints::Smooth && a.y != 0. && b.y != 0. && a.dot(b) > -0.8)
                 .then(|| (a + b).normalize())
         };
-        let ring = |g: &mut Geometry, (r, y), tangent: Vec2, v, planar| {
+        // A creased band has one shared normal field at both ends. Retain
+        // separate positions and UVs on both rings, including cap charts.
+        let ring = |g: &mut Geometry,
+                    (r, y): (f32, f32),
+                    tangent: Vec2,
+                    v: f32,
+                    planar: bool,
+                    copy_normals: bool| {
             let first = g.positions.len() as u32;
             for m in &self.columns {
                 let xz = m.point * r;
-                let n = m.outward * tangent.y;
                 let uv = if planar {
                     xz
                 } else {
                     Vec2::new(m.along * radius, v)
                 };
-                g.vertex(
-                    Vec3::new(xz.x, y, xz.y),
-                    Vec3::new(n.x, -m.apothem * tangent.x, n.y),
-                    uv,
-                    &tf,
-                );
+                let point = Vec3::new(xz.x, y, xz.y);
+                if copy_normals {
+                    g.positions.push(tf.transform_point(point).to_array());
+                    g.uvs.push(uv.to_array());
+                } else {
+                    let n = m.outward * tangent.y;
+                    g.vertex(point, Vec3::new(n.x, -m.apothem * tangent.x, n.y), uv, &tf);
+                }
+            }
+            if copy_normals {
+                let start = g.normals.len() - self.columns.len();
+                g.normals.extend_from_within(start..);
             }
             first
         };
-
+        if joints == ProfileJoints::Creased && !edges.is_empty() {
+            g.reserve_creased_profile(
+                &profile[edges.start..=edges.end],
+                self.columns.len(),
+                self.sides,
+                0.,
+            );
+        }
         let first = edges.start;
-        let mut v = (0..first).fold(0., |distance, i| distance + edge(i).length());
+        let mut v = (0..first)
+            .filter(|&i| has_surface(i))
+            .fold(0., |distance, i| distance + edge(i).length());
         let mut last_upper = None;
         for i in edges {
             let pair = &profile[i..=i + 1];
             let step = edge(i);
             let length = step.length();
-            if length == 0. || pair[0].0.max(pair[1].0) <= 0. {
+            if length == 0. || !has_surface(i) {
                 last_upper = None;
                 continue;
             }
             let tangent = step / length;
             let planar = step.y == 0.;
             let lower = last_upper.take().unwrap_or_else(|| {
-                let normal = if i == first && first > 0 {
+                let normal = if joints == ProfileJoints::Smooth
+                    && i == first
+                    && first > 0
+                    && has_surface(i - 1)
+                {
                     join(edge(i - 1).normalize_or_zero(), tangent).unwrap_or(tangent)
                 } else {
                     tangent
                 };
-                ring(g, pair[0], normal, v, planar)
+                ring(g, pair[0], normal, v, planar, false)
             });
-            let next = (i + 2 < profile.len())
-                .then(|| edge(i + 1).normalize_or_zero())
-                .and_then(|next| join(tangent, next));
+            let next =
+                (joints == ProfileJoints::Smooth && i + 2 < profile.len() && has_surface(i + 1))
+                    .then(|| edge(i + 1).normalize_or_zero())
+                    .and_then(|next| join(tangent, next));
             v += length;
-            let upper = ring(g, pair[1], next.unwrap_or(tangent), v, planar);
+            let upper = ring(
+                g,
+                pair[1],
+                next.unwrap_or(tangent),
+                v,
+                planar,
+                joints == ProfileJoints::Creased,
+            );
             if next.is_some() {
                 last_upper = Some(upper);
             }
-            for side in 0..self.sides {
-                let k = (side * self.stride) as u32;
-                let (a, b) = (lower + k, upper + k);
-                if pair[0].0 > 0. {
-                    g.indices.extend([a, b, a + 1]);
-                }
-                if pair[1].0 > 0. {
-                    g.indices.extend([a + 1, b, b + 1]);
-                }
-            }
+            g.connect_rings(
+                lower,
+                upper,
+                self.sides as u32,
+                self.stride as u32,
+                [pair[0].0 > 0., pair[1].0 > 0.],
+            );
         }
     }
 }

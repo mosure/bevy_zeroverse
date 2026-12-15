@@ -88,11 +88,11 @@ fn ring_apertures_cover_broad_bands_and_thin_hoops_without_clamp_piles() {
     let mut fractions = Vec::new();
     for seed in 0..768 {
         scene.seed = seed;
-        if parameters(&scene).shape != FixtureShape::Ring {
-            continue;
-        }
         for x in [-1.3, 0.25, 1.8] {
             let p = parameters_at(&scene, Vec3::new(x, 2.8, 0.7));
+            if p.shape != FixtureShape::Ring {
+                continue;
+            }
             assert!(p.opening_fraction > 0.24 && p.opening_fraction < 0.94);
             fractions.push(p.opening_fraction);
         }
@@ -133,7 +133,6 @@ fn fixture_programs_fit_reservations_and_have_valid_semantic_geometry() {
     let mut shapes = std::collections::BTreeSet::new();
     for seed in 0..96 {
         scene.seed = seed;
-        shapes.insert(format!("{:?}", parameters(&scene).shape));
         for size in [
             Vec2::new(0.3, 0.10),
             Vec2::new(1.6, 0.10),
@@ -142,6 +141,8 @@ fn fixture_programs_fit_reservations_and_have_valid_semantic_geometry() {
         ] {
             scene.program.as_mut().unwrap().fixture_size = size;
             let position = super::super::fixture_positions(&scene)[0];
+            let shape = parameters_at(&scene, position).shape;
+            shapes.insert(format!("{shape:?}"));
             let a = geometry(&scene, 0, position);
             let s = super::super::fixture_half_extents(&scene, position) * 2.;
             let mut o = audit::fixture(ObjectKind::CeilingPendant, seed);
@@ -158,9 +159,8 @@ fn fixture_programs_fit_reservations_and_have_valid_semantic_geometry() {
                     *p = (Vec3::from_array(*p) - origin).to_array();
                 }
             }
-            let checked = audit::check(&o, &local).unwrap_or_else(|e| {
-                panic!("seed={seed}, {:?} {size:?}: {e}", parameters(&scene).shape)
-            });
+            let checked = audit::check(&o, &local)
+                .unwrap_or_else(|e| panic!("seed={seed}, {shape:?} {size:?}: {e}"));
             assert!(checked.triangles < 10_000);
             let axis = direction(&scene, position);
             let local_emitter =
@@ -193,7 +193,7 @@ fn fixture_programs_fit_reservations_and_have_valid_semantic_geometry() {
             assert!(
                 (projected_area / area - 1.).abs() < 0.035,
                 "seed={seed} {:?}: mesh area={projected_area} photometry area={area}",
-                parameters(&scene).shape
+                shape
             );
             assert!(local
                 .parts
@@ -205,8 +205,10 @@ fn fixture_programs_fit_reservations_and_have_valid_semantic_geometry() {
 }
 
 #[test]
-fn fixture_sizes_vary_within_a_room_and_ignore_mount_height() {
-    let scene = IndoorManifest::generate_with_humans(6, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+fn archived_437_keeps_its_wide_per_mount_size_distribution() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(6, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+    scene.generator_version = 437;
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::ZERO;
     for i in 0..128 {

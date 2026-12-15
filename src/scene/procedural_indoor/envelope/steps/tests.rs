@@ -1,6 +1,8 @@
 use super::*;
 use crate::scene::procedural_indoor::{envelope::construction, layout::IndoorLayout};
 
+mod sunken;
+
 /// A long tier meets two different neighbors. The ray hits beside the
 /// midpoint, exactly where adding a riser would falsely occlude the aisle.
 #[test]
@@ -105,10 +107,20 @@ fn fitted_aisles_preserve_the_mesh_support_and_floor_class() {
 fn plain_archive_keeps_the_original_floor_and_round_trips() {
     let room = IndoorManifest::generate_with_humans(75188, IndoorLayout::LectureHall, 0.65, 0, 0.)
         .unwrap();
-    let e = room.envelope.unwrap();
+    let mut e = room.envelope.unwrap();
+    e.step_installation.as_mut().unwrap().retaining_surface = Some(Surface::Concrete);
     let mut value = serde_json::to_value(&e).unwrap();
     let decoded: EnvelopeProgram = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(decoded, e);
+    let old_finish = value["step_installation"].as_object_mut().unwrap();
+    old_finish.remove("retaining_surface");
+    let old_edges: EnvelopeProgram = serde_json::from_value(value.clone()).unwrap();
+    assert!(old_edges
+        .step_installation
+        .as_ref()
+        .unwrap()
+        .retaining_surface
+        .is_none());
     value.as_object_mut().unwrap().remove("step_installation");
     let old: EnvelopeProgram = serde_json::from_value(value).unwrap();
     assert!(old.step_installation.is_none());
@@ -184,4 +196,41 @@ fn overlong_walk_edges_and_invalid_stock_cannot_enter_the_mesh() {
     s.riser_surface = Surface::Wood;
     s.tread_band_m = f32::NAN;
     assert!(!s.valid(&e));
+}
+
+#[test]
+fn bounded_shell_hits_keep_the_first_surface_and_exclude_the_limit() {
+    use rand::Rng;
+    let mut rng = crate::scene::procedural_indoor::layout::stream(202, 934);
+    for layout in [
+        IndoorLayout::LectureHall,
+        IndoorLayout::StairHall,
+        IndoorLayout::Courtyard,
+    ] {
+        let room = IndoorManifest::generate_with_humans(75188, layout, 0.65, 0, 0.).unwrap();
+        let envelope = room.envelope.as_ref().unwrap();
+        let door = [room.door_x, room.entry_width(), room.entry_height()];
+        for _ in 0..256 {
+            let mut point = || {
+                Vec3::new(
+                    rng.random_range(-1.0..1.),
+                    rng.random_range(-1.0..1.),
+                    rng.random_range(-1.0..1.),
+                )
+            };
+            let eye = point() * room.room_size * 0.45 + Vec3::Y * room.room_size.y * 0.5;
+            let ray = point().normalize_or_zero();
+            if let Some(hit) = envelope.ray_hit(room.room_size, door[0], door[1], door[2], eye, ray)
+            {
+                assert_eq!(
+                    envelope.ray_hit_before(room.room_size, door, eye, ray, hit.0),
+                    None
+                );
+                assert_eq!(
+                    envelope.ray_hit_before(room.room_size, door, eye, ray, hit.0.next_up()),
+                    Some(hit)
+                );
+            }
+        }
+    }
 }

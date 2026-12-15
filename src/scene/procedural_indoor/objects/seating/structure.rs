@@ -37,21 +37,32 @@ pub(super) fn u_support(
 }
 
 pub(super) fn arms(a: &mut Assembly, o: &IndoorObject, p: &SofaProgram, base_depth: f32) {
-    if p.arm_style == 5 {
-        return;
-    }
     let s = o.size;
     let label = o.kind.class_name();
     let frame = if p.exposed_frame {
         Surface::WoodEdge
     } else {
-        p.upholstery
+        p.case_cover()
     };
     for side in [-1., 1.] {
+        let is_return = p.return_on(side < 0.);
+        let mut depth = if is_return { s.z } else { base_depth };
+        if let Some(t) = p.tailoring.as_ref().filter(|_| is_return) {
+            match t.return_end {
+                Some(tailoring::ReturnEnd::Open) => continue,
+                Some(tailoring::ReturnEnd::CornerBack) => {
+                    corner_back(a, o, p, side, t.end_fraction);
+                    continue;
+                }
+                Some(tailoring::ReturnEnd::ShortArm) => depth *= t.end_fraction,
+                _ => {}
+            }
+        }
+        if p.arm_style == 5 {
+            continue;
+        }
         let mut arm = Assembly::default();
         let target = &mut arm;
-        let is_return = p.chaise && (p.double_return || ((side < 0.) == p.left_return));
-        let depth = if is_return { s.z } else { base_depth };
         let height = (p.seat_height + p.arm_rise_m + if p.arm_style == 4 { 0.12 } else { 0. })
             .min(s.y - 0.08);
         let x = side * (s.x - p.arm_width) * 0.5;
@@ -109,7 +120,9 @@ pub(super) fn arms(a: &mut Assembly, o: &IndoorObject, p: &SofaProgram, base_dep
                 p.roundness * 0.55,
             );
         }
-        target.part(p.upholstery, label).cushion(
+        p.pad(
+            target.part(p.case_cover(), label),
+            o,
             Vec3::new(
                 p.arm_width,
                 if p.arm_style == 1 { pad * 1.35 } else { pad },
@@ -147,5 +160,57 @@ pub(super) fn arms(a: &mut Assembly, o: &IndoorObject, p: &SofaProgram, base_dep
         for ((surface, label), g) in arm.parts {
             a.part(surface, &label).append(g);
         }
+    }
+}
+
+/// A return with a back along its outer edge can support a sitter facing across
+/// the sectional. Its shell and pads occupy the lane reserved for the arm.
+fn corner_back(a: &mut Assembly, o: &IndoorObject, p: &SofaProgram, side: f32, fraction: f32) {
+    let label = o.kind.class_name();
+    let outer = o.size.x * 0.5;
+    let depth = o.size.z * fraction;
+    let rear = o.size.z * 0.5 - 0.035;
+    let z = rear - depth * 0.5;
+    let seat_base = p.seat_height - p.cushion;
+    let top = p.seat_height + (o.size.y - p.seat_height) * (0.68 + 0.27 * fraction);
+    let shell_x = side * (outer - 0.22 * p.arm_width);
+    let frame = if p.exposed_frame {
+        Surface::WoodEdge
+    } else {
+        p.case_cover()
+    };
+    a.box_part(
+        frame,
+        label,
+        Vec3::new(shell_x, (p.leg_height + top - 0.025) * 0.5, z),
+        Vec3::new(0.38 * p.arm_width, top - 0.025 - p.leg_height, depth),
+        0.023,
+    );
+    for end in [-1., 1.] {
+        let at = Vec3::new(shell_x, seat_base - 0.025, z + end * (depth * 0.5 - 0.075));
+        a.part(frame, label)
+            .rod(at, at.with_x(side * (outer - p.arm_width - 0.04)), 0.014);
+    }
+    let count = if depth > 1.04 { 2 } else { 1 };
+    let pitch = (depth - 0.044) / count as f32;
+    let height = top - p.seat_height + 0.055;
+    for i in 0..count {
+        let center = Vec3::new(
+            side * (outer - 0.65 * p.arm_width),
+            top - 0.5 * height,
+            rear - 0.028 - (i as f32 + 0.5) * pitch,
+        );
+        p.pad(
+            a.part(p.upholstery, label),
+            o,
+            Vec3::new(height, 0.66 * p.arm_width, pitch - 0.012),
+            CushionProfile {
+                roundness: 3.8,
+                crown: p.cushion_crown,
+                dish: 0.,
+            },
+            Transform::from_translation(center)
+                .with_rotation(Quat::from_rotation_z(side * FRAC_PI_2)),
+        );
     }
 }

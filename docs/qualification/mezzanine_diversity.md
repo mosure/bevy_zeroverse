@@ -17,6 +17,7 @@ proposals; architectural constraints can change the accepted distribution.
 | Landings | Optional inline landing, varying riser index and 0.85–1.55 m additional run; framed landings have grounded supports and a cross-beam |
 | Finishes | Separate frame, deck, tread, inlaid anti-slip nosing, guard frame, infill and handrail materials; concrete frames use solid stairs |
 | Guardrails | Glass, pickets, slats or opaque panels; round/square posts and handrails; 1.03–1.22 m height, 0.70–1.45 m nominal post pitch and bounded interior-bay variation |
+| Open infill | Round or square pickets, flat or angled blades, single or paired spacing, and a continuous lower rail sized for the selected bars |
 | Raised-floor edges | The same guardrail programs cover exposed level changes, replacing a separate fixed rail recipe |
 
 Uniform rise within a flight, connected stair/deck surfaces, supported landings
@@ -34,9 +35,16 @@ visibility annotations use the actual triangles.
 ## Export and replay
 
 `Mezzanine::construction` and `EnvelopeProgram::tier_guard` retain dimensions,
-materials and per-installation seeds. Archives without these optional fields use
-the retained construction path. The construction revision is `envelope=7`;
-each dataset records its complete generator and capture identity for replay.
+materials and per-installation seeds. Starting with generator 449 (`envelope=41`),
+open guards record `balusters` on the guard section. Earlier records without
+this field reconstruct the original square-ended bars. Each dataset records
+its complete generator and capture identity for replay.
+
+The installation shares one profile across flights, landings and level runs.
+Bars stand vertically with both ends cut to the slope. The builder fits the
+rotated cross section between the posts and inside both rails. Each bay uses
+the sampled maximum gap to choose the number of groups. Short bays can switch
+from pairs to single bars or omit infill if even one bar cannot fit.
 
 Dataset coverage reports include `mezzanine_stair_axis`,
 `mezzanine_stair_direction`, `mezzanine_stair_structure`,
@@ -44,6 +52,12 @@ Dataset coverage reports include `mezzanine_stair_axis`,
 and numeric dimensions, heights, bays and support counts. `mezzanine_stair_tread_m`
 excludes the additional landing run. Equivalent `tier_guard_*` measurements are
 recorded only when that room has exposed tier guards.
+For open guards, `mezzanine_guard_baluster_profile` and
+`tier_guard_baluster_profile` distinguish round, square, flat and angled stock.
+The corresponding `*_baluster_layout` describes the intended spacing at the
+installation level. Numeric measurements include finished stock width and
+depth before rotation, angle in radians, lower rail dimensions, and the
+clear opening within a pair when specified.
 
 ## Local qualification
 
@@ -57,11 +71,27 @@ headroom, beam joints, finite normals/UVs, winding, triangle budgets, conservati
 bounds and independent ray-to-tread support agreement.
 
 The gallery uses CPU flat shading, with opaque glass for mesh inspection. Mesh
-hash uniqueness and parameter coverage are diagnostics, not estimates of
-perceptual capacity, proof against memorization, or downstream training results.
-CPU construction timing is recorded separately from scene generation; it does
-not measure GPU rendering or concurrent-training throughput. Qualification logs
-and current measurements remain local alongside the report.
+hashes and parameter counts help detect repeated geometry. They cannot measure
+perceptual diversity or downstream generalization. CPU mesh timings cover
+construction alone. Qualification logs and current measurements remain local
+alongside the report.
+
+### Generator 449
+
+Of 512 tall-room fixtures, 258 had open guards. The sample included 88 square
+and 42 round picket installations, 60 flat blade installations and 68 angled
+ones. Widths ranged from 12 to 60 mm before rotation. Of the 258 installations,
+75 requested paired stock. These frequencies describe this fixture set.
+In the separate 256-room Mixed cohort, 19 rooms had mezzanines and passed
+full geometry validation.
+
+Run the ignored native test `stair_guard_pixels_agree_with_uprights_and_openings`
+to check rendered depth and semantics against calibrated rays through guard
+faces and gaps. It uses two views per profile. The optional environment
+variables `ZV_GUARD_PICKETS`, `ZV_GUARD_ROUND`, `ZV_GUARD_BLADES` and
+`ZV_GUARD_PAIRED` specify paths for the corresponding RGB galleries.
+
+### Earlier construction study (envelope 7)
 
 The 512-fixture run covered all twelve stair-construction/infill combinations,
 all four axis/direction combinations and 172 inline landings. Deck areas ranged

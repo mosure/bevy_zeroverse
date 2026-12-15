@@ -32,7 +32,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::CoffeeMaker => coffee::build(a, o),
         ObjectKind::Kettle => kettle::build(a, o, version),
-        ObjectKind::Vase | ObjectKind::Bowl => super::vessels::build(a, o),
+        ObjectKind::Vase | ObjectKind::Bowl => super::vessels::build(a, o, version),
         _ => unreachable!("non-hospitality object"),
     }
 }

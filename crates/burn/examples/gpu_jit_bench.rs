@@ -18,6 +18,15 @@ struct Args {
     gpu: bool,
     #[arg(long)]
     indoor_appearance: Option<String>,
+    /// The same human-motion policy accepted by the viewer and capture worker.
+    #[arg(long)]
+    human_motion: Option<String>,
+    #[arg(long, default_value_t = 0.25)]
+    human_density: f32,
+    #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u32).range(1..=64))]
+    steps: u32,
+    #[arg(long, default_value_t=512, value_parser=clap::value_parser!(u32).range(16..=4096))]
+    side: u32,
     /// Native Vulkan/CUDA external-memory transport (requires cuda_interop).
     #[arg(long, conflicts_with = "gpu")]
     cuda: bool,
@@ -35,11 +44,17 @@ fn main() -> Result<()> {
         indoor_layout: args.layout,
         indoor_appearance: args.indoor_appearance.clone(),
         indoor_seed: Some(args.seed),
-        width: 512.,
-        height: 512.,
+        width: args.side as f32,
+        height: args.side as f32,
         num_cameras: 3,
-        playback_steps: 1,
-        indoor_human_density: 0.25,
+        playback_steps: args.steps,
+        playback_step: if args.steps == 1 {
+            BevyZeroverseConfig::default().playback_step
+        } else {
+            1. / args.steps as f32
+        },
+        indoor_human_density: args.human_density,
+        human_motion: args.human_motion.clone(),
         depth_format: bevy_zeroverse::render::depth::DepthFormat::Linear,
         render_modes: vec![
             RenderMode::Color,
@@ -57,6 +72,7 @@ fn main() -> Result<()> {
     let mut capture_times = Vec::new();
     let mut consumer_times = Vec::new();
     let mut producer_timings = Vec::new();
+    let mut fast_actors = 0usize;
     if args.gpu || args.cuda {
         let mut dataset = if args.cuda {
             #[cfg(all(feature = "cuda_interop", target_os = "linux"))]
@@ -77,6 +93,9 @@ fn main() -> Result<()> {
                 sample.metadata.indoor.as_ref().map(|m| m.seed) == Some(args.seed + index as u64),
                 "GPU stream did not capture the requested consecutive seed"
             );
+            if index >= args.warmup {
+                fast_actors += sample.metadata.indoor.as_ref().map_or(0, admitted_people);
+            }
             let capture_time = start.elapsed().as_secs_f64();
             let consumer_start = Instant::now();
             for view in sample.views {
@@ -111,11 +130,18 @@ fn main() -> Result<()> {
                 sample.indoor.as_ref().map(|m| m.seed) == Some(args.seed + index as u64),
                 "CPU stream did not capture the requested consecutive seed"
             );
+            if index >= args.warmup {
+                fast_actors += sample.indoor.as_ref().map_or(0, admitted_people);
+            }
             let capture_time = start.elapsed().as_secs_f64();
             let consumer_start = Instant::now();
             for view in sample.views {
                 let tensor = Tensor::<3>::from_data(
-                    TensorData::from_bytes_vec(view.color, [512, 512, 4], DType::F32),
+                    TensorData::from_bytes_vec(
+                        view.color,
+                        [args.side as usize, args.side as usize, 4],
+                        DType::F32,
+                    ),
                     &device,
                 );
                 let _: f32 = tensor.mul_scalar(1.01).mean().into_scalar();
@@ -134,9 +160,43 @@ fn main() -> Result<()> {
     let total = times.iter().sum::<f64>();
     println!(
         "{}",
-        serde_json::to_string_pretty(
-            &serde_json::json!({"layout":args.layout,"build_provenance":bevy_zeroverse::provenance::capture_provenance(),"gpu_transport":args.gpu || args.cuda,"transport":if args.cuda { "vulkan_cuda" } else if args.gpu { "wgpu" } else { "cpu" },"scenes":args.scenes,"warmup":args.warmup,"seed":args.seed,"views":3,"timesteps":1,"width":512,"height":512,"quality":"auto, full native shadows and diffuse GI","seconds":total,"rooms_per_second":args.scenes as f64/total,"target_views_per_second":args.scenes as f64*3./total,"scene_seconds":times,"capture_seconds":capture_times,"consumer_seconds":consumer_times,"producer_timings":producer_timings})
-        )?
+        serde_json::to_string_pretty(&serde_json::json!({
+            "layout": args.layout,
+            "build_provenance": bevy_zeroverse::provenance::capture_provenance(),
+            "gpu_transport": args.gpu || args.cuda,
+            "transport": if args.cuda { "vulkan_cuda" } else if args.gpu { "wgpu" } else { "cpu" },
+            "scenes": args.scenes,
+            "warmup": args.warmup,
+            "seed": args.seed,
+            "views": 3,
+            "timesteps": args.steps,
+            "width": args.side,
+            "height": args.side,
+            "human_density": args.human_density,
+            "human_motion": args.human_motion,
+            "admitted_procedural_people": fast_actors,
+            "quality": "auto, full native shadows and diffuse GI",
+            "seconds": total,
+            "rooms_per_second": args.scenes as f64 / total,
+            "target_views_per_second": args.scenes as f64 * 3. * f64::from(args.steps) / total,
+            "scene_seconds": times,
+            "capture_seconds": capture_times,
+            "consumer_seconds": consumer_times,
+            "producer_timings": producer_timings,
+        }))?
     );
     Ok(())
+}
+
+fn admitted_people(
+    scene: &bevy_zeroverse::scene::procedural_indoor::layout::IndoorManifest,
+) -> usize {
+    scene.fast_human_motion.as_ref().map_or(0, |m| {
+        m.actors.len()
+            + scene
+                .supported_activities
+                .iter()
+                .filter(|a| m.selected.contains(&a.actor_id))
+                .count()
+    })
 }

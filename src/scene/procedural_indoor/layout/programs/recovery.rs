@@ -111,13 +111,17 @@ impl IndoorManifest {
         }
     }
 
-    fn primary_activity_surface_missing(&self) -> bool {
+    pub(in crate::scene::procedural_indoor) fn primary_activity_surface_missing(&self) -> bool {
         !self.objects.iter().any(|o| {
             !o.neighbor
-                && (matches!(
-                    o.kind,
-                    ObjectKind::Desk | ObjectKind::Table | ObjectKind::CoffeeTable
-                ) || self.layout.is_kitchen() && o.kind == ObjectKind::KitchenCounter)
+                && match o.kind {
+                    ObjectKind::Desk | ObjectKind::Table | ObjectKind::CoffeeTable => true,
+                    ObjectKind::KitchenCounter => self.layout.is_kitchen(),
+                    ObjectKind::ReceptionDesk => self.layout == IndoorLayout::Reception,
+                    ObjectKind::Workbench => self.layout == IndoorLayout::Workshop,
+                    ObjectKind::ArtistEasel => self.layout == IndoorLayout::Studio,
+                    _ => false,
+                }
         })
     }
 
@@ -125,10 +129,9 @@ impl IndoorManifest {
     // storage first; adding another footprint can obstruct constrained rooms.
     fn complete_library_storage(&mut self) {
         if self.layout != IndoorLayout::Library
-            || self
-                .objects
-                .iter()
-                .any(|o| !o.neighbor && o.kind == ObjectKind::Bookcase)
+            || self.objects.iter().any(|o| {
+                !o.neighbor && matches!(o.kind, ObjectKind::Bookcase | ObjectKind::LibraryStack)
+            })
         {
             return;
         }
@@ -292,7 +295,11 @@ impl IndoorManifest {
                     && o.solid
                     && matches!(
                         o.kind,
-                        ObjectKind::Desk | ObjectKind::Table | ObjectKind::CoffeeTable
+                        ObjectKind::Desk
+                            | ObjectKind::Table
+                            | ObjectKind::CoffeeTable
+                            | ObjectKind::KitchenCounter
+                            | ObjectKind::KitchenSink
                     )
             })
             .cloned()
@@ -304,6 +311,10 @@ impl IndoorManifest {
         let mut rng = stream(self.seed, 6132);
         for surface in surfaces {
             let rotation = Quat::from_rotation_y(surface.yaw);
+            let kitchen = matches!(
+                surface.kind,
+                ObjectKind::KitchenCounter | ObjectKind::KitchenSink
+            );
             for (kind, size) in [
                 (
                     if self.layout == IndoorLayout::Library {
@@ -317,10 +328,23 @@ impl IndoorManifest {
                         rng.random_range(0.28..0.40),
                     ),
                 ),
-                (
-                    ObjectKind::FloorLamp,
-                    standing_lamp::dimensions(rng.random()),
-                ),
+                if kitchen {
+                    // Narrow kitchens can fit a service trolley alongside a
+                    // cabinet even when there is no separate dining table.
+                    (
+                        ObjectKind::MobileCart,
+                        Vec3::new(
+                            rng.random_range(0.40..0.61),
+                            rng.random_range(0.70..0.91),
+                            rng.random_range(0.32..0.48),
+                        ),
+                    )
+                } else {
+                    (
+                        ObjectKind::FloorLamp,
+                        standing_lamp::dimensions(rng.random()),
+                    )
+                },
             ] {
                 let yaw = if kind == ObjectKind::FloorLamp {
                     rng.random_range(-std::f32::consts::PI..std::f32::consts::PI)
@@ -333,7 +357,11 @@ impl IndoorManifest {
                     }
                     // Small modular storage units can form a pair alongside
                     // an activity area; one reading lamp per side is enough.
-                    let limit = if kind == ObjectKind::FloorLamp { 1 } else { 2 };
+                    let limit = if matches!(kind, ObjectKind::Cabinet | ObjectKind::Bookcase) {
+                        2
+                    } else {
+                        1
+                    };
                     let mut placed = 0;
                     'candidates: for band in 0..3 {
                         let gap = 0.14 + band as f32 * 0.15 + rng.random_range(0.0..0.08);

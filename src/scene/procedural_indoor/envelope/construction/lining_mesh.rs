@@ -6,18 +6,24 @@ use crate::scene::procedural_indoor::{
 };
 mod courses;
 mod masonry;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;
 
 // A planar stock face, bevel or mortar strip needs just four resident vertices.
 // Where two bevels meet the surface twists; retain separate triangle normals.
+fn quad_normal(world: &[Vec3; 4]) -> Option<Vec3> {
+    let cross = (world[1] - world[0]).cross(world[2] - world[0]);
+    let other = (world[2] - world[0]).cross(world[3] - world[0]);
+    (cross.length_squared().min(other.length_squared()) >= 1e-14).then(|| cross.normalize())
+}
+
 fn patch(tf: &Transform, g: &mut Geometry, p: [Vec3; 4], uv: Vec2) {
     if (p[1].z - p[0].z) == (p[2].z - p[3].z) {
         let world = p.map(|v| tf.transform_point(v));
-        let cross = (world[1] - world[0]).cross(world[2] - world[0]);
-        let other = (world[2] - world[0]).cross(world[3] - world[0]);
-        if cross.length_squared().min(other.length_squared()) >= 1e-14 {
+        if let Some(normal) = quad_normal(&world) {
             g.vertex_quad(
                 world,
-                [cross.normalize(); 4],
+                [normal; 4],
                 p.map(|v| (v.truncate() + uv).to_array()),
             );
             return;
@@ -174,13 +180,13 @@ pub(super) fn build(
     }
     strip(last, right, 0., 0., false);
     let label = format!("wall#finish{}", s.finish_slot);
-    a.part(s.stock.surface(), &label).append(skin.board);
+    a.append_part(s.stock.surface(), label, skin.board);
     let backing = if s.stock == super::super::lining::LiningStock::AcousticFabric {
         Surface::Rubber
     } else {
         Surface::Paint
     };
-    a.part(backing, "wall").append(skin.joint);
+    a.append_part(backing, "wall".into(), skin.joint);
 }
 
 #[cfg(test)]
@@ -224,6 +230,7 @@ mod tests {
             courses: None,
         };
         let bond = WallCourses {
+            header_bond: None,
             height_m: 0.42,
             phase: 0.17,
             bond_offset: 0.5,
@@ -290,6 +297,7 @@ mod tests {
 
     #[test]
     fn masonry_units_turn_at_the_bed_joint_and_terminate_at_real_openings() {
+        use crate::scene::procedural_indoor::envelope::lining::HeaderBond::{English, Flemish};
         let h = WindowOpening {
             min: Vec2::new(-0.57, 0.31),
             max: Vec2::new(-0.21, 0.92),
@@ -301,13 +309,16 @@ mod tests {
         };
         let tf = Transform::from_xyz(3., 0., -7.).with_rotation(Quat::from_rotation_y(1.02));
         let n = tf.rotation * Vec3::Z;
-        for (stock, pitch, height, offset) in [
-            (LiningStock::FiredBrick, 0.237, 0.079, 1. / 3.),
-            (LiningStock::FiredBrick, 0.313, 0.081, -1. / 3.),
-            (LiningStock::ConcreteBlock, 0.401, 0.191, 0.5),
-            (LiningStock::ConcreteBlock, 0.395, 0.179, 0.),
+        for (stock, pitch, height, offset, bond) in [
+            (LiningStock::FiredBrick, 0.237, 0.079, 1. / 3., None),
+            (LiningStock::FiredBrick, 0.313, 0.081, -1. / 3., None),
+            (LiningStock::ConcreteBlock, 0.401, 0.191, 0.5, None),
+            (LiningStock::ConcreteBlock, 0.395, 0.179, 0., None),
+            (LiningStock::FiredBrick, 0.241, 0.083, 0., Some(English)),
+            (LiningStock::FiredBrick, 0.218, 0.077, 0., Some(Flemish)),
         ] {
             let c = WallCourses {
+                header_bond: bond,
                 height_m: height,
                 phase: 0.27,
                 bond_offset: offset,
@@ -376,15 +387,43 @@ mod tests {
                 if y <= 0.01 || y >= w.height_m - 0.01 {
                     continue;
                 }
-                let x = (w.phase + (row.rem_euclid(c.phase_count(stock) as i32) as f32) * offset)
-                    * pitch
-                    + pitch;
-                for (x, depth) in [(x, 0.164), (x + 0.28 * pitch, 0.16)] {
-                    let nearest = hit(x, y).unwrap();
-                    assert!(
-                        (nearest - depth).abs() < 0.00002,
-                        "{stock:?} {row} {nearest}"
-                    );
+                // Independent bond specification. Probe every expected head
+                // joint and brick center on both sides of the opening.
+                let odd = row.rem_euclid(2) as f32;
+                let (origin, repeat, widths) = match bond {
+                    Some(English) if odd == 1. => {
+                        ((w.phase + 0.25) * pitch, pitch * 0.5, vec![pitch * 0.5])
+                    }
+                    Some(Flemish) => (
+                        (w.phase * 1.5 + odd * 0.75) * pitch,
+                        1.5 * pitch,
+                        vec![pitch, pitch * 0.5],
+                    ),
+                    _ => (
+                        (w.phase + row.rem_euclid(c.phase_count(stock) as i32) as f32 * offset)
+                            * pitch,
+                        pitch,
+                        vec![pitch],
+                    ),
+                };
+                for k in -2..=2 {
+                    let mut start = origin + k as f32 * repeat;
+                    for width in &widths {
+                        for (x, depth) in [(start, 0.164), (start + 0.5 * width, 0.16)] {
+                            if x.abs() >= 1.28
+                                || ((h.min.x - 0.01)..=(h.max.x + 0.01)).contains(&x)
+                                    && ((h.min.y - 0.01)..=(h.max.y + 0.01)).contains(&y)
+                            {
+                                continue;
+                            }
+                            let nearest = hit(x, y).unwrap();
+                            assert!(
+                                (nearest - depth).abs() < 0.00002,
+                                "{stock:?} {bond:?} row {row} x {x} expected {depth} hit {nearest}"
+                            );
+                        }
+                        start += width;
+                    }
                 }
             }
             let bed = (c.phase + (0.60 / height).floor()) * height;
@@ -394,29 +433,35 @@ mod tests {
 
     #[test]
     fn complete_field_units_have_bounded_mesh_cost() {
-        let c = WallCourses {
-            height_m: 0.077,
-            phase: 0.13,
-            bond_offset: -1. / 3.,
-        };
-        let s = WallLining {
-            stock: LiningStock::FiredBrick,
-            height_m: 3.,
-            module_width_m: 0.227,
-            phase: 0.31,
-            joint_width_m: 0.012,
-            joint_depth_m: 0.004,
-            finish_slot: 0,
-            courses: Some(c),
-        };
-        let mut a = Assembly::default();
-        build(&mut a, Transform::IDENTITY, &s, 10., 3., &[]);
-        let units = 10. * 3. / (s.module_width_m * c.height_m);
-        let triangles = a.parts.values().map(|g| g.indices.len() / 3).sum::<usize>();
-        assert!(
-            triangles as f32 <= 17. * units,
-            "{triangles} for {units:.0} nominal units"
-        );
-        assert_eq!(a.parts.len(), 4);
+        use crate::scene::procedural_indoor::envelope::lining::HeaderBond::{English, Flemish};
+        for (header_bond, units_per_pitch) in
+            [(None, 1.), (Some(English), 1.5), (Some(Flemish), 4. / 3.)]
+        {
+            let c = WallCourses {
+                header_bond,
+                height_m: 0.077,
+                phase: 0.13,
+                bond_offset: if header_bond.is_some() { 0. } else { -1. / 3. },
+            };
+            let s = WallLining {
+                stock: LiningStock::FiredBrick,
+                height_m: 3.,
+                module_width_m: 0.227,
+                phase: 0.31,
+                joint_width_m: 0.012,
+                joint_depth_m: 0.004,
+                finish_slot: 0,
+                courses: Some(c),
+            };
+            let mut a = Assembly::default();
+            build(&mut a, Transform::IDENTITY, &s, 10., 3., &[]);
+            let units = 10. * 3. * units_per_pitch / (s.module_width_m * c.height_m);
+            let triangles = a.parts.values().map(|g| g.indices.len() / 3).sum::<usize>();
+            assert!(
+                (9. * units..=17. * units).contains(&(triangles as f32)),
+                "{header_bond:?}: {triangles} triangles for {units:.0} nominal units"
+            );
+            assert_eq!(a.parts.len(), 4);
+        }
     }
 }

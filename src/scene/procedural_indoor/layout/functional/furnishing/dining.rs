@@ -6,10 +6,20 @@ use crate::scene::procedural_indoor::{
 };
 use rand::seq::SliceRandom;
 
+mod access;
+use access::STAFF_TURN_M;
 mod bays;
+pub(super) use bays::service_bays;
+mod espresso;
 mod hot_service;
+mod line;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;
 mod station;
-pub(super) use station::staff_access;
+mod waiter;
+pub(super) use line::{guest_access, Front, COUNTER_APRON_M};
+pub(in super::super) use line::{validate, SERVICE_VERSION};
+pub(super) use station::{needs_staff_access, staff_access};
 #[cfg(test)]
 mod tests;
 impl IndoorManifest {
@@ -18,15 +28,6 @@ impl IndoorManifest {
         let (activity, min, max) = (p.activity, p.min, p.max);
         let communal = activity == IndoorLayout::Cafeteria;
         let rows = communal && p.parameters.table_rows.cafeteria_rows;
-        // Service circulation is a first-class relationship. Reserve it before
-        // seating; adding it afterward almost always loses to occupied furniture.
-        if activity != IndoorLayout::Restaurant {
-            self.serving_queue(index, r);
-        }
-        let table_rows = rows && self.table_row_program(index, true, r) > 0;
-        if !table_rows {
-            self.dining_clusters(index, communal, r);
-        }
         let counters: Vec<_> = self
             .objects
             .iter()
@@ -39,9 +40,30 @@ impl IndoorManifest {
             })
             .cloned()
             .collect();
+        // Service circulation is a first-class relationship. Reserve it before
+        // seating; adding it afterward almost always loses to occupied furniture.
+        if activity != IndoorLayout::Restaurant {
+            self.serving_queue(index, r);
+        }
+        if self.generator_version >= SERVICE_VERSION {
+            for counter in &counters {
+                self.connect_station(index, counter);
+            }
+        }
+        let table_rows = rows && self.table_row_program(index, true, r) > 0;
+        if !table_rows {
+            self.dining_clusters(index, communal, r);
+        }
         for counter in counters {
             if activity == IndoorLayout::Restaurant {
-                self.stock_waiter_station(&counter, r);
+                if self.generator_version >= SERVICE_VERSION {
+                    self.furnish_side_station(index, &counter);
+                } else {
+                    self.stock_waiter_station(&counter, r);
+                }
+                continue;
+            }
+            if activity == IndoorLayout::Cafe && self.fit_espresso_bar(&counter) {
                 continue;
             }
             let service = if communal {
@@ -121,7 +143,19 @@ impl IndoorManifest {
             table_size.y = height;
         }
         let start = self.objects.len();
-        let Some(id) = self.public_fit(index, ObjectKind::Table, pos, table_size, yaw, r) else {
+        let structure = PlacementStructure::new();
+        let Some(id) = self.public_fit_with_structure(
+            index,
+            FloorProposal {
+                kind: ObjectKind::Table,
+                position: pos,
+                size: table_size,
+                yaw,
+            },
+            r,
+            &structure,
+            |_| true,
+        ) else {
             self.assembly_diagnostics.programs[index].requested_capacity += 2;
             return;
         };
@@ -153,7 +187,7 @@ impl IndoorManifest {
                 0.,
                 side * (table.size.z * 0.5 + depth * 0.5 + r.random_range(0.14..0.26)),
             );
-            self.public_fit_with(
+            self.public_fit_with_structure(
                 index,
                 FloorProposal {
                     kind: ObjectKind::Banquette,
@@ -162,6 +196,7 @@ impl IndoorManifest {
                     yaw: yaw + if side > 0. { PI } else { 0. },
                 },
                 r,
+                &structure,
                 |o| {
                     o.interaction_target = Some(id);
                     station_clear(&table, o, offset.xz())
@@ -189,7 +224,7 @@ impl IndoorManifest {
                 || if r.random_bool(0.5) { 3 } else { 4 },
                 |(_, stool)| stool,
             );
-            self.public_fit_with(
+            self.public_fit_with_structure(
                 index,
                 FloorProposal {
                     kind: ObjectKind::Chair,
@@ -200,6 +235,7 @@ impl IndoorManifest {
                     yaw: table.yaw + facing + r.random_range(-0.22..0.22),
                 },
                 r,
+                &structure,
                 |o| {
                     // Admit the final chair geometry and pairing, so leg/top
                     // clearance is checked before this station is accepted.

@@ -2,6 +2,20 @@
 use super::layout::IndoorObject;
 use bevy::prelude::*;
 
+/// World-aligned bounds of a yawed body measured upward from its support plane.
+pub(super) fn oriented_bounds(position: Vec3, size: Vec3, yaw: f32) -> (Vec3, Vec3) {
+    let c = yaw.cos().abs();
+    let s = yaw.sin().abs();
+    let half = Vec3::new(c * size.x + s * size.z, size.y, s * size.x + c * size.z) * 0.5;
+    let centre = position + Vec3::Y * size.y * 0.5;
+    // Preserve the exact support plane: subtracting half-height after
+    // adding it loses low-pile rug offsets to cancellation.
+    (
+        (centre - half).with_y(position.y),
+        (centre + half).with_y(position.y + size.y),
+    )
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Footprint {
     center: Vec2,

@@ -8,6 +8,16 @@ pub(super) enum MapType {
     Data,
 }
 
+/// Additional tightly packed RGBA8 bytes below the base level.
+pub(super) fn mip_bytes(mut size: usize) -> usize {
+    let mut bytes = 0;
+    while size > 1 {
+        size /= 2;
+        bytes += size * size * 4;
+    }
+    bytes
+}
+
 /// Limit sampling to the mip levels protected by each atlas swatch's gutter.
 pub(super) fn swatch_image(bytes: Vec<u8>, side: usize, mips: u32, map: MapType) -> Image {
     let mut image = mip_image(bytes, side as u32, map);
@@ -63,13 +73,7 @@ fn filtered_image<const PRINT: bool>(
     // Keep all levels in their final allocation. Reading a completed level and
     // appending its successor avoids cloning the base and allocating each mip.
     let mut n = size as usize;
-    let mut mip_bytes = 0;
-    let mut level = n;
-    while level > 1 {
-        level /= 2;
-        mip_bytes += level * level * 4;
-    }
-    bytes.reserve(mip_bytes);
+    bytes.reserve(mip_bytes(n));
     let mut previous = 0;
     while n > 1 {
         let next_n = n / 2;

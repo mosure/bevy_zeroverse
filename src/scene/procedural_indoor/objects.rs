@@ -1,3 +1,4 @@
+pub(crate) const PERSONAL_ITEMS_VERSION: u32 = 470;
 mod catalog;
 mod routing;
 pub use catalog::{ObjectFamily, ObjectKind};
@@ -18,6 +19,7 @@ mod keyboard;
 pub mod kitchen;
 pub mod literature;
 pub mod luminaires;
+mod metalwork;
 pub mod presentation;
 pub mod public;
 pub mod seating;
@@ -79,12 +81,40 @@ pub(super) fn append_at(a: &mut Assembly, child: Assembly, tf: Transform) {
         for n in &mut g.normals {
             *n = (tf.rotation * Vec3::from_array(*n)).to_array();
         }
-        a.part(surface, &label).append(g);
+        a.append_part(surface, label, g);
     }
 }
 
 impl Assembly {
+    /// Adopt the first mesh for a finish, then rebase indices for subsequent pieces.
+    pub(super) fn append_part(&mut self, surface: Surface, label: String, g: Geometry) {
+        match self.parts.entry((surface, label)) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(g);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().append(g);
+            }
+        }
+    }
+
     pub fn part(&mut self, surface: Surface, label: &str) -> &mut Geometry {
+        // Leaves, stems and repeated fittings commonly extend one batch many
+        // times. Check the end keys by reference before owning a new label.
+        if self
+            .parts
+            .last_key_value()
+            .is_some_and(|((s, l), _)| *s == surface && l == label)
+        {
+            return self.parts.last_entry().unwrap().into_mut();
+        }
+        if self
+            .parts
+            .first_key_value()
+            .is_some_and(|((s, l), _)| *s == surface && l == label)
+        {
+            return self.parts.first_entry().unwrap().into_mut();
+        }
         self.parts.entry((surface, label.to_owned())).or_default()
     }
     pub fn box_part(&mut self, surface: Surface, label: &str, pos: Vec3, size: Vec3, bevel: f32) {
@@ -208,10 +238,16 @@ pub(crate) fn build_object_with_motion(
 
 /// Rebuild an object with the archived motion policy and sheet registration.
 pub fn build_manifest_object(scene: &super::layout::IndoorManifest, o: &IndoorObject) -> Assembly {
-    build_object_at_version(
+    let driven_station = matches!(o.kind, ObjectKind::StationaryBike | ObjectKind::Treadmill)
+        && scene
+            .supported_activities
+            .iter()
+            .any(|v| v.support_id == o.id);
+    build_product(
         o,
         scene.indoor_motion.as_ref().map(|m| &m.policy),
         scene.generator_version,
+        driven_station,
     )
 }
 
@@ -220,12 +256,28 @@ pub(super) fn build_object_at_version(
     policy: Option<&super::motion::IndoorMotionConfig>,
     version: u32,
 ) -> Assembly {
+    build_product(o, policy, version, false)
+}
+fn build_product(
+    o: &IndoorObject,
+    policy: Option<&super::motion::IndoorMotionConfig>,
+    version: u32,
+    driven_station: bool,
+) -> Assembly {
     let mut a = Assembly {
         motion_policy: policy.cloned(),
         ..default()
     };
-    routing::build(&mut a, o, version);
-    if matches!(o.kind, ObjectKind::CoffeeMaker | ObjectKind::DrinkDispenser) {
+    if driven_station {
+        public::cardio::driven_station(&mut a, o);
+    } else {
+        routing::build(&mut a, o, version);
+    }
+    // New dispenser bodies own the inlet, if powered. The legacy rubber
+    // patch sits above the base and can float behind a gravity tank.
+    if o.kind == ObjectKind::CoffeeMaker
+        || (o.kind == ObjectKind::DrinkDispenser && version < public::dispenser::VERSION)
+    {
         a.box_part(
             Surface::Rubber,
             o.kind.class_name(),
@@ -303,79 +355,58 @@ pub(super) fn build_object_at_version(
     // contents (books/paper) on storage furniture, but replace builder-era
     // coarse furniture/prop classes before material batching.
     let class = o.kind.class_name();
-    let mut labeled = BTreeMap::<(Surface, String), Geometry>::new();
-    for ((surface, label), geometry) in a.parts {
-        let old = part_label(&label);
-        let label = if !o.kind.is_kitchen()
+    let needs_class = |label: &str| {
+        let name = part_label(label);
+        name != class
             && matches!(
-                old,
+                name,
                 "other_prop" | "chair" | "sofa" | "table" | "cabinet" | "television"
-            ) {
-            label.replacen(old, class, 1)
-        } else {
-            label
-        };
-        // Several older part labels may converge on the same object class.
-        match labeled.entry((surface, label)) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(geometry);
+            )
+    };
+    // Most modern builders already emit the right class. Only reconstruct
+    // the sorted map when a key can actually change. Keep this stage before
+    // finish assignment so converging explicit slots retain triangle order.
+    if !o.kind.is_kitchen() && a.parts.keys().any(|(_, label)| needs_class(label)) {
+        for ((surface, mut label), geometry) in std::mem::take(&mut a.parts) {
+            if needs_class(&label) {
+                label.replace_range(..part_label(&label).len(), class);
             }
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
-                entry.get_mut().append(geometry)
-            }
+            a.append_part(surface, label, geometry);
         }
     }
-    a.parts = labeled;
     // Keep a bounded finish palette, shared maps and separate semantic labels.
     // Independent object seeds avoid uniform mug/chassis/cover colors in a room.
     use super::materials::input_housing::{Housing, FINISH_VERSION};
     let display_case = (version >= FINISH_VERSION
         && matches!(o.kind, ObjectKind::Monitor | ObjectKind::Display))
     .then(|| Housing::for_object(o));
-    a.parts = a
-        .parts
-        .into_iter()
-        .map(|((surface, label), geometry)| {
-            let label = if super::materials::variants::supports(surface)
-                && !label.contains("#finish")
-                && !label.contains("#rug")
-            {
-                format!(
-                    "{label}#finish{}",
-                    display_case
-                        .as_ref()
-                        .and_then(|h| h.case_slot_for(surface))
-                        .unwrap_or_else(|| super::materials::variants::object_slot(
-                            surface,
-                            o.seed,
-                            o.finish_seed
-                        ))
-                )
-            } else {
-                label
-            };
-            let label =
-                if surface == Surface::Light && super::photometry::is_emitter_at(o.kind, version) {
-                    format!("{label}#source{}", o.id)
-                } else {
-                    label
-                };
-            ((surface, label), geometry)
-        })
-        .fold(BTreeMap::new(), |mut parts, (key, geometry)| {
-            // Explicit child finishes can coincide with the parent's assigned
-            // finish. Preserve both meshes when their material/semantic keys
-            // converge; collecting directly would silently discard one.
-            match parts.entry(key) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(geometry);
-                }
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().append(geometry);
-                }
+    let finish = |s, label: &str| {
+        super::materials::variants::supports(s)
+            && !label.contains("#finish")
+            && !label.contains("#rug")
+    };
+    let source = |s| s == Surface::Light && super::photometry::is_emitter_at(o.kind, version);
+    if a.parts.keys().any(|(s, l)| finish(*s, l) || source(*s)) {
+        use std::fmt::Write;
+        for ((surface, mut label), geometry) in std::mem::take(&mut a.parts) {
+            if finish(surface, &label) {
+                let slot = display_case
+                    .as_ref()
+                    .and_then(|h| h.case_slot_for(surface))
+                    .unwrap_or_else(|| {
+                        super::materials::variants::object_slot(surface, o.seed, o.finish_seed)
+                    });
+                label.reserve(10);
+                write!(label, "#finish{slot}").unwrap();
             }
-            parts
-        });
+            if source(surface) {
+                label.reserve(12);
+                write!(label, "#source{}", o.id).unwrap();
+            }
+            // A child can explicitly name the parent's assigned finish.
+            a.append_part(surface, label, geometry);
+        }
+    }
     super::motion::construction::movable(&mut a, o, version);
     // Finish relabeling must keep articulation references aligned with meshes.
     for (id, joint) in a.joints.iter_mut().enumerate() {
@@ -403,6 +434,8 @@ mod catalog_tests;
 mod coplanar_tests;
 #[cfg(test)]
 mod display_tests;
+#[cfg(test)]
+mod fitting_tests;
 #[cfg(test)]
 mod review_tests;
 

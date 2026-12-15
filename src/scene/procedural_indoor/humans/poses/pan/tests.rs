@@ -1,0 +1,140 @@
+use super::*;
+use crate::scene::procedural_indoor::{
+    humans::{build_human, sample_person, HumanPoseKind, HumanSurface},
+    layout::ObjectKind,
+    layout::GENERATOR_VERSION,
+    objects::{audit, chairs},
+};
+
+#[test]
+fn an_upright_sitter_uses_their_own_thigh_reach_and_keeps_both_toes_grounded() {
+    let mut shifted = 0;
+    let mut raised = 0;
+    let mut flat = 0;
+    let mut paired = 0;
+    for seed in 0..256 {
+        let mut chair = audit::fixture(ObjectKind::Chair, seed);
+        chair.variant = (seed % 6) as u32;
+        chair.size.z = if seed % 5 <= 1 { 0.74 } else { 0.56 };
+        let pan = chairs::installed_seat_height(&chair, GENERATOR_VERSION).unwrap();
+        let size = chairs::upright_pan(&chair);
+        let rendered = chairs::parameters(&chair);
+        let depth = (rendered.seat_depth_fraction * chair.size.z).min(0.55);
+        assert_eq!(size.depth, depth);
+        assert_eq!(
+            size.front,
+            depth * 0.5
+                + if rendered.formed_seat.is_some() {
+                    0.
+                } else {
+                    0.015
+                }
+        );
+        let mut h = sample_person(
+            seed,
+            1,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::SeatedListening,
+            Some(0),
+            false,
+        );
+        let pose = h.pose_program.as_mut().unwrap();
+        pose.chair_seat_height_m = Some(pan);
+        let skeleton = pose.solve(h.stature, h.build, h.shoulder_width, true);
+        h.joints = skeleton.clone();
+        let support = PanPosture::fit(&h, pan, size);
+        assert!(support.valid());
+        assert_eq!(support, PanPosture::fit(&h, pan, size));
+        let pose = h.pose_program.as_mut().unwrap();
+        pose.pan_posture = Some(support);
+        let q = pose.solve(h.stature, h.build, h.shoulder_width, true);
+        for hip in [13, 17] {
+            for i in hip..hip + 3 {
+                let d = |p: &[Vec3]| p[i].distance(p[i + 1]);
+                assert!((d(&q) - d(&skeleton)).abs() < 1e-5);
+            }
+            assert!((q[hip + 3].y - skeleton[hip + 3].y).abs() < 1e-5);
+            assert!(q[hip + 1].y >= skeleton[hip + 1].y - 1e-5);
+        }
+        assert!((q[0].z - skeleton[0].z + support.forward_m).abs() < 1e-5);
+        shifted += usize::from(support.forward_m > 0.012);
+        raised += usize::from(support.heel_pitch_rad > 0.17);
+        flat += usize::from(support.heel_pitch_rad < 0.03);
+        if support.forward_m > 0.02 && support.heel_pitch_rad > 0.19 && paired < 8 {
+            h.joints = q;
+            let mesh = build_human(&h);
+            let sole = &mesh.parts[&HumanSurface::Sole];
+            for (foot, opposite) in [(15, 19), (19, 15)] {
+                let ankle = mesh.local_joints[foot];
+                let floor = sole
+                    .positions
+                    .iter()
+                    .map(|&p| Vec3::from_array(p))
+                    .filter(|p| {
+                        p.distance_squared(ankle) < p.distance_squared(mesh.local_joints[opposite])
+                    })
+                    .map(|p| p.y)
+                    .fold(f32::INFINITY, f32::min);
+                assert!(floor.abs() < 0.003, "seed {seed} foot {foot}, gap {floor}");
+            }
+            paired += 1;
+        }
+    }
+    assert!(
+        flat > 34 && raised > 28 && shifted > 12 && paired == 8,
+        "{flat} flat {raised} raised {shifted} forward {paired} soles"
+    );
+}
+
+#[test]
+fn missing_pan_data_retains_the_flat_foot_solve_and_invalid_fits_do_not_replay() {
+    use crate::scene::procedural_indoor::{
+        humans::validate,
+        layout::{IndoorLayout, IndoorManifest},
+    };
+    let mut scene =
+        IndoorManifest::generate_with_humans(156, IndoorLayout::Mixed, 0.7, 0, 0.7).unwrap();
+    let id = scene
+        .humans
+        .iter()
+        .position(|h| {
+            h.pose_program
+                .as_ref()
+                .and_then(|p| p.pan_posture)
+                .is_some()
+        })
+        .unwrap();
+    let h = &scene.humans[id];
+    let program = h.pose_program.as_ref().unwrap();
+    let mut record = serde_json::to_value(program).unwrap();
+    record.as_object_mut().unwrap().remove("pan_posture");
+    let earlier: PoseProgram = serde_json::from_value(record).unwrap();
+    let legacy = earlier.solve(h.stature, h.build, h.shoulder_width, true);
+    assert!(earlier.pan_posture.is_none());
+    for i in [15, 19] {
+        assert!((legacy[i].y - 0.105).abs() < 1e-5);
+    }
+    let fit = program.pan_posture.unwrap();
+    for bad in [
+        PanPosture {
+            front_m: fit.front_m * 0.9,
+            ..fit
+        },
+        PanPosture {
+            forward_m: -0.04,
+            ..fit
+        },
+        PanPosture {
+            heel_pitch_rad: f32::NAN,
+            ..fit
+        },
+    ] {
+        scene.humans[id].pose_program.as_mut().unwrap().pan_posture = Some(bad);
+        assert!(validate(&scene).is_err());
+    }
+    scene.humans[id].pose_program.as_mut().unwrap().pan_posture = Some(fit);
+    validate(&scene).unwrap();
+}
+
+mod sections;

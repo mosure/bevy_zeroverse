@@ -21,7 +21,9 @@ fn ray(l: Lens, pixel: vec2<f32>) -> vec4<f32> {
     var lo = 0.0; var hi = l.domain.x;
     for (var i=0u; i<25u; i++) {
         let mid = 0.5 * (lo+hi);
-        if radius(l, mid) < r { lo=mid; } else { hi=mid; }
+        let lower = radius(l, mid) < r;
+        lo = select(lo, mid, lower);
+        hi = select(mid, hi, lower);
     }
     let theta=0.5*(lo+hi);
     return vec4<f32>(vec2<f32>(x,-y) * (sin(theta)/r), -cos(theta), 1.0);

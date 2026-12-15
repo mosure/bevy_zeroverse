@@ -145,28 +145,48 @@ fn emitted_face_matches_the_audit_and_legacy_mesh_replays_its_old_registration()
         let label = worktop_finish::table_label(&o, p.top_surface);
         let key = (p.top_surface, label.into_owned());
         let (g, reference) = (&live.parts[&key], &old.parts[&key]);
+        // Isolate registration across the original transition. Newer
+        // frames omit the plastic service housing on occupied cable bays.
+        scene.generator_version = REGISTERED_SHEET_VERSION;
+        let registered = build_manifest_object(&scene, &o);
         assert_eq!(
-            live.parts.keys().collect::<Vec<_>>(),
+            registered.parts.keys().collect::<Vec<_>>(),
             old.parts.keys().collect::<Vec<_>>()
         );
+        scene.generator_version = super::super::edge::INTRODUCED - 1;
+        let before = build_manifest_object(&scene, &o);
+        let previous = &before.parts[&key];
+        assert_eq!(previous.uvs, registered.parts[&key].uvs);
         assert_eq!(
-            (&g.positions, &g.normals, &g.indices),
+            (&previous.positions, &previous.normals, &previous.indices),
             (&reference.positions, &reference.normals, &reference.indices)
         );
         let rotation = Mat2::from_angle(cut.heading_rad);
         let mut face_count = 0;
-        for (i, n) in g.normals.iter().enumerate() {
-            let pos = Vec3::from_array(g.positions[i]);
-            if n[1] > 0.99999 && (pos.y - o.size.y).abs() < 1e-5 {
-                let expected = rotation * pos.xz() + cut.face_origin_m;
-                assert!(Vec2::from_array(g.uvs[i]).distance(expected) < 2e-5);
-                if p.top_surface == Surface::Ceramic {
-                    assert!(Vec2::from_array(reference.uvs[i]).distance(pos.xz()) < 2e-5);
+        // The start of a roundover also has a vertical normal. A bonded
+        // band there uses its own chart, while a wrapped edge shares the face.
+        for tri in g.indices.as_chunks::<3>().0 {
+            let flat = tri.iter().all(|&i| g.positions[i as usize][1] == o.size.y);
+            let wrapped = matches!(cut.edge, SheetEdge::ExposedSlab | SheetEdge::FormedFoil);
+            for &index in tri {
+                let i = index as usize;
+                let pos = Vec3::from_array(g.positions[i]);
+                if flat || (wrapped && pos.y == o.size.y) {
+                    let expected = rotation * pos.xz() + cut.face_origin_m;
+                    assert!(Vec2::from_array(g.uvs[i]).distance(expected) < 2e-5);
+                    face_count += usize::from(flat);
                 }
-                face_count += 1;
             }
         }
         assert!(face_count > 3);
+        if p.top_surface == Surface::Ceramic {
+            for (i, n) in reference.normals.iter().enumerate() {
+                let pos = Vec3::from_array(reference.positions[i]);
+                if n[1] > 0.99999 && (pos.y - o.size.y).abs() < 1e-5 {
+                    assert!(Vec2::from_array(reference.uvs[i]).distance(pos.xz()) < 2e-5);
+                }
+            }
+        }
         seen.insert(p.top_surface);
     }
     assert_eq!(seen.len(), 3);

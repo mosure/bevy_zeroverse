@@ -1,6 +1,11 @@
-//! Twin-wheel swivel casters. The kingpin sits ahead of the axle; each wheel
-//! rolls on the floor and the carrier fits between its two tyres.
+//! Chair wheels share one manufactured caster design. Their trailing axles
+//! can swivel independently while the spoke endpoints stay fixed.
 use super::*;
+
+mod mesh;
+use mesh::CasterMesh;
+mod stock;
+pub(crate) use stock::CasterStock;
 
 pub(super) struct CasterSet {
     radius: f32,
@@ -30,7 +35,13 @@ impl CasterSet {
         (self.radius + self.trail).hypot((self.track + self.tyre_width) * 0.5 + 0.001)
     }
 
-    pub(super) fn build(&self, a: &mut Assembly, mount: Vec3, r: &mut impl Rng) {
+    pub(super) fn build(
+        &self,
+        a: &mut Assembly,
+        mount: Vec3,
+        r: &mut impl Rng,
+        mesh: Option<&CasterMesh>,
+    ) {
         // Most wheels trail the chair's last roll. An unloaded wheel can be
         // left turned independently when the occupant swivels or lifts a leg.
         let yaw = self.heading
@@ -39,6 +50,11 @@ impl CasterSet {
             } else {
                 r.random_range(-0.49..0.49)
             };
+        if let Some(mesh) = mesh {
+            mesh.install(a, yaw, mount.with_y(0.));
+            return;
+        }
+        // Archived caster geometry and transform order through generator 445.
         let swivel = Quat::from_rotation_y(yaw);
         let axis = swivel * Vec3::X;
         let axle = mount.with_y(self.radius) - swivel * Vec3::Z * self.trail;
@@ -80,7 +96,7 @@ mod tests {
             let set = CasterSet::sample(&mut r);
             let mut a = Assembly::default();
             let mount = Vec3::Y * set.mount_height();
-            set.build(&mut a, mount, &mut r);
+            set.build(&mut a, mount, &mut r, None);
             let o = super::super::super::audit::fixture(ObjectKind::Chair, seed);
             super::super::super::audit::check(&o, &a).unwrap();
             let tyres = &a.parts[&(Surface::Rubber, "chair".into())];
@@ -113,3 +129,6 @@ mod tests {
         assert!(headings.len() > 20);
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod optical;

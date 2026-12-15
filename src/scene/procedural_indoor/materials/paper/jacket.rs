@@ -2,11 +2,14 @@
 use super::*;
 
 mod artwork;
-mod lettering;
+mod spine;
+
+pub(crate) const BINDING_VERSION: u32 = 476;
 
 pub(crate) const INTRODUCED: u32 = 272;
 pub(crate) const FIRST: usize = 2 * variants::COUNT;
 const BOOK_EDITIONS: usize = 8;
+const PRINT_CHANCE: f64 = 0.76;
 pub(crate) const END: usize = FIRST + BOOK_EDITIONS + 3;
 const BACK_END: i32 = 114;
 const FRONT_START: i32 = 142;
@@ -20,9 +23,37 @@ pub(crate) fn slot(version: u32, edition: u64, notebook: bool) -> Option<usize> 
     let (chance, slots) = if notebook {
         (0.39, FIRST + BOOK_EDITIONS..END)
     } else {
-        (0.76, FIRST..FIRST + BOOK_EDITIONS)
+        (PRINT_CHANCE, FIRST..FIRST + BOOK_EDITIONS)
     };
     r.random_bool(chance).then(|| r.random_range(slots))
+}
+
+/// Draw from the existing room print textures without replacement inside a shelf row.
+/// A whole set of matching volumes makes one draw. Plain bindings consume no
+/// print slot and remain available after the last distinct title.
+pub(crate) struct BookRun {
+    slots: [usize; BOOK_EDITIONS],
+    remaining: usize,
+}
+
+impl BookRun {
+    pub(crate) fn new() -> Self {
+        Self {
+            slots: std::array::from_fn(|i| FIRST + i),
+            remaining: BOOK_EDITIONS,
+        }
+    }
+
+    pub(crate) fn take(&mut self, edition: u64) -> Option<usize> {
+        let mut r = stream(edition, u64::from_le_bytes(*b"BookWrap"));
+        if self.remaining == 0 || !r.random_bool(PRINT_CHANCE) {
+            return None;
+        }
+        let index = r.random_range(0..self.remaining);
+        self.remaining -= 1;
+        self.slots.swap(index, self.remaining);
+        Some(self.slots[self.remaining])
+    }
 }
 
 pub(crate) struct Prepared {
@@ -32,21 +63,9 @@ pub(crate) struct Prepared {
     coat: f32,
 }
 
-fn texture(data: Vec<u8>, side: u32, kind: MapType) -> Image {
-    let mut image = match kind {
-        MapType::Color => mipmaps::printed_mip_image(data, side),
-        _ => mip_image(data, side, kind),
-    };
-    if let ImageSampler::Descriptor(s) = &mut image.sampler {
-        s.address_mode_u = ImageAddressMode::ClampToEdge;
-        s.address_mode_v = ImageAddressMode::ClampToEdge;
-    }
-    image
-}
-
-pub(crate) fn prepare(seed: u64, slot: usize) -> Prepared {
+pub(crate) fn prepare(seed: u64, slot: usize, version: u32) -> Prepared {
     debug_assert!((FIRST..END).contains(&slot));
-    let (rgba, accent) = artwork::print(seed, slot >= FIRST + BOOK_EDITIONS);
+    let (rgba, accent) = artwork::print(seed, slot >= FIRST + BOOK_EDITIONS, version);
     let mut stock = stream(seed, u64::from_le_bytes(*b"BookCoat"));
     let (roughness, coat) = match stock.random_range(0..6) {
         0 => (stock.random_range(0.25..0.40), 0.42),
@@ -140,8 +159,8 @@ mod tests {
         let mut varnished = 0;
         let mut colors = BTreeSet::new();
         for seed in 0..24 {
-            let jacket = prepare(seed, FIRST);
-            let (pixels, accent) = artwork::print(seed, false);
+            let jacket = prepare(seed, FIRST, BINDING_VERSION);
+            let (pixels, accent) = artwork::print(seed, false, BINDING_VERSION);
             let base = &jacket.color.data.as_ref().unwrap()[..256 * 256 * 4];
             assert_eq!(base, pixels);
             colors.insert((accent, pixels[..3].to_vec()));

@@ -83,10 +83,10 @@ impl Fittings {
         a: &mut Assembly,
         o: &IndoorObject,
         p: &LockerProgram,
-        bay: usize,
-        row: usize,
+        cell @ [bay, row]: [usize; 2],
         (lo, hi): (f32, f32),
         case: &str,
+        operating: bool,
     ) {
         let b = &p.bays[bay];
         let w = b.width - 0.006;
@@ -133,6 +133,8 @@ impl Fittings {
             t * 0.5,
         );
         self.handle(&mut leaf, p, handle);
+        let visit =
+            operating.then(|| operation::DoorUse::sample(o.seed, cell, b.angles[row], side));
         // The pin sits in the reveal at the outer face. Its bearing stays fixed
         // on the jamb while the leaf and latch swing away from the shelf.
         let pin = Vec3::new(center.x - side * b.width * 0.5, 0., front + t);
@@ -140,28 +142,31 @@ impl Fittings {
         // Neighbouring doors may share a narrow jamb and hinge toward each other.
         // Each bearing flange occupies only its own half of that jamb.
         let flange = (t * 0.44).min(0.009);
+        let bearing = visit.map(|v| format!("locker#{}", v.contact()));
+        let bearing = bearing.as_deref().unwrap_or("locker");
         for sign in [-1., 1.] {
             let y = center.y + sign * h * 0.33;
             let hinge = pin.with_y(y);
             a.box_part(
                 p.accent,
-                "locker",
+                bearing,
                 hinge + Vec3::new(-side * flange * 0.35, 0., -t * 0.56),
                 Vec3::new(flange, 0.021, t * 1.14),
                 0.,
             );
-            a.part(p.accent, "locker").lathe(
+            a.part(p.accent, bearing).lathe(
                 &[(0., -0.015), (radius, -0.015), (radius, 0.015), (0., 0.015)],
                 10,
                 Transform::from_translation(hinge),
             );
         }
         let rot = Quat::from_rotation_y(-side * b.angles[row]);
-        append_at(
-            a,
-            leaf,
-            Transform::from_translation(pin + rot * (center - pin)).with_rotation(rot),
-        );
+        let rest = Transform::from_translation(pin + rot * (center - pin)).with_rotation(rot);
+        if let Some(visit) = visit {
+            visit.install(a, leaf, rest, pin.with_y(center.y));
+        } else {
+            append_at(a, leaf, rest);
+        }
     }
 
     fn handle(&self, a: &mut Assembly, p: &LockerProgram, c: Vec3) {

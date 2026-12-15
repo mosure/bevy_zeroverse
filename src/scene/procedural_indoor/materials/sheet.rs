@@ -12,10 +12,25 @@ pub(super) fn sheet_material<const SIDE: usize>(
     sample: impl Fn(Vec2) -> (Vec3, f32, f32),
 ) -> StandardMaterial {
     let (color, normals, orm) = metric_maps::<SIDE>(period, sample);
+    let maps = [
+        mip_image(color, SIDE as u32, MapType::Color),
+        mip_image(normals, SIDE as u32, MapType::Normal),
+        mip_image(orm, SIDE as u32, MapType::Data),
+    ];
+    material_from_maps(images, period, clearcoat, coat_roughness, maps)
+}
+
+pub(super) fn material_from_maps(
+    images: &mut impl AssetStore<Image>,
+    period: Vec2,
+    clearcoat: f32,
+    coat_roughness: f32,
+    [color, normals, orm]: [Image; 3],
+) -> StandardMaterial {
     let mut mat = StandardMaterial {
-        base_color_texture: Some(images.add(mip_image(color, SIDE as u32, MapType::Color))),
-        normal_map_texture: Some(images.add(mip_image(normals, SIDE as u32, MapType::Normal))),
-        metallic_roughness_texture: Some(images.add(mip_image(orm, SIDE as u32, MapType::Data))),
+        base_color_texture: Some(images.add(color)),
+        normal_map_texture: Some(images.add(normals)),
+        metallic_roughness_texture: Some(images.add(orm)),
         perceptual_roughness: 1.,
         metallic: 0.,
         clearcoat,

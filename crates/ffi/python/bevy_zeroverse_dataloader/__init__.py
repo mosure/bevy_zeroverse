@@ -33,11 +33,13 @@ import bevy_zeroverse_ffi
 from . import flow as numeric_flow
 from . import co_visibility as numeric_cov
 from . import calibration as numeric_calibration
+from . import native_views
 
 
 def _chunk_collate(samples: list[dict[str, Any]]) -> dict[str, Any]:
     if not samples:
         return {}
+    samples = native_views.native_batch(samples)
     membership = ['co_visibility' in sample for sample in samples]
     if any(membership) and not all(membership):
         raise ValueError('co-visibility must be present for every sample in a batch')
@@ -48,7 +50,7 @@ def _chunk_collate(samples: list[dict[str, Any]]) -> dict[str, Any]:
     ragged_prefixes = ("ovoxel_", "object_obb_", "human_", "indoor_", "co_visibility_metadata")
     for key in dict.fromkeys(key for sample in samples for key in sample):
         values = [s.get(key) for s in samples]
-        if key.startswith(ragged_prefixes):
+        if key == "native_views" or key.startswith(ragged_prefixes):
             collated[key] = values
         else:
             collated[key] = default_collate(values)
@@ -179,8 +181,8 @@ class View:
 
     @classmethod
     def from_rust(cls, rust_view, width, height):
-        width = int(width)
-        height = int(height)
+        calibration = json.loads(rust_view.calibration) if getattr(rust_view, "calibration", None) else None
+        width, height = calibration["image_size"] if calibration else (int(width), int(height))
 
         def reshape_data(data, dtype):
             return np.frombuffer(data, dtype=dtype).reshape(height, width, 4)
@@ -233,7 +235,7 @@ class View:
             semantic=reshape_data(rust_view.semantic, np.float32) if getattr(rust_view, "semantic", b"") else None,
             motion_vectors=reshape_data(rust_view.motion_vectors, np.float32) if getattr(rust_view, "motion_vectors", b"") else None,
             co_visibility=reshape_data(rust_view.co_visibility, np.float32) if getattr(rust_view, "co_visibility", b"") else None,
-            calibration=json.loads(rust_view.calibration) if getattr(rust_view, "calibration", None) else None,
+            calibration=calibration,
             trajectory_progress=getattr(rust_view, "trajectory_progress", None),
             time_seconds=getattr(rust_view, "time_seconds", None),
         )
@@ -443,8 +445,20 @@ class Sample:
             print("empty views")
             return sample
 
+        mixed_sizes = len({(v.width, v.height) for v in self.views}) > 1
+        if mixed_sizes and any(view.calibration is None for view in self.views):
+            raise ValueError("mixed camera formats require pixel-space calibration for every view")
+        native = []
         for view in self.views:
             tensors = view.to_tensors()
+            if mixed_sizes:
+                planes = {key: tensors.pop(key) for key in list(tensors) if key in native_views.IMAGE_FIELDS}
+                if color_encoding == "tonemapped_linear" and "color" in planes:
+                    linear = planes["color"].clamp(0., 1.)
+                    planes["color"] = torch.where(linear <= 0.0031308, linear*12.92, 1.055*linear.pow(1./2.4)-0.055)
+                elif color_encoding == "legacy" and "color" in planes:
+                    raise ValueError("mixed camera formats require an explicit RGB color encoding")
+                native.append(planes)
             for key in tensors.keys():
                 if key not in sample:
                     sample[key] = []
@@ -569,10 +583,16 @@ class Sample:
         if self.co_visibility_metadata is not None:
             sample["co_visibility_metadata"] = torch.tensor(list(self.co_visibility_metadata.encode()), dtype=torch.uint8)
         numeric_cov.validate(sample)
+        if mixed_sizes:
+            frames = [native[i:i+self.view_dim] for i in range(0, len(native), self.view_dim)]
+            if any(name in native[0] for name in numeric_flow.NAMES):
+                sample["flow_metadata"] = numeric_flow.metadata_tensor()
+            native_views.validate(frames, sample["image_size"], sample.get("co_visibility_metadata"), sample.get("flow_metadata"))
+            sample["native_views"] = frames
 
         if self.indoor_manifest is not None:
             sample['indoor_manifest'] = torch.tensor(list(self.indoor_manifest.encode("utf-8")), dtype=torch.uint8)
-        if self.indoor_manifest is not None or color_encoding == "linear_hdr":
+        if self.indoor_manifest is not None or color_encoding != "legacy":
             sample['color_encoding'] = torch.tensor(3 if color_encoding == "linear_hdr" else 2, dtype=torch.uint8)
 
         if self.indoor_render_metadata is not None:
@@ -645,6 +665,7 @@ class BevyZeroverseDataset(Dataset):
         indoor_gi_rays=256,
         indoor_quality="auto",
         depth_format=None,
+        indoor_camera=None,
     ):
         self.editor = editor
         self.headless = headless
@@ -664,6 +685,9 @@ class BevyZeroverseDataset(Dataset):
         self.cuboid_only = cuboid_only
         self.ovoxel_mode = ovoxel_mode
         self.indoor_seed = indoor_seed
+        self.indoor_camera = json.dumps(indoor_camera) if isinstance(indoor_camera, dict) else indoor_camera
+        if self.indoor_camera is not None and scene_type != "procedural_indoor":
+            raise ValueError("indoor_camera requires procedural_indoor")
         self.indoor_layout = indoor_layout
         self.indoor_density = indoor_density
         self.indoor_human_density = indoor_human_density
@@ -708,6 +732,7 @@ class BevyZeroverseDataset(Dataset):
         config.height = self.height
         config.scene_type = BevyZeroverseDataset.scene_map[self.scene_type]
         config.indoor_seed = self.indoor_seed
+        config.indoor_camera = self.indoor_camera
         config.indoor_layout = {
             "mixed": bevy_zeroverse_ffi.IndoorLayout.Mixed,
             "conference": bevy_zeroverse_ffi.IndoorLayout.Conference,
@@ -907,21 +932,19 @@ def chunk_and_save(
     if samples_per_chunk is not None and samples_per_chunk > 0:
         total_chunks = max(1, len(dataset) // samples_per_chunk)
 
-    def estimate_chunk_bytes(chunk_samples: list[dict[str, torch.Tensor]]) -> int:
-        return sum(t.numel() * t.element_size() for sample in chunk_samples for t in sample.values())
 
     def save_chunk_sync(
         chunk_samples: list[dict[str, torch.Tensor]],
         chunk_idx: int,
     ) -> Path:
         key = f"{chunk_idx:0>6}"
-        estimate_mb = estimate_chunk_bytes(chunk_samples) / 1e6
+        estimate_mb = sum(map(native_views.byte_count, chunk_samples)) / 1e6
         print(f"saving chunk {key} of {total_chunks} ({estimate_mb:.2f} MB).")
         base_name = f"{key}.safetensors"
 
         # Pose-bearing and empty scenes must retain the same batch dimension.
         # Missing poses have zero people, never omitted rows in a mixed chunk.
-        chunk_samples = [dict(sample) for sample in chunk_samples]
+        chunk_samples = [dict(sample) for sample in native_views.native_batch(chunk_samples)]
         membership = ["co_visibility" in sample for sample in chunk_samples]
         if any(membership) and not all(membership):
             raise ValueError("co-visibility must be present for every sample in a chunk")
@@ -1037,9 +1060,17 @@ def chunk_and_save(
             for name, tensor in sample.items():
                 if name == "color_encoding" and int(encoding) == 3 and color_codec != "raw":
                     tensor = torch.full_like(tensor, 2)
+                if name == "native_views":
+                    def encode_color(plane):
+                        rgb = storage_rgb(plane, encoding, jpeg=color_codec == "jpeg")
+                        return encode_tensor_to_jpg(rgb, quality=jpg_quality) if color_codec == "jpeg" else rgb
+                    native_views.encode_chunk_room(batch, sample, sample_index, len(chunk_samples), color_codec, encode_color)
+                    continue
+                if name == "flow_metadata" and "native_views" in sample:
+                    name = "native_flow_metadata"
                 if name in {"indoor_manifest", "indoor_render_metadata", "co_visibility_metadata"}:
                     batch[f"{name}_{sample_index}"] = tensor.cpu().contiguous()
-                elif name in {"flow_metadata", "camera_calibration"}:
+                elif name in {"flow_metadata", "native_flow_metadata", "camera_calibration"}:
                     if name in batch and not torch.equal(batch[name], tensor.cpu()):
                         raise ValueError(f"{name} conventions differ within a chunk")
                     batch[name] = tensor.cpu().contiguous()
@@ -1215,7 +1246,7 @@ def chunk_and_save(
                     name: (tensor[i] if not isinstance(tensor, list) else tensor[i])
                     for name, tensor in batch.items() if tensor[i] is not None
                 }
-                sample_size = sum(t.numel() * t.element_size() for t in sample.values())
+                sample_size = native_views.byte_count(sample)
                 chunk.append(sample)
                 chunk_size += sample_size
 
@@ -1346,9 +1377,13 @@ def load_chunk(
             batch[parent] = torch.stack(decoded_images).reshape(shape)
 
         for key, tensor in tensors.items():
-            if '_jpg_' not in key and '_shape' not in key and not key.startswith(('indoor_manifest_', 'indoor_render_metadata_', 'co_visibility_metadata_')):
+            if '_jpg_' not in key and '_shape' not in key and not key.startswith(('native_', 'indoor_manifest_', 'indoor_render_metadata_', 'co_visibility_metadata_')):
                 batch[key] = tensor
 
+        if "native_camera_shape_v1" in tensors:
+            batch["native_views"] = native_views.read_chunk(tensors, jpeg_device, keep_jpeg_on_device)
+            if "native_flow_metadata" in tensors:
+                batch["flow_metadata"] = tensors["native_flow_metadata"]
         numeric_flow.validate(batch)
         numeric_calibration.validate(batch)
         for name in ('indoor_manifest', 'indoor_render_metadata', 'co_visibility_metadata'):
@@ -1836,21 +1871,36 @@ def save_to_folders(dataset, output_dir: Path, n_workers: int = 1):
         steps, views = sample['fovy'].shape[:2]
         numeric_flow.validate(sample)
         numeric_calibration.validate(sample)
-        numeric_cov.save_folder(sample, scene_dir)
+        frames = sample.pop("native_views", None)
+        if frames is None:
+            numeric_cov.save_folder(sample, scene_dir)
+        else:
+            native_views.validate(frames, sample["image_size"], sample.get("co_visibility_metadata"), sample.get("flow_metadata"))
+            if "co_visibility" in frames[0][0]:
+                (scene_dir / "co_visibility_metadata.json").write_bytes(bytes(sample["co_visibility_metadata"].tolist()))
+                for t, frame in enumerate(frames):
+                    for i, view in enumerate(frame):
+                        mask = view["co_visibility"].cpu().numpy()
+                        stem = scene_dir / f"co_visibility_{t:03d}_{i:02d}"
+                        np.savez_compressed(stem.with_suffix(".npz"), co_visibility=mask,
+                                            co_visibility_valid=view["co_visibility_valid"].cpu().numpy())
+                        Image.fromarray(numeric_cov.mask_to_rgb(mask[..., 0], views)).save(stem.with_suffix(".png"))
         if 'flow_metadata' in sample:
             (scene_dir / 'flow_metadata.json').write_bytes(bytes(sample['flow_metadata'].tolist()))
-        for name in planes.intersection(sample):
-            tensor = sample[name].detach().cpu()
-            if tuple(tensor.shape[:2]) != (steps, views) or tensor.ndim != 5:
+        for name in planes.intersection(sample if frames is None else frames[0][0]):
+            tensor = sample[name].detach().cpu() if frames is None else None
+            if tensor is not None and (tuple(tensor.shape[:2]) != (steps, views) or tensor.ndim != 5):
                 raise ValueError(f"invalid {name} capture shape: {tensor.shape}")
-            if not torch.isfinite(tensor).all():
-                raise ValueError(f"non-finite {name} capture")
             for timestep in range(steps):
                 for camera in range(views):
-                    plane = tensor[timestep, camera]
+                    view = frames[timestep][camera] if frames is not None else None
+                    plane = tensor[timestep, camera] if view is None else view[name].detach().cpu()
+                    if not torch.isfinite(plane).all():
+                        raise ValueError(f"non-finite {name} capture")
                     stem = scene_dir / f"{name}_{timestep:03d}_{camera:02d}"
                     if name in numeric_flow.NAMES:
-                        rgba = torch.cat([plane, sample[name + '_valid'][timestep, camera], sample[name + '_visible'][timestep, camera]], dim=-1)
+                        masks = [(sample[name+k][timestep, camera] if view is None else view[name+k]).cpu() for k in ('_valid', '_visible')]
+                        rgba = torch.cat([plane, *masks], dim=-1)
                         np.savez_compressed(stem.with_suffix('.npz'), **{name: rgba.numpy()})
                     elif name == 'color':
                         np.savez_compressed(stem.with_suffix('.npz'), color=plane.numpy())
@@ -1889,40 +1939,43 @@ class FolderDataset(Dataset):
         scene_dir = self.scene_dirs[idx]
         metadata = load_file(str(scene_dir / 'meta.safetensors'))
         steps, cameras = metadata['fovy'].shape[:2]
-        for name in ['color', 'depth', 'normal', 'semantic', 'position', *numeric_flow.NAMES]:
-            available = list(scene_dir.glob(f'{name}_*.npz'))
-            extension = '.npz' if available else '.jpg'
-            if not available:
-                available = list(scene_dir.glob(f'{name}_*.jpg'))
-            if not available:
-                continue
-            if name in numeric_flow.NAMES and extension != '.npz':
-                raise ValueError("legacy flow JPEG is a visualization, not numeric flow")
-            frames = []
-            for step in range(steps):
-                views = []
-                for camera in range(cameras):
-                    path = scene_dir / f'{name}_{step:03d}_{camera:02d}{extension}'
-                    if extension == '.npz':
-                        with np.load(path) as archive:
-                            data = np.array(archive[name], dtype=np.float32, copy=True)
-                        if name == 'depth' and data.ndim == 2:
-                            data = data[..., None]
-                        view = torch.from_numpy(data)
-                    else:
-                        view = torch.from_numpy(np.array(Image.open(path).convert('RGB'), copy=True)).float() / 255.0
-                    views.append(view)
-                frames.append(torch.stack(views))
-            if name in numeric_flow.NAMES:
-                metadata.update(numeric_flow.from_rgba(name, torch.stack(frames)))
-                flow_meta = scene_dir / 'flow_metadata.json'
-                if flow_meta.exists():
-                    metadata['flow_metadata'] = torch.tensor(list(flow_meta.read_bytes()), dtype=torch.uint8)
-            else:
-                metadata[name] = torch.stack(frames)
-        numeric_flow.validate(metadata)
-        metadata.update({k: torch.from_numpy(v) for k, v in numeric_cov.load_folder(scene_dir, steps, cameras).items()})
-        numeric_cov.validate(metadata)
+        if native_views.mixed_dimensions(metadata.get("image_size")):
+            native_views.read_folder(scene_dir, metadata)
+        else:
+            for name in ['color', 'depth', 'normal', 'semantic', 'position', *numeric_flow.NAMES]:
+                available = list(scene_dir.glob(f'{name}_*.npz'))
+                extension = '.npz' if available else '.jpg'
+                if not available:
+                    available = list(scene_dir.glob(f'{name}_*.jpg'))
+                if not available:
+                    continue
+                if name in numeric_flow.NAMES and extension != '.npz':
+                    raise ValueError("legacy flow JPEG is a visualization, not numeric flow")
+                frames = []
+                for step in range(steps):
+                    views = []
+                    for camera in range(cameras):
+                        path = scene_dir / f'{name}_{step:03d}_{camera:02d}{extension}'
+                        if extension == '.npz':
+                            with np.load(path) as archive:
+                                data = np.array(archive[name], dtype=np.float32, copy=True)
+                            if name == 'depth' and data.ndim == 2:
+                                data = data[..., None]
+                            view = torch.from_numpy(data)
+                        else:
+                            view = torch.from_numpy(np.array(Image.open(path).convert('RGB'), copy=True)).float() / 255.0
+                        views.append(view)
+                    frames.append(torch.stack(views))
+                if name in numeric_flow.NAMES:
+                    metadata.update(numeric_flow.from_rgba(name, torch.stack(frames)))
+                    flow_meta = scene_dir / 'flow_metadata.json'
+                    if flow_meta.exists():
+                        metadata['flow_metadata'] = torch.tensor(list(flow_meta.read_bytes()), dtype=torch.uint8)
+                else:
+                    metadata[name] = torch.stack(frames)
+            numeric_flow.validate(metadata)
+            metadata.update({k: torch.from_numpy(v) for k, v in numeric_cov.load_folder(scene_dir, steps, cameras).items()})
+            numeric_cov.validate(metadata)
         numeric_calibration.validate(metadata)
         path = scene_dir / 'render_metadata.json'
         if path.exists() and 'indoor_manifest' not in metadata:

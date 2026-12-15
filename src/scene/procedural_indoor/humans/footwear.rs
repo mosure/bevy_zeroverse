@@ -7,6 +7,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_2, TAU};
 mod construction;
+mod flex;
 use construction::Last;
 pub use construction::ShoeConstruction;
 
@@ -16,14 +17,29 @@ pub(super) const SOLE_CLEARANCE_VERSION: u32 = 235;
 /// on its actual support plane, including when a stool carries both feet.
 pub(super) fn seated_soles(human: &super::IndoorHuman) -> [(Vec3, Vec3, f32); 2] {
     let scale = human.stature / 1.75;
-    let height = human.foot_support_height() + 0.043 * scale;
     [15, 19].map(|i| {
+        let support = human.exercise_support().map_or_else(
+            || human.foot_support_height(),
+            |v| v.sole_heights()[(i - 15) / 4],
+        );
+        let height = support + 0.043 * scale;
         let ankle = human.joints[i].with_y(height);
+        // The back of a pitched last rises farther than the ankle centre.
+        // Retain the nominal toe-box length as a conservative floor reserve.
+        let heel_lift = if human
+            .pose_program
+            .as_ref()
+            .is_some_and(|p| p.pan_posture.is_some())
+        {
+            (human.joints[i].y - 0.105) * 1.30
+        } else {
+            0.
+        };
         let forward = (human.joints[i + 1] - human.joints[i])
             .with_y(0.)
             .normalize_or(Vec3::NEG_Z);
         (
-            ankle - forward * (0.045 * scale),
+            ankle - forward * (0.045 * scale) + Vec3::Y * heel_lift,
             ankle + forward * (0.223 * scale),
             0.090 * scale,
         )
@@ -124,6 +140,40 @@ impl FootwearProgram {
             sole_color,
         }
     }
+
+    /// Dye an athletic textile upper, molded sole and cord on the existing last.
+    pub(super) fn dye_trainers(&mut self, seed: u64) {
+        let mut r = stream(seed, u64::from_le_bytes(*b"ShoeDyes"));
+        let upper = match r.random_range(0..100) {
+            0..32 => Vec3::new(0.20, 0.21, 0.23),
+            32..56 => Vec3::new(0.83, 0.82, 0.79),
+            _ => {
+                let swatches = [
+                    Vec3::new(0.16, 0.26, 0.42),
+                    Vec3::new(0.31, 0.44, 0.39),
+                    Vec3::new(0.49, 0.23, 0.27),
+                    Vec3::new(0.38, 0.33, 0.53),
+                    Vec3::new(0.61, 0.34, 0.21),
+                ];
+                swatches[r.random_range(0..swatches.len())]
+            }
+        } * r.random_range(0.65..1.12);
+        let sole = match r.random_range(0..100) {
+            0..55 => Vec3::new(0.87, 0.86, 0.83),
+            55..84 => Vec3::new(0.21, 0.22, 0.23),
+            _ => Vec3::new(0.68, 0.48, 0.29),
+        } * r.random_range(0.70..1.12);
+        self.upper_color = upper.to_array();
+        self.sole_color = sole.to_array();
+        if let Some(c) = &mut self.construction {
+            let cord = match r.random_range(0..10) {
+                0..5 => upper,
+                5..8 => Vec3::splat(0.87),
+                _ => Vec3::splat(0.16),
+            };
+            c.fastening_color = (cord * r.random_range(0.82..1.06)).to_array();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -157,6 +207,7 @@ impl Section {
 
 /// The source points are foot/ankle vertices only, in the unscaled Anny frame.
 pub(super) struct FootFrame {
+    pub heel_pitch: f32,
     pub ankle: Vec3,
     pub toe: Vec3,
     pub posed_from_rest: Mat4,
@@ -172,6 +223,7 @@ pub(super) fn append(
     mesh: &mut HumanAssembly,
 ) {
     let FootFrame {
+        heel_pitch,
         ankle,
         toe,
         posed_from_rest,
@@ -319,15 +371,22 @@ pub(super) fn append(
         }
     }
     let mut transform = posed_from_rest * basis;
-    // The anatomical toes deform, whereas a shoe is rigid and its toe may
-    // curve upwards. Ground the actual outsole at this foot's contact height.
-    // Translating the whole shoe preserves its shape and a lifted foot's gap.
+    // Ground the measured outsole. A raised heel at a chair rolls through
+    // the forefoot. A lifted foot in a moving gait retains its posed gap.
     let y = transform.row(1);
     let bottom = sole
         .positions
         .iter()
         .map(|p| y.dot(Vec3::from_array(*p).extend(1.)))
         .fold(f32::INFINITY, f32::min);
+    let bottom = if heel_pitch > 0. {
+        flex::Forefoot::fit(&last, heel_pitch, transform, sole_top, collar_top)
+            .map_or(bottom, |flex| {
+                flex.support(&mut sole, &mut upper, &mut laces, transform, bottom)
+            })
+    } else {
+        bottom
+    };
     transform.w_axis.y += contact_height - bottom;
     let normal = Mat3::from_mat4(transform).inverse().transpose();
     for g in [&mut upper, &mut sole, &mut laces] {
@@ -461,6 +520,39 @@ fn cap(g: &mut Geometry, section: Section, roundness: f32, top: bool) {
 mod tests {
     use super::*;
     #[test]
+    fn textile_trainer_dyes_replay_and_vary_independently_of_the_last() {
+        let mut mix = [[0; 3]; 3];
+        for seed in 0..2048 {
+            let base = FootwearProgram::sample(seed);
+            let mut shoe = base.clone();
+            shoe.dye_trainers(seed);
+            shoe.validate().unwrap();
+            let mut replay = shoe.clone();
+            replay.dye_trainers(seed);
+            assert_eq!(replay, shoe);
+            let upper = Vec3::from_array(shoe.upper_color);
+            let sole = Vec3::from_array(shoe.sole_color);
+            let upper_group = if upper.max_element() - upper.min_element() > 0.08 {
+                2 // coloured textile
+            } else {
+                usize::from(upper.min_element() > 0.5)
+            };
+            let sole_group = if sole.x - sole.z > 0.15 {
+                2 // gum rubber
+            } else {
+                usize::from(sole.min_element() > 0.5)
+            };
+            mix[upper_group][sole_group] += 1;
+            shoe.upper_color = base.upper_color;
+            shoe.sole_color = base.sole_color;
+            shoe.construction.as_mut().unwrap().fastening_color =
+                base.construction.as_ref().unwrap().fastening_color;
+            assert_eq!(shoe, base);
+        }
+        println!("trainer dark, light and coloured uppers by dark, light and gum soles: {mix:?}");
+        assert!(mix.iter().flatten().all(|&n| n > 35));
+    }
+    #[test]
     fn toe_boxes_are_handed_and_grain_continues_across_the_uv_wrap() {
         let p = FootwearProgram::sample(17);
         let left = Last {
@@ -520,6 +612,7 @@ mod tests {
                 &p,
                 &points,
                 FootFrame {
+                    heel_pitch: 0.,
                     ankle: Vec3::new(0., 0.09, 0.),
                     toe: Vec3::new(0., 0.015, -0.14),
                     posed_from_rest: Mat4::from_rotation_x(pitch),

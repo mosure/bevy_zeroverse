@@ -1,7 +1,7 @@
 //! Welt pockets and folded lapels follow the triangles of the cut front.
 use super::*;
 
-fn front(pattern: &Pattern, u: f32, v: f32) -> Vec3 {
+pub(super) fn front(pattern: &Pattern, u: f32, v: f32) -> Vec3 {
     let x = (u + 1.) * ((U - 1) as f32 * 0.5);
     let i = (x as usize).min(U - 2);
     let j = V
@@ -10,7 +10,7 @@ fn front(pattern: &Pattern, u: f32, v: f32) -> Vec3 {
         .min(V.len() - 2);
     let du = x - i as f32;
     let dv = (v - V[j]) / (V[j + 1] - V[j]);
-    let point = |i: usize, j: usize| pattern.panel(across(i), V[j], 1.);
+    let point = |i: usize, j: usize| pattern.front[j][i];
     let b = point(i + 1, j);
     let c = point(i, j + 1);
     if du + dv <= 1. {
@@ -44,12 +44,15 @@ fn folded<const W: usize, const H: usize>(g: &mut Geometry, points: [[(Vec3, f32
 }
 
 pub(super) fn sew(g: &mut Geometry, p: &Pattern) {
-    let coat = p.0;
+    let coat = p.garment;
     for side in [-1., 1.] {
         let pocket: [[_; 7]; 2] = std::array::from_fn(|j| {
             std::array::from_fn(|i| {
                 let t = i as f32 / 6.;
-                let slope = 0.028 + (1. + coat.fold_phase.sin()) * 0.045;
+                let slope = p.cut.map_or_else(
+                    || 0.028 + (1. + coat.fold_phase.sin()) * 0.045,
+                    |c| c.pocket_rise,
+                );
                 let v = 0.32 + t * slope + (j as f32 - 0.5) * 0.014 / coat.length_m;
                 (
                     front(p, side * (0.19 + 0.59 * t), v),
@@ -69,7 +72,14 @@ pub(super) fn sew(g: &mut Geometry, p: &Pattern) {
                     let opening = 0.035 + 0.29 * t - if j == 5 { 0.14 } else { 0.0 };
                     let v = (0.63 + 0.34 * t) - 0.035 * cross * t;
                     let lift = 0.0018 + cross * (0.002 + 0.003 * t);
-                    (front(p, side * (roll + cross * opening), v), lift)
+                    (
+                        front(
+                            p,
+                            side * (roll + cross * opening * p.cut.map_or(1., |c| c.lapel)),
+                            v,
+                        ),
+                        lift,
+                    )
                 })
             });
             folded(g, lapel);

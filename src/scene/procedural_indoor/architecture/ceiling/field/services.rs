@@ -13,6 +13,13 @@ fn clear(p: Vec2, half: Vec2, occupied: &[(Vec2, Vec2)], skip: Option<usize>) ->
         .all(|(j, (q, r))| Some(j) == skip || (p - *q).abs().cmpge(half + *r + 0.10).any())
 }
 
+fn can_recess(scene: &IndoorManifest, p: Vec3) -> bool {
+    matches!(
+        fixtures::stock::program_at(scene, p).shape,
+        fixtures::FixtureShape::Panel | fixtures::FixtureShape::Louver
+    )
+}
+
 impl CeilingGrid {
     pub(super) fn full_bay(
         &self,
@@ -49,36 +56,36 @@ impl CeilingGrid {
             .cells()
             .filter(|&c| self.full_bay(scene, c, &obstacles))
             .collect();
-        if matches!(
-            fixtures::parameters(scene).shape,
-            fixtures::FixtureShape::Panel | fixtures::FixtureShape::Louver
-        ) {
-            let zones = &scene.program.as_ref().unwrap().zones;
-            for (fixture, &p) in mounts.iter().enumerate() {
-                if !polygon::contains(&e.footprint, p.xz(), 0.) {
-                    continue;
-                }
-                let zone = zones
-                    .iter()
-                    .find(|z| p.xz().cmpge(z.min).all() && p.xz().cmple(z.max).all());
-                let max_move = self.pitch_m.length() * 0.91;
-                let best = candidates
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &c)| {
-                        let q = self.center(c);
-                        let d = q.distance_squared(p.xz());
-                        (d <= max_move * max_move
-                            && zone.is_none_or(|z| q.cmpge(z.min).all() && q.cmple(z.max).all())
-                            && clear(q, self.pitch_m * 0.5, &occupied, Some(fixture)))
-                        .then_some((i, d))
-                    })
-                    .min_by(|a, b| a.1.total_cmp(&b.1));
-                if let Some((i, _)) = best {
-                    let cell = candidates.swap_remove(i);
-                    occupied[fixture] = (self.center(cell), self.pitch_m * 0.5);
-                    self.troffers.push(RecessedLight { fixture, cell });
-                }
+        let zones = &scene.program.as_ref().unwrap().zones;
+        let local_stock = scene.generator_version >= fixtures::stock::INSTALLATION_VERSION;
+        for (fixture, &p) in mounts.iter().enumerate() {
+            if !can_recess(scene, p) || !polygon::contains(&e.footprint, p.xz(), 0.) {
+                continue;
+            }
+            let source_zone = fixtures::stock::zone_at(scene, p.xz());
+            let max_move = self.pitch_m.length() * 0.91;
+            let best = candidates
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &c)| {
+                    let q = self.center(c);
+                    let d = q.distance_squared(p.xz());
+                    (d <= max_move * max_move
+                        && if local_stock {
+                            fixtures::stock::zone_at(scene, q) == source_zone
+                        } else {
+                            source_zone.is_none_or(|i| {
+                                q.cmpge(zones[i].min).all() && q.cmple(zones[i].max).all()
+                            })
+                        }
+                        && clear(q, self.pitch_m * 0.5, &occupied, Some(fixture)))
+                    .then_some((i, d))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((i, _)) = best {
+                let cell = candidates.swap_remove(i);
+                occupied[fixture] = (self.center(cell), self.pitch_m * 0.5);
+                self.troffers.push(RecessedLight { fixture, cell });
             }
         }
         use rand::seq::SliceRandom;
@@ -138,20 +145,20 @@ impl CeilingGrid {
                 return Err("invalid acoustic ceiling service bay".into());
             }
         }
-        if !self.troffers.is_empty()
-            && !matches!(
-                fixtures::parameters(scene).shape,
-                fixtures::FixtureShape::Panel | fixtures::FixtureShape::Louver
-            )
-        {
-            return Err("recessed mount belongs to an incompatible circuit".into());
-        }
         let raw = fixture_layout::positions(scene);
         let mut indices = std::collections::BTreeSet::new();
         for m in &self.troffers {
             if !indices.insert(m.fixture)
                 || raw.get(m.fixture).is_none_or(|p| {
-                    !polygon::contains(&scene.envelope.as_ref().unwrap().footprint, p.xz(), 0.)
+                    !can_recess(scene, *p)
+                        || (scene.generator_version >= fixtures::stock::INSTALLATION_VERSION
+                            && fixtures::stock::zone_at(scene, p.xz())
+                                != fixtures::stock::zone_at(scene, self.center(m.cell)))
+                        || !polygon::contains(
+                            &scene.envelope.as_ref().unwrap().footprint,
+                            p.xz(),
+                            0.,
+                        )
                         || p.xz().distance(self.center(m.cell)) > self.pitch_m.length() * 0.92
                 })
             {

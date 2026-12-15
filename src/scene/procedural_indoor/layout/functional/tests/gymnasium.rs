@@ -2,10 +2,58 @@ use super::*;
 use crate::scene::procedural_indoor::{
     materials::Surface,
     objects::{audit, build_object, part_label, public::volleyball::Net},
-    program::court::VolleyballCourt,
+    program::court::{GymUse, VolleyballCourt},
     validation::validate_layout,
 };
 use std::collections::BTreeSet;
+
+#[test]
+fn basketball_stations_have_wall_support_opposed_pairs_and_clear_approaches() {
+    use crate::scene::procedural_indoor::objects::public::basketball::BasketballGoal;
+    let mut counts = BTreeSet::new();
+    let mut heights = BTreeSet::new();
+    let mut directions = BTreeSet::new();
+    let mut tampered = false;
+    for seed in 0..192 {
+        let room = IndoorManifest::generate_with_humans(seed, IndoorLayout::Gymnasium, 0.65, 0, 0.)
+            .unwrap();
+        validate_layout(&room).unwrap();
+        let c = room.program.as_ref().unwrap().volleyball.unwrap();
+        let goals: Vec<_> = room
+            .objects
+            .iter()
+            .filter(|o| o.kind == ObjectKind::BasketballGoal)
+            .collect();
+        counts.insert(goals.len());
+        for o in &goals {
+            assert!(furnishing::gymnasium::valid_goal(&room, o, c));
+            let spec = BasketballGoal::for_object(o);
+            let rim = o.position.y + spec.rim_height();
+            heights.insert(rim < 3.);
+            let dir = o.transform().rotation * Vec3::Z;
+            directions.insert(dir.x.abs() > 0.99);
+            let access = furnishing::gymnasium::goal_access(o);
+            assert!(room.functional_programs()[0].reservations.contains(&access));
+            assert!(!room.camera_clear(o.position + Vec3::Y * (0.5 * o.size.y)));
+            if !tampered {
+                let mut bad = room.clone();
+                bad.objects[o.id].position += dir * 0.07;
+                assert!(bad.validate_public_programs().is_err());
+                tampered = true;
+            }
+        }
+        if let [a, b] = goals.as_slice() {
+            let axis = a.transform().rotation * Vec3::Z;
+            assert!(axis.dot(b.transform().rotation * Vec3::Z) < -0.99999);
+            assert!((b.position - a.position).dot(axis.cross(Vec3::Y)).abs() < 0.001);
+            assert_eq!(a.finish_seed, b.finish_seed);
+            assert_eq!(a.size, b.size);
+            assert!((a.position.y - b.position.y).abs() < 1e-6);
+        }
+    }
+    assert_eq!(counts, BTreeSet::from([0, 1, 2]));
+    assert_eq!((heights.len(), directions.len()), (2, 2));
+}
 
 #[test]
 fn gymnasium_courts_replay_across_densities_and_reserve_real_clearance() {
@@ -26,10 +74,18 @@ fn gymnasium_courts_replay_across_densities_and_reserve_real_clearance() {
         let floor = &program.materials[Surface::Floor as usize];
         let finish = floor.flooring.as_ref().unwrap();
         finish.validate().unwrap();
-        assert!(
-            floor.wood.is_some()
-                && (0.057..=0.086).contains(&(floor.period_m / finish.cells[0] as f32))
-        );
+        match s.floor_style {
+            0 => assert!(
+                floor.wood.is_some()
+                    && (0.057..=0.086).contains(&(floor.period_m / finish.cells[0] as f32))
+            ),
+            2 => assert!(
+                floor.mineral.is_some()
+                    && finish.cells == [6, 2]
+                    && (0.56..=0.78).contains(&floor.roughness)
+            ),
+            _ => panic!("unsuitable sports floor"),
+        }
         assert_eq!(
             serde_json::from_value::<VolleyballCourt>(serde_json::to_value(c).unwrap()).unwrap(),
             c
@@ -77,6 +133,11 @@ fn gymnasium_courts_replay_across_densities_and_reserve_real_clearance() {
                     (tip.xz() - c.world(Vec2::new(c.width * 0.5, 0.))).length() < 0.002
                         || (tip.xz() - c.world(Vec2::new(-c.width * 0.5, 0.))).length() < 0.002
                 );
+            } else if o.kind == ObjectKind::ExerciseMat {
+                assert!(
+                    furnishing::gymnasium::class_mat(program.gym_use, c, o)
+                        && p.members.contains(&o.id)
+                );
             } else {
                 assert!(!route.overlaps(a, b));
                 benches += usize::from(o.kind == ObjectKind::Bench);
@@ -91,8 +152,13 @@ fn gymnasium_courts_replay_across_densities_and_reserve_real_clearance() {
 
 #[test]
 fn gymnasium_rejects_a_displaced_net_and_an_obstruction_on_its_court() {
-    let mut s =
-        IndoorManifest::generate_with_humans(58101, IndoorLayout::Gymnasium, 0.65, 0, 0.).unwrap();
+    let mut s = (58101..58141)
+        .map(|seed| {
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Gymnasium, 0.65, 0, 0.)
+                .unwrap()
+        })
+        .find(|s| s.program.as_ref().unwrap().volleyball.unwrap().net_deployed)
+        .unwrap();
     s.validate_public_programs().unwrap();
     let index = s
         .objects
@@ -237,3 +303,177 @@ fn bleacher_installations_face_the_court_and_preserve_sideline_and_portal_cleara
     assert!(invalid_checked && clear_sidelines > 0);
     assert_eq!(axes.len(), 4);
 }
+
+#[test]
+fn gymnasium_free_throw_marks_follow_real_boards_and_survive_archive_replay() {
+    use crate::scene::procedural_indoor::{
+        objects::public::basketball::BasketballGoal,
+        program::{court::FreeThrowMark, IndoorProgram},
+    };
+    let mut forms = BTreeSet::new();
+    let mut directions = BTreeSet::new();
+    let mut heights = BTreeSet::new();
+    let mut unpainted_goals = 0;
+    let mut corrupted = false;
+    for seed in 72100..72210 {
+        let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::Gymnasium, 0.65, 0, 0.)
+            .unwrap();
+        let p = s.program.as_ref().unwrap();
+        let marks = &p.free_throw_marks;
+        let goals = s
+            .objects
+            .iter()
+            .filter(|o| o.kind == ObjectKind::BasketballGoal && !o.neighbor)
+            .count();
+        unpainted_goals += goals - marks.len();
+        validate_layout(&s).unwrap();
+        for m in marks {
+            let goal = &s.objects[m.goal_id];
+            let kit = BasketballGoal::for_object(goal);
+            let board = goal
+                .transform()
+                .transform_point(Vec3::Z * kit.face_z(goal.size))
+                .xz();
+            let far = m.center + m.forward * 0.025;
+            assert!(far.abs_diff_eq(board + m.forward * m.backboard_distance_m, 0.00005));
+            let adult = goal.position.y + kit.rim_height() > 3.;
+            heights.insert(adult);
+            assert_eq!(m.backboard_distance_m == 4.60, adult);
+            forms.insert((m.semicircle, m.line_length_m == 3.60));
+            directions.insert((m.forward.x.abs() as u32, m.forward.y.abs() as u32));
+        }
+        if !marks.is_empty() && !corrupted {
+            let json = serde_json::to_value(p).unwrap();
+            let replay: IndoorProgram = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(replay.free_throw_marks, *marks);
+            let mut legacy = json;
+            legacy.as_object_mut().unwrap().remove("free_throw_marks");
+            assert!(serde_json::from_value::<IndoorProgram>(legacy)
+                .unwrap()
+                .free_throw_marks
+                .is_empty());
+            let mut bad = marks[0];
+            bad.center.y += 0.1;
+            assert!(FreeThrowMark::validate_set(&s, &[bad]).is_err());
+            bad = marks[0];
+            bad.goal_id = s.objects.len();
+            assert!(FreeThrowMark::validate_set(&s, &[bad]).is_err());
+            assert!(FreeThrowMark::validate_set(&s, &[marks[0], marks[0]]).is_err());
+            let mut old = s.clone();
+            old.generator_version = 319;
+            old.program.as_mut().unwrap().free_throw_marks.clear();
+            FreeThrowMark::install(&mut old);
+            assert!(old.program.as_ref().unwrap().free_throw_marks.is_empty());
+            corrupted = true;
+        }
+    }
+    assert_eq!(
+        forms,
+        BTreeSet::from([(false, false), (false, true), (true, true)])
+    );
+    assert_eq!(heights.len(), 2);
+    assert_eq!(directions.len(), 2);
+    assert!(unpainted_goals > 5 && corrupted);
+}
+
+#[test]
+fn gym_programs_match_installed_kit_occupied_stations_and_camera_admission() {
+    use crate::scene::procedural_indoor::humans::HumanPoseKind;
+    let mut uses = [0; 4];
+    let mut goals = [0; 3];
+    let mut balls = [0; 2];
+    let mut with_balls = 0;
+    let mut mat_count = 0;
+    let mut stretching = 0;
+    let mut floors = [0; 2];
+    let mut example = [None; 4];
+    for seed in 72100..72228 {
+        let room =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Gymnasium, 0.65, 3, 0.25)
+                .unwrap();
+        validate_layout(&room).unwrap();
+        assert!(room.accepts_camera_visibility());
+        let p = room.program.as_ref().unwrap();
+        let gym_use = p.gym_use.unwrap();
+        let c = p.volleyball.unwrap();
+        let count = |kind| {
+            room.objects
+                .iter()
+                .filter(|o| !o.neighbor && o.kind == kind)
+                .count()
+        };
+        let hoops = count(ObjectKind::BasketballGoal);
+        let mats = count(ObjectKind::ExerciseMat);
+        let basket = count(ObjectKind::Basketball);
+        let volley = count(ObjectKind::Volleyball);
+        assert_eq!(
+            count(ObjectKind::VolleyballNet),
+            usize::from(gym_use == GymUse::Volleyball)
+        );
+        assert_eq!(c.net_deployed, gym_use == GymUse::Volleyball);
+        assert!((mats > 0) == (gym_use == GymUse::MatClass));
+        let idx = match gym_use {
+            GymUse::Volleyball => {
+                assert_eq!(basket, 0);
+                0
+            }
+            GymUse::BasketballPractice => {
+                assert!(hoops > 0);
+                assert_eq!(volley, 0);
+                1
+            }
+            GymUse::MatClass => {
+                assert!((2..=12).contains(&mats), "seed {seed}: {mats}");
+                2
+            }
+            GymUse::Multipurpose => 3,
+        };
+        let program = &room.functional_programs()[0];
+        for ball in room
+            .objects
+            .iter()
+            .filter(|o| matches!(o.kind, ObjectKind::Basketball | ObjectKind::Volleyball))
+        {
+            let (lo, hi) = ball.bounds();
+            assert!(program.members.contains(&ball.id) && !ball.neighbor && ball.solid);
+            assert!((lo.y - room.floor_height(ball.position.xz())).abs() < 0.0001);
+            assert!(program.reservations.iter().all(|r| !r.overlaps(lo, hi)));
+            assert_eq!(ball.kind.class_name(), "sports_equipment");
+        }
+        uses[idx] += 1;
+        goals[hoops] += 1;
+        balls[0] += basket;
+        balls[1] += volley;
+        with_balls += usize::from(basket + volley > 0);
+        mat_count += mats;
+        floors[usize::from(room.floor_style == 2)] += 1;
+        stretching += usize::from(
+            gym_use == GymUse::MatClass
+                && room
+                    .humans
+                    .iter()
+                    .any(|h| h.pose == HumanPoseKind::StandingStretching),
+        );
+        if example[idx].is_none() && basket + volley > 0 {
+            example[idx] = Some(seed);
+        }
+        if seed < 72116 {
+            crate::scene::procedural_indoor::validation::validate_geometry(&room).unwrap();
+        }
+        if seed < 72108 {
+            let replay =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Gymnasium, 0.65, 3, 0.25)
+                    .unwrap();
+            assert_eq!(room.objects, replay.objects);
+            assert_eq!(p, replay.program.as_ref().unwrap());
+        }
+    }
+    println!("128 gymnasiums, uses {uses:?}, zero/one/two baskets {goals:?}, basketballs/volleyballs {balls:?}, rooms with balls {with_balls}, mats {mat_count}, occupied classes {stretching}, wood/resilient {floors:?}, example seeds {example:?}");
+    assert!(uses.into_iter().all(|count| count >= 7));
+    assert!(goals[2] >= 8 && with_balls >= 60 && mat_count >= 42 && stretching >= 4);
+    assert!(balls.into_iter().all(|count| count >= 20));
+    assert!(floors.into_iter().all(|count| count >= 12));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod optical;

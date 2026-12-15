@@ -115,10 +115,11 @@ struct Pan {
     rear_z: f32,
     bend: f32,
     return_fraction: f32,
+    seat_height: f32,
 }
 
 impl BackMount {
-    fn fit(&self, reserve_depth: f32, seat_depth: f32, pan_bottom: f32) -> Pan {
+    fn fit(&self, reserve_depth: f32, seat_depth: f32, pan_bottom: f32, seat_height: f32) -> Pan {
         // The pan is centered; the cushion sits 15 mm forward of it.
         let rear_edge = (seat_depth * 0.465).max(seat_depth * 0.5 - 0.015);
         let half = self.section_depth_m * 0.5;
@@ -136,6 +137,7 @@ impl BackMount {
             rear_z: rear_edge + half + clearance + bend,
             bend,
             return_fraction: self.return_height_fraction,
+            seat_height,
         }
     }
 
@@ -145,10 +147,10 @@ impl BackMount {
         o: &IndoorObject,
         frame: Surface,
         depth: f32,
-        pan_bottom: f32,
+        (pan_bottom, seat_height): (f32, f32),
         sockets: [Vec3; 2],
     ) {
-        let pan = self.fit(o.size.z, depth, pan_bottom);
+        let pan = self.fit(o.size.z, depth, pan_bottom, seat_height);
         match self.style {
             BackMountStyle::BentPlywood => {
                 let mut cuts = TimberCuts::new(o.seed, u64::from_le_bytes(*b"StayPlys"));
@@ -167,9 +169,8 @@ impl BackMount {
                 let mid = (sockets[0] + sockets[1]) * 0.5;
                 let joint = Vec3::new(
                     mid.x,
-                    UPRIGHT_SEAT_HEIGHT
-                        + (mid.y - UPRIGHT_SEAT_HEIGHT)
-                            * (0.40 + 0.42 * self.return_height_fraction),
+                    pan.seat_height
+                        + (mid.y - pan.seat_height) * (0.40 + 0.42 * self.return_height_fraction),
                     pan.rear_z + (mid.z - pan.rear_z) * 0.52,
                 );
                 let path = pan.path(mid.x, joint);
@@ -214,31 +215,44 @@ impl Pan {
     /// seat edge and the upper one returns towards the back above the cushion.
     fn path(self, x: f32, socket: Vec3) -> [Vec3; 8] {
         let root = Vec3::new(x, self.root_y, self.root_z);
-        let lower = Vec3::new(x, self.root_y, self.rear_z);
-        let upper = lower
-            .with_y(UPRIGHT_SEAT_HEIGHT + self.return_fraction * (socket.y - UPRIGHT_SEAT_HEIGHT));
-        let exit = socket - upper;
-        let r = self
-            .bend
-            .min(0.40 * (upper.y - lower.y))
-            .min(0.40 * (lower.z - root.z));
-        let r2 = self
-            .bend
-            .min(exit.length() * 0.35)
-            .min((upper.y - lower.y) * 0.32);
-        let a = lower - Vec3::Z * r;
-        let b = lower + Vec3::Y * r;
-        let c = upper - Vec3::Y * r2;
-        let d = upper + exit.normalize() * r2;
-        [
+        rounded_stay(
             root,
-            a,
-            (a + 2. * lower + b) * 0.25,
-            b,
-            c,
-            (c + 2. * upper + d) * 0.25,
-            d,
+            self.rear_z,
+            self.seat_height + self.return_fraction * (socket.y - self.seat_height),
+            self.bend,
             socket,
-        ]
+        )
     }
+}
+
+pub(super) fn rounded_stay(
+    root: Vec3,
+    rear_z: f32,
+    shoulder_y: f32,
+    bend: f32,
+    socket: Vec3,
+) -> [Vec3; 8] {
+    let lower = root.with_z(rear_z);
+    let upper = lower.with_y(shoulder_y);
+    let exit = socket - upper;
+    let r = bend
+        .min(0.40 * (upper.y - lower.y))
+        .min(0.40 * (lower.z - root.z));
+    let r2 = bend
+        .min(exit.length() * 0.35)
+        .min((upper.y - lower.y) * 0.32);
+    let a = lower - Vec3::Z * r;
+    let b = lower + Vec3::Y * r;
+    let c = upper - Vec3::Y * r2;
+    let d = upper + exit.normalize() * r2;
+    [
+        root,
+        a,
+        (a + 2. * lower + b) * 0.25,
+        b,
+        c,
+        (c + 2. * upper + d) * 0.25,
+        d,
+        socket,
+    ]
 }

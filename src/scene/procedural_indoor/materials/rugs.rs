@@ -124,7 +124,7 @@ pub(super) async fn build(
     let slots: BTreeSet<_> = scene
         .objects
         .iter()
-        .filter(|o| o.kind == ObjectKind::Rug)
+        .filter(|o| o.kind == ObjectKind::Rug && super::entry_mat::Stock::of(o).is_none())
         .map(|o| slot(o.finish_seed.unwrap_or(o.seed)))
         .collect();
     for slot in slots {

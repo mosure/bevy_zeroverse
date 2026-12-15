@@ -4,6 +4,7 @@ mod coat_racks;
 mod heaters;
 mod neighbor;
 mod perimeter;
+mod sunken;
 impl IndoorManifest {
     pub(super) fn furnish(&mut self, rng: &mut ChaCha8Rng) {
         use std::f32::consts::{FRAC_PI_2, PI};
@@ -19,6 +20,7 @@ impl IndoorManifest {
         };
         if self.program.is_some() {
             self.furnish_program(rng);
+            self.furnish_sunken_seating();
         } else {
             match self.layout {
                 IndoorLayout::Conference => {
@@ -163,7 +165,11 @@ impl IndoorManifest {
                 | IndoorLayout::PublicSuite
                 | IndoorLayout::Restaurant
                 | IndoorLayout::FitnessRoom
+                | IndoorLayout::YogaStudio
                 | IndoorLayout::CyclingStudio
+                | IndoorLayout::Laundromat
+                | IndoorLayout::LockerRoom
+                | IndoorLayout::RehearsalRoom
                 | IndoorLayout::GroceryStore
                 | IndoorLayout::ClothingStore
                 | IndoorLayout::Hallway
@@ -174,8 +180,8 @@ impl IndoorManifest {
         }
         let w = self.room_size.x;
         let d = self.room_size.z;
-        if self.program.is_some() {
-            self.furnish_perimeter_services();
+        let storage = if self.program.is_some() {
+            self.furnish_perimeter_services()
         } else {
             self.add(
                 ObjectKind::Cabinet,
@@ -251,8 +257,12 @@ impl IndoorManifest {
                     );
                 }
             }
-        }
+            None
+        };
         self.complete_underfilled_activity_groups();
+        if let Some(unit) = storage {
+            self.fit_perimeter_storage(unit);
+        }
     }
 
     pub(super) fn chair(&mut self, pos: Vec3, yaw: f32, rng: &mut ChaCha8Rng) {
@@ -290,10 +300,9 @@ impl IndoorManifest {
         let delta = rng.random_range(-yaw_jitter..yaw_jitter);
         let collection = surface.map(|id| &self.objects[id]);
         let mut chair = self.chair_product(pos, yaw + delta, height, family, collection, rng);
-        if matches!(chair.variant, 6 | 7)
-            && collection
-                .is_some_and(|top| !super::super::objects::chairs::stool::same_floor(&chair, top))
-        {
+        if collection.is_some_and(|top| {
+            !super::super::objects::chairs::working_floor_fits(&chair, top, self.generator_version)
+        }) {
             self.rejected_placements += 1;
             return;
         }

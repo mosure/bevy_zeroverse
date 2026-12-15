@@ -11,8 +11,10 @@ mod curtain;
 mod sliding;
 #[path = "vanes.rs"]
 mod vanes;
+#[path = "venetian.rs"]
+mod venetian;
 
-const RAIL_DROP: f32 = 0.058;
+pub(super) const RAIL_DROP: f32 = 0.058;
 
 struct Builder<'a> {
     a: &'a mut Assembly,
@@ -180,89 +182,6 @@ impl Builder<'_> {
                 &points,
                 0.0012,
             );
-        }
-    }
-    fn venetian(&mut self) {
-        let tilt = self.fixed_angle.unwrap_or(self.tilt * self.coverage.sqrt());
-        let stock = self.p.slats;
-        let layout = stock.map(|s| s.layout(self.height(), self.p.slat_pitch, self.coverage, tilt));
-        let n = layout.map_or_else(
-            || (self.height() / self.p.slat_pitch).floor().clamp(2., 80.) as usize,
-            |l| l.count,
-        );
-        let pitch = self.height() / n as f32;
-        let depth = stock.map_or((pitch * 1.07).min(0.092), |s| s.depth_m);
-        let step = 0.004 + (pitch - 0.004) * self.coverage;
-        let drop = |i: usize| layout.map_or(i as f32 * step, |l| l.drop_at(i));
-        let top = self.top() - layout.map_or(depth * 0.5, |l| l.top + 0.002);
-        let width = self.width() - 0.038;
-        let center = self.center();
-        let blade_label = stock
-            .and_then(|_| {
-                crate::scene::procedural_indoor::materials::coated_stock::slot(
-                    self.p.slat_material,
-                    self.p.finish_slot,
-                )
-            })
-            .map_or_else(|| self.label.clone(), |slot| format!("blinds#finish{slot}"));
-        let g = self.a.part(self.p.slat_material, &blade_label);
-        let rotation = self.tf.rotation * Quat::from_rotation_x(-FRAC_PI_2 + tilt);
-        let mut cuts = super::stream(self.p.identity, 0x534c4154435554);
-        for i in 0..n {
-            let tf = Transform::from_translation(self.tf.transform_point(Vec3::new(
-                center,
-                top - drop(i),
-                0.108,
-            )))
-            .with_rotation(rotation);
-            let first_uv = g.uvs.len();
-            cloth::sheet_with_thickness(
-                g,
-                tf,
-                [1, 6],
-                Vec2::new(width, depth),
-                stock.map_or(0.0012, |s| s.thickness_m),
-                |u, v| {
-                    Vec3::new(
-                        (u - 0.5) * width,
-                        (v - 0.5) * depth,
-                        stock.map_or(0.003, |s| s.crown_m) * (1. - (v * 2. - 1.).powi(2)),
-                    )
-                },
-            );
-            if stock.is_some() && self.p.slat_material == Surface::WoodEdge {
-                // A timber atlas runs along V. Each cut keeps the grain down
-                // the length of the blade and has its own position in the stock.
-                let offset = Vec2::new(cuts.random_range(0.0..1.5), cuts.random_range(0.0..3.));
-                for uv in &mut g.uvs[first_uv..] {
-                    *uv = [uv[1] + offset.x, uv[0] + offset.y];
-                }
-            } else {
-                for uv in &mut g.uvs[first_uv..] {
-                    uv[1] += i as f32 * pitch;
-                }
-            }
-        }
-        let (rail_height, under) =
-            layout.map_or((0.012, -depth * 0.5), |l| (0.014, l.bottom - 0.0005));
-        let bottom = top - drop(n - 1) + under - rail_height * 0.5;
-        g.cuboid(
-            Vec3::new(width, rail_height, depth),
-            0.001,
-            Transform::from_translation(self.tf.transform_point(Vec3::new(center, bottom, 0.108)))
-                .with_rotation(self.tf.rotation),
-        );
-        for x in [
-            self.lo.x + self.width() * 0.18,
-            self.hi.x - self.width() * 0.18,
-        ] {
-            for z in [0.108 - depth * 0.48, 0.108 + depth * 0.48] {
-                self.tube(
-                    Surface::Fabric,
-                    &[Vec3::new(x, self.top(), z), Vec3::new(x, bottom, z)],
-                    0.0013,
-                );
-            }
         }
     }
     fn legacy_vertical(&mut self) {
@@ -563,9 +482,9 @@ pub(super) fn build(
         cloth_label,
         coverage,
         tilt: if p.vertical.is_some() && f.shade == Shade::Vertical {
-            f.shade_tilt
+            f.shade_tilt_at(o)
         } else {
-            f.shade_tilt.clamp(-1.2, 1.2)
+            f.shade_tilt_at(o).clamp(-1.2, 1.2)
         },
         fixed_angle,
     };
@@ -586,7 +505,7 @@ pub(super) fn build(
     b.label.truncate(labels.0);
     b.cloth_label.truncate(labels.1);
     match f.shade {
-        Shade::Venetian => b.venetian(),
+        Shade::Venetian => b.venetian(o),
         Shade::Vertical => match p.vertical {
             Some(stock) => b.vanes(stock, o),
             None => b.legacy_vertical(),

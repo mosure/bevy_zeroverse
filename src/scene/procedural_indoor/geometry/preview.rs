@@ -1,6 +1,9 @@
 //! Test-only mesh preview. Flat CPU shading, not a photometric/PBR render.
 use super::*;
-use crate::scene::procedural_indoor::{materials::Surface, objects::Assembly};
+use crate::scene::procedural_indoor::{
+    materials::{handset, Surface},
+    objects::Assembly,
+};
 use image::{Rgb, RgbImage};
 pub(crate) fn orthographic(
     a: &Assembly,
@@ -22,7 +25,7 @@ pub(crate) fn orthographic(
             forward.dot(p),
         )
     };
-    for ((surface, _), g) in &a.parts {
+    for ((surface, label), g) in &a.parts {
         let base = match surface {
             Surface::Metal | Surface::Chrome => [140., 155., 169.],
             Surface::Wood | Surface::WoodEdge => [162., 114., 72.],
@@ -36,6 +39,8 @@ pub(crate) fn orthographic(
             Surface::Terracotta => [171., 109., 81.],
             Surface::Soil => [105., 91., 69.],
             Surface::Paper | Surface::Whiteboard => [239., 235., 220.],
+            Surface::Ink if label == handset::DIFFUSER => [210., 196., 152.],
+            Surface::Ink if label == handset::LENS => [35., 46., 55.],
             Surface::Ink | Surface::Rubber => [43., 49., 55.],
             Surface::Light => [251., 234., 192.],
             Surface::FabricAlt => [114., 139., 128.],

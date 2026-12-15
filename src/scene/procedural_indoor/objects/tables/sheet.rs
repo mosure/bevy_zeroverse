@@ -163,7 +163,7 @@ impl SheetCut {
 /// Reproducible physical cut for a current-generator table. Timber has its own
 /// veneer and plank program. Coordinates are in metres before material tiling.
 pub fn sheet_cut(o: &IndoorObject, p: &TableProgram) -> Option<SheetCut> {
-    (p.top_surface != Surface::Wood)
+    (p.garden.is_none() && p.top_surface != Surface::Wood)
         .then(|| SheetCut::for_version(o, p.top_surface, REGISTERED_SHEET_VERSION))
 }
 

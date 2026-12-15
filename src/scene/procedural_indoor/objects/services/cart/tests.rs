@@ -79,7 +79,7 @@ fn cart_service_cargo_is_grounded_inside_clear_bays_with_reproducible_finishes()
                 let (lo, hi) = p.bay(cart.size, level);
                 let sample = || match ShelfLoad::sample(&cart, &p, level, INTRODUCED) {
                     ShelfLoad::Service(items) => items,
-                    ShelfLoad::Utility(_) => unreachable!(),
+                    _ => unreachable!(),
                 };
                 let items = sample();
                 assert_eq!(items, sample());

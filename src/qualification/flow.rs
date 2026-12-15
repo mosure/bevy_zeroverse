@@ -1,6 +1,9 @@
 use anyhow::{ensure, Result};
 use bevy::prelude::*;
-use bevy_zeroverse::{render::semantic::SemanticLabel, sample::Sample};
+use bevy_zeroverse::{
+    render::semantic::SemanticLabel, sample::Sample,
+    scene::procedural_indoor::humans::activity::SupportedAction,
+};
 use std::path::Path;
 
 /// Independent camera-only reprojection separates actor deformation from camera
@@ -16,6 +19,28 @@ pub fn validate(
     let mut dynamic_person_pixels = 0;
     let mut dynamic_room_pixels = 0;
     let mut moving_classes = Vec::new();
+    if let Some(scene) = &sample.indoor {
+        if let Some(motion) = &scene.fast_human_motion {
+            moving_classes.extend(
+                motion
+                    .actors
+                    .iter()
+                    .filter_map(|a| a.pickup)
+                    .filter_map(|p| scene.objects.get(p.object_id))
+                    .filter_map(|o| SemanticLabel::from_label(o.kind.class_name())),
+            );
+        }
+        for a in &scene.supported_activities {
+            if matches!(
+                a.action,
+                SupportedAction::Pedal { .. } | SupportedAction::BeltWalk
+            ) {
+                moving_classes.extend(SemanticLabel::from_label(
+                    scene.objects[a.support_id].kind.class_name(),
+                ));
+            }
+        }
+    }
     if let Some(report) = sample
         .indoor
         .as_ref()
@@ -33,8 +58,12 @@ pub fn validate(
             }
             // Backward-compatible interpretation of older capture receipts.
             moving_classes.extend(match m.kind {
+                MotionKind::WindowSash => vec![SemanticLabel::Window],
                 MotionKind::TeachingBoard => vec![SemanticLabel::Whiteboard],
                 MotionKind::Chair => vec![SemanticLabel::Chair],
+                MotionKind::WasherSpin => {
+                    vec![SemanticLabel::WashingMachine, SemanticLabel::Clothes]
+                }
                 MotionKind::Fan => vec![SemanticLabel::CeilingFan],
                 MotionKind::Door => vec![SemanticLabel::Door, SemanticLabel::DoorHardware],
                 MotionKind::Cabinet => vec![SemanticLabel::Cabinet, SemanticLabel::CabinetHardware],

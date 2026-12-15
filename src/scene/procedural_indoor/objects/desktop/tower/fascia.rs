@@ -44,7 +44,11 @@ impl Fascia {
         let mut r = stream(o.seed, u64::from_le_bytes(*b"CaseFace"));
         let outer = Rect::new(-o.size.x * 0.5, p.feet_m, o.size.x * 0.5, o.size.y);
         let edge = outer.size().min_element();
-        let nose_inset_m = edge * r.random_range(0.008..0.034);
+        let nose = r.random_range(0.008_f32..0.034);
+        let nose_inset_m = edge
+            * p.enclosure
+                .as_ref()
+                .map_or(nose, |e| nose.max(e.nose_fraction));
         let rear_bevel_m = edge * r.random_range(0.005..0.016);
         let corner_m = edge * r.random_range(0.012..0.049);
         let face = flat_field(outer.inflate(-nose_inset_m), corner_m);
@@ -195,25 +199,30 @@ impl Fascia {
             };
             plane.point(v.min + v.size() * uv, depth * self.intake_recess_m)
         };
-        for i in 0..n {
-            for edge in profile.windows(2) {
-                let [(t0, d0), (t1, d1)] = [edge[0], edge[1]];
-                let (x0, x1) = ((i as f32 + t0) / n as f32, (i as f32 + t1) / n as f32);
-                let g = if d0 == 1. && d1 == 1. && self.intake == Intake::Louvered {
-                    a.part(Surface::Rubber, "pc_tower")
-                } else {
-                    a.part(stock.surface, case)
-                };
-                g.metric_quad(
-                    [
-                        point(x0, 0., d0),
-                        point(x1, 0., d1),
-                        point(x1, 1., d1),
-                        point(x0, 1., d0),
-                    ],
-                    plane.normal(),
-                );
+        let draw = |g: &mut crate::scene::procedural_indoor::geometry::Geometry,
+                    edges: &[(f32, f32)]| {
+            for i in 0..n {
+                for edge in edges.windows(2) {
+                    let [(t0, d0), (t1, d1)] = [edge[0], edge[1]];
+                    let (x0, x1) = ((i as f32 + t0) / n as f32, (i as f32 + t1) / n as f32);
+                    g.metric_quad(
+                        [
+                            point(x0, 0., d0),
+                            point(x1, 0., d1),
+                            point(x1, 1., d1),
+                            point(x0, 1., d0),
+                        ],
+                        plane.normal(),
+                    );
+                }
             }
+        };
+        let sheet = a.part(stock.surface, case);
+        if self.intake == Intake::Louvered {
+            draw(sheet, &profile[1..]);
+            draw(a.part(Surface::Rubber, "pc_tower"), &profile[..2]);
+        } else {
+            draw(sheet, &profile);
         }
     }
 }

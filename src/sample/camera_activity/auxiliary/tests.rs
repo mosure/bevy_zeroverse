@@ -1,5 +1,5 @@
 use super::*;
-use bevy::{core_pipeline::schedule::Core3d, ecs::schedule::ScheduleLabel};
+use bevy::core_pipeline::schedule::Core3d;
 
 fn camera() -> ExtractedCamera {
     ExtractedCamera {
@@ -19,9 +19,57 @@ fn camera() -> ExtractedCamera {
 }
 
 #[test]
+fn kiosk_can_present_the_grid_without_local_shadows_but_keeps_every_mixed_view() {
+    use bevy::render::camera::SortedCamera;
+    let mut world = World::new();
+    world.insert_resource(Policy {
+        enabled: true,
+        compositor: Some(Core2d.intern()),
+    });
+    world.init_resource::<Suspended>();
+    world.init_resource::<Counts>();
+    let light_entity = world.spawn_empty().id();
+    let shadow = world
+        .spawn((
+            RootNonCameraView(Core3d.intern()),
+            LightEntity::Spot { light_entity },
+        ))
+        .id();
+    let grid = world
+        .spawn(ExtractedCamera {
+            schedule: Core2d.intern(),
+            ..camera()
+        })
+        .id();
+    world.insert_resource(SortedCameras(vec![SortedCamera {
+        entity: grid,
+        order: 8,
+        target: None,
+        output_mode: default(),
+    }]));
+    suspend(&mut world);
+    assert_eq!(world.resource::<SortedCameras>().0[0].entity, grid);
+    assert!(world.get::<RootNonCameraView>(shadow).is_none());
+    restore(&mut world);
+    assert!(world.get::<RootNonCameraView>(shadow).is_some());
+
+    world.spawn(camera());
+    suspend(&mut world);
+    assert!(world.get::<RootNonCameraView>(shadow).is_some());
+    restore(&mut world);
+    let counts = &world.resource::<Counts>().0;
+    assert_eq!(counts.skipped.load(Ordering::Relaxed), 1);
+    assert_eq!(counts.camera_frames.load(Ordering::Relaxed), 2);
+    assert_eq!(counts.camera_views.load(Ordering::Relaxed), 3);
+}
+
+#[test]
 fn idle_shadow_roots_are_restored_before_the_next_capture() {
     let mut world = World::new();
-    world.insert_resource(Enabled(true));
+    world.insert_resource(Policy {
+        enabled: true,
+        ..default()
+    });
     world.init_resource::<Suspended>();
     world.init_resource::<Counts>();
     let light = world.spawn_empty().id();
@@ -73,7 +121,7 @@ fn idle_shadow_roots_are_restored_before_the_next_capture() {
     assert_eq!(counts.skipped.load(Ordering::Relaxed), 32 * 7);
     assert_eq!(counts.camera_frames.load(Ordering::Relaxed), 32);
     assert_eq!(counts.camera_views.load(Ordering::Relaxed), 32);
-    world.resource_mut::<Enabled>().0 = false;
+    world.resource_mut::<Policy>().enabled = false;
     suspend(&mut world);
     assert!(world.resource::<Suspended>().0.is_empty());
     assert!(shadows
@@ -84,7 +132,10 @@ fn idle_shadow_roots_are_restored_before_the_next_capture() {
 #[test]
 fn deferred_shadow_despawn_is_not_resurrected() {
     let mut world = World::new();
-    world.insert_resource(Enabled(true));
+    world.insert_resource(Policy {
+        enabled: true,
+        ..default()
+    });
     world.init_resource::<Suspended>();
     world.init_resource::<Counts>();
     let entity = world.spawn_empty().id();
@@ -105,7 +156,10 @@ fn deferred_shadow_despawn_is_not_resurrected() {
 fn unready_draw_preserves_camera_order_and_resumes_without_repreparing_views() {
     use bevy::render::camera::SortedCamera;
     let mut world = World::new();
-    world.insert_resource(Enabled(true));
+    world.insert_resource(Policy {
+        enabled: true,
+        ..default()
+    });
     world.init_resource::<Suspended>();
     world.init_resource::<Counts>();
     let views: Vec<_> = (0..5).map(|_| world.spawn(camera()).id()).collect();

@@ -125,7 +125,7 @@ impl RefrigeratedCase {
     }
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, case: RefrigeratedCase) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, case: RefrigeratedCase, version: u32) {
     let s = o.size;
     let bottom = case.shelf(s, 0);
     let (shell, shell_label) = case.shell.binding(o);
@@ -216,5 +216,5 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, case: RefrigeratedCase) 
             Vec3::new(width, 0.012, spacing * 0.50),
         );
     }
-    grocery::chilled::stock(a, o, case);
+    grocery::chilled::stock(a, o, case, version);
 }

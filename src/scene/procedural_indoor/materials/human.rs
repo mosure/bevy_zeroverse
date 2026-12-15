@@ -2,8 +2,40 @@
 use super::*;
 use crate::scene::procedural_indoor::preparation::AssetStore;
 mod coiled;
+pub(super) mod complexion;
 pub(super) mod eyes;
-pub(super) use coiled::material as coiled_hair;
+pub(super) mod mouth;
+mod scalp;
+pub(super) mod stubble;
+pub(super) use coiled::templates as coiled_templates;
+
+/// Optical charts are owned by the room and keyed by wearer, including when
+/// two instances have the same actor seed but different saved appearances.
+pub(crate) struct PortraitMaps {
+    pub(crate) stubble: std::collections::BTreeMap<usize, stubble::GroomMaps>,
+    pub(crate) complexions: std::collections::BTreeMap<usize, complexion::SkinMaps>,
+    pub(crate) mouths: std::collections::BTreeMap<usize, mouth::MouthMaps>,
+    pub(crate) skin_film: Option<Handle<Image>>,
+    pub(crate) eyes: std::collections::BTreeMap<usize, Handle<Image>>,
+    pub(crate) scalps: std::collections::BTreeMap<usize, Handle<Image>>,
+}
+
+impl PortraitMaps {
+    pub(super) fn install(
+        scene: &IndoorManifest,
+        images: &mut impl AssetStore<Image>,
+        clipper_lines: Option<&super::super::humans::hair::ClipperLines>,
+    ) -> Box<Self> {
+        Box::new(Self {
+            stubble: stubble::install(scene, images),
+            complexions: complexion::install(scene, images),
+            mouths: mouth::install(scene, images),
+            skin_film: complexion::shared_film(scene, images),
+            eyes: eyes::install(scene, images),
+            scalps: scalp::install(scene, images, clipper_lines),
+        })
+    }
+}
 
 /// One neutral loop-knit atlas shared by the room's jersey/knit garments.
 pub(super) fn knit(
@@ -43,12 +75,19 @@ pub(super) fn knit_recipe(seed: u64) -> program::MaterialRecipe {
     recipe
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SkinDetail {
+    Legacy,
+    Portrait,
+}
+
 /// Shared, neutral microstructure. Human pigmentation and wardrobe colours are
 /// applied separately, never multiplied by a furniture upholstery palette.
 pub(super) fn maps(
     seed: u64,
     mut cloth: StandardMaterial,
     straight_hair: bool,
+    skin: SkinDetail,
     images: &mut impl AssetStore<Image>,
     materials: &mut impl AssetStore<StandardMaterial>,
 ) -> [Handle<StandardMaterial>; 3] {
@@ -62,8 +101,9 @@ pub(super) fn maps(
     // Tables live only for this atlas build, with a shared allocation ceiling.
     // Reuse lattice hashes; interpolation and the one-pixel halo stay exact.
     let mut budget = 32 * 1024;
-    let [pore, warp, fibre, fine, tone] = [
-        ([47, 53], 919),
+    let pore = (skin == SkinDetail::Legacy)
+        .then(|| field::PreparedPeriodic::new([47, 53], seed.wrapping_add(919), &mut budget));
+    let [warp, fibre, fine, tone] = [
         ([7, 5], 729),
         ([strand, 5], 813),
         ([strand * 2 + 1, 11], 1183),
@@ -82,18 +122,22 @@ pub(super) fn maps(
         // six times per texel. A one-pixel halo retains the exact x/256 and
         // y/256 inputs, including -1 and 256; wrapping indices instead would
         // subtly change rounding inside the warped hair field at atlas seams.
-        let field = |u, v| {
-            if kind == 1 {
-                pore.sample(u, v)
-            } else {
-                let warp = warp.sample(u, v);
-                0.65 * fibre.sample(u + (warp - 0.5) * 0.035, v) + 0.35 * fine.sample(u, v)
-            }
-        };
         let mut halo = Vec::with_capacity(258 * 258);
         for y in -1..=256 {
             for x in -1..=256 {
-                halo.push(field(x as f32 / 256.0, y as f32 / 256.0));
+                let u = x as f32 / 256.;
+                let v = y as f32 / 256.;
+                halo.push(if kind != 1 {
+                    let warp = warp.sample(u, v);
+                    0.65 * fibre.sample(u + (warp - 0.5) * 0.035, v) + 0.35 * fine.sample(u, v)
+                } else if let Some(pore) = &pore {
+                    pore.sample(u, v)
+                } else {
+                    // The complexion chart spans an entire face at unit UV.
+                    // Use a texel-scale height field here. The coarser 47 x 53
+                    // cells looked like pits when lit by the skin film.
+                    hash((x & 255) as u32, (y & 255) as u32, seed.wrapping_add(919))
+                });
             }
         }
         let mut albedo = Vec::with_capacity(256 * 256 * 4);
@@ -108,16 +152,18 @@ pub(super) fn maps(
                 let dx = halo[center + 1] - halo[center - 1];
                 let dy = halo[center + 258] - halo[center - 258];
                 let (shade, nx, ny, roughness) = match kind {
-                    1 => {
-                        // Irregular pores, not a regular embossed grid. Derive
-                        // relief from the same field used by pigmentation.
-                        (
-                            0.985 + 0.012 * (f - 0.5),
-                            dx * 0.14,
-                            dy * 0.14,
-                            0.90 + f * 0.10,
-                        )
-                    }
+                    1 if skin == SkinDetail::Portrait => (
+                        0.985 + 0.012 * (f - 0.5),
+                        dx * 0.033,
+                        dy * 0.033,
+                        0.92 + f * 0.06,
+                    ),
+                    1 => (
+                        0.985 + 0.012 * (f - 0.5),
+                        dx * 0.14,
+                        dy * 0.14,
+                        0.90 + f * 0.10,
+                    ),
                     _ => {
                         let tone = tone.sample(u, v);
                         (

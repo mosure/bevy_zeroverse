@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn repeated_boards_preserve_geometry_individual_grain_and_next_cut() {
+    let centers = [
+        Vec3::new(-0.37, 0.42, 0.15),
+        Vec3::new(0.13, 0.42, 0.15),
+        Vec3::new(0.63, 0.42, 0.15),
+    ];
+    let size = Vec3::new(0.085, 0.052, 0.51);
+    for stock in [Surface::Metal, Surface::WoodEdge] {
+        for grain in [GrainAxis::X, GrainAxis::Z] {
+            let mut separate = Geometry::default();
+            let mut batch = Geometry::default();
+            let mut control = TimberCuts::new(43, 8);
+            let mut cuts = TimberCuts::new(43, 8);
+            for center in centers {
+                control.cuboid(
+                    &mut separate,
+                    stock,
+                    size,
+                    0.006,
+                    Transform::from_translation(center),
+                    grain,
+                );
+            }
+            cuts.repeated_boards(&mut batch, stock, size, 0.006, grain, centers.into_iter());
+            assert_eq!(batch.positions, separate.positions);
+            assert_eq!(batch.normals, separate.normals);
+            assert_eq!(batch.indices, separate.indices);
+            for (a, b) in batch.uvs.iter().zip(&separate.uvs) {
+                assert!(Vec2::from(*a).abs_diff_eq(Vec2::from(*b), 1e-6));
+            }
+            assert_eq!(control.origin(), cuts.origin());
+        }
+    }
+}
+
+#[test]
 fn long_faces_follow_the_member_and_wrap_at_a_single_seam() {
     let size = Vec3::new(1.2, 0.04, 0.27);
     for axis in [GrainAxis::X, GrainAxis::Y, GrainAxis::Z] {

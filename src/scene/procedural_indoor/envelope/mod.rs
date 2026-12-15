@@ -7,6 +7,7 @@ pub mod courtyard;
 pub mod guardrail;
 pub mod lining;
 pub mod mezzanine;
+mod outline;
 pub mod polygon;
 mod queries;
 mod sampling;
@@ -91,8 +92,20 @@ impl ColumnProfile {
 pub struct EnvelopeWall {
     pub edge: usize,
     pub facade: Option<Facade>,
+    /// Unglazed garden openings above a continuous parapet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_frontage: Option<courtyard::frontage::OpenFrontage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lining: Option<lining::WallLining>,
+}
+
+impl EnvelopeWall {
+    pub(crate) fn aperture_bounds(&self) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+        self.facade
+            .iter()
+            .flat_map(|f| f.openings.iter().map(|o| (o.min, o.max)))
+            .chain(self.open_frontage.iter().flat_map(|f| f.bounds()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,6 +137,15 @@ pub struct EnvelopeProgram {
 }
 
 impl EnvelopeProgram {
+    pub(crate) fn open_frontage(&self, edge: usize) -> Option<&courtyard::frontage::OpenFrontage> {
+        self.courtyard.as_ref()?;
+        self.walls
+            .iter()
+            .find(|w| w.edge == edge)?
+            .open_frontage
+            .as_ref()
+    }
+
     pub fn wall_thickness(&self) -> f32 {
         self.wall_thickness_m.unwrap_or(0.18)
     }
@@ -152,14 +174,17 @@ impl EnvelopeProgram {
     /// cannot establish furniture clearance. The sloping roof is monotone on
     /// each axis; its minimum is attained at a corner.
     pub(crate) fn minimum_ceiling_height(&self, size: Vec3, lo: Vec2, hi: Vec2) -> f32 {
-        let roof = [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)]
-            .into_iter()
-            .map(|p| self.roof_height(size, p))
-            .fold(f32::INFINITY, f32::min);
+        let roof = self.minimum_roof_height(size, lo, hi);
         self.soffits
             .iter()
             .filter(|patch| lo.cmple(patch.max).all() && hi.cmpge(patch.min).all())
             .fold(roof, |height, patch| height.min(patch.height))
+    }
+    fn minimum_roof_height(&self, size: Vec3, lo: Vec2, hi: Vec2) -> f32 {
+        [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)]
+            .into_iter()
+            .map(|p| self.roof_height(size, p))
+            .fold(f32::INFINITY, f32::min)
     }
     pub fn roof_height(&self, size: Vec3, p: Vec2) -> f32 {
         let uv = (p / size.xz() + Vec2::splat(0.5)).clamp(Vec2::ZERO, Vec2::ONE);
@@ -245,12 +270,10 @@ impl IndoorManifest {
                 .map_or(lo.y.abs() < 0.002, |e| e.support_clear(lo, hi))
         };
         (base(lo)
-            && !self.rug_supports.iter().any(|r| {
-                lo.y < r.top - 0.001
-                    && hi.y > r.top + 0.001
-                    && lo.xz().cmplt(r.max).all()
-                    && hi.xz().cmpgt(r.min).all()
-            }))
+            && !self
+                .rug_supports
+                .iter()
+                .any(|r| r.crosses_support_plane(lo, hi)))
             || self.rug_supports.iter().any(|r| {
                 (lo.y - r.top).abs() < 0.001 && r.supports(lo, hi) && base(lo.with_y(r.bottom))
             })

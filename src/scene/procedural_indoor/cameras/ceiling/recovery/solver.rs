@@ -111,18 +111,19 @@ impl Solver {
                             [reference_index, index, candidate_index],
                             reference_reserve,
                             || {
-                                contract.accepts_visibility(
+                                EdgeRule::mixed(
+                                    contract,
                                     policy,
                                     &reference.camera,
                                     &candidate.camera,
-                                    &pair_samples_cached(
-                                        coverage,
-                                        &reference.camera,
-                                        &reference.views,
-                                        &candidate.camera,
-                                        &candidate.views,
-                                    ),
                                     floor,
+                                )
+                                .accepts_views(
+                                    coverage,
+                                    &reference.camera,
+                                    &reference.views,
+                                    &candidate.camera,
+                                    &candidate.views,
                                 )
                             },
                         ) else {
@@ -272,6 +273,7 @@ mod tests {
     fn candidate(x: f32, z: f32) -> Candidate {
         let start = Vec3::new(x, 1.5, z);
         let camera = IndoorCamera {
+            output_extent: None,
             roll_radians: 0.,
             ceiling_mount: None,
             fisheye: None,

@@ -98,9 +98,10 @@ fn solar_footprints(
         let w = at(p);
         w.xy() - sun.xy() * ((w.z - shared_z) / sun.z)
     };
-    let Some(ret) = bay.side_return else {
+    let (left, right) = bay.step_limits();
+    if left.is_none() && right.is_none() {
         return vec![rect.map(project).to_vec()];
-    };
+    }
     let split_z = shared_z + bay.depth_m;
     let axis = (frame.rotation * Vec3::X).z;
     let offset = split_z - frame.translation.z;
@@ -122,11 +123,16 @@ fn solar_footprints(
         pieces.push(near.into_iter().map(project).collect());
     }
     if far.len() >= 3 {
-        let far: Vec<_> = far.into_iter().map(project).collect();
-        // A ray from the extension must cross the step on its occupied side.
-        let sign = if ret.positive_x { 1. } else { -1. };
-        let limit = ret.split_x_m - bay.depth_m * sun.x / sun.z;
-        let visible = polygon::clip(&far, Vec2::X * sign, limit * sign);
+        // At the nearer wall plane a ray must pass through the actual
+        // mouth of the extension. A waiting alcove has two opaque shoulders.
+        let shift = bay.depth_m * sun.x / sun.z;
+        let mut visible: Vec<_> = far.into_iter().map(project).collect();
+        if let Some(x) = left {
+            visible = polygon::clip(&visible, Vec2::X, x - shift);
+        }
+        if let Some(x) = right {
+            visible = polygon::clip(&visible, Vec2::NEG_X, shift - x);
+        }
         if visible.len() >= 3 {
             pieces.push(visible);
         }
@@ -182,6 +188,42 @@ mod tests {
             // The pane on the side wall spans z=1..5. At z>4 the ray reaches
             // the opaque return before it can reach the shared partition.
             assert!((projected_area(&opening(4.), side, sun, bay) - 3.).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn either_shoulder_can_occlude_oblique_sun_from_an_alcove() {
+        use crate::scene::procedural_indoor::layout::AdjoiningAlcove;
+        let bay = AdjoiningSpace {
+            depth_m: 3.,
+            alcove: Some(AdjoiningAlcove {
+                min_x_m: -1.,
+                max_x_m: 1.,
+                extra_depth_m: 2.,
+            }),
+            ..default()
+        };
+        let frame = Transform::from_xyz(0., 0., 5.)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI));
+        let opening = WindowOpening {
+            min: Vec2::new(-0.8, 1.8),
+            max: Vec2::new(0.8, 2.8),
+            columns: 1,
+            transom: 0.,
+            transoms: vec![],
+            operable: false,
+            glazing: None,
+        };
+        for (slope, expected_area) in [(0., 1.6), (-0.4, 1.), (0.4, 1.), (-1., 0.), (1., 0.)] {
+            let sun = Vec3::new(slope, 0.1, 1.).normalize();
+            let area: f32 = solar_footprints(&opening, frame, 0., bay, sun)
+                .iter()
+                .map(|p| polygon::area(p).abs())
+                .sum();
+            assert!(
+                (area - expected_area).abs() < 1e-5,
+                "slope {slope}, area {area}"
+            );
         }
     }
 

@@ -28,15 +28,18 @@ pub fn path_distance(p: Vec3, plan: &MotionPlan) -> f32 {
 
 pub fn expected_position(plan: &MotionPlan, frame: usize) -> Vec3 {
     let points = &plan.request.waypoints;
-    for pair in points.windows(2) {
-        if frame <= pair[1].frame {
-            let t = (frame.saturating_sub(pair[0].frame) as f32
-                / (pair[1].frame - pair[0].frame) as f32)
-                .clamp(0.0, 1.0);
-            return pair[0].position.lerp(pair[1].position, t);
-        }
+    let next = points.partition_point(|w| w.frame < frame);
+    if next == 0 {
+        return points[0].position;
     }
-    points.last().unwrap().position
+    if next == points.len() {
+        return points[next - 1].position;
+    }
+    let (a, b) = (&points[next - 1], &points[next]);
+    a.position.lerp(
+        b.position,
+        (frame - a.frame) as f32 / (b.frame - a.frame) as f32,
+    )
 }
 
 pub fn validate_behavior(
@@ -65,6 +68,59 @@ pub fn validate_behavior(
             Err("locomotion prompt produced insufficient displacement".into())
         }
         _ => Ok(()),
+    }
+}
+
+/// The room sampler only assigns these gaits to level floors. Check the
+/// *retargeted* body: a correct root path can conceal a folded or floating gait.
+#[cfg(feature = "human_motion")]
+#[derive(Default)]
+pub(super) struct WalkingPosture {
+    tilted_frames: usize,
+    airborne_frames: usize,
+}
+
+#[cfg(feature = "human_motion")]
+impl WalkingPosture {
+    pub fn check(
+        &mut self,
+        actions: &[super::ActionPhase],
+        frame: usize,
+        joints: &[Vec3],
+        stature: f32,
+    ) -> Result<(), String> {
+        // A squat, floor reach or jump at a scheduled stop can intentionally
+        // leave upright walking posture. Allow its approach and recovery too.
+        if actions.iter().any(|a| {
+            (a.start_frame.saturating_sub(8)..=a.end_frame.saturating_add(8)).contains(&frame)
+        }) {
+            *self = Self::default();
+            return Ok(());
+        }
+        let torso = joints[2] - joints[0]; // shoulder midpoint relative to hips
+        let tilted = torso.y < 0.5 * torso.length(); // over 60 degrees from upright
+        let lowest_foot = [15, 16, 19, 20]
+            .into_iter()
+            .map(|i| joints[i].y)
+            .fold(f32::INFINITY, f32::min);
+        let airborne = lowest_foot > 0.12 * stature / 1.75;
+        self.tilted_frames = if tilted { self.tilted_frames + 1 } else { 0 };
+        self.airborne_frames = if airborne {
+            self.airborne_frames + 1
+        } else {
+            0
+        };
+        if self.tilted_frames >= 10 {
+            return Err(format!(
+                "frame {frame}: walking torso stayed over 60 degrees from upright"
+            ));
+        }
+        if self.airborne_frames >= 10 {
+            return Err(format!(
+                "frame {frame}: both walking feet stayed above the floor"
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -115,6 +171,55 @@ mod tests {
     use super::*;
     use crate::human_motion::{planning, HumanMotionConfig};
     use crate::scene::procedural_indoor::layout::IndoorLayout;
+    #[cfg(feature = "human_motion")]
+    #[test]
+    fn gait_checks_allow_brief_flight_and_scheduled_floor_actions() {
+        use crate::human_motion::{ActionPhase, MotionFamily};
+        let mut posture = WalkingPosture::default();
+        let mut joints = [Vec3::Y; 21];
+        joints[2] += Vec3::Y * 0.5;
+        for f in 0..9 {
+            posture.check(&[], f, &joints, 1.75).unwrap();
+        }
+        joints[16].y = 0.03;
+        posture.check(&[], 9, &joints, 1.75).unwrap();
+        joints[16].y = 0.25;
+        for f in 10..19 {
+            posture.check(&[], f, &joints, 1.75).unwrap();
+        }
+        assert!(posture
+            .check(&[], 19, &joints, 1.75)
+            .unwrap_err()
+            .contains("feet"));
+        joints[16].y = 0.02;
+        joints[2] = joints[0] + Vec3::X * 0.5;
+        let phase = ActionPhase {
+            family: MotionFamily::Floor,
+            action: "pick_up".into(),
+            hand: "left".into(),
+            side: "left".into(),
+            repetitions: 1,
+            amplitude: 0.5,
+            start_frame: 24,
+            end_frame: 50,
+            peak_pelvis_height: 0.5,
+            clearance_radius: 0.9,
+        };
+        for f in 20..=58 {
+            posture
+                .check(std::slice::from_ref(&phase), f, &joints, 1.75)
+                .unwrap();
+        }
+        for f in 59..68 {
+            posture
+                .check(std::slice::from_ref(&phase), f, &joints, 1.75)
+                .unwrap();
+        }
+        assert!(posture
+            .check(&[phase], 68, &joints, 1.75)
+            .unwrap_err()
+            .contains("torso"));
+    }
     #[test]
     fn return_walk_is_moving_even_when_its_endpoints_coincide() {
         use burn_human_motion::{MotionClip, PoseFrame, RigDefinition, RigJoint, Waypoint};
@@ -258,6 +363,7 @@ mod tests {
         let mut config = HumanMotionConfig {
             fraction: 1.0,
             frames: 120,
+            locomotion_fraction: 0.,
             ..Default::default()
         };
         let automatic = planning::plan(&scene, &config)

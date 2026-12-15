@@ -249,3 +249,104 @@ fn clutter_population_preserves_room_layout_and_seated_person_clearance() {
     assert!(occupied > 10 && supported > 500 && tables > 100);
     println!("clutter rooms: 128, surfaces={tables}, supported={supported}, seated={occupied}");
 }
+
+#[test]
+fn supplies_follow_places_and_stay_separated_on_shared_tables() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(14, IndoorLayout::Conference, 0.7, 0, 0.).unwrap();
+    scene.clutter.probability = 1.;
+    scene.clutter.minimum = 0.9;
+    let mut repeated = 0;
+    let mut busy = 0;
+    let mut multiple_pencils = 0;
+    for seed in 0..64 {
+        for (kind, size) in [
+            (ObjectKind::Desk, Vec3::new(1.55, 0.75, 0.82)),
+            (ObjectKind::Table, Vec3::new(2.0, 0.75, 6.4)),
+        ] {
+            let mut support = objects::audit::fixture(kind, seed);
+            support.id = 0;
+            support.size = size;
+            support.yaw = 0.72;
+            scene.objects = vec![support.clone()];
+            scene.dress_loose_surface(&support);
+            let personal = kind == ObjectKind::Desk;
+            let props = &scene.objects[1..];
+            let count = |item| props.iter().filter(|o| o.kind == item).count();
+            if personal {
+                assert!(count(ObjectKind::Phone) <= 2);
+                assert!(props.iter().filter(|o| is_drink(o.kind)).count() <= 2);
+                busy += usize::from(props.len() >= 6);
+                multiple_pencils += usize::from(count(ObjectKind::Pencil) > 1);
+            }
+            for tool in [
+                ObjectKind::Stapler,
+                ObjectKind::TapeDispenser,
+                ObjectKind::PenHolder,
+            ] {
+                if personal {
+                    assert!(count(tool) <= 1);
+                } else if count(tool) > 1 {
+                    repeated += 1;
+                    for a in props.iter().filter(|o| o.kind == tool) {
+                        for b in props.iter().filter(|o| o.kind == tool && o.id < a.id) {
+                            assert!(a.position.xz().distance(b.position.xz()) >= 0.68);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        busy > 10 && repeated > 0 && multiple_pencils > 0,
+        "busy {busy}, shared tools {repeated}, pencil sets {multiple_pencils}"
+    );
+}
+
+#[test]
+fn paired_pencils_respect_the_pad_frame_and_clear_working_patch() {
+    use crate::scene::procedural_indoor::placement::rotated_half;
+    let scene =
+        IndoorManifest::generate_with_humans(14, IndoorLayout::Conference, 0.7, 0, 0.).unwrap();
+    let mut support = objects::audit::fixture(ObjectKind::Desk, 42);
+    support.position = Vec3::new(1.4, 0.05, -0.7);
+    support.yaw = 0.63;
+    support.size = Vec3::new(2., 0.75, 1.1);
+    let mut pad = objects::audit::fixture(ObjectKind::Notebook, 85);
+    pad.size = Vec3::new(0.15, 0.014, 0.21);
+    pad.yaw = support.yaw - 0.91;
+    pad.position = support
+        .transform()
+        .transform_point(Vec3::new(0.51, support.size.y, -0.02));
+    let mut program = composition::parameters(&scene, &support);
+    program.clear_center = Vec2::ZERO;
+    program.clear_half = Vec2::splat(0.23);
+    let size = Vec3::new(0.008, 0.009, 0.177);
+    let mut sides = [0; 2];
+    let mut rng = stream(support.seed, 91240);
+    for _ in 0..128 {
+        if let Some((offset, yaw)) = program.beside_pad(&support, &pad, size, 1., &mut rng) {
+            let p = support
+                .transform()
+                .transform_point(offset.with_y(support.size.y));
+            let local = pad.transform().rotation.inverse() * (p - pad.position);
+            let angle = yaw + support.yaw - pad.yaw;
+            let gap = local.x.abs() - pad.size.x * 0.5 - rotated_half(size.xz(), angle).x;
+            assert!((0.0179..=0.0761).contains(&gap));
+            assert!(angle.sin().abs() <= 0.40);
+            assert!(offset.y == 0. && local.y.abs() < 1e-5);
+            assert!(offset
+                .xz()
+                .abs()
+                .cmpge(program.clear_half + rotated_half(size.xz(), yaw))
+                .any());
+            sides[usize::from(local.x > 0.)] += 1;
+        }
+    }
+    assert!(sides[0] > 5 && sides[1] > sides[0], "{sides:?}");
+    program.clear_center = Vec2::new(0.51, -0.02);
+    program.clear_half = Vec2::splat(0.34);
+    assert!(program
+        .beside_pad(&support, &pad, size, 1., &mut rng)
+        .is_none());
+}

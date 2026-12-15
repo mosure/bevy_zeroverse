@@ -11,6 +11,9 @@ pub use plate::PlateForm;
 // Distinguish individual place settings from legacy loose or stacked dishes.
 pub(crate) const SERVED_PLATE: u32 = 16;
 pub(crate) const SERVED_BOWL: u32 = 17;
+pub(crate) const SPARE_PLATES: u32 = 18;
+pub(crate) const SIDE_PLATE: u32 = 19;
+pub(crate) const EMPTY_BOWL: u32 = 20;
 
 pub(crate) fn served_style(o: &IndoorObject) -> Option<u8> {
     match (o.kind, o.variant) {
@@ -25,8 +28,14 @@ pub(crate) fn object_parameters(o: &IndoorObject, version: u32) -> DishProgram {
 }
 
 pub(super) fn for_object(o: &IndoorObject, p: &props::PropProgram, version: u32) -> DishProgram {
-    if let Some(style) = served_style(o) {
-        let mut dish = parameters_at(o.size, style, 1, o.seed, version);
+    let setting = match (o.kind, o.variant) {
+        (ObjectKind::Dishware, SPARE_PLATES) => Some((0, p.count)),
+        (ObjectKind::Dishware, SIDE_PLATE) => Some((0, 1)),
+        (ObjectKind::Dishware, EMPTY_BOWL) => Some((1, 1)),
+        _ => served_style(o).map(|style| (style, 1)),
+    };
+    if let Some((style, count)) = setting {
+        let mut dish = parameters_at(o.size, style, count, o.seed, version);
         // Dish sets share a finish while their outlines and rim profiles vary.
         dish.surface = Surface::Ceramic;
         dish

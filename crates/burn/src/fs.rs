@@ -279,6 +279,15 @@ fn fill_plane_from_npz(
     let Some((data, shape)) = load_npz_array(&file, key)? else {
         return Ok(None);
     };
+    if shape.len() >= 3
+        || (expected_channels == 1 && shape.len() == 2 && data.len() == height * width)
+    {
+        anyhow::ensure!(
+            shape[..2] == [height, width],
+            "native raster dimensions in {} disagree with camera calibration",
+            file.display()
+        );
+    }
     let plane = reshape_plane(data, &shape, height, width, expected_channels)
         .with_context(|| format!("invalid plane dimensions in {}", file.display()))?;
     anyhow::ensure!(
@@ -825,6 +834,15 @@ pub fn load_sample_dir(dir: impl AsRef<Path>) -> Result<ZeroverseSample> {
     let timestep_list: Vec<usize> = timesteps.into_iter().collect();
     let view_list: Vec<usize> = views.into_iter().collect();
 
+    let calibration_bytes = fs::read(dir.join(META_FILE))?;
+    crate::calibration::decode(
+        &SafeTensors::deserialize(&calibration_bytes)?,
+        std::slice::from_mut(&mut sample),
+        &[timestep_list.len(), view_dim],
+        None,
+    )?;
+    crate::calibration::validate_bank(&sample)?;
+
     for (t_idx, t_val) in timestep_list.iter().enumerate() {
         for (v_idx, v_val) in view_list.iter().enumerate() {
             let idx = t_idx * view_dim + v_idx;
@@ -833,6 +851,7 @@ pub fn load_sample_dir(dir: impl AsRef<Path>) -> Result<ZeroverseSample> {
                 .get_mut(idx)
                 .context("sample views indexing failed")?;
 
+            let [width, height] = view.image_size([width, height]);
             view.world_from_view = meta
                 .world_from_view
                 .get(idx)
@@ -988,14 +1007,6 @@ pub fn load_sample_dir(dir: impl AsRef<Path>) -> Result<ZeroverseSample> {
             }
         }
     }
-
-    let calibration_bytes = fs::read(dir.join(META_FILE))?;
-    crate::calibration::decode(
-        &SafeTensors::deserialize(&calibration_bytes)?,
-        std::slice::from_mut(&mut sample),
-        &[timestep_list.len(), view_dim],
-        [width, height],
-    )?;
 
     // Legacy O-Voxel payload from ovxel.vxz
     if sample.ovoxel.is_none() {
@@ -1230,11 +1241,22 @@ pub fn save_sample_to_fs_with_codec(
         )?;
     }
 
+    let native = crate::calibration::native_formats(std::slice::from_ref(sample));
+    let [width, height] = if native {
+        sample.views[0].image_size([width, height])
+    } else {
+        [width, height]
+    };
+    let mixed = native
+        && sample
+            .views
+            .iter()
+            .any(|v| v.image_size([width, height]) != [width, height]);
     let pixel_count = (height * width) as usize;
     let mut color_tensor: Option<Vec<f32>> = sample
         .views
         .iter()
-        .any(|v| !v.color.is_empty())
+        .any(|v| !mixed && !v.color.is_empty())
         .then(|| vec![0.0; steps * view_dim * pixel_count * 3]);
     for name in ["optical_flow", "motion_vectors"] {
         let presence: Vec<_> = sample
@@ -1268,6 +1290,25 @@ pub fn save_sample_to_fs_with_codec(
         for v in 0..view_dim {
             let idx = t * view_dim + v;
             let view = &sample.views[idx];
+            let [width, height] = view.image_size([width, height]);
+            let pixel_count = width as usize * height as usize;
+            if mixed && !view.color.is_empty() {
+                let rgb = crate::chunk::native::rgb(
+                    view,
+                    [width, height],
+                    sample.color_encoding,
+                    color_codec,
+                )?;
+                save_rgb(
+                    &scene_dir,
+                    t,
+                    v,
+                    [width, height],
+                    &rgb,
+                    stored_encoding,
+                    color_codec,
+                )?;
+            }
 
             if !view.co_visibility.is_empty() {
                 crate::co_visibility::save_view(
@@ -1440,29 +1481,15 @@ pub fn save_sample_to_fs_with_codec(
         for t in 0..steps {
             for v in 0..view_dim {
                 let base = (t * view_dim + v) * pixel_count * 3;
-                if color_codec == crate::chunk::ColorCodec::Raw {
-                    write_npz(
-                        &scene_dir.join(format!("color_{t:03}_{v:02}.npz")),
-                        "color",
-                        &color_buf[base..base + pixel_count * 3],
-                        height as usize,
-                        width as usize,
-                        3,
-                    )?;
-                }
-                let mut rgba = Vec::with_capacity(pixel_count * 4);
-                for i in 0..pixel_count {
-                    let src = base + i * 3;
-                    let rgb = [color_buf[src], color_buf[src + 1], color_buf[src + 2]];
-                    if stored_encoding == bevy_zeroverse::render::color::ColorEncoding::LinearHdr {
-                        rgba.extend(rgb.map(bevy_zeroverse::render::color::linear_to_srgb));
-                    } else {
-                        rgba.extend(rgb);
-                    }
-                    rgba.push(1.0);
-                }
-                let jpg = encode_jpeg_from_rgba_f32(&rgba, width, height)?;
-                fs::write(scene_dir.join(format!("color_{t:03}_{v:02}.jpg")), jpg)?;
+                save_rgb(
+                    &scene_dir,
+                    t,
+                    v,
+                    [width, height],
+                    &color_buf[base..base + pixel_count * 3],
+                    stored_encoding,
+                    color_codec,
+                )?;
             }
         }
     }
@@ -1693,7 +1720,7 @@ pub fn save_sample_to_fs_with_codec(
     tensors.extend(crate::calibration::encode(
         std::slice::from_ref(sample),
         &[steps, view_dim],
-        [width, height],
+        (!mixed).then_some([width, height]),
     )?);
     let views = build_tensor_views(&tensors)?;
     let meta = serialize(views, None)?;
@@ -1701,6 +1728,42 @@ pub fn save_sample_to_fs_with_codec(
 
     fs::rename(&scene_dir, &final_dir)?;
     Ok(final_dir)
+}
+
+fn save_rgb(
+    scene_dir: &Path,
+    t: usize,
+    v: usize,
+    [width, height]: [u32; 2],
+    rgb: &[f32],
+    stored_encoding: bevy_zeroverse::render::color::ColorEncoding,
+    color_codec: crate::chunk::ColorCodec,
+) -> Result<()> {
+    let pixel_count = width as usize * height as usize;
+    if color_codec == crate::chunk::ColorCodec::Raw {
+        write_npz(
+            &scene_dir.join(format!("color_{t:03}_{v:02}.npz")),
+            "color",
+            rgb,
+            height as usize,
+            width as usize,
+            3,
+        )?;
+    }
+    let mut rgba = Vec::with_capacity(pixel_count * 4);
+    for i in 0..pixel_count {
+        let src = i * 3;
+        let rgb = [rgb[src], rgb[src + 1], rgb[src + 2]];
+        if stored_encoding == bevy_zeroverse::render::color::ColorEncoding::LinearHdr {
+            rgba.extend(rgb.map(bevy_zeroverse::render::color::linear_to_srgb));
+        } else {
+            rgba.extend(rgb);
+        }
+        rgba.push(1.0);
+    }
+    let jpg = encode_jpeg_from_rgba_f32(&rgba, width, height)?;
+    fs::write(scene_dir.join(format!("color_{t:03}_{v:02}.jpg")), jpg)?;
+    Ok(())
 }
 
 #[cfg(test)]

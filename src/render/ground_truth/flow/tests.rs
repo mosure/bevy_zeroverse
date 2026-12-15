@@ -91,3 +91,24 @@ fn moving_to_stationary_flow_rebuilds_once_then_reuses_exact_correspondence() {
         "moving -> stationary must discard the preceding moving pair"
     );
 }
+
+#[test]
+fn stationary_shortcut_matches_the_full_pair_only_for_complete_spans() {
+    let mut snapshot = Snapshot::new(&geometry());
+    assert!(snapshot.fully_tracked());
+    let reference = snapshot.correspondence(&snapshot);
+    assert_eq!(
+        bytemuck::cast_slice::<_, u8>(&snapshot.stationary_vertices()),
+        bytemuck::cast_slice::<_, u8>(&reference),
+    );
+    for incomplete in [0..2, 1..3] {
+        snapshot.topology[0].vertices = incomplete;
+        assert!(!snapshot.fully_tracked());
+        assert!(snapshot
+            .correspondence(&snapshot)
+            .iter()
+            .any(|v| v.valid == 0.));
+    }
+    snapshot.topology.clear();
+    assert!(!snapshot.fully_tracked());
+}

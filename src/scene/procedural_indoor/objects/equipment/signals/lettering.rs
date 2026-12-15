@@ -114,8 +114,12 @@ pub(super) fn build(
     center: Vec3,
     surface: Surface,
 ) {
-    let step = size.x / (word.len() * 4 - 1) as f32;
     let g = a.part(surface, label);
+    shapes(word, size, |outline| contour(g, outline, center));
+}
+
+fn shapes(word: &str, size: Vec2, mut visit: impl FnMut(&mut [Vec2])) {
+    let step = size.x / (word.len() * 4 - 1) as f32;
     for (letter, c) in word.chars().enumerate() {
         for shape in outlines(c) {
             let mut outline: Vec<Vec2> = shape
@@ -127,7 +131,7 @@ pub(super) fn build(
                     )
                 })
                 .collect();
-            contour(g, &mut outline, center);
+            visit(&mut outline);
         }
     }
 }
@@ -169,5 +173,80 @@ pub(super) fn contour(g: &mut Geometry, outline: &mut [Vec2], center: Vec3) {
         }
         g.indices
             .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
+}
+
+/// Reuse the triangulation of each unit outline. Only the exposed skin of
+/// the raised ink needs to be stamped onto an opaque backing.
+#[derive(Default)]
+pub(super) struct Stamp {
+    front: Vec<[Vec2; 3]>,
+    edges: Vec<(Vec2, Vec2)>,
+}
+
+pub(super) enum Legend {
+    Fire,
+    Pull,
+    Exit,
+}
+
+impl Legend {
+    pub(super) fn stamp(self, g: &mut Geometry, size: Vec2, base: Vec3) {
+        use std::sync::OnceLock;
+        static FIRE: OnceLock<Stamp> = OnceLock::new();
+        static PULL: OnceLock<Stamp> = OnceLock::new();
+        static EXIT: OnceLock<Stamp> = OnceLock::new();
+        let (word, slot) = match self {
+            Self::Fire => ("FIRE", &FIRE),
+            Self::Pull => ("PULL", &PULL),
+            Self::Exit => ("EXIT", &EXIT),
+        };
+        slot.get_or_init(|| {
+            let mut stamp = Stamp::default();
+            shapes(word, Vec2::ONE, |outline| stamp.add(outline));
+            stamp
+        })
+        .apply(g, size, base);
+    }
+}
+
+impl Stamp {
+    pub(super) fn add(&mut self, outline: &mut [Vec2]) {
+        if polygon::area(outline) < 0. {
+            outline.reverse();
+        }
+        self.front.extend(polygon::triangles(outline));
+        self.edges.extend(polygon::edges(outline));
+    }
+
+    pub(super) fn apply(&self, g: &mut Geometry, size: Vec2, base: Vec3) {
+        let top = base + Vec3::Z * 0.00056;
+        let bottom = base - Vec3::Z * 0.00024;
+        let vertices = self.front.len() * 3 + self.edges.len() * 4;
+        g.positions.reserve(vertices);
+        g.normals.reserve(vertices);
+        g.uvs.reserve(vertices);
+        g.indices
+            .reserve(self.front.len() * 3 + self.edges.len() * 6);
+        for tri in &self.front {
+            let start = g.positions.len() as u32;
+            for &p in tri {
+                let p = p * size;
+                g.positions.push((top + p.extend(0.)).to_array());
+                g.normals.push(Vec3::Z.to_array());
+                g.uvs.push(p.to_array());
+            }
+            g.indices.extend([start, start + 1, start + 2]);
+        }
+        for &(u, v) in &self.edges {
+            let u = (u * size).extend(0.);
+            let v = (v * size).extend(0.);
+            let n = (v - u).cross(Vec3::Z).normalize();
+            g.vertex_quad(
+                [bottom + u, bottom + v, top + v, top + u],
+                [n; 4],
+                [u, v, v, u].map(|p| p.xy().to_array()),
+            );
+        }
     }
 }

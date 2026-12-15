@@ -2,18 +2,64 @@
 //! are fitted after furniture, before occupants; nothing is placed across glazing.
 use super::*;
 
+mod devices;
 mod exits;
+mod extinguishers;
+mod microphones;
+mod stations;
 mod suspended;
+mod wall_audio;
 use crate::scene::procedural_indoor::{architecture, objects::equipment::signals};
 
 pub(crate) const INSTALLATION_GAP: f32 = 0.025;
+/// Measured from the finished surface, including loose floor coverings.
+pub(in crate::scene::procedural_indoor::layout) const SUSPENDED_HEADROOM: f32 = 2.12;
+
+/// Wall services are placed before floor finishes. Limit a later covering
+/// against the same suspended bodies as the final placement check. A wall
+/// plaque has no overhead span, and a festoon's low point is local to a span.
+pub(in crate::scene::procedural_indoor::layout) fn headroom_above(
+    scene: &IndoorManifest,
+    min: Vec2,
+    max: Vec2,
+) -> f32 {
+    let mut lowest = f32::INFINITY;
+    for o in &scene.objects {
+        let intersects =
+            |(lo, hi): (Vec3, Vec3)| min.cmplt(hi.xz()).all() && max.cmpgt(lo.xz()).all();
+        match o.kind {
+            ObjectKind::ExitSign if signals::exit::mount(o) != signals::exit::ExitMount::Wall => {
+                let bounds = o.bounds();
+                if intersects(bounds) {
+                    lowest = lowest.min(bounds.0.y);
+                }
+            }
+            ObjectKind::StringLights
+                if signals::strings::suspended(o) && intersects(o.bounds()) =>
+            {
+                for (lo, hi) in o.obstacle_bounds() {
+                    if intersects((lo, hi)) {
+                        lowest = lowest.min(lo.y);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    lowest
+}
+pub(in crate::scene::procedural_indoor::layout) use signals::ENTRY_APPROACH_VERSION;
 
 pub(crate) fn is_wall_service(o: &IndoorObject) -> bool {
     matches!(
         o.kind,
         ObjectKind::ExitSign
+            | ObjectKind::FireExtinguisher
             | ObjectKind::FireAlarm
             | ObjectKind::FireDetector
+            | ObjectKind::SecurityCamera
+            | ObjectKind::WirelessAccessPoint
+            | ObjectKind::CeilingMicrophoneArray
             | ObjectKind::FirePullStation
             | ObjectKind::StringLights
     ) || (o.kind == ObjectKind::Speaker && o.support.is_none() && !o.solid)
@@ -34,7 +80,11 @@ pub(crate) fn mounted_clear_against(
     }
     let mounted = match o.kind {
         ObjectKind::ExitSign => exits::mounted(scene, o),
+        ObjectKind::FireExtinguisher => extinguishers::mounted(scene, o, structure),
         ObjectKind::FireDetector => suspended::detector_mounted(scene, o),
+        ObjectKind::SecurityCamera
+        | ObjectKind::WirelessAccessPoint
+        | ObjectKind::CeilingMicrophoneArray => devices::mounted(scene, o),
         ObjectKind::FirePullStation => pull_mounted(scene, o),
         ObjectKind::StringLights if signals::strings::suspended(o) => {
             suspended::string_mounted(scene, o)
@@ -50,7 +100,8 @@ pub(crate) fn mounted_clear_against(
         lo.cmplt(b + Vec3::splat(INSTALLATION_GAP)).all()
             && hi.cmpgt(a - Vec3::splat(INSTALLATION_GAP)).all()
     };
-    let bounds = o.bounds();
+    let (lo, hi) = clearance_bounds(o);
+    let bounds = (lo, hi);
     let segments;
     let reservations = if o.kind == ObjectKind::StringLights {
         segments = o.obstacle_bounds().collect::<Vec<_>>();
@@ -67,13 +118,60 @@ pub(crate) fn mounted_clear_against(
     }) {
         return false;
     }
-    let (lo, hi) = bounds;
     !scene.objects.iter().filter(|p| p.id != o.id).any(|p| {
+        if scene.generator_version
+            >= crate::scene::procedural_indoor::objects::equipment::conferencing::VERSION
+            && matches!(
+                p.kind,
+                ObjectKind::CeilingMicrophoneArray
+                    | ObjectKind::WirelessAccessPoint
+                    | ObjectKind::VideoBar
+                    | ObjectKind::ConferenceCamera
+            )
+        {
+            let (a, b) = clearance_bounds(p);
+            return reservations.iter().any(|&(lo, hi)| overlaps(lo, hi, a, b));
+        }
         let (a, b) = p.bounds();
         overlaps(lo, hi, a, b)
             && p.obstacle_bounds()
                 .any(|(a, b)| reservations.iter().any(|&(lo, hi)| overlaps(lo, hi, a, b)))
     })
+}
+
+// Keep the air immediately below acoustic/radio faces clear, in both insertion
+// orders. Camera clearance queries and geometric annotations use only the mesh bounds.
+fn clearance_bounds(o: &IndoorObject) -> (Vec3, Vec3) {
+    let (lo, hi) = o.bounds();
+    match o.kind {
+        ObjectKind::WirelessAccessPoint | ObjectKind::CeilingMicrophoneArray => (
+            lo - Vec3::new(0.05, 0.50, 0.05),
+            hi + Vec3::new(0.05, 0., 0.05),
+        ),
+        ObjectKind::VideoBar | ObjectKind::ConferenceCamera => {
+            (lo - Vec3::splat(0.010), hi + Vec3::splat(0.010))
+        }
+        _ => (lo, hi),
+    }
+}
+
+/// The human can turn after installation. Match the device's mounting
+/// clearance even when its physical case is outside the person's bounds.
+pub(crate) fn clears_person(o: &IndoorObject, (lo, hi): (Vec3, Vec3)) -> bool {
+    let gap = Vec3::splat(INSTALLATION_GAP);
+    let free = |(a, b): (Vec3, Vec3)| !(lo.cmplt(b + gap).all() && hi.cmpgt(a - gap).all());
+    match o.kind {
+        ObjectKind::CeilingFan | ObjectKind::StringLights => o.obstacle_bounds().all(free),
+        ObjectKind::ConferenceCamera | ObjectKind::VideoBar => {
+            av_clears_person(o.bounds(), (lo, hi))
+        }
+        _ => free(clearance_bounds(o)),
+    }
+}
+
+pub(crate) fn av_clears_person((lo, hi): (Vec3, Vec3), (a, b): (Vec3, Vec3)) -> bool {
+    let gap = Vec3::splat(0.035);
+    !(lo.cmplt(b + gap).all() && hi.cmpgt(a - gap).all())
 }
 
 /// Manual controls belong beside the actual exit at reachable height. The rear
@@ -82,10 +180,21 @@ fn pull_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     let Some(door) = &scene.entry_door else {
         return false;
     };
-    if o.position.xz().distance(door.center.xz()) > 2.2 || !(0.95..1.4).contains(&o.position.y) {
+    if o.position.xz().distance(door.center.xz()) > stations::RADIUS {
         return false;
     }
-    scene.entry_wall_attachment_clear(o) || scene.wall_attachment_clear(o)
+    let reachable = if o.variant & signals::fire::FITTED_STATION != 0 {
+        let p = signals::fire::program(o);
+        p.reachable(o.position.y + p.actuator_y(o.size.y) - scene.floor_height(o.position.xz()))
+    } else {
+        (0.95..1.4).contains(&o.position.y)
+    };
+    if !reachable {
+        return false;
+    }
+    // Older manifests also tried the generic perimeter after a rejected entry pier.
+    (scene.generator_version < ENTRY_APPROACH_VERSION && scene.entry_wall_attachment_clear(o))
+        || scene.wall_attachment_clear(o)
 }
 
 impl IndoorManifest {
@@ -96,138 +205,65 @@ impl IndoorManifest {
             structure,
         );
     }
-
-    pub(in super::super::super) fn furnish_wall_service(
-        &mut self,
-        kind: ObjectKind,
-        structure: &[(Vec3, Vec3)],
-    ) {
-        let domain = match kind {
-            ObjectKind::FireAlarm => sampling::Domain::Alarms,
-            ObjectKind::Speaker => sampling::Domain::Speakers,
-            _ => unreachable!("not a wall service"),
-        };
-        let mut product = domain.rng(self.seed);
-        if kind == ObjectKind::Speaker && !product.random_bool(0.72) {
-            return;
-        }
-        let count = if kind == ObjectKind::Speaker {
-            product.random_range(1..=3)
-        } else {
-            1
-        };
-        // Matched speakers are an intentional installation. Neither their
-        // product nor the alarm changes when an unrelated exit sign retries.
-        let size = if kind == ObjectKind::FireAlarm {
-            Vec3::new(
-                product.random_range(0.10..0.18),
-                product.random_range(0.13..0.24),
-                product.random_range(0.035..0.07),
-            )
-        } else if product.random_bool(0.35) {
-            Vec3::new(
-                product.random_range(0.50..1.10),
-                product.random_range(0.09..0.18),
-                product.random_range(0.07..0.13),
-            )
-        } else {
-            Vec3::new(
-                product.random_range(0.14..0.32),
-                product.random_range(0.23..0.65),
-                product.random_range(0.10..0.25),
-            )
-        };
-        let mut model = self.candidate(kind, Vec3::ZERO, size, 0., &mut product);
-        model.solid = false;
-        if kind == ObjectKind::FireAlarm {
-            model.variant = product.random_range(0..4);
-            if model.variant == 3 {
-                model.size.y = model.size.x;
-            }
-        }
-        for ordinal in 0..count {
-            let mut r = domain.proposal(self.seed, ordinal);
-            for _ in 0..16 {
-                let (tf, span) = self.attachment_wall(&mut r);
-                if size.x + 0.25 >= span {
-                    continue;
-                }
-                let x = r.random_range((-span + size.x) * 0.5 + 0.10..(span - size.x) * 0.5 - 0.10);
-                let mut o = model.clone();
-                o.id = self.objects.len();
-                o.yaw = tf.rotation.to_euler(EulerRot::YXZ).0;
-                let mounting = super::super::super::objects::wall::mount_offset(&o)
-                    .expect("wall service has a mounting plane");
-                o.position = tf.transform_point(Vec3::new(x, 0., mounting));
-                let floor = self.floor_height(o.position.xz());
-                let roof = self.ceiling_height(o.position.xz());
-                let high = (floor + 2.15).min(roof - o.size.y - 0.28);
-                let low = (floor + 1.80).min(high - 0.05).max(floor + 1.55);
-                if high <= low {
-                    continue;
-                }
-                // Sample the feasible interval; clamping used to stack fixtures
-                // at exactly roof - height - 0.28 under lower ceilings.
-                o.position.y = r.random_range(low..high);
-                if mounted_clear_against(self, &o, structure) {
-                    self.objects.push(o);
-                    break;
-                }
-            }
-        }
-    }
-    pub(in super::super::super) fn furnish_pull_station(&mut self, structure: &[(Vec3, Vec3)]) {
-        let Some(door) = self.entry_door.clone() else {
-            return;
-        };
-        let mut r = sampling::Domain::PullStations.rng(self.seed);
-        for i in 0..32 {
-            let size = Vec3::new(
-                r.random_range(0.085..0.14),
-                r.random_range(0.105..0.18),
-                r.random_range(0.032..0.065),
-            );
-            let (position, yaw) = if i < 20 {
-                (
-                    Vec3::new(
-                        door.center.x
-                            + if i % 2 == 0 { 1. } else { -1. }
-                                * (door.width * 0.5 + r.random_range(0.18..0.95)),
-                        r.random_range(1.0..1.28),
-                        door.center.z - size.z * 0.5 - 0.001,
-                    ),
-                    PI,
-                )
-            } else {
-                let (tf, span) = self.attachment_wall(&mut r);
-                (
-                    tf.transform_point(Vec3::new(
-                        r.random_range(-0.40..0.40) * span,
-                        r.random_range(1.0..1.28),
-                        size.z * 0.5 + 0.001,
-                    )),
-                    tf.rotation.to_euler(EulerRot::YXZ).0,
-                )
-            };
-            let mut o = self.candidate(ObjectKind::FirePullStation, position, size, yaw, &mut r);
-            o.variant = r.random_range(0..4);
-            o.solid = false;
-            if mounted_clear_against(self, &o, structure) {
-                self.objects.push(o);
-                break;
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn manual_stations_follow_the_finished_floor_when_the_exit_landing_changes_level() {
+        use crate::scene::procedural_indoor::envelope::FloorPatch;
+        let mut checked = [0; 2];
+        for seed in 0..24 {
+            let mut scene =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Hallway, 0.65, 0, 0.)
+                    .unwrap();
+            let Some(o) = scene
+                .objects
+                .iter()
+                .find(|o| o.kind == ObjectKind::FirePullStation)
+                .cloned()
+            else {
+                continue;
+            };
+            let point = o.position.xz();
+            let floor = scene.floor_height(point);
+            let patch = FloorPatch {
+                min: point - Vec2::splat(0.6),
+                max: point + Vec2::splat(0.6),
+                height: floor,
+            };
+            scene
+                .envelope
+                .as_mut()
+                .unwrap()
+                .floor_patches
+                .insert(0, patch);
+            for (i, delta) in [-0.48, 0.48].into_iter().enumerate() {
+                scene.envelope.as_mut().unwrap().floor_patches[0].height = floor + delta;
+                assert!(!pull_mounted(&scene, &o));
+                let mut shifted = o.clone();
+                shifted.position.y += delta;
+                if pull_mounted(&scene, &shifted) {
+                    checked[i] += 1;
+                }
+            }
+        }
+        assert!(
+            checked.iter().all(|&n| n >= 6),
+            "reachable on lowered and raised landings: {checked:?}"
+        );
+    }
+
+    #[test]
     fn room_services_and_area_rugs_have_real_mounts_support_and_diverse_coverage() {
         let started = std::time::Instant::now();
         let mut distribution = std::collections::BTreeMap::<String, usize>::new();
         let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        let mut jambs = [0_usize; 2];
+        let mut returns = 0;
+        let mut oblique = [0; 2];
+        let mut lateral = 0;
         let mut supported = 0;
         let mut supported_kinds = std::collections::BTreeMap::<String, usize>::new();
         let mut rugs = 0;
@@ -260,7 +296,17 @@ mod tests {
                     sample_seeds.entry(name).or_insert(seed);
                     let a = super::super::super::super::objects::build_object(o);
                     super::super::super::super::objects::audit::check(o, &a).unwrap();
+                    if o.kind == ObjectKind::FirePullStation {
+                        let door = scene.entry_door.as_ref().unwrap();
+                        if o.yaw.sin().abs() > 0.5 {
+                            returns += 1;
+                        } else {
+                            jambs[usize::from(o.position.x > door.center.x)] += 1;
+                        }
+                    }
                     if o.kind == ObjectKind::ExitSign {
+                        let door = scene.entry_door.as_ref().unwrap();
+                        assert!(o.position.y - door.height < 1.35, "high sign: {seed}");
                         let p = signals::exit::parameters(o);
                         for value in [
                             format!("exit_mount_{:?}", p.mount),
@@ -271,8 +317,14 @@ mod tests {
                         }
                         let mut floating = o.clone();
                         if p.mount == signals::exit::ExitMount::Wall {
+                            assert!((o.yaw - PI).abs() < 1e-5);
                             floating.position.z -= 0.1;
                         } else {
+                            if o.yaw.cos().abs() < 1e-5 {
+                                lateral += 1;
+                            } else if o.yaw.sin().abs() > 0.1 {
+                                oblique[usize::from(o.yaw > PI)] += 1;
+                            }
                             floating.position.y -= 0.1;
                         }
                         assert!(!mounted_clear(&scene, &floating));
@@ -382,9 +434,18 @@ mod tests {
                 );
             }
         }
+        let total = jambs.iter().sum::<usize>();
+        assert!(
+            total > 240 && jambs.iter().all(|n| n * 10 > total * 4),
+            "{jambs:?}"
+        );
+        assert!(
+            returns > 0 && lateral > 0 && oblique.iter().all(|&n| n > 0),
+            "returns {returns}, lateral {lateral}, oblique {oblique:?}"
+        );
         println!(
             "room services audit: {}",
-            serde_json::json!({"rooms":ROOMS,"counts":counts,"area_rugs":rugs,"supported_furniture":supported,"supported_kinds":supported_kinds,"max_rug_area_m2":max_rug_area,"sample_seeds":sample_seeds,"distributions":distribution,"elapsed_s":started.elapsed().as_secs_f64()})
+            serde_json::json!({"rooms":ROOMS,"jambs":jambs,"returns":returns,"oblique":oblique,"lateral":lateral,"counts":counts,"area_rugs":rugs,"supported_furniture":supported,"supported_kinds":supported_kinds,"max_rug_area_m2":max_rug_area,"sample_seeds":sample_seeds,"distributions":distribution,"elapsed_s":started.elapsed().as_secs_f64()})
         );
         for kind in [
             "ExitSign",

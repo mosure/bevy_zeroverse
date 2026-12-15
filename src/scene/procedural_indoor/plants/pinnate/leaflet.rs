@@ -29,15 +29,13 @@ impl Blade {
             [0.65, 0.80, 0.70],
             [0.82, 0.44, 0.40],
         ];
-        const PALM_TRIS: [u32; 48] = leaf::strip_indices();
-        const FERN_TRIS: [u32; 72] = leaf::strip_indices();
         match kind {
-            Kind::Palm => self.strip::<14>(g, &PALM, &PALM_TRIS),
-            Kind::Fern => self.strip::<20>(g, &FERN, &FERN_TRIS),
+            Kind::Palm => self.strip::<14, 48>(g, &PALM),
+            Kind::Fern => self.strip::<20, 72>(g, &FERN),
         }
     }
 
-    fn strip<const V: usize>(&self, g: &mut Geometry, rows: &[[f32; 3]], indices: &[u32]) {
+    fn strip<const V: usize, const N: usize>(&self, g: &mut Geometry, rows: &[[f32; 3]]) {
         let axis = self.delta.normalize();
         let side = axis.cross(self.normal).normalize();
         let up = side.cross(axis);
@@ -62,6 +60,6 @@ impl Blade {
         }
         p[V - 1] = self.root + self.delta;
         uv[V - 1] = [0.5, 1.];
-        leaf::append_patch(g, p, uv, indices);
+        leaf::append_strip::<V, N>(g, p, uv);
     }
 }

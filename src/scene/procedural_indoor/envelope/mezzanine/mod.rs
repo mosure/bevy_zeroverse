@@ -4,16 +4,20 @@
 use super::*;
 use crate::scene::procedural_indoor::materials::Surface;
 mod geometry;
+mod grip;
+pub use grip::StairGrip;
 mod legacy;
 #[cfg(test)]
 mod qualification;
 mod queries;
 mod sampling;
 pub(crate) mod stair_hall;
+mod treads;
+pub use treads::TreadEdge;
 #[cfg(test)]
 mod tests;
 mod validation;
-pub(in crate::scene::procedural_indoor) use geometry::build;
+pub(in crate::scene::procedural_indoor) use geometry::{build, build_for_visibility};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StairStructure {
@@ -48,7 +52,11 @@ pub struct Construction {
     pub landing: Option<Landing>,
     pub stair_structure: StairStructure,
     pub tread_thickness: f32,
+    /// Width of the installed finish along the direction of travel.
     pub nosing_depth: f32,
+    /// Older flights retain their original plain or rubber-edged box construction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tread_edge: Option<TreadEdge>,
     pub frame_surface: Surface,
     pub deck_surface: Surface,
     pub tread_surface: Surface,
@@ -59,6 +67,8 @@ pub struct Construction {
     pub support_pitch: f32,
     pub beam_depth: f32,
     pub guard: super::guardrail::GuardSection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stair_grip: Option<StairGrip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_abutment: Option<DeckAbutment>,
 }
@@ -96,6 +106,12 @@ impl Construction {
             return Err("invalid mezzanine stair dimensions".into());
         }
         self.guard.validate()?;
+        if self.stair_grip.is_some_and(|g| !g.valid(m, self)) {
+            return Err("invalid stair handrail or clear width".into());
+        }
+        if self.tread_edge.is_some_and(|edge| !edge.fits(m, self)) {
+            return Err("invalid stair tread-edge stock or fit".into());
+        }
         for (v, lo, hi) in [
             (self.tread_thickness, 0.03, 0.09),
             (self.nosing_depth, 0., 0.065),

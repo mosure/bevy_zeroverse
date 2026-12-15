@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+pub(super) mod sunken;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +17,7 @@ pub enum StepAxis {
 }
 
 impl StepAxis {
-    pub(super) fn index(self) -> usize {
+    pub(in crate::scene::procedural_indoor) fn index(self) -> usize {
         match self {
             Self::X => 0,
             Self::Z => 1,
@@ -54,6 +55,10 @@ pub struct StepEdge {
 pub struct StepInstallation {
     pub run_axis: StepAxis,
     pub riser_surface: Surface,
+    /// Facing on the sides and back of a recessed bay. Older installations
+    /// continue the riser finish around the entire opening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retaining_surface: Option<Surface>,
     pub nosing: StepNosing,
     pub tread_band_m: f32,
     pub face_return_m: f32,
@@ -100,6 +105,7 @@ impl StepInstallation {
         Self {
             run_axis: axis,
             riser_surface: facing[rng.random_range(0..facing.len())],
+            retaining_surface: None,
             nosing: trims[rng.random_range(0..trims.len())],
             tread_band_m,
             face_return_m: rng.random_range(0.016..0.044),
@@ -117,15 +123,20 @@ impl StepInstallation {
     }
 
     pub(super) fn valid(&self, envelope: &EnvelopeProgram) -> bool {
-        matches!(
-            self.riser_surface,
-            Surface::Paint
-                | Surface::Wood
-                | Surface::Rubber
-                | Surface::Floor
-                | Surface::Concrete
-                | Surface::Ceramic
-        ) && (0.025..=0.085).contains(&self.tread_band_m)
+        std::iter::once(self.riser_surface)
+            .chain(self.retaining_surface)
+            .all(|surface| {
+                matches!(
+                    surface,
+                    Surface::Paint
+                        | Surface::Wood
+                        | Surface::Rubber
+                        | Surface::Floor
+                        | Surface::Concrete
+                        | Surface::Ceramic
+                )
+            })
+            && (0.025..=0.085).contains(&self.tread_band_m)
             && (0.01..=0.05).contains(&self.face_return_m)
             && (0.002..=self.tread_band_m * 0.30).contains(&self.insert_margin_m)
             && self.passage.is_none_or(|p| {
@@ -199,6 +210,15 @@ pub(super) fn short_flight(
     let cross_fraction = rng.random_range(0.30..0.70);
     let clear_width = rng.random_range(0.84..1.06);
     let landing = rng.random_range(0.75..1.03);
+    let bay =
+        (rise < 0. && !room.layout.is_public()).then(|| sunken::BaySection::sample(room, steps));
+    let clear_width = bay.as_ref().map_or(clear_width, |b| b.clear_width);
+    // Longer goings on shallower steps, with the same stride throughout the flight.
+    let tread = if bay.is_some() {
+        (0.62 + (tread - 0.32) * 0.5 - 2. * rise.abs()).clamp(0.285, 0.38)
+    } else {
+        tread
+    };
     let zone = room.primary_room_bounds();
     for i in 0..4 {
         let side = (first + stride * i) % 4;
@@ -213,10 +233,21 @@ pub(super) fn short_flight(
         let entry = if positive { hi[k] } else { lo[k] };
         let inward = if positive { -1. } else { 1. };
         let boundary = |j: usize| entry + inward * j as f32 * tread;
-        let center = (lo[cross] + (hi[cross] - lo[cross]) * cross_fraction)
-            .clamp(lo[cross] + clear_width * 0.5, hi[cross] - clear_width * 0.5);
-        let outer = entry - inward * landing;
-        let inner = boundary(steps) + inward * 0.42;
+        let far_end = if positive { lo[k] } else { hi[k] };
+        let full = Vec2::new(lo[cross], hi[cross]);
+        if bay
+            .as_ref()
+            .is_some_and(|b| !b.fits((far_end - boundary(steps)).abs(), full.y - full.x))
+        {
+            continue;
+        }
+        let span = bay.as_ref().map_or(full, |b| b.stair_span(full));
+        let center = (span.x + (span.y - span.x) * cross_fraction)
+            .clamp(span.x + clear_width * 0.5, span.y - clear_width * 0.5);
+        let outer = bay.as_ref().map_or(entry - inward * landing, |b| {
+            boundary(1) - inward * b.upper_landing
+        });
+        let inner = boundary(steps) + inward * bay.as_ref().map_or(0.42, |b| b.lower_landing);
         let mut passage = Rect { min: lo, max: hi };
         passage.min[k] = outer.min(inner);
         passage.max[k] = outer.max(inner);
@@ -230,8 +261,12 @@ pub(super) fn short_flight(
         }
 
         let mut installation = StepInstallation::sample(room.seed, room.floor_style, axis);
+        installation.retaining_surface = bay
+            .as_ref()
+            .map(|b| b.retaining_surface)
+            .filter(|surface| *surface != installation.riser_surface);
         installation.passage = Some(passage);
-        let patch = |a: f32, b: f32, height: f32| {
+        let patch = |a: f32, b: f32, height: f32, across: Vec2| {
             let mut p = FloorPatch {
                 min: lo,
                 max: hi,
@@ -239,19 +274,20 @@ pub(super) fn short_flight(
             };
             p.min[k] = a.min(b);
             p.max[k] = a.max(b);
+            p.min[cross] = across.x;
+            p.max[cross] = across.y;
             p
         };
-        let far_end = if positive { lo[k] } else { hi[k] };
         envelope
             .floor_patches
-            .push(patch(far_end, boundary(steps), rise * steps as f32));
+            .push(patch(far_end, boundary(steps), rise * steps as f32, full));
         for j in 0..steps {
             envelope
                 .floor_patches
-                .push(patch(boundary(j), boundary(j + 1), rise * j as f32));
+                .push(patch(boundary(j), boundary(j + 1), rise * j as f32, span));
             installation.walk_edges.push(StepEdge {
                 coordinate_m: boundary(j + 1),
-                span_m: Vec2::new(lo[cross], hi[cross]),
+                span_m: span,
             });
         }
         envelope.step_installation = Some(installation);

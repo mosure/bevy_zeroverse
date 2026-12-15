@@ -7,7 +7,8 @@ fn calibration(camera: &IndoorCamera, aspect: f32) -> Option<CameraCalibration> 
     if !aspect.is_finite() || aspect <= 0. {
         return None;
     }
-    let size = [(1000. * aspect).round() as u32, 1000];
+    let size = camera.sensor_size(aspect);
+    let aspect = camera.aspect(aspect);
     camera
         .fisheye
         .map_or_else(
@@ -33,6 +34,14 @@ pub(in crate::scene::procedural_indoor::cameras) fn overlap(
     // Exact for centered rectilinear sensors. This also resolves footprints
     // smaller than one cell of the visibility proposal grid.
     if a.fisheye.is_none() && b.fisheye.is_none() {
+        if a.image_size != b.image_size {
+            let span =
+                |c: &CameraCalibration, axis: usize| c.image_size[axis] as f32 / c.k[axis][axis];
+            let directed = |a: &CameraCalibration, b: &CameraCalibration| {
+                (span(b, 0) / span(a, 0)).min(1.) * (span(b, 1) / span(a, 1)).min(1.)
+            };
+            return Some(directed(&a, &b).min(directed(&b, &a)));
+        }
         let directed = |a: &CameraCalibration, b: &CameraCalibration| {
             (a.k[0][0] / b.k[0][0]).min(1.) * (a.k[1][1] / b.k[1][1]).min(1.)
         };

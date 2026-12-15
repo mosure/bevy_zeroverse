@@ -5,8 +5,10 @@ mod cloth;
 pub mod dressing;
 #[cfg(test)]
 mod garment_tests;
+pub(crate) mod headwear;
 mod outerwear;
 mod scarf;
+pub(crate) mod tailoring;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Hook {
@@ -137,7 +139,8 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     } else {
         Vec::new()
     };
-    let loaded = !garments.is_empty();
+    let hat = headwear::Hat::sample(o, &p, version);
+    let loaded = !garments.is_empty() || hat.is_some();
     // Spend the triangle budget on the cloth silhouette. The rounded rubber
     // feet and peg ends are centimetre-sized, the bent wire is millimetre-sized.
     let end_cap = if loaded {
@@ -249,7 +252,10 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             );
         }
     }
+    if let Some(hat) = hat {
+        hat.build(a, &p);
+    }
     for garment in garments {
-        garment.build(a);
+        garment.build_dressed(a, None, garment.tailoring(o.seed, version));
     }
 }

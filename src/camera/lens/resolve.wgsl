@@ -26,17 +26,24 @@ fn depth_color(depth:f32)->vec3<f32> {
     let d=clamp(params.control.z/depth,0.0,1.0);
     return vec3<f32>(smoothstep(0.5,1.0,d),1.0-abs(d-0.5)*2.0,1.0-smoothstep(0.0,0.5,d));
 }
-fn load_face(face:u32, pixel:vec2<i32>)->vec4<f32> {
-    switch face {case 0u:{return textureLoad(front,pixel,0);}case 1u:{return textureLoad(right,pixel,0);}case 2u:{return textureLoad(left,pixel,0);}case 3u:{return textureLoad(top,pixel,0);}case 4u:{return textureLoad(bottom,pixel,0);}default:{return textureLoad(back,pixel,0);}}
+fn bilinear(image:texture_2d<f32>, base:vec2<i32>, f:vec2<f32>) -> vec4<f32> {
+    let a0=mix(textureLoad(image,base,0),textureLoad(image,base+vec2<i32>(1,0),0),f.x);
+    let a1=mix(textureLoad(image,base+vec2<i32>(0,1),0),textureLoad(image,base+vec2<i32>(1,1),0),f.x);
+    return mix(a0,a1,f.y);
 }
 fn sample_face(face:u32, direction:vec3<f32>)->vec4<f32> {
     let local=(params.views[face]*vec4<f32>(direction,0.0)).xyz;
     let uv=local.xy/-local.z*vec2<f32>(0.5,-0.5)*params.control.x+0.5;
     let position=uv*vec2<f32>(textureDimensions(front))-params.regions[face].xy-0.5;
     let base=vec2<i32>(floor(position));let f=fract(position);
-    let a0=mix(load_face(face,base),load_face(face,base+vec2<i32>(1,0)),f.x);
-    let a1=mix(load_face(face,base+vec2<i32>(0,1)),load_face(face,base+vec2<i32>(1,1)),f.x);
-    return mix(a0,a1,f.y);
+    switch face {
+        case 0u: {return bilinear(front,base,f);}
+        case 1u: {return bilinear(right,base,f);}
+        case 2u: {return bilinear(left,base,f);}
+        case 3u: {return bilinear(top,base,f);}
+        case 4u: {return bilinear(bottom,base,f);}
+        default: {return bilinear(back,base,f);}
+    }
 }
 // One continuous radiance field, including at three-face corners. All samples
 // describe the same ray from the same origin. Only the overlap is blended;
@@ -110,6 +117,20 @@ fn preview_rgb(pixel: vec2<f32>, direction: vec4<f32>) -> vec4<f32> {
     }
     return straight_rgba(sum, 0.25);
 }
+// Clean 2x capture only. Use the same half-integer source positions,
+// calibrated inverse, seam filter and row-major additions as a separate
+// RGBA32F projection followed by area_average. Invalid rays contribute zero.
+fn capture_box(pixel: vec2<f32>) -> vec4<f32> {
+    let origin = floor(pixel) * 2.0 + 0.5;
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let offset = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+        let d = ray(params.lens, origin + offset);
+        if d.w != 0.0 { sum += composite(d.xyz); }
+    }
+    return sum * 0.25;
+}
+
 @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32> {
     return vec4<f32>(f32((i<<1u)&2u)*2.0-1.0,f32(i&2u)*2.0-1.0,0.0,1.0);
 }
@@ -118,6 +139,7 @@ fn preview_rgb(pixel: vec2<f32>, direction: vec4<f32>) -> vec4<f32> {
     // Enter the derivative-based RGB pass under uniform control flow, before
     // any per-pixel geometry or domain rejection (required by WebGPU).
     if mode==0u {
+        if params.preview.x == 2.0 { return capture_box(pixel.xy); }
         let d=ray(params.lens,pixel.xy);
         if params.preview.w != 0.0 { return preview_rgb(pixel.xy, d); }
         if d.w==0.0 {return vec4<f32>(0.0);}

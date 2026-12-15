@@ -151,6 +151,7 @@ fn shared_partition_installs_one_finish_and_obeys_both_annotation_policies() {
         p.shared_openings = Some(SharedOpenings {
             jamb_intervals: [Vec2::Y; 2],
             height_interval: Vec2::Y,
+            door_sidelights: false,
         });
         p.opening_pitch_m = 1.8;
         let stock = &mut p.vision_panels.as_mut().unwrap().glass;

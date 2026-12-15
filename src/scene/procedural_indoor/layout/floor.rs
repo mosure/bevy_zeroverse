@@ -1,8 +1,11 @@
-//! Floor detail is placed after people and furniture settle, before cable routing.
-//! Low fixtures have explicit floor support, portal and occupied-volume checks.
+//! Floor outlets precede cable routing. Entrance mats are fitted afterward so
+//! they can clear installed leads as well as occupants, steps and door hardware.
 use super::*;
 mod accent;
 pub mod area;
+pub(crate) mod entry;
+
+pub(super) const DETAIL_CLEARANCE_M: f32 = 0.025;
 
 fn outlet_yaw(furniture_yaw: f32, r: &mut impl Rng) -> f32 {
     if r.random_bool(0.28) {
@@ -15,16 +18,19 @@ fn outlet_yaw(furniture_yaw: f32, r: &mut impl Rng) -> f32 {
 }
 
 pub(crate) fn detail_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
-    if let Some(support) = scene
-        .rug_supports
-        .iter()
-        .find(|s| s.object == o.id && **s == area::RugSupport::from_object(o))
-    {
-        return scene.placement_clear_internal(o, 0.025, true)
+    // Loose entrance mats register their walking surface after other objects
+    // settle. They still require the full loose-item furniture and foot checks.
+    if let Some(support) = scene.rug_supports.iter().find(|s| {
+        s.object == o.id
+            && super::super::objects::floor::rug::entry::Stock::of(o).is_none()
+            && **s == area::RugSupport::from_object(o)
+    }) {
+        return scene.placement_clear_internal(o, DETAIL_CLEARANCE_M, true)
             && scene.floor_support_clear(o.bounds().0, o.bounds().1)
             && support.ceiling_clear(scene);
     }
-    if o.solid || o.support.is_some() || o.neighbor || !scene.placement_clear(o, 0.025) {
+    if o.solid || o.support.is_some() || o.neighbor || !scene.placement_clear(o, DETAIL_CLEARANCE_M)
+    {
         return false;
     }
     let (lo, hi) = o.bounds();
@@ -43,9 +49,12 @@ pub(crate) fn detail_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     {
         return false;
     }
+    let outlet = o.kind == ObjectKind::FloorOutlet;
+    let broad = if outlet { pad.with_y(0.01) } else { pad };
+    let inverse = std::cell::OnceCell::new();
     !scene.humans.iter().any(|h| {
         let (a, b) = h.bounds();
-        if !lo.cmplt(b + pad).all() || !hi.cmpgt(a - pad).all() {
+        if !lo.cmplt(b + broad).all() || !hi.cmpgt(a - broad).all() {
             return false;
         }
         // A gesturing person's whole-body AABB projects raised arms onto the
@@ -56,12 +65,21 @@ pub(crate) fn detail_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
             .into_iter()
             .any(|(a, b, r)| {
                 let padding = pad + Vec3::splat(r);
-                segment_hits_box(
-                    transform.transform_point(a),
-                    transform.transform_point(b),
-                    lo - padding,
-                    hi + padding,
-                )
+                let a = transform.transform_point(a);
+                let b = transform.transform_point(b);
+                // Inflating a rotated outlet in its local axes can extend
+                // beyond the padded world box at a corner (café 452069).
+                // Keep the floor gap and also use the human admission test.
+                segment_hits_box(a, b, lo - padding, hi + padding)
+                    || outlet && {
+                        let inv = inverse.get_or_init(|| o.transform().compute_affine().inverse());
+                        super::super::humans::local_box_hit(
+                            inv.transform_point3(a),
+                            inv.transform_point3(b),
+                            r,
+                            o.size,
+                        )
+                    }
             })
     })
 }
@@ -216,22 +234,28 @@ mod tests {
     #[test]
     fn later_furniture_cannot_cover_an_accepted_floor_detail() {
         let mut scene =
-            IndoorManifest::generate_with_humans(29, IndoorLayout::Mixed, 0.75, 0, 0.35).unwrap();
-        let mat = scene
-            .objects
-            .iter()
-            .find(|o| o.kind == ObjectKind::Rug)
-            .unwrap()
-            .clone();
+            IndoorManifest::generate_with_humans(29, IndoorLayout::Lounge, 0.5, 0, 0.).unwrap();
+        // Isolate the floor fixture while retaining the room's real slab and portals.
+        scene.objects.clear();
+        scene.rug_supports.clear();
+        let mut mat = super::super::super::objects::audit::fixture(ObjectKind::Rug, 29);
+        mat.id = 0;
+        mat.size = Vec3::new(0.65, 0.006, 0.46);
+        mat.solid = false;
         let mut prop = mat.clone();
-        prop.id = scene.objects.len();
+        prop.id = 1;
         prop.kind = ObjectKind::Plant;
         prop.solid = true;
         prop.size = Vec3::new(0.08, 0.15, 0.08);
+        let mut sites = (-4..=4).flat_map(|x| (-4..=4).map(move |z| Vec2::new(x as f32, z as f32)));
+        assert!(sites.any(|p| {
+            mat.position = Vec3::new(p.x, scene.floor_height(p), p.y);
+            prop.position = mat.position;
+            detail_clear(&scene, &mat) && scene.placement_clear(&prop, 0.025)
+        }));
+        scene.objects.push(mat);
         assert!(!scene.placement_clear(&prop, 0.025));
-        // The fixture itself is what reserves this location, not a coincidental
-        // wall, ceiling or unrelated piece of furniture.
-        scene.objects.retain(|o| o.id != mat.id);
+        scene.objects.pop();
         assert!(scene.placement_clear(&prop, 0.025));
     }
     #[test]
@@ -301,6 +325,77 @@ mod tests {
 #[cfg(test)]
 mod closure_regression {
     use super::*;
+    #[test]
+    fn rotated_service_box_respects_seated_diner_clearance() {
+        use super::super::super::{
+            humans, items::distribution::ClutterSettings, objects, validation,
+        };
+        let mut scene = IndoorManifest::generate_with_clutter(
+            452069,
+            IndoorLayout::Cafe,
+            0.90,
+            0,
+            0.35,
+            ClutterSettings {
+                probability: 1.,
+                minimum: 0.8,
+                maximum: 1.,
+                ..default()
+            },
+        )
+        .unwrap();
+        validation::validate_layout(&scene).unwrap();
+
+        // Reoffer the exact closed cover from the failure, independently of
+        // the replacement outlet and downstream wire routing.
+        let mut cover = objects::audit::fixture(ObjectKind::FloorOutlet, 91);
+        cover.solid = false;
+        cover.position = Vec3::new(4.0004864, 0., 0.40877765);
+        cover.yaw = -0.722842;
+        cover.size = Vec3::new(0.1610216, 0.006, 0.20485105);
+        cover.id = 0;
+        scene.objects.clear();
+        scene.rug_supports.clear();
+        let diners = std::mem::take(&mut scene.humans);
+        assert!(detail_clear(&scene, &cover));
+
+        // Keep the measured cover, but anchor the near miss to the actual
+        // seated anatomy. Moving tables must not turn this into an empty test.
+        let mut diner = diners.into_iter().find(|h| h.pose.seated()).unwrap();
+        diner.chair = None;
+        let capsules = humans::collision_capsules(&diner);
+        let rot = diner.transform().rotation;
+        let (foot, radius) = capsules
+            .iter()
+            .flat_map(|&(a, b, r)| [(a, r), (b, r)])
+            .filter(|(p, r)| p.y <= cover.size.y + *r)
+            .max_by(|(a, r), (b, s)| ((rot * *a).z + *r).total_cmp(&((rot * *b).z + *s)))
+            .unwrap();
+        // Two millimetres inside the expanded, rotated corner. The previous
+        // world-space box test (even with its margin) misses the entire leg.
+        let corner = (-0.5 * cover.size - Vec3::splat(radius - 0.002)).with_y(0.);
+        diner.position = (cover.transform().transform_point(corner) - rot * foot).with_y(0.);
+        let tf = diner.transform();
+        let (lo, hi) = cover.bounds();
+        for (a, b, r) in capsules {
+            let pad = Vec3::new(0.03, 0.005, 0.03) + Vec3::splat(r);
+            assert!(!segment_hits_box(
+                tf.transform_point(a),
+                tf.transform_point(b),
+                lo - pad,
+                hi + pad
+            ));
+        }
+        assert!(humans::placement_clear(&scene, &diner));
+        scene.humans.push(diner);
+        assert!(!detail_clear(&scene, &cover));
+        scene.objects.push(cover);
+        assert!(scene
+            .humans
+            .iter()
+            .any(|h| !humans::placement_clear(&scene, h)));
+    }
+
     #[test]
     fn floor_box_orientation_includes_aligned_quarter_turns_and_free_installations() {
         let mut quadrants = std::collections::BTreeSet::new();

@@ -14,7 +14,7 @@ const ARC: [f32; 5] = [
 ];
 
 impl FormedSeat {
-    pub(super) fn shell(&self, a: &mut Assembly, face: Surface, half: Vec2) {
+    pub(super) fn shell(&self, a: &mut Assembly, face: Surface, half: Vec2, seat_height: f32) {
         let bevel = (self.gauge_m * 0.23).min(0.0032);
         let inset = half - Vec2::splat(bevel);
         let radius = self.corner_radius_m.min(inset.min_element() * 0.68);
@@ -50,7 +50,7 @@ impl FormedSeat {
         for bottom in [false, true] {
             let start = cap.positions.len() as u32;
             for xz in grid {
-                let (p, n) = self.skin(xz, half, bottom);
+                let (p, n) = self.skin(xz, half, bottom, seat_height);
                 cap.positions.push(p.to_array());
                 cap.normals.push(n.to_array());
                 cap.uvs.push([xz.dot(across), xz.dot(grain)]);
@@ -86,13 +86,13 @@ impl FormedSeat {
             let outward = Vec2::new(along.y, -along.x);
             let outer = p + outward * bevel;
             let horizontal = Vec3::new(outward.x, 0., outward.y);
-            let (top, up) = self.skin(p, half, false);
-            let (bottom, down) = self.skin(p, half, true);
+            let (top, up) = self.skin(p, half, false, seat_height);
+            let (bottom, down) = self.skin(p, half, true, seat_height);
             RimSection {
                 points: [
                     top,
-                    self.skin(outer, half, false).0 - Vec3::Y * bevel,
-                    self.skin(outer, half, true).0 + Vec3::Y * bevel,
+                    self.skin(outer, half, false, seat_height).0 - Vec3::Y * bevel,
+                    self.skin(outer, half, true, seat_height).0 + Vec3::Y * bevel,
                     bottom,
                 ],
                 normals: [up, horizontal, horizontal, down],
@@ -123,9 +123,9 @@ impl FormedSeat {
                         let uv = if self.stock != SeatStock::CarvedTimber {
                             [p.y - section.points[0].y, along]
                         } else if long_edge {
-                            [p.y - SEAT_Y, p.xz().dot(grain)]
+                            [p.y - seat_height, p.xz().dot(grain)]
                         } else {
-                            [p.xz().dot(across), p.y - SEAT_Y]
+                            [p.xz().dot(across), p.y - seat_height]
                         };
                         g.positions.push(p.to_array());
                         g.normals.push(section.normals[k].to_array());

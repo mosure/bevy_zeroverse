@@ -55,6 +55,13 @@ pub(super) fn record(
         ] {
             numeric.push(key, value as f64)?;
         }
+        if let Some(edge) = c.tread_edge {
+            category(report, "mezzanine_tread_edge", &format!("{:?}", edge.kind));
+            numeric.push(
+                "mezzanine_edged_treads",
+                (0..m.steps).filter(|&i| edge.on_tread(i, m)).count() as f64,
+            )?;
+        }
         for (key, value) in [
             (
                 "mezzanine_stair_structure",
@@ -112,6 +119,37 @@ pub(super) fn guard(
         ("round_handrail", g.round_handrail.to_string()),
     ] {
         category(report, &format!("{prefix}_{key}"), &value);
+    }
+    if let Some(stock) = g.balusters {
+        use crate::scene::procedural_indoor::envelope::guardrail::BalusterProfile;
+        let profile = match stock.profile {
+            BalusterProfile::Square => "Square",
+            BalusterProfile::Round => "Round",
+            BalusterProfile::Blade { yaw_radians: 0. } => "FlatBlade",
+            BalusterProfile::Blade { .. } => "CantedBlade",
+        };
+        category(report, &format!("{prefix}_baluster_profile"), profile);
+        category(
+            report,
+            &format!("{prefix}_baluster_layout"),
+            if stock.pair_gap_m.is_some() {
+                "Paired"
+            } else {
+                "Single"
+            },
+        );
+        for (key, value) in [
+            ("width_m", stock.width_m),
+            ("depth_m", stock.depth_m),
+            ("yaw_radians", stock.yaw_radians()),
+            ("shoe_width_m", stock.shoe_width_m),
+            ("shoe_depth_m", stock.shoe_depth_m),
+        ] {
+            numeric.push(&format!("{prefix}_baluster_{key}"), value.into())?;
+        }
+        if let Some(gap) = stock.pair_gap_m {
+            numeric.push(&format!("{prefix}_baluster_pair_gap_m"), gap.into())?;
+        }
     }
     if let Some(mount) = g.panel_mount {
         use crate::scene::procedural_indoor::envelope::guardrail::Retainer;

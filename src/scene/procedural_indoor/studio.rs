@@ -13,6 +13,8 @@ enum Phase {
     Preparation,
     Uploads,
     MaterialBake,
+    #[cfg(not(target_arch = "wasm32"))]
+    Lighting,
     Ready,
 }
 
@@ -24,7 +26,7 @@ struct Work {
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct StudioFrame<'w> {
-    time: Res<'w, Time<Real>>,
+    time: crate::app::StudioTime<'w>,
     fence: Option<ResMut<'w, preparation::studio_upload::UploadFence>>,
     human_assets: Option<Res<'w, bevy_burn_human::BurnHumanAssets>>,
 }
@@ -203,6 +205,23 @@ pub(super) fn advance(
         return;
     }
     let now = frame.time.elapsed();
+    // The last presented image still belongs to the previous room. Reuse
+    // the empty-viewport recovery path (including rejection, upload pacing
+    // and preparation deadlines) without waiting out a display interval.
+    if frame.time.needs_replacement() {
+        pending.studio.recover_empty_viewport = true;
+    }
+    if frame
+        .time
+        .defer_preparation(pending.studio.recover_empty_viewport)
+    {
+        // Prioritize getting the first complete image on screen. Do not
+        // compete with it for uploads or spend the new room's display time.
+        if pending.studio.work.is_none() {
+            pending.studio.since = Some(now);
+        }
+        return;
+    }
     if pending.studio.retry_after.is_some_and(|time| now < time) {
         return;
     }
@@ -295,7 +314,7 @@ pub(super) fn advance(
             debug!(
                 seed,
                 assets = uploads.remaining_assets(),
-                recipes = room.material_set.gpu_bakes.0.len(),
+                recipes = room.material_set.gpu_bakes.materials().len(),
                 elapsed_seconds = now.saturating_sub(work.started).as_secs_f32(),
                 "Studio room prepared, staging assets"
             );
@@ -353,6 +372,20 @@ pub(super) fn advance(
                 studio.waiting_for_bakes = None;
                 future.material_bakes.clear();
             }
+            return;
+        }
+        // The volume can finish in the background, independently of the
+        // scene root. Keep playing the old room instead of retiring it for
+        // a long lighting-only wait or showing a half-lit replacement.
+        #[cfg(not(target_arch = "wasm32"))]
+        if args.kiosk
+            && !studio.recover_empty_viewport
+            && room
+                .cpu_bake
+                .as_ref()
+                .is_some_and(|task| !task.is_finished())
+        {
+            work.phase = Phase::Lighting;
             return;
         }
         work.phase = Phase::Ready;

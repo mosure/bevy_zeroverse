@@ -2,13 +2,139 @@ use super::*;
 use crate::camera::Playback;
 
 #[test]
+fn consecutive_rooms_have_independent_circuit_schedules_and_archived_rooms_replay() {
+    let schedules = |seed, version| {
+        circuit_seeds(seed, version)
+            .take(4)
+            .map(|key| DimmerCurve::sample(key, 1., version, CIRCUIT_SWITCH_PROBABILITY).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let old = LIGHT_CONTROLS_VERSION - 1;
+    assert_eq!(schedules(78716, old)[0], schedules(78717, old)[1]);
+    let mut unique = std::collections::HashSet::new();
+    for seed in 78700..78956 {
+        let current = schedules(seed, LIGHT_CONTROLS_VERSION);
+        assert_eq!(current, schedules(seed, LIGHT_CONTROLS_VERSION));
+        for curve in current {
+            assert!(
+                unique.insert(serde_json::to_string(&curve).unwrap()),
+                "repeated circuit timing at room {seed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn archived_dimmers_keep_their_curve_and_json() {
+    let json = serde_json::json!({"interval": [0.25,0.75], "end_multiplier": 0.125});
+    let curve: DimmerCurve = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(curve).unwrap(), json);
+    for i in -10..=110 {
+        let progress = i as f32 / 100.;
+        let t = ((progress - 0.25) / 0.5).clamp(0., 1.);
+        let old: f32 = 1. + (0.125 - 1.) * t * t * (3. - 2. * t);
+        assert_eq!(curve.multiplier_at(progress).to_bits(), old.to_bits());
+    }
+}
+
+#[test]
+fn light_control_sampling_spans_both_switch_directions_fades_holds_and_recovery() {
+    for probability in [CIRCUIT_SWITCH_PROBABILITY, LAMP_SWITCH_PROBABILITY] {
+        let mut groups = [0; 4];
+        let mut switch_directions = [0; 2];
+        for seed in 0..2048 {
+            let sample =
+                |fraction, version| DimmerCurve::sample(seed, fraction, version, probability);
+            let old = sample(1., LIGHT_CONTROLS_VERSION - 1).unwrap();
+            let c = sample(1., LIGHT_CONTROLS_VERSION).unwrap();
+            assert!(
+                old.interval[0] < old.interval[1]
+                    && !old.starts_off
+                    && old.restore_interval.is_none()
+            );
+            assert_eq!(sample(0., LIGHT_CONTROLS_VERSION), None);
+            assert_eq!(
+                sample(0.37, LIGHT_CONTROLS_VERSION).is_some(),
+                sample(0.37, LIGHT_CONTROLS_VERSION - 1).is_some()
+            );
+            if let Some(subset) = sample(0.37, LIGHT_CONTROLS_VERSION) {
+                assert_eq!(subset, c);
+            }
+            let [a, b] = c.interval;
+            let switch = a == b;
+            groups[usize::from(switch) * 2 + usize::from(c.restore_interval.is_some())] += 1;
+            let initial = c.initial_multiplier();
+            let level = c.multiplier_at(b);
+            assert_eq!(c.multiplier_at(-1.), initial);
+            assert_eq!(c.multiplier_at(a.next_down()), initial);
+            assert!((level - c.end_multiplier).abs() < 2e-7);
+            if switch {
+                switch_directions[usize::from(c.starts_off)] += 1;
+                assert_eq!(level, 1. - initial);
+            } else {
+                assert!(!c.starts_off);
+                assert_eq!(c.end_multiplier, old.end_multiplier);
+                assert!((c.multiplier_at((a + b) * 0.5) - (initial + level) * 0.5).abs() < 2e-6);
+            }
+            if let Some([back, end]) = c.restore_interval {
+                assert!(back - b >= 0.074 && end < 1.);
+                assert_eq!(c.multiplier_at(back.next_down()), level);
+                assert_eq!(c.multiplier_at(end), initial);
+                assert_eq!(back == end, switch);
+                if !switch {
+                    assert!(
+                        (c.multiplier_at((back + end) * 0.5) - (initial + level) * 0.5).abs()
+                            < 2e-6
+                    );
+                }
+                assert_eq!(c.multiplier_at(2.), initial);
+            } else {
+                assert_eq!(c.multiplier_at(2.), level);
+            }
+        }
+        eprintln!("2048 sources, switch probability {probability}: fade/return fade/switch/return switch {groups:?}, off/on first {switch_directions:?}");
+        assert!(groups.iter().all(|&n| n > 120));
+        assert!(switch_directions.iter().all(|&n| n > 200));
+    }
+}
+
+#[test]
 fn clock_drives_private_screen_pages_visible_emission_and_direct_power_in_both_directions() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(78710, Default::default(), 0.5, 0, 0.).unwrap();
+    for curve in [
+        DimmerCurve {
+            interval: [0.2, 0.8],
+            end_multiplier: 0.25,
+            starts_off: false,
+            restore_interval: None,
+        },
+        DimmerCurve {
+            interval: [0.2, 0.2],
+            end_multiplier: 1.,
+            starts_off: true,
+            restore_interval: Some([0.7, 0.7]),
+        },
+    ] {
+        let source = LightSource::Ceiling(0);
+        let mut report = IndoorMotionReport::new(default());
+        report.appearance.lights.push(LightChange { source, curve });
+        scene.indoor_motion = Some(report);
+        assert_eq!(
+            source.baked_multiplier(&scene),
+            curve.initial_multiplier().min(curve.end_multiplier)
+        );
+        check_playback(&scene, source, curve);
+    }
+}
+
+fn check_playback(scene: &IndoorManifest, source: LightSource, curve: DimmerCurve) {
     let mut app = App::new();
     app.init_resource::<Playback>()
         .init_resource::<Assets<Image>>()
         .init_resource::<Assets<StandardMaterial>>();
     install(&mut app);
-    let pages: [Handle<Image>; 2] = std::array::from_fn(|_| {
+    let pages: [Handle<Image>; 3] = std::array::from_fn(|_| {
         app.world_mut()
             .resource_mut::<Assets<Image>>()
             .add(Image::default())
@@ -25,42 +151,93 @@ fn clock_drives_private_screen_pages_visible_emission_and_direct_power_in_both_d
         emissive: emission,
         ..default()
     });
-    let curve = DimmerCurve {
-        interval: [0.2, 0.8],
-        end_multiplier: 0.25,
-    };
     let mut root = AppearancePlayback::default();
-    root.screen(0.6, screen.clone(), pages.clone());
-    root.aperture(curve, aperture.clone(), emission);
+    let change = ScreenChange {
+        object_id: 0,
+        at: 0.2,
+        initial_content_seed: 10,
+        next_page_seed: 11,
+        followup: Some(ScreenPage {
+            at: 0.6,
+            content_seed: 12,
+        }),
+    };
+    root.screen(change, screen.clone(), pages.clone());
+    root.aperture(
+        curve,
+        aperture.clone(),
+        &mut assets.get_mut(&aperture).unwrap(),
+    );
+    let initial = curve.initial_multiplier();
+    assert_eq!(
+        assets.get(&aperture).unwrap().emissive.red,
+        emission.red * initial
+    );
     app.world_mut().spawn(root);
+    let mut point_power = 800.;
+    let mut spot_power = 240.;
+    let point_dimmer = source.bind_light(scene, &mut point_power).unwrap();
+    let spot_dimmer = source.bind_light(scene, &mut spot_power).unwrap();
+    assert_eq!((point_power, spot_power), (800. * initial, 240. * initial));
     let point = app
         .world_mut()
         .spawn((
             PointLight {
-                intensity: 800.,
+                intensity: point_power,
                 ..default()
             },
-            DimmedLight::new(curve, 800.),
+            point_dimmer,
         ))
         .id();
     let spot = app
         .world_mut()
         .spawn((
             SpotLight {
-                intensity: 240.,
+                intensity: spot_power,
                 ..default()
             },
-            DimmedLight::new(curve, 240.),
+            spot_dimmer,
         ))
         .id();
-    for t in [0., 0.51, 1., 0.6, 0.59, 0.12, 1., 0.] {
+    let mut previous = None;
+    for t in [0., 0.2, 0.51, 0.6, 0.69, 0.7, 1., 0.59, 0.12, 1., 0.] {
         app.world_mut().resource_mut::<Playback>().progress = t;
         app.update();
         let f = curve.multiplier_at(t);
+        for id in [point, spot] {
+            assert_eq!(
+                *app.world().get::<Visibility>(id).unwrap(),
+                if f == 0. {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                }
+            );
+        }
+        let tick = app
+            .world()
+            .entity(point)
+            .get_ref::<PointLight>()
+            .unwrap()
+            .last_changed();
+        if let Some((old_gain, old_tick)) = previous {
+            if old_gain == f {
+                assert_eq!(tick, old_tick, "held power triggered a light update");
+            }
+        }
+        previous = Some((f, tick));
         let assets = app.world().resource::<Assets<StandardMaterial>>();
         assert_eq!(
             assets.get(&screen).unwrap().emissive_texture.as_ref(),
-            Some(&pages[usize::from(t >= 0.6)])
+            Some(
+                &pages[if t < 0.2 {
+                    0
+                } else if t < 0.6 {
+                    1
+                } else {
+                    2
+                }]
+            )
         );
         assert_eq!(
             assets.get(&unchanged).unwrap().emissive_texture.as_ref(),
@@ -79,7 +256,7 @@ fn clock_drives_private_screen_pages_visible_emission_and_direct_power_in_both_d
             240. * f
         );
         assert_eq!(assets.len(), 3);
-        assert_eq!(app.world().resource::<Assets<Image>>().len(), 2);
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 3);
     }
 }
 

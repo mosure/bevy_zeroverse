@@ -80,13 +80,13 @@ impl IndoorManifest {
             && !(self.envelope.is_none()
                 && super::super::architecture::details::overlaps_niche(self, lo, hi))
             && !facade::overlaps_opening(self, lo, hi, 0.05)
-            && !self.locker_covers_wall_patch(tf, local.x, obj.size.x, lo.y, hi.y)
+            && !self.storage_covers_wall_patch(tf, local.x, obj.size.x, lo.y, hi.y)
             && !self.covers_cooktop_splashback(obj)
     }
 
     /// A wall fixture can fit in the gap behind a fitted bank yet be completely
     /// concealed from the classroom. Protect only the occupied wall elevation.
-    fn locker_covers_wall_patch(
+    fn storage_covers_wall_patch(
         &self,
         wall: Transform,
         x: f32,
@@ -94,17 +94,19 @@ impl IndoorManifest {
         bottom: f32,
         top: f32,
     ) -> bool {
-        use super::super::objects::public::education;
-        if self.layout != IndoorLayout::Classroom
-            || self.generator_version < education::FITTED_VERSION
-        {
+        use super::super::objects::{public::education, storage};
+        let lockers = self.layout == IndoorLayout::Classroom
+            && self.generator_version >= education::FITTED_VERSION;
+        let cases = self.generator_version >= storage::WALL_VERSION && !self.layout.is_public();
+        if !lockers && !cases {
             return false;
         }
         let inward = wall.rotation * Vec3::Z;
         let across = wall.rotation * Vec3::X;
         self.objects.iter().any(|bank| {
-            if bank.kind != ObjectKind::Locker
-                || bank.variant != education::WALL_BANK
+            let locker =
+                lockers && bank.kind == ObjectKind::Locker && bank.variant == education::WALL_BANK;
+            if !(locker || (cases && storage::wall_unit(bank)))
                 || bank.neighbor
                 || bank.position.y >= top
                 || bank.position.y + bank.size.y <= bottom
@@ -112,16 +114,34 @@ impl IndoorManifest {
                 return false;
             }
             let offset = bank.position - wall.translation;
-            let gap = offset.dot(inward) - bank.size.z * 0.5;
-            (0.0..0.30).contains(&gap)
-                && (x - offset.dot(across)).abs() < (width + bank.size.x) * 0.5 + 0.01
-                && (bank.transform().rotation * Vec3::Z).dot(inward) > 0.9999
+            let normal = bank.transform().rotation * Vec3::Z;
+            let cos = normal.dot(inward);
+            if locker {
+                // Locker banks are mounted square to their wall.
+                let gap = offset.dot(inward) - bank.size.z * 0.5;
+                return (0.0..0.30).contains(&gap)
+                    && (x - offset.dot(across)).abs() < (width + bank.size.x) * 0.5 + 0.01
+                    && cos > 0.9999;
+            }
+            // Wall cases allow slight yaw. Test their projected corners,
+            // including the forward edge of the nearer side panel.
+            let sin = normal.dot(across).abs();
+            let gap = offset.dot(inward) - (cos * bank.size.z + sin * bank.size.x) * 0.5;
+            cos > 0.998
+                && (0.0..0.30).contains(&gap)
+                && (x - offset.dot(across)).abs()
+                    < (width + cos * bank.size.x + sin * bank.size.z) * 0.5 + 0.01
         })
     }
 
     /// Same mounted-wall contract for generation and archived-manifest audits.
     pub(crate) fn wall_attachment_clear(&self, obj: &IndoorObject) -> bool {
-        if obj.kind == ObjectKind::Thermostat
+        let entry_control = matches!(
+            obj.kind,
+            ObjectKind::Thermostat | ObjectKind::FireExtinguisher
+        ) || (obj.kind == ObjectKind::FirePullStation
+            && self.generator_version >= equipment::services::ENTRY_APPROACH_VERSION);
+        if entry_control
             && self
                 .entry_door
                 .as_ref()
@@ -130,6 +150,10 @@ impl IndoorManifest {
             self.entry_wall_attachment_clear(obj)
         } else if obj.kind == ObjectKind::Display {
             self.television_mount(obj).is_some()
+        } else if obj.kind == ObjectKind::ConferenceCamera {
+            self.conference_camera_mounted(obj)
+        } else if obj.kind == ObjectKind::VideoBar {
+            self.video_bar_mounted(obj)
         } else {
             (obj.kind == ObjectKind::LightSwitch && self.entry_wall_attachment_clear(obj))
                 || self.perimeter_attachment_clear(obj)
@@ -137,9 +161,11 @@ impl IndoorManifest {
     }
 
     fn perimeter_attachment_clear(&self, obj: &IndoorObject) -> bool {
-        let Some(offset) = super::super::objects::wall::mount_offset(obj) else {
-            return false;
-        };
+        self.perimeter_attachment_face(obj).is_some()
+    }
+
+    pub(super) fn perimeter_attachment_face(&self, obj: &IndoorObject) -> Option<(Transform, f32)> {
+        let offset = super::super::objects::wall::mount_offset(obj)?;
         let normal = Quat::from_rotation_y(obj.yaw) * Vec3::Z;
         let clear = |tf: Transform, span: f32| {
             let local = tf.rotation.inverse() * (obj.position - tf.translation);
@@ -148,15 +174,19 @@ impl IndoorManifest {
                 && self.attachment_clear(tf, span, obj)
         };
         if let Some(e) = &self.envelope {
-            e.walls.iter().any(|wall| {
+            e.walls.iter().find_map(|wall| {
                 let a = e.footprint[wall.edge];
                 let b = e.footprint[(wall.edge + 1) % e.footprint.len()];
-                clear(e.wall_transform(wall.edge), a.distance(b))
+                let tf = e.wall_transform(wall.edge);
+                let span = a.distance(b);
+                clear(tf, span).then_some((tf, span))
             })
         } else {
-            FacadeSide::ALL
-                .into_iter()
-                .any(|side| clear(side.transform(self.room_size), side.span(self.room_size)))
+            FacadeSide::ALL.into_iter().find_map(|side| {
+                let tf = side.transform(self.room_size);
+                let span = side.span(self.room_size);
+                clear(tf, span).then_some((tf, span))
+            })
         }
     }
 
@@ -227,7 +257,7 @@ impl IndoorManifest {
             let roof = self.ceiling_height(anchor.xz());
             let y = if kind == ObjectKind::WallArt {
                 let lo = (floor + 1.15).max(floor + 0.25 + size.y * 0.5);
-                let hi = (floor + 2.05).min(self.ceiling_height(anchor.xz()) - 0.25 - size.y * 0.5);
+                let hi = (floor + 2.05).min(roof - 0.25 - size.y * 0.5);
                 if lo >= hi {
                     continue;
                 }

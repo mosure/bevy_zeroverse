@@ -15,19 +15,30 @@ const SIZE: u32 = 64;
 struct PigmentChart {
     iris: Vec3,
     sclera: Vec3,
+    periphery: Vec3,
     pupil: f32,
     limbus: f32,
     fibres: [f32; 64],
 }
 
 impl PigmentChart {
-    fn new(seed: u64, iris: [f32; 3], pupil: f32) -> Self {
+    fn new(seed: u64, iris: [f32; 3], pupil: f32, fitted: bool) -> Self {
         let mut rng = stream(seed, u64::from_le_bytes(*b"IrisDye1"));
         let value = rng.random_range(0.67..0.81);
         let warmth = rng.random_range(0.012..0.050);
+        let sclera = Vec3::new(value, value - warmth, value - warmth * 1.30);
+        let periphery = if fitted {
+            let mut r = stream(seed, u64::from_le_bytes(*b"Sclera01"));
+            let falloff = r.random_range(0.07..0.19);
+            let warmth = r.random_range(0.015..0.078);
+            sclera * (1. - falloff) - Vec3::new(0., warmth, warmth * 1.12)
+        } else {
+            sclera
+        };
         Self {
             iris: Vec3::from_array(iris),
-            sclera: Vec3::new(value, value - warmth, value - warmth * 1.30),
+            sclera,
+            periphery,
             pupil,
             limbus: rng.random_range(0.075..0.175),
             fibres: std::array::from_fn(|_| rng.random_range(-1.0..1.0)),
@@ -46,7 +57,12 @@ impl PigmentChart {
         let pupil_color = Vec3::new(0.040, 0.034, 0.030);
         let r = point.length();
         if r >= 1.035 {
-            return self.sclera;
+            if self.periphery == self.sclera {
+                return self.sclera;
+            }
+            // A thin warmer band towards the conjunctiva. The falloff ends
+            // inside the chart so the outer border still clamps uniformly.
+            return self.sclera.lerp(self.periphery, smoothstep(1.035, 1.56, r));
         }
         if r < self.pupil - 0.025 {
             return pupil_color;
@@ -103,7 +119,7 @@ pub(in crate::scene::procedural_indoor::materials) fn install(
         .filter_map(|person| {
             let face = &person.appearance.as_ref()?.face;
             let pupil = face.optics?.adapted_pupil(illuminance);
-            let chart = PigmentChart::new(person.seed, face.iris, pupil);
+            let chart = PigmentChart::new(person.seed, face.iris, pupil, face.portrait.is_some());
             Some((person.id, images.add(chart.image())))
         })
         .collect()

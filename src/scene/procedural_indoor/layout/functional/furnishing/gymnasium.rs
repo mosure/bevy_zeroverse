@@ -1,7 +1,11 @@
 //! A clear playing volume takes precedence over sideline furniture.
 use super::*;
 use crate::scene::procedural_indoor::objects::public::bleachers;
-use crate::scene::procedural_indoor::program::court::VolleyballCourt;
+use crate::scene::procedural_indoor::program::court::{GymUse, VolleyballCourt};
+mod equipment;
+mod goals;
+pub(in super::super::super) use equipment::class_mat;
+pub(in super::super) use goals::{goal_access, valid_goal};
 
 const APPROACH: f32 = 0.70;
 
@@ -14,17 +18,17 @@ impl IndoorManifest {
         let (lo, hi) = c.protected_bounds();
         let mut r = stream(self.seed, u64::from_le_bytes(*b"VBSeats "));
         let first = self.objects.len();
-        let o = self.floor_candidate(
-            ObjectKind::VolleyballNet,
-            c.center.extend(0.).xzy(),
-            c.net_size(),
-            c.net_yaw(),
-            &mut r,
-        );
-        // The equipment occupies its own centreline. Every subsequent solid
-        // fixture must clear the entire court and its surrounding run-off.
-        if self.placement_clear(&o, 0.035) {
-            self.objects.push(o);
+        if c.net_deployed {
+            let o = self.floor_candidate(
+                ObjectKind::VolleyballNet,
+                c.center.extend(0.).xzy(),
+                c.net_size(),
+                c.net_yaw(),
+                &mut r,
+            );
+            if self.placement_clear(&o, 0.035) {
+                self.objects.push(o);
+            }
         }
         let target = c.world(Vec2::new(
             r.random_range(-0.33..0.33) * c.width,
@@ -39,7 +43,11 @@ impl IndoorManifest {
             min: -half,
             max: half,
             members: vec![],
-            required: vec![ObjectKind::VolleyballNet],
+            required: c
+                .net_deployed
+                .then_some(ObjectKind::VolleyballNet)
+                .into_iter()
+                .collect(),
             requested_capacity: 1,
             accepted_capacity: 0,
             rejected_candidates: 0,
@@ -51,6 +59,16 @@ impl IndoorManifest {
             services: vec![],
             focus: Vec3::new(target.x, r.random_range(1.35..2.15), target.y),
         });
+        let gym_use = self.program.as_ref().and_then(|p| p.gym_use);
+        if gym_use == Some(GymUse::BasketballPractice) {
+            self.install_practice_goals(c, true);
+            if !self.objects[first..]
+                .iter()
+                .any(|o| o.kind == ObjectKind::BasketballGoal)
+            {
+                self.program.as_mut().unwrap().gym_use = Some(GymUse::Multipurpose);
+            }
+        }
         let banks = if self.generator_version >= bleachers::VERSION {
             self.spectator_banks(c)
         } else {
@@ -85,6 +103,20 @@ impl IndoorManifest {
                     &mut r,
                 );
             }
+        }
+        if gym_use != Some(GymUse::BasketballPractice) {
+            self.install_practice_goals(c, false);
+        }
+        if let Some(gym_use) = self.program.as_ref().and_then(|p| p.gym_use) {
+            self.gym_equipment(c, gym_use);
+            let anchor = match gym_use {
+                GymUse::BasketballPractice => Some(ObjectKind::BasketballGoal),
+                GymUse::MatClass => Some(ObjectKind::ExerciseMat),
+                _ => None,
+            };
+            self.assembly_diagnostics.programs[0]
+                .required
+                .extend(anchor);
         }
         let p = &mut self.assembly_diagnostics.programs[0];
         p.members = (first..self.objects.len()).collect();
@@ -135,6 +167,14 @@ impl IndoorManifest {
                 o.finish_seed = Some(self.seed);
                 let access = bank_access(&o);
                 if self.placement_clear_with_structure(&o, 0.035, false, &structure)
+                    && self.assembly_diagnostics.programs[0]
+                        .reservations
+                        .iter()
+                        .filter(|route| route.role == ReservationRole::EquipmentAccess)
+                        .all(|route| {
+                            !route
+                                .overlaps(access.min.extend(0.).xzy(), access.max.extend(2.1).xzy())
+                        })
                     && !structure
                         .get_or_init(|| self.columns())
                         .iter()
@@ -199,7 +239,8 @@ pub(in super::super) fn valid_bank(o: &IndoorObject, c: VolleyballCourt) -> bool
 }
 
 pub(in super::super) fn matches_net(o: &IndoorObject, c: VolleyballCourt) -> bool {
-    o.kind == ObjectKind::VolleyballNet
+    c.net_deployed
+        && o.kind == ObjectKind::VolleyballNet
         && o.solid
         && !o.neighbor
         && o.position

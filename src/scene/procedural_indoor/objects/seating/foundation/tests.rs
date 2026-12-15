@@ -70,7 +70,7 @@ fn frame_breaks_follow_depth_and_floor_bearings_fit_each_piece() {
         let p = parameters(&o);
         let widths = module_widths_for(&o, &p);
         let f = Foundation::new(&o, &p, &widths);
-        let mut cursor = -o.size.x * 0.5 + p.arm_width;
+        let mut cursor = -o.size.x * 0.5 + p.end_allowances()[0];
         for (i, &width) in widths.iter().enumerate() {
             let x = cursor + width * 0.5;
             let section = f

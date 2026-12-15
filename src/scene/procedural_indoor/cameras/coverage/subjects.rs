@@ -1,8 +1,51 @@
 use super::Coverage;
 use crate::scene::procedural_indoor::layout::{IndoorManifest, IndoorObject};
+use bevy::prelude::Vec3;
 use rand::Rng;
 
+const FURNITURE_AIM_PROBABILITY: f64 = 0.72;
+
 impl Coverage {
+    /// Choose furniture after sampling a clear eye. A remote surface competes
+    /// with local furnishings and can supply a target only from that same eye.
+    pub(in super::super) fn subject_aim(
+        &self,
+        scene: &IndoorManifest,
+        zone: Option<usize>,
+        eye: Vec3,
+        rng: &mut impl Rng,
+    ) -> Option<Vec3> {
+        let adjoining = scene.generator_version >= super::super::POLICY_FRAMING_VERSION
+            && zone.is_some()
+            && scene
+                .program
+                .as_ref()
+                .is_some_and(|p| p.zones.len() > 1 && zone == p.primary_zone);
+        let object = if adjoining {
+            if !rng.random_bool(FURNITURE_AIM_PROBABILITY) {
+                return None;
+            }
+            let local = self.subject_ids(scene, zone);
+            if let Some(point) = self.adjoining_aim(scene, eye, local.len(), rng) {
+                return Some(point);
+            }
+            if local.is_empty() {
+                return None;
+            }
+            &scene.objects[local[rng.random_range(0..local.len())]]
+        } else {
+            self.sample_subject(scene, zone, rng)?
+        };
+        Some(
+            object.position
+                + Vec3::new(
+                    rng.random_range(-0.18..0.18),
+                    (object.size.y * rng.random_range(0.7..1.15)).clamp(0.75, 1.55),
+                    rng.random_range(-0.18..0.18),
+                ),
+        )
+    }
+
     /// Index zero is the unrestricted room. All lists retain manifest order,
     /// including objects that belong to more than one zone. Build on the first
     /// object-directed proposal; person framing and ceiling-only rigs skip it.
@@ -39,7 +82,7 @@ impl Coverage {
         rng: &mut impl Rng,
     ) -> Option<&'a IndoorObject> {
         let ids = self.subject_ids(scene, zone);
-        if ids.is_empty() || !rng.random_bool(0.72) {
+        if ids.is_empty() || !rng.random_bool(FURNITURE_AIM_PROBABILITY) {
             return None;
         }
         Some(&scene.objects[ids[rng.random_range(0..ids.len())]])

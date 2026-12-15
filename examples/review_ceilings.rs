@@ -117,7 +117,7 @@ fn main() -> Result<()> {
     ensure!(!output.exists(), "use a new output directory");
     fs::create_dir_all(&output)?;
     let mut selected: BTreeMap<String, Vec<(IndoorManifest, CeilingModule)>> = BTreeMap::new();
-    let (families, examples) = if tile_edges { (9, 1) } else { (13, 2) };
+    let (families, examples) = if tile_edges { (9, 1) } else { (14, 2) };
     for seed in 0..512 {
         let scene = IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.)
             .map_err(anyhow::Error::msg)?;

@@ -1,16 +1,28 @@
 //! Metric locker compartments, manufactured fronts and individually sampled use states.
 use super::*;
 use rand_chacha::ChaCha8Rng;
+mod changing;
 mod contents;
 mod fronts;
+mod operation;
 mod sheet;
 pub use fronts::{Fittings, Handing};
 pub use sheet::VentStock;
 pub const FITTED_VERSION: u32 = 219;
+const OPERATING_VERSION: u32 = 332;
 pub(crate) const WALL_BANK: u32 = 16;
 pub(crate) const FREESTANDING_BANK: u32 = 17;
+pub(crate) const CHANGING: u32 = 1 << 8;
+pub(crate) const ISLAND_BANK: u32 = CHANGING | 18;
+
+pub(crate) fn wall_bank(o: &IndoorObject) -> bool {
+    o.variant & !CHANGING == WALL_BANK
+}
 pub fn installation(o: &IndoorObject) -> Option<&'static str> {
-    match o.variant {
+    if o.variant == ISLAND_BANK {
+        return Some("back_to_back");
+    }
+    match o.variant & !CHANGING {
         WALL_BANK => Some("wall_backed"),
         FREESTANDING_BANK => Some("freestanding"),
         _ => None,
@@ -43,6 +55,16 @@ pub struct LockerProgram {
     pub accent: Surface,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fittings: Option<Fittings>,
+}
+
+impl LockerProgram {
+    /// Number of independently accessible compartments on this bank's front.
+    pub fn compartments(&self) -> usize {
+        self.bays
+            .iter()
+            .map(|bay| bay.levels.len().saturating_sub(1))
+            .sum()
+    }
 }
 
 pub fn parameters(o: &IndoorObject) -> LockerProgram {
@@ -175,6 +197,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         );
     }
     let mut r = stream(o.seed, 0x4c4f_434b_434f_4e54);
+    let visit = operation::Visit::sample(a, o, &p, version);
     for (bay_index, b) in p.bays.iter().enumerate() {
         for (row, limits) in b.levels.windows(2).enumerate() {
             let bottom = limits[0];
@@ -191,11 +214,24 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             let lo = bottom + if row > 0 { t * 0.5 } else { 0. };
             let hi = top - if row + 1 < b.open.len() { t * 0.5 } else { 0. };
             if let Some(fittings) = &p.fittings {
-                if matches!(p.front, 2 | 3) || b.open[row] {
-                    contents::build(a, o, &p, bay_index, row, (lo, hi), version);
+                let cell = [bay_index, row];
+                let operating = visit.is_some_and(|v| v.includes(cell));
+                // Punched steel has real sightlines through its vents even with
+                // the door shut. An opaque closed bay only needs its interior
+                // if the selected clip can expose it.
+                if matches!(p.front, 2 | 3)
+                    || b.open[row]
+                    || operating
+                    || (version >= OPERATING_VERSION && fittings.vents.is_some())
+                {
+                    if o.variant & CHANGING != 0 {
+                        changing::fittings(a, o, &p, bay_index, row, (lo, hi), l);
+                    } else {
+                        contents::build(a, o, &p, bay_index, row, (lo, hi), version);
+                    }
                 }
                 if p.front != 3 {
-                    fittings.door(a, o, &p, bay_index, row, (lo, hi), l);
+                    fittings.door(a, o, &p, cell, (lo, hi), l, operating);
                 }
             } else {
                 legacy::cell(a, o, &p, b, row, (lo, hi), &mut r, version);

@@ -21,6 +21,9 @@ fn capture(seed: u64) -> Result<Sample, CaptureError> {
     channels::app_frame_sender()
         .send(AppFrameRequest {
             indoor_seed: Some(seed),
+            clip_key: None,
+            planned_camera_extents: Vec::new(),
+            camera_extents: None,
             rgb_artifact_eligible_cameras_by_timestep: None,
             prefetch_indoor: 2,
             idle_work: IdleWork::CpuOnly,

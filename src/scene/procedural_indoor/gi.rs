@@ -8,6 +8,8 @@
 mod assembly;
 pub(crate) use assembly::GeometryTransport;
 mod bvh;
+#[cfg(not(target_arch = "wasm32"))]
+mod cpu;
 mod probe_domain;
 mod probe_filter;
 mod relocation;
@@ -17,6 +19,7 @@ mod material;
 use material::TransportMap;
 use material::{DiffuseMaterial, EmissionMap};
 mod reflection_emitters;
+mod reflection_rays;
 mod texture_address;
 pub(crate) use reflection_emitters::ReflectionEmitters;
 use texture_address::TextureAddress;
@@ -61,6 +64,76 @@ impl Default for BakeSettings {
             workers: 8,
         }
     }
+}
+
+const CPU_PROBE_LIMIT: u32 = 100_000;
+#[cfg(not(target_arch = "wasm32"))]
+const GPU_PROBE_LIMIT: u32 = u16::MAX as u32; // packed relocation slots
+
+impl BakeSettings {
+    // Use the GPU transport's existing ray ceiling for live capture on either
+    // backend. A standalone CPU bake can still request its full offline budget.
+    pub(super) fn validate_capture(&self) -> Result<(), String> {
+        self.validate_budget(65_536)
+    }
+
+    fn validate_budget(&self, max_rays: u32) -> Result<(), String> {
+        if !self.spacing.is_finite() || self.spacing < 0.2 {
+            return Err("irradiance probe spacing must be finite and at least 0.2 m".into());
+        }
+        if !(16..=max_rays).contains(&self.rays_per_probe) {
+            return Err(format!(
+                "irradiance rays per probe must be in 16..={max_rays} (got {})",
+                self.rays_per_probe
+            ));
+        }
+        if !(1..=32).contains(&self.diffuse_bounces) {
+            return Err("irradiance diffuse bounces must be in 1..=32".into());
+        }
+        Ok(())
+    }
+
+    fn resolution(&self, min: Vec3, max: Vec3, limit: u32) -> Result<UVec3, String> {
+        let extent = max - min;
+        if !extent.is_finite() || extent.min_element() <= 0. {
+            return Err("irradiance volume bounds must have finite positive extent".into());
+        }
+        let n = (extent / self.spacing)
+            .ceil()
+            .as_uvec3()
+            .max(UVec3::splat(2));
+        if n.x
+            .checked_mul(n.y)
+            .and_then(|xy| xy.checked_mul(n.z))
+            .is_none_or(|count| count > limit)
+        {
+            return Err(format!(
+                "irradiance grid {} × {} × {} at spacing {} m exceeds the {limit}-probe budget",
+                n.x, n.y, n.z, self.spacing
+            ));
+        }
+        Ok(n)
+    }
+
+    pub(super) fn validate_room(&self, scene: &IndoorManifest) -> Result<(), String> {
+        let (min, max) = probe_bounds(scene);
+        self.resolution(min, max, CPU_PROBE_LIMIT).map(|_| ())
+    }
+}
+
+fn probe_bounds(scene: &IndoorManifest) -> (Vec3, Vec3) {
+    (
+        Vec3::new(
+            -scene.room_size.x * 0.5 - 0.10,
+            scene.envelope.as_ref().map_or(0., |e| e.minimum_floor()) - 0.10,
+            -scene.room_size.z * 0.5 - 0.10,
+        ),
+        Vec3::new(
+            scene.room_size.x * 0.5 + 0.10,
+            scene.room_size.y + 0.10,
+            scene.room_size.z * 0.5 + scene.adjoining_space().max_depth() + 0.10,
+        ),
+    )
 }
 
 /// Runtime override for controlled experiments or a larger offline bake budget.
@@ -166,6 +239,7 @@ impl GiPrefetch {
                     &mut images,
                     &mut materials,
                     Some(&selection),
+                    Some(&geometry.clipper_lines(&scene)),
                     false,
                 )
                 .await;
@@ -211,15 +285,31 @@ pub struct ProbeData {
     pub statistics: BakeStatistics,
 }
 
-impl ProbeData {
-    pub fn image(&self) -> Image {
-        let n = self.resolution;
-        let extent = Extent3d {
+fn probe_image(n: UVec3) -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
             width: n.x,
             height: n.y * 2,
             depth_or_array_layers: n.z * 3,
-        };
-        let mut pixels = vec![[0u16; 4]; (n.x * n.y * n.z * 6) as usize];
+        },
+        TextureDimension::D3,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::linear();
+    image
+}
+
+fn probe_transform(min: Vec3, max: Vec3) -> Transform {
+    Transform::from_translation((min + max) * 0.5).with_scale(max - min)
+}
+
+impl ProbeData {
+    pub fn image(&self) -> Image {
+        let n = self.resolution;
+        let mut image = probe_image(n);
+        let mut bytes = vec![0; (n.x * n.y * n.z * 6) as usize * 8];
+        let (pixels, _) = bytes.as_chunks_mut::<8>();
         for z in 0..n.z {
             for y in 0..n.y {
                 for x in 0..n.x {
@@ -229,30 +319,22 @@ impl ProbeData {
                         // module docs: positive lobes first, negative at y + Ry.
                         let yy = y + (face as u32 % 2) * n.y;
                         let zz = z + (face as u32 / 2) * n.z;
-                        pixels[((zz * n.y * 2 + yy) * n.x + x) as usize] = [
+                        pixels[((zz * n.y * 2 + yy) * n.x + x) as usize] = bytemuck::cast([
                             half::f16::from_f32(value.x).to_bits(),
                             half::f16::from_f32(value.y).to_bits(),
                             half::f16::from_f32(value.z).to_bits(),
                             half::f16::ONE.to_bits(),
-                        ];
+                        ]);
                     }
                 }
             }
         }
-        let mut image = Image::new(
-            extent,
-            TextureDimension::D3,
-            bytemuck::cast_slice(&pixels).to_vec(),
-            TextureFormat::Rgba16Float,
-            RenderAssetUsages::default(),
-        );
-        image.sampler = ImageSampler::linear();
+        image.data = Some(bytes);
         image
     }
 
     pub fn transform(&self) -> Transform {
-        Transform::from_translation((self.bounds_min + self.bounds_max) * 0.5)
-            .with_scale(self.bounds_max - self.bounds_min)
+        probe_transform(self.bounds_min, self.bounds_max)
     }
 
     pub fn sample(&self, point: Vec3, normal: Vec3) -> Vec3 {
@@ -461,6 +543,10 @@ pub struct BakeScene {
     // one lazily constructed SAH tree, instead of separately rebuilding it.
     #[cfg(not(target_arch = "wasm32"))]
     transport_tree: std::sync::OnceLock<TransportTree>,
+    // Busy CPU-only bakes can query the original triangles through a
+    // compact index, without materializing another copy of all geometry.
+    #[cfg(not(target_arch = "wasm32"))]
+    cpu_index: std::sync::OnceLock<Option<cpu::Index>>,
     materials: Vec<DiffuseMaterial>,
     lights: Vec<LocalLight>,
     sun_direction: Vec3,
@@ -520,11 +606,37 @@ impl BakeScene {
         if let Some(tree) = self.transport_tree.get() {
             return tree.occluded(origin, direction, max);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(Some(index)) = self.cpu_index.get() {
+            return index.trace::<true>(self, origin, direction, max).is_some();
+        }
         self.hit(origin, direction, max, true).is_some()
     }
 
-    /// Sample the nearest visible emitter or the opaque surface behind it.
-    pub(crate) fn visible_reflection(
+    fn bounce_hit(&self, origin: Vec3, direction: Vec3, max: f32) -> Option<(usize, f32, Vec2)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(Some(index)) = self.cpu_index.get() {
+            return index.trace::<false>(self, origin, direction, max);
+        }
+        self.hit(origin, direction, max, false)
+    }
+
+    pub(crate) fn visible_reflections(
+        &self,
+        origin: Vec3,
+        directions: &[Vec3; 4],
+        ambient: f32,
+        emitters: &ReflectionEmitters,
+    ) -> [Vec3; 4] {
+        let hits =
+            reflection_rays::closest(&self.triangles, &self.nodes, origin, directions, 1000.);
+        std::array::from_fn(|i| {
+            self.visible_reflection_hit(origin, directions[i], ambient, emitters, hits[i])
+        })
+    }
+
+    #[cfg(test)]
+    fn visible_reflection(
         &self,
         origin: Vec3,
         direction: Vec3,
@@ -532,6 +644,17 @@ impl BakeScene {
         emitters: &ReflectionEmitters,
     ) -> Vec3 {
         let surface = self.hit(origin, direction, 1000., false);
+        self.visible_reflection_hit(origin, direction, ambient, emitters, surface)
+    }
+
+    fn visible_reflection_hit(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        ambient: f32,
+        emitters: &ReflectionEmitters,
+        surface: Option<(usize, f32, Vec2)>,
+    ) -> Vec3 {
         let limit = surface.map_or(1000., |(_, distance, _)| distance);
         emitters
             .radiance(origin, direction, limit)
@@ -583,24 +706,42 @@ impl BakeScene {
     }
 
     pub(crate) fn reflection_origin(&self, scene: &IndoorManifest) -> Vec3 {
-        let mut candidates = Vec::new();
+        let clear = |p: Vec3| {
+            scene
+                .envelope
+                .as_ref()
+                .is_none_or(|e| e.volume_clear(scene.room_size, p, 0.03))
+                && !self.inside_solid(p)
+        };
         for x in [0., -0.22, 0.22] {
             for z in [0., -0.22, 0.22] {
                 let p = Vec2::new(x * scene.room_size.x, z * scene.room_size.z);
-                candidates.push(Vec3::new(p.x, scene.ceiling_height(p) * 0.60, p.y));
+                let origin = Vec3::new(p.x, scene.ceiling_height(p) * 0.60, p.y);
+                if clear(origin) {
+                    return origin;
+                }
             }
         }
-        candidates.extend(scene.cameras.iter().map(|c| c.start));
-        candidates
-            .into_iter()
-            .find(|&p| {
-                scene
-                    .envelope
-                    .as_ref()
-                    .is_none_or(|e| e.volume_clear(scene.room_size, p, 0.03))
-                    && !self.inside_solid(p)
-            })
-            .unwrap_or(Vec3::Y * scene.room_size.y * 0.5)
+        if scene.fits_world_before_rig() {
+            // A global reflection probe belongs to the room, including when
+            // all nine central samples lie inside furniture.
+            for x in [-0.38, -0.14, 0.14, 0.38] {
+                for z in [-0.38, -0.14, 0.14, 0.38] {
+                    let p = Vec2::new(x * scene.room_size.x, z * scene.room_size.z);
+                    let floor = scene.floor_height(p);
+                    let height = scene.ceiling_height(p) - floor;
+                    for fraction in [0.62, 0.37] {
+                        let origin = Vec3::new(p.x, floor + height * fraction, p.y);
+                        if clear(origin) {
+                            return origin;
+                        }
+                    }
+                }
+            }
+        } else if let Some(origin) = scene.cameras.iter().map(|c| c.start).find(|&p| clear(p)) {
+            return origin;
+        }
+        Vec3::Y * scene.room_size.y * 0.5
     }
 
     pub fn from_manifest(
@@ -723,7 +864,10 @@ impl BakeScene {
     fn build_bvh(&mut self) -> Vec<bvh::Primitive> {
         // Compact transport indices refer to this exact median permutation.
         #[cfg(not(target_arch = "wasm32"))]
-        self.transport_tree.take();
+        {
+            self.transport_tree.take();
+            self.cpu_index.take();
+        }
         let (nodes, primitives) = bvh::build_probe_tree_and_primitives(&mut self.triangles);
         self.nodes = nodes;
         primitives
@@ -777,7 +921,7 @@ impl BakeScene {
         let mut throughput = Vec3::ONE;
         let mut light = Vec3::ZERO;
         for _ in 0..bounces {
-            let Some((index, distance, bary)) = self.hit(origin, direction, 1000.0, false) else {
+            let Some((index, distance, bary)) = self.bounce_hit(origin, direction, 1000.0) else {
                 // Only upper-hemisphere sky is an emitter. Geometry (including
                 // the generated exterior ground/facades) handles the lower half.
                 if direction.y > 0.0 {
@@ -890,16 +1034,53 @@ impl BakeScene {
         if !wanted() {
             return None;
         }
-        assert!(settings.spacing.is_finite() && settings.spacing >= 0.2);
-        assert!(settings.rays_per_probe >= 16 && (1..=32).contains(&settings.diffuse_bounces));
+        settings
+            .validate_budget(u32::MAX)
+            .expect("valid CPU irradiance settings");
         let started = Instant::now();
-        let resolution = ((self.bounds_max - self.bounds_min) / settings.spacing)
-            .ceil()
-            .as_uvec3()
-            .max(UVec3::splat(2));
-        let count = (resolution.x * resolution.y * resolution.z) as usize;
-        assert!(count <= 100_000, "irradiance probe budget exceeded");
+        let resolution = settings
+            .resolution(self.bounds_min, self.bounds_max, CPU_PROBE_LIMIT)
+            .expect("validated CPU irradiance volume");
+        let count = resolution.element_product() as usize;
         let (points, valid) = self.probe_grid(resolution);
+        let valid_probes = valid.iter().filter(|&&v| v).count();
+        let transport_bytes =
+            self.triangles.len() * size_of::<Triangle>() + self.nodes.len() * size_of::<Node>();
+        #[cfg(not(target_arch = "wasm32"))]
+        let transport_bytes = {
+            if !wanted() {
+                return None;
+            }
+            // The compact GPU tree can already serve shadow rays. Only
+            // prepare a separate CPU index for heavy CPU-only volumes.
+            if self.transport_tree.get().is_none() {
+                let sah_shadows = TransportTree::worthwhile_for_cpu(
+                    self.triangles.len(),
+                    self.lights.len(),
+                    valid_probes,
+                    settings,
+                );
+                if cpu::Index::worthwhile(self.triangles.len(), valid_probes, settings) {
+                    self.cpu_index
+                        .get_or_init(|| cpu::Index::build(&self.triangles, sah_shadows));
+                } else if self.cpu_index.get().is_none() && sah_shadows {
+                    self.gpu_transport();
+                }
+                if !wanted() {
+                    return None;
+                }
+            }
+            transport_bytes
+                + self
+                    .transport_tree
+                    .get()
+                    .map_or(0, TransportTree::resident_bytes)
+                + self
+                    .cpu_index
+                    .get()
+                    .and_then(Option::as_ref)
+                    .map_or(0, cpu::Index::resident_bytes)
+        };
         let links = self.probe_links(resolution, &points, &valid);
         let mut raw = vec![[Vec4::ZERO; 6]; count];
         let calculate = |i: usize| {
@@ -921,19 +1102,28 @@ impl BakeScene {
                 .max(1)
                 .min(std::thread::available_parallelism().map_or(1, usize::from))
                 .min(count);
-            std::thread::scope(|scope| {
-                for (chunk, output) in raw.chunks_mut(count.div_ceil(workers)).enumerate() {
-                    let calculate = &calculate;
-                    let wanted = &wanted;
-                    scope.spawn(move || {
-                        for (j, value) in output.iter_mut().enumerate() {
-                            if !wanted() {
-                                break;
-                            }
-                            *value = calculate(chunk * count.div_ceil(workers) + j);
-                        }
-                    });
+            // A contiguous half of a volume can include a mostly empty annex
+            // while the other covers a crowded hall. Distribute short spans
+            // across the same worker budget, retaining the global probe index
+            // for both the RNG and the destination. No lock during ray tracing.
+            let span = count.div_ceil(workers).min(8);
+            let pending = std::sync::Mutex::new(raw.chunks_mut(span).enumerate());
+            let integrate = || loop {
+                let Some((chunk, output)) = pending.lock().unwrap().next() else {
+                    break;
+                };
+                for (j, value) in output.iter_mut().enumerate() {
+                    if !wanted() {
+                        return;
+                    }
+                    *value = calculate(chunk * span + j);
                 }
+            };
+            std::thread::scope(|scope| {
+                for _ in 1..workers {
+                    scope.spawn(integrate);
+                }
+                integrate();
             });
         }
         #[cfg(target_arch = "wasm32")]
@@ -980,17 +1170,13 @@ impl BakeScene {
                 probes: count,
                 relocated_probes: relocated,
                 primary_rays: ((count - relocated) as u64) * settings.rays_per_probe as u64,
-                traced_primary_rays: Some(
-                    valid.iter().filter(|&&v| v).count() as u64
-                        * u64::from(settings.rays_per_probe),
-                ),
+                traced_primary_rays: Some(valid_probes as u64 * u64::from(settings.rays_per_probe)),
                 diffuse_bounces: settings.diffuse_bounces,
                 texture_bytes: count * 6 * 8,
                 preparation_ms: self.preparation_ms,
                 bake_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
                 mean_radiance: Some(mean.to_array()),
-                transport_bytes: self.triangles.len() * std::mem::size_of::<Triangle>()
-                    + self.nodes.len() * std::mem::size_of::<Node>(),
+                transport_bytes,
                 prefetch_hit: false,
                 prefetch_wait_ms: 0.0,
             },
@@ -1177,6 +1363,8 @@ mod tests {
             nodes: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             transport_tree: default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            cpu_index: Default::default(),
             materials: Vec::new(),
             lights: Vec::new(),
             sun_direction: Vec3::Y,
@@ -1277,6 +1465,23 @@ mod tests {
                 .iter()
                 .map(|&(p, _, _)| transport.inside_solid(p))
                 .collect();
+            let indexed = cpu::Index::build(&transport.triangles, false)
+                .expect("room fits shadow index budget");
+
+            assert!(transport.cpu_index.set(Some(indexed)).is_ok());
+            for (i, &(p, d, max)) in queries.iter().enumerate() {
+                assert_eq!(
+                    transport.occluded(p, d, max),
+                    median[i],
+                    "indexed shadow: seed={seed}, ray={i}"
+                );
+                assert_eq!(
+                    transport.bounce_hit(p, d, max),
+                    closest[i],
+                    "indexed bounce: seed={seed}, ray={i}"
+                );
+            }
+            transport.cpu_index.take();
             transport.gpu_transport();
             let tree_address = std::ptr::from_ref(transport.gpu_transport());
             transport.gpu_transport();
@@ -1315,6 +1520,38 @@ mod tests {
 
     /// A colored Lambertian floor under an unobstructed uniform sky. Give it
     /// enough extent that all but grazing horizontal rays hit the floor.
+    #[test]
+    fn crowded_room_reflection_origin_stays_fixed_when_rig_changes() {
+        let mut room = IndoorManifest::generate_with_humans(
+            93003,
+            super::super::layout::IndoorLayout::OpenOffice,
+            0.65,
+            1,
+            0.,
+        )
+        .unwrap();
+        let mut transport = empty();
+        let mut blocks = Assembly::default();
+        let mut centers = Vec::new();
+        for x in [0., -0.22, 0.22] {
+            for z in [0., -0.22, 0.22] {
+                let p = Vec2::new(x * room.room_size.x, z * room.room_size.z);
+                let center = Vec3::new(p.x, room.ceiling_height(p) * 0.60, p.y);
+                centers.push(center);
+                blocks.box_part(Surface::Paint, "solid", center, Vec3::splat(0.16), 0.);
+            }
+        }
+        transport.add_assembly(&blocks, Transform::IDENTITY, &default());
+        transport.nodes = bvh::build(&mut transport.triangles);
+        assert!(centers.iter().all(|&p| transport.inside_solid(p)));
+        let origin = transport.reflection_origin(&room);
+        assert!(!transport.inside_solid(origin));
+        let eye = room.cameras[0].start;
+        assert_ne!(origin, eye);
+        room.cameras.clear();
+        assert_eq!(transport.reflection_origin(&room), origin);
+    }
+
     pub(super) fn daylight_floor() -> BakeScene {
         let mut scene = empty();
         scene.sky = Vec3::new(1.8, 2.0, 2.4);
@@ -1338,6 +1575,58 @@ mod tests {
         }
         drop(scene.build_bvh());
         scene
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn busy_cpu_bakes_reuse_exact_shadow_queries_with_a_bounded_tree() {
+        let mut scene = daylight_floor();
+        let mut block = Assembly::default();
+        block.box_part(Surface::Paint, "block", Vec3::ZERO, Vec3::splat(0.4), 0.);
+        for geometry in block.parts.values() {
+            scene.add_geometry(geometry, Transform::IDENTITY, 0);
+        }
+        drop(scene.build_bvh());
+        for i in 0..8 {
+            let phase = i as f32 * TAU / 8.;
+            scene.lights.push(LocalLight {
+                position: Vec3::new(phase.cos(), 0.8, phase.sin()),
+                direction: Vec3::NEG_Y,
+                color: Vec3::ONE,
+                candela: 10.,
+                range: 3.,
+                spot: i % 2 == 0,
+                inner_cos: 0.8,
+                outer_cos: 0.4,
+            });
+        }
+        let positions = [Vec3::X, -Vec3::Z, Vec3::new(0.2, 0.3, 0.)];
+        let samples = |s: &BakeScene| positions.map(|p| s.integrate_moments(p, 128, 3, 27));
+        let reference = samples(&scene);
+        let mut settings = BakeSettings {
+            spacing: 2.,
+            rays_per_probe: 16,
+            workers: 1,
+            ..default()
+        };
+        scene.bake(settings, 27);
+        assert!(scene.transport_tree.get().is_none());
+        settings.spacing = 0.5;
+        settings.rays_per_probe = 128;
+        let bake = scene.bake(settings, 27);
+        let tree = scene.transport_tree.get().unwrap();
+        assert_eq!(samples(&scene), reference);
+        assert_eq!(
+            bake.statistics.transport_bytes,
+            scene.triangles.len() * size_of::<Triangle>()
+                + scene.nodes.len() * size_of::<Node>()
+                + tree.resident_bytes()
+        );
+        assert!(!TransportTree::worthwhile_for_cpu(
+            2_000_000, 64, 100_000, settings
+        ));
+        assert!(!TransportTree::worthwhile_for_cpu(1_000, 64, 0, settings));
+        assert!(std::ptr::eq(tree, scene.gpu_transport()));
     }
 
     #[test]

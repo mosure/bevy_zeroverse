@@ -163,6 +163,7 @@ mod tests {
                 joint_depth_m: 0.004,
                 finish_slot: 1,
                 courses: Some(WallCourses {
+                    header_bond: None,
                     height_m: if stock == LiningStock::FiredBrick {
                         0.083
                     } else {

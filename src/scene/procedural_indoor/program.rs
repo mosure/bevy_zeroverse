@@ -6,13 +6,22 @@ pub mod court;
 pub mod furnishing;
 pub(crate) mod hallway;
 mod partition;
+pub use bevy_zeroverse_capture::PartitionAccess;
+pub(crate) use partition::overlight::install_overlights;
+pub use partition::overlight::{DoorOverlight, OverlightDivision};
+mod public_suite;
 pub mod region;
 pub mod relationships;
+pub mod room_signs;
+mod side_rooms;
 pub mod topology;
+pub(crate) mod workplace;
 use super::layout::{stream, IndoorLayout, IndoorManifest};
 use bevy::prelude::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+
+pub(crate) const LOCAL_ACTIVITY_VERSION: u32 = 430;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Zone {
@@ -32,6 +41,9 @@ pub struct Zone {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Partition {
+    /// Construction of the opening, independent of the current state of a door leaf.
+    #[serde(default, skip_serializing_if = "PartitionAccess::is_doorway")]
+    pub access: PartitionAccess,
     /// Axis normal to the wall: 0 = X, 1 = Z.
     pub axis: usize,
     pub coordinate: f32,
@@ -52,6 +64,9 @@ pub struct Partition {
     pub mullion_pitch: f32,
     #[serde(default)]
     pub transom_fraction: Option<f32>,
+    /// Fixed borrowed-light glazing above this particular door head, in room metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_overlight: Option<DoorOverlight>,
 }
 fn default_mullion_pitch() -> f32 {
     1.35
@@ -61,10 +76,16 @@ impl Partition {
         (height - self.sill - 0.16) * self.glazing_fraction
     }
     pub fn opening_height(&self, along: f32) -> f32 {
+        if !self.has_portal() {
+            return 0.;
+        }
         let x = ((along - self.door_center) / (self.door_width * 0.5)).clamp(-1., 1.);
         self.door_height - self.arch_rise + self.arch_rise * (1. - x * x).max(0.).sqrt()
     }
     pub fn portal_obstacles(&self, height: f32) -> Vec<(Vec3, Vec3)> {
+        if !self.has_portal() {
+            return Vec::new();
+        }
         let n = if self.arch_rise > 0. { 32 } else { 1 };
         (0..n)
             .map(|i| {
@@ -94,7 +115,11 @@ impl Partition {
             Vec3::new(length, height, depth)
         }
     }
+    /// Wall runs beside the opening. A solid partition has one full run and an empty second run.
     pub fn spans(&self) -> [(f32, f32); 2] {
+        if !self.has_portal() {
+            return [(self.start, self.end), (self.end, self.end)];
+        }
         [
             (self.start, self.door_center - self.door_width * 0.5),
             (self.door_center + self.door_width * 0.5, self.end),
@@ -102,6 +127,9 @@ impl Partition {
     }
     pub fn approach(&self) -> (Vec3, Vec3) {
         let p = self.position(self.door_center, 0.0);
+        if !self.has_portal() {
+            return (p, p);
+        }
         // The approach is the passage, not the full track width. Leaf/handle
         // collision boxes separately reserve the realized moving-front volume.
         let half = self.size(self.door_width + 0.30, 0., 2.0) * 0.5;
@@ -110,6 +138,7 @@ impl Partition {
     pub fn obstacles(&self, height: f32) -> Vec<(Vec3, Vec3)> {
         self.spans()
             .into_iter()
+            .filter(|(lo, hi)| hi > lo)
             .map(|(lo, hi)| self.span_obstacle(lo, hi, height))
             .collect()
     }
@@ -121,8 +150,23 @@ impl Partition {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IndoorProgram {
+    /// Numbered suite entrances, in room-local metres. Their order is the print atlas order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub room_signs: Vec<room_signs::RoomSign>,
+    /// A flush floor replacement in one enclosed zone, with a metric UV origin and heading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_refit: Option<super::materials::flooring::refit::FloorRefit>,
+    /// Zones where the original carpet gives way to a durable workshop slab finish.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workshop_floor_zones: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volleyball: Option<court::VolleyballCourt>,
+    /// Absent on older gym manifests, which retain their volleyball floor paint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gym_use: Option<court::GymUse>,
+    /// Floor paint belonging to installed practice baskets, in world metres.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub free_throw_marks: Vec<court::FreeThrowMark>,
     /// An executive meeting reserves its central table and perimeter seating before subdivision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executive_boardroom: Option<boardroom::BoardroomPlan>,
@@ -134,6 +178,9 @@ pub struct IndoorProgram {
     pub domain: Option<super::domain::SceneDomain>,
     pub zones: Vec<Zone>,
     pub partitions: Vec<Partition>,
+    /// Clear floor reserved across unpartitioned workplace boundaries, in local X/Z metres.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_aisles: Vec<Rect>,
     pub light_spacing: Vec2,
     pub light_phase: Vec2,
     pub light_drop: f32,
@@ -143,10 +190,25 @@ pub struct IndoorProgram {
     pub finishes: Option<super::architecture::details::FinishParameters>,
 }
 impl IndoorProgram {
+    pub(crate) fn containing_zone(&self, p: Vec2) -> Option<usize> {
+        self.zones
+            .iter()
+            .position(|z| p.cmpge(z.min).all() && p.cmple(z.max).all())
+    }
+
     pub fn sample(seed: u64, size: Vec3, activity: IndoorLayout, density: f32) -> Self {
         let boardroom = boardroom::BoardroomPlan::sample(seed, activity)
             .and_then(|p| p.fit_existing_floor(size));
-        Self::sample_for_floor(seed, size, activity, density, boardroom)
+        let mut program = Self::sample_for_floor(seed, size, activity, density, boardroom);
+        let h = size.xz() * 0.5;
+        let outline = [-h, Vec2::new(h.x, -h.y), h, Vec2::new(-h.x, h.y)];
+        program.fit_public_side_room(seed, activity, size, &outline, None);
+        if program.zones.len() > 1 && IndoorLayout::OFFICE_PROFILES.contains(&activity) {
+            program.arrange_workplace(seed, activity, size, &outline, None);
+            program.open_workplace_fronts(seed, activity, &outline);
+        }
+        program.fit_second_door(seed, |_, _| size.y);
+        program
     }
 
     pub(crate) fn sample_for_floor(
@@ -169,15 +231,15 @@ impl IndoorProgram {
         } else {
             rng.random_range(14.0_f32.ln()..140.0_f32.ln()).exp()
         };
-        // Tall loft volumes reserve the long, open run needed for a real stair;
-        // subdividing them first can make every mezzanine proposal impossible.
-        let attempts =
-            if boardroom.is_some() || size.y > 5.8 || activity.is_kitchen() || activity.is_public()
-            {
-                0
-            } else {
-                ((size.x * size.z / target_area).round() as usize).clamp(1, 12) - 1
-            };
+        // Where a loft could fit, reserve a usable stair-and-deck bay. The
+        // remaining floor can still hold an office, meeting or service room.
+        let loft_bay = |extent: Vec2| extent.max_element() >= 9.25 && extent.min_element() >= 4.9;
+        let reserve_bay = size.y > 5.8 && loft_bay(size.xz());
+        let attempts = if boardroom.is_some() || activity.is_kitchen() || activity.is_public() {
+            0
+        } else {
+            ((size.x * size.z / target_area).round() as usize).clamp(1, 12) - 1
+        };
         for _ in 0..attempts {
             let index = leaves
                 .iter()
@@ -200,6 +262,20 @@ impl IndoorProgram {
                 continue;
             }
             let coordinate = rng.random_range(lo[axis] + 3.25..hi[axis] - 3.25);
+            let mut mid_hi = hi;
+            mid_hi[axis] = coordinate;
+            let mut mid_lo = lo;
+            mid_lo[axis] = coordinate;
+            if reserve_bay
+                && !loft_bay(mid_hi - lo)
+                && !loft_bay(hi - mid_lo)
+                && !leaves
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &(a, b))| i != index && loft_bay(b - a))
+            {
+                continue;
+            }
             let along = 1 - axis;
             // A later branch may not terminate inside an existing portal or its
             // approach. This preserves connectivity through recursive subdivision.
@@ -213,17 +289,18 @@ impl IndoorProgram {
             }) {
                 continue;
             }
-            let width = rng.random_range(0.95..1.55);
+            let width = super::architecture::doors::partition_width(&mut rng);
             let door =
                 rng.random_range(lo[along] + width * 0.5 + 0.30..hi[along] - width * 0.5 - 0.30);
             partitions.push(Partition {
+                access: PartitionAccess::Doorway,
                 axis,
                 coordinate,
                 start: lo[along],
                 end: hi[along],
                 door_center: door,
                 door_width: width,
-                door_height: rng.random_range(2.08..2.35),
+                door_height: super::architecture::doors::passage_height(&mut rng),
                 arch_rise: 0.0,
                 door: None,
                 thickness: rng.random_range(0.10..0.18),
@@ -235,19 +312,28 @@ impl IndoorProgram {
                 },
                 mullion_pitch: rng.random_range(0.65..2.1),
                 transom_fraction: rng.random_bool(0.45).then(|| rng.random_range(0.35..0.80)),
+                door_overlight: None,
             });
-            let mut mid_hi = hi;
-            mid_hi[axis] = coordinate;
-            let mut mid_lo = lo;
-            mid_lo[axis] = coordinate;
             leaves[index] = (lo, mid_hi);
             leaves.push((mid_lo, hi));
+        }
+        let suite = (activity == IndoorLayout::PublicSuite)
+            .then(|| public_suite::PublicSuite::sample(seed, size.xz()));
+        if let Some(plan) = &suite {
+            let mut left_max = half;
+            let mut right_min = -half;
+            left_max[plan.axis] = plan.division;
+            right_min[plan.axis] = plan.division;
+            leaves[0].1 = left_max;
+            leaves.push((right_min, half));
         }
         let zones = leaves
             .into_iter()
             .enumerate()
             .map(|(i, (min, max))| {
-                let activity = if i == 0 || rng.random_bool(0.68) {
+                let activity = if let Some(plan) = &suite {
+                    plan.activities[i]
+                } else if i == 0 || rng.random_bool(0.68) {
                     activity
                 } else {
                     IndoorLayout::OFFICE_PROFILES
@@ -269,20 +355,34 @@ impl IndoorProgram {
                 }
             })
             .collect();
+        if let Some(wall) = suite.and_then(|plan| plan.partition) {
+            partitions.push(wall);
+        }
+        let gym_use = (activity == IndoorLayout::Gymnasium).then(|| court::GymUse::sample(seed));
         let mut program = Self {
-            volleyball: (activity == IndoorLayout::Gymnasium)
-                .then(|| court::VolleyballCourt::fit(seed, size))
-                .flatten(),
+            room_signs: Vec::new(),
+            floor_refit: None,
+            workshop_floor_zones: Vec::new(),
+            free_throw_marks: Vec::new(),
+            gym_use,
+            volleyball: gym_use.and_then(|gym_use| {
+                let mut c = court::VolleyballCourt::fit(seed, size)?;
+                c.net_deployed = gym_use == court::GymUse::Volleyball;
+                Some(c)
+            }),
             executive_boardroom: boardroom,
             primary_zone: None,
             zones,
             partitions,
+            shared_aisles: Vec::new(),
             light_spacing: Vec2::new(rng.random_range(2.1..5.3), rng.random_range(2.1..5.3)),
             light_phase: Vec2::new(rng.random_range(-0.15..0.15), rng.random_range(-0.15..0.15)),
             light_drop: domain.ceiling_relief + rng.random_range(0.12..0.40),
             fixture_size: Vec2::new(rng.random_range(0.3..1.6), rng.random_range(0.10..0.65)),
             materials: super::materials::program::sample(seed),
-            finishes: Some(super::architecture::details::FinishParameters::sample(seed)),
+            finishes: Some(
+                super::architecture::details::FinishParameters::sample_for_room(seed, activity),
+            ),
             domain: Some(domain),
         };
         if activity == IndoorLayout::Gymnasium {
@@ -296,12 +396,27 @@ impl IndoorProgram {
             program.light_drop = lights.random_range(0.20..0.62);
         }
         if activity == IndoorLayout::Hallway {
-            hallway::Section::sample(seed).subdivide(seed, size.xz(), &mut program);
+            hallway::Section::sample(seed).subdivide(seed, size, &mut program);
         }
         program
     }
+    pub(super) fn zone_containing(&self, lo: Vec2, hi: Vec2) -> Option<&Zone> {
+        self.zones
+            .iter()
+            .find(|z| lo.cmpge(z.min).all() && hi.cmple(z.max).all())
+    }
+
     pub fn portal_clear(&self, lo: Vec3, hi: Vec3) -> bool {
-        !self.partitions.iter().any(|p| {
+        if lo.y < 2.10
+            && hi.y > 0.035
+            && self
+                .shared_aisles
+                .iter()
+                .any(|r| lo.xz().cmplt(r.max).all() && hi.xz().cmpgt(r.min).all())
+        {
+            return false;
+        }
+        !self.partitions.iter().filter(|p| p.has_portal()).any(|p| {
             let (a, b) = p.approach();
             lo.x < b.x && hi.x > a.x && lo.z < b.z && hi.z > a.z
         })
@@ -327,15 +442,44 @@ pub fn primary_zone(scene: &IndoorManifest) -> Option<(Vec3, Vec2)> {
 
 impl IndoorProgram {
     pub fn validate(&self, scene: &IndoorManifest) -> Result<(), String> {
+        if !self.room_signs.is_empty() {
+            room_signs::validate(self, scene)?;
+        }
+        if !self.free_throw_marks.is_empty() {
+            court::FreeThrowMark::validate_set(scene, &self.free_throw_marks)?;
+        }
         if scene.layout == IndoorLayout::Gymnasium {
+            let planned_use = (scene.generator_version >= court::GYM_USE_VERSION)
+                .then(|| court::GymUse::sample(scene.seed));
+            let has_goal = || {
+                scene
+                    .objects
+                    .iter()
+                    .any(|o| !o.neighbor && o.kind == super::layout::ObjectKind::BasketballGoal)
+            };
+            let realized_use = match planned_use {
+                Some(court::GymUse::BasketballPractice) if !has_goal() => {
+                    Some(court::GymUse::Multipurpose)
+                }
+                other => other,
+            };
+            let expected = court::VolleyballCourt::fit(scene.seed, scene.room_size).map(|mut c| {
+                if let Some(gym_use) = realized_use {
+                    c.net_deployed = gym_use == court::GymUse::Volleyball;
+                } else if scene.generator_version < 349 {
+                    c.net_deployed = true;
+                }
+                c
+            });
             if self.volleyball.is_none()
-                || self.volleyball != court::VolleyballCourt::fit(scene.seed, scene.room_size)
+                || self.volleyball != expected
+                || self.gym_use != realized_use
                 || self.zones.len() != 1
                 || !self.partitions.is_empty()
             {
                 return Err("invalid gymnasium court dimensions or spatial program".into());
             }
-        } else if self.volleyball.is_some() {
+        } else if self.volleyball.is_some() || self.gym_use.is_some() {
             return Err("volleyball court outside a gymnasium".into());
         }
         if self.executive_boardroom.is_some_and(|p| {
@@ -360,6 +504,17 @@ impl IndoorProgram {
         {
             glazing.validate()?;
         }
+        if self.floor_refit.is_some_and(|f| !f.valid(self)) {
+            return Err("invalid interior floor installation".into());
+        }
+        if self
+            .workshop_floor_zones
+            .iter()
+            .any(|&z| z >= self.zones.len() || self.floor_refit.is_some_and(|f| f.zone == z))
+            || !self.workshop_floor_zones.windows(2).all(|p| p[0] < p[1])
+        {
+            return Err("invalid workshop floor installation".into());
+        }
         if let Some(niche) = self.finishes.as_ref().and_then(|f| f.niche.as_ref()) {
             niche.validate()?;
         }
@@ -373,8 +528,12 @@ impl IndoorProgram {
             || self.zones.len() > 16
             || if scene.layout == IndoorLayout::Hallway {
                 !hallway::connected(self)
-            } else if scene.envelope.is_some() {
-                self.partitions.len() >= self.zones.len()
+            } else if scene.envelope.is_some()
+                || (scene.generator_version >= workplace::INTRODUCED
+                    && IndoorLayout::OFFICE_PROFILES.contains(&scene.layout))
+                || (scene.layout == IndoorLayout::PublicSuite && self.zones.len() == 2)
+            {
+                self.partitions.len() >= self.zones.len() && !self.two_door_divider()
             } else {
                 self.partitions.len() + 1 != self.zones.len()
             }
@@ -432,20 +591,52 @@ impl IndoorProgram {
                 .into_iter()
                 .all(f32::is_finite)
                 || p.start >= p.end
-                || !(0.9..=1.7).contains(&p.door_width)
-                || p.door_center - p.door_width * 0.5 < p.start + 0.25
-                || p.door_center + p.door_width * 0.5 > p.end - 0.25
-                || p.door_height < 2.0
-                || p.door_height > scene.room_size.y - 0.1
-                || p.door
-                    .as_ref()
-                    .is_some_and(|d| !d.validate() || p.arch_rise > 0.)
-                || p.arch_rise < 0.0
-                || p.arch_rise > 0.8
-                || p.door_height - p.arch_rise < 2.0
+                || !p.valid_access(scene)
                 || !(0.0..=1.0).contains(&p.glazing_fraction)
             {
                 return Err("invalid partition or portal".into());
+            }
+        }
+        if self.floor_refit.is_some()
+            || self.two_door_divider()
+            || self.has_public_side_room()
+            || !self.shared_aisles.is_empty()
+            || (scene.generator_version >= workplace::INTRODUCED
+                && IndoorLayout::OFFICE_PROFILES.contains(&scene.layout)
+                && (self.partitions.len() + 1 < self.zones.len()
+                    || self.partitions.iter().any(|p| !p.has_portal())))
+        {
+            let topology = scene.topology_for(self);
+            if self.floor_refit.is_some_and(|f| {
+                !f.enclosed(&topology)
+                    || scene
+                        .envelope
+                        .as_ref()
+                        .is_none_or(|e| e.courtyard.is_some() || !e.floor_patches.is_empty())
+            }) {
+                return Err("interior floor installation requires an enclosed, level bay".into());
+            }
+            if self.two_door_divider() && topology.portals.len() != 2 {
+                return Err("paired entrances must both connect the two rooms".into());
+            }
+            if !topology.connected() {
+                return Err("workplace has an isolated floor region".into());
+            }
+            for aisle in &self.shared_aisles {
+                if !topology.contains_aisle(*aisle)
+                    || aisle.min.cmplt(-half).any()
+                    || aisle.max.cmpgt(half).any()
+                    || scene.envelope.as_ref().is_some_and(|e| {
+                        !super::envelope::polygon::box_inside(
+                            &e.footprint,
+                            aisle.min,
+                            aisle.max,
+                            0.,
+                        )
+                    })
+                {
+                    return Err("shared aisle lies outside its open floor connection".into());
+                }
             }
         }
         if self.materials.len() != super::materials::program::SURFACES.len()
@@ -482,7 +673,11 @@ mod tests {
             max_zones = max_zones.max(p.zones.len());
             signatures
                 .insert(serde_json::to_string(&(p.zones.clone(), p.partitions.clone())).unwrap());
-            for portal in p.partitions.iter().filter(|p| p.door.is_none()) {
+            for portal in p
+                .partitions
+                .iter()
+                .filter(|p| p.has_portal() && p.door.is_none())
+            {
                 let midpoint = portal.position(portal.door_center, 1.0);
                 for (lo, hi) in super::super::floorplan::obstacles(&scene) {
                     assert!(

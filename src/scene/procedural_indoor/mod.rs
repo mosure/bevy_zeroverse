@@ -248,7 +248,10 @@ pub(crate) fn retire_rejected_capture(world: &mut World, seed: u64) -> Result<()
 }
 
 #[derive(Resource)]
-struct IndoorEnvironment {
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct IndoorEnvironment {
+    pub(crate) daylight_highlight_gamma: f32,
+    pub(crate) white_balance: Vec2,
     map: EnvironmentMapLight,
     ev100: f32,
     has_gi: bool,
@@ -269,6 +272,15 @@ impl IndoorGenerationStatus {
     pub fn busy(&self) -> bool {
         self.pending || self.lighting_pending
     }
+}
+
+/// While a new room is preparing, cameras from the retiring rig may still
+/// be present (even for a replay of the same seed). They must not claim
+/// compact output storage. Lighting can still be pending after replacement.
+pub fn indoor_rig_pending(world: &World) -> bool {
+    world
+        .get_resource::<IndoorGenerationStatus>()
+        .is_some_and(|status| status.pending)
 }
 
 /// Readiness for callers that previously assumed generation finished in N ticks.
@@ -297,17 +309,12 @@ struct PendingIndoor {
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct SpeculativePreparation<'w, 's> {
-    time: Res<'w, Time<Real>>,
+    time: crate::app::StudioTime<'w>,
     future_assets: ResMut<'w, preparation::residency::FutureAssets>,
     material_compute: Res<'w, materials::gpu::MaterialComputeAvailable>,
     capture: Option<Res<'w, crate::sample::CaptureProgress>>,
     sampler: Option<Res<'w, crate::sample::SamplerState>>,
-    copiers: Query<
-        'w,
-        's,
-        &'static crate::io::image_copy::ImageCopier,
-        With<crate::camera::ZeroverseCamera>,
-    >,
+    copiers: Query<'w, 's, crate::sample::IndexedCopier, With<crate::camera::ZeroverseCamera>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -398,10 +405,11 @@ fn regenerate(
         #[cfg(not(target_arch = "wasm32"))]
         if pending.prefetched.len() != prefetch.depth.min(preparation::pipeline::MAX_DEPTH) {
             if let Some(key) = pending.key.clone() {
-                let (started, discarded) = pending.prefetched.fill_seeds(
+                let (started, discarded) = pending.prefetched.fill_plan(
                     &key,
                     prefetch.depth,
                     prefetch.explicit_seeds.as_deref(),
+                    &prefetch.planned_camera_extents,
                     |next| next.spawn(&images, &materials, &meshes),
                 );
                 prefetch.started += started as u64;
@@ -423,7 +431,12 @@ fn regenerate(
                 #[cfg(not(target_arch = "wasm32"))]
                 let copies_submitted = capture.as_ref().is_some_and(|capture| {
                     capture.copies_submitted(
-                        copiers.iter().map(|c| (c.requested_id(), c.submitted_id())),
+                        copiers
+                            .iter()
+                            .filter(|(_, id)| {
+                                sampler.as_ref().is_none_or(|s| s.emits(id.map(|i| i.0)))
+                            })
+                            .map(|(c, _)| (c.requested_id(), c.submitted_id())),
                     )
                 });
                 #[cfg(target_arch = "wasm32")]
@@ -484,7 +497,12 @@ fn regenerate(
     if waiting_for_humans {
         return;
     }
-    let key = preparation::pipeline::Request::new(seed, &args, &settings, gi_settings);
+    let mut key = preparation::pipeline::Request::new(seed, &args, &settings, gi_settings);
+    key.camera_extents = prefetch
+        .active_camera_extents
+        .as_ref()
+        .filter(|(s, _)| *s == seed)
+        .map(|(_, bank)| bank.clone());
     if pending.key.as_ref() != Some(&key) {
         pending.key = Some(key.clone());
         pending.task = None;
@@ -510,22 +528,16 @@ fn regenerate(
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let policy = preparation::wait::WaitPolicy {
-        // Single-threaded native task pools must yield to the main executor.
-        threaded: cfg!(feature = "multi_threaded"),
-        headless: args.headless,
-        image_copiers: args.image_copiers,
-        editor: args.editor,
-        sampler_enabled: sampler.as_ref().is_some_and(|state| state.enabled),
+    let policy = preparation::wait::WaitPolicy::for_capture(
+        &args,
+        sampler.as_deref(),
+        capture.as_deref(),
         current_indoor,
-        request_matches: pending.key.as_ref() == Some(&key),
-        readback_in_flight: capture
-            .as_ref()
-            .is_some_and(|capture| capture.readback_in_flight()),
-    };
+        pending.key.as_ref() == Some(&key),
+    );
     let job = pending.task.as_mut().unwrap();
     #[cfg(not(target_arch = "wasm32"))]
-    let result = preparation::wait::poll_current(policy, || job.take_ready());
+    let result = job.take_for_capture(policy);
     #[cfg(target_arch = "wasm32")]
     let result = job.take_ready();
     let Some(result) = result else {
@@ -575,27 +587,34 @@ fn regenerate(
         commands.entity(entity).despawn();
     }
     let manifest = &prepared.manifest;
+    if let Some(fast) = &manifest.fast_human_motion {
+        commands.insert_resource(fast.report(manifest));
+    } else {
+        #[cfg(not(feature = "human_motion"))]
+        commands.remove_resource::<crate::human_motion::HumanMotionReport>();
+    }
     let material_set = &prepared.material_set;
     commands.insert_resource(material_set.gpu_bakes.statistics());
     commands.insert_resource(material_set.gpu_bakes.clone());
     commands.insert_resource(DirectionalLightShadowMap {
         size: args.indoor_quality.shadow_map_size(),
     });
-    commands.insert_resource(IndoorEnvironment {
-        map: material_set.environment.clone(),
-        has_gi: prepared.probes.is_some(),
-        ev100: manifest.ev100(),
-    });
+    let has_gi = prepared.probes.is_some();
     let root = commands
         .spawn((
             Name::new(format!("procedural_indoor_{seed}")),
             ZeroverseScene,
             ZeroverseSceneRoot,
-            crate::human_motion::SceneMotionPolicy(args.human_motion.clone()),
+            crate::human_motion::SceneMotionPolicy(if manifest.fast_human_motion.is_some() {
+                // Give successive procedural rooms distinct root epochs in model-enabled builds.
+                Some(r#"{"engine":"procedural"}"#.into())
+            } else {
+                prepared.model_motion.take()
+            }),
             Transform::from_rotation(Quat::from_rotation_y(manifest.world_yaw)),
             SceneAabbNode,
             OvoxelTracked,
-            crate::ovoxel::OvoxelRegion::primary_room(manifest),
+            crate::ovoxel::OvoxelRegion::for_capture(manifest),
         ))
         .id();
     #[cfg(not(target_arch = "wasm32"))]
@@ -655,7 +674,15 @@ fn regenerate(
         commands.insert_resource(request.readiness.clone());
         commands.insert_resource(request);
     }
-    architecture::spawn_lights(manifest, args.indoor_quality, root, &mut commands);
+    let electric =
+        architecture::spawn_metered_lights(manifest, args.indoor_quality, root, &mut commands);
+    commands.insert_resource(IndoorEnvironment {
+        map: material_set.environment.clone(),
+        has_gi,
+        ev100: manifest.ev100(),
+        daylight_highlight_gamma: manifest.daylight_highlight_gamma(args.indoor_quality),
+        white_balance: manifest.auto_white_balance(args.indoor_quality, electric),
+    });
     for (index, camera) in manifest
         .cameras
         .iter()
@@ -665,6 +692,7 @@ fn regenerate(
         let mut entity = commands.spawn((
             crate::camera::CaptureCameraIndex(index),
             ZeroverseCamera {
+                resolution: camera.output_extent.map(|e| UVec2::from_array(e.size())),
                 fisheye: camera.fisheye,
                 perspective_sampler: PerspectiveSampler::exact(camera.fov_degrees),
                 principal_point_offset: camera.principal_point_offset.unwrap_or_default(),
@@ -677,7 +705,7 @@ fn regenerate(
             .appearance
             .as_ref()
             .filter(|_| !args.headless || crate::render::sensor::captures_rgb(&args))
-            .and_then(|a| a.sensor.profile(seed, index))
+            .and_then(|a| a.sensor.profile_for_camera(seed, index, camera))
         {
             entity.insert(profile);
         }
@@ -708,12 +736,13 @@ fn regenerate(
     } else {
         0
     };
-    let (started, discarded) =
-        pending
-            .prefetched
-            .fill_seeds(&key, depth, prefetch.explicit_seeds.as_deref(), |next| {
-                next.spawn(&images, &materials, &meshes)
-            });
+    let (started, discarded) = pending.prefetched.fill_plan(
+        &key,
+        depth,
+        prefetch.explicit_seeds.as_deref(),
+        &prefetch.planned_camera_extents,
+        |next| next.spawn(&images, &materials, &meshes),
+    );
     prefetch.started += started as u64;
     prefetch.discarded += discarded as u64;
 }

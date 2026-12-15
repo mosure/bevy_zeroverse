@@ -74,6 +74,7 @@ impl<'de> Deserialize<'de> for CameraSettings {
         #[derive(Deserialize)]
         #[serde(default, deny_unknown_fields)]
         struct Concrete {
+            formats: Option<bevy_zeroverse_capture::formats::CameraFormatPolicy>,
             ceiling_mount: Option<super::ceiling::CeilingCameraSettings>,
             lenses: Option<crate::camera::lens::LensSampling>,
             intrinsics: super::intrinsics::IntrinsicsSettings,
@@ -82,6 +83,7 @@ impl<'de> Deserialize<'de> for CameraSettings {
             handheld: Option<super::handheld::HandheldSettings>,
             overlap_mixture: Option<super::mixture::OverlapMixture>,
             primary_room: bool,
+            reconstruction_scope: super::super::program::region::ReconstructionScope,
             motion_fraction: f32,
             roll: super::RollDistribution,
             path_length_min: f32,
@@ -93,6 +95,7 @@ impl<'de> Deserialize<'de> for CameraSettings {
             fn default() -> Self {
                 let c = CameraSettings::default();
                 Self {
+                    formats: c.formats,
                     ceiling_mount: c.ceiling_mount,
                     lenses: c.lenses,
                     intrinsics: c.intrinsics,
@@ -101,6 +104,7 @@ impl<'de> Deserialize<'de> for CameraSettings {
                     handheld: c.handheld,
                     overlap_mixture: c.overlap_mixture,
                     primary_room: c.primary_room,
+                    reconstruction_scope: c.reconstruction_scope,
                     motion_fraction: c.motion_fraction,
                     roll: c.roll,
                     path_length_min: c.path_length_min,
@@ -112,6 +116,7 @@ impl<'de> Deserialize<'de> for CameraSettings {
         }
         let c: Concrete = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
         Ok(Self {
+            formats: c.formats,
             ceiling_mount: c.ceiling_mount,
             lenses: c.lenses,
             intrinsics: c.intrinsics,
@@ -120,6 +125,7 @@ impl<'de> Deserialize<'de> for CameraSettings {
             handheld: c.handheld,
             overlap_mixture: c.overlap_mixture,
             primary_room: c.primary_room,
+            reconstruction_scope: c.reconstruction_scope,
             motion_fraction: c.motion_fraction,
             roll: c.roll,
             path_length_min: c.path_length_min,
@@ -198,6 +204,76 @@ mod tests {
         }
         assert!(MultiViewSettings::from_baseline(f32::NAN).is_err());
         assert!(MultiViewSettings::from_baseline(f32::INFINITY).is_err());
+    }
+
+    #[test]
+    fn furnished_hallway_uses_the_requested_rig_and_replays_its_old_framing() {
+        use bevy::prelude::*;
+        let mut room =
+            IndoorManifest::generate_with_humans(912304, IndoorLayout::Hallway, 0.65, 0, 0.25)
+                .unwrap();
+        let present_version = room.generator_version;
+        let objects = room.objects.clone();
+        let humans = room.humans.clone();
+        let topology = room.room_topology();
+        let shared_opening = |s: &IndoorManifest| {
+            topology.portals.iter().any(|door| {
+                let w = &s.program.as_ref().unwrap().partitions[door.partition];
+                let across = if w.axis == 0 { 0 } else { 2 };
+                let along = 2 - across;
+                s.cameras.iter().all(|camera| {
+                    let pose = camera.transform_at(0.);
+                    let ray = pose.rotation * Vec3::NEG_Z;
+                    let t = (door.center[across] - pose.translation[across]) / ray[across];
+                    let hit = pose.translation + t * ray;
+                    t > 0.
+                        && (hit[along] - door.center[along]).abs() < door.width_m * 0.5
+                        && (0.0..door.headroom_m).contains(&hit.y)
+                })
+            })
+        };
+        let aspect = 224. / 176.;
+        room.generator_version = 433;
+        room.resample_cameras(4, CameraSettings::default(), aspect)
+            .unwrap();
+        assert!(shared_opening(&room));
+        room.generator_version = present_version;
+        for settings in [
+            r#"{"baseline":0}"#,
+            r#"{"baseline":0.5}"#,
+            r#"{"baseline":1}"#,
+            r#"{"multiview":{"min_overlap":0.25,"min_baseline":0.22,"min_reference_baseline":1.1,"max_baseline":6,"min_spread":0.15,"trajectory_variation":0.55,"target_variation":0}}"#,
+            r#"{"multiview":{"graph":"connected","min_overlap":0.25,"min_baseline":0.22,"min_reference_baseline":1.1,"max_baseline":6,"min_spread":0.15,"trajectory_variation":0.55,"target_variation":0}}"#,
+            r#"{"multiview":null}"#,
+        ] {
+            let settings = CameraSettings::parse(settings).unwrap();
+            room.resample_cameras(4, settings.clone(), aspect).unwrap();
+            assert_eq!(room.objects, objects);
+            assert_eq!(room.humans, humans);
+            assert!(room.cameras.iter().all(|c| room.camera_curve_clear(c)));
+            assert!(room.accepts_camera_geometry() && room.accepts_camera_visibility());
+            if let Some(policy) = settings.multiview.as_ref() {
+                if policy.target_variation == 0.
+                    && policy.graph == super::super::multiview::OverlapGraph::Reference
+                {
+                    assert!(room
+                        .cameras
+                        .iter()
+                        .all(|c| c.target.distance(room.cameras[0].target) < 0.06));
+                }
+                if policy.baseline() == Some(0.) {
+                    assert!(shared_opening(&room));
+                }
+                if policy.baseline().is_some_and(|b| b > 0.99) {
+                    assert!(!shared_opening(&room));
+                }
+            } else {
+                assert!(!shared_opening(&room));
+            }
+            let expected = room.cameras.clone();
+            room.resample_cameras(4, settings, aspect).unwrap();
+            assert_eq!(room.cameras, expected);
+        }
     }
 
     #[test]

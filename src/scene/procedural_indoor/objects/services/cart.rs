@@ -1,6 +1,7 @@
 //! Rolling carts keep an unobstructed top and pack real products in lower bays.
 use super::*;
 use crate::scene::procedural_indoor::placement::{Footprint, SurfacePattern};
+pub(crate) mod library;
 pub(crate) mod stock;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,9 @@ pub struct CartProgram {
     pub occupancy: f32,
 }
 pub fn parameters(o: &IndoorObject) -> CartProgram {
+    parameters_at(o, bevy_zeroverse_capture::GENERATOR_VERSION)
+}
+pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> CartProgram {
     let s = o.size;
     let mut r = stream(o.seed, 0x4341525450524f47);
     let mut f = stream(o.finish_seed.unwrap_or(o.seed), 0x4341_5254_4649_4e49);
@@ -41,7 +45,7 @@ pub fn parameters(o: &IndoorObject) -> CartProgram {
         shelf_tops.push(y);
     }
     *shelf_tops.last_mut().unwrap() = s.y;
-    CartProgram {
+    let mut program = CartProgram {
         shelf_tops,
         thickness,
         wheel_radius: radius,
@@ -57,7 +61,11 @@ pub fn parameters(o: &IndoorObject) -> CartProgram {
         trays: [Surface::Metal, Surface::Wood, Surface::Plastic][f.random_range(0..3)],
         handles: r.random_range(0..3),
         occupancy: r.random_range(0.1..0.95),
+    };
+    if stock::CartJob::read(o, version) == stock::CartJob::LibraryReturns {
+        library::fit_tiers(o, &mut program);
     }
+    program
 }
 impl CartProgram {
     pub(crate) fn bay(&self, s: Vec3, level: usize) -> (Vec3, Vec3) {
@@ -133,15 +141,25 @@ pub(crate) fn cargo(o: &IndoorObject, p: &CartProgram, level: usize) -> Vec<Indo
 }
 
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
-    let p = parameters(o);
+    let p = parameters_at(o, version);
     let s = o.size;
     let l = o.kind.class_name();
+    let finishes =
+        (stock::CartJob::read(o, version) == stock::CartJob::LibraryReturns).then(|| {
+            (
+                library::finish_label(o, p.frame),
+                library::finish_label(o, p.trays),
+            )
+        });
+    let (frame, tray) = finishes
+        .as_ref()
+        .map_or((l, l), |(f, t)| (f.as_str(), t.as_str()));
     if version >= casters::INTRODUCED {
         let wheels = casters::CasterSet::cart(o, &p);
         wheels.build(a, l);
         for mount in wheels.mounts {
             let at = Vec3::new(mount.pivot_xz_m.x, 0., mount.pivot_xz_m.y);
-            a.part(p.frame, l).rod(
+            a.part(p.frame, frame).rod(
                 at.with_y(wheels.post_bottom_m()),
                 at.with_y(s.y - p.thickness * 0.5),
                 p.post_radius,
@@ -151,42 +169,50 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         legacy_wheels_and_posts(a, o, &p);
     }
     for (level, &top) in p.shelf_tops.iter().enumerate() {
-        a.box_part(
-            p.trays,
-            l,
-            Vec3::Y * (top - p.thickness * 0.5),
-            Vec3::new(s.x, p.thickness, s.z),
-            p.thickness * 0.17,
-        );
-        if level + 1 == p.shelf_tops.len() {
-            continue;
-        }
-        let rim = p
-            .rim_height
-            .min((p.shelf_tops[level + 1] - top - p.thickness) * 0.30);
-        for sign in [-1., 1.] {
+        let contents = (level + 1 < p.shelf_tops.len())
+            .then(|| stock::ShelfLoad::sample(o, &p, level, version));
+        if let Some(stock::ShelfLoad::Returns(shelf)) = &contents {
+            shelf.frame(a, p.trays, tray);
+        } else {
             a.box_part(
                 p.trays,
-                l,
-                Vec3::new(0., top + rim * 0.5, sign * (s.z * 0.5 - 0.004)),
-                Vec3::new(s.x, rim, 0.008),
-                0.001,
+                tray,
+                Vec3::Y * (top - p.thickness * 0.5),
+                Vec3::new(s.x, p.thickness, s.z),
+                p.thickness * 0.17,
             );
-            a.box_part(
-                p.trays,
-                l,
-                Vec3::new(sign * (s.x * 0.5 - 0.004), top + rim * 0.5, 0.),
-                Vec3::new(0.008, rim, s.z - 0.016),
-                0.001,
-            );
+            if level + 1 == p.shelf_tops.len() {
+                continue;
+            }
+            let rim = p
+                .rim_height
+                .min((p.shelf_tops[level + 1] - top - p.thickness) * 0.30);
+            for sign in [-1., 1.] {
+                a.box_part(
+                    p.trays,
+                    l,
+                    Vec3::new(0., top + rim * 0.5, sign * (s.z * 0.5 - 0.004)),
+                    Vec3::new(s.x, rim, 0.008),
+                    0.001,
+                );
+                a.box_part(
+                    p.trays,
+                    l,
+                    Vec3::new(sign * (s.x * 0.5 - 0.004), top + rim * 0.5, 0.),
+                    Vec3::new(0.008, rim, s.z - 0.016),
+                    0.001,
+                );
+            }
         }
-        stock::ShelfLoad::sample(o, &p, level, version).build(a, version);
+        if let Some(contents) = contents {
+            contents.build(a, version);
+        }
     }
     // Push rails stay below the top plane, outside the reserved cargo cavity.
     for side in [-1., 1.].into_iter().take(p.handles as usize) {
         let x = side * s.x * p.post_span.x;
         let y = s.y - p.thickness - 0.055;
-        a.part(p.frame, l).rod(
+        a.part(p.frame, frame).rod(
             Vec3::new(x, y, -s.z * p.post_span.y),
             Vec3::new(x, y, s.z * p.post_span.y),
             p.post_radius,

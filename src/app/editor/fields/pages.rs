@@ -1,12 +1,12 @@
 //! Primary controls grouped by user task.
 use super::*;
-pub(super) fn base(page: Page) -> Vec<Item> {
+pub(super) fn base(page: Page, state: &EditorState) -> Vec<Item> {
     match page {
         Page::Scene=>vec![
             section("scene.generation", "Room & generation", "Changes apply when you press Apply or Next."),
             choices("/scene_type","Scene type",&[("Procedural indoor","ProceduralIndoor"),("Zeroverse objects","Object"),("Semantic room","SemanticRoom"),("Primitive room","Room"),("Cornell cube","CornellCube"),("Human","Human"),("Custom","Custom")],"Every existing scene mode remains available."),
             text("/indoor_seed","Room seed","Exact 64-bit integer. Empty chooses a random seed on generation."),
-            choices("/indoor_layout","Room program",&[("Mixed · all room types","Mixed"),("Conference","Conference"),("Open office","OpenOffice"),("Coworking","Coworking"),("Training","Training"),("Breakroom","Breakroom"),("Kitchenette","Kitchenette"),("Kitchen","Kitchen"),("Elevator landing","ElevatorLanding"),("Cafe","Cafe"),("Cafeteria","Cafeteria"),("Restaurant","Restaurant"),("Fitness room","FitnessRoom"),("Gymnasium · volleyball","Gymnasium"),("Cycling studio","CyclingStudio"),("Grocery store","GroceryStore"),("Clothing store","ClothingStore"),("Hallway / corridor","Hallway"),("Stair hall","StairHall"),("Courtyard","Courtyard"),("Classroom","Classroom"),("Lecture hall","LectureHall"),("Showroom","Showroom"),("Gallery","Gallery"),("Public suite","PublicSuite"),("Reception","Reception"),("Workshop","Workshop"),("Lounge","Lounge"),("Library","Library"),("Studio","Studio")],"Mixed samples all room programs uniformly, including dining, fitness, retail, hallways and public suites. Choose a specific program to restrict generation."),
+            choices("/indoor_layout","Room program",&[("Mixed · all room types","Mixed"),("Conference","Conference"),("Open office","OpenOffice"),("Coworking","Coworking"),("Training","Training"),("Breakroom","Breakroom"),("Kitchenette","Kitchenette"),("Kitchen","Kitchen"),("Elevator landing","ElevatorLanding"),("Cafe","Cafe"),("Cafeteria","Cafeteria"),("Restaurant","Restaurant"),("Fitness room","FitnessRoom"),("Gymnasium · court sports","Gymnasium"),("Locker / changing room","LockerRoom"),("Cycling studio","CyclingStudio"),("Yoga studio","YogaStudio"),("Grocery store","GroceryStore"),("Clothing store","ClothingStore"),("Laundromat","Laundromat"),("Hallway / corridor","Hallway"),("Stair hall","StairHall"),("Courtyard","Courtyard"),("Classroom","Classroom"),("Music rehearsal","RehearsalRoom"),("Lecture hall","LectureHall"),("Showroom","Showroom"),("Gallery","Gallery"),("Public suite","PublicSuite"),("Reception","Reception"),("Workshop","Workshop"),("Lounge","Lounge"),("Library","Library"),("Studio","Studio")],"Mixed samples every room type. About one in five is an open office, conference room or coworking space. Choose a specific type to use it for every seed."),
             section("scene.automation", "Variation & automation", "World orientation and automatic scene changes."),
             toggle("/rotation_augmentation","Randomize world orientation","Dataset augmentation applied during generation."),
             num("/regenerate_ms","Next scene interval (ms)",0.,60000.,1000.,"Minimum time to display each room. The next indoor seed prepares during playback. Set to 0 to stop."),
@@ -18,7 +18,7 @@ pub(super) fn base(page: Page) -> Vec<Item> {
             toggle("@ceiling_mount","Include ceiling cameras","Enable a per-camera ceiling probability, independent lens distribution and optional ceiling rails. Room settings stay active for the other cameras."),
 
         ],
-        Page::Appearance=>vec![
+        Page::Appearance=>{let mut items=vec![
             section("appearance.surfaces", "Surfaces & materials","Independent seeds preserve layout, geometry and cameras."),
             text("/indoor_appearance/material_seed","Material seed","Empty follows the room seed; set an integer to lock surfaces."),
             num("/indoor_appearance/material_detail","Material relief & contrast",0.,1.,0.01,"1 retains full procedural PBR detail."),
@@ -26,20 +26,16 @@ pub(super) fn base(page: Page) -> Vec<Item> {
             text("/indoor_appearance/lighting_seed","Lighting seed","Empty follows the room seed; changes sun, sky and electric lighting."),
             num("/indoor_appearance/illumination_scale","Illumination multiplier",0.05,1.,0.01,"Uniformly dims sun, sky, electric and ambient lighting."),
             num("/indoor_appearance/exposure_ev100_offset","Exposure offset (EV100)",-2.,2.,0.05,"Positive values darken the image. Negative values brighten it."),
-            section("appearance.sensor", "Capture-camera optics", "Each capture camera samples its own optics. Noise changes at each capture time."),
-            num("/indoor_appearance/sensor/probability","Affected cameras",0.,1.,0.01,"Chance per camera. Zero captures pristine RGB."),
-            text("/indoor_appearance/sensor/seed_offset","Sensor seed offset","Use a nonnegative integer to resample optics for the same room and cameras."),
-            num("/indoor_appearance/sensor/blur","Optical blur",0.,1.,0.01,"Bound the radius of directional and soft-focus blur."),
-            num("/indoor_appearance/sensor/smudge","Lens smudges",0.,1.,0.01,"Local oily scatter fixed on the lens across a clip."),
-            num("/indoor_appearance/sensor/flare","Highlight flare",0.,1.,0.01,"Bright visible sources produce subdued lens ghosts."),
-            num("/indoor_appearance/sensor/noise","Sensor noise",0.,1.,0.01,"Bound signal-dependent shot and read noise."),
+        ];
+        items.extend(super::sensor::controls(state));
+        items.extend([
             section("appearance.quality", "Rendering quality","Full supported effects are enabled by Auto."),
             toggle("/indoor_gpu_materials","Bake materials on GPU","Caches the same PBR recipes on the rendering device. Unsupported programs and devices use CPU synthesis."),
             choices("/indoor_quality","Quality",&[("Auto · platform supported","Auto"),("Portable · reduced effects","Portable")],"Portable omits shadows, GI, SSAO, bloom and refraction."),
             num("/indoor_gi_rays","Indirect-light rays / probe",64.,16384.,64.,"Native Auto only. More rays reduce bake noise and take longer."),
             Item::Note(if cfg!(target_arch="wasm32") {"WebGPU Auto retains shadows, bloom and glass refraction. GI and SSAO are native-only."} else {"Lighting is baked during generation. Apply to see changes."}.into()),
-        ],
-        Page::People=>vec![section("people.population", "Population", "Body shape, skin, hair and clothing are seeded with the room."),num("/indoor_human_density","People density",0.,1.,0.01,"Static people do not load motion models.")],
+        ]); items },
+        Page::People=>vec![section("people.population", "Population", "Body shape, skin, hair and clothing are seeded with the room."),num("/indoor_human_density","People density",0.,1.,0.01,"Mean attendance across rooms. Meeting, teaching and dining rooms can be empty or busy. At 100% every offered seat and standing place is tried.")],
         Page::View => super::view::controls(),
         Page::Advanced=>vec![
             section("advanced.capture", "Capture & export","Capture options are preserved in shared links; the viewer previews their effects."),

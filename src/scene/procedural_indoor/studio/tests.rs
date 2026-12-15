@@ -426,6 +426,153 @@ fn startup_timeout_includes_missing_human_assets_but_never_skips_a_capture_reque
 }
 
 #[test]
+fn kiosk_keeps_playing_until_cpu_lighting_finishes_or_the_seed_expires() {
+    for complete in [true, false] {
+        let (mut app, root) = setup();
+        app.world_mut().resource_mut::<BevyZeroverseConfig>().kiosk = true;
+        let world = app.world();
+        let mut room = bevy::tasks::block_on(prepare_indoor_typed(
+            71,
+            world.resource(),
+            world.resource(),
+            *world.resource::<gi::IndoorGiSettings>(),
+            StagedAssets::new(world.resource()),
+            StagedAssets::new(world.resource()),
+            StagedAssets::new(world.resource()),
+        ))
+        .unwrap();
+        let (send, receive) = futures_intrusive::channel::shared::oneshot_channel();
+        // Drive this synthetic bake on the test thread. The global workers
+        // may be busy in another test while the simulated clock advances.
+        let pool = bevy::tasks::AsyncComputeTaskPool::get();
+        room.cpu_bake = Some(pool.spawn_local(async move {
+            receive
+                .receive()
+                .await
+                .expect("test keeps the sender alive")
+        }));
+        inject(app.world_mut(), 71, Ok(room));
+        for _ in 0..400 {
+            tick(&mut app, 10);
+            if app
+                .world()
+                .resource::<PendingIndoor>()
+                .studio
+                .work
+                .as_ref()
+                .is_some_and(|w| w.phase == Phase::Lighting)
+            {
+                break;
+            }
+        }
+        // Past the display interval and the cold-window fallback. A live
+        // room has no reason to go blank while the volume is outstanding.
+        let progress = app.world().resource::<Playback>().progress;
+        tick(&mut app, 21_000);
+        assert!(app.world().get_entity(root).is_ok());
+        assert_ne!(app.world().resource::<Playback>().progress, progress);
+        assert_eq!(
+            app.world()
+                .resource::<PendingIndoor>()
+                .studio
+                .work
+                .as_ref()
+                .unwrap()
+                .phase,
+            Phase::Lighting
+        );
+        if complete {
+            assert!(send
+                .send(gi::ProbeData {
+                    resolution: UVec3::splat(2),
+                    bounds_min: Vec3::ZERO,
+                    bounds_max: Vec3::ONE,
+                    values: vec![[Vec3::ONE; 6]; 8],
+                    statistics: default(),
+                })
+                .is_ok());
+            pool.with_local_executor(|executor| {
+                executor.try_tick();
+            });
+            tick(&mut app, 10);
+            assert!(app.world().get_entity(root).is_err());
+            assert_eq!(app.world().resource::<layout::IndoorManifest>().seed, 71);
+            assert_eq!(app.world().resource::<Playback>().progress, 0.);
+        } else {
+            tick(&mut app, 39_000);
+            assert_eq!(
+                app.world()
+                    .resource::<IndoorGenerationStatus>()
+                    .skipped_seed,
+                Some(71)
+            );
+            assert!(app.world().get_entity(root).is_ok());
+        }
+        assert_eq!(app.world().resource::<IndoorSequence>().index, 2);
+    }
+}
+
+#[test]
+fn skipped_optical_room_recovers_through_a_rejection_without_exposing_it() {
+    let (mut app, root) = setup();
+    app.world_mut()
+        .resource_mut::<BevyZeroverseConfig>()
+        .regenerate_ms = 300_000;
+    app.init_resource::<crate::app::KioskPlayback>();
+    app.world_mut()
+        .resource_mut::<crate::app::KioskPlayback>()
+        .warming = true;
+    inject(
+        app.world_mut(),
+        71,
+        Err(CaptureError::rejected(
+            71,
+            SceneRejectionKind::CameraPlacement,
+            "next rig".into(),
+        )),
+    );
+    tick(&mut app, 16);
+    assert_eq!(app.world().resource::<IndoorSequence>().index, 1);
+    app.world_mut()
+        .resource_mut::<crate::app::KioskPlayback>()
+        .skip_unready = true;
+    tick(&mut app, 16);
+    assert_eq!(
+        app.world()
+            .resource::<IndoorGenerationStatus>()
+            .skipped_seed,
+        Some(71)
+    );
+    assert!(app.world().get_entity(root).is_ok());
+    let world = app.world();
+    let room = bevy::tasks::block_on(prepare_indoor_typed(
+        72,
+        world.resource(),
+        world.resource(),
+        *world.resource::<gi::IndoorGiSettings>(),
+        StagedAssets::new(world.resource()),
+        StagedAssets::new(world.resource()),
+        StagedAssets::new(world.resource()),
+    ))
+    .unwrap();
+    inject(app.world_mut(), 72, Ok(room));
+    for _ in 0..500 {
+        tick(&mut app, 16);
+        if app.world().contains_resource::<layout::IndoorManifest>() {
+            break;
+        }
+    }
+    assert_eq!(app.world().resource::<layout::IndoorManifest>().seed, 72);
+    assert!(app.world().get_entity(root).is_err());
+    assert!(
+        !app.world()
+            .resource::<PendingIndoor>()
+            .studio
+            .recover_empty_viewport
+    );
+}
+
+#[test]
 fn a_ready_room_can_wait_for_a_five_minute_display_interval() {
     let (mut app, root) = setup();
     app.world_mut()
@@ -536,7 +683,7 @@ fn late_upload_releases_staged_handles_and_cpu_fallback_shares_the_seed_deadline
             .world()
             .resource::<preparation::residency::FutureAssets>()
             .material_bakes
-            .1
+            .reflections()
             .is_empty());
     }
     tick(&mut app, 1000);

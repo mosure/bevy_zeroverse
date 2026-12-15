@@ -152,9 +152,9 @@ impl KickPlateStock {
     }
 }
 
-/// Installed protection in leaf-local metres at the door's current rest pose.
+/// A bevelled sheet fitted to the moving leaf, in local metres at its current rest pose.
 #[derive(Clone, Copy, Debug)]
-pub struct FittedKickPlate {
+pub struct FittedDoorPlate {
     pub leaf_index: usize,
     pub leaf_transform: Transform,
     pub side: f32,
@@ -164,3 +164,6 @@ pub struct FittedKickPlate {
     pub corner_clip_m: f32,
     pub finish: Surface,
 }
+
+/// A lower protective plate, returned by `DoorInstallation::kick_plates`.
+pub type FittedKickPlate = FittedDoorPlate;

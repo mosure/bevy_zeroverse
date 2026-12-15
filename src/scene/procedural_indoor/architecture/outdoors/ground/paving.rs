@@ -59,7 +59,7 @@ impl Rect {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Frame {
+pub(in super::super) struct Frame {
     origin: Vec3,
     x: Vec3,
     z: Vec3,
@@ -80,6 +80,10 @@ impl Frame {
         Vec2::new(d.dot(self.x), d.dot(self.z))
     }
 
+    pub fn point(self, local: Vec2, y: f32) -> Vec3 {
+        self.origin + self.x * local.x + self.z * local.y + Vec3::Y * y
+    }
+
     fn corners(self, rect: Rect, y: f32) -> [Vec3; 4] {
         let origin = self.origin + Vec3::Y * y;
         let lo = origin + self.x * rect.lo.x + self.z * rect.lo.y;
@@ -88,7 +92,7 @@ impl Frame {
         [lo, lo + z, lo + z + x, lo + x]
     }
 
-    pub fn top(self, g: &mut Geometry, rect: Rect, y: f32, offset: Vec2) {
+    pub(super) fn top(self, g: &mut Geometry, rect: Rect, y: f32, offset: Vec2) {
         let [lo, hi] = [rect.lo + offset, rect.hi + offset];
         g.vertex_quad(
             self.corners(rect, y),
@@ -182,14 +186,22 @@ impl Frame {
         });
     }
 
-    pub fn rim(self, g: &mut Geometry, outer: Rect, inner: Rect, soil: f32, base: f32, crest: f32) {
+    pub(super) fn rim(
+        self,
+        g: &mut Geometry,
+        outer: Rect,
+        inner: Rect,
+        soil: f32,
+        base: f32,
+        crest: f32,
+    ) {
         outer.without(Some(inner), |r| self.top(g, r, crest, Vec2::ZERO));
         self.sides(g, outer, base, crest, false);
         self.sides(g, inner, soil, crest, true);
     }
 
     /// The substrate has no hidden top spanning a tree pit.
-    pub fn base(self, g: &mut Geometry, r: Rect, low: f32, high: f32, hole: Option<Rect>) {
+    pub(super) fn base(self, g: &mut Geometry, r: Rect, low: f32, high: f32, hole: Option<Rect>) {
         g.metric_quad(self.corners(r, low), -Vec3::Y);
         self.sides(g, r, low, high, false);
         r.without(hole, |s| self.top(g, s, high, Vec2::ZERO));

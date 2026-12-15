@@ -5,7 +5,9 @@
 //! Direct capture uses stable color/prepass ordering to resolve depth ties at
 //! contact edges independently of proxy allocation. Indirect capture retains
 //! original casters until its separate multidraw ordering is qualified.
-use crate::scene::procedural_indoor::{motion::AnimatedPart, objects::IndoorSurface};
+use crate::scene::procedural_indoor::{
+    humans::activity::equipment::DrivePart, motion::AnimatedPart, objects::IndoorSurface,
+};
 use bevy::{
     asset::RenderAssetUsages,
     camera::{
@@ -31,19 +33,19 @@ struct State {
     #[cfg(test)]
     force: Option<bool>,
 }
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     parent: Entity,
     cull: u8,
     double_sided: bool,
     depth_bias: u32,
 }
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Input {
     entity: Entity,
     order: Option<u64>,
     mesh: AssetId<Mesh>,
-    material: Handle<StandardMaterial>,
+    material: AssetId<StandardMaterial>,
     key: Key,
 }
 
@@ -149,6 +151,7 @@ fn clear(world: &mut World) {
 fn update(
     world: &mut World,
     mut events: Local<bevy::ecs::message::MessageCursor<AssetEvent<Mesh>>>,
+    mut inputs: Local<Vec<Input>>,
 ) {
     let enabled = requested(world);
     #[cfg(test)]
@@ -170,15 +173,13 @@ fn update(
             }
         })
         .collect();
-    let mut inputs = Vec::new();
-    let mut groups = BTreeMap::<Key, (GlobalTransform, Vec<Input>)>::new();
+    inputs.clear();
     let mut query = world.query_filtered::<(
         Entity,
         &Mesh3d,
         &MeshMaterial3d<StandardMaterial>,
         &ChildOf,
         &Transform,
-        &GlobalTransform,
         &InheritedVisibility,
         Has<NotShadowCaster>,
         Has<ShadowSource>,
@@ -186,11 +187,13 @@ fn update(
         Option<&crate::render::ground_truth::AnnotationOrder>,
     ), (
         With<IndoorSurface>,
+        With<GlobalTransform>,
         Without<AnimatedPart>,
+        Without<DrivePart>,
         Without<bevy::mesh::skinning::SkinnedMesh>,
     )>();
     let materials = world.resource::<Assets<StandardMaterial>>();
-    for (entity, mesh, material, parent, local, global, visible, skipped, owned, layers, order) in
+    for (entity, mesh, material, parent, local, visible, skipped, owned, layers, order) in
         query.iter(world)
     {
         if (skipped && !owned)
@@ -200,8 +203,8 @@ fn update(
         {
             continue;
         }
-        let material_handle = material.0.clone();
-        let Some(material) = materials.get(&material_handle) else {
+        let material_id = material.id();
+        let Some(material) = materials.get(material_id) else {
             continue;
         };
         if material.alpha_mode != AlphaMode::Opaque {
@@ -217,23 +220,17 @@ fn update(
             double_sided: material.double_sided,
             depth_bias: material.depth_bias.to_bits(),
         };
-        let input = Input {
+        inputs.push(Input {
             entity,
             order: order.map(|order| order.0),
             mesh: mesh.id(),
-            material: material_handle,
-            key: key.clone(),
-        };
-        inputs.push(input.clone());
-        groups
-            .entry(key)
-            .or_insert_with(|| (*global, Vec::new()))
-            .1
-            .push(input);
+            material: material_id,
+            key,
+        });
     }
     inputs.sort_by_key(|input| input.entity);
     let old = &world.resource::<State>().inputs;
-    let dirty = *old != inputs
+    let dirty = old.as_slice() != inputs.as_slice()
         || changed
             .iter()
             .any(|id| inputs.iter().any(|input| input.mesh == *id));
@@ -244,12 +241,18 @@ fn update(
         // Entity IDs and query/archetype order change when a room is replayed.
         // Stable scene-part order fixes both triangle/material selection within
         // a batch and admission under the total mesh budget across batches.
+        // A steady room only needs the membership comparison. Build the groups
+        // and acquire their material handles when a batch actually changes.
+        let mut groups = BTreeMap::<Key, Vec<Input>>::new();
+        for input in inputs.iter() {
+            groups.entry(input.key).or_default().push(*input);
+        }
         let mut groups: Vec<_> = groups.into_iter().collect();
-        for (_, (_, parts)) in &mut groups {
+        for (_, parts) in &mut groups {
             parts.sort_by_key(Input::sort_key);
         }
-        groups.sort_by_key(|(_, (_, parts))| parts[0].sort_key());
-        for (key, (global, parts)) in groups {
+        groups.sort_by_key(|(_, parts)| parts[0].sort_key());
+        for (key, parts) in groups {
             if parts.len() < 2 {
                 continue;
             }
@@ -270,13 +273,18 @@ fn update(
             // Reuse a compatible source material. Opaque shadow passes depend
             // on the cull/bias key, not albedo, and need no duplicate bindless
             // material allocations merely to combine vertices.
-            let material = parts[0].material.clone();
+            let first = world.entity(parts[0].entity);
+            let material = first
+                .get::<MeshMaterial3d<StandardMaterial>>()
+                .unwrap()
+                .clone();
+            let global = *first.get::<GlobalTransform>().unwrap();
             let batch = world
                 .spawn((
                     ShadowBatch,
                     super::RenderOnlyOverlay,
                     Mesh3d(mesh),
-                    MeshMaterial3d(material),
+                    material,
                     Transform::IDENTITY,
                     global,
                     Visibility::Inherited,
@@ -298,7 +306,7 @@ fn update(
                     .insert((ShadowSource, NotShadowCaster));
             }
         }
-        world.resource_mut::<State>().inputs = inputs;
+        std::mem::swap(&mut world.resource_mut::<State>().inputs, &mut *inputs);
     }
 }
 

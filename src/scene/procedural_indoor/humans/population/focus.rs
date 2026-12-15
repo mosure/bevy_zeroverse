@@ -1,0 +1,226 @@
+//! Seated attention after the furniture and other participants are in place.
+//! Solve a resting gaze in the actor's shoulder frame, before placing cameras.
+//! Nothing in this pass changes an occupant's support, bounds or body pose.
+use super::*;
+
+const VERSION: u32 = 492;
+
+// The two eyes already have a common, off-axis fixation point. Solve for the
+// neck rotation which brings it onto the target. The pose solver uses the
+// shoulder frame and applies roll before pitch and yaw.
+fn neck(aim: Vec3, target: Vec3) -> Option<(f32, f32)> {
+    if target.z >= -0.20 {
+        return None;
+    }
+    let pitch = (target.normalize().y / aim.yz().length())
+        .clamp(-1., 1.)
+        .asin()
+        - aim.y.atan2(-aim.z);
+    let tilted = Quat::from_rotation_x(pitch) * aim;
+    let yaw = (-target.x).atan2(-target.z) - (-tilted.x).atan2(-tilted.z);
+    (yaw.abs() < 0.82 && (-0.48..0.22).contains(&pitch)).then_some((yaw, pitch))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Look {
+    pub(super) yaw: f32,
+    pub(super) pitch: f32,
+    pub(super) distance_m: f32,
+    pub(super) eyes: Vec3,
+}
+
+pub(super) struct Focus {
+    pivot: Vec3,
+    roll: f32,
+    scale: f32,
+    base: Quat,
+    aim: Vec3,
+    pub(super) eye: Vec3,
+}
+
+impl Focus {
+    pub(super) fn new(h: &IndoorHuman) -> Option<Self> {
+        let pose = h.pose_program.as_ref()?;
+        let base = h.transform().rotation * rig::cranial_rotation(&h.joints, 0.);
+        // Fitted socket midpoint relative to the head joint. No Anny build
+        // or skinning during layout. Neck pitch and yaw rotate in this frame.
+        let eye = sight::head(h) + base * Vec3::new(0., -0.017, -0.086) * (h.stature / 1.75);
+        let aim =
+            Quat::from_rotation_z(pose.head_roll) * eyes::fixation(h.seed, h.pose).normalize();
+        let scale = h.stature / 1.75;
+        Some(Self {
+            base,
+            aim,
+            eye,
+            scale,
+            roll: pose.head_roll,
+            pivot: sight::head(h) - Vec3::Y * 0.055 * scale,
+        })
+    }
+
+    pub(super) fn toward(&self, target: Vec3) -> Option<Look> {
+        // A turn moves the eye sockets about the neck. A single correction
+        // is enough to account for the lateral shift at a close table.
+        let solve = |at: Vec3| neck(self.aim, self.base.inverse() * (target - at));
+        let (yaw, pitch) = solve(self.eye)?;
+        let turning = self.base * Quat::from_euler(EulerRot::YXZ, yaw, pitch, self.roll);
+        let eyes = self.pivot + turning * (Vec3::new(0., 0.038, -0.086) * self.scale);
+        let (yaw, pitch) = solve(eyes)?;
+        let distance_m = target.distance(eyes);
+        (0.30..=5.0).contains(&distance_m).then_some(Look {
+            yaw,
+            pitch,
+            distance_m,
+            eyes,
+        })
+    }
+}
+
+pub(super) fn conversation(
+    scene: &IndoorManifest,
+    h: &IndoorHuman,
+    sight: &mut sight::Sightlines,
+) -> Option<(usize, Look)> {
+    let table = h.meeting_table(scene)?.id;
+
+    // Keep some people disengaged or taking in the rest of the room.
+    let probability = match h.pose {
+        HumanPoseKind::SeatedTalking => 0.62,
+        HumanPoseKind::SeatedListening => 0.76,
+        _ => return None,
+    };
+    if !stream(h.seed, u64::from_le_bytes(*b"SeatPeer")).random_bool(probability) {
+        return None;
+    }
+    let focus = Focus::new(h)?;
+    let mut best = None;
+    let mut best_rank = (f32::INFINITY, usize::MAX);
+    for peer in &scene.humans {
+        if peer.id == h.id
+            || peer.neighbor
+            || peer.meeting_table(scene).is_none_or(|at| at.id != table)
+        {
+            continue;
+        }
+        let front =
+            peer.transform().rotation * rig::cranial_rotation(&peer.joints, 0.) * Vec3::NEG_Z;
+        let head = sight::head(peer) + (front * 0.072 - Vec3::Y * 0.017) * (peer.stature / 1.75);
+        let delta = head - focus.eye;
+        let d = delta.length();
+        if !(0.73..4.83).contains(&d) || (focus.base * Vec3::NEG_Z).dot(delta) < 0.57 * d {
+            continue;
+        }
+        // A pair owns its own draw so early seats and occupant order
+        // cannot steer the choice. Reject a back turned to the conversation.
+        if front.dot(delta) > 0. {
+            continue;
+        }
+        let mut rng = stream(
+            h.seed,
+            u64::from_le_bytes(*b"SeatPair") ^ peer.seed.rotate_left(11),
+        );
+        // Eyes, cheek or mouth, without a universal stare at one exact
+        // landmark. Offset in metres so nearby faces admit a wider angle.
+        let offset = Vec3::new(
+            rng.random_range(-0.048..0.048),
+            rng.random_range(-0.055..0.027),
+            0.,
+        );
+        let target = head + focus.base * offset;
+        let Some(look) = focus.toward(target) else {
+            continue;
+        };
+        // A speaking neighbour draws attention but does not win every seat.
+        let bias = if peer.pose == HumanPoseKind::SeatedTalking {
+            -0.24
+        } else {
+            0.
+        };
+        let cost = rng.random::<f32>() + bias + 0.13 * d + 0.24 * look.yaw.abs();
+        let rank = (cost, peer.id);
+        if rank >= best_rank || !sight.clear_face(scene, h, peer.id, look.eyes, head) {
+            continue;
+        }
+        best_rank = rank;
+        best = Some((peer.id, look));
+    }
+    best
+}
+
+pub(super) fn attend(scene: &mut IndoorManifest) {
+    if scene.generator_version < VERSION {
+        return;
+    }
+    let mut sight = sight::Sightlines::default();
+    for i in 0..scene.humans.len() {
+        let h = &scene.humans[i];
+        if !h.pose.seated() || h.neighbor || h.portrait().is_none() {
+            continue;
+        }
+        let turn = match h.pose {
+            HumanPoseKind::SeatedWorking => super::screens::choice(scene, h, &mut sight),
+            _ => conversation(scene, h, &mut sight).map(|(_, angles)| angles),
+        };
+        if let Some(look) = turn {
+            let h = &mut scene.humans[i];
+            h.head_yaw = look.yaw;
+            let pose = h.pose_program.as_mut().unwrap();
+            pose.head_pitch = look.pitch;
+            pose.seated_focus_m = Some(look.distance_m);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn neck_compensates_for_roll_and_a_preexisting_eye_direction() {
+        for roll in [-0.12, 0., 0.08] {
+            let aim = Quat::from_rotation_z(roll) * Vec3::new(0.15, -0.19, -1.).normalize();
+            for dx in [-0.26, 0., 0.22] {
+                let d = Vec3::new(dx, -0.21, -0.86);
+                let (yaw, pitch) = neck(aim, d).unwrap();
+                let turned = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch) * aim;
+                assert!(turned.distance(d.normalize()) < 1e-5);
+            }
+            assert!(neck(aim, Vec3::Z).is_none());
+            assert!(neck(aim, Vec3::new(0., -1., -0.27)).is_none());
+        }
+    }
+
+    #[test]
+    fn placement_order_does_not_choose_a_tablemate() {
+        let mut room =
+            IndoorManifest::generate_with_humans(93001, IndoorLayout::Conference, 0.65, 0, 0.85)
+                .unwrap();
+        let pick = |room: &IndoorManifest, person: &IndoorHuman| {
+            conversation(room, person, &mut sight::Sightlines::default())
+        };
+        let (h, (peer, angles)) = room
+            .humans
+            .iter()
+            .find_map(|h| pick(&room, h).map(|choice| (h.clone(), choice)))
+            .unwrap();
+        assert_eq!(
+            (angles.yaw, angles.pitch),
+            (h.head_yaw, h.pose_program.as_ref().unwrap().head_pitch)
+        );
+        assert_ne!(h.id, peer);
+        room.humans.reverse();
+        assert_eq!(pick(&room, &h), Some((peer, angles)));
+
+        let mut alone = h.clone();
+        alone.chair = None;
+        assert_eq!(pick(&room, &alone), None);
+        // A full partition between the two people blocks this specific
+        // partner. Leave other directions available for a different choice.
+        let target = room.humans.iter().find(|p| p.id == peer).unwrap();
+        let mut divider = h.meeting_table(&room).unwrap().clone();
+        divider.id = room.objects.len();
+        divider.size = Vec3::new(0.48, 2.20, 0.48);
+        divider.position = ((sight::head(&h) + sight::head(target)) * 0.5).with_y(h.position.y);
+        room.objects.push(divider);
+        assert!(pick(&room, &h).is_none_or(|(id, _)| id != peer));
+    }
+}

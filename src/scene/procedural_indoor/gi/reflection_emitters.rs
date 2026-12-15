@@ -26,6 +26,8 @@ impl ReflectionEmitters {
         }
         for o in scene.objects.iter().filter(|o| {
             o.kind == ObjectKind::DeskLamp
+                || (o.kind == ObjectKind::WallSconce
+                    && scene.generator_version >= objects::equipment::sconce::FITTED)
                 || (scene.generator_version >= photometry::TASK_APERTURES
                     && matches!(
                         o.kind,
@@ -52,6 +54,11 @@ impl ReflectionEmitters {
                     let mut aperture = super::super::geometry::Geometry::default();
                     lens.write_aperture(&mut aperture);
                     (aperture, lens.emitting_area_m2())
+                } else if o.kind == ObjectKind::WallSconce {
+                    let head = objects::equipment::sconce::parameters(o);
+                    let mut aperture = super::super::geometry::Geometry::default();
+                    head.write_aperture(&mut aperture);
+                    (aperture, head.emitting_area_m2())
                 } else {
                     objects::accessories::lamps::reflection_aperture(o)
                 };

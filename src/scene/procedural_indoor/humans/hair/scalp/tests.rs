@@ -4,6 +4,102 @@ use crate::scene::procedural_indoor::humans::{
 };
 
 #[test]
+fn scale_and_rotation_carry_the_crown_and_clipped_rims_with_the_head() {
+    let h = sample_person(
+        131,
+        0,
+        Vec3::ZERO,
+        0.,
+        HumanPoseKind::StandingRelaxed,
+        None,
+        false,
+    );
+    let radii = Vec3::new(0.082, 0.116, 0.098);
+    // Two adjoining curved scalp patches span the hairline and crown.
+    let rest = [
+        (0.27_f32, -0.38_f32),
+        (0.27, 0.),
+        (0.27, 0.38),
+        (1.03, -0.38),
+        (1.03, 0.),
+        (1.03, 0.38),
+    ]
+    .map(|(lat, lon)| radii * Vec3::new(lat.cos() * lon.sin(), lat.sin(), -lat.cos() * lon.cos()));
+    let normals = rest.map(|p| (p / radii.powf(2.)).normalize());
+    let faces = [0_i64, 3, 4, 1, 1, 4, 5, 2];
+    let receded = super::super::ScalpCoverage {
+        front_depth: 0.55,
+        temple_width: 0.68,
+        forelock: 0.22,
+        crown_radius: 0.,
+        crown_aspect: 1.,
+        crown_center: [0.03, 0.21],
+        feather: 0.09,
+        thinning: None,
+    };
+    for (style, coverage) in [
+        (HairStyle::WavyLong, None),
+        (HairStyle::Buzz, None),
+        (HairStyle::Buzz, Some(receded)),
+        (HairStyle::SidePart, None),
+        (HairStyle::SidePart, Some(receded)),
+        (HairStyle::Afro, None),
+    ] {
+        let mut h = h.clone();
+        h.hairstyle = style as u8;
+        let program = &mut h.appearance.as_mut().unwrap().hair_program;
+        program.fit_style(h.seed, style);
+        program.coverage = coverage;
+        let groom = Groom::new(&h, -radii, radii);
+        let build = |scale, rotation: Quat, translation: Vec3| {
+            let posed = rest.map(|p| translation + rotation * (p * scale));
+            let normals = normals.map(|n| rotation * n);
+            let mut g = Geometry::default();
+            append(
+                &groom,
+                style,
+                &rest,
+                &posed,
+                &normals,
+                &faces,
+                |_| true,
+                rotation,
+                Mat4::from_scale_rotation_translation(Vec3::splat(scale), rotation, translation),
+                &mut g,
+            );
+            g
+        };
+        let control = build(1., Quat::IDENTITY, Vec3::ZERO);
+        assert!(control.indices.len() > 12);
+        for scale in [0.76, 1.29] {
+            let turn = Quat::from_euler(EulerRot::YXZ, 0.85, -0.32, 0.13);
+            let shift = Vec3::new(0.54, 1.23, -0.38);
+            let posed = build(scale, turn, shift);
+            if style == HairStyle::Buzz {
+                let max_texels = posed
+                    .uvs
+                    .iter()
+                    .zip(&control.uvs)
+                    .map(|(a, b)| Vec2::from_array(*a).distance(Vec2::from_array(*b)) * 128.)
+                    .fold(0_f32, f32::max);
+                assert!(max_texels < 0.0001, "scalp chart moved {max_texels} texels");
+            }
+            assert!(
+                posed.indices == control.indices,
+                "{style:?}: topology changed at head scale {scale}"
+            );
+            for (&p, &q) in control.positions.iter().zip(&posed.positions) {
+                let expected = shift + turn * (Vec3::from_array(p) * scale);
+                assert!(
+                    expected.distance(Vec3::from_array(q)) < 2e-5,
+                    "{style:?} {scale}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn clipping_opens_both_banks_inside_a_cell_and_closes_the_visible_rims() {
     let vertices = [
         (-0.015, -0.012),
@@ -24,7 +120,7 @@ fn clipping_opens_both_banks_inside_a_cell_and_closes_the_visible_rims() {
     });
     let mut g = Geometry::default();
     for indices in [[0, 1, 2], [0, 2, 3]] {
-        cut_triangle(indices.map(|i| quad[i]), true, &mut g);
+        cut_triangle(indices.map(|i| quad[i]), true, false, 1e-18, &mut g, None);
     }
     let mut area = 0.;
     let mut lengths = [0.; 2];
@@ -57,13 +153,90 @@ fn clipping_opens_both_banks_inside_a_cell_and_closes_the_visible_rims() {
         lengths.iter().all(|s| (s - 0.012).abs() < 1e-7),
         "{lengths:?}"
     );
+
+    // Tapered roots retain exactly the same opening in plan, including
+    // both banks of the part, without a second vertical curtain.
+    let mut tapered = Geometry::default();
+    for indices in [[0, 1, 2], [0, 2, 3]] {
+        cut_triangle(
+            indices.map(|i| quad[i]),
+            true,
+            true,
+            1e-18,
+            &mut tapered,
+            None,
+        );
+    }
+    let mut projected = 0.;
+    for t in tapered.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| Vec3::from(tapered.positions[i as usize]));
+        for p in [a, b, c] {
+            if p.z.abs() < 1e-7 || (p.x.abs() - half_width).abs() < 1e-7 {
+                assert!((p.y + 0.00035).abs() < 1e-8);
+            }
+        }
+        let y = (b - a).cross(c - a).y;
+        assert!(y > 0.);
+        projected += 0.5 * y;
+    }
+    assert!((area - projected).abs() < 1e-9);
+    assert!(tapered.indices.len() < g.indices.len());
+}
+
+#[test]
+fn tapered_part_rejoins_the_uncut_neighbour_and_closes_both_banks() {
+    // The next cell shares AB and has no part. Its edge is still raised.
+    // Keep the test off centre so a midpoint or a flat cap would fail.
+    let tri = [
+        (-0.017, 0.010, 0.012, 0.),
+        (0.011, 0.006, 0.012, 0.),
+        (0., 0.004, -0.012, 0.002),
+    ]
+    .map(|(x, y, z, width)| Vertex {
+        p: Vec3::new(x, y, z),
+        inner: Vec3::new(x, -0.00035, z),
+        n: Vec3::Y,
+        uv: Vec2::new(0.57 + x, 0.32 + z),
+        field: 0.025,
+        bank: Vec2::new(x, width),
+    });
+    let mut g = Geometry::default();
+    cut_triangle(tri, true, true, 1e-18, &mut g, None);
+    let mut along = 0.;
+    let mut ends = [0; 2];
+    for indices in g.indices.as_chunks::<3>().0 {
+        let [a, b, c] = indices.map(|i| Vec3::from(g.positions[i as usize]));
+        let [u, v, w] = indices.map(|i| Vec2::from(g.uvs[i as usize]));
+        let normal = (b - a).cross(c - a).normalize();
+        for uv in [u, v, w] {
+            assert!((uv - Vec2::new(0.57, 0.32)).abs().max_element() < 0.018);
+        }
+        assert!((v - u).perp_dot(w - u).abs() > 1e-11);
+        if normal.y.abs() < 1e-5 {
+            // Each closing triangle faces the exposed skin in the gap.
+            assert!(normal.x * (a.x + b.x + c.x) < 0.);
+            assert!(indices
+                .iter()
+                .all(|&k| normal.dot(Vec3::from(g.normals[k as usize])) > 0.99));
+            ends[usize::from(normal.x > 0.)] += 1;
+        } else {
+            assert!(normal.y > 0.);
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if p.z == tri[0].p.z && q.z == tri[0].p.z {
+                    along += p.distance(q);
+                }
+            }
+        }
+    }
+    assert_eq!(ends, [1, 1]);
+    assert!((along - tri[0].p.distance(tri[1].p)).abs() < 1e-7);
 }
 
 #[test]
 fn shared_edges_ignore_winding_and_skin_follows_the_actual_anny_diagonal() {
     let q = [9, 6, 13, 4];
     let next = [13, 6, 20, 16];
-    for steps in [2, 3] {
+    for steps in [2, 3, 4] {
         for t in 0..=steps {
             assert_eq!(
                 shared_point(q, steps, t, steps),

@@ -12,8 +12,9 @@ use bevy::{
         schedule::{camera_driver, Core3d},
         upscaling::{upscaling, ViewUpscalingPipeline},
     },
+    pbr::LightKeyCache,
     render::{
-        camera::ExtractedCamera,
+        camera::{DirtySpecializationSystems, DirtySpecializations, ExtractedCamera},
         renderer::{CurrentView, RenderGraph, RenderGraphSystems, RenderQueue},
         sync_world::RenderEntity,
         view::ViewTarget,
@@ -47,8 +48,15 @@ pub(crate) struct Frame {
     resolves: Vec<Draw<AssetId<Image>>>,
     started: bool,
     encoded: bool,
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    warming: bool,
 }
 impl Frame {
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    pub(crate) fn defer_presentation(&self) -> bool {
+        self.warming && !self.started
+    }
+
     fn all_drawn(&self) -> bool {
         !self.rasters.is_empty()
             && self.rasters.iter().all(|d| d.seen.load(Ordering::Relaxed))
@@ -72,7 +80,14 @@ impl Frame {
 pub(super) fn install(render: &mut SubApp) {
     render
         .init_resource::<Frame>()
-        .add_systems(ExtractSchedule, extract);
+        .add_systems(ExtractSchedule, extract)
+        .add_systems(
+            ExtractSchedule,
+            refresh_shadows
+                .after(extract)
+                .after(DirtySpecializationSystems::Clear)
+                .run_if(pending),
+        );
     render.add_systems(
         RenderGraph,
         (readiness::update, begin)
@@ -106,15 +121,47 @@ fn encoded(frame: Res<Frame>) -> bool {
     frame.encoded
 }
 
+// During room preparation Bevy can specialize a shadow view before all its
+// casters are available. Binding the final GI volume changes the camera key,
+// but not the light key. Ask Bevy to reconsider the visible casters in the
+// room's retained shadow views once per optical ticket. New views already do
+// this on creation. Keep the compiled pipelines and depth allocations.
+fn refresh_shadows(
+    frame: Res<Frame>,
+    parents: Extract<Query<&ChildOf>>,
+    lights: Res<LightKeyCache>,
+    mut dirty: ResMut<DirtySpecializations>,
+    mut refreshed: Local<Option<u64>>,
+) {
+    let Some(intent) = &frame.intent else { return };
+    let receipt = &intent.receipt;
+    if *refreshed == Some(receipt.generation) {
+        return;
+    }
+    *refreshed = Some(receipt.generation);
+    dirty.views.extend(lights.keys().copied().filter(|view| {
+        parents
+            .get(view.main_entity.id())
+            .is_ok_and(|parent| parent.parent() == receipt.root)
+    }));
+}
+
 fn extract(
     mut frame: ResMut<Frame>,
     state: Extract<Res<SceneCaptureState>>,
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))] kiosk: Extract<
+        Option<Res<crate::app::KioskPlayback>>,
+    >,
     entities: Extract<Query<&RenderEntity>>,
     faces: Extract<Query<(&LensFace, &RenderTarget, &RenderEntity)>>,
 ) {
     frame.intent = None;
     frame.started = false;
     frame.encoded = false;
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    {
+        frame.warming = kiosk.as_ref().is_some_and(|k| k.warming);
+    }
     frame.rasters.clear();
     frame.angular.clear();
     frame.resolves.clear();
@@ -153,7 +200,7 @@ fn extract(
     }
     frame.intent = Some(intent.clone());
 }
-fn begin(mut frame: ResMut<Frame>, ready: Res<CapturePipelineReadiness>) {
+pub(crate) fn begin(mut frame: ResMut<Frame>, ready: Res<CapturePipelineReadiness>) {
     frame.started = frame
         .intent
         .as_ref()
@@ -234,6 +281,21 @@ pub(super) fn trace_test_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    fn only_a_cold_presentation_may_defer_the_camera_driver() {
+        let mut world = World::new();
+        world.init_resource::<Frame>();
+        let defer = crate::sample::render_settling::defer_camera_render;
+        for warming in [false, true, false] {
+            for started in [false, true] {
+                let mut frame = world.resource_mut::<Frame>();
+                frame.warming = warming;
+                frame.started = started;
+                assert_eq!(defer(&world), warming && !started);
+            }
+        }
+    }
     #[test]
     fn a_cold_draw_requires_every_raster_lens_and_final_resolve_in_one_frame() {
         let mut world = World::new();

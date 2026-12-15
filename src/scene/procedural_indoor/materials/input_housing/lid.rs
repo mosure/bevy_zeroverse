@@ -62,6 +62,80 @@ mod tests {
     };
 
     #[test]
+    fn rear_cover_inserts_bind_only_the_stock_used_by_each_product() {
+        let mut scene =
+            IndoorManifest::generate_with_humans(310, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+        let mut seen = BTreeSet::new();
+        for seed in 0..256 {
+            let o = audit::fixture(ObjectKind::Laptop, seed);
+            let h = Housing::for_object(&o);
+            let style = computers::exterior::CoverStyle::sample(&o, &h);
+            if !seen.insert(style) {
+                continue;
+            }
+            scene.objects = vec![o];
+            let object = &scene.objects[0];
+            let mesh = build_manifest_object(&scene, object);
+            let mut selection = MaterialSelection {
+                surfaces: default(),
+                direct_surfaces: default(),
+                finishes: default(),
+            };
+            for (surface, label) in mesh.parts.keys() {
+                if let Some(slot) = finish_slot(*surface, label)
+                    .filter(|&slot| super::super::supports(*surface, slot))
+                {
+                    selection.select_finish(*surface, slot);
+                }
+            }
+            let (mut images, mut assets) = (
+                Assets::<Image>::default(),
+                Assets::<StandardMaterial>::default(),
+            );
+            let (mut full, mut selected) = (BTreeMap::new(), BTreeMap::new());
+            install(&scene, &mut images, &mut assets, None, &mut full);
+            install(
+                &scene,
+                &mut images,
+                &mut assets,
+                Some(&selection),
+                &mut selected,
+            );
+            assert!(full.keys().eq(selected.keys()), "{style:?}");
+            let insert = style.finish(&h, seed);
+            if let Some(key) = insert {
+                let mat = assets.get(&full[&key]).unwrap();
+                let partial = assets.get(&selected[&key]).unwrap();
+                assert_eq!(
+                    (mat.base_color, mat.metallic, mat.perceptual_roughness),
+                    (
+                        partial.base_color,
+                        partial.metallic,
+                        partial.perceptual_roughness
+                    )
+                );
+                assert_eq!(mat.alpha_mode, AlphaMode::Opaque);
+                for (a, b) in [
+                    (&mat.normal_map_texture, &partial.normal_map_texture),
+                    (
+                        &mat.metallic_roughness_texture,
+                        &partial.metallic_roughness_texture,
+                    ),
+                ] {
+                    assert_eq!(
+                        images.get(a.as_ref().unwrap()).unwrap().data,
+                        images.get(b.as_ref().unwrap()).unwrap().data
+                    );
+                }
+            }
+            if seen.len() == 4 {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 4);
+    }
+
+    #[test]
     fn selected_and_full_builds_bind_the_visible_opaque_lid_finishes() {
         let mut scene =
             IndoorManifest::generate_with_humans(310, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();

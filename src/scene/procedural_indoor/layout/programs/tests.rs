@@ -163,60 +163,79 @@ fn accepted_meetings_have_real_seats_and_replayable_receipts() {
     );
 }
 
+fn has_seating_for_surface(scene: &IndoorManifest, table: &IndoorObject) -> bool {
+    !table.neighbor
+        && matches!(
+            table.kind,
+            ObjectKind::Desk | ObjectKind::Table | ObjectKind::CoffeeTable
+        )
+        && scene.objects.iter().any(|seat| {
+            if seat.neighbor || (table.position.y - seat.position.y).abs() > 0.01 {
+                return false;
+            }
+            if seat.kind == ObjectKind::Chair {
+                return seat.interaction_target == Some(table.id);
+            }
+            if seat.kind != ObjectKind::Sofa || table.kind != ObjectKind::CoffeeTable {
+                return false;
+            }
+            let local = seat
+                .transform()
+                .compute_affine()
+                .inverse()
+                .transform_point3(table.position);
+            local.z < -seat.size.z * 0.5
+                && local.z > -seat.size.z * 0.5 - table.size.z - 1.
+                && local.x.abs() < (seat.size.x + table.size.x) * 0.5
+        })
+}
+
 #[test]
 fn constrained_mixed_activity_room_retains_a_complete_furniture_group() {
-    let scene =
-        IndoorManifest::generate_with_humans(43_218_880, IndoorLayout::Mixed, 0.65, 3, 0.25)
-            .unwrap();
+    // The reported room used the original ten-profile office catalog.
+    let scene = IndoorManifest::office_regression_fixture(43_218_880, 0.65, 3, 0.25).unwrap();
     validate_layout(&scene).unwrap();
     let table = scene
         .objects
         .iter()
-        .find(|table| {
-            !table.neighbor
-                && table.kind == ObjectKind::CoffeeTable
-                && scene.objects.iter().any(|seat| {
-                    if seat.neighbor {
-                        return false;
-                    }
-                    // Continuous room composition can pair a surface with
-                    // lounge chairs instead of the original seed's sofa.
-                    if seat.kind == ObjectKind::Chair {
-                        return seat.interaction_target == Some(table.id);
-                    }
-                    let local = seat
-                        .transform()
-                        .compute_affine()
-                        .inverse()
-                        .transform_point3(table.position);
-                    seat.kind == ObjectKind::Sofa
-                        && local.z < -seat.size.z * 0.5
-                        && local.z > -seat.size.z * 0.5 - table.size.z - 1.
-                        && local.x.abs() < (seat.size.x + table.size.x) * 0.5
-                })
-        })
-        .expect("accepted lounge seating must have a usable primary activity surface");
+        .find(|o| has_seating_for_surface(&scene, o))
+        .expect("the primary activity must have a usable seat and surface");
     assert!(scene.placement_clear(table, 0.06));
-    assert!(validate_geometry(&scene).unwrap().semantic_triangles["coffee_table"] > 0);
+    assert!(validate_geometry(&scene).unwrap().semantic_triangles[table.kind.class_name()] > 0);
     assert_eq!(
         scene,
-        IndoorManifest::generate_with_humans(43_218_880, IndoorLayout::Mixed, 0.65, 3, 0.25)
-            .unwrap()
+        IndoorManifest::office_regression_fixture(43_218_880, 0.65, 3, 0.25).unwrap()
     );
+}
+
+#[test]
+fn lounges_place_coffee_tables_with_reachable_seating() {
+    let mut furnished = 0;
+    for seed in 0..32 {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Lounge, 0.65, 0, 0.).unwrap();
+        if let Some(table) = scene
+            .objects
+            .iter()
+            .find(|o| o.kind == ObjectKind::CoffeeTable && has_seating_for_surface(&scene, o))
+        {
+            assert!(scene.placement_clear(table, 0.0), "seed {seed}");
+            if furnished == 0 {
+                assert!(validate_geometry(&scene).unwrap().semantic_triangles["coffee_table"] > 0);
+            }
+            furnished += 1;
+        }
+    }
+    assert!(furnished >= 3, "only {furnished} complete lounge groups");
 }
 
 #[test]
 fn constrained_activity_room_supports_density_and_occupancy_variation() {
     for density in [0.0, 0.35, 0.65, 1.0] {
         for human_density in [0.0, 0.25, 1.0] {
-            let scene = IndoorManifest::generate_with_humans(
-                43_218_880,
-                IndoorLayout::Mixed,
-                density,
-                3,
-                human_density,
-            )
-            .unwrap();
+            let scene =
+                IndoorManifest::office_regression_fixture(43_218_880, density, 3, human_density)
+                    .unwrap();
             validate_layout(&scene).unwrap_or_else(|e| {
                 panic!("density={density}, human_density={human_density}: {e}")
             });
@@ -302,7 +321,7 @@ fn constrained_library_seed_49981871_retains_sufficient_activity_furniture() {
     assert!(scene
         .objects
         .iter()
-        .any(|o| !o.neighbor && o.kind == ObjectKind::Bookcase));
+        .any(|o| !o.neighbor && matches!(o.kind, ObjectKind::Bookcase | ObjectKind::LibraryStack)));
     let mut recovered = scene.clone();
     recovered.complete_underfilled_activity_groups();
     assert_eq!(scene, recovered, "recovery must be idempotent");
@@ -334,7 +353,23 @@ fn constrained_library_seed_49981871_preserves_density_population_and_camera_con
 }
 
 #[test]
-fn raised_kitchenette_65286812_completes_supported_waste_storage() {
+fn kitchenette_65286812_and_raised_service_run_have_supported_waste_storage() {
+    fn sink_floor_with_nearby_bin(scene: &IndoorManifest) -> f32 {
+        let sink = scene
+            .objects
+            .iter()
+            .find(|o| !o.neighbor && o.kind == ObjectKind::KitchenSink)
+            .unwrap();
+        assert!(
+            scene.objects.iter().any(|o| !o.neighbor
+                && o.kind == ObjectKind::TrashCan
+                && (o.position.y - sink.position.y).abs() < 0.001
+                && o.position.distance(sink.position) < 2.0),
+            "the completed storage must serve the kitchen on its supported floor"
+        );
+        sink.position.y
+    }
+
     for density in [0., 0.35, 0.65, 1.] {
         for human_density in [0., 0.25, 1.] {
             let scene = IndoorManifest::generate_with_humans(
@@ -352,22 +387,18 @@ fn raised_kitchenette_65286812_completes_supported_waste_storage() {
             replay.complete_underfilled_activity_groups();
             assert_eq!(scene, replay, "accepted rooms must not be refurnished");
             if density == 0.65 {
-                let sink = scene
-                    .objects
-                    .iter()
-                    .find(|o| !o.neighbor && o.kind == ObjectKind::KitchenSink)
-                    .unwrap();
-                assert!(sink.position.y > 0.1, "exercise a raised kitchen floor");
-                assert!(
-                    scene.objects.iter().any(|o| !o.neighbor
-                        && o.kind == ObjectKind::TrashCan
-                        && (o.position.y - sink.position.y).abs() < 0.001
-                        && o.position.distance(sink.position) < 2.0),
-                    "the completed storage must serve the kitchen on its supported floor"
-                );
+                sink_floor_with_nearby_bin(&scene);
             }
         }
     }
+    let raised =
+        IndoorManifest::generate_with_humans(1983, IndoorLayout::Kitchenette, 0.65, 0, 0.).unwrap();
+    validate_layout(&raised).unwrap();
+    validate_geometry(&raised).unwrap();
+    assert!(
+        sink_floor_with_nearby_bin(&raised) > 0.1,
+        "exercise a raised service run"
+    );
     let a = IndoorManifest::generate(65_286_812, IndoorLayout::Mixed, 0.65, 0).unwrap();
     let b = IndoorManifest::generate(65_286_812, IndoorLayout::Mixed, 0.65, 0).unwrap();
     assert_eq!(a, b, "the repair must preserve deterministic replay");

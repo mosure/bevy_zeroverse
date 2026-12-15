@@ -62,6 +62,30 @@ impl Snapshot {
                 .all(|(a, b)| bytemuck::bytes_of(a) == bytemuck::bytes_of(&b.world_from_local))
     }
 
+    // Extraction contributes one contiguous span per unique mesh entity.
+    // A partial topology must retain the ordinary per-vertex validity mask.
+    fn fully_tracked(&self) -> bool {
+        let mut end = 0;
+        for object in &self.topology {
+            if object.vertices.start != end || object.vertices.end < end {
+                return false;
+            }
+            end = object.vertices.end;
+        }
+        end == self.positions.len()
+    }
+
+    fn stationary_vertices(&self) -> Vec<FlowVertex> {
+        self.positions
+            .iter()
+            .map(|p| FlowVertex {
+                source: p.to_array(),
+                target: p.to_array(),
+                valid: 1.,
+            })
+            .collect()
+    }
+
     fn correspondence(&self, target: &Self) -> Vec<FlowVertex> {
         let targets: HashMap<_, _> = target.topology.iter().map(|t| (t.entity, t)).collect();
         let mut vertices: Vec<_> = self
@@ -115,6 +139,7 @@ pub(super) struct ViewSnapshot {
 #[derive(Resource, Default)]
 pub(super) struct FlowHistory {
     angular: super::angular::flow::History,
+    source: Option<super::angular::flow::Source>,
     stamp: (u64, u64),
     snapshot: Option<Snapshot>,
     views: HashMap<AssetId<Image>, ViewSnapshot>,
@@ -216,6 +241,7 @@ impl Pipeline {
 pub(super) fn prepare(
     cameras: Query<(&GroundTruthCamera, Option<&ExtractedView>)>,
     geometry: Res<ExtractedGeometry>,
+    angular_state: Res<super::angular::State>,
     images: Res<RenderAssets<GpuImage>>,
     mut pipeline: ResMut<FlowPipeline>,
     cache: Res<PipelineCache>,
@@ -224,7 +250,10 @@ pub(super) fn prepare(
     queue: Res<RenderQueue>,
     diagnostics: Res<GroundTruthDiagnostics>,
 ) {
-    let cameras: Vec<_> = cameras.iter().filter(|(c, _)| c.flow.is_some()).collect();
+    let cameras: Vec<_> = cameras
+        .iter()
+        .filter(|(c, _)| c.flow.is_some() && !c.empty_flow)
+        .collect();
     let Some((first, _)) = cameras.first() else {
         if history.snapshot.is_some() {
             let mut angular = std::mem::take(&mut history.angular);
@@ -256,10 +285,14 @@ pub(super) fn prepare(
         }
         return;
     }
-    if cameras
-        .iter()
-        .any(|(c, _)| images.get(&c.world_depth).is_none())
-    {
+    // Don't advance the stamp before both inputs and destinations are
+    // resident. A deferred upload must be able to retry the same pair.
+    if cameras.iter().any(|(c, _)| {
+        images.get(&c.world_depth).is_none()
+            || c.flow
+                .as_ref()
+                .is_none_or(|output| images.get(output).is_none())
+    }) {
         return;
     }
     // Headless readback disables cameras between requests. Bevy removes their
@@ -283,9 +316,15 @@ pub(super) fn prepare(
             ..default()
         };
     }
-    let has_angular = cameras
-        .iter()
-        .any(|(c, _)| c.calibration.as_ref().is_some_and(|l| l.fisheye.is_some()));
+    let has_angular = cameras.iter().any(|(c, _)| c.is_angular());
+    let tree = if has_angular {
+        let Some(tree) = super::angular::flow::Source::current(&angular_state, &geometry) else {
+            return;
+        };
+        Some(tree)
+    } else {
+        None
+    };
     let unchanged = history
         .snapshot
         .as_ref()
@@ -299,8 +338,15 @@ pub(super) fn prepare(
         history.indices = None;
         history.batches.clear();
         if let Some(previous) = &history.snapshot {
-            let vertices = previous.correspondence(current.as_ref().unwrap_or(previous));
-            if !vertices.is_empty() && !previous.indices.is_empty() {
+            if !previous.positions.is_empty() && !previous.indices.is_empty() {
+                let stationary = unchanged && previous.fully_tracked();
+                let vertices = if !stationary {
+                    previous.correspondence(current.as_ref().unwrap_or(previous))
+                } else if has_raster {
+                    previous.stationary_vertices()
+                } else {
+                    Vec::new()
+                };
                 let vertex_buffer = has_raster.then(|| {
                     super::super::upload_buffer(
                         &device,
@@ -323,8 +369,21 @@ pub(super) fn prepare(
                         },
                     )
                 });
+                let shared = if unchanged {
+                    tree.as_ref()
+                } else {
+                    history.source.as_ref()
+                };
+                let shared_tree = has_angular && shared.is_some();
                 let angular_pair = if has_angular {
-                    match super::angular::flow::pair(previous, &vertices, &device, &queue) {
+                    match super::angular::flow::pair(
+                        shared.cloned(),
+                        previous,
+                        &vertices,
+                        stationary,
+                        &device,
+                        &queue,
+                    ) {
                         Ok(tree) => Some(tree),
                         Err(message) => {
                             for (camera, _) in &cameras {
@@ -341,7 +400,15 @@ pub(super) fn prepare(
                 history.vertices = vertex_buffer;
                 history.indices = index_buffer;
                 let mut stats = diagnostics.0.lock().unwrap();
-                stats.flow_pair_uploads += 1;
+                if has_angular {
+                    stats.angular_flow_tree_reuses += u64::from(shared_tree);
+                    stats.angular_flow_tree_builds += u64::from(!shared_tree);
+                }
+                if has_raster || !stationary {
+                    stats.flow_pair_uploads += 1;
+                } else {
+                    stats.flow_pair_reuses += 1;
+                }
                 if has_raster {
                     stats.flow_uploaded_bytes +=
                         (vertices.len() * std::mem::size_of::<FlowVertex>()
@@ -353,6 +420,7 @@ pub(super) fn prepare(
     } else {
         diagnostics.0.lock().unwrap().flow_pair_reuses += 1;
     }
+    history.source = tree;
     history.stationary_pair = unchanged;
     history.pair_kinds = pair_kinds;
     history.angular.clear_views();

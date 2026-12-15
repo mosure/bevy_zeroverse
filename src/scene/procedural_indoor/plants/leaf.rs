@@ -72,7 +72,7 @@ pub(super) fn blade(
 }
 
 /// Pointed ends and a shared midrib. Each three-vertex section adds four triangles.
-pub(super) const fn strip_indices<const N: usize>() -> [u32; N] {
+const fn strip_indices<const N: usize>() -> [u32; N] {
     assert!(N >= 12 && N.is_multiple_of(12));
     let rows = N / 12;
     let mut indices = [0; N];
@@ -123,17 +123,15 @@ pub(super) fn append(
     positions: [Vec3; 23],
     uvs: [[f32; 2]; 23],
 ) {
-    const INDICES: [u32; 84] = strip_indices();
-    append_patch(a.part(surface, "other_prop"), positions, uvs, &INDICES);
+    append_strip::<_, 84>(a.part(surface, "other_prop"), positions, uvs);
 }
 
-pub(super) fn append_patch<const V: usize>(
+pub(in crate::scene::procedural_indoor) fn append_patch<const V: usize>(
     g: &mut super::super::geometry::Geometry,
     positions: [Vec3; V],
     uvs: [[f32; 2]; V],
     indices: &[u32],
 ) {
-    let first = g.positions.len() as u32;
     let mut normals = [Vec3::ZERO; V];
     for tri in indices.as_chunks::<3>().0 {
         let [i, j, k] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
@@ -142,10 +140,83 @@ pub(super) fn append_patch<const V: usize>(
             normals[index] += n;
         }
     }
+    write(g, positions, uvs, normals, indices);
+}
+
+/// A pointed blade has three vertices per section and a tip at either end.
+/// Walk successive sections directly, retaining the original accumulation order
+/// for the area-weighted normals (including the two diagonals at each rib).
+pub(super) fn append_strip<const V: usize, const N: usize>(
+    g: &mut super::super::geometry::Geometry,
+    positions: [Vec3; V],
+    uvs: [[f32; 2]; V],
+) {
+    const {
+        assert!(V >= 5 && N == (V - 2) * 4);
+    }
+    let mut normals = [Vec3::ZERO; V];
+    let mut face = |i: usize, j: usize, k: usize| {
+        let n = (positions[j] - positions[i]).cross(positions[k] - positions[i]);
+        normals[i] += n;
+        normals[j] += n;
+        normals[k] += n;
+    };
+    face(0, 2, 1);
+    face(0, 3, 2);
+    for i in (1..V - 4).step_by(3) {
+        face(i, i + 1, i + 3);
+        face(i + 1, i + 4, i + 3);
+        face(i + 1, i + 2, i + 4);
+        face(i + 2, i + 5, i + 4);
+    }
+    face(V - 4, V - 3, V - 1);
+    face(V - 3, V - 2, V - 1);
+
+    write(g, positions, uvs, normals, const { &strip_indices::<N>() });
+}
+
+#[inline]
+fn write<const V: usize>(
+    g: &mut super::super::geometry::Geometry,
+    positions: [Vec3; V],
+    uvs: [[f32; 2]; V],
+    normals: [Vec3; V],
+    indices: &[u32],
+) {
+    let first = g.positions.len() as u32;
     g.positions
         .extend(positions.into_iter().map(|p| p.to_array()));
     g.normals
         .extend(normals.into_iter().map(|n| n.normalize().to_array()));
     g.uvs.extend(uvs);
     g.indices.extend(indices.iter().map(|i| first + i));
+}
+
+#[cfg(test)]
+#[test]
+fn section_normals_match_indexed_faces_bit_for_bit() {
+    fn check<const V: usize, const N: usize>() {
+        use super::super::geometry::Geometry;
+        let mut indexed = Geometry::default();
+        let mut strip = Geometry::default();
+        for i in 0..48 {
+            let positions = std::array::from_fn(|j| {
+                let t = (i * V + j) as f32;
+                Vec3::new((t * 0.11).cos(), t * 0.007, (t * 0.034).sin())
+            });
+            let uvs = std::array::from_fn(|j| [j as f32 / V as f32, 0.5]);
+            append_patch(&mut indexed, positions, uvs, &strip_indices::<N>());
+            append_strip::<V, N>(&mut strip, positions, uvs);
+        }
+        assert_eq!(indexed.positions, strip.positions);
+        assert_eq!(indexed.uvs, strip.uvs);
+        assert_eq!(indexed.indices, strip.indices);
+        assert_eq!(indexed.normals.len(), strip.normals.len());
+        for (a, b) in indexed.normals.iter().zip(strip.normals) {
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+        }
+    }
+    check::<14, 48>();
+    check::<20, 72>();
+    check::<23, 84>();
 }

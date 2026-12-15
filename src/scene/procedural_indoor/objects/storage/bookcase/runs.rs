@@ -1,7 +1,7 @@
 //! Books lean onto a divider or a weighted stop, then onto the preceding book.
 use super::{contents::Content, *};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct Bookend {
     offset: Vec3,
     size: Vec3,
@@ -28,7 +28,7 @@ impl Bookend {
 }
 
 /// A section in coordinates measured away from the stop. The bearing corner rests on y=0.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Section {
     foot: f32,
     width: f32,
@@ -47,12 +47,16 @@ impl Section {
     }
 }
 
+// Both the historical ten-volume rows and the current eleven fit on the stack.
+pub(super) const MAX_VOLUMES: usize = 11;
+
 pub(super) fn arrange(
     o: &IndoorObject,
     p: &BookcaseProgram,
     bay_index: usize,
     level: usize,
     books: &mut [Content],
+    full_bay: bool,
 ) {
     if books.len() < 2 {
         return;
@@ -78,7 +82,7 @@ pub(super) fn arrange(
             book.size.z = depth;
         }
     }
-    if !rng.random_bool(0.51) {
+    if !full_bay || !rng.random_bool(0.51) {
         return;
     }
     let bay = &p.bays[bay_index];
@@ -97,11 +101,11 @@ pub(super) fn arrange(
     } else {
         headroom
     };
-    let mut sections: Vec<Section> = Vec::with_capacity(books.len());
+    let mut sections = [Section::default(); MAX_VOLUMES];
     let mut angle: f32 = rng.random_range(0.06..0.29);
     let mut lo = -stop_width;
     let mut hi: f32 = 0.;
-    for book in books.iter() {
+    for (index, book) in books.iter().enumerate() {
         let width = book.size.x;
         let height = book.size.y;
         // Gravity must load the stop. With the centre of mass on the other
@@ -114,18 +118,18 @@ pub(super) fn arrange(
         if height * cos + width * sin > headroom {
             return;
         }
-        let foot = match sections.last() {
+        let foot = match sections[..index].last() {
             Some(prev) => prev.next_foot(height, angle),
             None => stop_height.min(height * cos) * angle.tan() + 0.0002,
         };
         lo = lo.min(foot - height * sin);
         hi = hi.max(foot + width * cos);
-        sections.push(Section {
+        sections[index] = Section {
             foot,
             width,
             height,
             angle,
-        });
+        };
         angle = (angle + rng.random_range(0.004..0.049)).min(0.47);
     }
     // Retain the original upright run in a tight compartment. A divider must

@@ -103,27 +103,26 @@ pub fn parameters(o: &IndoorObject) -> ExitProgram {
 impl ExitProgram {
     /// Actual ceiling contact pads. Placement checks every corner on the roof.
     pub fn canopy_boxes(&self, size: Vec3) -> Vec<(Vec3, Vec3)> {
-        if self.mount == ExitMount::Wall {
-            return vec![];
-        }
+        self.contacts(size).collect()
+    }
+
+    pub(crate) fn contacts(&self, size: Vec3) -> impl Iterator<Item = (Vec3, Vec3)> + Clone {
         let thickness = (size.y - self.body.y).min(0.012) * 0.4;
         let width = match self.mount {
             ExitMount::PendantRods => self.support_spacing + self.body.x * 0.16,
             _ => self.body.x * 0.22,
         };
-        let xs = if self.mount == ExitMount::PendantCables {
-            vec![-self.support_spacing * 0.5, self.support_spacing * 0.5]
-        } else {
-            vec![0.]
+        let (offset, count) = match self.mount {
+            ExitMount::Wall => (0., 0),
+            ExitMount::PendantCables => (self.support_spacing * 0.5, 2),
+            _ => (0., 1),
         };
-        xs.into_iter()
-            .map(|x| {
-                (
-                    Vec3::new(x, size.y - thickness * 0.5, self.center.z),
-                    Vec3::new(width, thickness, self.canopy_depth),
-                )
-            })
-            .collect()
+        let center = Vec3::new(0., size.y - thickness * 0.5, self.center.z);
+        let pad = Vec3::new(width, thickness, self.canopy_depth);
+        [-offset, offset]
+            .into_iter()
+            .take(count)
+            .map(move |x| (center.with_x(x), pad))
     }
 }
 /// European white symbols and green panels have independent color/emission
@@ -148,7 +147,7 @@ pub fn appearance(o: &IndoorObject, channel: usize) -> Option<(Color, LinearRgba
         ),
     ))
 }
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = parameters(o);
     let label = o.kind.class_name();
     let housing = if p.housing == Surface::Chrome {
@@ -181,29 +180,40 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         a.box_part(p.housing, &housing, p.center, b, b.y * p.bevel_fraction);
         (b.y * 0.84, p.center, b.z)
     };
-    for rear in [false, true] {
-        if rear && !p.double_sided {
-            continue;
+    // Build the face once. A half turn keeps the inscription upright and
+    // readable from the other direction, including its independent UV chart.
+    let mut face = Assembly::default();
+    let fitted = version >= ENTRY_APPROACH_VERSION;
+    graphics::build(&mut face, o, &p, Vec2::new(b.x * 0.89, face_height), fitted);
+    let z = Vec3::Z * (face_depth * 0.5 + if fitted { 0.00032 } else { 0.001 });
+    if p.double_sided {
+        let turn = Quat::from_rotation_y(PI);
+        for ((surface, key), part) in face.parts {
+            let g = a.part(surface, &key);
+            g.reserve_mesh(part.positions.len() * 2, part.indices.len() * 2);
+            g.append_rigid(&part, Quat::IDENTITY, face_center + z);
+            g.append_rigid(&part, turn, face_center - z);
         }
-        let mut face = Assembly::default();
-        graphics::build(&mut face, o, &p, Vec2::new(b.x * 0.89, face_height));
-        let sign = if rear { -1. } else { 1. };
-        let tf =
-            Transform::from_translation(face_center + Vec3::Z * sign * (face_depth * 0.5 + 0.001))
-                .with_rotation(Quat::from_rotation_y(if rear { PI } else { 0. }));
-        super::super::super::public::append_at(a, face, tf);
+    } else {
+        super::super::super::public::append_at(
+            a,
+            face,
+            Transform::from_translation(face_center + z),
+        );
     }
     if p.mount != ExitMount::Wall {
-        let contacts = p.canopy_boxes(o.size);
-        for &(center, size) in &contacts {
+        let contacts = p.contacts(o.size);
+        let anchor_y = contacts.clone().next().unwrap().0.y;
+        for (center, size) in contacts {
             a.box_part(p.housing, &housing, center, size, 0.001);
         }
-        let xs = if p.mount == ExitMount::CeilingCanopy {
-            vec![0.]
+        let pair = [-p.support_spacing * 0.5, p.support_spacing * 0.5];
+        let xs: &[f32] = if p.mount == ExitMount::CeilingCanopy {
+            &[0.]
         } else {
-            vec![-p.support_spacing * 0.5, p.support_spacing * 0.5]
+            &pair
         };
-        for x in xs {
+        for &x in xs {
             let support_label = if p.mount == ExitMount::PendantCables {
                 format!("{label}#finish303") // coated suspension wire
             } else {
@@ -211,7 +221,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
             };
             a.part(Surface::Metal, &support_label).rod(
                 Vec3::new(x, b.y - 0.001, p.center.z),
-                Vec3::new(x, contacts[0].0.y, p.center.z),
+                Vec3::new(x, anchor_y, p.center.z),
                 p.support_radius,
             );
         }

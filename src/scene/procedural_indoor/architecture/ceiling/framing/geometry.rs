@@ -1,5 +1,8 @@
 use super::*;
-use crate::scene::procedural_indoor::geometry::Geometry;
+use crate::scene::procedural_indoor::{
+    geometry::Geometry,
+    materials::{structural_steel, variants},
+};
 
 fn cell(
     g: &mut Geometry,
@@ -33,13 +36,17 @@ fn cell(
     }
 }
 
-pub(super) fn build(plan: &CeilingFraming) -> Assembly {
+pub(super) fn build(plan: &CeilingFraming, version: u32) -> Assembly {
     let mut a = Assembly::default();
+    let steel = structural_steel::lots(plan, version);
     for m in &plan.members {
-        let label = format!("ceiling#finish{}", m.finish);
+        let label = format!(
+            "ceiling#finish{}",
+            structural_steel::slot(&steel, m.material, m.finish)
+        );
         let g = a.part(
             m.material,
-            if super::super::super::super::materials::variants::supports(m.material) {
+            if variants::supports(m.material) {
                 &label
             } else {
                 "ceiling"
@@ -108,10 +115,11 @@ pub(super) fn build(plan: &CeilingFraming) -> Assembly {
 // between chords. This bounded query is paid at attachment construction, not
 // per render frame, and only after its narrow member footprint matched.
 pub(super) fn attachment(member: &FrameMember, p: Vec3) -> Option<f32> {
-    let a = build(&CeilingFraming {
+    let a = CeilingFraming {
         roof_material: member.material,
         members: vec![member.clone()],
-    });
+    }
+    .geometry();
     a.parts
         .values()
         .flat_map(|g| {

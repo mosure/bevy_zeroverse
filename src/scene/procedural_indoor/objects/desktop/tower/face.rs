@@ -8,18 +8,21 @@ pub(super) enum Plane {
     Front(f32),
     Back(f32),
     Side(f32),
+    Top(f32),
 }
 impl Plane {
     pub(super) fn normal(self) -> Vec3 {
         match self {
             Self::Front(_) => Vec3::Z,
             Self::Back(_) => Vec3::NEG_Z,
+            Self::Top(_) => Vec3::Y,
             Self::Side(x) => Vec3::X * x.signum(),
         }
     }
     pub(super) fn point(self, xy: Vec2, inset: f32) -> Vec3 {
         let p = match self {
             Self::Front(z) | Self::Back(z) => xy.extend(z),
+            Self::Top(y) => Vec3::new(xy.x, y, xy.y),
             Self::Side(x) => Vec3::new(x, xy.y, xy.x),
         };
         p - self.normal() * inset
@@ -131,6 +134,10 @@ pub(super) fn case_shell(
         (outer, front - p.fascia_depth_m),
         (face, front),
     ];
+    let deck = p
+        .enclosure
+        .as_ref()
+        .and_then(|e| e.deck.as_ref().map(|d| (e, d)));
     for (k, pair) in levels.windows(2).enumerate() {
         let [(r0, z0), (r1, z1)] = [pair[0], pair[1]];
         let lo = clipped(r0, f.corner_m);
@@ -144,16 +151,41 @@ pub(super) fn case_shell(
             } else {
                 0
             };
-            if k == 1 && side != 0 && f.side == side {
-                let plane = Plane::Side(lo[i].x);
+            if let (1, 4, Some((e, deck))) = (k, i, deck) {
+                let area = Rect::new(lo[j].x, z0, lo[i].x, z1);
+                let (plane, inner) = deck.press(
+                    a.part(stock.surface, label),
+                    outer.max.y,
+                    area,
+                    e.top_opening(area, f),
+                );
+                let panel = if deck.perforated {
+                    a.part(Surface::Metal, grille)
+                } else {
+                    a.part(stock.surface, label)
+                };
+                plane.rect(panel, inner, 0.);
+                continue;
+            }
+            let cover = p.enclosure.as_ref().filter(|e| e.pressed(side));
+            if k == 1 && side != 0 && (f.side == side || cover.is_some()) {
+                let g = a.part(stock.surface, label);
                 let bounds = Rect::new(z0, outer.min.y + f.corner_m, z1, outer.max.y - f.corner_m);
+                let (plane, bounds) = match cover {
+                    Some(e) => e.press(g, lo[i].x, bounds),
+                    None => (Plane::Side(lo[i].x), bounds),
+                };
+                if f.side != side {
+                    plane.rect(g, bounds, 0.);
+                    continue;
+                }
                 let span = bounds.size() * f.side_fraction;
                 let vent = Rect::from_center_size(
                     bounds.min + span * 0.5 + (bounds.size() - span) * f.side_offset,
                     span,
                 );
-                plane.sheet(a.part(stock.surface, label), bounds, &[vent]);
-                plane.walls(a.part(stock.surface, label), vent, f.intake_recess_m);
+                plane.sheet(g, bounds, &[vent]);
+                plane.walls(g, vent, f.intake_recess_m);
                 plane.rect(a.part(Surface::Metal, grille), vent, f.intake_recess_m);
                 continue;
             }

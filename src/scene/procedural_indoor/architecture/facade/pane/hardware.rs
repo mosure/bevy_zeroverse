@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn seals(
-    a: &mut Assembly,
+    build: &mut Geometry,
     tf: Transform,
     pane: &PaneInstallation,
     lo: Vec2,
@@ -13,7 +13,6 @@ pub(super) fn seals(
     let max = pane.max;
     let width = (lo.x - min.x) + 0.002;
     let center = (min + max) * 0.5;
-    let build = a.part(Surface::Rubber, "window");
     let mut strip = |p: Vec2, size: Vec2| {
         build.cuboid(
             size.extend(0.003),
@@ -88,7 +87,7 @@ pub(super) fn handle(
 /// The shoe occupies the fit joint, the pin stays on the axis and the tongue
 /// moves with the sash. No hinge volume is needed on a direct-glazed fixed light.
 pub(super) fn hinges(
-    a: &mut Assembly,
+    (metal, mut tongue_mesh): (&mut Geometry, Option<&mut Geometry>),
     wall: Transform,
     recess: f32,
     leaf: Transform,
@@ -107,7 +106,6 @@ pub(super) fn hinges(
     let length = (0.043 + 0.016 * start.distance(end)).min(0.075);
     let gap = lo.x - pane.min.x;
     let radius = gap * 0.88;
-    let metal = a.part(Surface::Metal, "window#hinge");
     let stationary = wall * Transform::from_xyz(0., 0., -recess);
     let moving = wall * leaf;
     for t in [0.18, 0.82] {
@@ -138,7 +136,7 @@ pub(super) fn hinges(
             face
         };
         let tongue = (center + into * 0.006).extend((pin_z + rail_z) * 0.5);
-        metal.cuboid(
+        tongue_mesh.as_deref_mut().unwrap_or(&mut *metal).cuboid(
             (into.abs() * 0.014 + along * length * 0.52).extend((rail_z - pin_z).abs() + 0.003),
             0.,
             moving * Transform::from_translation(tongue),

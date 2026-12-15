@@ -54,7 +54,7 @@ impl Target {
         projector: &IndoorObject,
         structure: &[(Vec3, Vec3)],
     ) -> Option<(Vec3, Vec3)> {
-        let optics = equipment::projector::parameters(projector);
+        let optics = equipment::projector::body_parameters(projector);
         let origin = projector
             .transform()
             .transform_point(optics.optical_origin() + Vec3::Z * 0.015);

@@ -2,6 +2,11 @@
 use super::*;
 mod base;
 mod fit;
+mod sled;
+use super::seat::FITTED;
+use crate::scene::procedural_indoor::geometry::{
+    CushionProfile, CushionSurface, ProfileJoints, RevolvedOutline,
+};
 #[cfg(test)]
 mod tests;
 pub use fit::SeatedSupport;
@@ -87,11 +92,44 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> StoolProgram {
     p
 }
 
+impl StoolProgram {
+    fn socket_height(&self, at: Vec2, bearing: Option<&CushionSurface>) -> f32 {
+        let bottom = self.seat_height_m - self.padding_m;
+        let rise = bearing.map_or(0., |surface| {
+            (self.padding_m + 0.004) * 0.5 - surface.height(at).unwrap_or(0.)
+        });
+        bottom + rise + 0.002
+    }
+}
+
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = parameters_at(o, version);
     let radius = o.size.x.min(o.size.z) * p.radius_fraction;
     let half = Vec3::new(radius, 0., radius * p.seat_aspect);
-    if matches!(p.cover, Surface::Wood | Surface::Plastic) {
+    let mut bearing = None;
+    if matches!(p.cover, Surface::Wood | Surface::Plastic) && version >= FITTED {
+        // Independent eased upper edge and underside tooling. A continuous
+        // radial normal field avoids a row of mirror-like facets on plastic.
+        let mut r = stream(o.seed, u64::from_le_bytes(*b"StoolRim"));
+        let top = p.padding_m * r.random_range(0.15..0.34);
+        let bottom = p.padding_m * r.random_range(0.08..0.29);
+        let half_h = p.padding_m * 0.5;
+        let g = a.part(p.cover, "chair");
+        g.reserve_mesh(8 * 49, 48 * 24);
+        RevolvedOutline::superellipse(48, p.seat_roundness, Vec2::new(1., p.seat_aspect)).sweep(
+            g,
+            &[
+                (0., -half_h),
+                (radius - bottom, -half_h),
+                (radius, -half_h + bottom),
+                (radius, half_h - top),
+                (radius - top, half_h),
+                (0., half_h),
+            ],
+            ProfileJoints::Smooth,
+            Transform::from_xyz(0., p.seat_height_m - half_h, 0.),
+        );
+    } else if matches!(p.cover, Surface::Wood | Surface::Plastic) {
         let outline: Vec<_> = (0..48)
             .map(|i| {
                 let t = i as f32 * TAU / 48.;
@@ -111,19 +149,72 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         // The compressed center stays on the human seating datum; increasing
         // the crown by the dish depth keeps its underside on the supports.
         let dish = 0.004;
-        a.part(p.cover, "chair").cushion(
-            Vec3::new(half.x * 2., p.padding_m + dish, half.z * 2.),
-            super::super::super::geometry::CushionProfile {
-                roundness: p.seat_roundness,
-                crown: 3.5,
-                dish,
-            },
-            Transform::from_xyz(0., p.seat_height_m - (p.padding_m - dish) * 0.5, 0.),
-        );
+        let size = Vec3::new(half.x * 2., p.padding_m + dish, half.z * 2.);
+        let profile = CushionProfile {
+            roundness: p.seat_roundness,
+            crown: 3.5,
+            dish,
+        };
+        let tf = Transform::from_xyz(0., p.seat_height_m - (p.padding_m - dish) * 0.5, 0.);
+        let g = a.part(p.cover, "chair");
+        if version >= FITTED {
+            let mut r = stream(o.seed, u64::from_le_bytes(*b"SeatCuts"));
+            g.cut_cushion(
+                size,
+                profile,
+                tf,
+                Vec2::new(r.random_range(0.0..2.4), r.random_range(0.0..2.4)),
+                r.random_bool(0.32),
+            );
+            if p.base != 1 {
+                // Only the top face is compressed. Reflect the undished profile
+                // to obtain the actual lower triangle at each mounting point.
+                bearing = Some(CushionSurface::new(
+                    size,
+                    CushionProfile {
+                        dish: 0.,
+                        ..profile
+                    },
+                ));
+            }
+        } else {
+            g.cushion(size, profile, tf);
+        }
     }
     let underside = p.seat_height_m - p.padding_m;
-    base::build(a, &p, radius, underside, version);
-    if version >= FIT_VERSION && !is_backless(o) {
+    base::build(a, &p, radius, version, o.seed, bearing.as_ref());
+    if version >= back::FITTED_FRAME_VERSION && !is_backless(o) {
+        let bottom = p.seat_height_m + p.back_gap_m;
+        let g = a.part(p.cover, "chair");
+        let skin = g.chair_back_grid(
+            radius * 1.6,
+            p.back_height_m,
+            [p.back_curve_m, 0., 0.045, 0.025, 0., 0.],
+            Transform::from_xyz(0., bottom, half.z * 0.70),
+        );
+        let sockets = [2, 10].map(|col| skin.point(g, 0, col, 0.5) + Vec3::Y * 0.003);
+        let stock = (radius * 0.046).clamp(0.0065, 0.009);
+        let bend = (half.z * 0.11).min(0.018);
+        for socket in sockets {
+            let root = Vec3::new(socket.x, underside - stock, half.z * 0.18);
+            // A welded saddle picks up the underside, including a dished pad.
+            a.box_part(
+                p.frame,
+                "chair",
+                Vec3::new(root.x, underside, root.z),
+                Vec3::new(3.2 * stock, 2. * stock, half.z * 0.27),
+                stock * 0.25,
+            );
+            let path = back_mount::rounded_stay(
+                root,
+                half.z + stock + 0.003 + bend,
+                p.seat_height_m + p.back_gap_m * 0.48,
+                bend,
+                socket,
+            );
+            a.part(p.frame, "chair").tube(&path, stock, 10);
+        }
+    } else if version >= FIT_VERSION && !is_backless(o) {
         let z = radius * p.seat_aspect * 0.70;
         let bottom = p.seat_height_m + p.back_gap_m;
         let h = p.back_height_m;

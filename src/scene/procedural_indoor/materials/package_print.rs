@@ -7,6 +7,8 @@ use crate::scene::procedural_indoor::{
     preparation::AssetStore,
 };
 mod artwork;
+pub(crate) mod drinks;
+pub(crate) mod tickets;
 use artwork::label_pixels;
 use rand::Rng;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +21,14 @@ pub(crate) fn retail_finish(lot: usize) -> usize {
 /// Bounded print runs shared across neighboring product facings.
 pub(crate) fn retail_label(class: &str, lot: usize) -> String {
     format!("{class}#finish{}#uv_local", retail_finish(lot))
+}
+const CHILLED: usize = 2230;
+pub(crate) fn chilled_finish(lot: usize) -> usize {
+    CHILLED + lot % LOTS
+}
+
+fn chilled_print(s: Surface, i: usize) -> bool {
+    (CHILLED..CHILLED + LOTS).contains(&i) && matches!(s, Surface::Paper | Surface::Plastic)
 }
 const ALLOY: usize = 504;
 const CAP: usize = 505;
@@ -70,6 +80,10 @@ pub(crate) fn cap(o: &IndoorObject) -> &'static str {
 pub(super) fn supports(s: Surface, i: usize) -> bool {
     ((FIRST..FIRST + LOTS).contains(&i)
         && matches!(s, Surface::Metal | Surface::Plastic | Surface::Paper))
+        || chilled_print(s, i)
+        || (s == Surface::Paper && i == tickets::FINISH)
+        || (s == Surface::Plastic && i == drinks::FINISH)
+        || (s == Surface::Drink && drinks::juice_color(i).is_some())
         || (s == Surface::Metal && i == ALLOY)
         || (s == Surface::Drink && i == SODA)
         || (s == Surface::Plastic && (CAP..CAP + 3).contains(&i))
@@ -116,9 +130,41 @@ pub(super) fn install(
             .iter()
             .filter(|o| o.kind == ObjectKind::GroceryDisplay && o.size.y >= 1.15)
         {
+            if tickets::used(o, scene.generator_version) {
+                keys.insert((Surface::Paper, tickets::FINISH));
+            }
             keys.extend(
-                crate::scene::procedural_indoor::objects::public::retail::print_finishes(o),
+                crate::scene::procedural_indoor::objects::public::retail::print_finishes(
+                    o,
+                    scene.generator_version,
+                ),
             );
+        }
+        use crate::scene::procedural_indoor::objects::{containers::bins, public::dispenser};
+        if scene.generator_version >= dispenser::VERSION {
+            for o in scene
+                .objects
+                .iter()
+                .filter(|o| o.kind == ObjectKind::DrinkDispenser)
+            {
+                keys.insert((Surface::Plastic, drinks::FINISH));
+                keys.extend(dispenser::juices(o).map(|slot| (Surface::Drink, slot)));
+            }
+        }
+        if scene.generator_version >= bins::CONTENTS_VERSION
+            && !keys.contains(&(Surface::Metal, ALLOY))
+            && scene
+                .objects
+                .iter()
+                .filter(|o| o.kind == ObjectKind::TrashCan)
+                .any(|o| {
+                    bins::parameters(o)
+                        .contents
+                        .iter()
+                        .any(|c| c.kind == bins::DiscardKind::CrushedCan)
+                })
+        {
+            keys.insert((Surface::Metal, ALLOY));
         }
         keys
     };
@@ -127,8 +173,19 @@ pub(super) fn install(
             scene.material_seed(),
             u64::from_le_bytes(*b"PackCoat") ^ (s as u64).rotate_left(20) ^ i as u64,
         );
-        let mat = if (FIRST..FIRST + LOTS).contains(&i) {
-            let mut texture = mip_image(label_pixels(&mut r, s), 256, MapType::Color);
+        let chilled = chilled_print(s, i);
+        let mat = if (FIRST..FIRST + LOTS).contains(&i)
+            || chilled
+            || matches!(i, tickets::FINISH | drinks::FINISH)
+        {
+            let pixels = if i == tickets::FINISH {
+                tickets::pixels(&mut r)
+            } else if i == drinks::FINISH {
+                drinks::pixels(&mut r)
+            } else {
+                label_pixels(&mut r, s, chilled)
+            };
+            let mut texture = mip_image(pixels, 256, MapType::Color);
             if let ImageSampler::Descriptor(sampler) = &mut texture.sampler {
                 sampler.address_mode_v = ImageAddressMode::ClampToEdge;
             }
@@ -164,6 +221,15 @@ pub(super) fn install(
                     (
                         Color::srgb(rgb[0], rgb[1], rgb[2]),
                         r.random_range(0.10..0.20),
+                        0.,
+                    )
+                }
+                (Surface::Drink, slot) => {
+                    let [red, green, blue] =
+                        drinks::juice_color(slot).expect("registered juice slot");
+                    (
+                        Color::srgb_u8(red, green, blue),
+                        r.random_range(0.10..0.23),
                         0.,
                     )
                 }

@@ -1,4 +1,8 @@
 //! Partition construction consumes the same room-wide joinery as its neighbors.
+pub(super) mod access;
+pub(super) mod overlight;
+#[cfg(test)]
+mod tests;
 use super::Partition;
 use crate::scene::procedural_indoor::{
     architecture::{details::FinishParameters, trim},
@@ -7,9 +11,82 @@ use crate::scene::procedural_indoor::{
 };
 use bevy::prelude::*;
 
+/// Clearance cut on both side spans around the installed jambs.
+pub(super) const JAMB_CUT: f32 = 0.022;
+pub(super) const PANE_THICKNESS_M: f32 = 0.010;
+
 impl Partition {
+    pub(super) fn sample_frontage(
+        r: &mut impl rand::Rng,
+        axis: usize,
+        coordinate: f32,
+        span: (f32, f32),
+        thickness: f32,
+        sill: f32,
+        glazing_fraction: f32,
+    ) -> Self {
+        let (start, end) = span;
+        let width = super::super::architecture::doors::partition_width(r);
+        let margin = width * 0.5 + 0.51;
+        Self {
+            access: super::PartitionAccess::Doorway,
+            axis,
+            coordinate,
+            start,
+            end,
+            door_center: r.random_range(start + margin..end - margin),
+            door_width: width,
+            door_height: super::super::architecture::doors::passage_height(r),
+            arch_rise: 0.,
+            door: None,
+            thickness,
+            sill,
+            glazing_fraction,
+            mullion_pitch: r.random_range(0.79..1.94),
+            transom_fraction: r.random_bool(0.36).then(|| r.random_range(0.38..0.79)),
+            door_overlight: None,
+        }
+    }
+
+    /// Branches stop at the receiving wall's face. Apply the same cuts to
+    /// plaster, glazing and the fittings mounted on their finished surfaces.
+    pub(crate) fn fitted_to_junctions(&self, partitions: &[Self]) -> Self {
+        let mut fitted = self.clone();
+        for other in partitions {
+            if other.axis == self.axis
+                || self.coordinate < other.start
+                || self.coordinate > other.end
+            {
+                continue;
+            }
+            if (self.start - other.coordinate).abs() < 0.001 {
+                fitted.start += other.thickness * 0.5;
+            }
+            if (self.end - other.coordinate).abs() < 0.001 {
+                fitted.end -= other.thickness * 0.5;
+            }
+        }
+        fitted
+    }
+    /// Side walls stop at the construction reveals around the installed jambs.
+    pub(crate) fn spans_beside_jambs(&self) -> [(f32, f32); 2] {
+        if !self.has_portal() {
+            return self.spans();
+        }
+        let [(start, left), (right, end)] = self.spans();
+        [(start, left - JAMB_CUT), (right + JAMB_CUT, end)]
+    }
+    /// Finished panels run from the jamb reveals to the 6 mm end gaskets.
+    pub(crate) fn panel_spans(&self) -> [(f32, f32); 2] {
+        if !self.has_portal() {
+            return [(self.start + 0.006, self.end - 0.006), (self.end, self.end)];
+        }
+        let [(start, left), (right, end)] = self.spans_beside_jambs();
+        [(start + 0.006, left), (right, end - 0.006)]
+    }
+
     pub fn build(&self, height: f32, a: &mut Assembly) {
-        self.build_with_finishes(height, a, None);
+        self.build_with_finishes(height, a, None, super::super::layout::GENERATOR_VERSION);
     }
 
     pub(crate) fn build_with_finishes(
@@ -17,6 +94,7 @@ impl Partition {
         height: f32,
         a: &mut Assembly,
         finishes: Option<&FinishParameters>,
+        generator_version: u32,
     ) {
         let glazing = finishes.and_then(|f| f.interior_glazing.as_ref());
         let fw = glazing.map_or(0.035, |p| p.frame_width_m);
@@ -40,24 +118,29 @@ impl Partition {
                 0.0,
             );
         }
-        for (index, (mut lo, mut hi)) in self.spans().into_iter().enumerate() {
+        for (lo, hi) in self.panel_spans() {
+            if hi <= lo {
+                continue;
+            }
             // Window posts must terminate beside the door jamb, not occupy the
             // same volume. A 4.5 mm construction reveal separates their side faces.
-            if index == 0 {
-                hi -= 0.022;
-                lo += 0.006;
-            } else {
-                lo += 0.022;
-                hi -= 0.006;
-            }
             let length = hi - lo;
             let center = (lo + hi) * 0.5;
             let glazed = self.glazing_height(height);
             let top = self.sill + glazed;
             // Metal rails replace this strip of plaster. Identical thickness
             // plus overlapping extents made both surfaces compete in depth.
-            let rail_half = if glazed > 0.01 { fw * 0.5 } else { 0.0 };
-            for (bottom, upper) in [(0.0, self.sill - rail_half), (top + rail_half, height)] {
+            let has_pane = glazed > 0.01;
+            let rail_half = if has_pane { fw * 0.5 } else { 0.0 };
+            // Sampling a nominal sill does not imply a window. Two bevelled
+            // blocks used to leave a 6 mm groove across plain plaster. Match
+            // the uninterrupted slab used by camera coverage on both faces.
+            let plaster = if has_pane || generator_version < 496 {
+                [(0.0, self.sill - rail_half), (top + rail_half, height)]
+            } else {
+                [(0.0, height), (height, height)]
+            };
+            for (bottom, upper) in plaster {
                 if upper - bottom > 0.002 {
                     a.box_part(
                         Surface::Paint,
@@ -68,7 +151,7 @@ impl Partition {
                     );
                 }
             }
-            if glazed > 0.01 {
+            if has_pane {
                 a.box_part(
                     Surface::GlassInterior,
                     "window",
@@ -76,7 +159,7 @@ impl Partition {
                     self.size(
                         (length - 2. * fw - 0.004).max(0.001),
                         (glazed - fw - 0.004).max(0.001),
-                        0.010,
+                        PANE_THICKNESS_M,
                     ),
                     0.001,
                 );
@@ -171,17 +254,24 @@ impl Partition {
                 );
             }
         }
+        if !self.has_portal() {
+            return;
+        }
         if self.arch_rise > 0. {
             super::super::envelope::construction::arched_portal(self, height, a);
             return;
         }
-        a.box_part(
-            Surface::Paint,
-            "wall",
-            self.position(self.door_center, (height + self.door_height) * 0.5),
-            self.size(self.door_width, height - self.door_height, self.thickness),
-            0.003,
-        );
+        if let Some(light) = self.door_overlight {
+            light.build(self, height, a, glazing);
+        } else {
+            a.box_part(
+                Surface::Paint,
+                "wall",
+                self.position(self.door_center, (height + self.door_height) * 0.5),
+                self.size(self.door_width, height - self.door_height, self.thickness),
+                0.003,
+            );
+        }
         if self.door.is_none() {
             for along in [
                 self.door_center - self.door_width * 0.5,

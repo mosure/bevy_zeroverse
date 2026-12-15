@@ -21,7 +21,7 @@ pub struct TapFitting {
 }
 
 impl TapFitting {
-    pub(super) fn sample(seed: u64, family: u8) -> Self {
+    pub(crate) fn sample(seed: u64, family: u8) -> Self {
         let mut r = stream(seed, 0x5441_5046_4954);
         let spout = match family {
             0 => Spout::Gooseneck,
@@ -52,7 +52,7 @@ impl TapFitting {
         }
     }
 
-    pub(super) fn centerline(
+    pub(crate) fn centerline(
         &self,
         mount: Vec3,
         travel: Vec3,
@@ -141,11 +141,37 @@ impl TapFitting {
     }
 
     pub(super) fn build(&self, a: &mut Assembly, p: &program::SinkProgram, handles: u8) {
-        let r = p.faucet_radius_m;
-        let metal = a.part(p.faucet_finish, TAP_LABEL);
-        metal.tube(&p.faucet_points, r, 16);
-        let at = |v| Transform::from_translation(v);
         let deck = Vec3::new(p.mount.x, p.worktop_m, p.mount.z);
+        self.build_spout(
+            a,
+            p.faucet_finish,
+            p.faucet_radius_m,
+            deck,
+            &p.faucet_points,
+        );
+        for &h in &p.handles {
+            let center = Vec3::new(h.x, p.worktop_m, h.z);
+            self.build_valve(
+                a,
+                p.faucet_finish,
+                center,
+                (h.x - p.mount.x).signum(),
+                handles,
+            );
+        }
+    }
+
+    pub(crate) fn build_spout(
+        &self,
+        a: &mut Assembly,
+        finish: Surface,
+        r: f32,
+        deck: Vec3,
+        points: &[Vec3],
+    ) {
+        let metal = a.part(finish, TAP_LABEL);
+        metal.tube(points, r, 16);
+        let at = Transform::from_translation;
         metal.lathe(
             &[
                 (2.25 * r, 0.),
@@ -159,7 +185,8 @@ impl TapFitting {
         );
 
         // A real aerator recess. The tube's end cap is hidden above the insert.
-        let outlet = self.outlet(p);
+        let outlet =
+            *points.last().expect("fitted spout has an outlet") - Vec3::Y * self.head_length_m;
         let wide = r * self.head_radius_ratio;
         let h = self.head_length_m;
         metal.lathe(
@@ -181,44 +208,49 @@ impl TapFitting {
             16,
             at(outlet),
         );
+    }
 
-        for &h in &p.handles {
-            let center = Vec3::new(h.x, p.worktop_m, h.z);
-            let metal = a.part(p.faucet_finish, TAP_LABEL);
-            metal.lathe(
-                &[
-                    (0.018, 0.),
-                    (0.018, 0.004),
-                    (0.012, 0.009),
-                    (0.012, 0.031),
-                    (0.009, 0.035),
-                    (0., 0.035),
-                ],
-                16,
-                at(center),
-            );
-            let side = (h.x - p.mount.x).signum();
-            let dir = Vec3::new(
-                side * self.control_angle.cos(),
-                0.,
-                self.control_angle.sin(),
-            );
-            let root = center + Vec3::Y * 0.030;
-            if handles == 1 {
-                // A pair of crossheads, each on its own supported valve spindle.
-                for axis in [dir, Vec3::Y.cross(dir)] {
-                    metal.tube(&[root - axis * 0.022, root + axis * 0.022], 0.0035, 8);
-                }
-            } else {
-                let reach = if handles == 2 { 0.037 } else { 0.025 };
-                let lift = if handles == 2 { 0.006 } else { 0.041 };
-                metal.tapered_tube(
-                    &[root, root + dir * reach + Vec3::Y * lift],
-                    0.005,
-                    0.0035,
-                    12,
-                );
+    pub(crate) fn build_valve(
+        &self,
+        a: &mut Assembly,
+        finish: Surface,
+        center: Vec3,
+        side: f32,
+        handles: u8,
+    ) {
+        let metal = a.part(finish, TAP_LABEL);
+        metal.lathe(
+            &[
+                (0.018, 0.),
+                (0.018, 0.004),
+                (0.012, 0.009),
+                (0.012, 0.031),
+                (0.009, 0.035),
+                (0., 0.035),
+            ],
+            16,
+            Transform::from_translation(center),
+        );
+        let dir = Vec3::new(
+            side * self.control_angle.cos(),
+            0.,
+            self.control_angle.sin(),
+        );
+        let root = center + Vec3::Y * 0.030;
+        if handles == 1 {
+            // A pair of crossheads, each on its own supported valve spindle.
+            for axis in [dir, Vec3::Y.cross(dir)] {
+                metal.tube(&[root - axis * 0.022, root + axis * 0.022], 0.0035, 8);
             }
+        } else {
+            let reach = if handles == 2 { 0.037 } else { 0.025 };
+            let lift = if handles == 2 { 0.006 } else { 0.041 };
+            metal.tapered_tube(
+                &[root, root + dir * reach + Vec3::Y * lift],
+                0.005,
+                0.0035,
+                12,
+            );
         }
     }
 }

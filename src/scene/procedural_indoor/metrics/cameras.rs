@@ -230,6 +230,7 @@ mod tests {
             anisotropy: 1.1,
         };
         let camera = super::super::super::layout::IndoorCamera {
+            output_extent: None,
             roll_radians: 0.,
             ceiling_mount: None,
             fisheye: Some(sensor),
@@ -260,6 +261,7 @@ mod tests {
             let start = Vec3::new(x, 1.5, 0.);
             let end = start + Vec3::X * dx;
             IndoorCamera {
+                output_extent: None,
                 start,
                 end,
                 target: start + Vec3::NEG_Z,
@@ -302,6 +304,7 @@ mod tests {
         scene.camera_settings.multiview = None;
         let position = Vec3::new(0., scene.floor_height(Vec2::ZERO) + 1.4, 0.);
         scene.cameras = vec![IndoorCamera {
+            output_extent: None,
             roll_radians: -0.07,
             ceiling_mount: None,
             fisheye: None,

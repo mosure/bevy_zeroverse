@@ -11,8 +11,9 @@ pub(crate) const VERSION: u32 = 213;
 const FIRST: u32 = 900;
 
 pub(super) fn primary(o: &IndoorObject) -> Option<u8> {
-    (o.kind == ObjectKind::LightSwitch && (FIRST..FIRST + 18).contains(&o.variant))
-        .then(|| ((o.variant - FIRST) / 3) as u8)
+    let variant = plate::base(o.variant);
+    (o.kind == ObjectKind::LightSwitch && (FIRST..FIRST + 18).contains(&variant))
+        .then(|| ((variant - FIRST) / 3) as u8)
 }
 
 pub(crate) fn install(o: &mut IndoorObject, room_seed: u64, standard: u32) {
@@ -64,6 +65,7 @@ pub struct SwitchBank {
     pub modules: Vec<Actuator>,
     pub case_size: Vec3,
     pub module_size: Vec2,
+    pub module_pitch_m: f32,
     pub rear_z_m: f32,
     pub face_z_m: f32,
     pub pocket_z_m: f32,
@@ -83,7 +85,9 @@ impl SwitchBank {
         let rear = -0.35 * size.z;
         let thick = stock.random_range(0.0032_f32..0.0068).min(size.z * 0.37);
         let face = rear + thick;
-        let module = Vec2::new(size.x / p.gangs as f32, size.y) * p.control_fraction;
+        let pitch = plate::module_pitch(o, p.gangs, size.x);
+        let module =
+            Vec2::new(if p.gangs > 1 { pitch } else { size.x }, size.y) * p.control_fraction;
         let gap = stock
             .random_range(0.00065_f32..0.00145)
             .min(module.min_element() * 0.05)
@@ -92,6 +96,7 @@ impl SwitchBank {
             modules: Vec::with_capacity(p.gangs),
             case_size: size,
             module_size: module,
+            module_pitch_m: pitch,
             rear_z_m: rear,
             face_z_m: face,
             pocket_z_m: rear + thick * 0.15,
@@ -145,7 +150,12 @@ impl SwitchBank {
     fn center(&self, i: usize) -> Vec2 {
         let n = self.modules.len() as f32;
         Vec2::new(
-            (i as f32 + 0.5 - n * 0.5) * self.case_size.x / n,
+            // Preserve archived centers including their original rounding.
+            if self.module_pitch_m == self.case_size.x / n {
+                (i as f32 + 0.5 - n * 0.5) * self.case_size.x / n
+            } else {
+                (i as f32 + 0.5 - n * 0.5) * self.module_pitch_m
+            },
             self.case_size.y * 0.5,
         )
     }

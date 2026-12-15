@@ -42,15 +42,10 @@ pub(crate) fn feature_edges(
                 * (envelope.ceiling_height(scene.room_size, p)
                     + envelope.ceiling_height(scene.room_size, q))
                 * 0.5;
-            let openings = wall.facade.as_ref().map_or(0., |f| {
-                f.openings
-                    .iter()
-                    .map(|o| {
-                        let s = o.max - o.min;
-                        s.x * s.y
-                    })
-                    .sum::<f32>()
-            });
+            let openings = wall
+                .aperture_bounds()
+                .map(|(lo, hi)| (hi - lo).element_product())
+                .sum::<f32>();
             let solid = (area - openings).max(0.);
             (solid > 2. && solid > area * 0.20)
                 .then(|| (wall.edge, solid * rng.random_range(0.25_f32..1.)))

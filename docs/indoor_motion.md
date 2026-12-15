@@ -1,38 +1,27 @@
 # Indoor scene dynamics
 
-`BevyZeroverseConfig.indoor_motion` is an optional JSON policy. It is `None` by default. Native CLI, Rust/Burn consumers and the WebGPU viewer share this policy; no model or additional Cargo feature is required. The studio exposes it under **People & motion → Furnishing motion** and preserves it in shared URLs.
+Enable **People & motion → Furnishing motion → Animate furnishings** in Studio, or pass `--indoor-motion '{}'` on the CLI. Rust, Burn and WebGPU use the same policy. The generator skips furnishing-motion preparation when the policy is absent. Human motion has its own switch.
 
-```json
-{
-  "chair_fraction": 0.35,
-  "door_fraction": 0.65,
-  "cabinet_fraction": 0.5,
-  "covering_fraction": 0.5,
-  "projection_screen_fraction": 0.4,
-  "teaching_board_fraction": 0.5,
-  "operation_return_fraction": 0.4,
-  "fan_fraction": 0.8,
-  "desk_fan_fraction": 0.5,
-  "appliance_fraction": 0.5,
-  "prop_fraction": 0.35,
-  "cart_fraction": 0.5,
-  "prop_pickup_fraction": 0.4,
-  "prop_lift_m": 0.16,
-  "screen_change_fraction": 0.35,
-  "light_change_fraction": 0.2,
-  "prop_travel_m": 0.25,
-  "prop_rotation_degrees": 60.0,
-  "cart_travel_m": 0.8,
-  "fan_turns": [0.75, 12.0],
-  "max_mechanisms": 12,
-  "chair_travel_m": 0.65,
-  "chair_swivel_degrees": 70.0
-}
-```
+The enabled defaults favor visible motion across a clip. Capture at multiple timesteps to observe it.
 
-To request dense motion, set the desired category fractions to `1` and raise `max_mechanisms` (up to `128`). Travel and rotation are upper bounds, not minimum required displacements. A crowded room can contain many short motions, while genuinely obstructed, cable-connected or occupied objects remain stationary. Exported rejection reasons distinguish these cases from the budget limit. Static sofas, tables, plants, fixed installations are deliberately excluded.
+| Subject | Selection per eligible mechanism | Maximum travel or turn |
+| --- | ---: | --- |
+| Movable chairs and stools | 85% | 1.35 m and 110° |
+| Seated and exercising people | 86% | Fitted reach and clearance at the occupied chair or exercise station |
+| Floor carts | 85% | 1.5 m and 60° |
+| Loose portable items | 60% | 0.40 m and 90° |
+| Doors | 80% | Installed hinge or sliding track |
+| Cabinets and appliances | 70% | Installed hinge or drawer travel |
+| Window coverings | 65% | Fitted blind or curtain travel |
+| Ceiling fans | 80% | 0.75–12 turns per clip |
 
-For a multi-frame dataset, supply this as `--indoor-motion '<json>'` alongside the usual playback/capture options. `--indoor-motion '{}'` enables the defaults. Configuration edits take effect on Apply/regeneration, not while dragging a slider. Human motion remains a separately enabled policy.
+A room admits up to 24 independent mechanisms by default. A swivel seat can turn while its base rolls. A four-leg chair slides and turns as one piece. An occupied caster chair can carry its fitted rider when both clear the full path. Fixed seating, contact with a worktop and connected cables limit chair travel. Screen content, lighting changes, handheld pickups and return cycles have separate opt-ins.
+
+Set `indoor_motion.supported_person_fraction` (Studio **Seated and exercising people**) to control the share of fitted participants offered a clip. It defaults to 0.86 with furnishing motion enabled. Chair travel also uses the chair probability and stroke controls. A seated person can turn their head or gesture with a free arm while the chair stays still. An armrest can limit the gesture to a wrist movement. A palm bearing on a desk stays planted. The admitted chair mechanism identifies its rider in `rider_id`.
+
+The manifest records admitted support-bound clips in `supported_activities`, including actor and equipment IDs, action, cycles per normalized trajectory and swept bounds in room coordinates. Cyclists hold the grips and saddle while the crank, level pedals and shoes move together. Limited leg reach can produce a partial pedal stroke. A treadmill user alternates stance and swing on the installed incline. The belt runs at constant speed and the planted shoe travels with it until liftoff. A mat user reaches with planted feet. Each timestep exports the realized skeleton in `human_pose_steps`.
+
+Override individual values to shape a dataset. For example, `--indoor-motion '{"chair_fraction":1,"chair_travel_m":1.5,"chair_swivel_degrees":120,"max_mechanisms":40}'` offers every eligible chair for motion. Other settings inherit the enabled defaults. Studio applies edits on regeneration and preserves them in shared URLs.
 
 ## What can change in a clip
 
@@ -44,20 +33,33 @@ Every `ProceduralIndoor` layout, including kitchens, galleries, classrooms and o
 | People | Static poses or ARDY body and navigation trajectories | Separate human-motion policy and collision checks |
 | Seating, carts and supported cargo | Roll, slide or swivel, with rigid cargo following the cart | Chair or cart probability, seat occupancy, cables and clearance |
 | Doors, cabinets, appliances, laptop lids | Hinge, slide, fold or revolve around the constructed mechanism | Individual category probabilities, hardware travel and swept clearance |
+| Washer spin extraction | A running front loader holds the wet load against its spinning basket. The door stays locked | `washer_spin_fraction` per washer in extraction, `washer_spin_turns` per clip |
+| Laundry loading doors | An idle washer or dryer pocket opens its glazed door into the loading aisle. A stacked dryer can operate either door | `appliance_fraction` per pocket with zero minutes remaining |
+| Elevator landing doors | Two or four panels open from the center, or two or three telescope to one side. Each panel travels on its own track | `door_fraction` per bank when the car is at the landing and its hall call lamp is idle |
+| School and changing-room lockers | An individual compartment swings open or closed on its installed hinge. Larger banks can have two independent operations | `cabinet_fraction` selects banks. Open cubbies have no door |
+| Staffed retail checkouts | A fitted cash tray slides out under the register toward the cashier. The pull, coin wells, paper stacks and change travel together. Conveyor, basket and apparel counters can have tills | `cabinet_fraction` selects tills. `operation_return_fraction` samples a hold and return. Self-checkout kiosks stay fixed |
+| Operable windows | Left and right casements, bottom-hung hoppers and top-hung awnings open or close about their fitted pins | `window_sash_fraction` per reachable sash, subject to shade and swept clearance |
 | Curtains and blinds | Slats translate, fabric gathers or rolls | Covering probability |
 | Projection screens | A spring or motorized screen winds into its cassette or lowers its weighted rail | `projection_screen_fraction` per retractable installation |
 | Folding teaching boards | Outer writing wings pivot on their installed pins, including tilted stands | `teaching_board_fraction` per hinged wing, fitted stops and swept clearance |
 | Ceiling and desk fans | The hub and blades spin around their installed shaft | Independent `fan_fraction` and `desk_fan_fraction`, shared `fan_turns` |
-| Loose items | Translate or turn on their support. Selected hand-held items also lift and settle back onto it | `prop_fraction`, then `prop_pickup_fraction`, with metric travel and lift limits |
-| Electronic displays | An active desktop, laptop, phone or TV advances to a second seeded page. An active ambient clock advances its displayed minute | `screen_change_fraction` per powered display with an image face |
-| Powered lights | Task lamps and wired ceiling circuits brighten or dim smoothly. The emitting surface and analytic light share the same curve | `light_change_fraction` per individual lamp or installed circuit |
+| Loose items | Slide or turn on their support. An explicitly enabled pickup lifts and sets the item down once per forward clip | `prop_fraction` selects items. `prop_pickup_fraction` enables lifts |
+| Electronic displays | Powered TVs and laptops can show one, two or three pages. Desktop monitors and phones have one opportunity to change. An active ambient clock advances its displayed minute | `screen_change_fraction` per opportunity and `screen_followup_fraction` for TVs and laptops |
+| Powered lights | Task lamps and wired ceiling circuits can switch on or off, brighten or dim. Some hold the new level and then return. Fixtures on one circuit switch together | `light_change_fraction` per individual lamp or installed circuit |
 
-Pickup, display changes, light changes, desk-fan rotation, projection-screen travel, teaching-board travel and return cycles each default to zero. In a viewer URL use dotted keys such as `object_motion.screen_change_fraction=0.35`. Appearance changes have their own probabilities. Each installed source is sampled independently of camera visibility. Only physical mechanisms use the clearance-planning budget.
+With standalone `--indoor-motion '{}'`, pickup, display changes, light changes, desk-fan rotation, projection-screen travel, teaching-board travel, sash travel and return cycles each default to zero. In a viewer URL use dotted keys such as `object_motion.screen_change_fraction=0.35`. Each installed source is sampled independently of camera visibility. Only physical mechanisms use the clearance-planning budget.
+
+Dynamic scenes and kiosk mode give each awake screen a 45% chance of changing content. An independently chosen 80% of TVs and laptops get a second opportunity at the same odds. That makes 64.8% of powered TVs and laptops change at least once per full forward clip, including 16.2% that change twice. Two changes are at least a quarter of the timeline apart. Monitors and phones retain their single 45% opportunity. Sleeping panels stay dark. In Studio, **Screen page changes** controls both opportunities and **Extra TV and laptop updates** controls the share getting the second one. Setting the first control to zero holds every page. Setting the second to zero restores single-change behavior.
 
 ## Construction and playback
 
 - Ordinary chairs, including visitor/dining/shell/tablet-arm chairs, backless stools and lounge armchairs, can slide or turn. Task/conference swivel chairs preserve their separate upper-seat mechanism. Occupied seats, recliners and fixed auditorium seats remain static.
 - Hinged, paired, sliding, telescoping and revolving door leaves preserve their mechanical pivots, tracks, attached handles and semantic identities.
+- Elevator panels and their rubber edges share a drive. The bank uses one mechanism slot. An obstruction can shorten the entire stroke or keep the doors parked. Set `operation_return_fraction` to sample a dwell and return. In the motion report, `rigid_transform_for_joint_at` gives each panel's displacement, including the opposing directions of center-opening doors. The car, sill, jambs and floor indicator stay in place.
+- On an operable window, the glazing, sash rails, glazing beads, latch and any fired ceramic bands move as a single leaf. The outer frame, mullions, pin and jamb seals are fixed. Each leaf uses its installed travel stop and can pause and return. The report records the glazing ID, opening center, pane index and hinge orientation. `window_sash_angle_at(progress)` gives the admitted opening in radians. Through-glass annotations follow the opaque fittings and visible surfaces beyond the pane. Surface annotations include the moving glass. Indirect daylight is baked at the installed pose.
+- Each selected locker door uses one mechanism slot and can dwell and return with `operation_return_fraction`. The handle, vents and glazing move with the door. The jamb bearings, shelves, books and changing-room fittings stay in the compartment. The report identifies the owner and its zero-based `locker_compartment` as `[bay, tier]`, counted from the left and bottom as seen from the front. Sample `rigid_transform_at(progress)` for the admitted motion in scene coordinates.
+- Front-loading washers extract during the final minutes of their seeded wash program and, for some programs, during an intermediate rinse. Opt in with `washer_spin_fraction` (default zero). `washer_spin_turns` sets the minimum and maximum revolutions per clip, defaulting to 2.5 and 10.5. Each selected basket spins at a constant signed rate on the shared timeline. The wet bundles rest against the barrel between its lifters, with independently folded edges and occasional mixed dye lots. Their damp dye and roughness reuse the selected garment’s weave, normal and roughness maps. `Pocket::in_spin_extraction` identifies this phase for an object and generator version. The machine frame, door glass and plenum stay stationary. With surface glass annotations, the fixed glass reports zero object flow. Through-glass annotations follow the visible basket and fabric. Other wash stages and tumble dryers keep their gravity-settled loads.
+- Laundry door glass, bezel and latch turn around the installed left or right hinge. During a door operation the cabinet, rubber boot, drum and laundry stay in place. The planner checks the swing against carts, neighboring fixtures, people, camera paths and other motion. A tight aisle can shorten or block the swing. `laundry_pocket` identifies the opening from the bottom starting at zero. `operation_return_fraction` controls whether the door holds open and then shuts.
 - Kitchen and office cabinet leaves retain separate hardware. Hinged, sliding and upper lift fronts can move when space permits. Fitted-counter drawers, island drawer/door bays and office drawer units include real drawer boxes and moving fronts; open shelving stays fixed. Bypass leaves use flush pulls that fit between their tracks.
 - Refrigerator (including paired doors and attached notes), microwave, oven/range and dishwasher doors operate about their actual hinges. Laptop screens tilt/close while the chassis, ports and connected cables stay fixed.
 - Portable items slide and turn on their existing support: phones, pencils, drink containers, dishware, stationery, desk accessories and countertop utensils/appliances. Bags, storage boxes and bins can move on the floor as well. Whole-object movement is disabled for connected wires or unsupported dependants. A wall/ceiling-mounted version does not become a loose prop.
@@ -70,7 +72,9 @@ Pickup, display changes, light changes, desk-fan rotation, projection-screen tra
 
 `operation_return_fraction` controls how often admitted doors, cabinet fronts and drawers, appliance doors, laptop lids and teaching-board wings reach their stop, pause and return to their initial pose during **forward** playback. The hold and the speeds in each direction vary by installation. Linked telescoping leaves share their timing. Returning uses the same cleared stroke and spatial reservation in reverse. Revolving doors, fans, window coverings, projection screens and loose objects keep their own motion programs.
 
-A pickup uses a seeded time window with a smooth start and stop. A phone, pencil, notebook, cup or other selected hand-held item may translate and turn during the lift. Its height returns to the support at both endpoints. The continuous sweep includes the arc between tested poses. The planner can shorten the lift below an overhead shelf, try a different direction, or keep a tabletop gesture planar. Lower shelf contents, support boundaries, other motion, occupied space and connected leads still constrain admission.
+In dynamic scenes, including kiosk playback, cups and loose clutter stay at their original support height. Each selected item has its own motion interval. Short, straight pushes are common, with longer slides and larger turns available up to the configured travel and rotation limits. A slide selected by `reposition_return_fraction` pauses and retraces its path once.
+
+Set `prop_pickup_fraction` above zero, or use **Lift loose items** in Studio, to add independent pickups. A selected phone, pencil, cup or other handheld prop rises once and settles at its destination, even when slide returns are enabled. The planner can shorten the lift below a shelf or keep a constrained gesture planar. A person grasping a ball uses a separate hand-contact motion.
 
 Chairs, portable items, carts, appliance doors, cabinets and coverings sample absolute normalized timeline progress with seeded start/end intervals and smooth acceleration. Fans rotate linearly across that shared timeline, with seeded direction and a uniformly sampled number of revolutions from `fan_turns`. Set its maximum to zero to disable spinning. When camera `duration_seconds` is assigned, the reference fan rate is `60 × turns / duration_seconds` RPM. Viewer playback speed/easing retimes the shared timeline, including fans; it does not change captured trajectories. Scrubbing, reversed playback and synchronized multi-camera capture use the same state, independent of FPS. Physical RPM requires a timeline duration. With evenly spaced identical blades, two frames separated by one blade pitch can show the same silhouette. A half-pitch step is useful for inspecting motion and flow.
 
@@ -80,7 +84,7 @@ With motion disabled, the normal batched static builders are used. No temporal B
 
 After static construction, admission checks complete conservative swept volumes against the constructed triangle geometry, continuous camera path segments, static people and previously accepted moving mechanisms. Cubic camera paths include a curvature error bound between samples. Thin cabinet/appliance/laptop parts use triangle endpoint convex hulls expanded by a rotation error bound, avoiding false collisions from empty space in swept boxes. Doorway hinge/frame contacts and explicitly tagged laptop hinge barrels are intentional mechanical attachments; the rest of each carcass remains a collision obstacle. Floor-supported motion must remain on the same floor level. Sliding props must remain fully on their original surface throughout the entire path; the check includes rotated footprints and shaped table/counter outlines. Only coplanar contact triangles of that specific support are exempted from intersection tests, not its sides or other geometry.
 
-Travel/swivel settings are upper bounds. A blocked proposal tries progressively smaller motions; chairs, carts and supported props additionally try alternate headings, translation only, and swivel only. Door/cabinet motion stays within the requested mechanical interval, and shortened cloth motion must preserve triangle orientation throughout interpolation. Fully blocked or occupied mechanisms remain static. The bounded search tests at most 24 candidates per movable body and six per hinged mechanism. Fan clearance uses the complete rotor disk at any speed: slowing a colliding rotor is not a safe fallback.
+Travel and swivel settings are upper bounds. Chairs and carts try full-distance headings, straight travel and in-place turns before shortening their stroke. In a tight gap they can still slide a centimetre or swivel a degree. Supported props try other headings and shorter gestures within the support boundary. Door/cabinet motion stays within the requested mechanical interval, and shortened cloth motion must preserve triangle orientation throughout interpolation. The planner rejects mechanisms whose full swept clearance fails. The bounded search tests at most 24 candidates per movable body and six per hinged mechanism. Fan clearance uses the complete rotor disk at any speed: slowing a colliding rotor is not a safe fallback.
 
 The mechanism budget is shared across categories with seeded priorities, so construction order does not always give doors priority over chairs. Fractions select eligible mechanisms; a four-leg chair moves as a complete body rather than swivelling its back independently. The shared budget accepts 1–128 independent mechanisms. Carried cargo does not consume additional mechanism slots. Disabled fractions and zero amplitudes do not acquire motion through fallbacks.
 
@@ -90,11 +94,17 @@ This is kinematic procedural animation, not a force/cloth/contact physics simula
 
 ## Annotations and capture
 
-`IndoorManifest.indoor_motion` records policy, accepted/rejected mechanisms, seeded intervals, scene-local rigid parameters and swept reservations. Report version 8 records requested and admitted translation, rotation and peak pickup height, candidate attempts, `carried_object_ids` for cart contents, actual moving-part `semantic_labels`, and the accepted adaptation (`shortened`, `rerouted`, `translation_only`, `swivel_only`, `pickup_only`, or `surface_only`). `MechanismReport::rigid_transform_at` samples the admitted rigid scene-local delta, including the full pickup arc and constant-rate fan rotation. An admitted cart lists the instances that follow its scene-local delta in `carried_object_ids`. A parked cart lists none. Each independently moving item on it has its own report. For a retractable screen, `projection_screen_travel` reports the initial, requested and admitted exposed cloth lengths in metres. `projection_screen_drop_at(progress)` samples the admitted stroke, including a parked installation. The captured geometry contains the individual fabric correspondences.
+`IndoorManifest.indoor_motion` records policy, accepted/rejected mechanisms, seeded intervals, scene-local rigid parameters and swept reservations. The report records requested and admitted translation, rotation and peak pickup height, candidate attempts, `carried_object_ids` for cart contents, actual moving-part `semantic_labels`, and the accepted adaptation (`shortened`, `rerouted`, `translation_only`, `swivel_only`, `pickup_only`, or `surface_only`). `MechanismReport::rigid_transform_at` samples the admitted rigid scene-local delta, including the full pickup arc and constant-rate fan rotation. An admitted cart lists the instances that follow its scene-local delta in `carried_object_ids`. A parked cart lists none. Each independently moving item on it has its own report. For a retractable screen, `projection_screen_travel` reports the initial, requested and admitted exposed cloth lengths in metres. `projection_screen_drop_at(progress)` samples the admitted stroke, including a parked installation. The captured geometry contains the individual fabric correspondences.
+
+The base motion report uses version 8. Enabling window-sash motion selects version 9 and records the fitted sash identity and closed-plane angle in `window_sash`. A room with a proposed washer or dryer door uses version 10 and records its zero-based `laundry_pocket` on both admitted and blocked proposals. A room with a proposed `washer_spin` uses version 11. Its `laundry_pocket`, scene-space pivot and axis, signed angle and semantic labels identify the turning basket and clothes.
 
 For a returning mechanism, `operation_cycle` records `starts_at`, `reaches_stop_at`, `leaves_stop_at` and `returns_at`, all in normalized scene time. Angle and translation describe the full admitted excursion. `stroke_fraction_at(progress)` gives the fraction actually traversed, including the hold and the return. Sample the interior of the interval to observe movement. Capturing only progress 0 and 1 gives two identical rest poses for a returning mechanism. Older reports without the field retain their one-way timing.
 
-The report's `appearance.screens` entries contain instance ID, page seeds and switch progress. Its `appearance.lights` entries identify the object or indexed ceiling mount and expose `curve.multiplier_at(progress)`. Rewinding the clock restores the original page and emitter power. Page images are prepared once for the room. No texture is regenerated or read back for a timeline step. Screen brightness and cover optics belong to the device and persist across its page change.
+The report's `appearance.screens` entries contain the instance ID, initial and next page seeds, and switch progress. A room with a second change uses motion report version 15 and records its time and content seed in `followup`. `ScreenChange::page_index_at(progress)` identifies the displayed page on a direct seek or rewind. The light entries identify the object or indexed ceiling mount and expose `curve.multiplier_at(progress)`. In version 12, an interval with equal endpoints switches at that instant. A nonzero interval fades smoothly. A curve with `starts_off: true` begins dark and switches on at its calibrated power. An optional `restore_interval` takes the source back to its initial power. Sampling the same instant in either direction gives the same result in every camera. Older curves begin at calibrated power and hold their final level.
+
+Each wired ceiling circuit draws its own schedule from the room's lighting seed. Fixtures sharing a circuit stay synchronized. An explicit lighting seed reproduces the same circuit keys across captures.
+
+Each selected screen prepares at most two alternate textures during room generation. Playback swaps the material's texture only when the visible page changes. The panel brightness and cover optics persist across pages.
 
 Screen content and illumination affect RGB. A stationary monitor showing a new page retains the same depth, normal, semantic class and geometric correspondence. Shadows of physically moving objects do change. The static indirect-light and environment probes use the minimum flux over each animated source's interval. Direct lights and their visible apertures follow the instantaneous flux. The room does not rebake indirect lighting per timestep.
 
@@ -104,4 +114,4 @@ Preparation completes temporal clearance before publishing the scene. When human
 
 ## Current limits
 
-Desk-fan heads retain their installed pitch and yaw. Analog clocks retain their initial hand positions. Sun and sky stay constant over the room clip. Pickups preserve clearance, but no hand is assigned to operate them. A dataset requiring observed hand–object contact needs a separate interaction constraint.
+Desk-fan heads retain their installed pitch and yaw. Analog clocks retain their initial hand positions. Sun and sky stay constant over the room clip. Independent furnishing pickups preserve clearance. Only interactions such as a person's sports-ball pickup explicitly bind an object to the hands.

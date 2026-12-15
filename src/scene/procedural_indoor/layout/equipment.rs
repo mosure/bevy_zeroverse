@@ -123,6 +123,7 @@ impl IndoorManifest {
             .iter()
             .filter(|o| {
                 !o.neighbor
+                    && !super::super::objects::tables::is_classroom_table(o)
                     && matches!(
                         o.kind,
                         ObjectKind::Desk
@@ -149,6 +150,7 @@ impl IndoorManifest {
     /// camera planning. Screen rotations have then stopped changing port frames.
     /// Routes avoid existing supported clutter and people, and stay on the top.
     pub(super) fn connect_equipment(&mut self) {
+        let obstacles = RoomObstacles::default();
         let sources: Vec<_> = self
             .objects
             .iter()
@@ -264,7 +266,7 @@ impl IndoorManifest {
                     o.position = parent.transform().transform_point(origin);
                     o.size = hi - lo;
                     o.cable_path = Some(points.into_iter().map(|p| p - origin).collect());
-                    if cable_route_clear(self, &o) {
+                    if route_clear(self, &o, &obstacles) {
                         self.objects.push(o);
                         break;
                     }
@@ -279,8 +281,8 @@ impl IndoorManifest {
                 }
             }
         }
-        self.connect_wall_power();
-        self.connect_workstation_data();
+        self.connect_wall_power(&obstacles);
+        self.connect_workstation_data(&obstacles);
     }
 }
 
@@ -336,9 +338,16 @@ pub(super) fn intersects_installed_ceiling_light(
     lo: Vec3,
     hi: Vec3,
 ) -> bool {
+    ceiling_light_reservations(scene).any(|(a, b)| lo.cmplt(b).all() && hi.cmpgt(a).all())
+}
+
+/// Includes the installation margin on both the luminaire and its suspension.
+pub(super) fn ceiling_light_reservations(
+    scene: &IndoorManifest,
+) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
     super::super::architecture::fixture_positions(scene)
         .into_iter()
-        .any(|p| {
+        .map(move |p| {
             // Reserve the native fixture's body plus its suspension anchors, not
             // merely the glowing panel. New canopies cannot occupy those mounts.
             let fixture_half = super::super::architecture::fixture_half_extents(scene, p);
@@ -348,7 +357,7 @@ pub(super) fn intersects_installed_ceiling_light(
                 scene.ceiling_height(p.xz()),
                 p.z + fixture_half.z,
             );
-            lo.cmplt(b + Vec3::splat(0.015)).all() && hi.cmpgt(a - Vec3::splat(0.015)).all()
+            (a - Vec3::splat(0.015), b + Vec3::splat(0.015))
         })
 }
 
@@ -493,6 +502,14 @@ fn cable_prop_intersector(prop: &IndoorObject, radius: f32) -> impl Fn(Vec3, Vec
 /// is no blanket overlap exception: only the first/last short segment may touch
 /// its respective plug's housing, and every other peer is checked by segment.
 pub(crate) fn cable_route_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
+    route_clear(scene, o, &RoomObstacles::default())
+}
+
+pub(in crate::scene::procedural_indoor) fn route_clear(
+    scene: &IndoorManifest,
+    o: &IndoorObject,
+    obstacles: &RoomObstacles,
+) -> bool {
     if o.kind != ObjectKind::Cable || o.solid || o.neighbor {
         return false;
     }
@@ -541,10 +558,8 @@ pub(crate) fn cable_route_clear(scene: &IndoorManifest, o: &IndoorObject) -> boo
     else {
         return false;
     };
-    let world: Vec<_> = points
-        .iter()
-        .map(|&p| o.transform().transform_point(p))
-        .collect();
+    let tf = o.transform();
+    let world: Vec<_> = points.iter().map(|&p| tf.transform_point(p)).collect();
     if world[0].distance(source_port) > 0.001 || world.last().unwrap().distance(target_port) > 0.001
     {
         return false;
@@ -588,18 +603,6 @@ pub(crate) fn cable_route_clear(scene: &IndoorManifest, o: &IndoorObject) -> boo
                 wire_clearance::Peer::Rigid(cable_prop_intersector(other, radius))
             };
             (other.id, shape)
-        })
-        .collect();
-    let partitions = super::super::floorplan::obstacles(scene);
-    let columns = scene.columns();
-    let human_capsules: Vec<_> = scene
-        .humans
-        .iter()
-        .flat_map(|h| {
-            let tf = h.transform();
-            super::super::humans::collision_capsules(h)
-                .into_iter()
-                .map(move |(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r))
         })
         .collect();
     let mut length = 0.;
@@ -669,33 +672,16 @@ pub(crate) fn cable_route_clear(scene: &IndoorManifest, o: &IndoorObject) -> boo
                 return false;
             }
         }
-        if columns.iter().chain(partitions.iter()).any(|&(a, b)| {
-            segment_hits_box(
-                pair[0],
-                pair[1],
-                a - Vec3::splat(radius),
-                b + Vec3::splat(radius),
-            )
-        }) {
-            return false;
-        }
-        if human_capsules.iter().any(|&(a, b, r)| {
-            wires::segment_distance_squared(pair[0], pair[1], a, b) <= ((r + radius) as f64).powi(2)
-        }) {
-            return false;
-        }
     }
-    (0.05..=if hanging { 6.0 } else { 2.0 }).contains(&length)
+    if !(0.05..=if hanging { 6.0 } else { 2.0 }).contains(&length) {
+        return false;
+    }
+    // columns() includes the partition and door boxes, also for legacy rooms.
+    let columns = obstacles.structure.get_or_init(|| scene.columns());
+    let occupants = obstacles.occupants(scene);
+    !wire_clearance::route_blocked(&world, radius, columns, occupants)
         && wires::MainsPlug::from_path(o, &world).is_none_or(|plug| {
-            wire_clearance::plug_clear(
-                scene,
-                o,
-                plug,
-                target,
-                &columns,
-                &partitions,
-                &human_capsules,
-            )
+            wire_clearance::plug_clear(scene, o, plug, target, columns, occupants)
         })
 }
 

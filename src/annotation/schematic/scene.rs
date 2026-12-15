@@ -25,6 +25,13 @@ impl Schematic {
     /// Planned cameras are convenient for CPU-only audits; `Sample::schematic`
     /// replaces them with recorded capture matrices and skeletons.
     pub fn from_manifest(scene: &IndoorManifest, progress: f32) -> Result<Self, String> {
+        Self::with_door_leaves(scene, progress, |_, _, _| {})
+    }
+    pub(super) fn with_door_leaves(
+        scene: &IndoorManifest,
+        progress: f32,
+        mut door_leaf: impl FnMut(usize, usize, usize),
+    ) -> Result<Self, String> {
         if !progress.is_finite() || !(0. ..=1.).contains(&progress) {
             return Err("schematic progress must be in 0..=1".into());
         }
@@ -51,6 +58,7 @@ impl Schematic {
                     .map(|p| (rotation * p).to_array())
                     .collect(),
             });
+            footprints.len() - 1
         };
         let half = scene.room_size * 0.5;
         let floor = scene.envelope.as_ref().map_or_else(
@@ -120,6 +128,43 @@ impl Schematic {
         }
         // Draw perimeter as separate edges so openings can overwrite it cleanly.
         for i in 0..floor.len() {
+            if let Some((e, frontage)) = scene
+                .envelope
+                .as_ref()
+                .and_then(|e| e.open_frontage(i).map(|f| (e, f)))
+            {
+                let half_span = floor[i].distance(floor[(i + 1) % floor.len()]) * 0.5;
+                let tf = e.wall_transform(i);
+                let segment = |lo, hi, y| {
+                    vec![
+                        tf.transform_point(Vec3::new(lo, y, 0.)),
+                        tf.transform_point(Vec3::new(hi, y, 0.)),
+                    ]
+                };
+                let mut x = -half_span;
+                for bay in &frontage.bays_m {
+                    add(
+                        "Masonry pier".into(),
+                        None,
+                        FootprintKind::Wall,
+                        segment(x, bay.x, 0.),
+                    );
+                    add(
+                        "Courtyard parapet".into(),
+                        None,
+                        FootprintKind::Parapet,
+                        segment(bay.x, bay.y, frontage.sill_m),
+                    );
+                    x = bay.y;
+                }
+                add(
+                    "Masonry pier".into(),
+                    None,
+                    FootprintKind::Wall,
+                    segment(x, half_span, 0.),
+                );
+                continue;
+            }
             add(
                 "Envelope".into(),
                 None,
@@ -184,17 +229,18 @@ impl Schematic {
             );
         }
         for door in scene.door_installations() {
-            for leaf in door.leaves() {
+            for (leaf_index, leaf) in door.leaves().into_iter().enumerate() {
                 let points = rectangle(-leaf.size * 0.5, leaf.size * 0.5)
                     .into_iter()
                     .map(|p| leaf.transform.transform_point(p).with_y(0.))
                     .collect();
-                add(
+                let footprint = add(
                     format!("Door {} {:?}", door.id, door.program.mechanism),
                     None,
                     FootprintKind::Door,
                     points,
                 );
+                door_leaf(footprint, door.id, leaf_index);
             }
         }
         // This is a floor plan, not a reflected ceiling plan. Bounding boxes of
@@ -212,6 +258,9 @@ impl Schematic {
                             | ObjectKind::CeilingFan
                             | ObjectKind::StringLights
                             | ObjectKind::FireDetector
+                            | ObjectKind::SecurityCamera
+                            | ObjectKind::WirelessAccessPoint
+                            | ObjectKind::CeilingMicrophoneArray
                     )
             })
             .collect();
@@ -248,13 +297,16 @@ impl Schematic {
                         * c.transform_at(progress).to_matrix())
                     .to_cols_array_2d(),
                     fov_y: c.fov_degrees.to_radians(),
-                    aspect: scene.camera_aspect_ratio,
+                    aspect: c.aspect(scene.camera_aspect_ratio),
                     principal_point_offset: c.principal_point_offset,
                     calibration: c
                         .fisheye
                         .map(|lens| {
                             lens.calibration(
-                                [(scene.camera_aspect_ratio * 1024.).round() as u32, 1024],
+                                c.output_extent.map_or(
+                                    [(scene.camera_aspect_ratio * 1024.).round() as u32, 1024],
+                                    |e| e.size(),
+                                ),
                                 c.principal_point_offset.unwrap_or_default().to_array(),
                             )
                         })

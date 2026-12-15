@@ -1,5 +1,7 @@
 use super::*;
 mod facing;
+mod louvers;
+mod passage_sets;
 mod swing;
 mod vision;
 
@@ -29,6 +31,7 @@ fn wood_louvres_sample_individual_cuts_that_stay_fixed_when_the_door_opens() {
     let make = |finish, opening| {
         let mut d = door(91, DoorMechanism::Hinged);
         d.program.panel = DoorPanel::Louvered;
+        d.program.louver_stock = None; // archived full-field stock
         d.program.finish = finish;
         d.program.opening = opening;
         let j = Joinery::sample(&d.program);
@@ -125,6 +128,13 @@ fn latch_fixings_contact_solid_stock_and_pockets_leave_a_closed_web() {
                 for side in [-1., 1.] {
                     let hz = leaf.size.z * 0.5;
                     let point = fit.mount;
+                    if let Some(plate) = fit.push_plate.filter(|plate| plate.side == side) {
+                        let (z, surface, label) =
+                            hit(&a, plate.bounds.center(), side, |_, _| true).unwrap();
+                        assert_eq!((surface, label), (plate.finish, labels.hardware.as_str()));
+                        assert!((z * side - hz - plate.gauge_m).abs() < 2e-6);
+                        continue;
+                    }
                     let handle = Fit::handle(&d.program, i, side);
                     let fixes = match handle {
                         DoorHandle::Recessed => {

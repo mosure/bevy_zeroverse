@@ -8,7 +8,7 @@ use crate::scene::procedural_indoor::{
     cameras::{
         coverage::{Coverage, VisibilityView},
         diversity::Track,
-        multiview::{pair_samples_cached, CHECK_TIMES},
+        multiview::{EdgeRule, CHECK_TIMES},
         rig::MixedRigContract,
     },
     layout::{stream, IndoorManifest},
@@ -149,8 +149,10 @@ pub(super) fn sample(
                             &mut rng,
                             coverage,
                             (index != 0).then_some(prototype.fov_degrees),
-                            false,
-                            mounted_rig,
+                            super::room::RoomProposal {
+                                prefer_primary: mounted_rig,
+                                ..Default::default()
+                            },
                         )
                     };
                     scene.cameras.clear();
@@ -168,7 +170,8 @@ pub(super) fn sample(
                     .into_iter()
                     .map(|t| coverage.view(&camera, scene.camera_aspect_ratio, t))
                     .collect();
-                if camera.is_ceiling_mounted() && !super::overview::suitable(scene, &camera, &views)
+                if camera.is_ceiling_mounted()
+                    && !super::overview::accepts_slot(scene, index, &camera, &views, coverage)
                 {
                     continue;
                 }
@@ -218,7 +221,7 @@ pub(super) fn sample(
     }
     conditioned::expand(
         scene,
-        coverage,
+        (coverage, space),
         prototypes,
         &mut pools,
         &solver,

@@ -102,18 +102,18 @@ impl Foundation {
         let levelers = hardware.random_bool(0.55)
             && matches!(base, Base::Tapered | Base::Hairpin | Base::Block);
         let mut sections = Vec::with_capacity(widths.len());
-        let mut left = -o.size.x * 0.5 + p.arm_width;
+        let mut left = -o.size.x * 0.5 + p.end_allowances()[0];
         let mut right = left;
         let back = if p.recliner {
             // The moving footrest lies outside the stationary chassis.
-            recliner::base_center_z(o, p) + recliner::BASE_DEPTH * 0.5
+            recliner::base_center_z(o, p) + recliner::base_depth(p) * 0.5
         } else {
             o.size.z * 0.5
         };
         for (i, &width) in widths.iter().enumerate() {
             right += width;
             let depth = if p.recliner {
-                recliner::BASE_DEPTH
+                recliner::base_depth(p)
             } else {
                 module_depth(o, p, i)
             };
@@ -201,7 +201,7 @@ impl Foundation {
         let frame_stock = if p.exposed_frame && !p.recliner {
             Surface::WoodEdge
         } else {
-            p.upholstery
+            p.case_cover()
         };
         let mut cuts = TimberCuts::new(
             o.finish_seed.unwrap_or(o.seed),

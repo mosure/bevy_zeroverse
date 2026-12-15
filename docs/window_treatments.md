@@ -13,6 +13,15 @@ fully open or close the bank. The population export records each opening's draw
 in `windows.csv` under `shade_coverage`, alongside the bank setting in
 `facade_shade_coverage`. Archived banks retain their recorded shared draw.
 
+Venetian and vertical blinds can share a tilt setting across a wall or use a
+separate wand at each opening. In generator 439 the slat angle can vary even
+at the same deployment, and lifting a fitted Venetian blind keeps its tilt.
+`Facade::shade_tilt_at` returns the opening's signed setting in radians.
+`windows.csv` reports it in degrees under `opening_tilt_control_deg`, alongside
+`facade_tilt_control_deg`. Older manifests retain their original tilt and lift
+behavior. The daylight estimate accounts for where the horizontal blades,
+packed stack and rails actually cross the clear panes and frit.
+
 | Covering | Geometric controls |
 | --- | --- |
 | Venetian | Metric slat pitch, curved cross section, tilt, compressed raised stack; wood, plastic or metal |

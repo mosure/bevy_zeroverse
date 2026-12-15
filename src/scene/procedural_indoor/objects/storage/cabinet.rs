@@ -1,6 +1,8 @@
 //! Cabinet chassis and contents share their physical compartment boundaries.
 use super::*;
 
+pub(super) const OPEN_CLEARANCE: f32 = 0.045;
+
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = parameters(o);
     let s = o.size;
@@ -9,7 +11,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let mut cuts = TimberCuts::new(o.seed, 0);
     let rear = -p.body_depth_m * 0.5 + t;
     let front = p.body_depth_m * 0.5;
-    let inside_front = front - if p.front == 4 { 0.075 } else { 0.045 };
+    let inside_front = front - if p.front == 4 { 0.075 } else { OPEN_CLEARANCE };
     let top_bottom = s.y - t;
     a.board(
         &mut cuts,
@@ -62,11 +64,11 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     }
     if p.front == 3 {
         let (inside, shelves) = content_program(o, &p);
-        for (index, bay) in p.bays.iter().enumerate() {
-            for level in 0..program::open_levels(&p, bay) {
-                for mut child in bookcase::contents::placements(&inside, &shelves, index, level) {
-                    child.position.z -= 0.0225;
-                    bookcase::contents::build(a, &inside, &child, version);
+        let mut inventory = bookcase::contents::Inventory::new(&inside, &shelves, version);
+        for (index, bay) in shelves.bays.iter().enumerate() {
+            for level in 0..bay.levels.len() - 1 {
+                for child in inventory.shelf(index, level) {
+                    bookcase::contents::build(a, &inside, child, version);
                 }
             }
         }
@@ -79,7 +81,7 @@ pub(super) fn content_program(
     p: &ShelfProgram,
 ) -> (IndoorObject, bookcase::BookcaseProgram) {
     let mut inside = o.clone();
-    inside.size.z = p.body_depth_m - 0.045;
+    inside.size.z = p.body_depth_m - OPEN_CLEARANCE;
     let shelves = bookcase::BookcaseProgram {
         open_frame: false,
         closed_back: true,
@@ -91,7 +93,7 @@ pub(super) fn content_program(
             .map(|b| bookcase::ShelfBay {
                 left: b.left,
                 right: b.right,
-                levels: b.levels.clone(),
+                levels: b.levels[..=program::open_levels(p, b)].to_vec(),
             })
             .collect(),
         frame: p.frame,

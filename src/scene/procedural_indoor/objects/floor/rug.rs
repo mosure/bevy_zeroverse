@@ -2,6 +2,7 @@
 use super::*;
 use std::sync::LazyLock;
 
+pub mod entry;
 mod legacy;
 mod mesh;
 mod radii;
@@ -206,6 +207,9 @@ fn cut_outline(
 }
 
 pub(crate) fn outline(o: &IndoorObject) -> Vec<Vec2> {
+    if entry::Stock::of(o).is_some() {
+        return entry::outline(o).to_vec();
+    }
     let Some(cut) = Cut::from_variant(o.variant) else {
         return legacy::outline(o);
     };
@@ -235,6 +239,10 @@ pub(crate) fn warp_along_z(o: &IndoorObject) -> bool {
 }
 
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    if let Some(p) = entry::parameters(o) {
+        entry::build(a, o, p);
+        return;
+    }
     match parameters(o) {
         Some(p) => {
             let rotate = version

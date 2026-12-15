@@ -2,7 +2,7 @@
 use super::*;
 use crate::scene::procedural_indoor::objects::{
     hospitality::{coffee, kettle},
-    public::dispenser,
+    public::{cooler, dispenser, espresso, fountain, washbasin},
 };
 
 pub(super) fn record(
@@ -11,7 +11,68 @@ pub(super) fn record(
     categories: &mut Categories,
     numeric: &mut NumericCollector,
 ) -> io::Result<()> {
-    if o.kind == ObjectKind::CoffeeMaker {
+    if o.kind == ObjectKind::HandwashBasin {
+        let p = washbasin::Washbasin::for_object(o);
+        category(categories, "handwash_basin_form", format!("{:?}", p.form));
+        category(
+            categories,
+            "handwash_tap_control",
+            format!("{:?}", p.control),
+        );
+        category(categories, "handwash_soap_pump", p.soap_x_m.is_some());
+        numeric.push("handwash_taps", p.taps as f64)?;
+        numeric.push(
+            "handwash_rim_above_floor_m",
+            (p.deck_m + washbasin::mount_height_m(o.seed)).into(),
+        )?;
+    } else if o.kind == ObjectKind::DrinkingFountain {
+        let p = fountain::Fountain::for_object(o);
+        category(
+            categories,
+            "drinking_fountain_form",
+            format!("{:?}", p.form),
+        );
+        category(
+            categories,
+            "drinking_fountain_bowl",
+            format!("{:?}", p.bowl),
+        );
+        numeric.push(
+            "drinking_fountain_rim_above_floor_m",
+            (p.deck_m + fountain::mount_height_m(o.seed)).into(),
+        )?;
+        numeric.push("drinking_fountain_basin_depth_m", p.basin_depth_m.into())?;
+    } else if o.kind == ObjectKind::WaterCooler {
+        let p = cooler::Cooler::for_object(o);
+        category(
+            categories,
+            "water_cooler_loading",
+            format!("{:?}", p.loading),
+        );
+        category(categories, "water_cooler_finish", format!("{:?}", p.body));
+        category(categories, "water_cooler_push_buttons", p.buttons);
+        numeric.push("water_cooler_outlets", p.taps as f64)?;
+        numeric.push("water_cooler_cup_clearance_m", p.cup_clearance_m.into())?;
+        numeric.push("water_cooler_approach_m", cooler::approach_m(o.seed).into())?;
+        if let Some(b) = p.bottle {
+            numeric.push("water_cooler_bottle_capacity_l", b.capacity_l.into())?;
+            numeric.push(
+                "water_cooler_water_l",
+                (b.capacity_l * b.fill_fraction).into(),
+            )?;
+        }
+    } else if o.kind == ObjectKind::EspressoMachine {
+        let p = espresso::Machine::for_object(o);
+        numeric.push("espresso_groups", p.groups as f64)?;
+        numeric.push("espresso_group_pitch_m", p.group_pitch_m.into())?;
+        numeric.push("espresso_cup_clearance_m", p.cup_clearance_m.into())?;
+        category(categories, "espresso_manual_paddles", p.manual_paddles);
+        category(categories, "espresso_casing", format!("{:?}", p.body));
+    } else if o.kind == ObjectKind::CoffeeGrinder {
+        let p = espresso::Grinder::for_object(o);
+        numeric.push("grinder_fill_fraction", p.fill_fraction.into())?;
+        numeric.push("grinder_hopper_radius_m", p.hopper_radius_m.into())?;
+    } else if o.kind == ObjectKind::CoffeeMaker {
         let p = coffee::parameters(o);
         category(categories, "brewer_construction", format!("{:?}", p.brewer));
         category(categories, "brewer_finish", format!("{:?}", p.finish));
@@ -66,7 +127,7 @@ pub(super) fn record(
             numeric.push("hot_food_pan_depth_m", pan.depth.into())?;
         }
     } else if o.kind == ObjectKind::DrinkDispenser {
-        let p = dispenser::parameters(o);
+        let p = dispenser::parameters_at(o, version);
         category(categories, "dispenser_construction", p.construction);
         category(categories, "dispenser_finish", format!("{:?}", p.finish));
         category(categories, "dispenser_trim", format!("{:?}", p.trim));
@@ -88,10 +149,12 @@ pub(super) fn record(
         } else {
             numeric.push("dispenser_tank_count", p.tanks as f64)?;
             if p.construction < 2 {
-                numeric.push(
-                    "dispenser_fill_fraction",
-                    p.fill.min(p.shoulder - 0.03) as f64,
-                )?;
+                for tank in 0..p.tanks {
+                    numeric.push(
+                        "dispenser_fill_fraction",
+                        p.fill_at(o, tank, version) as f64,
+                    )?;
+                }
             }
         }
     }

@@ -1,11 +1,38 @@
 //! Indoor volleyball. Local X crosses the sidelines and local Z follows play.
 //! Full-size installations use FIVB court, attack-line and centre net dimensions.
 use super::*;
+mod practice;
+pub use practice::FreeThrowMark;
 
 pub const LINE: f32 = 0.05;
+pub(crate) const GYM_USE_VERSION: u32 = 365;
+
+/// The activity set up in the hall at capture time. A basketball practice hall
+/// has at least one installed basket. A multipurpose hall can have stored nets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GymUse {
+    Volleyball,
+    BasketballPractice,
+    MatClass,
+    Multipurpose,
+}
+
+impl GymUse {
+    pub(crate) fn sample(seed: u64) -> Self {
+        match stream(seed, u64::from_le_bytes(*b"HallUse ")).random_range(0..100u32) {
+            0..26 => Self::Volleyball,
+            26..69 => Self::BasketballPractice,
+            69..89 => Self::MatClass,
+            _ => Self::Multipurpose,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VolleyballCourt {
+    /// The floor markings and run-off remain usable with the portable net stored.
+    #[serde(default = "legacy_net")]
+    pub net_deployed: bool,
     pub full_size: bool,
     pub long_x: bool,
     pub center: Vec2,
@@ -16,6 +43,10 @@ pub struct VolleyballCourt {
     pub post_outset: f32,
     pub pad_radius: f32,
     pub free_zone: f32,
+}
+
+fn legacy_net() -> bool {
+    true
 }
 
 fn design(seed: u64) -> (bool, f32, f32) {
@@ -69,6 +100,7 @@ impl VolleyballCourt {
             return None;
         }
         Some(Self {
+            net_deployed: stream(seed, u64::from_le_bytes(*b"CourtUse")).random_bool(0.34),
             full_size,
             long_x,
             width,

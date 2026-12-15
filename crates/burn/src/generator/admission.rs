@@ -37,6 +37,9 @@ pub enum CaptureEvent {
     Completed {
         request: CaptureRequest,
         admitted: bool,
+        /// Actual native formats in logical camera order for a completed opt-in capture.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resolved_camera_extents: Option<Vec<bevy_zeroverse_capture::formats::CameraExtent>>,
         publication: Option<PublicationReceipt>,
         outcome: CaptureOutcome,
         demand_wait_seconds: f64,
@@ -162,6 +165,7 @@ impl CaptureControl {
             capture: Duration::ZERO,
             export: Duration::ZERO,
             telemetry: None,
+            resolved_camera_extents: None,
             publication: None,
             completed: false,
         };
@@ -203,6 +207,7 @@ impl CaptureControl {
             capture: Duration::ZERO,
             export: Duration::ZERO,
             telemetry: None,
+            resolved_camera_extents: None,
             publication: None,
             completed: false,
         };
@@ -232,6 +237,7 @@ pub(crate) struct Permit {
     wait: Duration,
     capture: Duration,
     export: Duration,
+    resolved_camera_extents: Option<Vec<bevy_zeroverse_capture::formats::CameraExtent>>,
     telemetry: Option<bevy_zeroverse::io::channels::CaptureTelemetry>,
     publication: Option<PublicationReceipt>,
     completed: bool,
@@ -241,7 +247,13 @@ impl Permit {
         &mut self,
         elapsed: Duration,
         telemetry: Option<bevy_zeroverse::io::channels::CaptureTelemetry>,
+        sample: &bevy_zeroverse::sample::Sample,
     ) {
+        self.resolved_camera_extents = sample
+            .indoor
+            .as_ref()
+            .filter(|room| room.seed == self.request.seed && room.camera_settings.formats.is_some())
+            .and_then(|room| room.cameras.iter().map(|c| c.output_extent).collect());
         self.capture = elapsed;
         self.control.state.lock().unwrap().consecutive_rejections = 0;
         self.telemetry = telemetry.filter(|value| value.seed == Some(self.request.seed));
@@ -316,6 +328,7 @@ impl Permit {
         self.control.emit(CaptureEvent::Completed {
             request: self.request.clone(),
             admitted: self.admitted,
+            resolved_camera_extents: self.resolved_camera_extents.take(),
             publication: self.publication.take(),
             outcome,
             demand_wait_seconds: self.wait.as_secs_f64(),

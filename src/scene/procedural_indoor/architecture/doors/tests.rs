@@ -35,7 +35,20 @@ fn doors_cover_mechanisms_states_hardware_and_materials() {
             };
             let mut a = Assembly::default();
             d.build(&mut a, true);
+            let colliders = d.obstacles();
             for ((_, label), g) in a.parts {
+                if mechanism != DoorMechanism::Revolving && label.starts_with("door_frame#") {
+                    for &v in &g.positions {
+                        let p = Vec3::from_array(v);
+                        assert!(
+                            colliders.iter().any(|(lo, hi)| {
+                                p.cmpge(*lo - Vec3::splat(1e-5)).all()
+                                    && p.cmple(*hi + Vec3::splat(1e-5)).all()
+                            }),
+                            "{mechanism:?}/{seed}: unreserved lining or stop at {p:?}"
+                        );
+                    }
+                }
                 assert!(crate::render::semantic::SemanticLabel::from_label(
                     label.split('#').next().unwrap()
                 )
@@ -53,7 +66,6 @@ fn doors_cover_mechanisms_states_hardware_and_materials() {
                     );
                 }
             }
-            let colliders = d.obstacles();
             for leaf in d.leaves() {
                 for x in [-0.49, 0., 0.49] {
                     let point = leaf.transform.transform_point(Vec3::X * leaf.size.x * x);
@@ -175,4 +187,29 @@ fn resized_counters_reserve_realized_front_travel() {
         IndoorManifest::generate_with_humans(27, IndoorLayout::Kitchenette, 1., 3, 0.).unwrap();
     validation::validate_layout(&scene).unwrap();
     validation::validate_geometry(&scene).unwrap();
+}
+
+#[test]
+fn entry_centres_cover_all_legal_lengths_without_sampling_the_gaps() {
+    let spans = [(-7., -6.), (-4., -2.), (0., 5.)];
+    let mut rng = stream(53, 9210);
+    assert_eq!(sample_entry_center(&[], &mut rng), None);
+    let mut counts = [0_i32; 3];
+    for _ in 0..8192 {
+        let x = sample_entry_center(&spans, &mut rng).unwrap();
+        let index = spans
+            .iter()
+            .position(|&(lo, hi)| (lo..=hi).contains(&x))
+            .unwrap();
+        counts[index] += 1;
+    }
+    for (count, expected) in counts.into_iter().zip([1024, 2048, 5120]) {
+        assert!((count - expected).abs() < 140, "{counts:?}");
+    }
+    let mut old = stream(27, 9210);
+    let mut new = old.clone();
+    assert_eq!(
+        Some(old.random_range(-3.0..6.0)),
+        sample_entry_center(&[(-3., 6.)], &mut new)
+    );
 }

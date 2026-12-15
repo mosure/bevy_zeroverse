@@ -1,10 +1,12 @@
 # Procedural indoor realism and diversity roadmap
 
-For the next planning cycle, see [realism, coverage and configuration-conditioned
-capacity](procedural_capacity_plan.md). It reviews the current construction and
-measurement contracts, proposes the effective-dataset-size API, and defines
-statistical and downstream qualification. The dated baseline below is retained
-as implementation history, not a current capacity estimate.
+The December design note asks which choices a room name should influence and
+where the building, its occupants or its current use can explain more of what
+appears in the training views. [Room composition and variation](room_program_composition_plan.md)
+
+The [capacity plan](procedural_capacity_plan.md) covers configuration-conditioned
+dataset size and its statistical qualification. The October baseline below
+records the earlier implementation priorities.
 
 The next substantial gain should come from **coherent construction, functional
 arrangements, and better light transport**. Increasing the number of seeds or

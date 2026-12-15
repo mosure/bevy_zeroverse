@@ -21,7 +21,11 @@ pub fn size_room(seed: u64, activity: IndoorLayout, size: &mut Vec3) {
     let mut r = stream(seed, 8220);
     let (w, d) = match activity {
         IndoorLayout::Courtyard => ((10.5, 16.0), (11.5, 17.5)),
+        IndoorLayout::LockerRoom => ((7.1, 10.5), (7.8, 13.4)),
+        IndoorLayout::RehearsalRoom => ((8.6, 13.5), (8.8, 14.5)),
+        IndoorLayout::Laundromat => ((6.6, 10.2), (7.8, 13.2)),
         IndoorLayout::Restaurant => ((9.0, 15.5), (10.0, 18.0)),
+        IndoorLayout::YogaStudio => ((8.2, 13.6), (9.5, 16.5)),
         IndoorLayout::CyclingStudio => ((10.4, 14.6), (11.0, 16.5)),
         IndoorLayout::FitnessRoom => ((8.2, 13.6), (9.5, 16.8)),
         IndoorLayout::GroceryStore => ((10.8, 16.2), (12.0, 18.7)),
@@ -36,13 +40,42 @@ pub fn size_room(seed: u64, activity: IndoorLayout, size: &mut Vec3) {
         r.random_range(w.0..w.1),
         if activity == IndoorLayout::Courtyard {
             r.random_range(3.15..4.35)
+        } else if activity == IndoorLayout::RehearsalRoom {
+            r.random_range(3.4..4.8)
+        } else if matches!(
+            activity,
+            IndoorLayout::Laundromat | IndoorLayout::LockerRoom
+        ) {
+            r.random_range(2.9..3.85)
         } else if activity == IndoorLayout::LectureHall {
-            r.random_range(5.5..6.2)
+            // Clear height above the highest planned tier. The same seating
+            // program below determines how much additional rise the shell needs.
+            crate::scene::procedural_indoor::domain::metric_quantiles(
+                &mut r,
+                [3.08, 3.32, 3.98, 5.02, 5.48],
+            )
+        } else if activity == IndoorLayout::Classroom {
+            crate::scene::procedural_indoor::domain::metric_quantiles(
+                &mut r,
+                [2.85, 3.05, 3.38, 4.22, 4.8],
+            )
+        } else if matches!(activity, IndoorLayout::Cafe | IndoorLayout::Restaurant) {
+            crate::scene::procedural_indoor::domain::metric_quantiles(
+                &mut r,
+                [2.70, 2.88, 3.32, 4.36, 5.0],
+            )
         } else {
             r.random_range(3.6..4.8)
         },
         r.random_range(d.0..d.1),
     );
+    if activity == IndoorLayout::LectureHall {
+        // Start with the rectangular usable depth. Clipping a corner can only
+        // shorten these tiers. Occupancy has no bearing on their dimensions.
+        let seats = ProgramParameters::sample(seed, 0, 0.);
+        let rows = seats.lecture_rows(0., size.z - 2. * 0.55 - 3. - 1.);
+        size.y += rows.len().saturating_sub(1) as f32 * seats.tier_rise_metres;
+    }
 }
 pub fn prepare_architecture(scene: &mut IndoorManifest) {
     if !scene.layout.is_public() {
@@ -101,19 +134,6 @@ pub fn prepare_architecture(scene: &mut IndoorManifest) {
                 .retain(|p| p.center.x.abs() > scene.room_size.x * 0.32);
         }
     }
-    if scene.layout == IndoorLayout::PublicSuite {
-        let p = scene.program.as_mut().unwrap();
-        let mut right = p.zones[0].clone();
-        let mut r = stream(scene.seed, 8221);
-        let axis = r.random_range(0..2);
-        let split = r.random_range(-0.06..0.06) * scene.room_size.xz()[axis];
-        let (a, b) = suite_activities(&mut r);
-        p.zones[0].max[axis] = split;
-        p.zones[0].activity = a;
-        right.min[axis] = split;
-        right.activity = b;
-        p.zones.push(right);
-    }
     if scene.layout != IndoorLayout::LectureHall {
         return;
     }
@@ -126,13 +146,31 @@ pub fn prepare_architecture(scene: &mut IndoorManifest) {
     let p = ProgramParameters::sample(scene.seed, 0, scene.density);
     let rows = p.lecture_rows(lo.y + 3., hi.y - 1.);
     let half_aisle = p.aisle_metres * 0.5;
-    let center = (lo.x + hi.x) * 0.5;
+    let route = super::circulation::side_entry(scene, 0, lo, hi, &p);
+    let aisle = route.as_ref().map_or_else(
+        || super::circulation::longitudinal_aisle(scene, 0, lo, hi, &p),
+        |route| route.spine.clone(),
+    );
+    let center = (aisle.min.x + aisle.max.x) * 0.5;
+    // Leave the side entrance route at grade. The return at the front reaches
+    // the first step, so nobody needs to come down from the back of a high tier.
+    let mut bank_edges = Vec2::new(lo.x, hi.x);
+    if let Some(edge) = route.as_ref().and_then(|r| r.arrival.as_ref()) {
+        if edge.max.x < center {
+            bank_edges.x = edge.max.x + 0.14;
+        } else {
+            bank_edges.y = edge.min.x - 0.14;
+        }
+    }
     let e = scene.envelope.as_mut().unwrap();
     let mut steps = StepInstallation::sample(scene.seed, scene.floor_style, StepAxis::Z);
     for (row, &[front, back]) in rows.iter().enumerate().skip(1) {
         // The shared plan reuses each boundary exactly, avoiding one-ULP cracks.
         let height = row as f32 * p.tier_rise_metres;
-        for (x0, x1) in [(lo.x, center - half_aisle), (center + half_aisle, hi.x)] {
+        for (x0, x1) in [
+            (bank_edges.x, center - half_aisle),
+            (center + half_aisle, bank_edges.y),
+        ] {
             e.floor_patches.push(FloorPatch {
                 min: Vec2::new(x0, front),
                 max: Vec2::new(x1, back),
@@ -157,44 +195,30 @@ pub fn prepare_architecture(scene: &mut IndoorManifest) {
         }
     }
     // Raised teaching platform with a full-width single step, clear of side access.
-    let stage_half = (hi.x - lo.x) * 0.38;
+    let stage = teaching_platform(lo, hi);
     steps.walk_edges.push(StepEdge {
-        coordinate_m: lo.y + 2.1,
-        span_m: Vec2::new(center - stage_half, center + stage_half),
+        coordinate_m: stage.max.y,
+        span_m: Vec2::new(stage.min.x, stage.max.x),
     });
     e.step_installation = Some(steps);
-    e.floor_patches.push(FloorPatch {
+    e.floor_patches.push(stage);
+    if e.tier_guard_spans().next().is_some() {
+        if let Some(guard) = &mut e.tier_guard {
+            guard.section.fit_balusters(scene.generator_version);
+        }
+    }
+}
+
+pub(super) fn teaching_platform(lo: Vec2, hi: Vec2) -> FloorPatch {
+    let center = (lo.x + hi.x) * 0.5;
+    let stage_half = (hi.x - lo.x) * 0.38;
+    FloorPatch {
         min: Vec2::new(center - stage_half, lo.y),
         max: Vec2::new(center + stage_half, lo.y + 2.1),
         height: 0.14,
-    });
+    }
 }
 
-/// Compatible public adjacencies, with both orientations and continuous room
-/// proportions. Each half executes its complete functional builder. Lecture
-/// halls keep their full tier/support domain rather than fitting half a hall.
-fn suite_activities(rng: &mut ChaCha8Rng) -> (IndoorLayout, IndoorLayout) {
-    use IndoorLayout::*;
-    let public = [
-        ElevatorLanding,
-        Cafe,
-        Cafeteria,
-        Classroom,
-        Showroom,
-        Gallery,
-    ];
-    let a = public[rng.random_range(0..public.len())];
-    let peers: &[IndoorLayout] = match a {
-        ElevatorLanding => &[Cafe, Cafeteria, Classroom, Showroom, Gallery],
-        Cafe => &[ElevatorLanding, Classroom, Showroom, Gallery],
-        Cafeteria => &[ElevatorLanding, Classroom, Gallery],
-        Classroom => &[ElevatorLanding, Cafe, Cafeteria, Showroom, Gallery],
-        Showroom => &[ElevatorLanding, Cafe, Classroom, Gallery],
-        Gallery => &[ElevatorLanding, Cafe, Cafeteria, Classroom, Showroom],
-        _ => unreachable!("suite anchor catalog"),
-    };
-    (a, peers[rng.random_range(0..peers.len())])
-}
 pub fn support_regions(scene: &IndoorManifest) -> Vec<SupportRegion> {
     use super::super::super::envelope::polygon;
     let half = scene.room_size.xz() * 0.5;

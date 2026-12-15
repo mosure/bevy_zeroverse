@@ -26,6 +26,14 @@ impl LinenWeave {
     pub(crate) fn slot(self) -> usize {
         880 + self as usize
     }
+    pub(crate) fn towel_label(self) -> &'static str {
+        [
+            "towel#finish880#uv_local",
+            "towel#finish881#uv_local",
+            "towel#finish882#uv_local",
+            "towel#finish883#uv_local",
+        ][self as usize]
+    }
     fn label(self) -> &'static str {
         [
             "table#finish880#uv_local",

@@ -5,7 +5,7 @@ use crate::scene::procedural_indoor::{
 };
 use std::collections::BTreeSet;
 
-const DOMAINS: [Domain; 18] = [
+const DOMAINS: [Domain; 20] = [
     Domain::SurfaceDressing,
     Domain::PublicDressing,
     Domain::WallOrder,
@@ -24,6 +24,8 @@ const DOMAINS: [Domain; 18] = [
     Domain::StringLights,
     Domain::PullStations,
     Domain::PowerStandard,
+    Domain::ProjectionScreens,
+    Domain::WorktopPower,
 ];
 
 #[test]
@@ -176,14 +178,15 @@ fn no_op_decor_intervention_does_not_change_alarm_or_outlet_proposals() {
         changed.compose_wall_groups();
         changed.wall_decoration_kind(ObjectKind::WallArt);
         changed.objects.clear();
-        scene.furnish_wall_service(ObjectKind::FireAlarm, &scene.camera_obstacles());
-        changed.furnish_wall_service(ObjectKind::FireAlarm, &changed.camera_obstacles());
+        let walls = super::super::wall_runs::installation_walls(&scene);
+        scene.furnish_wall_service(ObjectKind::FireAlarm, &walls, &scene.camera_obstacles());
+        changed.furnish_wall_service(ObjectKind::FireAlarm, &walls, &changed.camera_obstacles());
         assert_eq!(
             objects_of(&scene, ObjectKind::FireAlarm),
             objects_of(&changed, ObjectKind::FireAlarm)
         );
-        scene.wall_hardware();
-        changed.wall_hardware();
+        scene.wall_hardware(&walls);
+        changed.wall_hardware(&walls);
         assert_eq!(
             objects_of(&scene, ObjectKind::WallOutlet),
             objects_of(&changed, ObjectKind::WallOutlet)

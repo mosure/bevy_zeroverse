@@ -43,13 +43,12 @@ and image statistics there are not silently reused as current measurements.
 ## 2. Work sequence and promotion gates
 
 The first coverage correction is implemented: `Mixed` and its `All`/`all` aliases
-sample every concrete program uniformly. The ten office profiles are no longer
+sample every concrete program with explicit weights for dedicated recreation. The ten office profiles are no longer
 the entire root population. The narrower office list remains only for compatible
 secondary activities inside an office; public/kitchen roots execute their full
 architecture, service reservations and functional placement builders. Tests bind
 the Mixed catalog to the concrete enum variants so a new profile cannot silently
-remain unsampled. Uniform proposal weights are not a claim of equal accepted
-pixel coverage: retain failure yield, actual counts and visible coverage by program.
+remain unsampled. Measure failure yield, accepted counts and visible coverage per program to distinguish proposal weights from captured content.
 
 Default capture accounting is equally important. The conditional indoor CLI
 defaults are four 256×256 RGB views, one time at progress zero, density 0.65,

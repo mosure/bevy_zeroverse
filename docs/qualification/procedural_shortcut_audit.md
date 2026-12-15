@@ -24,6 +24,7 @@ conditions, but does not establish transfer for this generator.
 | Office/services/recovery | Exact cabinet/bookcase depths and fallback desk dimensions recur despite random positions. | Continuous, bounded dimensions for those active paths, including mezzanine workstations and initial seat clearance. Round coat-rack bases retain round proportions. |
 | Desktop input devices | The monitor-relative branch discarded earlier position variation and imposed fixed 0.27 m reach and 0.26 m mouse offset. | A shared, continuously sampled reach arrangement plus independent small perturbations; sampled keyboard/mouse dimensions. Devices remain associated with their monitor. |
 | Workstation contents | Optional clutter thinning independently removed members of already-selected monitor/laptop arrangements, disproportionately removing dual-screen setups. | Workspace affinity chooses the arrangement; each screen then passes the unchanged physical support gate. Loose clutter density still controls accessories. |
+| Desk supplies | Compact tools fit more often than larger belongings. Sampling with replacement produced up to six staplers on a single desk. | Seeded limits depend on usable places and how people share each item. Repeated tools need physical separation. Other tasks on the surface can supply alternatives within the existing placement budget. |
 | RNG domains | Zone service transforms reused streams 5810/5811, also used by wall composition. | A dedicated namespace separates zone transforms from wall composition. Seed replay remains deterministic for the current generator identity. |
 | Wall installation sampling | Shared category budgets, advancing retry cursors and fixed admission order can couple otherwise unrelated installations. | Category/count/proposal namespaces and seeded pass ordering isolate unrelated draws; collision and support dependencies remain physical. See the [wall sampling qualification](wall_sampling_independence.md). |
 | Document and substrate identity | A furniture-finish intervention also changed document slots; equal slots across media shared a content seed. | Surface-aware document keys shared by baking, labels and metrics; object content slots are independent of furniture-finish identity. Existing cache limits remain bounded. |
@@ -108,6 +109,18 @@ claim to be visibility-weighted image statistics.
 Regularity observations are emitted for present categories. Use the existing
 `object_counts_per_scene` distributions for zero-count/absent categories.
 
+Generation 452 adds five distributions for the top plane of each primary desk,
+table, coffee table and side table, including empty ones. They count admitted
+item catalog kinds and drinking glasses across all furnishing passes. Lower
+shelves, installed screens and cables are excluded.
+
+- `tabletop_catalog_items` and `tabletop_distinct_kinds` measure stock and variety.
+- `tabletop_max_copies_per_tool_kind` is the largest of the stapler, tape
+  dispenser and pen holder counts on that top.
+- Sum `tabletop_same_kind_pairs` and divide by the sum of `tabletop_pairs`
+  to estimate the chance that two items on the same top share a kind, giving
+  each unordered pair equal weight. Omit this ratio if there are no pairs.
+
 Equal envelope dimensions do not imply equal meshes or images. An axis-aligned
 cabinet, centered trophy or matched lecture chair is not automatically a defect.
 Inspect conditional distributions by room program, density and support type;
@@ -117,6 +130,35 @@ The collector is only used by explicit metrics export. It adds no collection,
 sorting, GPU work or retained history to normal generation.
 
 ## Qualification
+
+### Desk and table stock, generators 451 and 452
+
+The comparison uses the same 416 room requests on both revisions. Seeds
+450000–450191 use Mixed. Seeds 450192–450319 cycle OpenOffice, Conference,
+Kitchen, Kitchenette, Cafe, LectureHall, Hallway and Coworking. These use
+density 0.65, human density 0.20 and default clutter. For a crowded case,
+452000–452095 cycle OpenOffice, Conference, Workshop, Classroom, Library, Cafe,
+Coworking and LectureHall at densities 0.90 and 0.35, clutter probability 1
+and amount 0.8–1.0. The baseline includes one room that failed the later
+human clearance check, café 452069. Its matching request passes in 452.
+
+| Observation | 451 | 452 |
+|---|---:|---:|
+| Tops with catalog items out of 2,130 | 1,540 | 1,540 |
+| Tops with five or more catalog items | 521 | 478 |
+| Tops with a repeated stapler, tape dispenser or pen holder | 220 | 31 |
+| Desks with at most one linked chair and a repeated tool out of 1,212 | 151 | 0 |
+| Mean distinct kinds on the 894 occupied desks with at most one linked chair | 3.17 | 3.47 |
+| Items on the 37 tables with at least five linked chairs | 1,171 | 1,164 |
+
+Chair counts describe the furniture layout, irrespective of whether a person
+is present. The results measure accepted geometry before camera occlusion.
+For an optical check, run the ignored native test
+`tabletop_pixels_match_the_admitted_writing_set` with `ZV_TABLETOP` set to
+a PNG path. It checks the notebook and pencil in room 450014 against their
+own world-space triangles using the exported semantic and depth planes.
+
+### Catalog and fixture tests
 
 The local object audit has three complementary scopes:
 

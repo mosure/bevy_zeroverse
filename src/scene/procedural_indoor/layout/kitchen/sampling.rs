@@ -23,6 +23,23 @@ pub(super) fn run_shifts(span: f32, total: f32, r: &mut ChaCha8Rng) -> [f32; 5] 
     positions
 }
 
+/// Alternate end positions for a failed service run. The last module has
+/// no neighbour on its right, so its trailing gap isn't physical cabinetry.
+pub(super) fn end_shifts(span: f32, total: f32, gap: f32, r: &mut ChaCha8Rng) -> Option<[f32; 2]> {
+    let slack = span - total + gap;
+    if slack < 0.12 {
+        return None;
+    }
+    let limit = (0.5 * slack).min(0.170);
+    let inset = (0.9 * limit).min(0.100);
+    let mut ends = [
+        (total - span) * 0.5 + r.random_range(inset..limit),
+        (span - total) * 0.5 + gap - r.random_range(inset..limit),
+    ];
+    ends.shuffle(r);
+    Some(ends)
+}
+
 pub(super) fn island_shifts(r: &mut ChaCha8Rng) -> [Vec2; 7] {
     let phase = r.random_range(0.0..TAU);
     std::array::from_fn(|i| {

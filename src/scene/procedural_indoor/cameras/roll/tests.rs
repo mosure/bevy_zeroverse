@@ -57,13 +57,18 @@ fn admitted_fixed_and_moving_views_have_balanced_horizon_roll() {
             let low = sample.iter().copied().fold(f32::INFINITY, f32::min);
             let high = sample.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let over30 = sample.iter().filter(|r| r.abs() > 30.).count();
-            eprintln!("{role} {when}: mean={mean:.3}° min={low:.3}° max={high:.3}° above30={over30}/{count}");
+            eprintln!(
+                "{role} {when}: mean={mean:.3}° min={low:.3}° max={high:.3}° above30={over30}/{count}"
+            );
             assert!(mean.abs() < 2.0);
             let mut absolute: Vec<_> = sample.into_iter().map(f32::abs).collect();
             absolute.sort_by(f32::total_cmp);
             let median = (absolute[count / 2 - 1] + absolute[count / 2]) * 0.5;
             let p90 = absolute[(count as f32 * 0.9).ceil() as usize - 1];
-            eprintln!("{role} {when}: n={count}, |roll| median={median:.3}°, p90={p90:.3}°, left={negative}, right={positive}, within_half_degree={}", count - negative - positive);
+            eprintln!(
+                "{role} {when}: n={count}, |roll| median={median:.3}°, p90={p90:.3}°, left={negative}, right={positive}, within_half_degree={}",
+                count - negative - positive
+            );
             assert!(negative > count / 3 && positive > count / 3);
             let far_left_right = absolute.iter().filter(|r| **r >= 25.).count();
             eprintln!(
@@ -207,7 +212,7 @@ fn explicit_handheld_bank_survives_clearance_and_rebinding() {
     let (displacement, rotation) = relative_motion(&camera);
     let origin = camera.transform_at(0.);
     let old_roll = camera.roll_radians;
-    policy.bind_room_roll(scene.seed, 1, &mut camera);
+    policy.bind_room_slot(scene.seed, 1, &mut camera);
     assert!((camera.roll_radians - old_roll).abs() > 1e-4);
     let rebound_origin = camera.transform_at(0.);
     assert_eq!(rebound_origin.translation, origin.translation);
@@ -218,7 +223,7 @@ fn explicit_handheld_bank_survives_clearance_and_rebinding() {
     assert!(new_rotation.abs_diff_eq(rotation, 1e-6));
     assert!(scene.camera_curve_clear(&camera));
     let rebound = camera.clone();
-    policy.bind_room_roll(scene.seed, 1, &mut camera);
+    policy.bind_room_slot(scene.seed, 1, &mut camera);
     assert_eq!(camera, rebound);
 }
 

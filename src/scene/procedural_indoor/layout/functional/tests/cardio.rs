@@ -106,10 +106,12 @@ fn mixed_fitness_preserves_clear_floor_at_the_exit_of_each_moving_belt() {
 }
 
 #[test]
-fn cycling_classes_face_an_admitted_instructor_share_a_fleet_and_leave_an_aisle() {
+fn cycling_classes_fit_coherent_stock_and_mixed_activity_bays_around_a_clear_aisle() {
     let mut directions = BTreeSet::new();
     let mut capacities = BTreeSet::new();
     let mut headings = BTreeSet::new();
+    let (mut shared, mut mixed_stock, mut mixed_frames, mut circuits) = (0, 0, 0, 0);
+    let mut forms = BTreeSet::new();
     for seed in 54300..54332 {
         let density = [0., 0.65, 1.][(seed % 3) as usize];
         let s = IndoorManifest::generate_with_humans(
@@ -143,10 +145,16 @@ fn cycling_classes_face_an_admitted_instructor_share_a_fleet_and_leave_an_aisle(
             .map(|&id| &s.objects[id])
             .filter(|o| o.kind == ObjectKind::StationaryBike)
             .collect();
-        assert_eq!(bikes.len(), p.accepted_capacity);
+        assert!(bikes.len() >= 2);
+        circuits += usize::from(bikes.len() < p.accepted_capacity);
+        mixed_frames += usize::from(bikes.iter().any(|o| o.variant != bikes[0].variant));
+        let mut stock = std::collections::BTreeMap::new();
         for o in bikes {
-            assert_eq!(o.size.xz(), coach.size.xz());
-            assert_eq!(o.finish_seed, coach.finish_seed);
+            forms.insert(o.variant);
+            let dimensions = (o.variant, o.size.xz());
+            if let Some(prior) = stock.insert(o.finish_seed.unwrap(), dimensions) {
+                assert_eq!(prior, dimensions);
+            }
             if o.id == coach.id {
                 continue;
             }
@@ -154,6 +162,8 @@ fn cycling_classes_face_an_admitted_instructor_share_a_fleet_and_leave_an_aisle(
             assert!(to_coach.dot(Vec2::new(o.yaw.sin(), o.yaw.cos())) > 0.55);
             headings.insert((o.yaw * 50.).round() as i32);
         }
+        mixed_stock += usize::from(stock.len() == 2);
+        shared += usize::from(stock.len() == 1);
         if seed == 54300 {
             let mut invalid = s.clone();
             invalid.assembly_diagnostics.programs[0].focus.x += 1.;
@@ -165,4 +175,53 @@ fn cycling_classes_face_an_admitted_instructor_share_a_fleet_and_leave_an_aisle(
     }
     assert_eq!(directions.len(), 2);
     assert!(capacities.len() > 5 && headings.len() > 16);
+    assert_eq!(forms, BTreeSet::from([3, 4, 5]));
+    assert!(mixed_stock > 2 && shared > 2 && (2..30).contains(&circuits));
+    assert!(mixed_frames > 2);
+    println!("32 cycling studios, {mixed_stock} with two lots, {mixed_frames} with two frame types, {circuits} with a mat or bench bay");
+}
+
+#[test]
+fn yoga_class_has_supported_mats_clear_practice_space_and_replayable_stations() {
+    let mut capacities = BTreeSet::new();
+    let mut front_ends = BTreeSet::new();
+    let mut floors = BTreeSet::new();
+    let mut rack_rooms = 0;
+    let mut headings = BTreeSet::new();
+    for seed in 0..48 {
+        let yoga = IndoorLayout::YogaStudio;
+        let s = IndoorManifest::generate_with_humans(seed, yoga, 0.65, 0, 0.).unwrap();
+        validate_layout(&s).unwrap();
+        let p = &s.functional_programs()[0];
+        let lead = p.class_instructor(&s.objects).unwrap();
+        let aisle = &p.reservations[0];
+        assert_eq!((aisle.min.y, aisle.max.y), (p.min.y, p.max.y));
+        let members = || p.members.iter().map(|&id| &s.objects[id]);
+        let mats = members().filter(|o| o.kind == ObjectKind::ExerciseMat);
+        let count = mats.clone().count();
+        assert!(count >= 2);
+        assert_eq!(count, p.accepted_capacity);
+        capacities.insert(count);
+        floors.insert(s.floor_style);
+        front_ends.insert(lead.position.z < (p.min.y + p.max.y) * 0.5);
+        rack_rooms += usize::from(members().any(|o| o.kind == ObjectKind::ExerciseMatRack));
+        for mat in mats {
+            let (lo, hi) = mat.bounds();
+            assert!(!aisle.overlaps(lo, hi));
+            assert!((mat.position.y - s.floor_height(mat.position.xz())).abs() < 0.002);
+            assert!(furnishing::fitness::rack_access_present(&s, p, mat));
+            headings.insert((mat.yaw.to_degrees() / 3.).round() as i32);
+        }
+        if seed == 0 {
+            assert_eq!(
+                s,
+                IndoorManifest::generate_with_humans(seed, yoga, 0.65, 0, 0.).unwrap()
+            );
+            let mut invalid = s.clone();
+            invalid.assembly_diagnostics.programs[0].focus.x += 1.;
+            assert!(invalid.validate_public_programs().is_err());
+        }
+    }
+    assert!(capacities.len() >= 5 && headings.len() > 20 && (16..48).contains(&rack_rooms));
+    assert_eq!((front_ends.len(), floors.len()), (2, 2));
 }

@@ -7,6 +7,7 @@ use crate::scene::procedural_indoor::{
 
 fn camera(position: Vec3, mounted: bool) -> IndoorCamera {
     IndoorCamera {
+        output_extent: None,
         roll_radians: 0.,
         ceiling_mount: mounted.then(|| CeilingCameraMount {
             surface: position + Vec3::Y * 0.2,
@@ -71,10 +72,23 @@ fn reference_content_eligibility_is_restricted_to_the_requested_room() {
     for human in &mut scene.humans {
         human.position = outside;
     }
-    assert!(!super::super::sampling::requires_person(&scene, 0));
+    assert_eq!(super::super::sampling::person_slot(&scene, 4), None);
     scene.camera_settings.primary_room = false;
-    assert!(super::super::sampling::requires_person(&scene, 0));
-    assert!(!super::super::sampling::requires_person(&scene, 1));
+    assert_eq!(super::super::sampling::person_slot(&scene, 1), Some(0));
+    let mut slots = [0; 4];
+    for seed in 0..128 {
+        scene.seed = seed;
+        let slot = super::super::sampling::person_slot(&scene, 4).unwrap();
+        slots[slot] += 1;
+        scene.camera_diagnostics.person_framing_camera = Some(slot);
+        for i in 0..4 {
+            assert_eq!(
+                super::super::sampling::requires_person(&scene, i),
+                i == slot
+            );
+        }
+    }
+    assert!(slots.into_iter().all(|n| (13..=52).contains(&n)));
     scene.camera_settings.primary_room = true;
     let p = lo.lerp(hi, 0.5);
     let floor = scene.floor_height(p);
@@ -84,7 +98,57 @@ fn reference_content_eligibility_is_restricted_to_the_requested_room() {
         .find(|h| !h.neighbor)
         .unwrap()
         .position = Vec3::new(p.x, floor, p.y);
-    assert!(super::super::sampling::requires_person(&scene, 0));
+    assert_eq!(super::super::sampling::person_slot(&scene, 1), Some(0));
+}
+
+#[test]
+fn logical_person_roles_follow_eligible_slots_across_mounts_and_shared_targets() {
+    use super::super::sampling::{person_slot, shared_person_landmark};
+    let mut scene =
+        IndoorManifest::generate_with_humans(5, IndoorLayout::Mixed, 0.65, 0, 0.25).unwrap();
+    let (lo, hi) = scene.primary_room_bounds();
+    let center = lo.lerp(hi, 0.5);
+    for h in &mut scene.humans {
+        h.position = Vec3::new(center.x, 0., center.y);
+    }
+    assert!(scene.humans.iter().any(|h| !h.neighbor));
+    let shared = CameraSettings::parse(r#"{"baseline":0}"#).unwrap();
+    let mixed =
+        CameraSettings::parse(r#"{"baseline":0,"ceiling_mount":{"probability":0.5}}"#).unwrap();
+    let mut assignments = [0; 8];
+    let mut mounted = 0;
+    for seed in 0..256 {
+        scene.seed = seed;
+        scene.camera_settings = shared.clone();
+        let role = person_slot(&scene, 8).unwrap();
+        scene.camera_diagnostics.person_framing_camera = Some(role);
+        assert!(shared_person_landmark(&scene));
+        assignments[role] += 1;
+        scene.camera_settings = mixed.clone();
+        assert_eq!(person_slot(&scene, 8), Some(role));
+        mounted += usize::from(mixed.ceiling_mounted(seed, role));
+    }
+    assert!(
+        assignments.iter().all(|&n| (12..=54).contains(&n)),
+        "{assignments:?}"
+    );
+    assert!((90..=166).contains(&mounted), "{mounted}");
+    for h in &mut scene.humans {
+        h.position = Vec3::new(hi.x + 1., 0., hi.y + 1.);
+    }
+    assert_eq!(person_slot(&scene, 8), None);
+    scene.camera_settings.primary_room = false;
+    for seed in 0..64 {
+        scene.seed = seed;
+        let role = person_slot(&scene, 8);
+        assert_eq!(
+            role.is_some(),
+            (0..8).any(|i| !mixed.ceiling_mounted(seed, i))
+        );
+        if let Some(role) = role {
+            assert!(!mixed.ceiling_mounted(seed, role));
+        }
+    }
 }
 
 #[test]

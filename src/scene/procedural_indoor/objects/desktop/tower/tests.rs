@@ -77,3 +77,52 @@ fn tower_controls_exhaust_and_cable_jacks_fit_compact_and_upright_sheet_stock() 
         .chain(cooling)
         .all(|n| n > 16));
 }
+
+#[test]
+fn access_covers_are_the_first_surface_and_clear_the_side_returns() {
+    use crate::scene::procedural_indoor::{envelope::ray_triangle, materials::speaker};
+    let mut counts = [0; 3];
+    for seed in 0..192 {
+        let mut o = audit::fixture(ObjectKind::PcTower, seed);
+        o.size = dimensions(&mut stream(seed, 79), seed % 2 == 0);
+        let p = parameters(&o);
+        let f = Fascia::sample(&o, &p);
+        let e = p.enclosure.as_ref().unwrap();
+        let Some(deck) = e.deck.as_ref() else {
+            counts[0] += 1;
+            continue;
+        };
+        counts[1 + usize::from(deck.perforated)] += 1;
+        let extent = o.size * 0.5;
+        let area = Rect::new(
+            -extent.x + f.corner_m,
+            -extent.z + f.rear_bevel_m,
+            extent.x - f.corner_m,
+            extent.z - p.fascia_depth_m,
+        );
+        let available = e.top_opening(area, &f);
+        let mut frame = Geometry::default();
+        let (surface, inner) = deck.press(&mut frame, o.size.y, area, available);
+        assert!(available.contains(inner.min) && available.contains(inner.max));
+        assert!(inner.size().min_element() > 0.);
+        assert!(inner.min.y > -extent.z + 0.009 && inner.max.y < extent.z - 0.008);
+        let mesh = build_object(&o);
+        // Probe off the diagonal so a second sheet over the opening is caught.
+        let point = surface.point(inner.min + inner.size() * Vec2::new(0.43, 0.61), 0.);
+        let eye = point + Vec3::Y * 0.12;
+        let (dist, label) = mesh
+            .parts
+            .iter()
+            .flat_map(|((_, label), g)| {
+                g.indices.as_chunks::<3>().0.iter().filter_map(move |idx| {
+                    let tri = idx.map(|i| Vec3::from(g.positions[i as usize]));
+                    ray_triangle(eye, Vec3::NEG_Y, tri).map(|t| (t, label))
+                })
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        assert!((dist - 0.12).abs() < 1e-6, "{seed} {dist}");
+        assert_eq!(label == speaker::perforated_pc(&o), deck.perforated);
+    }
+    assert!(counts.into_iter().all(|n| n > 12));
+}

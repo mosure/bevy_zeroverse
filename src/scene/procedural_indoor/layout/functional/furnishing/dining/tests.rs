@@ -202,6 +202,12 @@ fn dining_linen_venues_keep_stock_and_real_seat_and_dish_supports() {
                 assert_eq!(*stock.get_or_insert(cloth.weave), cloth.weave);
                 covered_tables += 1;
                 for o in scene.objects.iter().filter(|o| o.support == Some(table.id)) {
+                    // A laptop cord can run over the edge to an outlet below
+                    // the linen. Its path, endpoints and radius define contact.
+                    if o.kind == ObjectKind::Cable {
+                        assert!(scene.prop_clear(o, table, 0.012), "{seed} cable {}", o.id);
+                        continue;
+                    }
                     assert!(
                         (o.position.y - table.position.y - table.size.y).abs() < 0.002,
                         "{seed} {:?}",
@@ -264,5 +270,328 @@ fn hot_service_admits_accessible_counters_and_rejects_reversed_installations() {
     assert!(
         (8..48).contains(&installed) && left >= 2 && right >= 2,
         "installed={installed} left={left} right={right}"
+    );
+}
+
+#[test]
+fn service_fronts_keep_both_sides_clear_and_follow_the_installed_yaw() {
+    let mut counts = [[0usize; 4]; 2];
+    let mut setbacks = BTreeSet::new();
+    let mut orders = [[0usize; 2]; 2];
+    let mut queues = 0;
+    for (k, layout) in [IndoorLayout::Cafe, IndoorLayout::Cafeteria]
+        .into_iter()
+        .enumerate()
+    {
+        for i in 0..48 {
+            let seed = 487000 + 4 * i + k as u64;
+            let density = [0.15, 0.45, 0.75, 1.][i as usize % 4];
+            let scene = IndoorManifest::generate_with_humans(seed, layout, density, 0, 0.).unwrap();
+            let program = &scene.functional_programs()[0];
+            let object = |kind| {
+                program
+                    .members
+                    .iter()
+                    .map(|&id| &scene.objects[id])
+                    .find(|o| o.kind == kind)
+                    .unwrap()
+            };
+            let counter = object(ObjectKind::ServiceCounter);
+            let other = object(if k == 0 {
+                ObjectKind::DisplayCase
+            } else {
+                ObjectKind::TrayReturn
+            });
+            let to_local = counter.transform().compute_affine().inverse();
+            let side = to_local.transform_point3(other.position).x;
+            orders[k][usize::from(side > 0.)] += 1;
+            let angle = (counter.yaw / FRAC_PI_2).round() as i32;
+            counts[k][angle.rem_euclid(4) as usize] += 1;
+            let wall = if angle == 1 {
+                program.min.x - counter.bounds().0.x
+            } else if angle == -1 {
+                counter.bounds().1.x - program.max.x
+            } else if angle == 0 {
+                program.min.y - counter.bounds().0.z
+            } else {
+                counter.bounds().1.z - program.max.y
+            };
+            setbacks.insert((-wall * 100.).round() as i32);
+            // Check the manifest in fixture space independently of the
+            // world-space bounds used by placement and validation.
+            for o in [counter, other] {
+                let local = o.transform().compute_affine().inverse();
+                for sign in [-1., 1.] {
+                    if sign < 0. && o.kind == ObjectKind::TrayReturn {
+                        continue;
+                    }
+                    let role = if sign > 0. {
+                        ReservationRole::Browsing
+                    } else {
+                        ReservationRole::StaffAccess
+                    };
+                    let front = o.size.z * 0.5;
+                    let inside = |r: &Reservation, x: f32, z: f32| {
+                        let at = o
+                            .transform()
+                            .transform_point(Vec3::new(x, 0., sign * (front + z)))
+                            .xz();
+                        at.cmpge(r.min - 0.001).all() && at.cmple(r.max + 0.001).all()
+                    };
+                    assert!(
+                        program.reservations.iter().any(|r| r.role == role
+                            && inside(r, -o.size.x * 0.49, 0.075)
+                            && inside(r, o.size.x * 0.49, 0.90)),
+                        "{seed} {:?} {role:?}",
+                        o.kind
+                    );
+                }
+                for q in program
+                    .reservations
+                    .iter()
+                    .filter(|r| r.role == ReservationRole::Queue && o.id == counter.id)
+                {
+                    let center = (q.min + q.max) * 0.5;
+                    let c = local.transform_point3(Vec3::new(center.x, 0., center.y));
+                    assert!(
+                        c.x.abs() < counter.size.x * 0.5
+                            && (0.43..0.65).contains(&(c.z - counter.size.z * 0.5))
+                    );
+                    assert!(program
+                        .reservations
+                        .iter()
+                        .filter(|r| r.role == ReservationRole::Circulation)
+                        .all(|r| !r.overlaps(q.min.extend(0.).xzy(), q.max.extend(2.).xzy())));
+                    queues += 1;
+                }
+            }
+            scene.validate_public_programs().unwrap();
+            if i % 16 == 0 {
+                let again =
+                    IndoorManifest::generate_with_humans(seed, layout, density, 0, 0.).unwrap();
+                assert_eq!(
+                    serde_json::to_vec(&scene).unwrap(),
+                    serde_json::to_vec(&again).unwrap()
+                );
+            }
+        }
+    }
+    eprintln!(
+        "installed facings {counts:?}, orders {orders:?}, {} setbacks, {queues} queues",
+        setbacks.len()
+    );
+    assert!(counts.iter().flatten().all(|&n| n >= 3));
+    assert!(orders.iter().flatten().all(|&n| n >= 9));
+    assert!(setbacks.len() >= 20 && queues >= 35);
+}
+
+#[test]
+fn cafeteria_row_seats_can_be_occupied_and_the_staff_can_round_the_counter() {
+    let room =
+        IndoorManifest::generate_with_humans(37, IndoorLayout::Cafeteria, 0.65, 0, 0.25).unwrap();
+    let p = &room.functional_programs()[0];
+    assert!(p.parameters.table_rows.cafeteria_rows);
+    let objects = || p.members.iter().map(|&id| &room.objects[id]);
+    let mut seats = 0;
+    for chair in objects().filter(|o| o.kind == ObjectKind::Chair) {
+        let table = &room.objects[chair.interaction_target.unwrap()];
+        assert_eq!(table.variant, tables::SHARED_ROW_VARIANT);
+        assert_ne!(chair.variant, 11);
+        assert!(chairs::supports_upright_occupant(chair));
+        seats += 1;
+    }
+    assert!(seats >= 10 && room.humans.iter().filter(|h| h.pose.seated()).count() >= 10);
+    let counter = objects()
+        .find(|o| o.kind == ObjectKind::ServiceCounter)
+        .unwrap();
+    let to_world = counter.transform();
+    let connects = [-1., 1.].into_iter().any(|side| {
+        let x = side * (counter.size.x * 0.5 + 0.41);
+        p.reservations.iter().any(|r| {
+            r.role == ReservationRole::EquipmentAccess
+                && [-1., 1.].into_iter().all(|sign| {
+                    let pt = to_world
+                        .transform_point(Vec3::new(x, 0., sign * (counter.size.z * 0.5 + 0.5)))
+                        .xz();
+                    (pt - 0.32).cmpge(r.min).all() && (pt + 0.32).cmple(r.max).all()
+                })
+        })
+    });
+    assert!(connects);
+}
+
+#[test]
+fn validation_rejects_detached_service_access() {
+    let scene =
+        IndoorManifest::generate_with_humans(487001, IndoorLayout::Cafeteria, 0.15, 0, 0.).unwrap();
+    for role in [
+        ReservationRole::StaffAccess,
+        ReservationRole::Browsing,
+        ReservationRole::Queue,
+    ] {
+        let mut changed = scene.clone();
+        let p = &mut changed.assembly_diagnostics.programs[0];
+        let route = p.reservations.iter_mut().find(|r| r.role == role).unwrap();
+        route.min.x += 0.15;
+        route.max.x += 0.15;
+        if role == ReservationRole::Queue {
+            route.max.x += 2.;
+        }
+        assert!(changed.validate_public_programs().is_err(), "{role:?}");
+    }
+}
+
+#[test]
+fn tables_and_signs_leave_the_crossing_to_a_side_counter_open() {
+    // A side station can be several metres from the central aisle. Protect
+    // the passage around the stub of the counter even after seats and
+    // interaction props have been placed.
+    for (seed, layout, density, people) in [
+        (487620, IndoorLayout::Cafe, 1., 0.5),
+        (488017, IndoorLayout::Cafeteria, 0.75, 1.),
+        (487041, IndoorLayout::Cafeteria, 0.75, 0.5),
+    ] {
+        let scene = IndoorManifest::generate_with_humans(seed, layout, density, 0, people).unwrap();
+        scene.validate_public_programs().unwrap();
+        validation::validate_layout(&scene).unwrap();
+        validation::validate_geometry(&scene).unwrap();
+        let p = &scene.functional_programs()[0];
+        let aisle = p.dining_aisle().unwrap();
+        let counter = p
+            .members
+            .iter()
+            .map(|&i| &scene.objects[i])
+            .find(|o| o.kind == ObjectKind::ServiceCounter)
+            .unwrap();
+        let front = guest_access(layout, counter).unwrap();
+        assert_eq!(Front::of(counter).depth, 0);
+        let links = || {
+            p.reservations
+                .iter()
+                .filter(|r| r.role == ReservationRole::EquipmentAccess)
+        };
+        let turn = links()
+            .find(|r| {
+                (r.max.x - r.min.x) > 2.
+                    && ((r.min.y - front.max.y).abs() < 0.001
+                        || (r.max.y - front.min.y).abs() < 0.001)
+            })
+            .unwrap();
+        let overlap = |a: f32, b: f32, c: f32, d: f32| b.min(d) - a.max(c);
+        let crossing = links().any(|r| {
+            let touches = |other: &Reservation| {
+                overlap(r.min.x, r.max.x, other.min.x, other.max.x) >= -0.001
+                    && overlap(r.min.y, r.max.y, other.min.y, other.max.y) >= 0.759
+            };
+            touches(aisle) && (touches(turn) || touches(&front))
+        });
+        assert!(crossing, "{seed}: disconnected service line");
+        let other = p
+            .reservations
+            .iter()
+            .find(|r| r.role == ReservationRole::Browsing && **r != front)
+            .unwrap();
+        let lo = other.max.y.min(front.max.y);
+        let hi = other.min.y.max(front.min.y);
+        assert!(
+            hi > lo
+                && links().any(|r| (r.min.y - lo).abs() < 0.001
+                    && (r.max.y - hi).abs() < 0.001
+                    && r.max.x - r.min.x >= 0.759),
+            "{seed}: gap between service positions left open to furniture"
+        );
+    }
+}
+
+#[test]
+fn pastry_cases_leave_the_rear_handles_accessible() {
+    // These bays used to admit furniture behind the glazing on the staff
+    // side. Cover both standalone cafés and a café inside a public suite.
+    for seed in [487_060u64, 487_300, 487_552, 487_624, 487_887] {
+        let i = (seed - 487_000) as usize;
+        let layout = if i.is_multiple_of(4) {
+            IndoorLayout::Cafe
+        } else {
+            IndoorLayout::PublicSuite
+        };
+        let density = [0.15, 0.45, 0.75, 1.][i / 4 % 4];
+        let mut room = IndoorManifest::generate_with_humans(seed, layout, density, 0, 0.).unwrap();
+        let (index, bay) = room
+            .functional_programs()
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.activity == IndoorLayout::Cafe)
+            .unwrap();
+        let case = bay
+            .members
+            .iter()
+            .map(|&id| &room.objects[id])
+            .find(|o| o.kind == ObjectKind::DisplayCase)
+            .unwrap();
+        if seed == 487_624 {
+            // The aisle here is wide enough for a side-facing pair. Forcing
+            // the full counter setback on the pastry case sealed both ends.
+            let counter = bay
+                .members
+                .iter()
+                .map(|&id| &room.objects[id])
+                .find(|o| o.kind == ObjectKind::ServiceCounter)
+                .unwrap();
+            assert!(room.staff_turn(index, counter, &room.columns()).is_some());
+        }
+        let rear = staff_access(case);
+        assert!(
+            room.clear_front(bay, &rear, case.position.y, &room.columns()),
+            "case rear in {seed}"
+        );
+        let placement = bay.reservations.iter().position(|r| *r == rear).unwrap();
+        room.assembly_diagnostics.programs[index]
+            .reservations
+            .remove(placement);
+        let validate =
+            |scene: &IndoorManifest| line::validate(scene, &scene.functional_programs()[index]);
+        assert!(validate(&room).is_err(), "{seed}");
+        room.generator_version = 485;
+        validate(&room).unwrap();
+    }
+}
+
+#[test]
+fn compact_suite_cafe_keeps_its_case_and_both_working_lanes() {
+    // With the full bar already in the only clear end of this narrow bay,
+    // no separate display could keep its staff and guest lanes clear.
+    let room = IndoorManifest::generate_with_humans(695, IndoorLayout::Mixed, 0., 4, 1.).unwrap();
+    let (index, bay) = room
+        .functional_programs()
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.activity == IndoorLayout::Cafe)
+        .unwrap();
+    let members = |kind| {
+        bay.members
+            .iter()
+            .map(|&i| &room.objects[i])
+            .filter(move |o| o.kind == kind)
+    };
+    let [counter, case] = [ObjectKind::ServiceCounter, ObjectKind::DisplayCase].map(|kind| {
+        assert_eq!(members(kind).count(), 1);
+        members(kind).next().unwrap()
+    });
+    assert_eq!(counter.yaw, case.yaw);
+    assert!((1.45..=3.).contains(&counter.size.x) && (0.80..=1.95).contains(&case.size.x));
+    assert!(counter.size.x < bay.parameters.service_length_metres);
+    let columns = room.columns();
+    for o in [counter, case] {
+        for path in [staff_access(o), guest_access(bay.activity, o).unwrap()] {
+            assert!(bay.reservations.contains(&path));
+            assert!(room.clear_front(bay, &path, o.position.y, &columns));
+        }
+    }
+    assert!(room.staff_turn(index, counter, &columns).is_some());
+    line::validate(&room, bay).unwrap();
+    validation::validate_layout(&room).unwrap();
+    assert_eq!(
+        room,
+        IndoorManifest::generate_with_humans(695, IndoorLayout::Mixed, 0., 4, 1.).unwrap()
     );
 }

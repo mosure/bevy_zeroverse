@@ -76,7 +76,9 @@ queue-depth, upload, thread-budget or process-environment setting.
 
 `--scene-type procedural-indoor` resolves to four 256×256 views, one captured
 timestep, furnishing density 0.65 and human density 0.25. `--indoor-layout mixed`
-(alias `all`) samples all 20 supported room programs uniformly, including kitchens,
+(alias `all`) samples all 33 programs. Open offices, conference rooms and coworking
+spaces together receive about 21% of room proposals. Dedicated exercise venues
+remain less frequent than general fitness rooms. Other programs include kitchens,
 teaching, dining, transit and exhibition spaces. `GenConfig::indoor` is the
 separate three-view, 512×512 convenience preset described above.
 

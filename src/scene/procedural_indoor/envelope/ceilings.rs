@@ -9,21 +9,33 @@ impl EnvelopeProgram {
             return;
         };
         let mut r = stream(scene.seed, 4117);
-        for zone in &program.zones {
+        for (index, zone) in program.zones.iter().enumerate() {
             if !r.random_bool(0.48) {
                 continue;
             }
             let extent = zone.max - zone.min;
-            let center = (zone.min + zone.max) * 0.5;
-            let axis = usize::from(r.random_bool(0.5));
+            let mut placement = stream(
+                scene.seed,
+                u64::from_le_bytes(*b"svc-drop").wrapping_add(index as u64),
+            );
+            // Service runs often track the long wall, with some cross-runs and central beams.
+            let axis = if placement.random_bool(0.55) {
+                usize::from(extent.y < extent.x)
+            } else {
+                usize::from(r.random_bool(0.5))
+            };
             let mut half = extent * r.random_range(0.22..0.38);
             half[axis] = r.random_range(0.18..0.65);
+            let mut center = (zone.min + zone.max) * 0.5;
+            if placement.random_bool(0.70) {
+                let slack = (extent * 0.5 - half - Vec2::splat(0.25)).max(Vec2::ZERO);
+                let side = if placement.random_bool(0.5) { 1. } else { -1. };
+                center[axis] += side * placement.random_range(0.30..0.95) * slack[axis];
+                center[1 - axis] += placement.random_range(-0.65..0.65) * slack[1 - axis];
+            }
             let lo = center - half;
             let hi = center + half;
-            let roof = [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)]
-                .map(|p| self.roof_height(scene.room_size, p))
-                .into_iter()
-                .fold(f32::INFINITY, f32::min);
+            let roof = self.minimum_roof_height(scene.room_size, lo, hi);
             let height = roof - r.random_range(0.13..0.36);
             if height < 2.55
                 || !self.feature_clear(scene, lo, hi, 0.2)
@@ -51,12 +63,30 @@ impl EnvelopeProgram {
             return;
         };
         let mut r = stream(scene.seed, 7593);
-        for zone in &program.zones {
+        for (index, zone) in program.zones.iter().enumerate() {
             if self.soffits.len() > 8 || !r.random_bool(0.62) {
                 continue;
             }
-            let center = (zone.min + zone.max) * 0.5;
-            let half = (zone.max - zone.min) * r.random_range(0.24..0.38);
+            let extent = zone.max - zone.min;
+            let mut placement = stream(
+                scene.seed,
+                u64::from_le_bytes(*b"tray-bay").wrapping_add(index as u64),
+            );
+            let mut fraction = Vec2::splat(r.random_range(0.24..0.38));
+            if placement.random_bool(0.75) {
+                fraction[usize::from(placement.random_bool(0.5))] =
+                    placement.random_range(0.17..0.43);
+            }
+            let half = extent * fraction;
+            let mut center = (zone.min + zone.max) * 0.5;
+            if placement.random_bool(0.67) {
+                let slack = (extent * 0.5 - half - Vec2::splat(0.35)).max(Vec2::ZERO);
+                center += slack
+                    * Vec2::new(
+                        placement.random_range(-0.85..0.85),
+                        placement.random_range(-0.85..0.85),
+                    );
+            }
             if half.min_element() < 1.0 {
                 continue;
             }
@@ -76,27 +106,34 @@ impl EnvelopeProgram {
             {
                 continue;
             }
-            let roof = [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)]
-                .map(|p| self.roof_height(scene.room_size, p))
-                .into_iter()
-                .fold(f32::INFINITY, f32::min);
+            let roof = self.minimum_roof_height(scene.room_size, lo, hi);
             let height = roof - r.random_range(0.14..0.42);
             if height < 2.62 || !self.soffit_headroom_clear(lo, hi, height) {
                 continue;
             }
             let band = half.min_element() * r.random_range(0.15..0.28);
-            // Four non-overlapping strips, with shared edges built once by the
-            // ceiling union. Continuous rim width/depth/aspect vary by zone.
+            let mut rims = [band; 4];
+            if placement.random_bool(0.62) {
+                // A deeper fascia can house services on one side or a pair of facing sides.
+                let side = placement.random_range(0..4);
+                rims[side] =
+                    (band * placement.random_range(1.3..2.2)).min(half.min_element() * 0.55);
+                if placement.random_bool(0.40) {
+                    rims[side ^ 1] = rims[side];
+                }
+            }
+            let [near, far, left, right] = rims;
+            // Shared ends close the four returns without overlapping solids.
             for (min, max) in [
-                (lo, Vec2::new(hi.x, lo.y + band)),
-                (Vec2::new(lo.x, hi.y - band), hi),
+                (lo, Vec2::new(hi.x, lo.y + near)),
+                (Vec2::new(lo.x, hi.y - far), hi),
                 (
-                    Vec2::new(lo.x, lo.y + band),
-                    Vec2::new(lo.x + band, hi.y - band),
+                    Vec2::new(lo.x, lo.y + near),
+                    Vec2::new(lo.x + left, hi.y - far),
                 ),
                 (
-                    Vec2::new(hi.x - band, lo.y + band),
-                    Vec2::new(hi.x, hi.y - band),
+                    Vec2::new(hi.x - right, lo.y + near),
+                    Vec2::new(hi.x, hi.y - far),
                 ),
             ] {
                 self.soffits.push(FloorPatch { min, max, height });
@@ -109,14 +146,17 @@ impl EnvelopeProgram {
     /// beams immediately in front of the upper landing. Use actual overlapping
     /// tread heights so lower steps still admit realistic ceiling articulation.
     fn soffit_headroom_clear(&self, lo: Vec2, hi: Vec2, height: f32) -> bool {
-        self.mezzanine.as_ref().is_none_or(|m| {
-            m.deck
-                .overlaps(lo, hi)
-                .then_some(m.deck.height)
-                .into_iter()
-                .chain(m.stair_highest_in(lo, hi))
-                .all(|floor| height >= floor + 2.3)
-        })
+        self.floor_patches
+            .iter()
+            .all(|p| !p.overlaps(lo, hi) || height >= p.height + 2.3)
+            && self.mezzanine.as_ref().is_none_or(|m| {
+                m.deck
+                    .overlaps(lo, hi)
+                    .then_some(m.deck.height)
+                    .into_iter()
+                    .chain(m.stair_highest_in(lo, hi))
+                    .all(|floor| height >= floor + 2.3)
+            })
     }
 }
 
@@ -136,13 +176,27 @@ fn lowered_ceilings_clear_stairs_without_removing_the_mezzanine() {
         .expect("retain the generated mezzanine");
     validate_layout(&scene).unwrap();
     validate_geometry(&scene).unwrap();
-    // This footprint intersects the top steps but not the deck. The previous
-    // deck-only admission allowed a 4.89021 m soffit over a 2.90788 m tread.
+    // Replay the deck and flight measured in the original 66242909 schematic.
+    // The current generator can place the stair elsewhere in this room.
+    let mut original = e.clone();
+    original.floor_patches.clear();
+    let flight = original.mezzanine.as_mut().unwrap();
+    flight.deck = FloorPatch {
+        min: Vec2::new(-3.0046332, -3.7245536),
+        max: Vec2::new(0.6714511, -0.7114153),
+        height: 2.9078803,
+    };
+    flight.stair_min = Vec2::new(-1.3246729, -0.7114153);
+    flight.stair_max = Vec2::new(0.13032627, 6.0430393);
+    flight.stair_axis = 1;
+    flight.steps = 20;
+    flight.construction = None;
     let lo = Vec2::new(-2.6564257, -0.59188634);
     let hi = Vec2::new(2.6564257, 0.59188634);
-    assert!(!m.deck.overlaps(lo, hi));
-    assert!(!e.soffit_headroom_clear(lo, hi, 4.89021));
-    assert!(e.soffit_headroom_clear(lo, hi, m.deck.height + 2.31));
+    assert!(!flight.deck.overlaps(lo, hi));
+    assert_eq!(flight.stair_highest_in(lo, hi), Some(flight.deck.height));
+    assert!(!original.soffit_headroom_clear(lo, hi, 4.89021));
+    assert!(original.soffit_headroom_clear(lo, hi, 2.9078803 + 2.31));
     for (a, b) in m.treads() {
         assert!(!e.soffit_headroom_clear(
             a.xz() + Vec2::splat(1e-4),
@@ -166,7 +220,8 @@ fn lowered_ceilings_clear_stairs_without_removing_the_mezzanine() {
 fn raised_fields_have_four_connected_returns_and_match_the_roof_oracle() {
     use crate::scene::procedural_indoor::layout::IndoorLayout;
     let mut accepted = 0;
-    for seed in 0..64 {
+    let (mut offset_fields, mut wide_returns, mut independent_spans) = (0, 0, 0);
+    for seed in 0..96 {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
         let mut envelope = scene.envelope.clone().unwrap();
@@ -186,7 +241,37 @@ fn raised_fields_have_four_connected_returns_and_match_the_roof_oracle() {
         envelope.validate(&scene).unwrap();
         assert_eq!(envelope.soffits.len() % 4, 0);
         for ring in envelope.soffits.as_chunks::<4>().0 {
-            let center = (ring[0].min + ring[1].max) * 0.5;
+            let (lo, hi) = (ring[0].min, ring[1].max);
+            let center = (lo + hi) * 0.5;
+            let zone = scene
+                .program
+                .as_ref()
+                .unwrap()
+                .zone_containing(lo, hi)
+                .unwrap();
+            let fraction = (hi - lo) / (zone.max - zone.min);
+            offset_fields += usize::from(center.distance((zone.min + zone.max) * 0.5) > 0.10);
+            independent_spans += usize::from((fraction.x - fraction.y).abs() > 0.04);
+            let widths = [
+                ring[0].max.y - lo.y,
+                hi.y - ring[1].min.y,
+                ring[2].max.x - lo.x,
+                hi.x - ring[3].min.x,
+            ];
+            wide_returns += usize::from(
+                widths.into_iter().fold(0., f32::max)
+                    - widths.into_iter().fold(f32::INFINITY, f32::min)
+                    > 0.05,
+            );
+            assert_eq!(
+                (ring[0].min.x, ring[0].max.x),
+                (ring[1].min.x, ring[1].max.x)
+            );
+            for side in &ring[2..] {
+                assert_eq!((side.min.y, side.max.y), (ring[0].max.y, ring[1].min.y));
+            }
+            assert_eq!((ring[2].min.x, ring[3].max.x), (lo.x, hi.x));
+            assert!(ring[2].max.x < ring[3].min.x && ring[0].max.y < ring[1].min.y);
             assert!(envelope.ceiling_height(scene.room_size, center) > ring[0].height + 0.13);
             for p in ring {
                 assert_eq!(
@@ -199,64 +284,84 @@ fn raised_fields_have_four_connected_returns_and_match_the_roof_oracle() {
         // regression; this test guards the sampling topology and finite bounds.
     }
     assert!(
-        accepted >= 8,
-        "raised-field population too sparse: {accepted}"
+        accepted >= 8 && offset_fields >= 4 && wide_returns >= 4 && independent_spans >= 4,
+        "accepted {accepted}, offset {offset_fields}, widened {wide_returns}, independent spans {independent_spans}"
     );
 }
 
-/// Add connected, offset returns on multiple eligible exterior edges. Accepted
-/// outlines retain the complete shared +Z wall and at least 78% of their area.
-pub(super) fn articulate(
-    seed: u64,
-    original: Vec<Vec2>,
-    size: Vec3,
-    boardroom: Option<super::super::program::boardroom::BoardroomPlan>,
-) -> Vec<Vec2> {
-    let mut r = stream(seed, 4116);
-    let mut result = original.clone();
-    let mut accepted = 0;
-    for (a, b) in polygon::edges(&original) {
-        let d = b - a;
-        if accepted >= 2
-            || d.length() < 4.5
-            || (a.y - b.y).abs() < 0.01
-            || a.y.min(b.y) > size.z * 0.5 - 0.1
-            || !r.random_bool(0.42)
-        {
-            continue;
-        }
-        let Some(index) = result.iter().position(|p| *p == a) else {
-            continue;
-        };
-        let normal = Vec2::new(-d.y, d.x).normalize();
-        let start = r.random_range(0.15..0.30);
-        let end = r.random_range(0.55..0.79);
-        let depth = r.random_range(0.3..(size.x.min(size.z) * 0.12).min(1.6));
-        let bevel = r.random_range(0.03..0.10);
-        let mut proposal = result.clone();
-        proposal.splice(
-            index + 1..index + 1,
-            [
-                a + d * start,
-                a + d * (start + bevel) + normal * depth,
-                a + d * (end - bevel) + normal * depth,
-                a + d * end,
-            ],
-        );
-        if polygon::validate(&proposal).is_ok()
-            && polygon::area(&proposal) > polygon::area(&original) * 0.78
-            && boardroom.is_none_or(|p| {
-                polygon::box_inside(
-                    &proposal,
-                    p.center() - p.reserved_half(),
-                    p.center() + p.reserved_half(),
-                    0.,
-                )
-            })
-        {
-            result = proposal;
-            accepted += 1;
+#[cfg(test)]
+#[test]
+fn lowered_ceiling_checks_overlapping_raised_floor_patches() {
+    let mut env = IndoorManifest::generate_with_humans(
+        0,
+        super::super::layout::IndoorLayout::Mixed,
+        0.65,
+        0,
+        0.,
+    )
+    .unwrap()
+    .envelope
+    .unwrap();
+    env.mezzanine = None;
+    env.floor_patches = vec![FloorPatch {
+        min: Vec2::ZERO,
+        max: Vec2::ONE,
+        height: 0.48,
+    }];
+    let lo = Vec2::new(0.2, -2.);
+    let hi = Vec2::new(0.3, 2.);
+    assert!(!env.soffit_headroom_clear(lo, hi, 2.60));
+    assert!(env.soffit_headroom_clear(lo, hi, 2.79));
+    assert!(env.soffit_headroom_clear(lo + Vec2::X, hi + Vec2::X, 2.60));
+}
+
+#[cfg(test)]
+#[test]
+fn service_runs_cover_both_perimeters_and_the_central_bay() {
+    let mut scene = IndoorManifest::generate_with_humans(
+        0,
+        super::super::layout::IndoorLayout::OpenOffice,
+        0.65,
+        0,
+        0.,
+    )
+    .unwrap();
+    let mut e = scene.envelope.take().unwrap();
+    scene.room_size = Vec3::new(14., 4., 9.);
+    let extent = scene.room_size.xz();
+    e.footprint = courtyard::corners(-extent * 0.5, extent * 0.5).to_vec();
+    e.ceiling_drop = Vec2::ZERO;
+    e.pillars.clear();
+    e.floor_patches.clear();
+    e.mezzanine = None;
+    let program = scene.program.as_mut().unwrap();
+    program.partitions.clear();
+    program.zones.truncate(1);
+    program.zones[0].min = -extent * 0.40;
+    program.zones[0].max = extent * 0.40;
+    let mut transverse = [0; 3];
+    let mut along = [0; 2];
+    for seed in 0..256 {
+        scene.seed = seed;
+        e.soffits.clear();
+        e.sample_soffits(&scene);
+        // One zone can add a single service run followed by a four-piece tray.
+        if e.soffits.len() % 4 == 1 {
+            let run = &e.soffits[0];
+            let size = run.max - run.min;
+            let axis = usize::from(size.y < size.x);
+            let offset = (run.min[axis] + run.max[axis]) * 0.5;
+            along[axis] += 1;
+            transverse[if offset < -0.15 {
+                0
+            } else if offset > 0.15 {
+                2
+            } else {
+                1
+            }] += 1;
+            assert!(polygon::box_inside(&e.footprint, run.min, run.max, 0.2));
         }
     }
-    result
+    assert!(transverse.into_iter().all(|n| n >= 12), "{transverse:?}");
+    assert!(along[0] >= 10 && along[1] > along[0], "{along:?}");
 }

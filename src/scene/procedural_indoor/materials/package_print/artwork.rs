@@ -6,9 +6,9 @@ fn hsl(h: f32, s: f32, l: f32) -> [u8; 3] {
     [c.red, c.green, c.blue].map(|v| (v * 255.).round() as u8)
 }
 
-pub(super) fn label_pixels(r: &mut impl Rng, surface: Surface) -> Vec<u8> {
+pub(super) fn label_pixels(r: &mut impl Rng, surface: Surface, chilled: bool) -> Vec<u8> {
     use raster::Canvas;
-    let bottle = surface == Surface::Plastic;
+    let bottle = surface == Surface::Plastic && !chilled;
     let hue = if bottle && r.random_bool(0.66) {
         r.random_range(152.0..237.)
     } else {
@@ -97,7 +97,14 @@ pub(super) fn label_pixels(r: &mut impl Rng, surface: Surface) -> Vec<u8> {
         );
     }
     c.lettering(&name, start, y, [sx, sy], ink);
-    let sub = if surface == Surface::Paper {
+    let sub = if chilled {
+        let products = if surface == Surface::Paper {
+            ["MILK", "JUICE", "CREAM", "KEFIR", "OAT"]
+        } else {
+            ["YOGURT", "DIP", "CURD", "QUARK", "CREME"]
+        };
+        products[r.random_range(0..products.len())]
+    } else if surface == Surface::Paper {
         ["OATS", "RICE", "CEREAL", "TEA", "PASTA"][r.random_range(0..5)]
     } else if bottle {
         ["WATER", "SPRING", "MINERAL"][r.random_range(0..3)]

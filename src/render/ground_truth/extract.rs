@@ -75,7 +75,7 @@ pub(super) fn extract_geometry(
     mut geometry: ResMut<ExtractedGeometry>,
 ) {
     let events: Vec<_> = mesh_events.read().copied().collect();
-    if cameras.is_empty() {
+    if cameras.iter().all(|c| c.empty_flow) {
         if !geometry.vertices.is_empty() {
             *geometry = ExtractedGeometry {
                 generation: geometry.generation.wrapping_add(1),
@@ -86,7 +86,7 @@ pub(super) fn extract_geometry(
         cache.vertex_spans.clear();
         return;
     }
-    let flow_enabled = cameras.iter().any(|c| c.flow.is_some());
+    let flow_enabled = cameras.iter().any(|c| c.flow.is_some() && !c.empty_flow);
     let retry_failed_geometry = geometry.failure.is_some();
     geometry.failure = None;
     let glass = config

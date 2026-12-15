@@ -1,7 +1,8 @@
 //! Capture waits for asset uploads and material preparation, not just shaders.
 use bevy::{
     asset::{RenderAssetUsages, UntypedAssetId},
-    ecs::change_detection::Tick,
+    ecs::{change_detection::Tick, system::SystemParam},
+    light::{EnvironmentMapLight, IrradianceVolume},
     pbr::PreparedMaterial,
     prelude::*,
     render::{
@@ -42,6 +43,13 @@ impl CapturePipelineReadiness {
     pub fn ready_for_scene(&self, scene: Entity) -> bool {
         self.ready() && self.ready_scene.load(Ordering::Acquire) == scene.to_bits()
     }
+    pub(crate) fn set_resident_scene(&self, scene: Option<Entity>, ready: bool) {
+        self.ready_scene.store(
+            scene.filter(|_| ready).map_or(u64::MAX, Entity::to_bits),
+            Ordering::Release,
+        );
+        self.ready.store(ready, Ordering::Release);
+    }
     pub fn failure(&self) -> Option<String> {
         self.failure.lock().unwrap().clone()
     }
@@ -79,6 +87,7 @@ pub(crate) struct ExpectedAssets {
     meshes: Vec<AssetId<Mesh>>,
     images: Vec<AssetId<Image>>,
     materials: Vec<UntypedAssetId>,
+    probes_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +99,30 @@ struct ExpectedAssetsKey {
     future: Option<Tick>,
 }
 
-pub(super) fn extract(
+// Bevy gathers light probes in ExtractSchedule, *before* this frame's uploads.
+// A newly uploaded map can pass the later residency check even though the
+// camera still has the unlit pipeline key. Check the same snapshot as Bevy.
+#[derive(SystemParam)]
+struct ProbeInputs<'w, 's> {
+    gpu: Res<'w, RenderAssets<GpuImage>>,
+    volumes: Extract<'w, 's, Query<'static, 'static, &'static IrradianceVolume>>,
+    maps: Extract<'w, 's, Query<'static, 'static, &'static EnvironmentMapLight>>,
+}
+
+impl ProbeInputs<'_, '_> {
+    fn pending(&self, expected: &ExpectedAssets) -> bool {
+        let missing = |image: &Handle<Image>| {
+            self.gpu.get(image).is_none() && expected.images.contains(&image.id())
+        };
+        self.volumes.iter().any(|v| missing(&v.voxels))
+            || self
+                .maps
+                .iter()
+                .any(|m| missing(&m.diffuse_map) || missing(&m.specular_map))
+    }
+}
+
+fn extract(
     mut expected: ResMut<ExpectedAssets>,
     meshes: Extract<Res<Assets<Mesh>>>,
     images: Extract<Res<Assets<Image>>>,
@@ -99,6 +131,7 @@ pub(super) fn extract(
     future: Extract<
         Option<Res<crate::scene::procedural_indoor::preparation::residency::FutureAssets>>,
     >,
+    probes: ProbeInputs,
 ) {
     // These are the resources' actual main-world change ticks, fetched through
     // Extract's main-world SystemState. Comparing snapshots does not depend on
@@ -111,11 +144,15 @@ pub(super) fn extract(
         materials: materials.last_changed(),
         future: future.as_ref().map(|future| future.last_changed()),
     };
-    if expected.key == Some(key) {
-        return;
+    if expected.key != Some(key) {
+        expected.gather(key.scene, &meshes, &images, &materials, future.as_deref());
+        expected.key = Some(key);
     }
-    expected.gather(key.scene, &meshes, &images, &materials, future.as_deref());
-    expected.key = Some(key);
+    // GPU residency changes without changing any main-world asset ticks.
+    let pending = probes.pending(&expected);
+    if expected.probes_pending != pending {
+        expected.probes_pending = pending;
+    }
 }
 
 #[cfg(test)]
@@ -199,15 +236,11 @@ pub(crate) fn update(
                 })
             })
             .count();
-    let ready = failure.is_none() && missing == 0 && cache.waiting_pipelines().next().is_none();
-    readiness.ready_scene.store(
-        expected
-            .scene
-            .filter(|_| ready)
-            .map_or(u64::MAX, Entity::to_bits),
-        Ordering::Release,
-    );
-    readiness.ready.store(ready, Ordering::Release);
+    let ready = failure.is_none()
+        && missing == 0
+        && !expected.probes_pending
+        && cache.waiting_pipelines().next().is_none();
+    readiness.set_resident_scene(expected.scene, ready);
     *readiness.failure.lock().unwrap() = failure;
     readiness
         .pipeline_count

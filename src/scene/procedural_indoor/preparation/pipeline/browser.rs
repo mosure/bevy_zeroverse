@@ -41,17 +41,20 @@ pub(in crate::scene::procedural_indoor) async fn run(
     })
 }
 
-pub(super) async fn plan(request: &Request) -> Result<generated::Plan, CaptureError> {
+pub(super) async fn room_job<T: serde::de::DeserializeOwned>(
+    operation: &str,
+    input: &impl serde::Serialize,
+    seed: u64,
+) -> Result<Option<T>, CaptureError> {
     if !worker_enabled() {
-        super::super::cooperate().await;
-        return generated::plan(request);
+        return Ok(None);
     }
-    let bytes = rmp_serde::to_vec_named(request).expect("serializable preparation request");
+    let bytes = rmp_serde::to_vec_named(input).expect("serializable preparation request");
     let data = Uint8Array::from(bytes.as_slice());
-    match attempt("plan", &data).await {
+    match attempt(operation, &data).await {
         Ok(Some(bytes)) => {
             match rmp_serde::from_slice(&bytes.unchecked_into::<Uint8Array>().to_vec()) {
-                Ok(plan) => return plan,
+                Ok(value) => return Ok(Some(value)),
                 Err(error) => warn!("Invalid Studio worker response; retrying locally: {error}"),
             }
         }
@@ -64,10 +67,17 @@ pub(super) async fn plan(request: &Request) -> Result<generated::Plan, CaptureEr
         {
             // Repeating the same clearance search synchronously here would also
             // freeze rendering and prevent Studio's room deadline from running.
-            return Err(format!("Studio room {} planning worker timed out", request.seed).into());
+            return Err(format!("Studio room {seed} planning worker timed out").into());
         }
         Err(error) => warn!("Studio planning worker unavailable, preparing locally: {error:?}"),
         Ok(None) => {}
+    }
+    Ok(None)
+}
+
+pub(super) async fn plan(request: &Request) -> Result<generated::Plan, CaptureError> {
+    if let Some(plan) = room_job("plan", request, request.seed).await? {
+        return plan;
     }
     super::super::cooperate().await;
     generated::plan(request)
@@ -77,6 +87,24 @@ pub(super) async fn plan(request: &Request) -> Result<generated::Plan, CaptureEr
 pub fn plan_room(bytes: &[u8]) -> Result<Vec<u8>, JsError> {
     let request: Request = rmp_serde::from_slice(bytes)?;
     Ok(rmp_serde::to_vec_named(&generated::plan(&request))?)
+}
+
+pub(super) type RigResult = Result<
+    (
+        Vec<layout::IndoorCamera>,
+        cameras::diagnostics::CameraSamplingDiagnostics,
+        f64,
+    ),
+    CaptureError,
+>;
+
+#[wasm_bindgen(js_name = zeroversePlaceRoomRig)]
+pub fn place_room_rig(bytes: &[u8]) -> Result<Vec<u8>, JsError> {
+    let (rig, mut scene): (rig::RigRequest, IndoorManifest) = rmp_serde::from_slice(bytes)?;
+    let result: RigResult = rig
+        .solve(&mut scene)
+        .map(|seconds| (scene.cameras, scene.camera_diagnostics, seconds));
+    Ok(rmp_serde::to_vec_named(&result)?)
 }
 
 // Bevy uses MikkTSpace. Keep its actual normals, UVs, triangle winding and

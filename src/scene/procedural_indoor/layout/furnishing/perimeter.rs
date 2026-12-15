@@ -1,10 +1,41 @@
 //! Supplemental storage/greenery uses the real envelope, including oblique edges.
 //! A fixed attempt budget bounds cost; ordinary placement rules remain authoritative.
 use super::*;
+use crate::scene::procedural_indoor::objects::storage;
 use std::f32::consts::PI;
 
 impl IndoorManifest {
-    pub(super) fn furnish_perimeter_services(&mut self) {
+    fn additional_storage(&self) -> Option<ObjectKind> {
+        if self.generator_version < storage::WALL_VERSION {
+            return None;
+        }
+        let mut r = stream(self.seed, u64::from_le_bytes(*b"WallCase"));
+        let mut kitchen = false;
+        let mut cabinet = false;
+        let mut books = false;
+        for o in self.objects.iter().filter(|o| !o.neighbor) {
+            cabinet |= o.kind == ObjectKind::Cabinet;
+            kitchen |= o.kind.is_kitchen();
+            books |= matches!(o.kind, ObjectKind::Bookcase | ObjectKind::LibraryStack);
+        }
+        let chance = (0.29 + self.density * 0.43)
+            * if cabinet || books || kitchen {
+                0.56
+            } else {
+                1.
+            };
+        if (books && cabinet) || r.random::<f32>() >= chance {
+            None
+        } else if books || (!cabinet && (kitchen || r.random_bool(0.64))) {
+            Some(ObjectKind::Cabinet)
+        } else {
+            Some(ObjectKind::Bookcase)
+        }
+    }
+
+    pub(super) fn furnish_perimeter_services(&mut self) -> Option<IndoorObject> {
+        let wanted = self.additional_storage();
+        let mut proposal = None;
         let mut r = stream(self.seed, 0x5045_5249_4d45_5445);
         let mut kinds = vec![ObjectKind::Cabinet, ObjectKind::Bookcase];
         for _ in 0..r.random_range(1..=4) {
@@ -70,10 +101,136 @@ impl IndoorManifest {
                     r.random_range(0.15..0.54)
                 };
                 let position = wall.transform_point(Vec3::new(along, 0., depth * 0.5 + gap));
-                if self.add(kind, position, size, yaw, &mut r).is_some() {
+                if storage && self.generator_version >= storage::WALL_VERSION {
+                    // Consume all four proposals as before. Ordinary furniture
+                    // never fit a 10–27 cm gap with its 30 cm setback. Preserve
+                    // the other services' stream regardless of shelf demand.
+                    let mut unit = self.candidate(kind, position, size, yaw, &mut r);
+                    if wanted == Some(kind) && proposal.is_none() {
+                        unit.variant |= storage::WALL_UNIT;
+                        proposal = Some(unit);
+                    }
+                } else if self.add(kind, position, size, yaw, &mut r).is_some() {
                     break;
                 }
             }
         }
+        proposal
+    }
+
+    /// Finish primary seating, work surfaces and library collections first.
+    pub(super) fn fit_perimeter_storage(&mut self, mut unit: IndoorObject) {
+        let walls = wall_runs::installation_walls(self);
+        let half_height = unit.size.y * 0.5;
+        let runs = wall_runs::courses(
+            self,
+            &walls,
+            half_height,
+            half_height,
+            unit.size.x * 0.5 + 0.14,
+        );
+        let length: f32 = runs.iter().map(|s| s.length).sum();
+        if length <= 0. {
+            return;
+        }
+        let mut r = stream(unit.seed, u64::from_le_bytes(*b"WallRuns"));
+        let structure = PlacementStructure::new();
+        unit.id = self.objects.len();
+        // A random phase spreads four trials across the combined usable lengths.
+        // The same physical product moves between trials, including on oblique walls.
+        let phase = r.random::<f32>();
+        for attempt in 0..4 {
+            let u = (phase + attempt as f32 * 0.25).fract();
+            let (index, along) = wall_runs::site(&runs, length * u);
+            let tf = walls[index].0;
+            let relative: f32 = r.random_range(-0.055..0.055);
+            let depth = unit.size.z * relative.cos() + unit.size.x * relative.sin().abs();
+            let gap = r.random_range(0.10..0.27);
+            unit.yaw = tf.rotation.to_euler(EulerRot::YXZ).0 + relative;
+            let center = tf.transform_point(Vec3::new(along, 0., gap + depth * 0.5));
+            unit.position = center.with_y(self.floor_height(center.xz()));
+            if self.placement_clear_with_structure(&unit, 0.06, false, &structure) {
+                self.objects.push(unit);
+                return;
+            }
+            self.rejected_placements += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::procedural_indoor::{
+        architecture::facade, layout::programs::access, validation,
+    };
+
+    #[test]
+    fn admitted_wall_storage_faces_a_clear_aisle_and_preserves_windows() {
+        let mut cabinets = 0;
+        let mut shelves = 0;
+        let mut rooms = 0;
+        let mut turned = 0;
+        let mut sizes = std::collections::BTreeSet::new();
+        for seed in 467000..467096 {
+            let layout = [
+                IndoorLayout::OpenOffice,
+                IndoorLayout::Coworking,
+                IndoorLayout::Conference,
+                IndoorLayout::Training,
+                IndoorLayout::Lounge,
+                IndoorLayout::Studio,
+            ][seed as usize % 6];
+            let scene = IndoorManifest::generate_with_humans(seed, layout, 0.7, 0, 0.).unwrap();
+            let mut units = scene.objects.iter().filter(|o| storage::wall_unit(o));
+            let Some(unit) = units.next() else { continue };
+            assert!(units.next().is_none());
+            rooms += 1;
+            cabinets += usize::from(unit.kind == ObjectKind::Cabinet);
+            shelves += usize::from(unit.kind == ObjectKind::Bookcase);
+            sizes.insert(unit.size.to_array().map(|v| (v * 100.).round() as i32));
+            assert!(!unit.neighbor && unit.solid);
+            let (lo, hi) = unit.bounds();
+            assert!(!facade::overlaps_opening(&scene, lo, hi, 0.03));
+            let stance = access::envelope(unit).unwrap();
+            assert!(stance.size.z > unit.size.z + 0.6);
+            assert!(scene.placement_clear(unit, 0.));
+            let mut loose = unit.clone();
+            loose.variant &= !storage::WALL_UNIT;
+            assert_eq!(loose.wall_clearance(scene.generator_version), 0.30);
+            assert_eq!(unit.wall_clearance(storage::WALL_VERSION - 1), 0.30);
+            assert!(
+                !scene.placement_clear(&loose, 0.),
+                "ordinary setback was bypassed: {seed}"
+            );
+            let mut obstruction = loose;
+            obstruction.id = scene.objects.len();
+            obstruction.size = Vec3::splat(0.24);
+            obstruction.position = unit
+                .transform()
+                .transform_point(Vec3::Z * (unit.size.z * 0.5 + 0.36));
+            assert!(access::blocks(unit, &obstruction));
+            assert!(access::blocks(&obstruction, unit));
+            let envelope = scene.envelope.as_ref().unwrap();
+            let near = envelope
+                .walls
+                .iter()
+                .find_map(|w| {
+                    let wall = envelope.wall_transform(w.edge);
+                    let z = wall.rotation * Vec3::Z;
+                    let forward = unit.transform().rotation * Vec3::Z;
+                    let cos = z.dot(forward);
+                    let sin = (wall.rotation * Vec3::X).dot(forward).abs();
+                    let gap = (unit.position - wall.translation).dot(z)
+                        - (cos * unit.size.z + sin * unit.size.x) * 0.5;
+                    (cos > 0.998 && (0.0999..0.2701).contains(&gap)).then_some(sin)
+                })
+                .expect("missing backing wall");
+            turned += usize::from(near > 0.020);
+            validation::validate_layout(&scene).unwrap();
+        }
+        eprintln!("96 perimeter rooms: {cabinets} cabinets, {shelves} bookcases, {} distinct sizes, {turned} turned",sizes.len());
+        assert!(cabinets >= 3 && shelves >= 3 && rooms < 64);
+        assert!(sizes.len() * 4 > rooms * 3 && turned * 4 > rooms);
     }
 }

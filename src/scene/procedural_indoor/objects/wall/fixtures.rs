@@ -20,13 +20,24 @@ pub fn parameters(o: &IndoorObject) -> FixtureProgram {
     let mut rng = stream(o.seed, 3070);
     let mut fit = stream(o.seed, 7490);
     let mut section = stream(o.seed, 0x504c415445534543);
-    let case_fraction = Vec2::new(
+    let legacy_fraction = Vec2::new(
         section.random_range(0.80..1.),
         section.random_range(0.72..1.),
     );
+    let slots = plate::slots(o.variant);
+    let case_fraction = if slots.is_some() {
+        Vec2::ONE
+    } else {
+        legacy_fraction
+    };
     let capacity = (o.size.x * case_fraction.x / 0.075).round().clamp(1., 3.) as usize;
     let mut program = FixtureProgram {
-        gangs: if capacity > 1 && fit.random_bool(0.35) {
+        gangs: if let Some(count) = slots {
+            count
+                - usize::from(
+                    o.kind == ObjectKind::WallOutlet && count > 1 && fit.random_bool(0.10),
+                )
+        } else if capacity > 1 && fit.random_bool(0.35) {
             capacity - 1
         } else {
             capacity
@@ -103,12 +114,12 @@ fn control_setting(seed: u64, gang: usize) -> f32 {
     stream(seed, 0x5357_4954_4348_0000 + gang as u64).random_range(-1_f32..1.)
 }
 
-pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = parameters(o);
     let s = case_size(o, &p);
     let label = o.kind.class_name();
     if let Some(bank) = p.bank.as_ref() {
-        bank.build(a, label);
+        bank.build(a, o, version);
         return;
     }
     if let Some(bank) = &p.switch_bank {

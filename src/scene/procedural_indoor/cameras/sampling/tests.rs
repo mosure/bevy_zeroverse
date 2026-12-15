@@ -151,7 +151,9 @@ impl IndoorManifest {
                             rng.random_range(-0.25..0.25)
                         };
                 let route = if long_path && attempt < 256 {
-                    let Some(path) = super::super::navigation::route(self, p, end) else {
+                    let Some(path) =
+                        super::super::navigation::route(self, &Default::default(), p, end)
+                    else {
                         rejected[2] += 1;
                         continue;
                     };
@@ -161,6 +163,7 @@ impl IndoorManifest {
                 };
                 let bend = right * rng.random_range(-0.60..0.60) * distance;
                 let mut camera = IndoorCamera {
+                    output_extent: None,
                     roll_radians: 0.,
                     ceiling_mount: None,
                     fisheye: None,
@@ -271,6 +274,8 @@ fn continuous_independent_proposals_replay_and_preserve_all_acceptance_gates() {
                 IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, density, 0, 0.25)
                     .unwrap();
             scene.camera_settings = CameraSettings::independent();
+            let subject_slot = super::person_slot(&scene, 4);
+            scene.camera_diagnostics.person_framing_camera = subject_slot;
             let mut replay = scene.clone();
             let coverage = Coverage::new(&scene);
             let mut rng = stream(seed, 3);
@@ -293,8 +298,9 @@ fn continuous_independent_proposals_replay_and_preserve_all_acceptance_gates() {
             );
             assert_eq!(scene.objects, replay.objects);
             assert_eq!(scene.humans, replay.humans);
-            if !people(&scene).is_empty() {
-                assert_accepted(&scene, &scene.cameras[0], &coverage);
+            assert_eq!(subject_slot.is_some(), !people(&scene).is_empty());
+            if let Some(slot) = subject_slot {
+                assert_accepted(&scene, &scene.cameras[slot], &coverage);
             }
             for camera in &scene.cameras {
                 assert!(scene.camera_view_clear(camera.start, camera.target));
@@ -321,7 +327,7 @@ fn sparse_failed_seed_anchors_keep_primary_room_coverage_and_deterministic_motio
         // that seed as a negative fixture; a person-free room must not invent one.
         if people(&scene).is_empty() {
             assert!(scene
-                .person_camera_fallback(&[], &mut original_rng, &coverage)
+                .person_camera_fallback(0, &[], &mut original_rng, &coverage)
                 .is_none());
             scene
                 .resample_cameras(1, CameraSettings::default(), 1.)
@@ -333,11 +339,11 @@ fn sparse_failed_seed_anchors_keep_primary_room_coverage_and_deterministic_motio
         positive_cases += 1;
         let mut replay_rng = original_rng.clone();
         let fallback = scene
-            .person_camera_fallback(&people(&scene), &mut original_rng, &coverage)
+            .person_camera_fallback(0, &people(&scene), &mut original_rng, &coverage)
             .unwrap();
         assert_accepted(&scene, &fallback, &coverage);
         let fallback_replay = scene
-            .person_camera_fallback(&people(&scene), &mut replay_rng, &coverage)
+            .person_camera_fallback(0, &people(&scene), &mut replay_rng, &coverage)
             .unwrap();
         assert_eq!(fallback, fallback_replay);
         assert_eq!(original_rng.random::<u64>(), replay_rng.random::<u64>());
@@ -376,7 +382,7 @@ fn person_fallback_preserves_requested_motion_and_rejects_impossible_paths() {
         scene.camera_settings.path_length_min = min;
         scene.camera_settings.path_length_max = max;
         let camera = scene
-            .person_camera_fallback(&people(&scene), &mut stream(2342, 3), &coverage)
+            .person_camera_fallback(0, &people(&scene), &mut stream(2342, 3), &coverage)
             .unwrap();
         assert_accepted(&scene, &camera, &coverage);
         if max == 0.0 {
@@ -389,10 +395,10 @@ fn person_fallback_preserves_requested_motion_and_rejects_impossible_paths() {
     scene.camera_settings.path_length_min = 100.0;
     scene.camera_settings.path_length_max = 100.0;
     assert!(scene
-        .person_camera_fallback(&people(&scene), &mut stream(2342, 3), &coverage)
+        .person_camera_fallback(0, &people(&scene), &mut stream(2342, 3), &coverage)
         .is_none());
     assert!(scene
-        .person_camera_fallback(&[], &mut stream(2342, 3), &coverage)
+        .person_camera_fallback(0, &[], &mut stream(2342, 3), &coverage)
         .is_none());
 }
 
@@ -420,7 +426,7 @@ fn person_fallback_keeps_authored_handheld_orientations_reversal_and_duration() 
     let settings = scene.camera_settings.clone();
     let coverage = Coverage::new(&scene);
     let camera = scene
-        .person_camera_fallback(&people(&scene), &mut stream(2342, 3), &coverage)
+        .person_camera_fallback(0, &people(&scene), &mut stream(2342, 3), &coverage)
         .unwrap();
     assert_accepted(&scene, &camera, &coverage);
     assert_eq!(scene.camera_settings, settings);
@@ -472,10 +478,10 @@ fn person_fallback_accepts_authored_rotation_only_handheld_with_zero_minimum_pat
     let mut rng = stream(2342, 3);
     let mut replay_rng = rng.clone();
     let camera = scene
-        .person_camera_fallback(&people(&scene), &mut rng, &coverage)
+        .person_camera_fallback(0, &people(&scene), &mut rng, &coverage)
         .unwrap();
     let replay = scene
-        .person_camera_fallback(&people(&scene), &mut replay_rng, &coverage)
+        .person_camera_fallback(0, &people(&scene), &mut replay_rng, &coverage)
         .unwrap();
     assert_eq!(camera, replay);
     assert_eq!(rng.random::<u64>(), replay_rng.random::<u64>());
@@ -502,4 +508,88 @@ fn person_fallback_accepts_authored_rotation_only_handheld_with_zero_minimum_pat
         );
     }
     assert_eq!(scene.camera_settings.duration_seconds, Some(1.2));
+}
+
+#[test]
+fn peer_context_is_reserved_for_late_ordinary_reference_retries() {
+    use crate::scene::procedural_indoor::cameras::{
+        mixture::OverlapMixture, multiview::OverlapGraph,
+    };
+    let mut room =
+        IndoorManifest::generate_with_humans(472290, IndoorLayout::ElevatorLanding, 0.2, 0, 0.7)
+            .unwrap();
+    room.camera_diagnostics.person_framing_camera = Some(2);
+    for restarts in 0..12 {
+        room.camera_diagnostics.group_restarts = restarts;
+        assert_eq!(peer_context(&room, 0), restarts >= 4 && restarts % 2 == 0);
+        assert!(!peer_context(&room, 1) && !peer_context(&room, 2));
+        assert!(requires_person(&room, 2) && !requires_person(&room, 0));
+    }
+    room.camera_diagnostics.group_restarts = 4;
+    room.camera_settings.overlap_mixture = Some(OverlapMixture::default());
+    assert!(!peer_context(&room, 0));
+    room.camera_settings.overlap_mixture = None;
+    room.camera_settings.multiview.as_mut().unwrap().graph = OverlapGraph::Connected;
+    assert!(!peer_context(&room, 0));
+    room.camera_settings.multiview = Some(default());
+    room.camera_settings.primary_room = false;
+    assert!(!peer_context(&room, 0));
+    room.camera_settings.primary_room = true;
+    room.camera_settings
+        .multiview
+        .as_mut()
+        .unwrap()
+        .target_variation = 0.;
+    assert!(!peer_context(&room, 0) && shared_person_landmark(&room));
+    room.camera_settings.multiview = Some(default());
+    room.camera_diagnostics.person_framing_camera = Some(0);
+    assert!(!peer_context(&room, 0));
+    room.camera_diagnostics.person_framing_camera = Some(2);
+    room.generator_version = 479;
+    assert!(!peer_context(&room, 0));
+}
+
+#[test]
+fn corner_occupants_keep_their_camera_role_and_full_overlap_contract() {
+    for (seed, density) in [(472290, 0.2), (472335, 0.45), (472002, 0.7)] {
+        let mut s = IndoorManifest::generate_with_humans(
+            seed,
+            IndoorLayout::ElevatorLanding,
+            density,
+            0,
+            0.7,
+        )
+        .unwrap();
+        let role = person_slot(&s, 3).unwrap();
+        assert_ne!(role, 0);
+        let settings = s.camera_settings.clone();
+        s.resample_cameras(3, settings.clone(), 1.).unwrap();
+        validate_layout(&s).unwrap();
+        assert_eq!(s.camera_diagnostics.person_framing_camera, Some(role));
+        assert!(s.accepts_camera_geometry() && s.accepts_camera_visibility());
+        let coverage = Coverage::new(&s);
+        for (i, c) in s.cameras.iter().enumerate() {
+            assert!(s.camera_curve_clear(c) && coverage.suitable(c, i == role));
+            assert!(
+                settings.accepts_motion(seed, i, c) && settings.intrinsics.contains(c.fov_degrees)
+            );
+        }
+        let links = s.camera_overlap();
+        assert_eq!(links.len(), 2);
+        assert!(links
+            .iter()
+            .all(|l| l.samples.len() == 5
+                && settings.multiview.as_ref().unwrap().accepts(&l.samples)));
+        assert!(s.camera_diagnostics.peer_proposals < 10000);
+        let replay = IndoorManifest::generate_with_humans(
+            seed,
+            IndoorLayout::ElevatorLanding,
+            density,
+            3,
+            0.7,
+        )
+        .unwrap();
+        assert_eq!(s.cameras, replay.cameras);
+        assert_eq!(s.camera_diagnostics, replay.camera_diagnostics);
+    }
 }

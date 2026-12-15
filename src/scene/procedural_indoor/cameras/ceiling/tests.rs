@@ -15,6 +15,21 @@ fn policy() -> CameraSettings {
 }
 
 #[test]
+fn mounted_person_framing_retains_downward_calibrated_overviews() {
+    use super::super::{coverage::Coverage, multiview::checkpoint_views};
+    let mut scene =
+        IndoorManifest::generate_with_humans(910087, IndoorLayout::Hallway, 0.65, 0, 0.25).unwrap();
+    scene.resample_cameras(3, policy(), 1.).unwrap();
+    let slot = scene.camera_diagnostics.person_framing_camera.unwrap();
+    let coverage = Coverage::for_ceiling_search(&scene);
+    assert!(scene.cameras.iter().all(IndoorCamera::is_ceiling_mounted));
+    assert!(scene.accepts_camera_visibility() && scene.accepts_camera_geometry());
+    let camera = &scene.cameras[slot];
+    let views = checkpoint_views(&coverage, camera, scene.camera_aspect_ratio);
+    assert!(overview::suitable(&scene, camera, &views) && coverage.mounted_person_visible(&views));
+}
+
+#[test]
 fn mounting_policy_is_explicit_validated_and_archived() {
     assert!(CameraSettings::default().ceiling_mount.is_none());
     let p = CameraSettings::parse(r#"{"ceiling_mount":{}}"#).unwrap();

@@ -125,13 +125,18 @@ pub(super) fn update(input: Inputs, mut readiness: ResMut<CaptureReadiness>) {
         }
     }
     if input.args.ovoxel_mode != crate::app::OvoxelMode::Disabled
-        && input
-            .indoor
-            .as_ref()
-            .is_some_and(|s| s.indoor_motion.is_some())
+        && input.indoor.as_ref().is_some_and(|s| {
+            s.indoor_motion.is_some()
+                || !s.supported_activities.is_empty()
+                || s.fast_human_motion
+                    .as_ref()
+                    .is_some_and(|m| !m.actors.is_empty())
+        })
     {
-        input.failure.0 =
-            Some("O-voxel requires static geometry; regenerate with indoor_motion disabled".into());
+        input.failure.0 = Some(
+            "O-voxel requires static geometry. Regenerate with object and human motion disabled."
+                .into(),
+        );
     }
     let seed = input.indoor.as_ref().map(|scene| scene.seed);
     if readiness.scene_seed != seed {

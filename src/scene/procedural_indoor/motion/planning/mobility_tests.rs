@@ -58,7 +58,9 @@ fn rest_vertices(a: &Assembly) -> Vec<[u32; 8]> {
 }
 
 mod desk_fan;
+mod practice_props;
 mod projection_screen;
+mod tabletop;
 mod teaching_board;
 
 #[test]
@@ -281,6 +283,8 @@ fn maximum_policy_moves_many_supported_props_without_overhang_or_peer_clipping()
         FruitBowl,
         Vase,
         Microphone,
+        DrinkingGlass,
+        TableNapkin,
     ];
     for (i, kind) in kinds.into_iter().enumerate() {
         let mut o = fixture(kind, i as u64 + 1);
@@ -290,6 +294,13 @@ fn maximum_policy_moves_many_supported_props_without_overhang_or_peer_clipping()
             0.75,
             (i / 6) as f32 * 1.3 - 3.25,
         );
+        if kind == DrinkingGlass {
+            // The existing six-column assortment leaves the centre open.
+            o.position = Vec3::new(0., 0.75, 0.);
+        }
+        if kind == TableNapkin {
+            o.position = Vec3::new(0., 0.75, 1.30);
+        }
         add(&mut scene, &mut g, o);
     }
     prepare(&mut scene, &mut g);
@@ -317,6 +328,15 @@ fn maximum_policy_moves_many_supported_props_without_overhang_or_peer_clipping()
             >= 32,
         "{report:#?}"
     );
+    for kind in [DrinkingGlass, TableNapkin] {
+        let prop = scene.objects.iter().find(|o| o.kind == kind).unwrap();
+        let pickup = report
+            .mechanisms
+            .iter()
+            .find(|m| m.object_id == Some(prop.id) && m.rejection.is_none())
+            .unwrap();
+        assert!(pickup.lift_m > 0.);
+    }
     for m in &report.mechanisms {
         if m.rejection.is_some() {
             continue;
@@ -340,8 +360,50 @@ fn maximum_policy_moves_many_supported_props_without_overhang_or_peer_clipping()
 }
 
 #[test]
+fn laundry_cart_motion_keeps_cloth_and_running_gear_in_one_annotated_instance() {
+    let (mut scene, mut g) = room();
+    let cart = (0..32)
+        .map(|s| fixture(ObjectKind::LaundryCart, s))
+        .find(|o| {
+            use objects::public::laundry::cart::{LaundryCart, Load};
+            LaundryCart::for_object(o).load == Load::LooseLaundry
+        })
+        .unwrap();
+    add(&mut scene, &mut g, cart);
+    prepare(&mut scene, &mut g);
+    let m = &scene.indoor_motion.as_ref().unwrap().mechanisms[0];
+    assert_eq!(m.kind, MotionKind::Cart);
+    assert!(m.rejection.is_none() && m.carried_object_ids.is_empty());
+    for class in ["mobile_cart", "clothes"] {
+        assert!(m.semantic_labels.iter().any(|s| s == class));
+    }
+    let body = &g.objects[0];
+    let joint = &body.joints[0];
+    assert_eq!(joint.parts.len(), body.parts.len());
+    for t in [0., 0.25, 0.61, 1.] {
+        let reported = m.rigid_transform_at(t).unwrap();
+        let actual = joint.transform(joint.amount(t));
+        for part in &joint.parts {
+            let v = Vec3::from(body.parts[part].positions[0]);
+            assert!(
+                reported
+                    .transform_point(v)
+                    .distance(actual.transform_point(v))
+                    < 1e-5
+            );
+        }
+    }
+}
+
+#[test]
 fn loaded_cart_carries_annotation_instances_and_rejects_connected_wires() {
     let (mut scene, mut g) = room();
+    scene
+        .indoor_motion
+        .as_mut()
+        .unwrap()
+        .policy
+        .reposition_return_fraction = 1.;
     let cart = fixture(ObjectKind::MobileCart, 7);
     let height = cart.size.y;
     add(&mut scene, &mut g, cart);
@@ -358,7 +420,18 @@ fn loaded_cart_carries_annotation_instances_and_rejects_connected_wires() {
     assert!(m.semantic_labels.contains(&"phone".to_owned()));
     assert!(m.semantic_labels.contains(&"mobile_cart".to_owned()));
     let child = &g.objects[1].joints[0];
-    for t in [0., 1., 0.23, 0.23, 0.] {
+    let cycle = m
+        .operation_cycle
+        .expect("moving cart returns with its cargo");
+    assert_eq!(child.operation_cycle, Some(cycle));
+    for t in [
+        0.,
+        cycle.reaches_stop_at,
+        1.,
+        0.23,
+        cycle.leaves_stop_at,
+        0.,
+    ] {
         let parent_delta = m.rigid_transform_at(t).unwrap();
         let child_delta = child.transform(child.amount(t));
         for p in g.objects[1].parts.values().flat_map(|g| &g.positions) {
@@ -484,7 +557,7 @@ fn moving_desk_lamp_keeps_direct_light_attached_during_reverse_playback() {
     );
     world.flush();
     let (entity, rest) = world
-        .query_filtered::<(Entity, &Transform), With<AnimatedLight>>()
+        .query_filtered::<(Entity, &Transform), With<CarriedTransform>>()
         .single(world)
         .map(|(e, t)| (e, *t))
         .unwrap();
@@ -629,6 +702,7 @@ fn pickups_set_down_on_the_support_and_shorten_under_an_overhead_obstruction() {
             prop_travel_m: 0.,
             prop_rotation_degrees: 0.,
             prop_lift_m: 0.42,
+            reposition_return_fraction: 1.,
             ..policy()
         }));
         let mut shelf = fixture(ObjectKind::Cabinet, 0);
@@ -667,6 +741,10 @@ fn pickups_set_down_on_the_support_and_shorten_under_an_overhead_obstruction() {
     assert!(movement.rejection.is_none(), "{movement:?}");
     assert!(movement.lift_m > 0.1 && movement.lift_m <= 0.42);
     assert_eq!(movement.lift_m, movement.requested_lift_m);
+    assert!(movement.operation_cycle.is_none());
+    let (previous, _) = trial(SURFACE_SLIDE_VERSION - 1, None);
+    let old = &previous.indoor_motion.as_ref().unwrap().mechanisms[0];
+    assert!(old.operation_cycle.is_some() && old.lift_m == movement.lift_m);
     let (tight, geometry) = trial(current, Some(movement.lift_m * 0.7));
     let fitted = &tight.indoor_motion.as_ref().unwrap().mechanisms[0];
     assert!(

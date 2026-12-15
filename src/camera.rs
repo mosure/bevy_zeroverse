@@ -3,7 +3,7 @@
 //! preserve the original public camera API and reflected type identities.
 use bevy::{
     camera::{visibility::RenderLayers, Exposure, Hdr, ImageRenderTarget, RenderTarget},
-    core_pipeline::prepass::MotionVectorPrepass, // MOTION_VECTOR_PREPASS_FORMAT,
+    core_pipeline::prepass::MotionVectorPrepass,
     gizmos::config::{GizmoConfig, GizmoConfigGroup},
     pbr::{ScreenSpaceTransmission, ScreenSpaceTransmissionQuality},
     post_process::bloom::Bloom,
@@ -20,6 +20,7 @@ mod capture_targets;
 pub mod gizmo;
 pub use gizmo::draw_camera_gizmo;
 pub mod lens;
+pub use bevy_zeroverse_capture::formats;
 pub mod pinhole;
 pub mod playback;
 pub mod sampling;
@@ -138,9 +139,10 @@ impl Plugin for ZeroverseCameraPlugin {
 
 /// Hidden offscreen views need no continuous rasterization in the editor.
 /// Dataset cameras retain the sampler's independent, request-driven gate.
-fn gate_interactive_views(
+pub(crate) fn gate_interactive_views(
     args: Res<BevyZeroverseConfig>,
     mode: Res<RenderMode>,
+    kiosk: Option<Res<crate::app::KioskPlayback>>,
     sampler: Option<Res<crate::sample::SamplerState>>,
     capture: Option<Res<crate::scene::capture_ready::SceneCaptureState>>,
     selection: Option<Res<crate::scene::capture_ready::SceneCaptureViews>>,
@@ -153,10 +155,13 @@ fn gate_interactive_views(
         interactive_views_needed(&args, &mode, sampler.as_ref().is_some_and(|s| s.enabled));
     let needs_draw =
         *mode == RenderMode::Color && capture.is_some_and(|state| state.wants_editor_draw());
+    let skip_optics = kiosk.is_some_and(|k| k.hidden || k.display_only || k.skip_unready)
+        && !sampler.is_some_and(|s| s.enabled);
     for (mut camera, index) in &mut cameras {
-        let active = active
-            || (needs_draw
-                && index.is_some_and(|i| selection.as_ref().is_some_and(|s| s.includes(i.0))));
+        let active = !skip_optics
+            && (active
+                || (needs_draw
+                    && index.is_some_and(|i| selection.as_ref().is_some_and(|s| s.includes(i.0)))));
         if camera.is_active != active {
             camera.is_active = active;
         }
@@ -166,23 +171,34 @@ fn interactive_views_needed(args: &BevyZeroverseConfig, mode: &RenderMode, sampl
     sampling || (!args.room_schematic && (args.camera_grid || *mode == RenderMode::CoVisibility))
 }
 
-// Applications may finalize the sensor between Logical and Lens. Select the
-// default prepass only after that decision; explicitly attached components are
-// retained. Angular flow traces exact surface correspondences instead.
-#[allow(clippy::type_complexity)] // Select only newly finalized pinhole cameras.
+// The standalone RGB sampler never reads Bevy's screen-motion target. Keep
+// depth and normals for PBR/SSAO. TAA, motion blur and explicit plugin users
+// request their own MotionVectorPrepass independently of this default.
+#[allow(clippy::type_complexity)]
 fn default_motion_prepass(
     mut commands: Commands,
+    config: Option<Res<BevyZeroverseConfig>>,
+    mode: Option<Res<RenderMode>>,
     cameras: Query<
-        Entity,
+        (Entity, Ref<Camera>, Has<io::image_copy::ImageCopier>),
         (
             With<ZeroverseCamera>,
-            Added<Camera>,
             Without<lens::LensCamera>,
+            Without<MotionVectorPrepass>,
         ),
     >,
 ) {
-    for camera in &cameras {
-        commands.entity(camera).insert(MotionVectorPrepass);
+    let rgb_capture = config.as_deref().is_some_and(|c| {
+        c.headless
+            && c.image_copiers
+            && c.render_mode == RenderMode::Color
+            && c.render_modes.iter().all(|m| *m == RenderMode::Color)
+    }) && mode.as_deref().is_none_or(|m| *m == RenderMode::Color);
+    let entered_flow = mode.as_ref().is_some_and(|m| m.is_changed() && m.is_flow());
+    for (entity, camera, copier) in &cameras {
+        if (camera.is_added() && !(copier && rgb_capture)) || (copier && entered_flow) {
+            commands.entity(entity).insert(MotionVectorPrepass);
+        }
     }
 }
 
@@ -207,6 +223,7 @@ pub struct DefaultZeroverseCamera {
 pub(crate) fn update_camera_trajectory(
     mut cameras: Query<(&mut Transform, &mut ZeroverseCamera)>,
     mut global_playback: ResMut<Playback>,
+    kiosk: Option<Res<crate::app::KioskPlayback>>,
     time: Res<Time>,
     config: Res<BevyZeroverseConfig>,
     mut regenerate_events: MessageReader<RegenerateSceneEvent>,
@@ -214,7 +231,11 @@ pub(crate) fn update_camera_trajectory(
 ) {
     let mut update_camera_playbacks =
         global_playback.is_changed() || global_playback.mode != PlaybackMode::Still;
-    global_playback.step(&time);
+    // The wakeup frame's delta belongs to the hidden interval.
+    let paused = kiosk.is_some_and(|k| k.paused() || k.resumed);
+    if !paused {
+        global_playback.step(&time);
+    }
 
     // Built-in studios can wait for asynchronous meshes, material catalogs or
     // a prepared room. The old cameras keep their clock until replacement.
@@ -243,7 +264,9 @@ pub(crate) fn update_camera_trajectory(
             camera.playback = *global_playback;
             shared_position
         } else {
-            camera.playback.step(&time);
+            if !paused {
+                camera.playback.step(&time);
+            }
             camera.playback.trajectory_progress()
         };
         *transform = camera.trajectory.sample(position);
@@ -259,7 +282,7 @@ fn insert_cameras(
             Entity,
             &mut ZeroverseCamera,
             Option<&CaptureCameraIndex>,
-            Has<crate::render::sensor::CameraSensorProfile>,
+            Option<&crate::render::sensor::CameraSensorProfile>,
         ),
         (Without<Camera>, Without<InvalidCaptureTarget>),
     >,
@@ -270,31 +293,25 @@ fn insert_cameras(
     render_mode: Res<RenderMode>,
     render_device: Option<Res<RenderDevice>>,
     mut capture_targets: ResMut<capture_targets::CaptureTargets>,
-    cameras: Query<(), With<Camera>>,
+    mut factors: Local<bevy::platform::collections::HashMap<UVec2, u32>>,
+    live_entities: Query<()>,
 ) {
     capture_targets.retain(&args);
     let Some(render_device) = render_device.as_ref() else {
         return;
     };
     let limit = render_device.limits().max_texture_dimension_2d;
-    let mut resolved = None;
+    // Per installation batch only. Automatic blind-detail sampling may
+    // inspect the whole rig; an interleaved format bank needs it once per
+    // distinct extent, even when identical sizes are not adjacent.
+    factors.clear();
     for (entity, mut zeroverse_camera, capture_index, sensor) in zeroverse_cameras.iter_mut() {
         let resolution = zeroverse_camera.resolution
             .unwrap_or(default_zeroverse_camera.resolution.expect("DefaultZeroverseCamera resolution must be set if ZeroverseCamera resolution is not set"));
 
-        let factor = match resolved {
-            Some((size, factor)) if size == resolution => factor,
-            _ => {
-                let factor = crate::render::ssaa::capture_factor(
-                    resolution,
-                    &args,
-                    indoor.as_deref(),
-                    limit,
-                );
-                resolved = Some((resolution, factor));
-                factor
-            }
-        };
+        let factor = *factors.entry(resolution).or_insert_with(|| {
+            crate::render::ssaa::capture_factor(resolution, &args, indoor.as_deref(), limit)
+        });
         if let Err(message) = crate::render::ssaa::render_size(resolution, factor, limit) {
             error!("{message}");
             commands.insert_resource(crate::sample::CaptureFailure(Some(message)));
@@ -305,11 +322,11 @@ fn insert_cameras(
         let targets = capture_targets.acquire(
             entity,
             capture_index,
-            sensor,
+            sensor.is_some(),
             resolution,
             factor,
             &args,
-            &cameras,
+            &live_entities,
             &mut images,
             render_device,
         );
@@ -318,7 +335,7 @@ fn insert_cameras(
         // TODO: modulate fov
         let mut camera = commands.entity(entity);
         camera.insert((
-            Camera3d::default(),
+            crate::render::sensor::CameraSensorProfile::optical_camera(sensor),
             ScreenSpaceTransmission {
                 quality: ScreenSpaceTransmissionQuality::High,
                 ..default()
@@ -439,21 +456,50 @@ fn setup_editor_camera(
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct CameraToneCurves {
+    capture: bevy::render::view::Tonemapping,
+    editor: bevy::render::view::Tonemapping,
+    daylight_gamma: f32,
+    white_balance: Vec2,
+}
+
+impl CameraToneCurves {
+    fn for_camera(
+        self,
+        editor: bool,
+    ) -> (
+        bevy::render::view::Tonemapping,
+        bevy::render::view::ColorGrading,
+    ) {
+        use bevy::render::view::Tonemapping;
+        let curve = if editor { self.editor } else { self.capture };
+        let gamma = if curve == Tonemapping::TonyMcMapface {
+            self.daylight_gamma
+        } else {
+            1.
+        };
+        let mut grade = crate::scene::procedural_indoor::domain::auto_daylight_grading(gamma);
+        if matches!(curve, Tonemapping::TonyMcMapface | Tonemapping::Linear) {
+            grade.global.temperature = self.white_balance.x;
+            grade.global.tint = self.white_balance.y;
+        }
+        (curve, grade)
+    }
+}
+
 /// Re-evaluate the output transform without resetting indoor bloom or exposure.
 #[allow(clippy::type_complexity)] // One disjoint pass over logical and editor cameras, excluding lens faces.
 fn apply_camera_tone_curves(
     mode: Res<RenderMode>,
     args: Res<BevyZeroverseConfig>,
     display: Option<Res<crate::app::display::DisplayStatus>>,
-    mut previous: Local<
-        Option<(
-            bevy::render::view::Tonemapping,
-            bevy::render::view::Tonemapping,
-        )>,
-    >,
+    indoor: Option<Res<crate::scene::procedural_indoor::IndoorEnvironment>>,
+    mut previous: Local<Option<CameraToneCurves>>,
     mut cameras: Query<
         (
             &mut bevy::render::view::Tonemapping,
+            Option<&mut bevy::render::view::ColorGrading>,
             Has<ProcessedEditorCameraMarker>,
         ),
         Or<(With<ZeroverseCamera>, With<ProcessedEditorCameraMarker>)>,
@@ -465,14 +511,34 @@ fn apply_camera_tone_curves(
     } else {
         curve
     };
-    let changed =
-        previous.replace((curve, editor_curve)) != Some((curve, editor_curve)) || mode.is_changed();
-    for (mut current, editor) in &mut cameras {
-        if !changed && !current.is_added() {
+    let auto = indoor.as_deref().filter(|_| {
+        args.scene_type == ZeroverseSceneType::ProceduralIndoor
+            && args.tonemapping == crate::render::color::RgbTonemapping::Auto
+    });
+    let state = CameraToneCurves {
+        capture: curve,
+        editor: editor_curve,
+        daylight_gamma: auto.map_or(1., |s| s.daylight_highlight_gamma),
+        // Keep floating-point HDR dataset exports scene-linear. Interactive
+        // HDR is a display destination, so it can adapt alongside SDR.
+        white_balance: auto
+            .filter(|_| !args.hdr || (!args.headless && !args.image_copiers && display.is_some()))
+            .map_or(Vec2::ZERO, |s| s.white_balance),
+    };
+    let old = previous.replace(state);
+    let changed = old != Some(state) || mode.is_changed();
+    for (mut current, grading, editor) in &mut cameras {
+        if !changed && !current.is_added() && !grading.as_ref().is_some_and(|g| g.is_added()) {
             continue;
         }
-        let desired = if editor { editor_curve } else { curve };
+        let (desired, next) = state.for_camera(editor);
         current.set_if_neq(desired);
+        if let Some(mut grading) = grading {
+            // A consumer's explicit grade takes precedence over automatic output.
+            if *grading == default() || old.is_some_and(|s| *grading == s.for_camera(editor).1) {
+                grading.set_if_neq(next);
+            }
+        }
     }
 }
 
@@ -530,6 +596,77 @@ mod tests {
     use bevy::MinimalPlugins;
 
     #[test]
+    fn automatic_color_adapts_only_the_display_and_respects_explicit_grades() {
+        use crate::{
+            app::display::DisplayStatus, render::color::RgbTonemapping,
+            scene::procedural_indoor::IndoorEnvironment,
+        };
+        use bevy::render::view::{ColorGrading, Tonemapping};
+        let mut app = App::new();
+        let balance = Vec2::new(-0.042, 0.018);
+        let mut room = IndoorEnvironment::default();
+        room.white_balance = balance;
+        room.daylight_highlight_gamma = 1.7;
+        app.insert_resource(room)
+            .insert_resource(RenderMode::Color)
+            .insert_resource(BevyZeroverseConfig {
+                scene_type: ZeroverseSceneType::ProceduralIndoor,
+                tonemapping: RgbTonemapping::Auto,
+                headless: true,
+                hdr: false,
+                ..default()
+            })
+            .add_systems(Update, apply_camera_tone_curves);
+        let mut custom = ColorGrading::default();
+        custom.global.exposure = 0.35;
+        let [auto, authored] = [ColorGrading::default(), custom.clone()].map(|grade| {
+            app.world_mut()
+                .spawn((ZeroverseCamera::default(), Tonemapping::None, grade))
+                .id()
+        });
+        let check = |app: &mut App, expected, adapted| {
+            app.update();
+            let world = app.world();
+            let grade = world.get::<ColorGrading>(auto).unwrap();
+            assert_eq!(*world.get::<Tonemapping>(auto).unwrap(), expected);
+            if adapted {
+                assert_eq!(grade.global.temperature, balance.x);
+                assert_eq!(grade.global.tint, balance.y);
+                assert_eq!(grade.highlights.gamma, 1.7);
+            } else {
+                assert_eq!(*grade, ColorGrading::default());
+            }
+            assert_eq!(*world.get::<ColorGrading>(authored).unwrap(), custom);
+        };
+        check(&mut app, Tonemapping::TonyMcMapface, true);
+        app.insert_resource(RenderMode::Depth);
+        check(&mut app, Tonemapping::None, false);
+        app.insert_resource(RenderMode::Color);
+        app.world_mut().resource_mut::<BevyZeroverseConfig>().hdr = true;
+        check(&mut app, Tonemapping::Linear, false);
+        {
+            let mut cfg = app.world_mut().resource_mut::<BevyZeroverseConfig>();
+            cfg.headless = false;
+            cfg.image_copiers = false;
+        }
+        check(&mut app, Tonemapping::Linear, false);
+        // A live preview on an SDR display is tone mapped even with HDR requested.
+        app.init_resource::<DisplayStatus>();
+        check(&mut app, Tonemapping::TonyMcMapface, true);
+        app.world_mut()
+            .resource_mut::<BevyZeroverseConfig>()
+            .tonemapping = RgbTonemapping::TonyMcMapface;
+        check(&mut app, Tonemapping::TonyMcMapface, false);
+        app.world_mut()
+            .resource_mut::<BevyZeroverseConfig>()
+            .tonemapping = RgbTonemapping::Auto;
+        app.world_mut()
+            .resource_mut::<BevyZeroverseConfig>()
+            .image_copiers = true;
+        check(&mut app, Tonemapping::Linear, false);
+    }
+
+    #[test]
     fn motion_prepass_follows_final_lens_and_preserves_explicit_consumers() {
         let mut app = App::new();
         app.add_systems(Update, default_motion_prepass);
@@ -558,6 +695,67 @@ mod tests {
         assert!(app.world().get::<MotionVectorPrepass>(pinhole).is_some());
         assert!(app.world().get::<MotionVectorPrepass>(angular).is_none());
         assert!(app.world().get::<MotionVectorPrepass>(custom).is_some());
+    }
+
+    #[test]
+    fn headless_rgb_omits_only_unconsumed_screen_motion() {
+        use crate::io::image_copy::ImageCopier;
+        for (headless, outputs, needs_motion) in [
+            (true, vec![], false),
+            (true, vec![RenderMode::Color], false),
+            (false, vec![RenderMode::Color], true),
+            (true, vec![RenderMode::Color, RenderMode::OpticalFlow], true),
+        ] {
+            let mut app = App::new();
+            app.insert_resource(BevyZeroverseConfig {
+                headless,
+                image_copiers: true,
+                render_mode: RenderMode::Color,
+                render_modes: outputs,
+                ..default()
+            })
+            .insert_resource(RenderMode::Color)
+            .add_systems(Update, default_motion_prepass);
+            let captured = || {
+                (
+                    Camera::default(),
+                    ZeroverseCamera::default(),
+                    ImageCopier::test_idle(),
+                )
+            };
+            let ordinary = app.world_mut().spawn(captured()).id();
+            let custom = app
+                .world_mut()
+                .spawn((captured(), MotionVectorPrepass))
+                .id();
+            let temporal = app
+                .world_mut()
+                .spawn((
+                    captured(),
+                    bevy::post_process::motion_blur::MotionBlur::default(),
+                ))
+                .id();
+            let other = app
+                .world_mut()
+                .spawn((Camera::default(), ZeroverseCamera::default()))
+                .id();
+            app.update();
+            assert_eq!(
+                app.world()
+                    .entity(ordinary)
+                    .contains::<MotionVectorPrepass>(),
+                needs_motion
+            );
+            for entity in [custom, temporal, other] {
+                assert!(app.world().entity(entity).contains::<MotionVectorPrepass>());
+            }
+            app.insert_resource(RenderMode::OpticalFlow);
+            app.update();
+            assert!(app
+                .world()
+                .entity(ordinary)
+                .contains::<MotionVectorPrepass>());
+        }
     }
 
     #[test]
@@ -615,6 +813,12 @@ mod tests {
 
         let _ = app.world_mut().run_system_once(update_render_pipeline);
 
+        for entity in [editor_camera, zeroverse_camera] {
+            let bloom = app.world().get::<Bloom>(entity).unwrap();
+            assert_eq!(bloom.intensity, Bloom::NATURAL.intensity);
+            assert!((0.0..0.5).contains(&bloom.high_pass_frequency));
+        }
+
         {
             let mut mode = app.world_mut().resource_mut::<RenderMode>();
             *mode = RenderMode::OpticalFlow;
@@ -626,6 +830,7 @@ mod tests {
         let world = app.world();
 
         let editor = world.entity(editor_camera);
+        assert!(!editor.contains::<Bloom>());
         assert!(editor.contains::<DepthPrepass>());
         assert!(
             editor.contains::<NormalPrepass>(),
@@ -633,6 +838,7 @@ mod tests {
         );
         assert!(editor.contains::<MotionVectorPrepass>());
         let zeroverse = world.entity(zeroverse_camera);
+        assert!(!zeroverse.contains::<Bloom>());
         assert!(zeroverse.contains::<DepthPrepass>());
         assert!(
             zeroverse.contains::<NormalPrepass>(),

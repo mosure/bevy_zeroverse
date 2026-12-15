@@ -76,14 +76,10 @@ impl Socket {
             let top = clipped(r, cut * 0.18);
             rim[3..7].copy_from_slice(&top[3..7]);
         }
+        let skin = a.part(stock.surface, case);
         for (k, corner) in corners(r).into_iter().enumerate() {
             let i = 2 * k;
-            cap_triangle(
-                a.part(stock.surface, case),
-                plane,
-                [corner, rim[i], rim[(i + 7) % 8]],
-                0.,
-            );
+            cap_triangle(skin, plane, [corner, rim[i], rim[(i + 7) % 8]], 0.);
         }
         let metal = self.connector != Connector::Button;
         let outer = r.size();
@@ -95,14 +91,14 @@ impl Socket {
         let throat = rim.map(|p| r.center() + (p - r.center()) * (Vec2::ONE - 2. * lip / outer));
         let d = self.connector.depth();
         let depth = if metal { d } else { 0.00055 };
+        // Keep the per-finish triangle order while looking up each finish once per jack.
+        let l = if metal {
+            a.part(Surface::Metal, "pc_tower")
+        } else {
+            a.part(Surface::Plastic, trim)
+        };
         for i in 0..8 {
             let j = (i + 1) % 8;
-            let direction = plane.point(r.center(), 0.) - plane.point((rim[i] + rim[j]) * 0.5, 0.);
-            let l = if metal {
-                a.part(Surface::Metal, "pc_tower")
-            } else {
-                a.part(Surface::Plastic, trim)
-            };
             l.metric_quad(
                 [
                     plane.point(rim[i], 0.),
@@ -112,7 +108,15 @@ impl Socket {
                 ],
                 plane.normal(),
             );
-            a.part(Surface::Rubber, "pc_tower").metric_quad(
+            if !metal {
+                cap_triangle(l, plane, [r.center(), throat[i], throat[j]], depth);
+            }
+        }
+        let liner = a.part(Surface::Rubber, "pc_tower");
+        for i in 0..8 {
+            let j = (i + 1) % 8;
+            let direction = plane.point(r.center(), 0.) - plane.point((rim[i] + rim[j]) * 0.5, 0.);
+            liner.metric_quad(
                 [
                     plane.point(throat[i], 0.0002),
                     plane.point(throat[j], 0.0002),
@@ -121,12 +125,9 @@ impl Socket {
                 ],
                 direction,
             );
-            let cap = if metal {
-                a.part(Surface::Rubber, "pc_tower")
-            } else {
-                a.part(Surface::Plastic, trim)
-            };
-            cap_triangle(cap, plane, [r.center(), throat[i], throat[j]], depth);
+            if metal {
+                cap_triangle(liner, plane, [r.center(), throat[i], throat[j]], depth);
+            }
         }
         if matches!(
             self.connector,

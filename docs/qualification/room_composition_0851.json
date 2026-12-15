@@ -1,0 +1,194 @@
+{
+  "source_commit": "4b9fa1334476f0eee12d91b1e77b502db4ab4c53",
+  "crate": "bevy_zeroverse 0.85.1 (crates.io)",
+  "generator_version": 429,
+  "capture_identity": "capture-v470",
+  "method": "IndoorManifest::generate_with_humans then validate_layout. Consecutive offers, no replacements, default camera policy, CPU only.",
+  "layout": "Mixed",
+  "density": 0.65,
+  "human_density": 0.25,
+  "panels": [
+    {
+      "seeds_inclusive": [
+        910000,
+        911023
+      ],
+      "cameras": 0,
+      "requested": 1024,
+      "passed_layout": 1024
+    },
+    {
+      "seeds_inclusive": [
+        910000,
+        910127
+      ],
+      "cameras": 4,
+      "requested": 128,
+      "passed_layout": 128
+    }
+  ],
+  "errors": [],
+  "zero_camera_profile_counts": {
+    "Breakroom": 28,
+    "Cafe": 36,
+    "Cafeteria": 33,
+    "Classroom": 25,
+    "ClothingStore": 31,
+    "Conference": 93,
+    "Courtyard": 23,
+    "Coworking": 46,
+    "CyclingStudio": 3,
+    "ElevatorLanding": 28,
+    "FitnessRoom": 42,
+    "Gallery": 34,
+    "GroceryStore": 29,
+    "Gymnasium": 7,
+    "Hallway": 28,
+    "Kitchen": 24,
+    "Kitchenette": 38,
+    "Laundromat": 19,
+    "LectureHall": 27,
+    "Library": 35,
+    "LockerRoom": 14,
+    "Lounge": 26,
+    "OpenOffice": 80,
+    "PublicSuite": 36,
+    "Reception": 29,
+    "RehearsalRoom": 11,
+    "Restaurant": 31,
+    "Showroom": 30,
+    "StairHall": 29,
+    "Studio": 31,
+    "Training": 33,
+    "Workshop": 29,
+    "YogaStudio": 16
+  },
+  "zero_camera_groups": {
+    "Hallway": {
+      "n": 28,
+      "single_zone": 0,
+      "single_activity": 0,
+      "desk_and_sofa_same_zone": 0
+    },
+    "PublicSuite": {
+      "n": 36,
+      "single_zone": 0,
+      "single_activity": 0,
+      "desk_and_sofa_same_zone": 0
+    },
+    "kitchens": {
+      "n": 62,
+      "single_zone": 62,
+      "single_activity": 62,
+      "desk_and_sofa_same_zone": 0
+    },
+    "office": {
+      "n": 430,
+      "single_zone": 252,
+      "single_activity": 332,
+      "desk_and_sofa_same_zone": 129
+    },
+    "other_public": {
+      "n": 468,
+      "single_zone": 468,
+      "single_activity": 468,
+      "desk_and_sofa_same_zone": 0
+    }
+  },
+  "zero_camera_totals": {
+    "n": 1024,
+    "single_zone": 782,
+    "single_activity": 862,
+    "desk_and_sofa": 152,
+    "desk_and_sofa_same_zone": 129
+  },
+  "single_activity_with_desk_and_sofa": {
+    "room": 91,
+    "same_zone": 83
+  },
+  "explicit_workplace_trio": 219,
+  "illustrative_cafe_classroom_pair": {
+    "selection": "Closest Cafe and Classroom across the zero-camera census by maximum absolute difference in shorter floor span, longer floor span and height. Dimensions in metres rounded to 2 decimal places.",
+    "rooms": [
+      {
+        "seed": 910544,
+        "profile": "Cafe",
+        "floor_spans_m": [8.76, 10.41],
+        "height_m": 3.38
+      },
+      {
+        "seed": 910750,
+        "profile": "Classroom",
+        "floor_spans_m": [8.77, 10.43],
+        "height_m": 3.51
+      }
+    ]
+  },
+  "public_suite_distinct_ordered_pairs_observed": 19,
+  "hallway_zone_labels": {
+    "Hallway": 28,
+    "Lounge": 38,
+    "OpenOffice": 85
+  },
+  "anchor_counting_rule": "Desk and Sofa instance centers in half-open X/Z zone bounds. All objects in the adjoining space (neighbor=true) excluded.",
+  "matched_four_camera_differences": {
+    "seeds": [],
+    "compared": [
+      "profile",
+      "floor style",
+      "room dimensions",
+      "architectural style",
+      "people count",
+      "zone labels and object-kind sets",
+      "functional receipt activities",
+      "target lux",
+      "primary zone index"
+    ]
+  },
+  "profile_probe": {
+    "train": 512,
+    "test": 512,
+    "k": 7,
+    "knn_correct": 125,
+    "training_majority": "OpenOffice",
+    "majority_test_correct": 33,
+    "train_seeds_inclusive": [
+      910000,
+      910511
+    ],
+    "test_seeds_inclusive": [
+      910512,
+      911023
+    ],
+    "features": [
+      "shorter floor span",
+      "longer floor span",
+      "height"
+    ],
+    "algorithm": "Standardize with training means and population standard deviations. Euclidean seven-nearest-neighbor vote. Nearest label breaks a vote tie. Training seed order breaks equal distances."
+  },
+  "scope": "Region and object labels describe generated manifests. Pixel visibility, material realism, shortcut use by a trained model, and training throughput were not measured by this census.",
+  "performance_reference": {
+    "source": "burn_gekko/local/reviews/zeroverse0850-20261205",
+    "file_sha256": {
+      "production-window.json": "16191db4d43a92f3a34766cb64c5578a36e433bf9b17bb7b8de81682d4a3fe48",
+      "report.json": "4b9a214e29353593ab719768575e411b4c28b4da5c894fb9cded62d5be66ca3f",
+      "preflight.json": "87811598d38b85ffe6a7735f5e2fac360424c776f3ddbc5073ae76926a56d28d"
+    },
+    "core_version": "0.85.0",
+    "generator_version": 429,
+    "capture_config_sha256": "fd963159bce6120bfbf3db598f05a341cc2906a9dc8f67af506b140eb48413b2",
+    "cameras": 16,
+    "instants": 3,
+    "capture_resolution": [
+      512,
+      512
+    ],
+    "workers": 3,
+    "ordinary_updates": 64,
+    "ordinary_training_images_per_second": 33.535731351544094,
+    "minimum_ready_rooms": 72,
+    "last_observed_step": 577625,
+    "scope": "Historical production window with a ready queue. Use matched queue inventory in a future sampler A/B."
+  }
+}

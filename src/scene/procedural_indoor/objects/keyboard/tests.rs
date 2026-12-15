@@ -107,6 +107,10 @@ fn installed_caps_keep_their_print_and_are_supported_over_the_sampled_size_range
             assert!(registered_finish(Surface::Plastic, slot));
             stocks.insert(slot);
             let cap = &a.parts[&(Surface::Plastic, label.to_owned())];
+            for t in cap.indices.as_chunks::<3>().0 {
+                let [a, b, c] = t.map(|i| Vec2::from_array(cap.uvs[i as usize]));
+                assert!((b - a).perp_dot(c - a).abs() > 1e-10, "collapsed keycap UV");
+            }
             if kind == ObjectKind::Keyboard {
                 let p = desktop::parameters(&o);
                 banks.insert(p.keyboard_columns);
@@ -117,32 +121,45 @@ fn installed_caps_keep_their_print_and_are_supported_over_the_sampled_size_range
             let mut alphas = std::collections::BTreeSet::new();
             for (verts, uvs) in cap
                 .positions
-                .as_chunks::<33>()
+                .as_chunks::<{ cap::VERTICES }>()
                 .0
                 .iter()
-                .zip(cap.uvs.as_chunks::<33>().0)
+                .zip(cap.uvs.as_chunks::<{ cap::VERTICES }>().0)
             {
                 let code =
                     |uv: [f32; 2]| (uv[0] * 16.).floor() as u8 + 16 * (uv[1] * 16.).floor() as u8;
-                let glyph = code(uvs[24]);
-                assert!(uvs[16..25].iter().all(|&v| code(v) == glyph));
-                assert!(uvs[..16].iter().chain(&uvs[25..]).all(|&v| code(v) == b' '));
+                let glyph = code(uvs[20]);
+                assert!(uvs[cap::CROWN].iter().all(|&v| code(v) == glyph));
+                assert!(uvs[..cap::CROWN.start]
+                    .iter()
+                    .chain(&uvs[cap::CROWN.end..])
+                    .all(|&v| code(v) == b' '));
                 if glyph.is_ascii_uppercase() {
                     alphas.insert(glyph);
                 }
-                for &corner in &verts[25..] {
+                for &corner in &verts[cap::CROWN.end..] {
                     let foot = Vec3::from_array(corner);
                     assert!(
                         deck_at(deck, foot),
                         "{kind:?}/{seed}: unsupported {glyph} at {foot:?}"
                     );
                 }
-                assert!(verts[24][1] < verts[16..24].iter().map(|v| v[1]).sum::<f32>() / 8.);
+                let rim_y = verts[12..20].iter().map(|v| v[1]).sum::<f32>() / 8.;
+                let ridge_y = (verts[20][1] + verts[21][1]) * 0.5;
+                if glyph == b' ' {
+                    assert!(ridge_y >= rim_y - 2e-7);
+                } else {
+                    assert!(ridge_y < rim_y);
+                }
             }
             assert_eq!(alphas.len(), 26);
-            assert_eq!(cap.positions.len() % 33, 0);
+            assert_eq!(cap.positions.len() % cap::VERTICES, 0);
         }
     }
     assert_eq!(banks, std::collections::BTreeSet::from([15, 18, 19, 22]));
     assert!(split > 0 && split < 48 && stocks.len() == 2);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod optical;
+mod profiles;

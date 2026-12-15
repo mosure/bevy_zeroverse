@@ -1,10 +1,15 @@
 //! Handset construction, independent of screen content and finish identity.
 //! Dimensions describe the admitted object; details are fitted before meshing.
+mod legacy;
 mod optics;
+mod rear;
 use super::*;
 use crate::scene::procedural_indoor::geometry::Geometry;
 use crate::scene::procedural_indoor::materials::handset;
 pub use optics::{FrontCamera, FrontMount, RearFlash};
+pub use rear::RearCamera;
+
+pub(crate) const REAR_MODULE_VERSION: u32 = 356;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PhoneProgram {
@@ -20,20 +25,9 @@ pub struct PhoneProgram {
     pub screen_span: Vec2,
     pub screen_z: f32,
     pub face_height: f32,
-    pub camera_layout: u8,
-    pub island_center: Vec2,
-    pub island_span: Vec2,
-    pub island_roundness: f32,
-    pub island_height: f32,
-    pub lens_count: usize,
-    pub lens_centers: [Vec2; 4],
-    /// Maximum rear collar radius, also used by the flash clearance check.
-    pub lens_radius: f32,
-    pub lens_radii: [f32; 4],
     pub front_camera: Option<FrontCamera>,
-    pub rear_flash: Option<RearFlash>,
-    pub optical_fraction: f32,
-    pub glazed_island: bool,
+    #[serde(flatten)]
+    pub rear: Option<RearCamera>,
     pub button_z: f32,
     pub button_length: f32,
     pub buttons: usize,
@@ -41,6 +35,13 @@ pub struct PhoneProgram {
 }
 
 pub fn parameters(o: &IndoorObject) -> PhoneProgram {
+    parameters_at(
+        o,
+        crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+    )
+}
+
+pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> PhoneProgram {
     let prior = super::parameters(o);
     let s = o.size;
     let mut r = stream(o.seed, 0x50484f4e45534850);
@@ -54,75 +55,15 @@ pub fn parameters(o: &IndoorObject) -> PhoneProgram {
             .case_fraction
             .min(if prior.phone_face_up { 0.93 } else { 0.87 })
             - if case == 2 { 0.04 } else { 0. });
-    let camera_layout = r.random_range(0..4);
-    let (mut island_span, center, island_roundness) = match camera_layout {
-        0 => (
-            span * Vec2::new(r.random_range(0.32..0.44), r.random_range(0.18..0.25)),
-            Vec2::new(-span.x * 0.18, -span.y * 0.25),
-            r.random_range(3.0..8.0),
-        ),
-        1 => (
-            span * Vec2::new(r.random_range(0.73..0.89), r.random_range(0.12..0.18)),
-            Vec2::new(0., -span.y * r.random_range(0.26..0.34)),
-            r.random_range(4.0..12.0),
-        ),
-        2 => {
-            let d = span.x * r.random_range(0.52..0.72);
-            (Vec2::splat(d), Vec2::new(0., -span.y * 0.25), 2.)
-        }
-        _ => (
-            span * Vec2::new(r.random_range(0.19..0.28), r.random_range(0.24..0.34)),
-            Vec2::new(-span.x * 0.25, -span.y * 0.22),
-            r.random_range(2.0..4.0),
-        ),
-    };
-    // Fit the full camera enclosure onto the rounded rear cover. Resolve this
-    // before packing lenses: no later mesh rescale can invalidate their layout.
-    let max_z = center.y.abs() + island_span.y * 0.5;
-    let allowed_x = span.x
-        * 0.47
-        * (1. - (max_z / (span.y * 0.47)).powf(prior.phone_roundness))
-            .max(0.01)
-            .powf(1. / prior.phone_roundness)
-        * 0.97;
-    let fit = ((allowed_x - center.x.abs()) * 2. / island_span.x).clamp(0.1, 1.);
-    island_span.x *= fit;
-    if camera_layout == 2 {
-        island_span.y *= fit;
-    }
-    let lens_count: usize = r.random_range(1..=4);
-    let columns = if camera_layout == 1 {
-        lens_count
-    } else if camera_layout == 3 {
-        1
+    // Consume the original chassis stream so camera construction cannot move
+    // the side buttons or change the visible screen of an archived handset.
+    let prior_cluster = legacy::Layout::draw(span, &mut r);
+    let rim_width = if case == 0 {
+        0.
     } else {
-        lens_count.min(2)
+        span.min_element() * r.random_range(0.008..0.017)
     };
-    let rows = lens_count.div_ceil(columns);
-    let cell = island_span / Vec2::new(columns as f32, rows as f32);
-    let lens_radius = cell.min_element() * r.random_range(0.23..0.32);
-    let lens_centers = std::array::from_fn(|i| {
-        if i >= lens_count {
-            return center;
-        }
-        // Keep the last odd lens centered, rather than a redundant empty cell.
-        let row = i / columns;
-        let row_count = (lens_count - row * columns).min(columns);
-        center
-            + Vec2::new(
-                (i % columns) as f32 - (row_count - 1) as f32 * 0.5,
-                row as f32 - (rows - 1) as f32 * 0.5,
-            ) * cell
-                * 0.80
-    });
-    // Cell size is a packing limit. A single camera in a broad decorative
-    // island need not have an equally broad optical barrel.
-    let (lens_radius, lens_radii) = if prior.phone_face_up {
-        (lens_radius, [0.; 4])
-    } else {
-        optics::rear_radii(o.seed, lens_count, lens_radius)
-    };
-    let mut optics = stream(o.seed, u64::from_le_bytes(*b"RearLens"));
+    let archived_height = s.y * r.random_range(0.022..0.052);
     let mut p = PhoneProgram {
         span,
         body_height,
@@ -139,11 +80,7 @@ pub fn parameters(o: &IndoorObject) -> PhoneProgram {
         } else {
             [Surface::Metal, Surface::Plastic][f.random_range(0..2)]
         },
-        rim_width: if case == 0 {
-            0.
-        } else {
-            span.min_element() * r.random_range(0.008..0.017)
-        },
+        rim_width,
         screen_span: span
             * Vec2::new(
                 (1. - prior.bezel_fraction).min(0.92),
@@ -151,19 +88,8 @@ pub fn parameters(o: &IndoorObject) -> PhoneProgram {
             ),
         screen_z: span.y * (prior.phone_top_border - prior.phone_bottom_border) * 0.5,
         face_height: s.y * if case == 2 { 0.05 } else { 0.025 },
-        camera_layout,
-        island_center: center,
-        island_span,
-        island_roundness,
-        island_height: s.y * r.random_range(0.022..0.052),
-        lens_count,
-        lens_centers,
-        lens_radius,
-        lens_radii,
         front_camera: None,
-        rear_flash: None,
-        optical_fraction: optics.random_range(0.61..0.85),
-        glazed_island: !prior.phone_face_up && optics.random_bool(0.51),
+        rear: None,
         button_z: span.y * r.random_range(-0.24..0.06),
         button_length: span.y * r.random_range(0.045..0.095),
         buttons: r.random_range(1..=3),
@@ -172,13 +98,19 @@ pub fn parameters(o: &IndoorObject) -> PhoneProgram {
     if p.face_up {
         p.front_camera = Some(FrontCamera::sample(o.seed, &p));
     } else {
-        p.rear_flash = optics::rear_flash(o.seed, &p);
+        let mut camera = if version >= REAR_MODULE_VERSION {
+            RearCamera::sample(o, &p)
+        } else {
+            prior_cluster.fit(o.seed, &p, archived_height)
+        };
+        camera.rear_flash = optics::rear_flash(o.seed, &p, &camera);
+        p.rear = Some(camera);
     }
     p
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
-    let p = parameters(o);
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    let p = parameters_at(o, version);
     let l = o.kind.class_name();
     let h = p.body_height;
     let half = p.span * 0.5;
@@ -242,8 +174,8 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
             Transform::IDENTITY,
         );
     }
-    if !p.face_up {
-        optics::rear(a, &p, l);
+    if let Some(camera) = &p.rear {
+        optics::rear(a, &p, camera, l);
     }
     for (side, count) in [(p.button_side, p.buttons), (-p.button_side, 1)] {
         for i in 0..count {

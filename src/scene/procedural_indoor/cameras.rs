@@ -1,6 +1,7 @@
 //! The manifest, runtime, camera heatmaps and collision validation share one path.
 mod baseline;
 pub mod ceiling;
+pub(super) mod clearance;
 pub mod coherence;
 pub(crate) mod coverage;
 pub mod diagnostics;
@@ -15,7 +16,15 @@ mod program;
 pub mod rig;
 mod roll;
 pub use roll::{horizon_roll_radians, RollDistribution};
+/// Maximum number of logical cameras supported by one procedural indoor room.
+pub const MAX_INDOOR_CAMERAS: usize = 256;
+
+/// First generator where furnishing a side room cannot relocate a peer camera.
+const POLICY_FRAMING_VERSION: u32 = 434;
+
 mod sampling;
+#[cfg(test)]
+mod stage41_tests;
 pub mod viewpoint;
 use super::layout::{IndoorCamera, IndoorManifest};
 use crate::camera::{
@@ -26,6 +35,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CameraSettings {
+    /// Optional native sensor formats sampled before camera placement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formats: Option<bevy_zeroverse_capture::formats::CameraFormatPolicy>,
     /// Optional per-view mounting mixture. None retains room-only sampling.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ceiling_mount: Option<ceiling::CeilingCameraSettings>,
@@ -46,6 +58,9 @@ pub struct CameraSettings {
     pub overlap_mixture: Option<mixture::OverlapMixture>,
     /// Keep every capture in the recorded primary reconstruction room, including its full path.
     pub primary_room: bool,
+    /// Spatial bounds for position normalization and O-voxels, independent of the camera path.
+    #[serde(skip_serializing_if = "super::program::region::ReconstructionScope::is_primary")]
+    pub reconstruction_scope: super::program::region::ReconstructionScope,
     /// Probability that each camera moves through time. Zero fixes every pose;
     /// intrinsics are fixed for every camera regardless of this setting.
     pub motion_fraction: f32,
@@ -63,6 +78,7 @@ fn principal_point_centered(v: &Vec2) -> bool {
 impl Default for CameraSettings {
     fn default() -> Self {
         Self {
+            formats: None,
             ceiling_mount: None,
             lenses: None,
             intrinsics: default(),
@@ -71,6 +87,7 @@ impl Default for CameraSettings {
             handheld: None,
             overlap_mixture: None,
             primary_room: true,
+            reconstruction_scope: default(),
             motion_fraction: 1.0,
             roll: RollDistribution::default(),
             path_length_min: 0.03,
@@ -88,6 +105,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
     #[derive(Deserialize)]
     #[serde(default, deny_unknown_fields)]
     struct Archived {
+        formats: Option<bevy_zeroverse_capture::formats::CameraFormatPolicy>,
         ceiling_mount: Option<ceiling::CeilingCameraSettings>,
         lenses: Option<crate::camera::lens::LensSampling>,
         intrinsics: intrinsics::IntrinsicsSettings,
@@ -96,6 +114,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
         handheld: Option<handheld::HandheldSettings>,
         overlap_mixture: Option<mixture::OverlapMixture>,
         primary_room: bool,
+        reconstruction_scope: super::program::region::ReconstructionScope,
         motion_fraction: f32,
         roll: RollDistribution,
         path_length_min: f32,
@@ -109,6 +128,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
         fn default() -> Self {
             let independent = CameraSettings::independent();
             Self {
+                formats: None,
                 ceiling_mount: None,
                 lenses: None,
                 intrinsics: intrinsics::IntrinsicsSettings::legacy(),
@@ -117,6 +137,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
                 handheld: None,
                 overlap_mixture: None,
                 primary_room: independent.primary_room,
+                reconstruction_scope: independent.reconstruction_scope,
                 motion_fraction: independent.motion_fraction,
                 roll: RollDistribution::level(),
                 path_length_min: independent.path_length_min,
@@ -128,6 +149,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
     }
     let archived = Archived::deserialize(deserializer)?;
     Ok(CameraSettings {
+        formats: archived.formats,
         ceiling_mount: archived.ceiling_mount,
         lenses: archived.lenses,
         intrinsics: archived.intrinsics,
@@ -136,6 +158,7 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
         handheld: archived.handheld,
         overlap_mixture: archived.overlap_mixture,
         primary_room: archived.primary_room,
+        reconstruction_scope: archived.reconstruction_scope,
         motion_fraction: archived.motion_fraction,
         roll: archived.roll,
         path_length_min: archived.path_length_min,
@@ -146,6 +169,17 @@ pub(super) fn deserialize_archived_settings<'de, D: serde::Deserializer<'de>>(
 }
 
 impl CameraSettings {
+    pub(super) fn slot_extent(
+        &self,
+        index: usize,
+    ) -> Option<bevy_zeroverse_capture::formats::CameraExtent> {
+        match &self.formats {
+            Some(bevy_zeroverse_capture::formats::CameraFormatPolicy::PerCamera { extents }) => {
+                extents.get(index).copied()
+            }
+            _ => None,
+        }
+    }
     pub(super) fn archived_independent() -> Self {
         Self {
             intrinsics: intrinsics::IntrinsicsSettings::legacy(),
@@ -167,6 +201,9 @@ impl CameraSettings {
         Ok(settings)
     }
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(formats) = &self.formats {
+            formats.validate()?;
+        }
         if let Some(mount) = &self.ceiling_mount {
             mount.validate()?;
         }
@@ -237,6 +274,32 @@ pub struct CameraMotion {
     pub route: Vec<Vec3>,
 }
 impl IndoorCamera {
+    /// Move the camera path while retaining the proposed world-space look targets.
+    fn offset_path(&mut self, delta: Vec3) {
+        self.start += delta;
+        self.end += delta;
+        if let Some(motion) = &mut self.motion {
+            for p in motion.control.iter_mut().chain(&mut motion.route) {
+                *p += delta;
+            }
+        }
+    }
+
+    fn aim_at(&mut self, point: Vec3) {
+        let delta = point - self.target;
+        self.target = point;
+        if let Some(motion) = &mut self.motion {
+            motion.target_end += delta;
+        }
+    }
+
+    pub fn aspect(&self, fallback: f32) -> f32 {
+        self.output_extent.map_or(fallback, |e| e.aspect())
+    }
+    pub(crate) fn sensor_size(&self, fallback: f32) -> [u32; 2] {
+        self.output_extent
+            .map_or_else(|| [(1000. * fallback).round() as u32, 1000], |e| e.size())
+    }
     pub fn runtime_trajectory(&self) -> TrajectorySampler {
         if let Some(mount) = &self.ceiling_mount {
             if let Some(m) = &self.motion {
@@ -359,10 +422,19 @@ impl IndoorManifest {
         aspect_ratio: f32,
     ) -> Result<(), crate::sample::failure::CaptureError> {
         settings.validate()?;
-        if count > 256 || !aspect_ratio.is_finite() || aspect_ratio <= 0.0 {
+        if count > MAX_INDOOR_CAMERAS || !aspect_ratio.is_finite() || aspect_ratio <= 0.0 {
             return Err(
                 "camera sampling requires at most 256 cameras and a positive finite aspect ratio"
                     .into(),
+            );
+        }
+        let mut settings = settings;
+        let formats = settings.formats.take();
+        if let Some(policy) = &formats {
+            settings.formats = Some(
+                bevy_zeroverse_capture::formats::CameraFormatPolicy::PerCamera {
+                    extents: policy.resolve(self.seed, count)?,
+                },
             );
         }
         let old_settings = std::mem::replace(&mut self.camera_settings, settings);
@@ -380,146 +452,45 @@ impl IndoorManifest {
                 error,
             ));
         }
+        self.camera_settings.formats = formats;
         Ok(())
     }
 
     pub fn in_primary_room(&self, p: Vec3, clearance: f32) -> bool {
         self.primary_region().contains_projection(p.xz(), clearance)
     }
-    pub fn camera_curve_clear(&self, camera: &IndoorCamera) -> bool {
-        if camera.ceiling_mount.is_some() {
-            return ceiling::mount_clear(self, camera);
+    pub(crate) fn validate_fitted_camera_clearance(&self) -> Result<(), String> {
+        let moving: Vec<_> = self.motion_reservations().collect();
+        if moving.is_empty() {
+            return Ok(());
         }
-        use super::layout::{segment_hits_box, CAMERA_CLEARANCE};
-        // Fisheye clips radially at 10 cm. Its independent pinhole FOV draw is
-        // not its projection, and must not inflate the swept lens volume.
-        let clearance = CAMERA_CLEARANCE.max(if camera.fisheye.is_some() {
-            0.101
-        } else {
-            intrinsics::near_clearance(
-                camera.fov_degrees,
-                self.camera_aspect_ratio,
-                camera
-                    .principal_point_offset
-                    .unwrap_or(self.camera_settings.principal_point_jitter),
-            )
-        });
-        if !clearance.is_finite() {
-            return false;
-        }
-        let mut runtime = camera.runtime_trajectory();
-        let (control, error) = if let TrajectorySampler::CubicBezier { positions, .. } = &runtime {
-            // The linear interpolation error on a subinterval is <= max|P''| h²/8.
-            // Inflate each swept chord by that bound, not just sampled positions.
-            let second = 6.0
-                * (positions[0] - 2.0 * positions[1] + positions[2])
-                    .length()
-                    .max((positions[1] - 2.0 * positions[2] + positions[3]).length());
-            (positions.to_vec(), second / (8.0 * 64.0 * 64.0))
-        } else if let TrajectorySampler::WaypointPath { positions, .. } = &runtime {
-            if positions.len() < 2 {
-                return false;
-            }
-            (positions.clone(), 0.0)
-        } else {
-            (vec![camera.start, camera.end], 0.0)
-        };
-        let ceiling = self.room_size.y
-            - self
-                .program
-                .as_ref()
-                .map_or([0.10, 0.42, 0.06][self.lighting_design as usize % 3], |p| {
-                    p.light_drop
-                })
-            - 0.04
-            - clearance;
-        // A Bezier stays inside the convex hull of its control points.
-        if control.iter().any(|p| {
-            !p.is_finite()
-                || p.x.abs() > self.room_size.x * 0.5 - 0.50_f32.max(clearance)
-                || p.z.abs() > self.room_size.z * 0.5 - 0.50_f32.max(clearance)
-                || p.y < 0.70_f32.max(clearance)
-                || p.y > ceiling
-                || (self.camera_settings.primary_room && !self.in_primary_room(*p, clearance))
-        }) {
-            return false;
-        }
-        let obstacles: Vec<_> = self
-            .camera_obstacles()
-            .into_iter()
-            .chain(
-                self.objects
-                    .iter()
-                    .flat_map(super::layout::IndoorObject::obstacle_bounds),
-            )
-            .chain(self.humans.iter().map(super::humans::IndoorHuman::bounds))
-            .collect();
-        let pad = Vec3::splat(clearance + error);
-        // Check every routed segment at the actual lens clearance; a temporal
-        // sample grid can straddle a short corner and miss the original route.
-        if matches!(runtime, TrajectorySampler::WaypointPath { .. })
-            && control.windows(2).any(|p| {
-                self.envelope
-                    .as_ref()
-                    .is_some_and(|e| !e.segment_clear(self.room_size, p[0], p[1], clearance))
-                    || obstacles
-                        .iter()
-                        .any(|(lo, hi)| segment_hits_box(p[0], p[1], *lo - pad, *hi + pad))
-            })
+        if let Some(index) = self
+            .cameras
+            .iter()
+            .position(|camera| !clearance::clears_fitted_motion(self, camera, &moving))
         {
-            return false;
+            return Err(format!(
+                "seed {}: camera {index} cannot clear the fitted room and its moving occupants",
+                self.seed
+            ));
         }
-        // The upright prior belongs to automatic look-at paths. A handheld
-        // request may intentionally bank farther while clearing the same swept lens volume.
-        let limit_automatic_bank = camera
-            .motion
-            .as_ref()
-            .is_none_or(|m| m.orientations.is_none());
-        // Interpolation can add a little bank between independently aimed knots.
-        let max_slope = self
-            .camera_settings
-            .roll
-            .support_degrees()
-            .max(8.05)
-            .to_radians()
-            .tan();
-        let mut previous = runtime.sample(0.0).translation;
-        for i in 0..=64 {
-            let pose = runtime.sample(i as f32 / 64.0);
-            if pose.translation.y
-                < self.floor_height(pose.translation.xz()) + 0.70_f32.max(clearance)
-                || !pose.rotation.is_finite()
-                || self.envelope.as_ref().is_some_and(|e| {
-                    !e.segment_clear(
-                        self.room_size,
-                        previous,
-                        pose.translation,
-                        clearance + error,
-                    )
-                })
-                || pose.translation.y
-                    > self.ceiling_height(pose.translation.xz()) - (self.room_size.y - ceiling)
-                || (limit_automatic_bank && {
-                    let gravity_up = pose.rotation.inverse() * Vec3::Y;
-                    gravity_up.x.abs() > max_slope * gravity_up.y + 1e-5
-                })
-                || pose.translation.distance(camera.target) < 1.5
-                || obstacles.iter().any(|(lo, hi)| {
-                    segment_hits_box(previous, pose.translation, *lo - pad, *hi + pad)
-                        || segment_hits_box(
-                            pose.translation,
-                            pose.translation + pose.rotation * Vec3::NEG_Z,
-                            *lo - Vec3::splat(0.01),
-                            *hi + Vec3::splat(0.01),
-                        )
-                })
-            {
-                return false;
-            }
-            previous = pose.translation;
-        }
-        true
+        Ok(())
     }
+
+    pub fn camera_curve_clear(&self, camera: &IndoorCamera) -> bool {
+        clearance::Clearance::default().curve_clear(self, camera)
+    }
+}
+
+/// Camera-free regression room from the 0.75.0 generator. Its furnishing and
+/// the fixed eight-camera policy form the previously admitted training fixture.
+#[cfg(test)]
+fn training_studio_fixture() -> IndoorManifest {
+    let archive = include_bytes!("../../../tests/fixtures/studio_65573956_g293.json.zst");
+    let reader = ruzstd::decoding::StreamingDecoder::new(&archive[..]).unwrap();
+    let scene: IndoorManifest = serde_json::from_reader(reader).unwrap();
+    assert_eq!((scene.seed, scene.generator_version), (65_573_956, 293));
+    scene
 }
 
 #[cfg(test)]
@@ -574,7 +545,8 @@ mod tests {
         let b = Vec3::new(3.0, 1.5, 0.0);
         assert!(scene.camera_path_clear(a, a) && scene.camera_path_clear(b, b));
         assert!(!scene.camera_path_clear(a, b));
-        let route = super::navigation::route(&scene, a, b).expect("route around central obstacle");
+        let route = super::navigation::route(&scene, &Default::default(), a, b)
+            .expect("route around central obstacle");
         assert!(route.len() > 2);
         assert!(route
             .windows(2)
@@ -622,5 +594,84 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod native_format_tests {
+    use super::*;
+    use bevy_zeroverse_capture::formats::{CameraExtent, CameraFormatPolicy};
+    #[test]
+    fn mounted_and_room_cameras_share_the_seeded_format_policy() {
+        use crate::scene::procedural_indoor::{layout::IndoorLayout, validation::validate_layout};
+        let settings=CameraSettings::parse(r#"{"ceiling_mount":{"probability":0.5},"formats":{"mode":"weighted","choices":[{"width":129,"height":97,"weight":1},{"width":97,"height":129,"weight":1},{"width":128,"height":128,"weight":1}]}}"#).unwrap();
+        let mut roles = [0u32; 2];
+        let mut sizes = std::collections::HashSet::new();
+        for seed in 0..4 {
+            let mut scene = IndoorManifest::generate(seed, IndoorLayout::Mixed, 0.65, 0).unwrap();
+            scene.resample_cameras(4, settings.clone(), 1.).unwrap();
+            validate_layout(&scene).unwrap();
+            let bank = settings.formats.as_ref().unwrap().resolve(seed, 4).unwrap();
+            for (slot, (camera, extent)) in scene.cameras.iter().zip(bank).enumerate() {
+                let mounted = settings.ceiling_mounted(seed, slot);
+                assert_eq!(camera.is_ceiling_mounted(), mounted);
+                assert_eq!(camera.output_extent, Some(extent));
+                roles[usize::from(mounted)] += 1;
+                sizes.insert(extent);
+            }
+        }
+        assert!(roles.iter().all(|&n| n > 0));
+        assert_eq!(sizes.len(), 3);
+    }
+
+    #[test]
+    fn seeded_camera_formats_are_bound_before_admission_and_replay() {
+        let fixture = training_studio_fixture();
+        let bank = vec![
+            CameraExtent {
+                width: 512,
+                height: 384,
+            },
+            CameraExtent {
+                width: 384,
+                height: 512,
+            },
+            CameraExtent {
+                width: 256,
+                height: 256,
+            },
+        ];
+        let mut settings = CameraSettings::independent();
+        settings.ceiling_mount = None;
+        settings.formats = Some(CameraFormatPolicy::PerCamera {
+            extents: bank.clone(),
+        });
+        let mut first = fixture.clone();
+        first.resample_cameras(3, settings.clone(), 1.).unwrap();
+        let mut replay = fixture.clone();
+        replay.resample_cameras(3, settings, 1.).unwrap();
+        assert_eq!(
+            serde_json::to_value(&first.cameras).unwrap(),
+            serde_json::to_value(&replay.cameras).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&first.camera_diagnostics).unwrap(),
+            serde_json::to_value(&replay.camera_diagnostics).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&first.objects).unwrap(),
+            serde_json::to_value(&fixture.objects).unwrap()
+        );
+        for (c, e) in first.cameras.iter().zip(&bank) {
+            assert_eq!(c.output_extent, Some(*e));
+            assert_eq!(c.aspect(1.), e.aspect());
+            assert!(first.camera_curve_clear(c));
+        }
+        let omitted = CameraSettings::parse("{}").unwrap();
+        assert!(omitted.formats.is_none());
+        assert!(serde_json::to_value(omitted)
+            .unwrap()
+            .get("formats")
+            .is_none());
     }
 }

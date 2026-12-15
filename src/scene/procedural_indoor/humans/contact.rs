@@ -107,6 +107,50 @@ impl WorktopContact {
         }
         Ok(())
     }
+    pub(super) fn new(h: &IndoorHuman, table: &IndoorObject) -> Self {
+        let inverse = h.transform().compute_affine().inverse();
+        let tf = inverse * table.transform().compute_affine();
+        Self {
+            table: table.id,
+            height: table.position.y + table.size.y - h.position.y,
+            outline: tables::outline(table)
+                .iter()
+                .map(|p| tf.transform_point3(Vec3::new(p.x, 0., p.y)).xz())
+                .collect(),
+            palms: [false; 2],
+        }
+    }
+
+    /// Both ends of the palm must be supported by the same convex top.
+    /// Use exactly the arm solve that fitted skin and cloth will replay.
+    pub(super) fn try_palm(
+        &mut self,
+        h: &mut IndoorHuman,
+        arm: usize,
+        wrist: Vec3,
+        reach: f32,
+    ) -> bool {
+        let s = h.stature / 1.75;
+        let base = 5 + arm * 4;
+        if h.joints[base].distance(wrist) >= reach {
+            return false;
+        }
+        let lengths = h.arm_lengths();
+        let original = [h.joints[base + 1], h.joints[base + 2], h.joints[base + 3]];
+        self.arm(&mut h.joints, arm, wrist, s, lengths);
+        let hand = h.joints[base + 3];
+        let actual = h.joints[base + 2];
+        if actual.distance(wrist) < 0.001
+            && self.contains(actual, 0.045 * s)
+            && self.contains(hand + (hand - actual), 0.045 * s)
+        {
+            self.palms[arm] = true;
+            return true;
+        }
+        h.joints[base + 1..base + 4].copy_from_slice(&original);
+        false
+    }
+
     pub fn contains(&self, p: Vec3, margin: f32) -> bool {
         polygon::contains(&self.outline, p.xz(), margin)
     }
@@ -159,20 +203,10 @@ impl WorktopContact {
 }
 
 pub(super) fn plan(h: &mut IndoorHuman, table: &IndoorObject, proposal: u64) {
-    let inverse = h.transform().compute_affine().inverse();
-    let tf = inverse * table.transform().compute_affine();
     let mut rng = stream(h.seed, 1807 + proposal);
     let active = rng.random_range(0..2);
     let both = rng.random_bool(0.65);
-    let mut contact = WorktopContact {
-        table: table.id,
-        height: table.position.y + table.size.y - h.position.y,
-        outline: tables::outline(table)
-            .iter()
-            .map(|p| tf.transform_point3(Vec3::new(p.x, 0., p.y)).xz())
-            .collect(),
-        palms: [false; 2],
-    };
+    let mut contact = WorktopContact::new(h, table);
     let s = h.stature / 1.75;
     for arm in 0..2 {
         if arm != active && !both {
@@ -183,22 +217,7 @@ pub(super) fn plan(h: &mut IndoorHuman, table: &IndoorObject, proposal: u64) {
             contact.height + 0.045 * s,
             -rng.random_range(0.27..0.43) * s,
         );
-        let mut joints = h.joints.clone();
-        contact.arm(&mut joints, arm, wrist, s, h.arm_lengths());
-        let base = 5 + 4 * arm;
-        // The whole palm must be supported. Avoid promising contact with an
-        // edge that an anatomically fixed-length arm cannot reach.
-        if joints[base + 2].distance(wrist) < 0.001
-            && joints[base].distance(wrist) < 0.51 * s
-            && contact.contains(joints[base + 2], 0.045 * s)
-            && contact.contains(
-                joints[base + 3] + (joints[base + 3] - joints[base + 2]),
-                0.045 * s,
-            )
-        {
-            contact.palms[arm] = true;
-            h.joints = joints;
-        }
+        contact.try_palm(h, arm, wrist, 0.51 * s);
     }
     if contact.palms.iter().any(|&p| p) {
         h.worktop_contact = Some(contact);

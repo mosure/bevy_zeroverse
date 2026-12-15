@@ -125,6 +125,7 @@ fn cached_human_fields_replay_every_atlas_mip_and_pbr_template() {
             seed,
             cloth_template(seed),
             true,
+            SkinDetail::Legacy,
             &mut after_images,
             &mut after_materials,
         );
@@ -159,7 +160,14 @@ fn cached_human_fields_replay_every_atlas_mip_and_pbr_template() {
 #[test]
 fn coiled_only_selection_allocates_just_the_skin_atlas_from_the_general_maps() {
     let (mut images, mut materials) = (Assets::default(), Assets::default());
-    let [cloth, skin, unused] = maps(7, cloth_template(7), false, &mut images, &mut materials);
+    let [cloth, skin, unused] = maps(
+        7,
+        cloth_template(7),
+        false,
+        SkinDetail::Portrait,
+        &mut images,
+        &mut materials,
+    );
     assert_eq!(unused, cloth);
     assert_ne!(skin, cloth);
     assert_eq!(images.len(), 3);
@@ -176,6 +184,7 @@ fn cached_human_fields_cpu_benchmark() {
         0,
         cloth_template(0),
         true,
+        SkinDetail::Legacy,
         &mut images,
         &mut materials,
     ));
@@ -207,6 +216,7 @@ fn cached_human_fields_cpu_benchmark() {
                 black_box(seed),
                 cloth_template(seed),
                 true,
+                SkinDetail::Legacy,
                 &mut images,
                 &mut materials,
             ));
@@ -241,4 +251,68 @@ fn cached_human_fields_cpu_benchmark() {
             "scope": "CPU skin/hair templates and all mips only; counterbalanced recurring-room work; no GPU or end-to-end capture claim"
         })
     );
+}
+
+#[test]
+fn portrait_relief_is_fine_periodic_and_keeps_the_same_hair_maps() {
+    let texture = |seed, detail| {
+        let (mut images, mut materials) = (Assets::default(), Assets::default());
+        let [_, skin, hair] = maps(
+            seed,
+            cloth_template(seed),
+            true,
+            detail,
+            &mut images,
+            &mut materials,
+        );
+        assert_eq!(images.len(), 6);
+        let maps = |handle| {
+            let m = materials.get(&handle).unwrap();
+            [
+                &m.base_color_texture,
+                &m.normal_map_texture,
+                &m.metallic_roughness_texture,
+            ]
+            .map(|h| {
+                images
+                    .get(h.as_ref().unwrap())
+                    .unwrap()
+                    .data
+                    .clone()
+                    .unwrap()
+            })
+        };
+        (maps(skin), maps(hair))
+    };
+    for seed in [11, 555, u64::MAX] {
+        let (old, fibres) = texture(seed, SkinDetail::Legacy);
+        let (new, current) = texture(seed, SkinDetail::Portrait);
+        assert_eq!(current, fibres);
+        assert_eq!(new, texture(seed, SkinDetail::Portrait).0);
+        // Recover the central differences at every texel, including both
+        // edges of the wrap. Assess the base mip before normal filtering.
+        let height =
+            |x: i32, y: i32| hash((x & 255) as u32, (y & 255) as u32, seed.wrapping_add(919));
+        let mut energy = [0.; 2];
+        for y in 0..256 {
+            for x in 0..256 {
+                let at = ((y * 256 + x) * 4) as usize;
+                let p = Vec3::new(
+                    (height(x + 1, y) - height(x - 1, y)) * 0.033,
+                    (height(x, y + 1) - height(x, y - 1)) * 0.033,
+                    1.,
+                )
+                .normalize();
+                for axis in 0..2 {
+                    assert_eq!(new[1][at + axis], (128. + 127. * p[axis]) as u8);
+                    for (value, maps) in energy.iter_mut().zip([&old, &new]) {
+                        *value += (maps[1][at + axis] as f32 - 127.5).powi(2);
+                    }
+                }
+            }
+        }
+        let slopes = energy.map(|sum| (sum / 65536.).sqrt() / 127.);
+        eprintln!("skin slopes, base mip: {slopes:?}");
+        assert!((0.015..0.028).contains(&slopes[1]) && slopes[1] < slopes[0] * 0.75);
+    }
 }

@@ -1,11 +1,12 @@
 //! Bevy retains point/spot shadow views independently of capture cameras.
 //! Their Core3d schedules still dispatch preprocessing during preparation and
-//! readback-only updates. Temporarily unhook those roots when there is no camera
-//! to shade; restore them immediately after the driver, without touching their
-//! textures, visibility, preparation, or the next capture's shadows.
+//! readback-only updates and the kiosk's 2D handoff. Temporarily unhook those
+//! roots when there is no 3D camera to shade. Restore them after the driver,
+//! without touching textures, visibility, or the next capture's shadows.
 use bevy::{
-    core_pipeline::schedule::{camera_driver, RootNonCameraView},
+    core_pipeline::schedule::{camera_driver, Core2d, RootNonCameraView},
     diagnostic::{Diagnostic, DiagnosticMeasurement, DiagnosticPath, DiagnosticsStore},
+    ecs::schedule::{InternedScheduleLabel, ScheduleLabel},
     pbr::LightEntity,
     prelude::*,
     render::{
@@ -20,7 +21,10 @@ use std::sync::{
 };
 
 #[derive(Resource, Default)]
-struct Enabled(bool);
+struct Policy {
+    enabled: bool,
+    compositor: Option<InternedScheduleLabel>,
+}
 
 #[derive(Resource, Default)]
 struct Suspended(Vec<(Entity, RootNonCameraView)>, Option<SortedCameras>);
@@ -32,8 +36,52 @@ struct Counts(Arc<Work>);
 struct Work {
     camera_frames: AtomicU64,
     camera_views: AtomicU64,
+    lens: AtomicU64,
+    rgb: AtomicU64,
     skipped: AtomicU64,
     unready: AtomicU64,
+}
+
+/// Cumulative work encoded for a native capture app. These are CPU-side
+/// scheduling counts. They add no device waits or timestamp queries.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct CaptureRenderWork {
+    pub camera_frames: u64,
+    /// Includes all physical faces of each drawn fisheye.
+    pub physical_views: u64,
+    pub lens_resolves: u64,
+    /// Final RGB box, sensor or focus resolves. Direct copies have no resolve.
+    pub rgb_resolves: u64,
+}
+
+impl CaptureRenderWork {
+    pub fn snapshot(world: &World) -> Self {
+        let Some(Counts(c)) = world.get_resource::<Counts>() else {
+            return Self::default();
+        };
+        Self {
+            camera_frames: c.camera_frames.load(Ordering::Relaxed),
+            physical_views: c.camera_views.load(Ordering::Relaxed),
+            lens_resolves: c.lens.load(Ordering::Relaxed),
+            rgb_resolves: c.rgb.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn since(self, earlier: Self) -> Self {
+        Self {
+            camera_frames: self.camera_frames.saturating_sub(earlier.camera_frames),
+            physical_views: self.physical_views.saturating_sub(earlier.physical_views),
+            lens_resolves: self.lens_resolves.saturating_sub(earlier.lens_resolves),
+            rgb_resolves: self.rgb_resolves.saturating_sub(earlier.rgb_resolves),
+        }
+    }
+}
+
+pub(crate) fn record_resolve(world: &World, lens: bool) {
+    if let Some(Counts(c)) = world.get_resource::<Counts>() {
+        let counter = if lens { &c.lens } else { &c.rgb };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 pub(super) fn install(app: &mut App) {
@@ -41,19 +89,34 @@ pub(super) fn install(app: &mut App) {
     if !args.headless || args.editor || !args.image_copiers {
         return;
     }
+    install_graph(app, false);
+}
+
+#[cfg(feature = "viewer")]
+pub(crate) fn install_kiosk(app: &mut App) {
+    install_graph(app, true);
+}
+
+fn install_graph(app: &mut App, kiosk: bool) {
     let counts = Counts::default();
     app.insert_resource(counts.clone());
     app.init_resource::<DiagnosticsStore>();
     app.add_systems(Last, publish);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.insert_resource(counts);
-        render.init_resource::<Enabled>();
         render.init_resource::<Suspended>();
-        render.add_systems(ExtractSchedule, extract);
+        render.insert_resource(Policy {
+            enabled: kiosk,
+            compositor: kiosk.then(|| Core2d.intern()),
+        });
+        if !kiosk {
+            render.add_systems(ExtractSchedule, extract);
+        }
         render.add_systems(
             RenderGraph,
             suspend
                 .after(super::super::render_settling::CaptureRenderReadiness)
+                .after(crate::scene::capture_ready::render::begin)
                 .before(camera_driver)
                 .in_set(RenderGraphSystems::Render),
         );
@@ -66,8 +129,8 @@ pub(super) fn install(app: &mut App) {
     }
 }
 
-fn extract(args: Extract<Res<crate::app::BevyZeroverseConfig>>, mut enabled: ResMut<Enabled>) {
-    enabled.0 = args.headless && !args.editor && args.image_copiers;
+fn extract(args: Extract<Res<crate::app::BevyZeroverseConfig>>, mut policy: ResMut<Policy>) {
+    policy.enabled = args.headless && !args.editor && args.image_copiers;
 }
 
 fn suspend(world: &mut World) {
@@ -76,9 +139,11 @@ fn suspend(world: &mut World) {
 }
 
 fn suspend_views(world: &mut World, unready: bool) {
-    if !world.resource::<Enabled>().0 {
+    let policy = world.resource::<Policy>();
+    if !policy.enabled {
         return;
     }
+    let compositor = policy.compositor;
     let camera_count = world
         .query_filtered::<(), With<ExtractedCamera>>()
         .iter(world)
@@ -90,7 +155,17 @@ fn suspend_views(world: &mut World, unready: bool) {
         counts
             .camera_views
             .fetch_add(camera_count as u64, Ordering::Relaxed);
-        return;
+        // The first grid frame samples an already rendered rig. It still
+        // needs to present the 2D image, but rerunning every light schedule
+        // here would shade no pixels. Preserve custom and mixed 3D views.
+        if compositor.is_none_or(|grid| {
+            world
+                .query::<&ExtractedCamera>()
+                .iter(world)
+                .any(|camera| camera.schedule != grid)
+        }) {
+            return;
+        }
     }
     world.resource_scope(|world, mut suspended: Mut<Suspended>| {
         debug_assert!(suspended.0.is_empty());

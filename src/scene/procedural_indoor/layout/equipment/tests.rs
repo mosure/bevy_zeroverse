@@ -231,7 +231,9 @@ fn shared_desk_sockets_belong_to_one_operator_even_with_the_same_support() {
 fn equipment_systems_have_repeatable_nonzero_presence() {
     let mut powered_monitors = 0;
     let mut counts = std::collections::BTreeMap::new();
-    for seed in 0..96 {
+    // Sample enough rooms for the joint occurrence of a deployed screen,
+    // free support surface and unobstructed projection axis.
+    for seed in 0..192 {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
         for o in scene.objects.iter().filter(|o| !o.neighbor) {
@@ -385,6 +387,7 @@ fn projector_optics_reach_physical_wall_screens_without_camera_clearance() {
         walls: [0, 1, 3]
             .map(|edge| EnvelopeWall {
                 edge,
+                open_frontage: None,
                 facade: None,
                 lining: None,
             })

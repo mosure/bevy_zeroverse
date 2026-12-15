@@ -22,6 +22,7 @@ impl Extraction {
         let scene = main.spawn(SceneAabbNode).id();
         let mut render = World::new();
         render.init_resource::<ExpectedAssets>();
+        render.init_resource::<RenderAssets<GpuImage>>();
         let mut schedule = Schedule::new(ExtractSchedule);
         schedule.add_systems(extract);
         Self {
@@ -144,6 +145,46 @@ impl Extraction {
                 .resource_mut::<Assets<StandardMaterial>>()
                 .add(StandardMaterial::default()),
         )
+    }
+}
+
+#[test]
+fn probe_inputs_only_wait_for_current_render_world_images() {
+    let mut e = Extraction::new();
+    let (_, voxels, _) = e.add_assets();
+    let (_, diffuse, _) = e.add_assets();
+    let (_, specular, _) = e.add_assets();
+    e.main.spawn(IrradianceVolume {
+        voxels: voxels.clone(),
+        ..default()
+    });
+    e.main.spawn(EnvironmentMapLight {
+        diffuse_map: diffuse.clone(),
+        specular_map: specular.clone(),
+        ..default()
+    });
+    let pending = |e: &Extraction| e.render.resource::<ExpectedAssets>().probes_pending;
+    let all = [voxels.id(), diffuse.id(), specular.id()];
+    e.main.insert_resource(FutureAssets {
+        images: all.into_iter().collect(),
+        ..default()
+    });
+    e.check(true);
+    assert!(!pending(&e));
+    for id in all {
+        // One missing input is enough, including just one half of a map pair.
+        e.main.resource_mut::<FutureAssets>().images.remove(&id);
+        e.check(true);
+        assert!(pending(&e));
+        e.check(false);
+        assert!(pending(&e));
+        e.main
+            .resource_mut::<Assets<Image>>()
+            .get_mut(id)
+            .unwrap()
+            .asset_usage = RenderAssetUsages::MAIN_WORLD;
+        e.check(true);
+        assert!(!pending(&e));
     }
 }
 

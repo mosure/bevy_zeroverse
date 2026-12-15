@@ -11,7 +11,7 @@ fn seeded_iris_has_a_dark_pupil_rim_and_stroma_with_bounded_light_adaptation() {
         let pupil = optics.adapted_pupil(200.);
         assert_eq!(pupil, optics.pupil_fraction);
         assert!(optics.adapted_pupil(5.) > pupil && optics.adapted_pupil(1200.) < pupil);
-        let chart = PigmentChart::new(seed, face.iris, pupil);
+        let chart = PigmentChart::new(seed, face.iris, pupil, true);
         let pupil = chart.color(Vec2::ZERO);
         let rim = chart.color(Vec2::X * 0.986);
         let iris = chart.color(Vec2::X * 0.72);
@@ -30,7 +30,7 @@ fn seeded_iris_has_a_dark_pupil_rim_and_stroma_with_bounded_light_adaptation() {
 #[test]
 fn eye_map_is_opaque_reproducible_and_clamps_to_sclera_at_every_mip() {
     let face = FaceProgram::sample(73);
-    let chart = PigmentChart::new(73, face.iris, 0.50);
+    let chart = PigmentChart::new(73, face.iris, 0.50, true);
     let image = chart.image();
     let data = image.data.as_ref().unwrap();
     assert_eq!(*data, chart.image().data.unwrap());

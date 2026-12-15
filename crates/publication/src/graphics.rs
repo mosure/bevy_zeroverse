@@ -72,14 +72,23 @@ pub fn plan(row: &Value, manifest: Option<&Value>, views: &[&View]) -> String {
         29.0,
         18,
         &format!(
-            "Seed {} · {:.1} m² · plan and metric envelope section",
+            "Seed {} · {:.1} m² primary floor · plan and primary-room section",
             row["seed"],
             area(&e["footprint"])
         ),
     );
-    let scale = (420.0 / (w + 1.0)).min(375.0 / (d + 1.0));
-    let map = |p: [f64; 2]| [250.0 + p[0] * scale, 260.0 + p[1] * scale];
     let p2 = |p: &Value| [number(&p[0]), number(&p[1])];
+    let adjoining = row["adjoining_footprint"]
+        .as_array()
+        .filter(|p| p.len() >= 3);
+    let far_z = adjoining
+        .into_iter()
+        .flatten()
+        .map(|p| p2(p)[1])
+        .fold(d * 0.5, f64::max);
+    let center_z = (far_z - d * 0.5) * 0.5;
+    let scale = (420.0 / (w + 1.0)).min(375.0 / (far_z + d * 0.5 + 1.0));
+    let map = |p: [f64; 2]| [250.0 + p[0] * scale, 260.0 + (p[1] - center_z) * scale];
     let points = e["footprint"].as_array().unwrap();
     let poly = |svg: &mut String, pts: Vec<[f64; 2]>, fill: &str, stroke: &str| {
         let values = pts
@@ -89,6 +98,14 @@ pub fn plan(row: &Value, manifest: Option<&Value>, views: &[&View]) -> String {
             .join(" ");
         svg.push_str(&format!("<polygon points=\"{values}\" fill=\"{fill}\" stroke=\"{stroke}\" stroke-width=\"1.5\"/>"));
     };
+    if let Some(outline) = adjoining {
+        poly(
+            &mut svg,
+            outline.iter().map(|p| map(p2(p))).collect(),
+            "#f3dfae",
+            "#685c42",
+        );
+    }
     poly(
         &mut svg,
         points.iter().map(|p| map(p2(p))).collect(),
@@ -97,7 +114,10 @@ pub fn plan(row: &Value, manifest: Option<&Value>, views: &[&View]) -> String {
     );
     if let Some(m) = manifest {
         for o in m["objects"].as_array().unwrap() {
-            if o["neighbor"] != false || o["solid"] != true {
+            let on_plan = o["neighbor"]
+                .as_bool()
+                .is_some_and(|neighbor| !neighbor || adjoining.is_some());
+            if !on_plan || o["solid"] != true {
                 continue;
             }
             let a = number(&o["yaw"]);
@@ -116,6 +136,21 @@ pub fn plan(row: &Value, manifest: Option<&Value>, views: &[&View]) -> String {
                 .collect();
             poly(&mut svg, pts, "#dce3d6", "#b7c2b0");
         }
+    }
+    if let Some(entry) = row["doors"]
+        .as_array()
+        .and_then(|doors| doors.iter().find(|door| door["id"] == 0))
+    {
+        let center = number(&entry["center"][0]);
+        let z = number(&entry["center"][2]);
+        let radius = number(&entry["width"]) * 0.5;
+        line(
+            &mut svg,
+            map([center - radius, z]),
+            map([center + radius, z]),
+            "#08796d",
+            3.5,
+        );
     }
     let rectangle = |svg: &mut String, min: [f64; 2], max: [f64; 2], color: &str| {
         poly(
@@ -284,7 +319,7 @@ pub fn plan(row: &Value, manifest: Option<&Value>, views: &[&View]) -> String {
         40.0,
         490.0,
         13,
-        &format!("X/Z metres · {:.1} × {:.1} m bounding envelope", w, d),
+        &format!("X/Z metres · {:.1} × {:.1} m primary envelope", w, d),
     );
     // An exact section of the polygon can contain disconnected intervals.
     let mut axis =

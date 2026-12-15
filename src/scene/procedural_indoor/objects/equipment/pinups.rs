@@ -19,12 +19,14 @@ struct Posting {
     slip_share: f32,
 }
 
+pub(crate) const MAX_POSTINGS: usize = 19;
+
 pub(super) fn requested_count(o: &IndoorObject) -> usize {
     let activity = stream(o.seed, u64::from_le_bytes(*b"Postings")).random::<f32>();
     if activity < 0.065 {
         0
     } else {
-        (1. + activity.powf(1.7) * 18.).round() as usize
+        (1. + activity.powf(1.7) * (MAX_POSTINGS - 1) as f32).round() as usize
     }
 }
 
@@ -32,7 +34,7 @@ impl Posting {
     fn sample(o: &IndoorObject, count: usize) -> Self {
         let mut r = stream(o.seed, u64::from_le_bytes(*b"PostForm"));
         Self {
-            coverage: 0.14 + 0.54 * (count as f32 / 19.).sqrt(),
+            coverage: 0.14 + 0.54 * (count as f32 / MAX_POSTINGS as f32).sqrt(),
             landscape: r.random_range(0.12..0.60),
             slip_share: r.random_range(0.12..0.56),
         }

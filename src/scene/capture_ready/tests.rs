@@ -86,6 +86,22 @@ fn same_seed_rejects_late_completion_and_selected_views_have_one_persistent_rece
             .collect::<Vec<_>>(),
         [0, 2]
     );
+    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    {
+        assert_eq!(state.submitted_grid(), None);
+        current.completion.store(SUBMITTED, Ordering::Release);
+        assert_eq!(state.submitted_grid(), Some((next, 2)));
+        app.update();
+        assert!(app
+            .world()
+            .resource::<SceneCaptureState>()
+            .ready()
+            .is_none());
+        assert!(app
+            .world()
+            .resource::<Messages<SceneReadyForCapture>>()
+            .is_empty());
+    }
     current.completion.store(COMPLETE, Ordering::Release);
     let mut cursor = app
         .world()

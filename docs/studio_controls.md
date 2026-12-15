@@ -6,7 +6,7 @@ Scene Studio uses the same validated policies as native generation and the brows
 | --- | --- |
 | Scene | Room program, furnishing density, table belongings, seed, regeneration |
 | Cameras | Multi-view placement, baseline, lens distributions, ceiling rigs, trajectories |
-| Materials & light | Surface and lighting seeds, exposure, PBR detail, render quality |
+| Appearance | Materials, lighting, camera augmentation distributions and render quality |
 | People & motion | People population, human trajectories, articulated furniture and portable-item motion |
 | View & playback | Editor/grid/schematic, annotations, overlays, timeline |
 | Capture & tools | Image dimensions and timesteps, O-voxel, complete policy import, qualification evidence |
@@ -15,7 +15,19 @@ Scene Studio uses the same validated policies as native generation and the brows
 
 **F11** toggles fullscreen independently of F1. The same setting is in **View & playback → Viewport & annotation**. Start the native viewer with `--fullscreen` or open the browser with `?fullscreen=true`. A browser needs a click or keypress to enter fullscreen from a link.
 
+In a native `--kiosk` session, press **Escape** once to close the viewer, even when a Studio control has focus. Use **F11** to leave fullscreen and keep watching. Start with `--press-esc-close=false` to disable the Escape shortcut.
+
+In the native kiosk’s viewport-only RGB grid, the current room keeps playing while the next room stages its assets and computes indirect light. At handoff Studio holds the last picture until every camera in the replacement grid has drawn. The grid can use the submitted textures directly on the same GPU queue. External texture consumers still wait for completion.
+
+With automation enabled, Studio skips an incomplete room after 18 seconds and logs its seed and readiness stage. The first room gets up to 45 seconds when indirect lighting is enabled because its lighting can still be computing after installation. A late draw from a skipped room cannot reopen the grid. With automation off, Studio keeps the selected seed and returns to live display after the 18-second hold.
+
+When the OS reports that the window is covered or suspended, the kiosk pauses playback and room deadlines. Losing keyboard focus leaves a visible kiosk running. On macOS the kiosk rechecks the primary window’s visibility with AppKit during recovery. If Metal temporarily runs out of display buffers, the grid retries with the last camera colors. Three consecutive timeouts trigger one reconfiguration of the existing surface. See [Kiosk rendering and lighting checks](qualification/kiosk_lighting.md) to record a memory and frame trace, including Metal allocation readings on macOS.
+
+On dense indoor scenes the native kiosk fits the shared spotlight and sun shadow array to a 384 MiB budget. A room with 41 shadow layers uses 1024 × 1024 per layer in place of 2048 × 2048. All shadow-casting lights stay active. Resolution stays fixed as the camera moves. Ordinary Studio and dataset captures keep the profile's original resolution.
+
 **View & playback → RGB display & anti-aliasing** offers **RGB tone mapping** and **HDR RGB output**. Automatic uses Tony McMapface for SDR and Bevy’s linear curve for HDR. You can also pick any of Bevy’s ten curves. **Linear** retains grading and exposure, while **None** bypasses the tone-mapping stage. Changes apply immediately to the editor and capture grid, including fisheye views. Numeric annotations keep their own rendering path.
+
+Automatic indoor color uses one partial white balance for the entire room. On displays that report current HDR headroom, the automatic RGB grid also compresses the brightest highlights to fit the panel. This last adjustment applies only to the displayed tile. Choose **Linear** for an uncompressed HDR preview.
 
 Native builds with `--features solari` also offer **RGB preview lighting** in this section. Select **Solari · experimental** to preview ray-traced opaque surfaces, or launch with `--preview-lighting solari`. Raster PBR is the default for Studio and dataset generation. [Lighting support and costs](procedural_indoor_gi.md#experimental-solari-preview).
 
@@ -25,9 +37,15 @@ Use `--hdr --tonemapping auto` or `?hdr=true&tonemapping=agx`. The Studio report
 
 **Next scene interval** is the minimum time each room stays on screen. Studio prepares one successor during playback. A rejected seed or a room that spends 60 seconds in preparation, uploads and material baking is skipped. A ready room can wait for any configured display interval. The console records the attempted seed and the phase of a timeout. The browser URL follows the displayed room. Setting the interval to zero cancels the pending automatic transition.
 
-The kiosk preset (`--kiosk` or `?kiosk`) presents one RGB camera fullscreen, requests HDR and TAA, and keeps each room on screen for at least 30 seconds. Its camera follows a smoothstep trajectory with a 2 m minimum path length and up to 10° of roll in either direction. It samples pinhole and full-frame fisheye lenses. Explicit launch settings override the preset.
+The kiosk preset (`--kiosk` or `?kiosk`) presents one RGB camera fullscreen, requests HDR and TAA, and keeps each room on screen for at least 30 seconds. Its camera follows a smoothstep trajectory with a 2 m minimum path length and up to 10° of roll in either direction. It samples pinhole and full-frame fisheye lenses. Kiosk also enables **Scene → Dynamic scene**. The preset animates people with the procedural CPU solver and enables moving furniture, screen changes and changing lights. On average, 5% of cameras use depth-of-field blur, 20% use frame-wide blur and 75% capture clean RGB. Adjust **Affected cameras** and **Depth-of-field share** under **Appearance → Capture-camera optics**. Tune motion under **People** and sensor effects under **Appearance**. The capture request still controls which cameras may receive artifacts at each instant.
 
-The standalone native kiosk also monitors presentation independently of the window thread. If a visible, active kiosk goes 60 seconds without a rendered window frame, it reopens with the current settings and advances past the last attempted seed. Three expired room deadlines without a successful transition also trigger recovery. After three unsuccessful restarts the process exits with a diagnostic. Closing the window exits normally.
+**Appearance → Capture-camera optics** previews the expected camera mix as you edit. Open **Frame-wide blur**, **Lens smudges**, **Highlight flare** or **Sensor noise** to change that effect’s probability and strength distribution. **Depth of field & bokeh** has separate focus and aperture distributions, plus an optional physical sensor-size range. The histograms follow the draft. **Apply** uses it for the room, and shared URLs carry the edited values.
+
+In a dynamic kiosk room, people, furnishings and the camera share an eight-second Smoothstep leg (16 seconds out and back). A static kiosk takes 30 seconds per leg. Set **View & playback → Timeline & playback → Playback speed** to change the pace. For example, `--kiosk --playback-speed 0.1` or `?kiosk&playback_speed=0.1` gives a ten-second leg.
+
+Use `--dynamic-scene` or `?dynamic_scene=true` to enable the same preset without kiosk. For a static kiosk use `--kiosk --dynamic-scene=false` or `?kiosk&dynamic_scene=false`. To keep the room dynamic with clean RGB, use `?kiosk&appearance.sensor.probability=0`. Camera trajectories, actor density and capture timestep count retain their own settings.
+
+The standalone automated native kiosk requests a redraw if its window loop goes quiet for three seconds. If a visible kiosk goes 60 seconds without presenting a live frame, it reopens with the current settings and advances past the last attempted seed. Holding an unwritten drawable or retrying a frozen grid leaves that deadline running. Three expired room preparation deadlines without a successful transition also trigger recovery. After three unsuccessful restarts the process exits with a diagnostic. Closing the window exits normally.
 
 Controls are declared in `src/app/editor/fields/`, separate from retained Feathers widgets, distribution previews, validated editor state, and URL encoding. Updating a continuous control preserves its widget identity, focus and scroll position. Human motion controls do not initialize models until an enabled policy is applied.
 
@@ -64,7 +82,7 @@ The GPU averages RGB samples. Geometry and class labels use the final pixel-cent
 Each page starts with its primary controls open. Click a group header to expand or collapse it, use **Jump to group…** to open and scroll directly to a topic, or use **Expand all / Collapse all** to browse the whole page. Headers show the number of controls inside. Switching pages remembers each page's scroll position. Group visibility is retained in shared URLs; opening, closing or navigating groups does not apply pending settings or regenerate the scene.
 
 - **Cameras:** placement and baseline; perspective lenses; fisheye FOV; fisheye sensor shape and distortion; optical-center variation; trajectories and timing; advanced visibility, spacing and overlap sampling. Ceiling mounting exposes its own clearance controls and hides inapplicable travel controls.
-- **Materials & light:** surfaces, lighting and exposure, and rendering quality are separate groups.
+- **Appearance** groups materials, lighting, RGB augmentation, optical distributions and rendering quality.
 - **People & motion:** population, human trajectories, model quality, behavior sampling and custom trajectories are separate from furnishing selection, travel limits and fan speed. Model controls appear only when supported and enabled.
 - **View & playback:** viewport and annotation selection, depth and glass, overlays, playback, editor navigation, optical flow and the co-visibility legend. Schematic mode hides controls that cannot affect its drawing.
 - **Capture & tools:** capture resolution and timesteps come first; voxel export, full configuration, detailed policy JSON and qualification evidence are collapsed until needed.
@@ -91,7 +109,9 @@ cargo run --bin bevy_zeroverse -- --scene-type procedural_indoor \
 - `bias`: continuous preference from **−1** (light) to **+1** (busy), default **−0.15**.
 - `spread`: **0** fixes the amount at its median; **1** spans the configured interval, the default.
 
-This is a mixture of empty tables and a continuous logistic-quantile distribution. Each table has a stable seeded draw shared by seated belongings and loose dressing. Area, room furnishing density, physical support, room activity and collision checks affect the realized item count. The amount is a proposal, not a promise to fit a fixed number of objects. Counters and storage retain their functional programs; clear desks may retain installed monitors, laptops and their input devices. A zero probability or zero maximum suppresses loose table belongings without disabling furniture.
+Each table has a stable seeded draw shared by seated belongings and loose dressing. A zero probability or zero maximum suppresses loose table belongings. Clear desks can retain installed monitors, laptops and input devices.
+
+On selected tables, the continuous logistic-quantile distribution controls the amount of clutter to try. Usable area, linked chairs, room activity and clearance determine how much actually fits. A shared table can have several stations with supplies, while an individual desk typically has at most one of each shared tool. Writing implements sometimes lie beside a pad, with varied side, gap and angle. Meal service has its own place settings and drink limits.
 
 The native/Burn generator configuration and `zeroverse_gen --indoor-clutter` expose the same policy. Manifests and metric reports record it. The preparation cache includes it in the exact request identity, preventing reuse of a room prepared with different clutter settings.
 

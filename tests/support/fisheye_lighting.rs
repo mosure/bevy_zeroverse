@@ -533,7 +533,11 @@ pub fn run() {
             pair_errors.sort_by(f32::total_cmp);
             let mean = pair_errors.iter().sum::<f32>() / pair_errors.len() as f32;
             let p95 = pair_errors[pair_errors.len() * 95 / 100];
-            passed &= mean < 0.025 && p95 < 0.08;
+            let pair_passed = mean < 0.025 && p95 < 0.08;
+            if !pair_passed {
+                eprintln!("{name} faces {a}/{b} failed, mean={mean:.6} p95={p95:.6}");
+            }
+            passed &= pair_passed;
             boundaries.push(serde_json::json!({"faces":[a,b],"rays":pair_errors.len(),"mean":mean,"p95":p95,"max":pair_errors.last()}));
         }
         errors.sort_by(f32::total_cmp);

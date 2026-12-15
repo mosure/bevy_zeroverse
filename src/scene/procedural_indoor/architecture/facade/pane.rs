@@ -2,6 +2,9 @@
 //! leave a real gap; the renderer and every annotation see the same geometry.
 use super::*;
 mod hardware;
+mod operation;
+use crate::scene::procedural_indoor::geometry::Geometry;
+pub(super) use operation::{SashOperation, OPERATING_VERSION};
 
 use crate::scene::procedural_indoor::materials::glazing::GlazingProgram;
 
@@ -117,6 +120,7 @@ pub(super) fn build(
     f: &Facade,
     opening: &WindowOpening,
     pane: PaneInstallation,
+    motion: Option<SashOperation>,
 ) {
     let stock = f.joinery.as_ref().and_then(|j| j.sash_stock.as_ref());
     let (min, max) = pane.bounds(stock.is_some());
@@ -149,6 +153,7 @@ pub(super) fn build(
     } else {
         (pane.pose(f, face, back), Vec3::ZERO)
     };
+    let mut leaf = motion.as_ref().map(|_| Assembly::default());
     let local = |p: Vec3| hinge.transform_point(p - origin);
     if stock.is_some() && pane.hinge != SashHinge::Fixed {
         let seat = if pane.hinge == SashHinge::TopAwning {
@@ -156,12 +161,37 @@ pub(super) fn build(
         } else {
             back - 0.0015
         };
-        hardware::seals(a, tf, &pane, min, max, seat - f.recess);
-        hardware::hinges(a, tf, f.recess, hinge, &pane, [back, rail_back, face]);
+        let contact = motion.as_ref().map(SashOperation::contact);
+        let seal_label = contact.as_ref().map(|c| format!("window#{c}"));
+        let hinge_label = contact.as_ref().map(|c| format!("window#hinge#{c}"));
+        hardware::seals(
+            a.part(Surface::Rubber, seal_label.as_deref().unwrap_or("window")),
+            tf,
+            &pane,
+            min,
+            max,
+            seat - f.recess,
+        );
+        let pin = a.part(
+            Surface::Metal,
+            hinge_label.as_deref().unwrap_or("window#hinge"),
+        );
+        let tongue = leaf
+            .as_mut()
+            .map(|l| l.part(Surface::Metal, "window#hinge"));
+        hardware::hinges(
+            (pin, tongue),
+            tf,
+            f.recess,
+            hinge,
+            &pane,
+            [back, rail_back, face],
+        );
     }
+    let moving = leaf.as_mut().unwrap_or(&mut *a);
     let rotation = tf.rotation * hinge.rotation;
     let mut block = |surface, label: &str, p: Vec3, size: Vec3, bevel| {
-        a.part(surface, label).cuboid(
+        moving.part(surface, label).cuboid(
             size,
             bevel,
             Transform::from_translation(tf.transform_point(local(p))).with_rotation(rotation),
@@ -230,7 +260,7 @@ pub(super) fn build(
             );
         }
     }
-    let mut g = super::super::super::geometry::Geometry::default();
+    let mut g = Geometry::default();
     let t = program.thickness_m;
     g.cuboid(
         Vec3::new(hi.x - lo.x, hi.y - lo.y, t),
@@ -247,9 +277,16 @@ pub(super) fn build(
         *position = tf.transform_point(local(p)).to_array();
         *normal = (rotation * Vec3::from_array(*normal)).to_array();
     }
-    a.part(
-        Surface::Glass,
-        &format!("window#glazing{}", program.identity),
-    )
-    .append(g);
+    moving
+        .part(
+            Surface::Glass,
+            &format!("window#glazing{}", program.identity),
+        )
+        .append(g);
+    if let Some((operation, leaf)) = motion.zip(leaf) {
+        let (pin, axis) = pane.pin(face, back);
+        let mid = ((min + max) * 0.5).extend(0.);
+        let pin = tf.transform_point(pin + axis * axis.dot(mid) - Vec3::Z * f.recess);
+        operation.install(a, leaf, pin, axis, tf.rotation, hinge.rotation);
+    }
 }

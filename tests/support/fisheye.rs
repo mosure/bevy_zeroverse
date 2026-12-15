@@ -273,6 +273,15 @@ pub fn run() {
         for _ in 0..5 {
             app.update();
         }
+        let work = app
+            .world()
+            .resource::<bevy_zeroverse::render::ground_truth::GroundTruthDiagnostics>()
+            .snapshot();
+        assert_eq!(
+            work.angular_bvh_builds,
+            stamp - 1,
+            "idle camera or foreground movement built a tree before capture"
+        );
         if wide {
             let lens = app
                 .world()
@@ -454,6 +463,9 @@ pub fn run() {
         .world()
         .resource::<bevy_zeroverse::render::ground_truth::GroundTruthDiagnostics>()
         .snapshot();
+    assert_eq!(stats.angular_bvh_builds, 3, "one tree per moving exposure");
+    assert_eq!(stats.angular_flow_tree_reuses, 2, "two source exposures");
+    assert_eq!(stats.angular_flow_tree_builds, 0, "no duplicate flow trees");
     if all_angular {
         assert_eq!(
             stats.geometry_uploads, 0,

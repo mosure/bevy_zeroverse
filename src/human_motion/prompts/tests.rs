@@ -3,6 +3,62 @@ use crate::scene::procedural_indoor::layout::stream;
 use bevy::prelude::Vec3;
 use std::collections::BTreeSet;
 
+#[test]
+fn long_endpoint_holds_receive_a_matching_grounded_prompt() {
+    let cue = |start, active, frames| {
+        EndpointHolds::for_take(start, active, frames).map(|h| h.prompt("walks", ""))
+    };
+    assert_eq!(cue(0, 159, 160), None);
+    assert_eq!(cue(100, 300, 480), None);
+    assert_eq!(
+        cue(0, 400, 1200).as_deref(),
+        Some("A person walks, then stops and stands with both feet planted.")
+    );
+    assert_eq!(
+        cue(799, 400, 1200).as_deref(),
+        Some("A person stands, then walks.")
+    );
+    assert_eq!(
+        cue(169, 351, 1200).as_deref(),
+        Some("A person stands, walks, then stops and stands with both feet planted.")
+    );
+
+    let config = HumanMotionConfig::default();
+    let holds = EndpointHolds::for_take(169, 351, 1200);
+    let mut ordinary = 0;
+    let mut specialised = 0;
+    for seed in 0..96 {
+        let mut route = path(352);
+        for point in &mut route {
+            point.position *= 5.;
+        }
+        let direct = locomotion(
+            "walk",
+            &mut route.clone(),
+            &config,
+            1.0,
+            None,
+            &mut stream(seed, 7),
+        );
+        let held = locomotion(
+            "walk",
+            &mut route,
+            &config,
+            1.0,
+            holds,
+            &mut stream(seed, 7),
+        );
+        if direct.recipe.gait.as_deref() == Some("walk") {
+            assert_eq!(held.text, direct.text);
+            ordinary += 1;
+        } else {
+            assert!(held.text.contains("stands with both feet planted"));
+            specialised += 1;
+        }
+    }
+    assert!(ordinary > 0 && specialised > 0);
+}
+
 fn check_token_budget(texts: &BTreeSet<String>) {
     #[cfg(feature = "human_motion")]
     if let Some(path) = std::env::var_os("ZEROVERSE_PROMPT_TEST_TOKENIZER") {
@@ -88,7 +144,7 @@ fn grammar_spans_actions_and_gaits_with_bounded_coherent_text() {
         for w in &mut points {
             w.position *= scale;
         }
-        let draft = locomotion("walk", &mut points, &config, 1.0, &mut rng);
+        let draft = locomotion("walk", &mut points, &config, 1.0, None, &mut rng);
         gaits.insert(draft.recipe.gait.unwrap());
         assert!(fits(&draft.text));
         assert!(
@@ -127,7 +183,7 @@ fn sequences_preserve_routes_and_bind_actions_to_ordered_waypoints() {
         let mut points = path(config.frames);
         let before = points.clone();
         let mut rng = stream(seed, 33);
-        let draft = walking_sequence(&mut points, &config, 1.8, 1.0, &[], &mut rng).unwrap();
+        let draft = walking_sequence(&mut points, &config, 0, 1.8, 1.0, &[], &mut rng).unwrap();
         assert!(fits(&draft.text));
         assert!(
             [
@@ -184,8 +240,16 @@ fn sequences_preserve_routes_and_bind_actions_to_ordered_waypoints() {
                 .join("/"),
         );
         let mut replay = before;
-        let again =
-            walking_sequence(&mut replay, &config, 1.8, 1.0, &[], &mut stream(seed, 33)).unwrap();
+        let again = walking_sequence(
+            &mut replay,
+            &config,
+            0,
+            1.8,
+            1.0,
+            &[],
+            &mut stream(seed, 33),
+        )
+        .unwrap();
         assert_eq!(draft.text, again.text);
         assert_eq!(
             serde_json::to_string(&points).unwrap(),
@@ -222,6 +286,7 @@ fn weights_space_support_and_duration_filter_actions() {
         let draft = walking_sequence(
             &mut points,
             &config,
+            0,
             1.8,
             0.0,
             &[(Vec3::splat(-20.0), Vec3::splat(20.0))],
@@ -274,5 +339,144 @@ fn backward_and_sideways_gaits_condition_facing_without_reversing_the_route() {
             assert_eq!(a.position.with_y(0.0), b.position.with_y(0.0));
             assert!((b.heading.unwrap() - a.heading.unwrap() - g.heading_offset).abs() < 1e-6);
         }
+    }
+}
+
+#[test]
+fn full_room_tours_and_short_bouts_sample_different_gaits() {
+    let mut short = BTreeSet::new();
+    for seed in 0..256 {
+        let mut rng = stream(seed, 805);
+        short.insert(gait(2., 0.6, 1., 0., &mut rng).id);
+        assert_eq!(gait(43., 0.8, 1., 0., &mut rng).id, "walk");
+        assert_eq!(gait(43., 0.8, 1., 1., &mut rng).id, "jog");
+        assert_eq!(gait(43., 0.5, 1., 1., &mut rng).id, "walk");
+    }
+    assert!([
+        "walk",
+        "side_step",
+        "backward_walk",
+        "shuffle",
+        "tiptoe",
+        "march"
+    ]
+    .iter()
+    .all(|id| short.contains(id)));
+}
+
+#[test]
+fn widely_separated_stops_do_not_share_a_compound_prompt() {
+    let config = HumanMotionConfig {
+        frames: 1200,
+        sequence_fraction: 1.,
+        ..HumanMotionConfig::default()
+    };
+    let mut outcomes = 0;
+    for seed in 0..128 {
+        let mut points = path(config.frames);
+        for p in &mut points {
+            p.position *= 23.;
+        }
+        if let Some(draft) =
+            walking_sequence(&mut points, &config, 0, 1.8, 1., &[], &mut stream(seed, 33))
+        {
+            assert_eq!(draft.recipe.actions.len(), 1);
+            assert_eq!(points.last().unwrap().frame, 1199);
+            outcomes += 1;
+        }
+    }
+    assert!(outcomes > 100);
+}
+
+#[test]
+fn a_prompted_left_pivot_faces_the_core27_left_side() {
+    let config = PromptSamplingConfig::default();
+    let mut rng = stream(327, 14);
+    let mut action = sample_action(&config, Some(Family::Dance), 159, 1., false, &mut rng).unwrap();
+    action.spec = catalog::ACTIONS.iter().find(|a| a.turn).unwrap();
+    action.phase.repetitions = 1;
+    for (side, sign) in [("left", 1.), ("right", -1.)] {
+        action.phase.side = side.into();
+        let anchor = path(160)[0].clone();
+        let keys = action_keys(&action, &anchor, 0, 40, None);
+        let facing = bevy::math::Quat::from_rotation_y(keys[1].heading.unwrap()) * Vec3::Z;
+        assert!((facing - sign * Vec3::X).length() < 1e-5);
+        assert_eq!(keys[0].heading, keys[2].heading);
+    }
+}
+
+#[test]
+fn elastic_height_observations_preserve_turns_and_action_keys() {
+    let key = |frame, x, z, heading: f32, y, constrain_height| Waypoint {
+        frame,
+        position: Vec3::new(x, y, z),
+        heading: Some(heading.to_radians()),
+        constrain_height,
+    };
+    let original = vec![
+        key(0, 0., 0., 170., 0.94, false),
+        key(45, 0.2, -1., -170., 0.94, true),
+        key(57, 0.2, -1., -150., 0.65, true),
+        key(67, 0.2, -1., -170., 0.94, true),
+        key(119, 0.4, -3., -165., 0.94, false),
+    ];
+    let mut sparse = original.clone();
+    anchor_elastic_gait(&mut sparse, Some("skip"), false);
+    assert_eq!(sparse.len(), original.len());
+    for (a, b) in sparse.iter().zip(&original) {
+        assert_eq!(
+            (a.frame, a.position, a.heading),
+            (b.frame, b.position, b.heading)
+        );
+        assert!(a.constrain_height);
+    }
+    let mut dense = original.clone();
+    anchor_elastic_gait(&mut dense, Some("jog"), true);
+    assert!(dense.windows(2).all(|w| w[0].frame < w[1].frame));
+    for key in &original {
+        let k = dense.iter().find(|k| k.frame == key.frame).unwrap();
+        assert_eq!((k.position, k.heading), (key.position, key.heading));
+    }
+    assert_eq!(
+        dense
+            .iter()
+            .filter(|k| (45..=67).contains(&k.frame))
+            .count(),
+        3
+    );
+    for (frame, height) in [
+        (0, true),
+        (12, false),
+        (24, true),
+        (36, false),
+        (72, true),
+        (84, false),
+        (119, true),
+    ] {
+        assert_eq!(
+            dense
+                .iter()
+                .find(|k| k.frame == frame)
+                .unwrap()
+                .constrain_height,
+            height
+        );
+    }
+    for w in &dense {
+        let edge = original
+            .windows(2)
+            .find(|p| p[0].frame <= w.frame && w.frame <= p[1].frame)
+            .unwrap();
+        let alpha = (w.frame - edge[0].frame) as f32 / (edge[1].frame - edge[0].frame) as f32;
+        assert!(
+            edge[0]
+                .position
+                .lerp(edge[1].position, alpha)
+                .distance(w.position)
+                < 1e-5
+        );
+        let a = edge[0].heading.unwrap();
+        let d = edge[1].heading.unwrap() - a;
+        assert!((w.heading.unwrap() - (a + alpha * d.sin().atan2(d.cos()))).cos() > 0.99999);
     }
 }

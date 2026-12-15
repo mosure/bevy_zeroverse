@@ -23,6 +23,7 @@ pub mod color;
 pub mod depth;
 pub mod glass;
 pub mod ground_truth;
+mod human_mesh;
 pub mod lighting;
 mod material_aliases;
 pub mod normal;
@@ -104,7 +105,14 @@ impl RenderMode {
 
     pub fn bloom(&self) -> Option<Bloom> {
         match self {
-            RenderMode::Color => Bloom::default().into(),
+            // The coarsest mips can spread a bright opening across almost
+            // the whole attachment. Adjacent fisheye faces then disagree on
+            // the same ray. Keep the near halo and taper the wide scatter
+            // for every projection. Indoor lighting installs its own preset.
+            RenderMode::Color => Some(Bloom {
+                high_pass_frequency: 0.30,
+                ..Bloom::NATURAL
+            }),
             _ => None,
         }
     }
@@ -170,6 +178,7 @@ impl Plugin for RenderPlugin {
     }
 
     fn finish(&self, app: &mut App) {
+        human_mesh::install(app);
         material_aliases::install(app);
         preview_shadows::install(app);
         raster_order::install(app);

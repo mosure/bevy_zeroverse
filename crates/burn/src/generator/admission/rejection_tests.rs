@@ -36,7 +36,7 @@ fn rejections_return_credits_without_recycling_attempts_or_archive_indices() {
         .rejected(rejection(7), Duration::ZERO)
         .unwrap();
     let mut p = c.acquire(request(8)).unwrap().unwrap();
-    p.captured(Duration::ZERO, None);
+    p.captured(Duration::ZERO, None, &Default::default());
     p.finish(
         Duration::ZERO,
         None,
@@ -93,7 +93,7 @@ fn rejection_limits_and_categories_stop_without_dropping_terminal_receipts() {
             .unwrap();
         if accepted_between {
             let mut p = c.acquire(request(1)).unwrap().unwrap();
-            p.captured(Duration::ZERO, None);
+            p.captured(Duration::ZERO, None, &Default::default());
             p.finish(Duration::ZERO, None, None);
         }
         assert!(

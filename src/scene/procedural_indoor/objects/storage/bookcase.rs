@@ -2,8 +2,10 @@
 use super::*;
 mod binding;
 pub(crate) mod contents;
+mod filing;
 mod rack;
 mod runs;
+mod stock;
 pub use rack::{RackBracing, RackFrame};
 pub(crate) const RACK_VERSION: u32 = 257;
 
@@ -159,6 +161,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if let Some(rack) = &p.rack {
         rack.build_supports(a, o, &p);
     }
+    let mut inventory = contents::Inventory::new(o, &p, version);
     for (index, b) in p.bays.iter().enumerate() {
         let bearing = p.rack.as_ref().map_or(0., |rack| rack.bearing_m);
         for &y in &b.levels {
@@ -172,8 +175,8 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             );
         }
         for level in 0..b.levels.len() - 1 {
-            for child in contents::placements(o, &p, index, level) {
-                contents::build(a, o, &child, version);
+            for child in inventory.shelf(index, level) {
+                contents::build(a, o, child, version);
             }
         }
     }

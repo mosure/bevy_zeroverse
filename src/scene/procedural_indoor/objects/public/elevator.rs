@@ -1,6 +1,8 @@
 //! Sliding door banks with fitted pockets, a bounded car, and separate finishes.
 use super::*;
 use crate::scene::procedural_indoor::materials::worktop_finish::BrushedHardware;
+mod doors;
+mod fit;
 mod legacy;
 mod sill;
 mod station;
@@ -9,7 +11,11 @@ mod tests;
 pub(crate) use sill::Sill;
 pub(crate) use station::{Levels, Station};
 
+pub(crate) const BANK_VERSION: u32 = 479;
 pub(crate) const LANDING_VERSION: u32 = 229;
+pub(crate) const DOOR_MOTION_VERSION: u32 = 331;
+pub(crate) const METRIC_ENTRANCE: u32 = 1 << 17;
+pub(crate) const METRIC_ENTRANCE_VERSION: u32 = 347;
 
 pub(crate) const MIN_FOOTPRINT: Vec2 = Vec2::new(2.05, 1.50);
 /// Preserve a 2.50 m car plus the enclosing core's roof structure.
@@ -32,6 +38,8 @@ pub struct ElevatorProgram {
     pub floor: Surface,
     pub lining_bays: usize,
     pub rail_height: f32,
+    pub rail_radius_m: f32,
+    pub rail_wall_gap_m: Option<f32>,
     pub rail_sides: bool,
     pub light_width: f32,
     pub light_depth: f32,
@@ -67,7 +75,8 @@ fn sample(o: &IndoorObject) -> ElevatorProgram {
     } else {
         (left, right)
     };
-    ElevatorProgram {
+    let car = car_size(o);
+    let mut p = ElevatorProgram {
         centered,
         opening_side,
         leaves_per_side: leaves,
@@ -79,7 +88,7 @@ fn sample(o: &IndoorObject) -> ElevatorProgram {
         portal_left: left,
         portal_right: right,
         // A small metric lip, not a percentage-height step into the car.
-        threshold: r.random_range(0.003..0.012) / o.size.y,
+        threshold: r.random_range(0.003..0.012) / car_height(o),
         portal_top: r.random_range(0.78..0.89),
         recess: r.random_range(0.06..0.13),
         surround: [
@@ -93,6 +102,8 @@ fn sample(o: &IndoorObject) -> ElevatorProgram {
         floor: [Surface::Concrete, Surface::Ceramic, Surface::Wood][finish.random_range(0..3)],
         lining_bays: r.random_range(2..=6),
         rail_height: r.random_range(0.33..0.45),
+        rail_radius_m: car.min_element() * 0.008,
+        rail_wall_gap_m: None,
         rail_sides: r.random_bool(0.65),
         light_width: r.random_range(0.22..0.78),
         light_depth: r.random_range(0.10..0.58),
@@ -100,45 +111,39 @@ fn sample(o: &IndoorObject) -> ElevatorProgram {
         control_height: r.random_range(0.38..0.53),
         indicator_side: r.random_bool(0.35),
         floor_number: r.random_range(0..30),
+    };
+    if o.variant & METRIC_ENTRANCE != 0 {
+        fit::entrance_and_rail(o.seed, car, &mut p);
     }
+    p
 }
 
 /// Local fractional bounds of each leaf, also used by clearance qualification.
 pub fn leaf_bounds(p: &ElevatorProgram) -> Vec<([f32; 3], [f32; 3])> {
-    let sides: &[f32] = if p.centered {
-        &[-1., 1.]
-    } else {
-        std::slice::from_ref(&p.opening_side)
-    };
-    let bank = (p.portal_right - p.portal_left) / sides.len() as f32;
-    let w = bank / p.leaves_per_side as f32;
-    let z = 0.46 - p.recess;
-    let h = p.portal_top - p.threshold;
-    let mut leaves = Vec::with_capacity(sides.len() * p.leaves_per_side);
-    for &side in sides {
-        for i in 0..p.leaves_per_side {
-            let closed = if p.centered {
-                side * (i as f32 + 0.5) * w
-            } else {
-                p.portal_left + (i as f32 + 0.5) * w
-            };
-            let parked = if side < 0. {
-                p.portal_left - w * 0.5
-            } else {
-                p.portal_right + w * 0.5
-            };
-            let x = closed + (parked - closed) * p.opening;
-            leaves.push((
-                [x, p.threshold + h * 0.5, z - i as f32 * 0.026],
-                [w - 0.0015, h - 0.003, 0.014],
-            ));
-        }
-    }
-    leaves
+    doors::leaves(p)
+        .map(|leaf| leaf.bounds(p.opening))
+        .collect()
 }
 
 pub fn is_core(o: &IndoorObject) -> bool {
-    o.kind == ObjectKind::Elevator && (o.variant == 20 || Levels::decode(o.variant).is_some())
+    o.kind == ObjectKind::Elevator
+        && ((o.variant & !METRIC_ENTRANCE) == 20 || Levels::decode(o.variant).is_some())
+}
+
+/// Only co-planar masonry piers on the same floor and in the same bank can
+/// use a construction joint. Faces must remain separated in the footprint test.
+pub(crate) fn shared_facade(a: &IndoorObject, b: &IndoorObject) -> bool {
+    if !is_core(a)
+        || !is_core(b)
+        || a.finish_seed.is_none()
+        || a.finish_seed != b.finish_seed
+        || a.yaw != b.yaw
+        || (a.position.y - b.position.y).abs() > 0.001
+    {
+        return false;
+    }
+    let depth = (b.position - a.position).dot(a.transform().rotation * Vec3::Z);
+    (depth + 0.48 * (b.size.z - a.size.z)).abs() < 0.0001
 }
 
 pub fn car_height(o: &IndoorObject) -> f32 {
@@ -157,6 +162,24 @@ fn car_size(o: &IndoorObject) -> Vec3 {
     }
 }
 
+/// Clear approach in local metres, including an offset masonry opening and the
+/// complete jamb station. Retain the existing minimum on both sides.
+pub(crate) fn approach_span(o: &IndoorObject) -> [f32; 2] {
+    let p = sample(o);
+    let car = car_size(o);
+    let station = Station::sample(o, car, &p);
+    let jamb = 0.016 * o.size.x + 0.05;
+    let reach = station.plate_size_m.x * 0.5 + 0.06;
+    let min = o.size.x * 0.32;
+    [
+        (-min)
+            .min(p.portal_left * car.x - jamb)
+            .min(station.plate_center_m.x - reach),
+        min.max(p.portal_right * car.x + jamb)
+            .max(station.plate_center_m.x + reach),
+    ]
+}
+
 pub fn parameters(o: &IndoorObject) -> ElevatorProgram {
     let mut p = sample(o);
     let car = car_size(o);
@@ -170,8 +193,7 @@ pub fn parameters(o: &IndoorObject) -> ElevatorProgram {
 
 pub(crate) fn installation(o: &IndoorObject) -> (Station, Sill) {
     let size = car_size(o);
-    let mut p = sample(o);
-    p.threshold *= o.size.y / size.y;
+    let p = sample(o);
     (Station::sample(o, size, &p), Sill::sample(o, size, &p))
 }
 
@@ -196,14 +218,28 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let l = "wall";
     // Full-height masonry/service-core enclosure, with a genuine recessed portal.
     // It replaces the exposed exterior of the car; no wall covers its doorway.
+    // Run each jamb out to the corner. Bevels down the middle of a
+    // plastered pier catch stray light and read as cracks in the wall.
+    let (side_z, length, width) = if version >= BANK_VERSION {
+        (-0.05, 0.90, 0.50)
+    } else {
+        (-0.02, 0.96, 0.42)
+    };
     for x in [-0.46, 0.46] {
-        panel(a, o, Surface::Paint, l, [x, 0.5, -0.02], [0.08, 1., 0.96]);
+        panel(
+            a,
+            o,
+            Surface::Paint,
+            l,
+            [x, 0.5, side_z],
+            [0.08, 1., length],
+        );
     }
     panel(a, o, Surface::Paint, l, [0., 0.5, -0.48], [0.84, 1., 0.04]);
     let left = p.portal_left * 0.84 - 0.016;
     let right = p.portal_right * 0.84 + 0.016;
     let portal = p.portal_top * inner.size.y;
-    for (lo, hi) in [(-0.42, left), (right, 0.42)] {
+    for (lo, hi) in [(-width, left), (right, width)] {
         if hi > lo {
             panel(
                 a,
@@ -246,7 +282,7 @@ fn threshold_back(p: &ElevatorProgram) -> f32 {
 }
 
 fn car(a: &mut Assembly, o: &IndoorObject, outer: &IndoorObject, version: u32) -> ElevatorProgram {
-    let p = sample(o);
+    let p = sample(outer);
     // The car floor ends where the threshold starts: overlapping top faces
     // would flicker even though both slabs fit the elevator envelope.
     let threshold_back = threshold_back(&p);
@@ -312,32 +348,28 @@ fn car(a: &mut Assembly, o: &IndoorObject, outer: &IndoorObject, version: u32) -
         [cx, (1. + p.portal_top) * 0.5, 0.455],
         [width, 1. - p.portal_top, 0.07],
     );
-    for (pos, size) in leaf_bounds(&p) {
-        panel(a, o, p.doors, "door", pos, size);
-        // Thin stile sits on the leaf front, never on a coincident surface.
-        panel(
-            a,
-            o,
-            Surface::Rubber,
-            "door",
-            [pos[0] - size[0] * 0.46, pos[1], pos[2] + 0.008],
-            [0.002, size[1] * 0.97, 0.001],
-        );
-    }
-    if version < LANDING_VERSION {
-        legacy::hall(a, o, &p, threshold_back);
-    } else {
+    let station = (version >= LANDING_VERSION).then(|| Station::sample(outer, o.size, &p));
+    doors::build(a, o, &p, version, station.as_ref());
+    if let Some(station) = station {
         Sill::sample(outer, o.size, &p).build(a);
-        Station::sample(outer, o.size, &p).build(a);
+        station.build(a);
+    } else {
+        legacy::hall(a, o, &p, threshold_back);
     }
-    let radius = o.size.min_element() * 0.008;
+    let radius = p.rail_radius_m;
+    let (side_x, rear_z) = p.rail_wall_gap_m.map_or((0.435, 0.435), |gap| {
+        (
+            0.46 - (gap + radius) / o.size.x,
+            0.46 - (gap + radius) / o.size.z,
+        )
+    });
     rod(
         a,
         o,
         Surface::Chrome,
         "elevator#exterior",
-        [-0.39, p.rail_height, -0.435],
-        [0.39, p.rail_height, -0.435],
+        [-0.39, p.rail_height, -rear_z],
+        [0.39, p.rail_height, -rear_z],
         radius,
     );
     for x in [-0.32, 0.32] {
@@ -347,7 +379,7 @@ fn car(a: &mut Assembly, o: &IndoorObject, outer: &IndoorObject, version: u32) -
             Surface::Chrome,
             "elevator#exterior",
             [x, p.rail_height, -0.46],
-            [x, p.rail_height, -0.435],
+            [x, p.rail_height, -rear_z],
             radius * 0.7,
         );
     }
@@ -358,8 +390,8 @@ fn car(a: &mut Assembly, o: &IndoorObject, outer: &IndoorObject, version: u32) -
                 o,
                 Surface::Chrome,
                 "elevator#exterior",
-                [side * 0.435, p.rail_height, -0.35],
-                [side * 0.435, p.rail_height, 0.18],
+                [side * side_x, p.rail_height, -0.35],
+                [side * side_x, p.rail_height, 0.18],
                 radius,
             );
             for z in [-0.29, 0.12] {
@@ -369,7 +401,7 @@ fn car(a: &mut Assembly, o: &IndoorObject, outer: &IndoorObject, version: u32) -
                     Surface::Chrome,
                     "elevator#exterior",
                     [side * 0.46, p.rail_height, z],
-                    [side * 0.435, p.rail_height, z],
+                    [side * side_x, p.rail_height, z],
                     radius * 0.7,
                 );
             }

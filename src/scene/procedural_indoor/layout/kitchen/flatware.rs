@@ -84,21 +84,40 @@ mod tests {
         use crate::scene::procedural_indoor::{humans, validation};
         let scene = IndoorManifest::generate_with_humans(56633, IndoorLayout::Mixed, 0.65, 3, 0.25)
             .unwrap();
-        let worker = scene
+        // The current pose leaves the original utensil clear. Flex the
+        // working wrist in a copy so the test still exercises a conflict at
+        // the worktop, independently of the sampled flatware position.
+        let mut reaching = scene.clone();
+        let worker = reaching
             .humans
-            .iter()
+            .iter_mut()
             .find(|h| h.workstation.is_some())
             .unwrap();
         let support = worker.workstation.unwrap();
-        let unoccupied =
-            IndoorManifest::generate_with_humans(56633, IndoorLayout::Mixed, 0.65, 3, 0.).unwrap();
-        let original = unoccupied
-            .objects
-            .iter()
-            .find(|o| o.kind == ObjectKind::Flatware && o.support == Some(support))
-            .unwrap();
-        assert!(humans::supported_prop_clear(&unoccupied, original));
-        assert!(!humans::supported_prop_clear(&scene, original));
+        let wrist = worker.joints[7];
+        let palm = worker.joints[8] - wrist;
+        worker.joints[8] = wrist + Quat::from_rotation_x(-0.98) * palm;
+
+        let mut empty = reaching.clone();
+        empty.humans.clear();
+        let counter = &empty.objects[support];
+        let mut blocked = 0;
+        for seed in 0..512 {
+            let trial = || stream(seed, 0x5554_454e_5255_4e53);
+            let Some(original) = empty.counter_utensil(counter, &mut trial()) else {
+                continue;
+            };
+            let occupied = reaching.counter_utensil(counter, &mut trial());
+            if humans::supported_prop_clear(&reaching, &original) {
+                assert_eq!(occupied, Some(original));
+            } else {
+                blocked += 1;
+                assert!(occupied
+                    .as_ref()
+                    .is_none_or(|p| humans::supported_prop_clear(&reaching, p)));
+            }
+        }
+        assert!(blocked > 0, "fixture must reject at least one candidate");
         assert!(scene
             .objects
             .iter()

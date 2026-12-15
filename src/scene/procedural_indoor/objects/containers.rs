@@ -4,8 +4,8 @@ use super::*;
 pub mod bins;
 pub use bins::{parameters as bin_parameters, BinProgram};
 
-pub(super) fn bin(a: &mut Assembly, o: &IndoorObject) {
-    bins::build(a, o);
+pub(super) fn bin(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    bins::build(a, o, version);
 }
 
 pub mod tissue;

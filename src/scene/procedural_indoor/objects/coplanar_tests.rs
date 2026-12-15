@@ -24,6 +24,11 @@ fn lids_panels_and_wall_hardware_have_no_competing_flat_faces() {
             (ObjectKind::Speaker, Vec3::new(0.14, 0.23, 0.16)),
             (ObjectKind::Headphones, Vec3::new(0.20, 0.21, 0.12)),
             (ObjectKind::Microphone, Vec3::new(0.10, 0.28, 0.12)),
+            (ObjectKind::Headphones, Vec3::new(0.19, 0.075, 0.20)),
+            (
+                ObjectKind::WeightBench,
+                public::dimensions(ObjectKind::WeightBench, seed),
+            ),
             (ObjectKind::Stapler, Vec3::new(0.045, 0.05, 0.14)),
             (ObjectKind::TapeDispenser, Vec3::new(0.06, 0.08, 0.14)),
             (ObjectKind::WallOutlet, Vec3::new(0.225, 0.115, 0.018)),

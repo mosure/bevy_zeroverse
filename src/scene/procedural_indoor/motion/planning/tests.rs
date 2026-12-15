@@ -19,6 +19,87 @@ fn block(center: Vec3, size: Vec3) -> Assembly {
     a.box_part(Surface::Wood, "door", center, size, 0.);
     a
 }
+
+#[test]
+fn localized_motion_reuses_only_the_visited_collision_branches() {
+    let (scene, mut g) = empty();
+    for x in 0..64 {
+        g.architecture
+            .append_assembly(block(Vec3::X * x as f32, Vec3::splat(0.4)));
+    }
+    let mut lazy = Tree::new(&scene, &g);
+    let mut eager = Tree::new(&scene, &g);
+    let mut id = 0;
+    while id < eager.nodes.len() {
+        eager.children(id);
+        id += 1;
+    }
+    let probe = |x| Sweep {
+        frame: Transform::from_xyz(x, 0., 0.),
+        local: (Vec3::splat(-0.09), Vec3::splat(0.09)),
+        shape: SweepShape::Box,
+    };
+    assert!(!lazy.hits(probe(-5.), None, &[], None, None));
+    assert_eq!(lazy.nodes.len(), 1);
+    assert!(lazy.hits(probe(0.2), None, &[], None, None));
+    let visited = lazy.nodes.len();
+    assert!(visited > 1 && visited < eager.nodes.len());
+    assert!(lazy.hits(probe(0.2), None, &[], None, None));
+    assert_eq!(visited, lazy.nodes.len());
+    for x in (0..64).rev() {
+        for offset in [-0.29, -0.25, 0., 0.25, 0.29, 0.5] {
+            let sweep = probe(x as f32 + offset);
+            assert_eq!(
+                lazy.hits(sweep, None, &[], None, None),
+                eager.hits(sweep, None, &[], None, None)
+            );
+        }
+    }
+}
+
+#[test]
+fn matching_hardware_contacts_are_exempt_only_on_the_same_machine_and_pocket() {
+    use super::super::super::{layout::ObjectKind, objects::audit};
+
+    let (mut scene, mut geometry) = empty();
+    for id in 0..2 {
+        let mut machine = audit::fixture(ObjectKind::TumbleDryer, id as u64);
+        machine.id = id;
+        machine.position = Vec3::X * id as f32 * 0.8;
+        machine.yaw = 0.4 - id as f32;
+        let mut cabinet = Assembly::default();
+        for (label, height) in [
+            ("dryer#contact_laundry_0", 0.42),
+            ("dryer#contact_laundry_1", 1.34),
+        ] {
+            cabinet.box_part(
+                Surface::Metal,
+                label,
+                Vec3::Y * height,
+                Vec3::splat(0.10),
+                0.,
+            );
+        }
+        scene.objects.push(machine);
+        geometry.objects.push(cabinet);
+    }
+    let mut tree = Tree::new(&scene, &geometry);
+    for machine in &scene.objects {
+        let probe = Sweep {
+            frame: machine
+                .transform()
+                .mul_transform(Transform::from_xyz(0., 0.42, 0.)),
+            local: (Vec3::splat(-0.055), Vec3::splat(0.055)),
+            shape: SweepShape::Box,
+        };
+        let mut hits = |owner, mating| tree.hits(probe, owner, &[], mating, None);
+        assert!(!hits(Some(machine.id), Some("contact_laundry_0")));
+        assert!(hits(Some(machine.id), Some("contact_laundry_1")));
+        assert!(hits(Some(1 - machine.id), Some("contact_laundry_0")));
+        assert!(hits(None, None));
+    }
+}
+
 #[test]
 fn full_arc_clearance_catches_obstacles_between_clear_endpoints() {
     let (mut scene, mut geometry) = empty();
@@ -40,7 +121,7 @@ fn full_arc_clearance_catches_obstacles_between_clear_endpoints() {
     assert!(m.rejection.is_none());
     assert_eq!(m.adaptation.as_deref(), Some("shortened"));
     assert!(m.angle_radians < std::f32::consts::FRAC_PI_4);
-    let tree = Tree::new(&scene, &geometry);
+    let mut tree = Tree::new(&scene, &geometry);
     assert!(sweeps(
         &geometry.architecture,
         &geometry.architecture.joints[0],
@@ -101,6 +182,45 @@ fn crowded_chair_falls_back_to_swivel_and_preparation_is_idempotent() {
 }
 
 #[test]
+fn a_chair_with_an_open_aisle_keeps_its_full_stroke_and_swivel() {
+    let (mut scene, mut g) = empty();
+    scene.envelope = None;
+    g.architecture
+        .append_assembly(block(Vec3::new(0.50, 1., 0.), Vec3::new(0.09, 0.8, 1.2)));
+    let angle = 95_f32.to_radians();
+    let pivot = Vec3::Y;
+    g.architecture.articulated(
+        block(pivot, Vec3::new(0.28, 0.4, 0.38)),
+        construction::rigid(MotionKind::Chair, 6, pivot, Vec3::Y, angle, Vec3::X),
+    );
+    let mut check = |version| {
+        scene.generator_version = version;
+        prepare(&mut scene, &mut g);
+        let m = &scene.indoor_motion.as_ref().unwrap().mechanisms[0];
+        assert!(m.rejection.is_none(), "{m:?}");
+        m.clone()
+    };
+    let old = check(MOBILE_FURNITURE_VERSION - 1);
+    assert!(old.translation_m.x > 0. && old.translation_m.x < 0.5);
+    let m = check(MOBILE_FURNITURE_VERSION);
+    assert_eq!(m.adaptation.as_deref(), Some("rerouted"));
+    assert_eq!(m.attempts, 2);
+    assert!((m.translation_m + Vec3::X).length() < 1e-5);
+    assert_eq!(m.angle_radians, angle);
+    assert_eq!(check(MOBILE_FURNITURE_VERSION), m);
+    let j = &g.architecture.joints[0];
+    for t in [0., 0.23, 0.5, 1., 0.23] {
+        let point = pivot + Vec3::X * 0.1;
+        let rendered = j.transform(j.amount(t)).transform_point(point);
+        assert!(rendered.distance(m.rigid_transform_at(t).unwrap().transform_point(point)) < 1e-5);
+        assert!(m
+            .swept_bounds
+            .iter()
+            .any(|(lo, hi)| rendered.cmpge(*lo).all() && rendered.cmple(*hi).all()));
+    }
+}
+
+#[test]
 fn fully_blocked_motion_stays_static_and_budget_is_enforced() {
     let (mut scene, mut g) = empty();
     g.architecture
@@ -143,6 +263,7 @@ fn camera_path_reservations_follow_route_instead_of_filling_its_bounding_box() {
     let a = Vec3::new(-2., 1., 2.);
     let b = Vec3::new(2., 1., -2.);
     scene.cameras.push(IndoorCamera {
+        output_extent: None,
         roll_radians: 0.,
         ceiling_mount: None,
         fisheye: None,
@@ -367,6 +488,7 @@ fn ceiling_camera_mount_body_blocks_fan_even_when_lens_is_below_rotor() {
     let surface = Vec3::new(fan.radius_m * 0.75, fan.rotor_y + 0.10, 0.);
     let eye = surface - Vec3::Y * 0.8;
     scene.cameras.push(IndoorCamera {
+        output_extent: None,
         roll_radians: 0.,
         ceiling_mount: Some(CeilingCameraMount {
             surface,
@@ -444,18 +566,7 @@ fn track_coverings_can_use_their_own_head_but_still_collide_with_other_hardware(
         (Shade::Vertical, 470),
         (Shade::Pleated, 426),
     ] {
-        let source = IndoorManifest::initial_mixed_fixture(seed, 0.65, 2, 0.25).unwrap();
-        let mut facade = source
-            .envelope
-            .as_ref()
-            .unwrap()
-            .walls
-            .iter()
-            .filter_map(|w| w.facade.as_ref())
-            .find(|f| f.shade == kind)
-            .unwrap()
-            .clone();
-        facade.shade_coverage = 0.85;
+        let mut facade = treatments::facade_fixture(seed, kind, Vec2::new(2.4, 1.8), 0.85);
         if kind == Shade::Vertical {
             facade.shade_tilt = 0.16;
             facade.shade_coverage = 0.98;
@@ -499,4 +610,56 @@ fn track_coverings_can_use_their_own_head_but_still_collide_with_other_hardware(
             );
         }
     }
+}
+
+#[test]
+fn full_room_collision_mesh_preserves_face_order_and_object_transforms() {
+    use super::super::super::{layout::ObjectKind, objects::audit};
+    let (mut scene, mut g) = empty();
+    for i in 0..64 {
+        g.architecture.append_assembly(block(
+            Vec3::new(i as f32 - 17., -0.2, 1.3),
+            Vec3::splat(0.4),
+        ));
+    }
+    for id in 0..4 {
+        let mut obj = audit::fixture(ObjectKind::Chair, id as u64);
+        obj.id = id;
+        obj.position = Vec3::new(id as f32 * 1.3, 0.05, 2.1);
+        obj.yaw = id as f32 * 0.72 + 0.14;
+        scene.objects.push(obj);
+        g.objects
+            .push(block(Vec3::new(0., 0.35, -0.1), Vec3::new(0.6, 0.1, 0.4)));
+    }
+    let tree = Tree::new(&scene, &g);
+    let mut iter = tree.triangles.iter();
+    for (part, (owner, tf, a)) in std::iter::once((None, Transform::IDENTITY, &g.architecture))
+        .chain(
+            scene
+                .objects
+                .iter()
+                .zip(&g.objects)
+                .map(|(o, a)| (Some(o.id), o.transform(), a)),
+        )
+        .enumerate()
+    {
+        assert_eq!(tree.parts[part].owner, owner);
+        for data in a.parts.values() {
+            for &face in data.indices.as_chunks::<3>().0 {
+                let expected = Triangle::new(
+                    face.map(|i| tf.transform_point(data.positions[i as usize].into())),
+                    part,
+                );
+                let actual = iter.next().unwrap();
+                assert_eq!(actual.p, expected.p);
+                assert_eq!(actual.part, part);
+                assert_eq!(actual.bounds, expected.bounds);
+                assert_eq!(actual.centroid_sum, expected.centroid_sum);
+            }
+        }
+    }
+    assert!(iter.next().is_none());
+    assert_eq!(tree.triangles.len(), tree.triangles.capacity());
+    let local = Tree::with_region(&scene, &g, Some((Vec3::splat(1000.), Vec3::splat(1001.))));
+    assert_eq!(local.triangles.capacity(), 0);
 }

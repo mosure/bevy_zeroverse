@@ -1,5 +1,8 @@
 //! Persistent full-quality capture with bounded typed recovery and owned outputs.
 //! Reports attempted/accepted/rejected rooms separately; never replaces a seed.
+#[path = "support/heap.rs"]
+mod heap;
+
 use anyhow::{bail, ensure, Context as ContextExt, Result};
 use bevy::{
     prelude::*,
@@ -147,35 +150,6 @@ fn rss() -> Option<u64> {
         .ok()
         .map(|k| k * 1024)
 }
-// Linux/glibc diagnostics distinguish allocator-retained pages from live allocations.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn heap_memory() -> serde_json::Value {
-    #[repr(C)]
-    struct MallInfo {
-        arena: usize,
-        ordblks: usize,
-        smblks: usize,
-        hblks: usize,
-        hblkhd: usize,
-        usmblks: usize,
-        fsmblks: usize,
-        uordblks: usize,
-        fordblks: usize,
-        keepcost: usize,
-    }
-    unsafe extern "C" {
-        fn mallinfo2() -> MallInfo;
-    }
-    // SAFETY: glibc's no-argument snapshot returns this documented ten-size_t ABI.
-    let m = unsafe { mallinfo2() };
-    serde_json::json!({"arena_bytes":m.arena,"live_heap_bytes":m.uordblks,
-        "free_heap_bytes":m.fordblks,"mapped_bytes":m.hblkhd})
-}
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn heap_memory() -> serde_json::Value {
-    serde_json::Value::Null
-}
-
 fn main() -> Result<()> {
     let args = Args::parse();
     ensure!(
@@ -241,6 +215,9 @@ fn main() -> Result<()> {
             // completion, exactly like LiveDataset. Indexed requests instead
             // regenerate before capture and must not be mixed into this stream.
             indoor_seed: None,
+            clip_key: None,
+            planned_camera_extents: Vec::new(),
+            camera_extents: None,
             rgb_artifact_eligible_cameras_by_timestep: None,
             prefetch_indoor: 3.min(args.rooms - index - 1),
             // Match controlled generation: CPU work can finish during a hold,
@@ -316,7 +293,7 @@ fn main() -> Result<()> {
             "command_buffers":r.hub.command_buffers.num_kept_from_user,"bind_groups":r.hub.bind_groups.num_kept_from_user}));
         serde_json::to_writer(
             &mut records,
-            &serde_json::json!({"index":index,"seed":seed,"gpu_asset_stats":stats.0.lock().unwrap().clone(),"renderer_residency":residency.snapshot(),"pipeline_count":readiness.pipeline_count(),"seconds":began.elapsed().as_secs_f64(),"wall_seconds":started.elapsed().as_secs_f64(),"outcome":outcome,"rss_bytes":rss(),"heap":heap_memory(),"gpu_registry":registry,"hal_memory":{"buffer_bytes":hal.buffer_memory.read(),"texture_bytes":hal.texture_memory.read(),"memory_allocations":hal.memory_allocations.read(),"command_encoders":hal.command_encoders.read()}}),
+            &serde_json::json!({"index":index,"seed":seed,"gpu_asset_stats":stats.0.lock().unwrap().clone(),"renderer_residency":residency.snapshot(),"pipeline_count":readiness.pipeline_count(),"seconds":began.elapsed().as_secs_f64(),"wall_seconds":started.elapsed().as_secs_f64(),"outcome":outcome,"rss_bytes":rss(),"heap":heap::heap_memory(),"gpu_registry":registry,"hal_memory":{"buffer_bytes":hal.buffer_memory.read(),"texture_bytes":hal.texture_memory.read(),"memory_allocations":hal.memory_allocations.read(),"command_encoders":hal.command_encoders.read()}}),
         )?;
         writeln!(records)?;
         records.flush()?;

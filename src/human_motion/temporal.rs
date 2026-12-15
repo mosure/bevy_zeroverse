@@ -1,6 +1,9 @@
 //! Continuous dressed-body clearance against articulated room reservations.
-//! This extra certification is skipped entirely without accepted room motion.
-use super::skin::{MotionFrame, MotionRig};
+//! The same interpolated skin bounds protect cameras and moving furnishings.
+use super::{
+    planning::ModelMotionSpace,
+    skin::{MotionFrame, MotionRig},
+};
 use bevy::prelude::*;
 
 /// Upper bound on vertex speed over one keyframe interval (time in [0,1]).
@@ -47,9 +50,14 @@ pub(super) fn validate(
     frames: &[MotionFrame],
     rig: &MotionRig,
     reservations: &[(Vec3, Vec3)],
-) -> Result<(), String> {
-    if reservations.is_empty() {
-        return Ok(());
+    actor: Option<usize>,
+) -> Result<Option<ModelMotionSpace>, String> {
+    let mut space = actor.map(|actor_id| ModelMotionSpace {
+        actor_id,
+        bounds: Vec::new(),
+    });
+    if reservations.is_empty() && space.is_none() {
+        return Ok(None);
     }
     for (index, pair) in frames.windows(2).enumerate() {
         let [a, b] = pair else { unreachable!() };
@@ -57,14 +65,17 @@ pub(super) fn validate(
         if !velocity.is_finite() {
             return Err("non-finite temporal clearance bound".into());
         }
-        // Eight enclosing slabs are far cheaper than deforming every garment
-        // vertex. Midpoint +/- speed * half interval encloses every render vertex.
-        let pad = Vec3::splat(velocity / 16. + 0.002);
-        for step in 0..8 {
-            let pose = a.interpolate(b, (step as f32 + 0.5) / 8., rig);
-            let Some((lo, hi)) = rig.bounds(&pose.bones) else {
-                continue;
-            };
+        // Each midpoint encloses its entire time slice, including rotating limbs.
+        // Use the finer existing clearance test for articulated furniture. Two
+        // slices suffice for a conservative camera reservation in an otherwise static room.
+        let steps = if reservations.is_empty() { 2 } else { 8 };
+        let pad = Vec3::splat(velocity / (2 * steps) as f32 + 0.002);
+        for step in 0..steps {
+            let pose = a.interpolate(b, (step as f32 + 0.5) / steps as f32, rig);
+            let (lo, hi) = pose.bounds;
+            if let Some(space) = &mut space {
+                space.include(index, lo - pad, hi + pad);
+            }
             if reservations
                 .iter()
                 .any(|&(a, b)| super::validation::bounds_overlap((lo - pad, hi + pad), (a, b)))
@@ -75,7 +86,7 @@ pub(super) fn validate(
             }
         }
     }
-    Ok(())
+    Ok(space)
 }
 
 #[cfg(test)]
@@ -98,15 +109,25 @@ mod tests {
         assert!(validate(
             &frames,
             &rig,
-            &[(Vec3::new(-0.01, 0., -0.1), Vec3::new(0.01, 2., 0.1))]
+            &[(Vec3::new(-0.01, 0., -0.1), Vec3::new(0.01, 2., 0.1))],
+            None
         )
         .is_err());
         assert!(validate(
             &frames,
             &rig,
-            &[(Vec3::new(2., 0., -0.1), Vec3::new(3., 2., 0.1))]
+            &[(Vec3::new(2., 0., -0.1), Vec3::new(3., 2., 0.1))],
+            None
         )
         .is_ok());
-        assert!(validate(&frames, &rig, &[]).is_ok());
+        assert_eq!(validate(&frames, &rig, &[], None).unwrap(), None);
+        let space = validate(&frames, &rig, &[], Some(7)).unwrap().unwrap();
+        assert_eq!(space.actor_id, 7);
+        assert_eq!(space.bounds.len(), 1);
+        let (lo, hi) = space.bounds[0];
+        for i in 0..=100 {
+            let pose = frames[0].interpolate(&frames[1], i as f32 / 100., &rig);
+            assert!(pose.bounds.0.cmpge(lo).all() && pose.bounds.1.cmple(hi).all());
+        }
     }
 }
