@@ -194,7 +194,7 @@ fn facade(
                 p.seed ^ u64::from(offset.x.to_bits()).rotate_left(17) ^ (4 * level + side) as u64;
             interior::Room::sample(seed, width, depth, b.pitch, reveal)
         });
-        let mut has_opening = false;
+        let mut opening_m2 = None;
         let mut shade_stock = stream(p.seed, 0x5348414445 + side as u64);
         let installed = shade_stock.random_bool(b.window_installation.roller_probability);
         let typical_drop: f32 = shade_stock.random_range(0.0..0.88);
@@ -272,7 +272,7 @@ fn facade(
             );
             if room.is_some() {
                 clear.clear_pane(&face, a.part(Surface::Glass, label), recess + rebate);
-                has_opening = true;
+                *opening_m2.get_or_insert(0.) += window_w * window_h;
             } else {
                 clear.pane(
                     &face,
@@ -338,6 +338,11 @@ fn facade(
                 );
                 let length = (window_h * drop).max(0.);
                 if length > 0.055 {
+                    // Only fabric between the clear jambs blocks room light.
+                    let over_window = (length + 0.029 - f * 0.37).clamp(0., window_h);
+                    if let Some(open) = &mut opening_m2 {
+                        *open -= (width - 0.018).min(window_w) * over_window;
+                    }
                     let top = head - Vec3::Y * 0.029 + normal * 0.049;
                     box_at(
                         a,
@@ -385,8 +390,13 @@ fn facade(
                 );
             }
         }
-        if let Some(room) = room.filter(|_| has_opening) {
-            room.build(a, &face);
+        if let (Some(room), Some(opening_m2)) = (room, opening_m2) {
+            room.build(
+                a,
+                &face,
+                b.recessed_lighting.then_some(opening_m2),
+                b.occupancy,
+            );
         }
         // Replay the independent side strips of pre-197 manifests.
         if b.plinth.is_none() && level == 0 && side != 0 {

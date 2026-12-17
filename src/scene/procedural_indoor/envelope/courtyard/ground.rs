@@ -4,10 +4,11 @@ use super::*;
 use crate::scene::procedural_indoor::{
     layout::{IndoorManifest, ObjectKind},
     materials::exterior::ground::Cover,
-    objects::tables::garden,
+    objects::tables::{bistro, garden},
 };
 
 mod outline;
+mod patches;
 use outline::Outline;
 pub(crate) use outline::OutlineKind;
 
@@ -73,6 +74,18 @@ impl GardenField {
     }
 
     pub(crate) fn tiles(&self, scene: &IndoorManifest, mut emit: impl FnMut([Vec2; 4], bool)) {
+        let mut fields = Vec::new();
+        self.partition(scene, |piece, field| {
+            if field && scene.generator_version >= OPEN_EDGE_VERSION {
+                fields.push(piece);
+            } else {
+                emit(piece, field);
+            }
+        });
+        patches::finish(fields, self.cover, emit);
+    }
+
+    fn partition(&self, scene: &IndoorManifest, mut emit: impl FnMut([Vec2; 4], bool)) {
         self.cells(scene, |rect, is_field| {
             if is_field {
                 self.outline
@@ -86,6 +99,13 @@ impl GardenField {
     fn cells(&self, scene: &IndoorManifest, mut emit: impl FnMut(Rect, bool)) {
         let lot = Rect::from_center_size(Vec2::ZERO, scene.room_size.xz());
         outside(lot, self.field, |p| emit(p, false));
+        // A brick or flagstone inset is itself a level wearing course.
+        // Cutting the base paving back in around every table left sharp,
+        // chair-shaped notches in an otherwise continuous hard surface.
+        if scene.generator_version >= OPEN_EDGE_VERSION && self.cover.is_paving() {
+            emit(self.field, true);
+            return;
+        }
         let mut field = vec![self.field];
         let mut next = Vec::new();
         let mut pave = |cut: Rect| {
@@ -115,14 +135,17 @@ impl GardenField {
                 .iter()
                 .filter_map(|&id| scene.objects.get(id))
         };
-        for table in
-            members().filter(|o| o.kind == ObjectKind::Table && o.variant == garden::VARIANT)
-        {
+        for table in members().filter(|o| {
+            (o.kind == ObjectKind::Table && o.variant == garden::VARIANT)
+                || bistro::applies(o)
+                || garden::low_table(o)
+        }) {
             let (lo, hi) = table.bounds();
             let mut pad = Rect::from_corners(lo.xz(), hi.xz());
-            for bench in members()
-                .filter(|o| o.kind == ObjectKind::Bench && o.interaction_target == Some(table.id))
-            {
+            for bench in members().filter(|o| {
+                matches!(o.kind, ObjectKind::Bench | ObjectKind::Chair)
+                    && o.interaction_target == Some(table.id)
+            }) {
                 let (lo, hi) = bench.bounds();
                 pad = pad.union(Rect::from_corners(lo.xz(), hi.xz()));
             }

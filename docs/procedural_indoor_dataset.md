@@ -135,6 +135,10 @@ and floated canvases sit above a recessed channel. For wall pictures, the datase
 metrics record moulding shape and relief, mat thickness and bevel, float depth,
 and whether the canvas edges carry the image.
 
+Generator 498 also fits [murals, living walls, textiles and smaller works](interior_art.md)
+to the space available. The dataset distinguishes furniture, perimeter and
+partition mounts. A painted wall stays a wall in depth and semantics.
+
 Ceiling pendants hang from a flex, a downrod, or three suspension wires.
 Their open bulb, recessed lens, or opal bowl supplies the emitting area for
 both the visible material and the lighting model. The metrics export records
@@ -664,6 +668,10 @@ manifest IDs; `human_count` excludes padded rows in a chunk. Pose positions
 are world coordinates. A static person's joints stay fixed as the camera
 moves. For a moving person, the joints follow the sampled motion timestep.
 The 21-joint bone names and parent indices are exported with poses.
+
+See the [human appearance and motion checks](human_quality.md#portraits-and-clothing-in-generator-497)
+for the fitted face, hair, clothing and speech controls behind those poses.
+
 `object_obb_instance_ids` associate furniture and person oriented boxes with
 manifest IDs; `-1` indicates padding or an unlabelled legacy instance.
 People use the bundled AnnyBody reference. Static poses sample forearm and shin
@@ -779,7 +787,14 @@ loops or cordless operation with any housing. Cordless openings omit loop drop.
 
 `sky_cloud_form` records the main cloud layer, `sky_high_cirrus_present`
 records a separate high ice layer as 0 or 1, and `sky_map_side_texels` gives
-the side length of the shared directional sky map.
+the side length of the shared directional sky map. From generator 498
+the baker filters cloud edges in linear light before normalizing for
+the room's diffuse illuminance. Rooms with an open courtyard use a
+192 × 192 map for layered weather, cirrus or cumulus and 128 × 128
+for a single stratus layer. Clear skies stay at 64 × 64. Window-only
+rooms retain their 64 or 128 texels per side. The field depends on
+the architecture and weather seed. All cameras, reflections and
+indirect lighting use the same decoded radiance.
 
 The architecture distributions include the base treatment of each nearby building.
 `exterior_plinth_stock` encodes continuous cladding (0), render (1), precast

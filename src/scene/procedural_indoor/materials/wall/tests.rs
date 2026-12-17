@@ -40,6 +40,44 @@ fn covering_at_an_acute_corner_rejects_back_faces_and_overhangs() {
 }
 
 #[test]
+fn linings_cannot_spend_an_accent_on_a_covered_wall() {
+    use crate::scene::procedural_indoor::{
+        envelope::lining::WallLining,
+        layout::{IndoorLayout, IndoorManifest},
+    };
+    let mut seen = 0;
+    for seed in 0..48 {
+        let mut room =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+        room.generator_version = 497;
+        let old = feature_edges(&room);
+        if old.is_empty() {
+            continue;
+        }
+        let e = room.envelope.as_mut().unwrap();
+        let stock: Option<WallLining> = e.walls.iter().find_map(|w| w.lining);
+        let Some(mut stock) = stock else {
+            continue;
+        };
+        stock.height_m = room.room_size.y * 2.;
+        for w in &mut e.walls {
+            w.lining = Some(stock);
+        }
+        room.generator_version = 498;
+        let area = feature_edges(&room);
+        assert!(area.is_empty(), "covered wall selected {seed}: {area:?}");
+        room.generator_version = 497;
+        assert_eq!(
+            old,
+            feature_edges(&room),
+            "archived placements must ignore linings"
+        );
+        seen += 1;
+    }
+    assert!(seen > 5);
+}
+
+#[test]
 fn patterned_coverings_are_not_bound_to_ceiling_services_or_fittings() {
     use crate::scene::procedural_indoor::{
         architecture,

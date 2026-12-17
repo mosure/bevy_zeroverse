@@ -26,6 +26,7 @@ pub(super) mod rehearsal;
 pub(super) mod retail;
 mod side_room;
 pub(super) mod stair_hall;
+mod study;
 mod table_rows;
 mod teaching;
 pub(super) mod transit;
@@ -83,7 +84,8 @@ impl IndoorManifest {
         o.solid = false;
         o.support = Some(support.id);
         let garden = support.kind == ObjectKind::Table
-            && support.variant == crate::scene::procedural_indoor::objects::tables::garden::VARIANT;
+            && self.layout == IndoorLayout::Courtyard
+            && !support.neighbor;
         let personal = matches!(
             kind,
             ObjectKind::Phone
@@ -178,13 +180,13 @@ impl IndoorManifest {
                     SpaceRole::Teaching,
                     vec![ObjectKind::TeachingBoard, ObjectKind::Lectern],
                 ),
-                IndoorLayout::Gallery => (
-                    SpaceRole::Exhibition,
-                    vec![ObjectKind::ExhibitionPanel, ObjectKind::ExhibitPlinth],
-                ),
-                IndoorLayout::Showroom => (
-                    SpaceRole::Demonstration,
-                    vec![ObjectKind::ExhibitPlinth, ObjectKind::InformationStand],
+                IndoorLayout::Gallery | IndoorLayout::Showroom => (
+                    if zone.activity == IndoorLayout::Gallery {
+                        SpaceRole::Exhibition
+                    } else {
+                        SpaceRole::Demonstration
+                    },
+                    exhibition::anchors(self, zone_index, zone.activity),
                 ),
                 IndoorLayout::Workshop => (SpaceRole::Work, vec![]),
                 IndoorLayout::Lounge => (SpaceRole::Waiting, vec![]),

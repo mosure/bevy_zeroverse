@@ -1,6 +1,6 @@
 use super::*;
 
-const MEETING_CAMERA: &str = r#"{"duration_seconds":16,"primary_room":false,"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#;
+pub(super) const MEETING_CAMERA: &str = r#"{"duration_seconds":16,"primary_room":false,"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#;
 
 #[test]
 #[ignore = "native optical replay of two seated strokes, rest and rewind"]
@@ -421,11 +421,7 @@ fn seated_gaze_changes_only_color() {
 
 fn portrait(gaze: bool) {
     use crate::scene::procedural_indoor::{
-        humans::{
-            activity::{facial::Timeline, runtime::Participant},
-            body::build_for_scene,
-            oral::Tissue,
-        },
+        humans::{activity::runtime::Participant, body::build_for_scene, oral::Tissue},
         motion::capture_tests::{aim, capture_from, load, save_color_gallery, SAMPLER},
     };
     use crate::{
@@ -469,7 +465,18 @@ fn portrait(gaze: bool) {
     let body = build_for_scene(&scene, h);
     let fit = body.facial_rig.as_ref().unwrap();
     let clip = Clip::new(activity, h, &body);
-    let track = Timeline::new(activity, &body).unwrap();
+    // Use the admitted pair's timing, including a reply to a tablemate.
+    let world = app.world_mut();
+    let track = world
+        .query::<(&IndoorHumanInstance, &Participant)>()
+        .iter(world)
+        .find(|(i, _)| i.id == h.id)
+        .unwrap()
+        .1
+        .face_timeline
+        .as_deref()
+        .unwrap()
+        .clone();
     let n = scene.fast_human_motion.as_ref().unwrap().frames - 1;
     let time = |key: usize| key as f32 / n as f32;
     let neutral = (0..n)
@@ -811,13 +818,12 @@ fn seated_hair_and_elbows_at_the_backrest() {
     };
     let _guard = SAMPLER.lock().unwrap();
 
-    let (seed, id) = match std::env::var("ZEROVERSE_CHAIR_FIT").as_deref() {
-        Ok("elbow") => (93006, 61),
-        Ok("arm") => (93001, 114),
-        Ok("high") => (93010, 189),
-        Ok("low") => (93009, 62),
-        _ => (93026, 205),
-    };
+    use crate::scene::procedural_indoor::humans::fixtures::BACKRESTS;
+    let choice = std::env::var("ZEROVERSE_CHAIR_FIT").unwrap_or_default();
+    let (_, seed, wearer, style) = BACKRESTS
+        .into_iter()
+        .find(|row| row.0 == choice)
+        .unwrap_or(BACKRESTS[0]);
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
     let (mut app, scene) = load(BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
@@ -842,7 +848,9 @@ fn seated_hair_and_elbows_at_the_backrest() {
         ..default()
     });
 
-    let h = scene.humans.iter().find(|h| h.id == id).unwrap();
+    let h = scene.wearer(wearer);
+    assert_eq!(h.hairstyle, style);
+    let id = h.id;
     let tf = h.transform();
     let pan = h
         .pose_program

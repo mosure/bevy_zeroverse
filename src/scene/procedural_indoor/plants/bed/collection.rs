@@ -47,11 +47,21 @@ impl Collection {
         group * SPECIES + species
     }
 
+    // Group four is reserved for tree wells. Keep species in the same
+    // low digits so inventory and material selection can read them directly.
+    pub(crate) fn border_variant(self, species: u32) -> u32 {
+        (5 + self as u32) * SPECIES + species
+    }
+
+    pub(crate) fn is_border(variant: u32) -> bool {
+        matches!(variant / SPECIES, 5..=7)
+    }
+
     pub(super) fn from_bed(variant: u32) -> Self {
         match variant / SPECIES {
-            1 => Self::Woodland,
-            2 => Self::Tropical,
-            3 => Self::DryGarden,
+            1 | 5 => Self::Woodland,
+            2 | 6 => Self::Tropical,
+            3 | 7 => Self::DryGarden,
             // A caller can still supply a plain species as the entire variant.
             _ => match variant % SPECIES {
                 2 | 7..=9 => Self::DryGarden,

@@ -13,10 +13,11 @@ impl SupportedActivity {
 
 /// Pre-roll avoids a synchronized rest pose at the first exposure. Extra time
 /// at the end keeps the last blink/utterance natural even for very short takes.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Timeline {
     breathing: Option<Breathing>,
     rig: Rig,
-    track: Track,
+    pub(super) track: Track,
 
     #[cfg(test)]
     pub held: bool,
@@ -24,6 +25,7 @@ pub(crate) struct Timeline {
 
 /// Slight changes in aperture on exhalation, without speech shapes or a
 /// fixed relationship between breaths and individual strides.
+#[cfg_attr(test, derive(Clone))]
 struct Breathing {
     phase: f32,
     rate: f32,
@@ -62,7 +64,11 @@ impl Timeline {
         let motion = activity.facial_motion?;
         let rig = activity.take_rig(body)?;
         let seconds = rig.take_seconds?;
-        let track = Track::ongoing(FacialMotion { seconds, ..motion });
+        let track = Track::build(
+            FacialMotion { seconds, ..motion },
+            pre_roll(motion.seed),
+            rig.generator_version,
+        );
         Some(Self {
             breathing: Breathing::sample(activity, motion.seed),
             rig: rig.clone(),

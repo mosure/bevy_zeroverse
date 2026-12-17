@@ -187,8 +187,10 @@ fn public_programs_have_required_objects_clear_routes_and_replay() {
 fn functional_receipts_reject_missing_anchors_and_blocked_routes() {
     let mut s =
         IndoorManifest::generate_with_humans(4, IndoorLayout::Gallery, 0.65, 0, 0.).unwrap();
+    let required = s.functional_programs()[0].required[0];
+    assert!(s.objects.iter().any(|o| o.kind == required));
     for o in &mut s.objects {
-        if o.kind == ObjectKind::ExhibitPlinth {
+        if o.kind == required {
             o.kind = ObjectKind::Desk;
         }
     }

@@ -18,9 +18,12 @@ pub fn size_room(seed: u64, activity: IndoorLayout, size: &mut Vec3) {
         *size = super::super::super::program::hallway::Section::sample(seed).size();
         return;
     }
+    if activity == IndoorLayout::Courtyard {
+        *size = crate::scene::procedural_indoor::envelope::courtyard::room_size(seed);
+        return;
+    }
     let mut r = stream(seed, 8220);
     let (w, d) = match activity {
-        IndoorLayout::Courtyard => ((10.5, 16.0), (11.5, 17.5)),
         IndoorLayout::LockerRoom => ((7.1, 10.5), (7.8, 13.4)),
         IndoorLayout::RehearsalRoom => ((8.6, 13.5), (8.8, 14.5)),
         IndoorLayout::Laundromat => ((6.6, 10.2), (7.8, 13.2)),
@@ -38,9 +41,7 @@ pub fn size_room(seed: u64, activity: IndoorLayout, size: &mut Vec3) {
     };
     *size = Vec3::new(
         r.random_range(w.0..w.1),
-        if activity == IndoorLayout::Courtyard {
-            r.random_range(3.15..4.35)
-        } else if activity == IndoorLayout::RehearsalRoom {
+        if activity == IndoorLayout::RehearsalRoom {
             r.random_range(3.4..4.8)
         } else if matches!(
             activity,

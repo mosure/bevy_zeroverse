@@ -656,7 +656,7 @@ fn single_pixels(seed: u64) -> Vec<u8> {
         }
         4 => participants(&mut c, seed, &p, [x + 5, y + 5, w - 10, h - 21], colors),
         5 | 6 => {
-            let art = art::parameters(seed ^ 0x4c414e4453434150);
+            let art = art::parameters_at(seed ^ 0x4c414e4453434150, 0);
             c = art::landscape(seed, &art, p.content_split > 0.54);
             if p.layout == 6 {
                 c.time(p.minutes, 29, 37, 5, [241, 241, 234]);
@@ -833,7 +833,7 @@ fn single_mobile_pixels(seed: u64) -> Vec<u8> {
             c.text("WEEKLY SUMMARY", 28, 216, 1, colors.ink);
         }
         _ => {
-            let art = art::parameters(seed ^ 3110);
+            let art = art::parameters_at(seed ^ 3110, 0);
             c = art::landscape(seed, &art, p.content_split > 0.5);
             c.time(p.minutes, 38, 44, 6, [244; 3]);
             c.rect(18, 145, 220, 38, colors.panel);

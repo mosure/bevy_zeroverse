@@ -8,6 +8,8 @@ pub(crate) mod floor_guide;
 pub(crate) mod jacket;
 mod lettering;
 pub(crate) mod menus;
+mod notes;
+pub(crate) use notes::reading_point;
 pub(crate) mod notices;
 pub(crate) mod packing;
 pub(crate) mod room_signs;
@@ -43,6 +45,18 @@ pub struct PaperProgram {
     pub paper: [u8; 3],
     pub ink: [u8; 3],
     pub roughness: f32,
+}
+impl PaperProgram {
+    fn text_area(&self, x0: i32, width: i32) -> [i32; 4] {
+        let [left, top, right, bottom] = self.margin;
+        let x = x0 + left * width / 256;
+        [
+            x,
+            top,
+            x0 + width - right * width / 256 - x,
+            256 - bottom - top,
+        ]
+    }
 }
 pub fn parameters(seed: u64) -> PaperProgram {
     let mut r = stream(seed, 864);
@@ -84,16 +98,14 @@ pub fn parameters(seed: u64) -> PaperProgram {
 pub(crate) fn pixels(seed: u64) -> Vec<u8> {
     let p = parameters(seed);
     let mut c = Canvas::new(p.paper);
-    draw_page(&mut c, &p, seed, 0, 256);
+    draw_page(&mut c, &p, &notes::Pen::new(&p, seed, 0.8), seed, 0, 256);
     c.0
 }
 
-fn draw_page(c: &mut Canvas, p: &PaperProgram, seed: u64, x0: i32, width: i32) {
-    let mut r = stream(seed, 0x5041504552575249);
-    let [left, top, right, bottom] = p.margin;
-    let left = x0 + left * width / 256;
-    let right = x0 + width - right * width / 256;
-    let bottom = 256 - bottom;
+fn draw_page(c: &mut Canvas, p: &PaperProgram, pen: &notes::Pen, seed: u64, x0: i32, width: i32) {
+    let region = p.text_area(x0, width);
+    let [left, top, w, h] = region;
+    let (right, bottom) = (left + w, top + h);
     let rule = std::array::from_fn(|i| {
         (p.paper[i] as f32 * (1. - p.ruling_strength) + p.ink[i] as f32 * p.ruling_strength).round()
             as u8
@@ -123,66 +135,10 @@ fn draw_page(c: &mut Canvas, p: &PaperProgram, seed: u64, x0: i32, width: i32) {
             [205, 162, 158],
         );
     }
-    c.clipped([left, top, right - left, bottom - top], |c| {
-        let col_width = (right - left) / p.columns as i32;
-        for column in 0..p.columns {
-            let origin = left + column as i32 * col_width;
-            for baseline in (top + p.spacing as i32 - 2..bottom).step_by(p.spacing) {
-                if !r.random_bool(p.writing as f64) {
-                    continue;
-                }
-                let mut x = origin + r.random_range(0..8);
-                if p.layout == 4 {
-                    let size = (p.spacing as i32 / 3).max(3);
-                    for (a, b) in [
-                        ([x, baseline - size], [x + size, baseline - size]),
-                        ([x + size, baseline - size], [x + size, baseline]),
-                        ([x + size, baseline], [x, baseline]),
-                        ([x, baseline], [x, baseline - size]),
-                    ] {
-                        c.line(a.map(|v| v as f32), b.map(|v| v as f32), 1, rule);
-                    }
-                    x += size + 5;
-                }
-                let end = origin + col_width - r.random_range(8..(col_width / 3).max(9));
-                while x + 8 < end {
-                    let word = r.random_range(8..30).min(end - x);
-                    let mut previous = [x as f32, baseline as f32];
-                    for dx in (2..=word).step_by(2) {
-                        let point = [
-                            (x + dx) as f32 + p.slant * r.random_range(0.0..3.0),
-                            baseline as f32 + r.random_range(-4.0..0.5),
-                        ];
-                        c.line(previous, point, 1, p.ink);
-                        previous = point;
-                    }
-                    x += word + r.random_range(4..10);
-                }
-            }
-        }
-        if p.layout == 5 && p.writing > 0. {
-            for _ in 0..r.random_range(1..=4) {
-                let center = [
-                    r.random_range((left + 18) as f32..(right - 18) as f32),
-                    r.random_range((top + 18) as f32..(bottom - 18) as f32),
-                ];
-                let radius = [r.random_range(10.0..28.0), r.random_range(6.0..18.0)];
-                c.ring(center, radius, p.ink);
-                c.line(
-                    [center[0] + radius[0], center[1]],
-                    [
-                        center[0] + radius[0] + r.random_range(9.0..35.0),
-                        center[1] + r.random_range(-12.0..12.0),
-                    ],
-                    1,
-                    p.ink,
-                );
-            }
-        }
-    });
+    c.clipped(region, |c| pen.write(c, p, seed, region, x0 != 0));
 }
 
-pub(super) fn prepare_slot(seed: u64, slot: usize) -> Image {
+pub(crate) fn prepare_slot(seed: u64, slot: usize) -> Image {
     let rgba = if (score::FIRST..score::END).contains(&slot) {
         score::pixels(seed)
     } else if slot < variants::COUNT {

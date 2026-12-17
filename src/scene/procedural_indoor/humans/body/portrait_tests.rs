@@ -18,6 +18,7 @@ mod legwear;
 mod orbits;
 mod profile;
 mod scalp;
+mod temples;
 
 fn prior_profiles(people: &[IndoorHuman]) -> Vec<IndoorHuman> {
     let mut old = people.to_vec();
@@ -63,6 +64,10 @@ fn repeated_actor_seeds_keep_their_own_pigment_charts() {
         a.material_key(HumanSurface::Top),
         b.material_key(HumanSurface::Top)
     );
+    b.appearance.as_mut().unwrap().top = [0.87, 0.85, 0.86];
+    for surface in [HumanSurface::Top, HumanSurface::Seam] {
+        assert_ne!(a.material_key(surface), b.material_key(surface));
+    }
     for p in [&mut a, &mut b] {
         p.appearance
             .as_mut()
@@ -82,6 +87,74 @@ fn repeated_actor_seeds_keep_their_own_pigment_charts() {
         b.material_key(HumanSurface::Brow)
     );
 }
+#[test]
+fn changing_yarn_on_a_copy_keeps_matching_materials_shared() {
+    use HumanSurface::*;
+    let mut h = actor(202);
+    let mut copy = h.clone();
+    copy.id += 1;
+    let key = |p: &IndoorHuman| p.material_key(Top);
+    assert_eq!(key(&h), key(&copy));
+    let layers = copy.appearance.as_mut().unwrap().layers.as_mut().unwrap();
+    layers.yarn_lustre.as_mut().unwrap()[0] = 1.;
+    assert_ne!(key(&h), key(&copy));
+    assert_ne!(h.material_key(Seam), copy.material_key(Seam));
+    let a = h.appearance.as_mut().unwrap();
+    a.layers.as_mut().unwrap().yarn_lustre = copy
+        .appearance
+        .as_ref()
+        .unwrap()
+        .layers
+        .as_ref()
+        .unwrap()
+        .yarn_lustre;
+    assert_eq!(key(&h), key(&copy));
+    copy.appearance.as_mut().unwrap().weave_scale *= 0.97;
+    assert_ne!(key(&h), key(&copy));
+}
+
+#[test]
+fn solid_dyes_reuse_existing_yarn_and_legacy_wardrobes_keep_their_print() {
+    use super::super::{cloth_finish, HumanOutfit};
+    let mut h = actor(155);
+    h.outfit = HumanOutfit::Shirt;
+    let mut counters = [0; 4];
+    for seed in 0..1024 {
+        let layer = super::super::finishes::LayerFinishes::sample(seed);
+        let [top, lower] = layer.solid_dyes.unwrap();
+        counters[usize::from(top) + 2 * usize::from(lower)] += 1;
+    }
+    assert!(counters.iter().all(|&n| n > 100));
+    println!("1024 wardrobes, solid dye on neither/top/trousers/both {counters:?}");
+    let mut other = h.clone();
+    let layers = h.appearance.as_mut().unwrap().layers.as_mut().unwrap();
+    layers.solid_dyes = Some([true, true]);
+    let mut encoded = serde_json::to_value(layers).unwrap();
+    encoded.as_object_mut().unwrap().remove("solid_dyes");
+    encoded.as_object_mut().unwrap().remove("yarn_lustre");
+    other.appearance.as_mut().unwrap().layers =
+        Some(serde_json::from_value(encoded.clone()).unwrap());
+    assert_eq!(
+        serde_json::to_value(other.appearance.as_ref().unwrap().layers.as_ref().unwrap()).unwrap(),
+        encoded
+    );
+    for part in [
+        HumanSurface::Top,
+        HumanSurface::Seam,
+        HumanSurface::Trousers,
+    ] {
+        assert_eq!(h.material_color(part), other.material_color(part));
+        assert!(h.solid_cloth(part));
+        assert!(!other.solid_cloth(part));
+        assert!(cloth_finish(&h, part).is_none());
+        assert!(cloth_finish(&other, part).is_some());
+    }
+    assert_ne!(
+        h.material_key(HumanSurface::Top),
+        other.material_key(HumanSurface::Top)
+    );
+}
+
 #[test]
 fn fitted_grooms_keep_anatomy_and_pose_on_actual_anny_bodies() {
     let mut total = [0; 5];

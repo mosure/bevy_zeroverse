@@ -2,12 +2,17 @@
 use super::*;
 use crate::scene::procedural_indoor::{layout::stream, preparation::AssetStore};
 use rand::Rng;
+pub(crate) mod foliage;
 pub(crate) mod ground;
+pub(crate) mod orchard;
+pub(crate) mod recess;
 
 pub(crate) const FIRST: usize = 200;
 pub(crate) const COUNT: usize = 6;
 const SHADE_FIRST: usize = FIRST + COUNT;
 const SHADE_DYES: usize = 4;
+const PETAL_FIRST: usize = SHADE_FIRST + SHADE_DYES;
+const PETAL_HUES: [f32; 5] = [42., 329., 13., 266., 54.];
 const SURFACES: [Surface; 8] = [
     Surface::Concrete,
     Surface::Paint,
@@ -21,8 +26,42 @@ const SURFACES: [Surface; 8] = [
 
 pub(crate) fn supports(surface: Surface, slot: usize) -> bool {
     (SURFACES.contains(&surface) && (FIRST..FIRST + COUNT).contains(&slot))
+        || recess::supports(surface, slot)
+        || foliage::supports(surface, slot)
+        || orchard::supports(surface, slot)
+        || (surface == Surface::LeafLight
+            && (PETAL_FIRST..PETAL_FIRST + PETAL_HUES.len()).contains(&slot))
         || (surface == Surface::FabricAlt
             && (SHADE_FIRST..SHADE_FIRST + SHADE_DYES).contains(&slot))
+}
+
+pub(crate) fn petal_slot(seed: u64) -> usize {
+    PETAL_FIRST + stream(seed, u64::from_le_bytes(*b"PetalDye")).random_range(0..PETAL_HUES.len())
+}
+
+/// Reuse the outdoor canvas dyes and woven maps. Retain the bench's class.
+pub(crate) fn patio_cushion(seed: u64, class: &str) -> String {
+    let mut dye = stream(seed, u64::from_le_bytes(*b"DeckDyes"));
+    if dye.random_bool(0.43) {
+        return label(Surface::FabricAlt, class, seed);
+    }
+    format!(
+        "{class}#finish{}",
+        SHADE_FIRST + dye.random_range(0..SHADE_DYES)
+    )
+}
+
+fn petal(material: &mut StandardMaterial, seed: u64, i: usize) {
+    let mut dye = stream(seed, u64::from_le_bytes(*b"BloomLot") + i as u64);
+    let (s, l) = if i == 4 {
+        (0.27, 0.86)
+    } else {
+        (dye.random_range(0.48..0.82), dye.random_range(0.46..0.70))
+    };
+    material.base_color = Color::hsl(PETAL_HUES[i] + dye.random_range(-9.0..9.), s, l);
+    // Reuse the veined normal/roughness maps and two-sided leaf shading.
+    // Chlorophyll is already baked into the original albedo.
+    material.base_color_texture = None;
 }
 
 /// Both solid and alternating canvas gores use the existing woven PBR maps.
@@ -131,10 +170,35 @@ pub(crate) fn apply(material: &mut StandardMaterial, seed: u64, surface: Surface
 pub(super) fn build(
     scene: &IndoorManifest,
     base: &[Handle<StandardMaterial>],
+    images: &mut impl AssetStore<Image>,
     materials: &mut impl AssetStore<StandardMaterial>,
     used: Option<&std::collections::BTreeSet<(Surface, usize)>>,
 ) -> std::collections::BTreeMap<(Surface, usize), Handle<StandardMaterial>> {
     let mut result = std::collections::BTreeMap::new();
+    if scene.generator_version >= recess::VERSION {
+        recess::evening::install(scene, base, images, materials, used, &mut result);
+        recess::install(
+            scene.material_seed(),
+            base,
+            images,
+            materials,
+            used,
+            &mut result,
+        );
+    }
+    if scene.generator_version >= super::super::envelope::courtyard::OPEN_EDGE_VERSION {
+        foliage::install(scene.material_seed(), images, materials, used, &mut result);
+        orchard::install(scene.material_seed(), base, materials, used, &mut result);
+        for i in 0..PETAL_HUES.len() {
+            let key = (Surface::LeafLight, PETAL_FIRST + i);
+            if used.is_some_and(|set| !set.contains(&key)) {
+                continue;
+            }
+            let mut m = materials.get(&base[key.0 as usize]).unwrap().clone();
+            petal(&mut m, scene.material_seed(), i);
+            result.insert(key, materials.add(m));
+        }
+    }
     for surface in SURFACES {
         let count = if surface == Surface::FabricAlt
             && scene.generator_version >= super::super::envelope::courtyard::TERRACE_VERSION

@@ -124,6 +124,9 @@ impl TeachingSeat {
         let back = backrest::Backrest::sample(o, seat_width, back_z, fixed, lift, &mut r);
         let tablet = (!fixed && !ensemble).then(|| {
             let mut tablet = Tablet::sample(o, shell_stock, &mut r);
+            if version >= crate::scene::procedural_indoor::program::STUDY_PLACES_VERSION {
+                tablet.fit_occupied_seat(o);
+            }
             tablet.center.y += lift;
             tablet
         });

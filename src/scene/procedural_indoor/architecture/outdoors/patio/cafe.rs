@@ -1,5 +1,27 @@
 use super::*;
-use crate::scene::procedural_indoor::geometry::Geometry;
+use crate::scene::procedural_indoor::{geometry::Geometry, objects::tables::bistro::Shade};
+
+mod chair;
+mod table;
+#[cfg(test)]
+mod tests;
+
+/// Small parts viewed from behind the glazing need the highlight along
+/// the main edge. Keep just the four corners of each inset ring.
+fn plank(g: &mut Geometry, size: Vec3, round: f32, tf: Transform) {
+    let [x, z] = (size.xz() * 0.5).to_array();
+    g.profile_slab(
+        &[
+            Vec2::new(-x, -z),
+            Vec2::new(x, -z),
+            Vec2::new(x, z),
+            Vec2::new(-x, z),
+        ],
+        size.y,
+        round,
+        tf,
+    );
+}
 
 pub(super) struct Setting {
     top: Surface,
@@ -8,26 +30,37 @@ pub(super) struct Setting {
     seat_stock: Surface,
     pub(super) seats: Vec<Seat>,
     pub(super) shade: Option<Shade>,
+    stock: Option<(table::Table, chair::Chair)>,
 }
 
 pub(super) struct Seat {
-    center: Vec2,
+    pub(super) center: Vec2,
     yaw: f32,
     width: f32,
     height: f32,
     back: f32,
 }
 
-pub(super) struct Shade {
-    pub(super) radius: f32,
-    edge: f32,
-    rise: f32,
-    hem: f32,
-    ribs: usize,
-}
-
 impl Setting {
-    pub(super) fn sample(r: &mut impl Rng, lot_width: f32) -> Self {
+    /// Chairs are generated in circular order. Leave the broadest gap
+    /// unguarded, including when it straddles the first and last chair.
+    pub(super) fn entrance(&self) -> Vec2 {
+        let mut widest = 0.;
+        let mut direction = Vec2::ZERO;
+        for (i, s) in self.seats.iter().enumerate() {
+            let t = &self.seats[(i + 1) % self.seats.len()];
+            let start = s.center.x.atan2(s.center.y);
+            let gap = (t.center.x.atan2(t.center.y) - start).rem_euclid(TAU);
+            if gap > widest {
+                let mid = start + gap * 0.5;
+                direction = Vec2::new(mid.sin(), mid.cos());
+                widest = gap;
+            }
+        }
+        direction
+    }
+
+    pub(super) fn sample(r: &mut impl Rng, p: &Parcel, version: u32) -> Self {
         let radius = r.random_range(0.34..0.56);
         let height = r.random_range(0.72..0.79);
         let count = r.random_range(2..=4);
@@ -49,15 +82,37 @@ impl Setting {
                 }
             })
             .collect();
-        let max_shade = (lot_width * 0.5 - 0.08).min(1.64);
-        let shade = (max_shade >= 1.0 && r.random_bool(0.60)).then(|| Shade {
-            radius: r.random_range(0.98..=max_shade),
-            edge: r.random_range(2.10..2.34),
-            rise: r.random_range(0.26..0.47),
-            hem: r.random_range(0.024..0.118),
-            ribs: [6, 8, 10][r.random_range(0..3)],
+        let max_shade = (p.size.min_element() * 0.5 - 0.08).min(1.64);
+        let shade = (p.kind == 2 && max_shade >= 1.0 && r.random_bool(0.60)).then(|| {
+            let radius = r.random_range(0.98..=max_shade);
+            // Outdoor commercial frames have heavier posts. Sample hardware
+            // independently so the dining plan and canvas stay unchanged.
+            let mast = if version >= OPEN_EDGE_VERSION {
+                let mut hardware = stream(p.seed, u64::from_le_bytes(*b"CafePost"));
+                hardware.random_range(0.0355..0.040) + 0.026 * (radius - 0.98)
+            } else {
+                0.021
+            };
+            Shade {
+                radius,
+                mast,
+                edge: r.random_range(2.10..2.34),
+                rise: r.random_range(0.26..0.47),
+                hem: r.random_range(0.024..0.118),
+                ribs: [6, 8, 10][r.random_range(0..3)],
+            }
         });
         Self {
+            // Separate stock from the layout stream. Changing a chair or
+            // the edge of a tabletop must not change the parcel or its approach.
+            stock: (version >= OPEN_EDGE_VERSION).then(|| {
+                let mut table = stream(p.seed, u64::from_le_bytes(*b"DeckBase"));
+                let mut chair = stream(p.seed, u64::from_le_bytes(*b"DeckBack"));
+                (
+                    table::Table::sample(&mut table, first, count),
+                    chair::Chair::sample(&mut chair),
+                )
+            }),
             top: [Surface::Metal, Surface::WoodEdge, Surface::Concrete][r.random_range(0..3)],
             radius,
             height,
@@ -79,23 +134,48 @@ impl Setting {
     }
 
     pub(super) fn build(&self, a: &mut Assembly, seed: u64, tf: Transform) {
+        if let Some((table, chair)) = self.stock {
+            table.build(a, self, seed, tf);
+            for s in &self.seats {
+                chair.build(a, s, self.seat_stock, seed, s.frame(tf));
+            }
+            if let Some(shade) = &self.shade {
+                shade.build(a, tf, seed, self.height - table.thickness - 0.001);
+            }
+        } else {
+            self.legacy(a, seed, tf);
+        }
+    }
+
+    pub(super) fn measure(&self, out: &mut Vec<(&'static str, f32)>) {
+        if let Some((table, chair)) = self.stock {
+            table.measure(out);
+            chair.measure(out, &self.seats[0]);
+        }
+    }
+
+    fn legacy(&self, a: &mut Assembly, seed: u64, tf: Transform) {
         let part = |s, name| exterior::label(s, name, seed);
         let foot = self.radius * 0.56;
+        // The socket continues into the pedestal, leaving room for the sleeve.
+        let bore = self
+            .shade
+            .as_ref()
+            .map_or(0., |s| (s.mast + 0.003).max(0.025));
+        let shaft = (bore + 0.006).max(0.049);
         let pedestal = a.part(Surface::Metal, &part(Surface::Metal, "table"));
         pedestal.lathe(
             &[
                 (foot, 0.),
                 (foot, 0.026),
                 (0.069, 0.076),
-                (0.049, 0.11),
-                (0.049, self.height - 0.055),
+                (shaft, 0.11),
+                (shaft, self.height - 0.055),
                 (0.115, self.height - 0.033),
             ],
             16,
             tf,
         );
-        // A real central bore takes the parasol pole in the shaded stock.
-        let bore = if self.shade.is_some() { 0.025 } else { 0. };
         let r = self.radius;
         let h = self.height;
         let stock = a.part(self.top, &part(self.top, "table"));
@@ -116,15 +196,19 @@ impl Setting {
             seat.build(a, tf, seed, self.seat_stock);
         }
         if let Some(shade) = &self.shade {
-            shade.build(a, tf, seed, self.height);
+            shade.build(a, tf, seed, self.height - 0.034);
         }
     }
 }
 
 impl Seat {
+    fn frame(&self, tf: Transform) -> Transform {
+        Transform::from_translation(tf.transform_point(self.center.extend(0.).xzy()))
+            .with_rotation(tf.rotation * Quat::from_rotation_y(self.yaw))
+    }
+
     fn build(&self, a: &mut Assembly, tf: Transform, seed: u64, stock: Surface) {
-        let frame = Transform::from_translation(tf.transform_point(self.center.extend(0.).xzy()))
-            .with_rotation(tf.rotation * Quat::from_rotation_y(self.yaw));
+        let frame = self.frame(tf);
         let (w, h) = (self.width, self.height);
         let metal = a.part(
             Surface::Metal,
@@ -178,88 +262,5 @@ impl Seat {
             Transform::from_translation(back)
                 .with_rotation(frame.rotation * Quat::from_rotation_x(-0.15)),
         );
-    }
-}
-
-impl Shade {
-    fn build(&self, a: &mut Assembly, tf: Transform, seed: u64, table_height: f32) {
-        let label = |s| exterior::label(s, "other_structure", seed);
-        let peak = self.edge + self.rise;
-        let hub = 0.040;
-        let metal = a.part(Surface::Metal, &label(Surface::Metal));
-        metal.lathe(
-            &[
-                (0.021, table_height - 0.034),
-                (0.021, peak - 0.062),
-                (hub, peak - 0.035),
-                (hub, peak + 0.012),
-                (0., peak + 0.025),
-            ],
-            12,
-            tf,
-        );
-        let rim = |theta: f32, r: f32, h: f32| {
-            tf.transform_point(Vec3::new(theta.cos() * r, h, theta.sin() * r))
-        };
-        for i in 0..self.ribs {
-            let angle = TAU * i as f32 / self.ribs as f32;
-            metal.tube(
-                &[
-                    rim(angle, hub, peak - 0.025),
-                    rim(
-                        angle,
-                        self.radius * 0.52,
-                        self.edge + 0.68 * self.rise - 0.029,
-                    ),
-                    rim(angle, self.radius - 0.012, self.edge - 0.024),
-                ],
-                0.009,
-                5,
-            );
-        }
-        let fabric = exterior::shade_labels(seed);
-        for i in 0..self.ribs {
-            let canvas = a.part(Surface::FabricAlt, &fabric[i % 2]);
-            let a = TAU * i as f32 / self.ribs as f32;
-            let b = TAU * (i + 1) as f32 / self.ribs as f32;
-            let band = |g: &mut Geometry, inner, y0, outer, y1, normal| {
-                g.metric_quad(
-                    [
-                        rim(a, inner, y0),
-                        rim(b, inner, y0),
-                        rim(b, outer, y1),
-                        rim(a, outer, y1),
-                    ],
-                    normal,
-                );
-            };
-            let mid = self.radius * 0.52;
-            let ridge = self.edge + self.rise * 0.68;
-            for (y, normal) in [(0., Vec3::Y), (-0.012, Vec3::NEG_Y)] {
-                band(canvas, hub, peak + y, mid, ridge + y, normal);
-                band(canvas, mid, ridge + y, self.radius, self.edge + y, normal);
-            }
-            let normal = tf.rotation * Vec3::new(((a + b) * 0.5).cos(), 0., ((a + b) * 0.5).sin());
-            // A turned hem closes the two faces. Keep the lower lip inside the
-            // lot even on stock with a long drop.
-            let lip = self.edge - self.hem;
-            band(canvas, self.radius, self.edge, self.radius, lip, normal);
-            band(
-                canvas,
-                self.radius,
-                self.edge - 0.012,
-                self.radius - 0.007,
-                lip,
-                -normal,
-            );
-            band(
-                canvas,
-                self.radius - 0.007,
-                lip,
-                self.radius,
-                lip,
-                Vec3::NEG_Y,
-            );
-        }
     }
 }

@@ -5,13 +5,17 @@ use super::super::super::materials::exterior::{
     label,
 };
 use super::*;
+use crate::scene::procedural_indoor::{
+    envelope::courtyard::OPEN_EDGE_VERSION, footprint::Footprint,
+};
 mod paving;
 pub(super) mod planting_bed;
+mod skin;
 pub(super) use paving::Frame;
 use paving::{Paving, Rect};
 
 pub(super) const FIRST_VERSION: u32 = 173;
-const GRADE: f32 = -0.07;
+pub(super) const GRADE: f32 = -0.07;
 pub(super) const PATIO: f32 = 0.03;
 
 #[derive(Clone, Copy)]
@@ -38,27 +42,36 @@ fn surrounds(
     // otherwise put paving on almost every multi-frontage site.
     let hardscape = scene.generator_version >= FIRST_VERSION
         && stream(scene.seed, 9538).random::<f32>() >= 0.08 + 0.16 * (1. - d.building_fraction);
+    // The sky closes on a sphere, measured from the lot centre. Adding
+    // 18 m independently to each short wall can end the ground several
+    // metres before that sphere. This exposes sky below grade behind
+    // parapets and through glazing on the short dimension of long rooms.
+    let far = if scene.generator_version >= OPEN_EDGE_VERSION {
+        super::super::background::radius(scene) + 0.10
+    } else {
+        0.
+    };
+    let out_left = (left - 18.).min(-far);
+    let out_right = (right + 18.).max(far);
+    let out_back = (back - 18.).min(-far);
+    let out_front = (front + 18.).max(far);
     let bounds = [
         (
-            Vec2::new(left - 18., back - 18.),
-            Vec2::new(left, front + 18.),
+            Vec2::new(out_left, out_back),
+            Vec2::new(left, out_front),
             Vec2::NEG_X,
         ),
         (
-            Vec2::new(right, back - 18.),
-            Vec2::new(right + 18., front + 18.),
+            Vec2::new(right, out_back),
+            Vec2::new(out_right, out_front),
             Vec2::X,
         ),
         (
-            Vec2::new(left, back - 18.),
+            Vec2::new(left, out_back),
             Vec2::new(right, back),
             Vec2::NEG_Y,
         ),
-        (
-            Vec2::new(left, front),
-            Vec2::new(right, front + 18.),
-            Vec2::Y,
-        ),
+        (Vec2::new(left, front), Vec2::new(right, out_front), Vec2::Y),
     ];
     for (side, (lo, hi, outward)) in bounds.into_iter().enumerate() {
         let bounds = Rect { lo, hi };
@@ -124,6 +137,24 @@ fn surrounds(
     }
 }
 
+pub(super) fn forecourts(
+    scene: &IndoorManifest,
+    windows: &[WindowView],
+    district: &District,
+) -> Vec<Footprint> {
+    let mut reserved = Vec::new();
+    surrounds(scene, windows, district, |_, apron| {
+        if let Some(Forecourt { rect, .. }) = apron {
+            reserved.push(Footprint::oriented(
+                (rect.lo + rect.hi) * 0.5,
+                rect.size(),
+                0.,
+            ));
+        }
+    });
+    reserved
+}
+
 pub(super) fn grade(
     a: &mut Assembly,
     scene: &IndoorManifest,
@@ -142,24 +173,31 @@ pub(super) fn grade(
         (surface, label(surface, "floor", scene.seed))
     };
     let frame = Frame::new(Vec2::ZERO, 0.);
-    surrounds(scene, windows, d, |r, court| {
-        let g = a.part(surface, &ground_label);
-        let first = g.positions.len();
-        if let Some(c) = court {
-            paving::fill_apron(frame, g, r, c.rect, GRADE, c.paving.relief);
-        } else {
-            g.cuboid(
-                Vec3::new(r.size().x, 0.20, r.size().y),
-                0.,
-                Transform::from_xyz((r.lo.x + r.hi.x) * 0.5, -0.17, (r.lo.y + r.hi.y) * 0.5),
-            );
-        }
-        if scene.generator_version >= VERSION {
-            // A continuous site-space chart across corners, recesses and cutbacks.
-            for i in first..g.positions.len() {
-                if g.normals[i][1] > 0.99 {
-                    let [x, _, z] = g.positions[i];
-                    g.uvs[i] = [x, -z];
+    let mut plots = Vec::with_capacity(6);
+    surrounds(scene, windows, d, |r, court| plots.push((r, court)));
+    if scene.generator_version >= OPEN_EDGE_VERSION {
+        skin::append(a.part(surface, &ground_label), &plots);
+    }
+    for (r, court) in plots {
+        if scene.generator_version < OPEN_EDGE_VERSION {
+            let g = a.part(surface, &ground_label);
+            let first = g.positions.len();
+            if let Some(c) = court {
+                paving::fill_apron(frame, g, r, c.rect, GRADE, c.paving.relief);
+            } else {
+                g.cuboid(
+                    Vec3::new(r.size().x, 0.20, r.size().y),
+                    0.,
+                    Transform::from_xyz((r.lo.x + r.hi.x) * 0.5, -0.17, (r.lo.y + r.hi.y) * 0.5),
+                );
+            }
+            if scene.generator_version >= VERSION {
+                // A continuous site-space chart across corners, recesses and cutbacks.
+                for i in first..g.positions.len() {
+                    if g.normals[i][1] > 0.99 {
+                        let [x, _, z] = g.positions[i];
+                        g.uvs[i] = [x, -z];
+                    }
                 }
             }
         }
@@ -175,7 +213,7 @@ pub(super) fn grade(
                 None,
             );
         }
-    });
+    }
 }
 
 pub(super) fn paving_label(version: u32, surface: Surface, name: &str, seed: u64) -> String {
@@ -232,6 +270,63 @@ impl Bed {
             coping: PATIO + r.random_range(0.009..0.024),
         })
     }
+}
+
+/// The same coping footprint is used to place a new planting strip
+/// beside a dining group and to cut the actual opening in its paving.
+pub(super) fn patio_bed(
+    p: &Parcel,
+    plants: &[IndoorObject],
+    version: u32,
+) -> Option<bevy::math::Rect> {
+    Bed::fit(p, Frame::new(p.center, p.yaw), plants, version).map(Bed::bounds)
+}
+
+/// Raised planters share the coping topology used by recessed soil beds.
+/// The root plane stops at the inside of the return on all four sides.
+pub(super) fn trough(
+    a: &mut Assembly,
+    tf: Transform,
+    size: Vec3,
+    stock: Surface,
+    seed: u64,
+    nursery: plants::bed::Collection,
+) {
+    let d = size.xz() * 0.5;
+    let outer = Rect { lo: -d, hi: d };
+    let inner = outer.inset(match stock {
+        Surface::Metal => 0.024,
+        Surface::WoodEdge => 0.036,
+        _ => 0.052,
+    });
+    let frame = Frame::oriented(tf.translation.xz(), tf.rotation);
+    let top = tf.translation.y + size.y;
+    let soil = top - 0.023;
+    let (cap, thickness, inset) = match stock {
+        Surface::Metal => (stock, 0.032, 0.013),
+        Surface::WoodEdge => (Surface::Metal, 0.043, 0.021),
+        Surface::Terracotta => (stock, 0.059, 0.026),
+        _ => (Surface::Concrete, 0.071, 0.030),
+    };
+    frame.skirt(
+        a.part(stock, &label(stock, "plant", seed)),
+        outer,
+        tf.translation.y - 0.009,
+        top - thickness,
+        inset,
+    );
+    frame.rim(
+        a.part(cap, &label(cap, "plant", seed)),
+        outer,
+        inner,
+        soil,
+        top - thickness,
+        top,
+    );
+    frame.top(a.part(Surface::Soil, "plant"), inner, soil, Vec2::ZERO);
+    let soil_frame =
+        Transform::from_translation(tf.translation.with_y(soil)).with_rotation(tf.rotation);
+    plants::bed::plant_trough(a, nursery, seed, soil_frame, inner.size());
 }
 
 /// Raised courtyard / pergola deck. Paver joints and the tree opening both have
@@ -306,6 +401,7 @@ pub(super) fn measure(
     windows: &[WindowView],
     district: &District,
     sites: &[Parcel],
+    entrances: &mut Vec<(usize, streets::Entrance)>,
     out: &mut Vec<(&'static str, f32)>,
 ) {
     if scene.generator_version < FIRST_VERSION {
@@ -360,7 +456,21 @@ pub(super) fn measure(
             {
                 out.push(("exterior_patio_specimen_trees", 0.));
             }
+            if scene.generator_version
+                >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION
+            {
+                entrances.push((i, dining.approach(p)));
+                let border = dining.border(p, scene);
+                let edge = patio::Divider::fit(p, &dining, &border, scene.generator_version);
+                patio::Divider::measure(edge.as_ref(), out);
+                out.push(("exterior_patio_dining_plants", border.len() as f32));
+                for plant in border {
+                    out.push(("exterior_rooted_plant_height_m", plant.size.y));
+                    out.push(("exterior_rooted_plant_species", plant.variant as f32));
+                }
+            }
             dining.measure(out);
+            dining.service(p, scene).measure(out);
             continue;
         }
         if scene.generator_version

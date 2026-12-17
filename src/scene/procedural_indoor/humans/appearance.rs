@@ -1,6 +1,7 @@
 //! Continuous phenotype-independent surface and garment parameters.
 use super::*;
 mod silver;
+mod wardrobe;
 pub use silver::SilverHair;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,6 +148,41 @@ mod tests {
     }
 
     #[test]
+    fn complexion_has_independent_chroma_at_each_pigmentation_level() {
+        let mut old = [0.; 4];
+        let mut new = [0.; 4];
+        let mut counts = [0; 4];
+        let read = |a: &Appearance| {
+            let c = a.color(HumanSurface::Skin).unwrap().to_srgba();
+            Vec3::new(c.red, c.green, c.blue)
+        };
+        for seed in 0..2048 {
+            let mut a = Appearance::sample(seed);
+            let i = (a.melanin * 4.) as usize;
+            let tint = read(&a);
+            let change = |x: Vec3| x.x - x.z;
+            assert!(tint.min_element() > 0. && tint.max_element() < 1.);
+            let detail = a.face.portrait.as_mut().unwrap().detail.unwrap();
+            a.face.portrait.as_mut().unwrap().detail = None;
+            let base = read(&a);
+            let luma = Vec3::new(0.2126, 0.7152, 0.0722);
+            assert!(luma.dot(tint - base).abs() < 1e-6);
+            assert!(
+                (change(tint) / change(base) - (0.62 + 0.43 * detail.skin_chroma)).abs() < 1e-5
+            );
+            counts[i] += 1;
+            old[i] += change(base);
+            new[i] += change(tint);
+        }
+        for i in 0..4 {
+            old[i] /= counts[i] as f32;
+            new[i] /= counts[i] as f32;
+            assert!(new[i] > old[i] * 0.78 && new[i] < old[i] * 0.9);
+        }
+        println!("Mean skin sRGB chroma by melanin quartile {old:?} to {new:?}");
+    }
+
+    #[test]
     fn face_body_groom_and_clothing_vary_independently() {
         let mut ranges = [const { Vec::<f32>::new() }; 7];
         let mut shirt_hems = [0_usize; 3];
@@ -215,6 +251,26 @@ mod tests {
             assert_eq!(a, round);
             let portrait = a.face.portrait.unwrap();
             assert!(portrait.valid());
+            let mut detail = portrait.detail.unwrap();
+            assert_eq!(detail, PortraitDetail::sample(seed));
+            detail.iris_contrast = f32::NAN;
+            assert!(!PortraitFit {
+                detail: Some(detail),
+                ..portrait
+            }
+            .valid());
+            let mut old = json["face"]["portrait"].clone();
+            assert!(old.as_object_mut().unwrap().remove("detail").is_some());
+            let archived: PortraitFit = serde_json::from_value(old.clone()).unwrap();
+            assert_eq!(
+                archived,
+                PortraitFit {
+                    detail: None,
+                    ..portrait
+                }
+            );
+            assert!(archived.valid());
+            assert_eq!(serde_json::to_value(archived).unwrap(), old);
             assert!(!PortraitFit {
                 upper_lid_share: 1.,
                 ..portrait
@@ -355,6 +411,49 @@ fn default_volume() -> f32 {
     1.0
 }
 
+/// Colour and fibre controls shared by the two sides of the same face.
+/// These are unitless. Individual hairs and iris fibres use finer seeded variation.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortraitDetail {
+    /// From upright, brushed-out roots to a flatter sweep along the arch.
+    pub brow_sweep: f32,
+    /// Amount of exposed pink tissue towards the edges of the sclera.
+    pub sclera_flush: f32,
+    /// Contrast of the collarette and radial iris fibres.
+    pub iris_contrast: f32,
+    /// Colour of the vermilion relative to the surrounding skin.
+    pub lip_chroma: f32,
+    /// Central tubercle prominence after fitting the wearer's smile and lips.
+    pub lip_curve: f32,
+    /// Chroma of the diffuse skin colour, independent of its value and hue.
+    pub skin_chroma: f32,
+}
+impl PortraitDetail {
+    fn sample(seed: u64) -> Self {
+        let mut r = stream(seed, u64::from_le_bytes(*b"Portrait"));
+        Self {
+            brow_sweep: r.random(),
+            sclera_flush: r.random::<f32>().powi(2),
+            iris_contrast: r.random(),
+            lip_chroma: r.random(),
+            lip_curve: r.random(),
+            skin_chroma: r.random(),
+        }
+    }
+    fn valid(self) -> bool {
+        [
+            self.brow_sweep,
+            self.sclera_flush,
+            self.iris_contrast,
+            self.lip_chroma,
+            self.lip_curve,
+            self.skin_chroma,
+        ]
+        .into_iter()
+        .all(|v| (0.0..=1.).contains(&v))
+    }
+}
+
 /// Fit motion to the wearer's neutral face. Kept independent of the stream
 /// for pigment, expression, hair and body shape.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -363,6 +462,9 @@ pub struct PortraitFit {
     pub upper_lid_share: f32,
     /// Contact of the lips at rest, from relaxed to pressed.
     pub lip_pressure: f32,
+    /// Absent on saved portraits with the earlier pigment charts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<PortraitDetail>,
 }
 impl PortraitFit {
     fn sample(seed: u64) -> Self {
@@ -370,10 +472,13 @@ impl PortraitFit {
         Self {
             upper_lid_share: r.random_range(0.73..0.84),
             lip_pressure: r.random(),
+            detail: Some(PortraitDetail::sample(seed)),
         }
     }
     pub(super) fn valid(self) -> bool {
-        (0.70..=0.85).contains(&self.upper_lid_share) && (0.0..=1.0).contains(&self.lip_pressure)
+        (0.70..=0.85).contains(&self.upper_lid_share)
+            && (0.0..=1.0).contains(&self.lip_pressure)
+            && self.detail.is_none_or(PortraitDetail::valid)
     }
 }
 
@@ -478,15 +583,28 @@ fn default_weave_scale() -> f32 {
     1.0
 }
 impl Appearance {
-    pub(crate) fn cloth_grain(&self, surface: HumanSurface) -> (f32, f32, f32) {
-        let surface = if surface == HumanSurface::Shirt && self.garment.upper_panels.is_some() {
+    // A contrast panel can change colour without changing the knitted
+    // structure or sheen. The exposed underlayer of a jacket is separate.
+    fn yarn_surface(&self, surface: HumanSurface) -> HumanSurface {
+        if surface == HumanSurface::Shirt && self.garment.upper_panels.is_some() {
             HumanSurface::Top
         } else {
             surface
-        };
+        }
+    }
+    pub(super) fn yarn_lustre(&self, surface: HumanSurface) -> Option<f32> {
+        let [top, inner, legwear] = self.layers.as_ref()?.yarn_lustre?;
+        match self.yarn_surface(surface) {
+            HumanSurface::Top | HumanSurface::Seam => Some(top),
+            HumanSurface::Shirt => Some(inner),
+            HumanSurface::Trousers => Some(legwear),
+            _ => None,
+        }
+    }
+    pub(crate) fn cloth_grain(&self, surface: HumanSurface) -> (f32, f32, f32) {
         self.layers
             .as_ref()
-            .and_then(|f| f.cloth(surface))
+            .and_then(|f| f.cloth(self.yarn_surface(surface)))
             .unwrap_or((self.weave_scale, self.weave_rotation, self.cloth_roughness))
     }
     pub(crate) fn weave_uv_transform(&self, surface: HumanSurface) -> bevy::math::Affine2 {
@@ -499,44 +617,13 @@ impl Appearance {
     }
     pub(super) fn sample_dressed(seed: u64, outfit: HumanOutfit) -> Self {
         let mut rng = stream(seed, 46);
-        let mut color = |light_lo, light_hi| {
-            let c = Color::hsl(
-                rng.random_range(0.0..360.0),
-                rng.random_range(0.04..0.45),
-                rng.random_range(light_lo..light_hi),
-            )
-            .to_srgba();
-            [c.red, c.green, c.blue]
-        };
-        let top = color(0.13, 0.79);
-        let mut trousers = color(0.07, 0.48);
-        // Most trousers are neutral/dark; retain a smaller chromatic component.
-        if rng.random_bool(0.80) {
-            let n = rng.random_range(0.06..0.36);
-            let warmth = rng.random_range(-0.08..0.14);
-            trousers = [n * (1.0 + warmth), n, n * (1.0 - warmth)];
-        }
-        let darkness = rng.random_range(0.045..0.56);
-        let hair = if rng.random_bool(0.08) {
-            [darkness; 3]
-        } else {
-            let green = darkness * rng.random_range(0.50..0.86);
-            [darkness, green, green * rng.random_range(0.45..0.78)]
-        };
+        let base = wardrobe::base_dyes(&mut rng);
+        let mut layers = super::finishes::LayerFinishes::sample(seed);
+        let ([top, trousers], same_fabric) =
+            wardrobe::coordinate(seed, outfit, base, &mut layers.shirt);
         let mut pigment = stream(seed, 0x48414952544f4e45);
-        let hue: f32 = pigment.random();
-        let hair = if hue < 0.31 {
-            // Flax, sand and copper can all occur independently of complexion.
-            let copper = pigment.random::<f32>().powi(2);
-            let light = pigment.random_range(0.42..0.89);
-            [
-                light,
-                light * (0.84 - 0.39 * copper),
-                light * (0.62 - 0.39 * copper),
-            ]
-        } else {
-            hair
-        };
+        let (base, brow_value) = silver::base_pigment(&mut rng, &mut pigment);
+        let hair = silver::tone(base, &mut pigment);
         let ease = match outfit {
             HumanOutfit::Tee | HumanOutfit::Polo => 0.004..0.019,
             HumanOutfit::Knitwear | HumanOutfit::Shirt => 0.006..0.024,
@@ -544,8 +631,8 @@ impl Appearance {
         };
         let body = super::morphology::BodyProgram::sample(seed);
         let (hair_grey, silver_hair) = SilverHair::sample(seed, body.age);
-        Self {
-            layers: Some(super::finishes::LayerFinishes::sample(seed)),
+        let mut appearance = Self {
+            layers: Some(layers),
             form: Some(super::form::SurfaceForm::sample(seed)),
             melanin: rng.random_range(0.0..1.0),
             blood_tint: rng.random_range(0.015..0.09),
@@ -553,7 +640,7 @@ impl Appearance {
             top,
             trousers,
             hair,
-            brow_value: Some(pigment.random_range(0.52..0.93)),
+            brow_value: Some(brow_value),
             garment_ease: rng.random_range(ease),
             fold_amplitude: rng.random_range(0.0008..0.004),
             fold_frequency: rng.random_range(25.0..65.0),
@@ -575,7 +662,20 @@ impl Appearance {
             hair_program: super::hair::HairProgram::sample(seed),
             body_gender: None,
             body_program: Some(body),
+        };
+        if same_fabric {
+            // A two-piece suit is cut from one bolt, even when the
+            // trousers have faded differently. Leave the shirt independent.
+            let fabric = appearance.layers.as_mut().unwrap();
+            fabric.solid_dyes = Some([true; 2]);
+            fabric.roughness[0] = appearance.cloth_roughness;
+            fabric.weave_scale[0] = appearance.weave_scale;
+            fabric.weave_angle[0] = appearance.weave_rotation;
+            if let Some(light) = &mut fabric.yarn_lustre {
+                light[2] = light[0];
+            }
         }
+        appearance
     }
     pub(super) fn button_finish(&self) -> Option<super::garments::ButtonFinish> {
         // The older partitioned eye shares Detail with the fasteners.
@@ -584,7 +684,7 @@ impl Appearance {
         self.garment.buttons
     }
 
-    pub fn color(&self, surface: HumanSurface) -> Option<Color> {
+    fn skin_color(&self, surface: HumanSurface) -> [f32; 3] {
         // Continuous pigmentation, in sRGB. This is an appearance prior, not a
         // spectral skin model or a claim of subsurface transport accuracy.
         let t = self.melanin;
@@ -593,18 +693,34 @@ impl Appearance {
             0.74 * (1.0 - t) + 0.145 * t,
             0.61 * (1.0 - t) + 0.09 * t,
         ];
-        let skin = self.face.complexion.as_ref().map_or(skin, |c| c.tint(skin));
+        let mut skin = self.face.complexion.as_ref().map_or(skin, |c| c.tint(skin));
+        let detail = self.face.portrait.and_then(|f| f.detail);
+        // Apply the blood tint before varying chroma at the same sRGB luma.
+        // Earlier lip and beard colours used the untinted skin as their base.
+        if surface == HumanSurface::Skin || detail.is_some() {
+            skin[1] *= 1. - self.blood_tint * 0.3;
+            skin[2] *= 1. - self.blood_tint * 0.1;
+        }
+        if let Some(fit) = detail {
+            let value = 0.2126 * skin[0] + 0.7152 * skin[1] + 0.0722 * skin[2];
+            let chroma = 0.62 + 0.43 * fit.skin_chroma;
+            skin.map(|c| value + chroma * (c - value))
+        } else {
+            skin
+        }
+    }
+
+    pub fn color(&self, surface: HumanSurface) -> Option<Color> {
         let rgb = match surface {
-            HumanSurface::Skin => [
-                skin[0],
-                skin[1] * (1.0 - self.blood_tint * 0.3),
-                skin[2] * (1.0 - self.blood_tint * 0.1),
-            ],
-            HumanSurface::Lip => [
-                skin[0] * (0.92 - self.face.lip_tint * 0.10),
-                skin[1] * (0.84 - self.face.lip_tint * 0.28),
-                skin[2] * (0.86 - self.face.lip_tint * 0.22),
-            ],
+            HumanSurface::Skin => self.skin_color(surface),
+            HumanSurface::Lip => {
+                let skin = self.skin_color(surface);
+                [
+                    skin[0] * (0.92 - self.face.lip_tint * 0.10),
+                    skin[1] * (0.84 - self.face.lip_tint * 0.28),
+                    skin[2] * (0.86 - self.face.lip_tint * 0.22),
+                ]
+            }
             HumanSurface::Top => self.top,
             HumanSurface::Detail => self.button_finish()?.color(self.top),
             HumanSurface::Seam => self.top.map(|v| v * 0.86),
@@ -638,6 +754,7 @@ impl Appearance {
                 .hair
                 .map(|v| v * (1.0 - self.hair_grey * 0.65) + 0.56 * self.hair_grey),
             HumanSurface::FacialHair if self.face.groom.is_some() => {
+                let skin = self.skin_color(surface);
                 let groom = self.face.groom.unwrap();
                 let grey = self.hair_grey + (1. - self.hair_grey) * groom.silver;
                 let density = if groom.style == super::grooming::FacialHairStyle::Stubble {
@@ -651,9 +768,13 @@ impl Appearance {
                 );
                 std::array::from_fn(|i| skin[i] + (pigment[i] - skin[i]) * density)
             }
-            HumanSurface::FacialHair => std::array::from_fn(|i| {
-                skin[i] * (1.0 - self.face.stubble * 0.65) + self.hair[i] * self.face.stubble * 0.65
-            }),
+            HumanSurface::FacialHair => {
+                let skin = self.skin_color(surface);
+                std::array::from_fn(|i| {
+                    skin[i] * (1.0 - self.face.stubble * 0.65)
+                        + self.hair[i] * self.face.stubble * 0.65
+                })
+            }
             HumanSurface::Eyewear => self.face.frame_color,
             HumanSurface::Shoes => self.footwear.upper_color,
             HumanSurface::Sole => self.footwear.sole_color,

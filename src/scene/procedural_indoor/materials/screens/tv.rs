@@ -95,7 +95,7 @@ pub(super) fn pixels(seed: u64) -> Vec<u8> {
             c.digit((seed / 5 % 5) as u32, 81, 11, 1, [242; 3]);
         }
         3 | 5 | 6 => {
-            let art = art::parameters(seed ^ 3085);
+            let art = art::parameters_at(seed ^ 3085, 0);
             c = art::landscape(seed, &art, p.layout == 5);
             if p.layout == 6 {
                 let height = (256. * p.framing) as i32;

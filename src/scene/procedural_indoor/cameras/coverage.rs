@@ -354,7 +354,7 @@ impl Coverage {
         } else if optical_partitions {
             scene.column_obstacles(!detailed_ceiling, false)
         } else {
-            scene.structural_obstacles_with_ceiling(!detailed_ceiling)
+            scene.sight_obstacles(!detailed_ceiling)
         };
         for (lo, hi) in structure {
             bounds(lo, hi, "wall");
@@ -393,6 +393,7 @@ impl Coverage {
             person_count += 1;
         }
         let person_proxies = colliders.len() - person_count..colliders.len();
+        triangles::append_shades(scene, &mut colliders);
         if let Some(stair) = stair_envelope.and_then(|e| e.mezzanine.as_ref()) {
             triangles::append_stair(stair, &mut colliders);
         }
@@ -431,13 +432,19 @@ impl Coverage {
                 }
                 continue;
             }
+            if o.kind == super::super::layout::ObjectKind::Sculpture
+                && o.variant == super::super::objects::public::sculpture::OUTDOOR
+                && scene.generator_version >= super::super::envelope::courtyard::OPEN_EDGE_VERSION
+            {
+                triangles::append_sculpture(scene, o, &mut colliders);
+                continue;
+            }
             if o.kind == super::super::layout::ObjectKind::PlantingBed {
-                if let Some(well) = super::super::plants::bed::tree_well::TreeWell::for_object(
+                let tf = o.transform();
+                if super::super::plants::bed::sight_boxes(
                     o,
                     scene.generator_version,
-                ) {
-                    let tf = o.transform();
-                    for (center, half) in well.sight_boxes() {
+                    |center, half| {
                         colliders.push(Collider {
                             shape: ColliderShape::Box,
                             center: tf.transform_point(center),
@@ -445,7 +452,8 @@ impl Coverage {
                             inverse: tf.rotation.inverse(),
                             label: o.kind.class_name(),
                         });
-                    }
+                    },
+                ) {
                     continue;
                 }
             }

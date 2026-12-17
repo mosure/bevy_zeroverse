@@ -43,6 +43,24 @@ pub fn parameters(o: &IndoorObject) -> PadProgram {
         },
     }
 }
+impl PadProgram {
+    fn paper_height(&self) -> f32 {
+        self.height
+            * match self.binding {
+                1 | 2 => 0.74,
+                3 => 0.62,
+                _ => 0.98,
+            }
+    }
+
+    /// Target inside the printed sheet, excluding its binding and backing.
+    pub(crate) fn point(&self, u: f32, v: f32) -> Vec3 {
+        let q = self.page_bias
+            + (self.span - 2. * self.page_inset) * (Vec2::new(u, v) - Vec2::splat(0.5));
+        Vec3::new(q.x, self.paper_height(), q.y)
+    }
+}
+
 fn outline(s: Vec2, corner: f32) -> [Vec2; 8] {
     let h = s * 0.5;
     [
@@ -66,14 +84,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         Transform::from_xyz(0., p.backing * 0.5, 0.),
     );
     // Binding hardware is included in the admitted height, including its wire radius.
-    let top = p.height
-        * if p.binding == 1 || p.binding == 2 {
-            0.74
-        } else if p.binding == 3 {
-            0.62
-        } else {
-            0.98
-        };
+    let top = p.paper_height();
     let size = p.span - p.page_inset * 2.;
     let mut page = Geometry::default();
     page.profile_slab(

@@ -1,10 +1,17 @@
 use super::super::{
     anatomy,
+    appearance::PortraitFit,
     garments::{emit, split, GarmentVertex},
-    grooming::FacialGroom,
+    grooming::{CutEdge, FacialGroom},
     HumanAssembly, HumanSurface,
 };
 use bevy::prelude::*;
+
+enum CheekMap {
+    Planar,
+    Wrapped,
+    Radial,
+}
 
 pub(in crate::scene::procedural_indoor::humans) struct BeardRegion {
     eye: Vec3,
@@ -14,7 +21,7 @@ pub(in crate::scene::procedural_indoor::humans) struct BeardRegion {
     half_width: f32,
     chin: f32,
     cut: Option<FacialGroom>,
-    wrap_cheeks: bool,
+    cheeks: CheekMap,
 }
 impl BeardRegion {
     pub fn new(
@@ -23,7 +30,7 @@ impl BeardRegion {
         topology: &super::projection::Topology,
         eyes: [Vec3; 2],
         cut: Option<FacialGroom>,
-        wrap_cheeks: bool,
+        portrait: Option<PortraitFit>,
     ) -> Self {
         let eye = (eyes[0] + eyes[1]) * 0.5;
         let scale = (eyes[0].distance(eyes[1]) / 0.064).clamp(0.65, 1.55);
@@ -53,7 +60,11 @@ impl BeardRegion {
             half_width,
             chin: (chin - eye.y) / scale,
             cut,
-            wrap_cheeks,
+            cheeks: match portrait {
+                None => CheekMap::Planar,
+                Some(p) if p.detail.is_none() => CheekMap::Wrapped,
+                Some(_) => CheekMap::Radial,
+            },
         }
     }
     #[cfg(test)]
@@ -66,7 +77,7 @@ impl BeardRegion {
             half_width: 0.025,
             chin: -0.12,
             cut: None,
-            wrap_cheeks: false,
+            cheeks: CheekMap::Planar,
         }
     }
     // Centre the chart on this mouth. Map its corners, lower edge and the chin
@@ -81,20 +92,32 @@ impl BeardRegion {
         } else if y < 0. {
             y *= 0.012 / mouth_height;
         }
-        if !self.wrap_cheeks {
-            return Vec2::new(x, y);
-        }
-        // Face x flattens out and then reverses near the ear. A planar chart
-        // leaves the side of a beard dark all the way up to the depth cut.
-        // Keep the fitted lip corners, then unwrap the cheek towards the
-        // sideburn. The last texels must reach bare skin on any jaw width.
-        let side = (x.abs() - 0.025).max(0.);
-        let along = x.abs().min(0.025) + side * (self.half_width / 0.025);
         let behind = (p.z - self.eye.z) / self.scale - 0.016;
-        let edge = (0.073 + behind).clamp(0., 0.076);
-        let cheek = ((x.abs() - 0.023) / 0.012).clamp(0., 1.);
-        let spread = (edge - along).max(0.) * cheek * cheek * (3. - 2. * cheek);
-        let lateral = along + spread;
+        let side = (x.abs() - 0.025).max(0.) * (self.half_width / 0.025);
+        let along = x.abs().min(0.025) + side;
+        let lateral = match self.cheeks {
+            CheekMap::Planar => return Vec2::new(x, y),
+            CheekMap::Wrapped => {
+                let edge = (0.073 + behind).clamp(0., 0.076);
+                let cheek = ((x.abs() - 0.023) / 0.012).clamp(0., 1.);
+                along + (edge - along).max(0.) * cheek * cheek * (3. - 2. * cheek)
+            }
+            CheekMap::Radial => {
+                // Beyond the mouth the cheek doubles back in X. Project
+                // around the skin chart's eye-centred axis instead of
+                // mapping the front and side onto the same pigment texel.
+                let q = (p - self.eye) / self.scale;
+                let arc = 0.087 * q.x.abs().atan2(0.072 - q.z);
+                let t = (side / 0.035).min(1.);
+                let radial = along + (arc - along) * t * t * (3. - 2. * t);
+                // A narrow jaw may reach the depth cut before it reaches
+                // the end of the chart. Reserve the final few millimetres
+                // for the sideburn taper even on that profile.
+                let sideburn = (1. + behind / 0.015).clamp(0., 1.);
+                let outer = ((radial - 0.025) / 0.012).clamp(0., 1.);
+                radial + 0.020 * sideburn * sideburn * outer * outer * (3. - 2. * outer)
+            }
+        };
         // On the underside of the chin a vertical projection folds back
         // onto the patch under the lower lip. Continue down the chart as
         // the surface recedes and meet bare skin before the neck cut.
@@ -134,7 +157,12 @@ impl BeardRegion {
         }
         emit(poly, HumanSurface::FacialHair, mesh);
     }
-    pub fn append(&self, mut tri: [GarmentVertex; 3], mesh: &mut HumanAssembly) {
+    pub fn append(
+        &self,
+        mut tri: [GarmentVertex; 3],
+        mesh: &mut HumanAssembly,
+        line: Option<&mut Vec<CutEdge>>,
+    ) {
         // The forehead and back of the head cannot carry a fitted beard. Avoid
         // evaluating the mouth chart on these dense parts of the reference mesh.
         if self.cut.is_some_and(|g| {
@@ -155,7 +183,22 @@ impl BeardRegion {
         } else {
             let (mut hair, skin) = split(&tri, |p| self.field(p), None);
             emit(&skin, HumanSurface::Skin, mesh);
-            self.emit_hair(&mut hair, mesh);
+            if let (Some(line), Some(mapping)) = (line, mesh.skin_mapping) {
+                // split() emits the very same two crossing points into both
+                // polygons. Preserve that correspondence before replacing UVs.
+                let mut edge = hair
+                    .iter()
+                    .filter(|v| skin.iter().any(|s| v.rest == s.rest));
+                if let (Some(a), Some(b)) = (edge.next(), edge.next()) {
+                    let facial = skin.iter().all(|v| mapping.facial(v.rest));
+                    let pair = [a, b];
+                    line.push(CutEdge {
+                        stubble: pair.map(|v| FacialGroom::uv(self.chart(v.rest))),
+                        skin: pair.map(|v| mapping.uv(v.rest, v.uv, facial)),
+                    });
+                }
+            }
+            self.emit_hair(hair.to_mut(), mesh);
         }
     }
 }

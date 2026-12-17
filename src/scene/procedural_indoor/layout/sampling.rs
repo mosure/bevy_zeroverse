@@ -109,9 +109,24 @@ impl IndoorManifest {
                 WallPass::PullStations => self.furnish_pull_station(&walls, &structure),
             }
         }
+        // Fit broad works to the actual gaps between installed groups,
+        // services and furnishings, reusing the existing placement bounds.
+        self.furnish_wall_features(&walls, &structure);
+        self.furnish_partition_art(&structure);
+        self.furnish_small_works(&structure);
+        self.finish_artwork(first);
+    }
+
+    pub(super) fn finish_artwork(&mut self, first: usize) {
         // Group styling and all wall reservations are final. Changing the
         // canvas format consumes no placement draws and adds no room searches.
         use super::super::objects::presentation::artwork;
+        if self.generator_version >= 498 {
+            for o in &mut self.objects[first..] {
+                artwork::weaving::select(o);
+            }
+        }
+        super::super::materials::art::sheets::choose_distinct_works(self);
         if self.generator_version >= artwork::INTRODUCED {
             for o in &mut self.objects[first..] {
                 if o.kind == ObjectKind::WallArt {

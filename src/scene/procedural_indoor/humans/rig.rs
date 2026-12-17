@@ -155,9 +155,22 @@ fn aligned_segment(
 
 /// Extend a supported finger in the palm plane, preserving its bone length,
 /// inherited roll and its parent's mapped knuckle position.
-pub(super) fn supported_finger(wrist: Mat4, a: Vec3, b: Vec3, origin: Vec3) -> Mat4 {
+pub(super) fn supported_finger(
+    wrist: Mat4,
+    a: Vec3,
+    b: Vec3,
+    origin: Vec3,
+    fan: Option<(Vec3, f32)>,
+) -> Mat4 {
     let direction = wrist.transform_vector3(b - a).normalize_or(Vec3::NEG_Z);
-    let flat = direction.with_y(0.).normalize_or(Vec3::NEG_Z);
+    let mut flat = direction.with_y(0.).normalize_or(Vec3::NEG_Z);
+    if let Some((aim, amount)) = fan {
+        // Turn in the support plane. Keep every knuckle at the fitted
+        // contact height, including the last joint of the little finger.
+        flat = flat
+            .lerp(aim.with_y(0.).normalize_or(flat), amount)
+            .normalize_or(flat);
+    }
     let correction = Mat3::from_quat(Quat::from_rotation_arc(direction, flat));
     let linear = correction * Mat3::from_mat4(wrist);
     Mat4::from_cols(

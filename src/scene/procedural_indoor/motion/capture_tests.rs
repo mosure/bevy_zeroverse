@@ -1,5 +1,8 @@
 //! Native fixtures use the ordinary dataset sampler and lossless attachments.
-use super::super::{indoor_generation_pending, layout::IndoorManifest};
+use super::super::{
+    indoor_generation_pending,
+    layout::{IndoorLayout, IndoorManifest},
+};
 use crate::{
     app::BevyZeroverseConfig,
     camera::{
@@ -26,6 +29,45 @@ mod office_lights;
 mod screens;
 mod tabletop;
 mod washer;
+
+/// Two synchronized cameras for independent depth and colour checks.
+pub(in crate::scene::procedural_indoor) fn camera_config(
+    seed: u64,
+    layout: IndoorLayout,
+) -> BevyZeroverseConfig {
+    use crate::{
+        render::{depth::DepthFormat, glass::AnnotationGlass},
+        scene::ZeroverseSceneType,
+    };
+    BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_layout: layout,
+        indoor_seed: Some(seed),
+        indoor_density: 0.65,
+        indoor_human_density: 0.,
+        indoor_camera: Some(
+            r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
+                .into(),
+        ),
+        indoor_appearance: Some(r#"{"sensor":{"probability":0}}"#.into()),
+        num_cameras: 2,
+        width: 448.,
+        height: 320.,
+        playback_steps: 1,
+        render_modes: vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic],
+        annotation_glass: AnnotationGlass::Through,
+        z_depth: true,
+        depth_format: DepthFormat::Linear,
+        initialize_scene: false,
+        rotation_augmentation: false,
+        headless: true,
+        editor: false,
+        gizmos: false,
+        keybinds: false,
+        image_copiers: true,
+        ..default()
+    }
+}
 
 // The native headless sampler has one process-wide output channel.
 pub(in crate::scene::procedural_indoor) static SAMPLER: std::sync::Mutex<()> =

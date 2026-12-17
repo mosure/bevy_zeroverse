@@ -25,9 +25,7 @@ impl Installation {
         for (index, leaf) in self.leaves.iter().enumerate() {
             let mut sheet = Assembly::default();
             self.sheet(&mut sheet, frame, leaf, size);
-            let swing = self.swing(leaf.hinge, size.z);
-            let flat = Transform::from_xyz(leaf.flat_x_m, 0., 0.);
-            let placed = pose.mul_transform(swing).mul_transform(flat);
+            let placed = self.leaf_frame(leaf, size.z, pose);
             let seed = o.seed ^ u64::from_le_bytes(*b"BoardArm") ^ index as u64;
             if let Some(h) = leaf.hinge.filter(|h| {
                 version >= motion::OPERATION_CYCLE_VERSION
@@ -83,10 +81,9 @@ impl Installation {
 
     pub(super) fn sheet(&self, a: &mut Assembly, frame: Surface, leaf: &Leaf, size: Vec3) {
         let half = Vec2::new(leaf.width_m, size.y) * 0.5;
-        let inner = half - Vec2::splat(self.border_m);
+        let (inner, face) = self.writing_area(leaf, size);
         let z = size.z * 0.5;
         let b = self.bevel_m;
-        let face = z - self.recess_m;
         // Trace the visible sandwich from one writing skin to the other.
         // Its mitered rim and chamfers share edges, with no hidden cuboids.
         let rings = [

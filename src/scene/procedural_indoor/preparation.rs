@@ -328,6 +328,7 @@ impl PreparedIndoor {
                 participants.insert(take.actor_id, actor);
             }
         }
+        humans::activity::runtime::Participant::coordinate(&manifest, &mut participants);
         let mut wall = PreparationWall {
             assembly_seconds: geometry_seconds,
             motion_planning_seconds: motion_seconds,
@@ -335,7 +336,7 @@ impl PreparedIndoor {
         };
         let started = bevy::platform::time::Instant::now();
         let selection = geometry.material_selection(&manifest);
-        let clipper_lines = geometry.clipper_lines(&manifest);
+        let groom_lines = geometry.groom_lines(&manifest);
         wall.material_selection_seconds = started.elapsed().as_secs_f64();
         let parallel_started = bevy::platform::time::Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
@@ -434,7 +435,7 @@ impl PreparedIndoor {
                             &mut images,
                             &mut materials,
                             Some(&selection),
-                            Some(&clipper_lines),
+                            Some(&groom_lines),
                             gpu_materials,
                         )
                         .await;
@@ -482,7 +483,7 @@ impl PreparedIndoor {
                 &mut images,
                 &mut materials,
                 Some(&selection),
-                Some(&clipper_lines),
+                Some(&groom_lines),
                 gpu_materials,
             )
             .await;

@@ -1,4 +1,36 @@
+use super::super::geometry::patch::write;
 use super::*;
+
+/// Unfold a whorl around a terminal shoot. Sharing each petal's root
+/// with the tip keeps the colour on the branch, including on inclined buds.
+pub(super) fn blossom(
+    mesh: &mut super::super::geometry::Geometry,
+    r: &mut impl Rng,
+    tip: Vec3,
+    axis: Vec3,
+    radius: f32,
+    phase: f32,
+) {
+    let right = axis.any_orthonormal_vector();
+    let front = axis.cross(right);
+    let lobes = r.random_range(4..=6);
+    for j in 0..lobes {
+        let angle = phase + TAU * (j as f32 + r.random_range(-0.07..0.07)) / lobes as f32;
+        let (sin, cos) = angle.sin_cos();
+        let along = right * cos + front * sin;
+        let across = axis.cross(along);
+        let span = radius * r.random_range(0.73..1.);
+        let center = tip + (along * 0.58 + axis * 0.20) * span;
+        let end = tip + (along * 0.86 + axis * r.random_range(0.21..0.62)) * span;
+        let wing = across * (2.0 * span / lobes as f32);
+        append_leaf_patch(
+            mesh,
+            [tip, center - wing, end, center + wing],
+            [[0.5, 0.], [0., 0.6], [0.5, 1.], [1., 0.6]],
+            &[0, 1, 2, 0, 2, 3],
+        );
+    }
+}
 
 /// Pitch the lamina independently of the branch. Available vertical clearance
 /// constrains the sampled direction before tessellation, never the vertices.
@@ -126,23 +158,6 @@ pub(super) fn append(
     append_strip::<_, 84>(a.part(surface, "other_prop"), positions, uvs);
 }
 
-pub(in crate::scene::procedural_indoor) fn append_patch<const V: usize>(
-    g: &mut super::super::geometry::Geometry,
-    positions: [Vec3; V],
-    uvs: [[f32; 2]; V],
-    indices: &[u32],
-) {
-    let mut normals = [Vec3::ZERO; V];
-    for tri in indices.as_chunks::<3>().0 {
-        let [i, j, k] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-        let n = (positions[j] - positions[i]).cross(positions[k] - positions[i]);
-        for index in [i, j, k] {
-            normals[index] += n;
-        }
-    }
-    write(g, positions, uvs, normals, indices);
-}
-
 /// A pointed blade has three vertices per section and a tip at either end.
 /// Walk successive sections directly, retaining the original accumulation order
 /// for the area-weighted normals (including the two diagonals at each rib).
@@ -175,23 +190,6 @@ pub(super) fn append_strip<const V: usize, const N: usize>(
     write(g, positions, uvs, normals, const { &strip_indices::<N>() });
 }
 
-#[inline]
-fn write<const V: usize>(
-    g: &mut super::super::geometry::Geometry,
-    positions: [Vec3; V],
-    uvs: [[f32; 2]; V],
-    normals: [Vec3; V],
-    indices: &[u32],
-) {
-    let first = g.positions.len() as u32;
-    g.positions
-        .extend(positions.into_iter().map(|p| p.to_array()));
-    g.normals
-        .extend(normals.into_iter().map(|n| n.normalize().to_array()));
-    g.uvs.extend(uvs);
-    g.indices.extend(indices.iter().map(|i| first + i));
-}
-
 #[cfg(test)]
 #[test]
 fn section_normals_match_indexed_faces_bit_for_bit() {
@@ -205,7 +203,7 @@ fn section_normals_match_indexed_faces_bit_for_bit() {
                 Vec3::new((t * 0.11).cos(), t * 0.007, (t * 0.034).sin())
             });
             let uvs = std::array::from_fn(|j| [j as f32 / V as f32, 0.5]);
-            append_patch(&mut indexed, positions, uvs, &strip_indices::<N>());
+            append_leaf_patch(&mut indexed, positions, uvs, &strip_indices::<N>());
             append_strip::<V, N>(&mut strip, positions, uvs);
         }
         assert_eq!(indexed.positions, strip.positions);

@@ -3,6 +3,8 @@
 use super::super::{layout::IndoorObject, plants};
 use super::*;
 mod buildings;
+pub(crate) use buildings::terrace::gallery_wing;
+mod courtside;
 mod frontage_layout;
 mod frontages;
 mod ground;
@@ -72,7 +74,11 @@ pub(crate) fn measurements(scene: &IndoorManifest) -> Vec<(&'static str, f32)> {
         out.push(("exterior_ground_storey_frontage_fraction", fraction));
     }
     for p in parcels.iter().filter(|p| p.kind == 3) {
-        pergola::Program::sample(p).measure(&mut out);
+        let shelter = pergola::Program::sample(p);
+        shelter.measure(&mut out);
+        if let Some(deck) = shelter.deck(p, scene) {
+            deck.measure(p, scene, &mut out);
+        }
     }
     let sides = frontages::viewed_sides(&parcels, &windows);
     out.push((
@@ -86,7 +92,7 @@ pub(crate) fn measurements(scene: &IndoorManifest) -> Vec<(&'static str, f32)> {
     }
     let mut entrances = Vec::new();
     for (i, p) in parcels.iter().enumerate().filter(|(_, p)| p.kind == 0) {
-        let b = Building::sample(p, super::background::radius(scene), scene.generator_version);
+        let b = Building::in_scene(scene, p);
         if let Some(base) = &b.plinth {
             base.measure(&b, p.size, &mut out);
         }
@@ -120,8 +126,8 @@ pub(crate) fn measurements(scene: &IndoorManifest) -> Vec<(&'static str, f32)> {
             ("exterior_building_distance_m", p.center.length()),
         ]);
     }
-    ground::measure(scene, &windows, &d, &parcels, &mut out);
-    streets::measure(scene, &parcels, &terraces, &entrances, &mut out);
+    ground::measure(scene, &windows, &d, &parcels, &mut entrances, &mut out);
+    streets::measure(scene, &windows, &parcels, &terraces, &entrances, &mut out);
     out
 }
 /// Permanent facade apertures in the room frame. Landscape placement is
@@ -205,10 +211,10 @@ struct ExteriorPlan {
 impl ExteriorPlan {
     fn new(scene: &IndoorManifest, district: &District) -> Self {
         let windows = window_openings(scene);
-        let mut sites = propose_parcels(scene, &windows, district);
+        let (mut sites, fixed) = propose_parcels(scene, &windows, district);
         // The footprint intersections stay valid when a parcel changes use.
         let horizon = frontage_layout::Horizon::new(&sites, &windows);
-        horizon.assign(&mut sites, scene.seed, district.building_fraction);
+        horizon.assign(&mut sites, scene.seed, district.building_fraction, fixed);
         let frontage = horizon.coverage(&sites);
         let rows = midground::plan(scene, district, &horizon, &sites);
         Self {
@@ -224,10 +230,13 @@ fn propose_parcels(
     scene: &IndoorManifest,
     windows: &[WindowView],
     district: &District,
-) -> Vec<Parcel> {
+) -> (Vec<Parcel>, usize) {
     let mut rng = stream(scene.seed, 6340);
     let mut parcels: Vec<Parcel> = vec![];
     let half = scene.room_size.xz() * 0.5;
+    let limits = courtside::SiteLimits::new(scene, district);
+    courtside::reserve_frontages(scene, windows, district, &limits, &mut parcels);
+    let fixed = parcels.len();
     let directed = (windows.len() * 9).min(128);
     for attempt in 0..directed + 192 {
         if parcels.len() >= MAX_PARCELS {
@@ -266,18 +275,7 @@ fn propose_parcels(
                 district.street_yaw + rng.random_range(-0.12..0.12),
             )
         };
-        let border = 0.65 + district.paving_width;
-        let lo = Vec2::new(-half.x - border, -half.y - border);
-        let hi = Vec2::new(
-            half.x + border,
-            half.y + scene.adjoining_space().max_depth() + border,
-        );
-        if center.distance(center.clamp(lo, hi)) < radius + 0.5
-            || center.length() + radius > super::background::radius(scene) - 1.0
-            || parcels
-                .iter()
-                .any(|p| center.distance(p.center) < radius + p.size.length() * 0.5 + 0.6)
-        {
+        if !limits.fits(&parcels, center, radius) {
             continue;
         }
         let kind = if rng.random_bool(district.building_fraction as f64) {
@@ -293,7 +291,7 @@ fn propose_parcels(
             seed: rng.random(),
         });
     }
-    parcels
+    (parcels, fixed)
 }
 fn box_at(
     a: &mut Assembly,
@@ -332,7 +330,11 @@ pub(crate) fn pergola_plants(scene: &IndoorManifest) -> impl Iterator<Item = Ind
         .sites
         .into_iter()
         .filter(|p| p.kind == 3)
-        .flat_map(move |p| garden_plants(scene, &p))
+        .flat_map(move |p| {
+            pergola::Program::sample(&p)
+                .deck(&p, scene)
+                .map_or_else(|| garden_plants(scene, &p), |deck| deck.plants)
+        })
 }
 
 fn garden_stock(
@@ -431,20 +433,24 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
     let tree_sites = trees::sites(scene, &sites);
     for (index, (p, side)) in sites.iter().zip(sides).enumerate() {
         if p.kind == 0 {
-            if let Some(entry) = buildings::build(
-                a,
-                p,
-                &Building::sample(p, super::background::radius(scene), scene.generator_version),
-                side,
-            ) {
+            if let Some(entry) = buildings::build(a, p, &Building::in_scene(scene, p), side) {
                 entrances.push((index, entry));
             }
             continue;
         }
         let p = &seating::patio_frame(p, scene.generator_version);
+        let shelter = (p.kind == 3).then(|| pergola::Program::sample(p));
+        if let Some(frame) = &shelter {
+            if let Some(mut deck) = frame.deck(p, scene) {
+                ground::patio(a, p, &mut deck.plants, scene.generator_version);
+                deck.build(a, p, scene);
+                pergola::build(a, p, frame);
+                continue;
+            }
+        }
         let dining = patio::Dining::fit(p, scene.generator_version);
-        let (mut vegetation, tree) = if dining.is_some() {
-            (Vec::new(), None)
+        let (mut vegetation, tree) = if let Some(setting) = &dining {
+            (setting.border(p, scene), None)
         } else {
             garden_stock(scene, p, tree_sites.contains(&index))
         };
@@ -473,7 +479,16 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
         };
         garden(a, p, &vegetation, scene.generator_version, tree.as_ref());
         if let Some(dining) = dining {
+            if scene.generator_version >= super::super::envelope::courtyard::OPEN_EDGE_VERSION {
+                entrances.push((index, dining.approach(p)));
+            }
+            if let Some(divider) =
+                patio::Divider::fit(p, &dining, &vegetation, scene.generator_version)
+            {
+                divider.build(a, p, scene.seed);
+            }
             dining.build(a, p, scene.generator_version);
+            dining.service(p, scene).build(a);
         } else if p.kind == 2 {
             if scene.generator_version >= seating::FIRST_VERSION {
                 for seat in seating::plan(p, bed, &vegetation).into_iter().flatten() {
@@ -482,11 +497,11 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
             } else {
                 seating::legacy(a, p);
             }
-        } else if p.kind == 3 {
-            pergola::build(a, p);
+        } else if let Some(frame) = &shelter {
+            pergola::build(a, p, frame);
         }
     }
-    streets::build(a, scene, &sites, &rows, &entrances);
+    streets::build(a, scene, &windows, &sites, &rows, &entrances);
 }
 
 #[cfg(test)]

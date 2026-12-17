@@ -136,7 +136,19 @@ fn rooted_trees_fit_their_plots_companions_and_sky_and_replay() {
             let mut ymin = f32::INFINITY;
             let mut ymax = f32::NEG_INFINITY;
             for ((surface, class), g) in &a.parts {
-                assert_eq!(class, "plant");
+                assert_eq!(
+                    crate::scene::procedural_indoor::objects::part_label(class),
+                    "plant"
+                );
+                if let Some(slot) =
+                    crate::scene::procedural_indoor::materials::finish_slot(*surface, class)
+                {
+                    assert!(
+                        crate::scene::procedural_indoor::materials::registered_finish(
+                            *surface, slot
+                        )
+                    );
+                }
                 assert!(matches!(
                     surface,
                     Surface::Bark | Surface::Leaf | Surface::LeafLight

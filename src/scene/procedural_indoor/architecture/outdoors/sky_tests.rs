@@ -119,9 +119,9 @@ fn cloud_field_is_distant_while_sky_depth_follows_the_finite_shell() {
                 "sky_pixels": pixels(&v.semantic).iter().filter(|v| **v==sky).count(),
                 "depth":digest(&v.depth),"semantic":digest(&v.semantic),"rgb":digest(&v.color),
             })).collect();
-            let weather = crate::scene::procedural_indoor::sky::clouds::Weather::sample(
+            let weather = crate::scene::procedural_indoor::sky::clouds::Weather::for_scene(
                 room.domain().unwrap().photometry.sky_distribution.unwrap(),
-                room.generator_version,
+                &room,
             );
             let record = serde_json::json!({"seed":seed, "views":hashes, "shared":errors.len(),
                 "generator_version":room.generator_version,"lower":format!("{:?}",weather.lower.form),

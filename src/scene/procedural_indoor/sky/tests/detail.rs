@@ -47,6 +47,130 @@ fn projected_directions(count: usize) -> impl Iterator<Item = Vec3> {
 }
 
 #[test]
+fn metered_cloud_texels_follow_supersampled_edges_without_enlarging_the_sky() {
+    let sun = Vec3::new(0.72, 0.46, -0.52).normalize();
+    let mut squared = [0_f64; 2];
+    let mut samples = 0;
+    let mut better = 0;
+    for seed in std::iter::once(231).chain(0..23) {
+        let setting = SceneDomain::sample(seed)
+            .photometry
+            .sky_distribution
+            .unwrap();
+        let weather = clouds::Weather::sample(setting, FILTERED_VERSION);
+        let noise = OpenSimplex::new(setting.cloud_seed);
+        let sky = clouds::Daylight::new(setting, weather, sun, &noise);
+        let sample = |d| sky.relative(d, &noise);
+        let n = sky.size;
+        let q = quadrature(n);
+        let mean = q.nodes.iter().map(|&(d, w)| sample(d) * w).sum::<Vec3>() / q.weight;
+        let [raw, filtered] = [false, true].map(|filter| bake_field(n, mean, filter, sample));
+        assert_eq!(filtered.texture.data.as_ref().unwrap().len(), n * n * 4);
+        assert!(
+            (projected_mean(&filtered.field, mean) / mean - 1.)
+                .abs()
+                .max_element()
+                < 0.004
+        );
+        let mut loss = [0_f64; 2];
+        // Sample cells across the complete map, including the horizon.
+        for i in (0..n * n).step_by(17) {
+            let cell = Vec2::new((i % n) as f32, (i / n) as f32);
+            let mut reference = Vec3::ZERO;
+            for a in 0..4 {
+                for b in 0..4 {
+                    let uv = (cell + (Vec2::new(a as f32, b as f32) - 1.5) * 0.25)
+                        .clamp(Vec2::ZERO, Vec2::splat((n - 1) as f32))
+                        * (2. / (n - 1) as f32)
+                        - 1.;
+                    let p = Vec2::new(uv.x + uv.y, uv.x - uv.y) * 0.5;
+                    reference +=
+                        sample(Vec3::new(p.x, 1. - p.abs().element_sum(), p.y).normalize());
+                }
+            }
+            for (err, map) in loss.iter_mut().zip([&raw, &filtered]) {
+                *err +=
+                    f64::from(((map.field.texels[i] - reference / 16.) / mean).length_squared());
+            }
+            samples += 1;
+        }
+        better += usize::from(loss[1] < loss[0]);
+        for (squared, err) in squared.iter_mut().zip(loss) {
+            *squared += err;
+        }
+    }
+    let rms = squared.map(|e| (e / (3 * samples) as f64).sqrt());
+    eprintln!(
+        "24 skies, {samples} cells against 4x4 reference, linear RMS {rms:?}, {better} improved"
+    );
+    assert!(rms[1] < 0.79 * rms[0] && better >= 16);
+}
+
+#[test]
+fn courtyards_resolve_weather_across_the_open_roof_and_replay_window_only_maps() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(231, IndoorLayout::Courtyard, 0.65, 0, 0.).unwrap();
+    let sun = architecture::sun_direction(&scene);
+    let mut squared = [0_f64; 2];
+    let mut sizes = [0; 3];
+    let mut samples = 0;
+    for seed in std::iter::once(231).chain(0..23) {
+        let p = SceneDomain::sample(seed).photometry;
+        let sky = p.sky_distribution.unwrap();
+        let mean = p.sky_radiance;
+        scene
+            .program
+            .as_mut()
+            .unwrap()
+            .domain
+            .as_mut()
+            .unwrap()
+            .photometry = p;
+        let weather = clouds::Weather::sample(sky, FILTERED_VERSION);
+        scene.generator_version = FILTERED_VERSION - 1;
+        let archive = bake(&scene).unwrap();
+        assert_eq!(archive.field.size, weather.size);
+        scene.generator_version = FILTERED_VERSION;
+        let map = bake(&scene).unwrap();
+        let size = map.field.size;
+        sizes[match size {
+            BASE_SIZE => 0,
+            DETAILED_SIZE => 1,
+            OPEN_SKY_SIZE => 2,
+            _ => unreachable!(),
+        }] += 1;
+        let noise = OpenSimplex::new(sky.cloud_seed);
+        let field = clouds::Daylight::new(sky, weather, sun, &noise);
+        let window = bake_field(field.size, mean, true, |d| field.relative(d, &noise));
+        if size == BASE_SIZE {
+            assert_eq!(map.texture.data, window.texture.data);
+            continue;
+        }
+        assert!(size > field.size);
+        let error = (projected_mean(&map.field, mean) / mean - 1.)
+            .abs()
+            .max_element();
+        assert!(error < 0.004, "{seed}: {size} energy drift {error}");
+        let reference: Vec<_> = projected_directions(4096)
+            .map(|d| (d, field.relative(d, &noise)))
+            .collect();
+        let normalization = reference.iter().map(|p| p.1).sum::<Vec3>() / reference.len() as f32;
+        for (d, expected) in reference {
+            for (sum, map) in squared.iter_mut().zip([&window, &map]) {
+                *sum += f64::from(
+                    (map.field.radiance(d, mean) / mean - expected / normalization)
+                        .length_squared(),
+                );
+            }
+            samples += 1;
+        }
+    }
+    let rms = squared.map(|e| (e / (3 * samples) as f64).sqrt());
+    eprintln!("24 sky maps: sizes {sizes:?}, {samples} independent directions, window/courtyard RMS {rms:?}");
+    assert!(sizes[2] > 8 && sizes[0] > 0 && rms[1] < 0.83 * rms[0]);
+}
+
+#[test]
 fn detailed_weather_resolves_the_continuous_radiance_between_texels() {
     let sun = Vec3::new(0.72, 0.46, -0.52).normalize();
     let mut comparisons = 0;
@@ -65,7 +189,7 @@ fn detailed_weather_resolves_the_continuous_radiance_between_texels() {
         let noise = OpenSimplex::new(distribution.cloud_seed);
         let sky = clouds::Daylight::new(distribution, weather, sun, &noise);
         let sample = |d| sky.relative(d, &noise);
-        let fields = [BASE_SIZE, sky.size].map(|n| bake_field(n, Vec3::ONE, sample).field);
+        let fields = [BASE_SIZE, sky.size].map(|n| bake_field(n, Vec3::ONE, false, sample).field);
         let samples: Vec<_> = projected_directions(4096).map(|d| (d, sample(d))).collect();
         let mean = samples.iter().map(|s| s.1).sum::<Vec3>() / samples.len() as f32;
         for (d, reference) in samples {

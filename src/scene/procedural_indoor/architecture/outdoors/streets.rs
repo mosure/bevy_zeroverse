@@ -1,9 +1,11 @@
 //! Near-window hardscape. Separate pavers/kerbs give metric perspective cues;
 //! all strips remain outside the primary room and neighboring room footprint.
 use super::*;
+use crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION;
 mod access;
 #[cfg(test)]
 mod tests;
+mod windbreak;
 
 #[derive(Clone, Copy)]
 pub(super) struct Entrance {
@@ -65,6 +67,7 @@ fn strips(scene: &IndoorManifest, width: f32) -> [Strip; 4] {
 
 pub(super) fn measure(
     scene: &IndoorManifest,
+    windows: &[WindowView],
     sites: &[Parcel],
     rows: &[midground::Terrace],
     entrances: &[(usize, Entrance)],
@@ -72,7 +75,26 @@ pub(super) fn measure(
 ) {
     let sides = strips(scene, District::sample(scene.seed).paving_width);
     let walks = access::plan(&sides, sites, rows, entrances);
-    out.push(("exterior_door_access_walks", walks.len() as f32));
+    if scene.generator_version >= OPEN_EDGE_VERSION {
+        let windbreak::Plan {
+            trees: belts,
+            boundaries,
+        } = windbreak::plan(scene, windows, sites, rows, &walks);
+        out.push(("exterior_boundary_segments", boundaries.len() as f32));
+        for segment in boundaries {
+            segment.measure(out);
+        }
+        out.push(("exterior_windbreak_rows", belts.len() as f32));
+        out.push((
+            "exterior_windbreak_trees",
+            belts.iter().map(|b| b.count).sum::<usize>() as f32,
+        ));
+    }
+    let patios = walks.iter().filter(|w| w.to_patio).count();
+    if scene.generator_version >= OPEN_EDGE_VERSION {
+        out.push(("exterior_patio_access_walks", patios as f32));
+    }
+    out.push(("exterior_door_access_walks", (walks.len() - patios) as f32));
     for walk in walks {
         out.push(("exterior_access_walk_length_m", walk.length()));
         out.push((
@@ -85,6 +107,7 @@ pub(super) fn measure(
 pub(super) fn build(
     a: &mut Assembly,
     scene: &IndoorManifest,
+    windows: &[WindowView],
     sites: &[Parcel],
     terraces: &[midground::Terrace],
     entrances: &[(usize, Entrance)],
@@ -112,6 +135,13 @@ pub(super) fn build(
     };
     let strips = strips(scene, width);
     let paths = access::plan(&strips, sites, terraces, entrances);
+    let landscape = windbreak::plan(scene, windows, sites, terraces, &paths);
+    for belt in landscape.trees {
+        belt.build(a);
+    }
+    for segment in landscape.boundaries {
+        segment.build(a);
+    }
     if !paths.is_empty() {
         access::pave(a, &paths, &finish);
     }

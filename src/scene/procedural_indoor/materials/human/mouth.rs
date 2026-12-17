@@ -78,7 +78,15 @@ fn charts(person: &IndoorHuman, pigment: LipPigment, moisture: f32) -> [Image; 2
         Vec3::new(c.red, c.green, c.blue)
     };
     let skin = srgb(HumanSurface::Skin) * 0.985;
-    let lip = srgb(HumanSurface::Lip);
+    let detail = person.portrait_detail();
+    let mut lip = srgb(HumanSurface::Lip);
+    if let Some(fit) = detail {
+        // Vary the blood colour independently of luminance. A lightly
+        // pigmented mouth keeps a trace of the surrounding complexion.
+        let muted = skin.lerp(lip, 0.62);
+        let flushed = lip * Vec3::new(1.043, 0.855, 1.027) + Vec3::new(0.043, 0.008, 0.048);
+        lip = muted.lerp(flushed, fit.lip_chroma);
+    }
     let upper = lip * (1. - pigment.upper_shade * Vec3::new(0.56, 0.81, 0.75));
     let lower = lip * (1. + pigment.lower_flush * Vec3::new(0.32, 0.14, 0.20))
         + pigment.lower_flush * Vec3::new(0.023, 0.011, 0.014);
@@ -103,19 +111,36 @@ fn charts(person: &IndoorHuman, pigment: LipPigment, moisture: f32) -> [Image; 2
             let i = ((p.x / 0.14).round() as i32 + 5).clamp(0, 10) as usize;
             let (center, tilt) = folds[i];
             let groove = smooth(1. - (p.x - center - tilt * p.y).abs() / 0.032);
-            skin.lerp(lower.lerp(upper, across) * (1. - 0.037 * groove), w)
+            let mut colour = lower.lerp(upper, across) * (1. - 0.037 * groove);
+            if detail.is_some() {
+                // The lips meet at the wet inner edge. Soften the return
+                // towards each corner without drawing a straight dark line
+                // across an open mouth.
+                let corner = smooth((p.x.abs() - 0.46) / 0.43);
+                let seam = smooth(1. - p.y.abs() / 0.056);
+                colour *= 1. - 0.13 * seam - 0.11 * corner;
+            }
+            skin.lerp(colour, w)
         } else {
             skin
         };
         let [r, g, b] = (c.clamp(Vec3::ZERO, Vec3::ONE) * 255.).round().to_array();
         [r as u8, g as u8, b as u8, 255]
     });
+    // Use the same chart and sampler as before. A fitted mouth includes
+    // the wearer's skin multiplier here, leaving room for the folded inner
+    // lips to be rougher than exposed skin. Otherwise a bright window can
+    // reflect as a continuous blue stripe through the closed crease.
+    let scale = detail
+        .and(person.appearance.as_ref())
+        .map_or(1., |a| a.skin_roughness);
     let roughness = image::<32>(MapType::Data, |uv| {
         if let Some((_, (t, q))) = palette.as_ref().zip(Tissue::chart(uv)) {
             let r = match t {
-                Tissue::Enamel => 0.49 + 0.12 * q.y,
-                Tissue::Gum => 0.64 - 0.08 * moisture,
-                Tissue::Tongue => 0.72 - 0.16 * moisture,
+                Tissue::Enamel => scale * (0.49 + 0.12 * q.y),
+                Tissue::Gum => scale * (0.64 - 0.08 * moisture),
+                Tissue::Tongue => scale * (0.72 - 0.16 * moisture),
+                Tissue::Lining if detail.is_some() => 0.83 + 0.10 * q.y - 0.06 * moisture,
                 Tissue::Lining => 0.62 - 0.12 * moisture,
             };
             return [255, (r * 255.).round() as u8, 0, 255];
@@ -124,14 +149,19 @@ fn charts(person: &IndoorHuman, pigment: LipPigment, moisture: f32) -> [Image; 2
         let wet = if uv.x < 0.105 {
             1.
         } else {
-            pigment.coverage(p) * (0.70 + 0.30 * smooth(0.55 - p.y / 0.16))
+            let centre = if detail.is_some() {
+                1. - 0.48 * smooth(p.x.abs())
+            } else {
+                1.
+            };
+            centre * pigment.coverage(p) * (0.70 + 0.30 * smooth(0.55 - p.y / 0.16))
         };
-        [
-            255,
-            ((0.95 - wet * (0.055 + 0.28 * moisture)) * 255.).round() as u8,
-            0,
-            255,
-        ]
+        let mut r = scale * (0.95 - wet * (0.055 + 0.28 * moisture));
+        if detail.is_some() {
+            let fold = smooth(1. - p.y.abs() / 0.063) * pigment.coverage(p);
+            r += (0.79 - r) * fold;
+        }
+        [255, (r * 255.).round() as u8, 0, 255]
     });
     [color, roughness]
 }
@@ -233,6 +263,11 @@ mod tests {
             let edge = lip_uv(Vec2::new(0., 0.30));
             let top = lip_uv(Vec2::new(-0.22, 0.095));
             let low = lip_uv(Vec2::new(0.10, -0.084));
+            let fold = lip_uv(Vec2::ZERO);
+            assert!(pixel(&r, fold)[1] > pixel(&r, edge)[1]);
+            assert!(pixel(&r, Tissue::Lining.uv(0.5, 0.1))[1] > 190);
+            let at_skin = p.appearance.as_ref().unwrap().skin_roughness * 0.95;
+            assert!((f32::from(pixel(&r, edge)[1]) / 255. - at_skin).abs() < 0.002);
             let [base, upper, lower, oral] =
                 [edge, top, low, Vec2::new(0.035, 0.50)].map(|uv| pixel(&c, uv));
             distinct.insert(base);

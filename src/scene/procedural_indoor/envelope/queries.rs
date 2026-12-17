@@ -364,6 +364,10 @@ impl EnvelopeProgram {
             || self.courtyard.as_ref().is_some_and(|roof| {
                 !roof.valid(size)
                     || !roof.supported_corners(size, &self.pillars)
+                    || roof.open_edges(size).iter().enumerate().any(|(i, &open)| {
+                        open && (scene.generator_version < courtyard::OPEN_EDGE_VERSION
+                            || self.open_frontage(i).is_none())
+                    })
                     || self.footprint != courtyard::corners(-size.xz() * 0.5, size.xz() * 0.5)
                     || self.ceiling_drop != Vec2::ZERO
                     || !self.soffits.is_empty()
@@ -408,10 +412,22 @@ impl EnvelopeProgram {
             if let Some(bays) = &w.open_frontage {
                 let a = self.footprint[w.edge];
                 let b = self.footprint[(w.edge + 1) % self.footprint.len()];
-                if self.courtyard.is_none()
-                    || w.facade.is_some()
-                    || !bays.valid(a.distance(b), size.y)
-                {
+                let span = a.distance(b);
+                let exposed = self.courtyard.is_some_and(|r| r.open_edges(size)[w.edge]);
+                let valid = if exposed {
+                    w.lining.is_none()
+                        && bays.continuous(span, size.y)
+                        && bays.arch_rise_m.is_none()
+                        && (1.0..=1.25).contains(&bays.sill_m)
+                        && (bays.screen.is_none() || bays.screen_layout().is_some())
+                } else {
+                    bays.valid(span, size.y)
+                        && bays.arch_rise_m.is_none_or(|rise| {
+                            scene.generator_version >= courtyard::OPEN_EDGE_VERSION
+                                && w.lining.is_none_or(|s| s.height_m < bays.head_m - rise)
+                        })
+                };
+                if self.courtyard.is_none() || w.facade.is_some() || !valid {
                     return Err("invalid open courtyard frontage".into());
                 }
             }

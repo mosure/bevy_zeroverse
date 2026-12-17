@@ -2,6 +2,55 @@ use super::*;
 use crate::scene::procedural_indoor::{envelope::ray_triangle, layout::IndoorLayout};
 
 #[test]
+fn courtyard_inlays_share_each_paving_edge_across_material_batches() {
+    use crate::scene::procedural_indoor::envelope::courtyard::ground::GardenField;
+    let mut cases = 0;
+    let mut edging = 0;
+    let mut soft = 0;
+    let mut peak = 0;
+    // These oblique views previously returned sky 4-10 m below the floor
+    // through isolated samples on a path or field T-junction.
+    for seed in [118, 279, 190, 23, 480, 12].into_iter().chain(512..768) {
+        let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.65, 0, 0.)
+            .unwrap();
+        let roof = s.envelope.as_ref().unwrap().courtyard.unwrap();
+        let Some(field) = GardenField::sample(&s, &roof) else {
+            continue;
+        };
+        let mut a = Assembly::default();
+        garden_top(&mut a, &s, &field);
+        if !field.cover.is_paving() {
+            soft += 1;
+            edging += usize::from(a.parts.len() == 3);
+        }
+        seams::assert_closed_top(&a, s.room_size);
+        let mut area = 0.;
+        let mut n = 0;
+        for g in a.parts.values() {
+            for (&uv, &[x, y, z]) in g.uvs.iter().zip(&g.positions) {
+                assert_eq!(y, 0.);
+                assert!((Vec2::from(uv) - Vec2::new(x, -z)).length() < 1e-4);
+            }
+            for tri in g.indices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|i| Vec3::from(g.positions[i as usize]).as_dvec3());
+                let cross = (b - a).cross(c - a).y;
+                assert!(cross > 0., "seed {seed}: {a} {b} {c}");
+                area += cross * 0.5;
+                n += 1;
+            }
+        }
+        assert!((area - s.room_size.xz().as_dvec2().element_product()).abs() < 0.0005);
+        peak = peak.max(n);
+        cases += 1;
+    }
+    eprintln!(
+        "courtyard closed tops: {cases} cases, peak {peak} triangles, edging {edging}/{soft}"
+    );
+    assert!(cases > 150 && peak < 1000);
+    assert!(edging > 20 && edging + 12 < soft);
+}
+
+#[test]
 fn recessed_stair_and_solid_returns_agree_with_floor_rays_and_materials() {
     // Exercise an actual narrow flight, including the partial junction where
     // one side of a wide landing meets both a tread and the upper floor.
@@ -259,7 +308,7 @@ fn courtyard_fields_partition_the_floor_once_and_keep_walks_and_diners_on_paving
                     "seed {seed}, overlapping ground patches"
                 );
             }
-            if is_field {
+            if is_field && !field.cover.is_paving() {
                 let clear =
                     |lo, hi| polygon::area(&polygon::clip_box(&poly, lo, hi)).abs() < 0.00001;
                 for r in &program.reservations {
@@ -268,7 +317,8 @@ fn courtyard_fields_partition_the_floor_once_and_keep_walks_and_diners_on_paving
                 for &id in &program.members {
                     let o = &room.objects[id];
                     if o.kind == ObjectKind::Table
-                        || (o.kind == ObjectKind::Bench && o.interaction_target.is_some())
+                        || (matches!(o.kind, ObjectKind::Bench | ObjectKind::Chair)
+                            && o.interaction_target.is_some())
                     {
                         let (lo, hi) = o.bounds();
                         assert!(clear(lo.xz(), hi.xz()));
@@ -289,6 +339,7 @@ fn courtyard_fields_partition_the_floor_once_and_keep_walks_and_diners_on_paving
         build(&mut a, e, &room);
         let mut top_area = 0.;
         let mut actual_field = 0.;
+        let mut rim_area = 0.;
         for ((surface, label), g) in &a.parts {
             for tri in g.indices.as_chunks::<3>().0 {
                 let [a, b, c] = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
@@ -301,10 +352,20 @@ fn courtyard_fields_partition_the_floor_once_and_keep_walks_and_diners_on_paving
                 if *label == field.cover.label("floor") {
                     assert_eq!(*surface, field.cover.surface());
                     actual_field += area;
+                } else if label != "floor" {
+                    use crate::scene::procedural_indoor::materials::{exterior, finish_slot};
+                    assert!(!field.cover.is_paving() && label.starts_with("floor#"));
+                    assert!(exterior::supports(
+                        *surface,
+                        finish_slot(*surface, label).unwrap()
+                    ));
+                    rim_area += area;
                 }
             }
         }
-        assert!((top_area - area).abs() < 0.001 && (actual_field - field_area).abs() < 0.001);
+        assert!((top_area - area).abs() < 0.001);
+        assert!((actual_field + rim_area - field_area).abs() < 0.001);
+        assert!(rim_area == 0. || rim_area < actual_field, "seed {seed}");
         let mut legacy = room.clone();
         legacy.generator_version = TERRACE_VERSION;
         let old = GardenField::sample(&legacy, roof).unwrap();
@@ -482,6 +543,34 @@ fn courtyard_corner_at_a_path_crossing_is_one_vertex_without_losing_area() {
         }
         (area, collapsed)
     };
+    let (area, collapsed) = check(&room);
+    assert_eq!(collapsed, 0);
+    assert!((area - f64::from(room.room_size.x * room.room_size.z)).abs() < 0.0001);
+    // Recreate the numerical regression independently of today's site
+    // dimensions and furniture. The third entrance strip cuts through the
+    // border exactly at a station of the oval in the original 467257 lot.
+    use crate::scene::procedural_indoor::envelope::courtyard::CourtyardRoof;
+    room.room_size = Vec3::new(10.821331, 3.7383657, 16.320765);
+    room.generator_version = 467;
+    let roof = CourtyardRoof::sample(room.seed, room.room_size, room.generator_version);
+    room.envelope.as_mut().unwrap().courtyard = Some(roof);
+    let p = &mut room.assembly_diagnostics.programs[0];
+    p.members.clear();
+    p.reservations.truncate(3);
+    for (path, (a, b)) in p.reservations.iter_mut().zip([
+        (Vec2::new(2.142457, 6.760382), Vec2::new(3.142457, 8.070382)),
+        (
+            Vec2::new(0.22413605, 6.760382),
+            Vec2::new(3.142457, 7.760382),
+        ),
+        (
+            Vec2::new(0.22413605, -1.5274878),
+            Vec2::new(1.2241361, 7.760382),
+        ),
+    ]) {
+        path.min = a;
+        path.max = b;
+    }
     let (area, collapsed) = check(&room);
     assert_eq!(collapsed, 0);
     assert!((area - f64::from(room.room_size.x * room.room_size.z)).abs() < 0.0001);

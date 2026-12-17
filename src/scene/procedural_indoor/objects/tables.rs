@@ -1,5 +1,6 @@
 //! Continuous convex top outlines and independent structural support programs.
 use super::*;
+pub(crate) mod bistro;
 mod classroom;
 pub use classroom::{classroom_mates, classroom_table, ClassroomTable};
 pub(crate) use classroom::{
@@ -46,7 +47,7 @@ pub(crate) const SHARED_ROW_VARIANT: u32 = 32;
 /// Installed row furniture carries its manufacturer's stock identity in the
 /// archived finish seed. Individual timber cuts and sheet offsets use the object seed.
 pub(crate) fn product_seed(o: &IndoorObject) -> u64 {
-    if matches!(o.variant, SHARED_ROW_VARIANT | CLASSROOM_VARIANT) {
+    if matches!(o.variant, SHARED_ROW_VARIANT | CLASSROOM_VARIANT) || bistro::applies(o) {
         o.finish_seed.unwrap_or(o.seed)
     } else {
         o.seed
@@ -227,6 +228,8 @@ pub fn parameters(o: &IndoorObject) -> TableProgram {
         if o.variant == SHARED_ROW_VARIANT {
             rows::specify(&mut program, o.kind, &mut row);
         }
+    } else if bistro::applies(o) {
+        bistro::specify(o, &mut program);
     } else if o.variant == BOARDROOM_VARIANT {
         conference::boardroom_finish(o, &mut program);
     }
@@ -274,6 +277,7 @@ pub(crate) fn supports_top(
     margin: f32,
 ) -> bool {
     supports_outline(outline, lo, hi, margin)
+        && (o.variant != bistro::SHADED || bistro::socket_clear(lo, hi, margin))
         && garden::GardenFurniture::for_object(o).is_none_or(|deck| deck.bears(o.size, lo.y, hi.y))
 }
 pub(crate) fn supports_outline(outline: &[Vec2], lo: Vec2, hi: Vec2, margin: f32) -> bool {
@@ -633,6 +637,7 @@ fn build_structure(
         0.024,
     );
     if linen::permits_power_module(o)
+        && !bistro::applies(o)
         && (o.kind == ObjectKind::Desk || (o.kind == ObjectKind::Table && p.outline_exponent > 4.0))
     {
         let width = (s.x * 0.35).min(anchor.x * 2.);

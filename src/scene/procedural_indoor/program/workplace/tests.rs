@@ -24,6 +24,32 @@ fn two_bays(first: IndoorLayout, second: IndoorLayout) -> IndoorProgram {
 }
 
 #[test]
+fn clipped_bays_retain_a_real_doorway_on_both_sides_of_the_partition() {
+    for seed in [1653979, 1656066] {
+        let s =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
+        let topology = s.room_topology();
+        assert!(
+            topology.connected() && topology.boundary_partitions.is_empty(),
+            "{seed}"
+        );
+        assert!(topology.portals.len() >= 2);
+        for portal in &topology.portals {
+            let wall = &s.program.as_ref().unwrap().partitions[portal.partition];
+            let half = wall.size(wall.door_width, 0., 0.).xz() * 0.5 + wall.portal_probe_offset();
+            let at = portal.center.xz();
+            assert!(polygon::box_inside(
+                &s.envelope.as_ref().unwrap().footprint,
+                at - half,
+                at + half,
+                0.
+            ));
+        }
+        validate_layout(&s).unwrap();
+    }
+}
+
+#[test]
 fn use_assignment_keeps_the_roster_and_tracks_the_real_arrival_bay() {
     let mut east = [0; 2];
     for seed in 0..192 {

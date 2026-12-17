@@ -9,6 +9,8 @@ use crate::scene::procedural_indoor::{
 };
 use std::collections::BTreeMap;
 
+mod rest;
+
 /// Actual clothed or exposed thigh in the vertical line through a hand vertex.
 /// Spatial bins only select candidates. Heights use barycentric coordinates.
 struct LapSurface(BTreeMap<(i32, i32), Vec<[Vec3; 3]>>);

@@ -404,7 +404,7 @@ fn export_inner(
         joint_histograms: BTreeMap::new(),
         joint_histogram_policy: "16x16 row-major histograms: zones_vs_main_chairs uses X zone count [1,9), Y chairs [0,64); wood_roughness_vs_repeat uses X roughness [0,1), Y repeat metres [0,2). Clamped endpoints. sun_log10_vs_electric_log10 uses X log10 solar lux [-1,5], Y log10 electric target lux [0,3]; room_area_vs_clutter uses X room area [0,300] m2, Y clutter prior [0,1]. Inspect correlations as well as marginals.",
         occupancy_signature_estimate: 0.0,
-        occupancy_signature_policy: "HyperLogLog 4096 registers, about 1.63 percent relative standard error. Hashes 12x12 normalized object-category occupancy and 10cm partition geometry; ignores random seeds, textures and colours. Diagnostic only; not a proof of perceptual uniqueness or training utility.",
+        occupancy_signature_policy: "Counts up to 512 distinct 64-bit fingerprints exactly, then uses 4096 HyperLogLog registers with about 1.63 percent relative standard error. Each fingerprint covers a 12x12 grid of object categories and 10 cm partition geometry. It ignores random seeds, textures and colours. This diagnostic measures spatial variety only.",
         placement_heatmaps: BTreeMap::new(),
         stratified_seeds: BTreeMap::new(),
     };
@@ -447,8 +447,7 @@ fn export_inner(
                     numeric.push("sky_haze", f64::from(sky.haze))?;
                     numeric.push("sky_cloud_frequency", f64::from(sky.cloud_frequency))?;
                     if scene.generator_version >= super::sky::clouds::FIRST_VERSION {
-                        let weather =
-                            super::sky::clouds::Weather::sample(sky, scene.generator_version);
+                        let weather = super::sky::clouds::Weather::for_scene(sky, &scene);
                         numeric.push("sky_map_side_texels", weather.size as f64)?;
                         numeric.push(
                             "sky_high_cirrus_present",
@@ -1969,6 +1968,18 @@ fn export_inner(
                     "human_hand_fixation_selected",
                     f64::from(u8::from(p.hand_fixation.is_some())),
                 )?;
+                if human.pose.seated() {
+                    numeric.push(
+                        "human_page_fixation_selected",
+                        f64::from(u8::from(p.page_target_m().is_some())),
+                    )?;
+                    numeric.push(
+                        "human_lesson_fixation_selected",
+                        f64::from(u8::from(
+                            p.study_target_m.is_some() && p.page_target_m().is_none(),
+                        )),
+                    )?;
+                }
                 if let Some(f) = p.hand_fixation {
                     numeric.push("human_hand_fixation_engagement", f.engagement.into())?;
                     numeric.push(
@@ -2453,6 +2464,10 @@ fn export_inner(
                 }
                 if let Some(width) = a.garment.neck_binding_width_m {
                     numeric.push("human_neck_rib_rest_m", width.into())?;
+                }
+                if let Some(s) = a.garment.sleeves {
+                    numeric.push("human_sleeve_stagger_rest_m", s.stagger_m.into())?;
+                    numeric.push("human_sleeve_turnup_rest_m", s.turnup_m.into())?;
                 }
                 if let Some(c) = &a.footwear.construction {
                     numeric.push("human_shoe_toe_spring_rest_m", f64::from(c.toe_spring))?;

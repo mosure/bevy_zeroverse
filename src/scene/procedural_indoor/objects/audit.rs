@@ -729,6 +729,11 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         {
             serde_json::json!(well)
         }
+        PlantingBed
+            if let Some(garden) = super::super::plants::bed::wall::WallGarden::sample(o) =>
+        {
+            serde_json::json!({"wall_garden":garden})
+        }
         PlantingBed => serde_json::json!(super::super::plants::bed::Garden::sample(o)),
         Plant => {
             let growth = super::super::plants::Growth::sample(o.seed);
@@ -821,6 +826,9 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         PcTower => desktop::tower::metadata(o),
         Thermostat => serde_json::json!(wall::thermostat::parameters(o)),
         Books | Notebook => serde_json::json!(literature::parameters(o)),
+        FloorLamp if standing_lamp::path::applies(o) => {
+            serde_json::json!({"path_light":standing_lamp::path::Head::sample(o)})
+        }
         FloorLamp => {
             let p = standing_lamp::parameters(o);
             let mut product = serde_json::json!(p);
@@ -914,8 +922,17 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         Projector | ProjectionScreen | WallShelf | NoticeBoard | WallSconce => {
             serde_json::json!(equipment::parameters(o))
         }
+        WallArt if presentation::artwork::weaving::applies(o) => {
+            serde_json::json!(presentation::artwork::weaving::Weaving::sample(o))
+        }
+        WallArt if presentation::artwork::relief::applies(o) => {
+            presentation::artwork::relief::description(o)
+        }
         WallArt => {
             let mut program = serde_json::json!(super::super::materials::art::frame_parameters(o));
+            if let Some(stand) = presentation::artwork::stand::Stand::sample(o) {
+                program["easel_back"] = serde_json::json!(stand);
+            }
             if let Some(set) = presentation::artwork::canvas_set(o) {
                 program["canvas_set"] = serde_json::json!(set);
             }

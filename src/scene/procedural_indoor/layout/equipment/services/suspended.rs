@@ -1,6 +1,7 @@
 //! Ceiling-backed devices and decorative strands. Disjoint physical reservations
 //! preserve the empty space below a strand for people and moving furniture.
 use super::*;
+mod garden;
 
 pub(super) fn detector_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     let (lo, hi) = o.bounds();
@@ -66,6 +67,16 @@ pub(super) fn string_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     let tf = o.transform();
     if !p.anchors(o.size).all(|q| {
         let q = tf.transform_point(q.with_y(o.size.y));
+        // The height field continues across an open-air court. Require
+        // real soffit behind the whole fastener, even for angled spans.
+        if scene
+            .envelope
+            .as_ref()
+            .and_then(|e| e.courtyard)
+            .is_some_and(|roof| roof.overlaps(q.xz() - 0.06, q.xz() + 0.06))
+        {
+            return false;
+        }
         [Vec2::ZERO, Vec2::splat(0.008), -Vec2::splat(0.008)]
             .into_iter()
             .all(|d| (q.y - scene.ceiling_height(q.xz() + d) + 0.001).abs() < 0.004)

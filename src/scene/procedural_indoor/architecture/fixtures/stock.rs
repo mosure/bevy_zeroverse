@@ -104,7 +104,8 @@ impl Stock {
             1. + spread * r.random_range(-0.18..0.24)
         };
         let depth = 1. + spread * r.random_range(-0.28..0.40);
-        self.nominal * Vec3::new(scale * aspect, depth, scale / aspect)
+        let size = self.nominal * Vec3::new(scale * aspect, depth, scale / aspect);
+        super::super::fixture_layout::gallery::fit_body(scene, p.xz(), size)
     }
 }
 

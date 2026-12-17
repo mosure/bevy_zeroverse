@@ -5,6 +5,7 @@ use crate::scene::procedural_indoor::{layout::stream, preparation::AssetStore};
 use rand::Rng;
 use std::collections::BTreeMap;
 pub(super) mod content;
+mod dyes;
 pub mod mapping;
 
 pub const COUNT: usize = 12;
@@ -151,7 +152,10 @@ pub(super) async fn build(
             |keys| keys.contains(&(surface, slot)),
         )
     };
-    let mut content = content::queue(seed, scene.generator_version, wants);
+    let formats = art::sheets::formats(scene);
+    let mut content = content::queue(seed, scene.generator_version, &formats, wants);
+    let dyes = (scene.generator_version >= 498 && scene.program.is_some())
+        .then(|| dyes::Dyes::sample(seed));
     let structures = structures(scene, images, used, gpu, requests, cooperative).await;
     let mut result = BTreeMap::new();
     for surface in SURFACES {
@@ -216,13 +220,17 @@ pub(super) async fn build(
                 } else if surface == Surface::Plastic {
                     plastic_color(&mut rng)
                 } else {
-                    let c = mat.base_color.to_srgba();
+                    let base = mat.base_color;
+                    let c = base.to_srgba();
                     let scale = rng.random_range(0.72..1.16);
-                    Color::srgb(
+                    let original = Color::srgb(
                         (c.red * scale).min(0.95),
                         (c.green * scale).min(0.95),
                         (c.blue * scale).min(0.95),
-                    )
+                    );
+                    dyes.as_ref().map_or(original, |lots| {
+                        lots.shade(seed, surface, index, base, original)
+                    })
                 };
                 // Multipliers preserve the shared roughness map's spatial detail.
                 mat.perceptual_roughness *= rng.random_range(0.85..1.0);
@@ -342,9 +350,28 @@ mod tests {
             Lectern,
             TeachingBoard,
             ExhibitionPanel,
+            EspressoMachine,
+            CoffeeGrinder,
+            FittingRoom,
+            CheckoutCounter,
+            Workbench,
+            ReceptionDesk,
+            WeightBench,
+            StationaryBike,
+            Treadmill,
+            GroceryDisplay,
+            ApparelDisplay,
+            KitchenCupboard,
+            KitchenCounter,
+            Table,
         ] {
-            for seed in 0..16 {
-                let o = audit::fixture(kind, seed);
+            for seed in 0..24 {
+                let mut o = audit::fixture(kind, seed);
+                // The catalog fixes finish_seed at zero. Vary both stock
+                // and shape, including products without a matching suite.
+                if seed >= 8 {
+                    o.finish_seed = (seed < 16).then_some(seed);
+                }
                 let a = build_object(&o);
                 audit::check(&o, &a).unwrap();
                 assert!(

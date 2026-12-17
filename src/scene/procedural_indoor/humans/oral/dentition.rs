@@ -1,8 +1,10 @@
 //! The visible anterior teeth and first premolars. Each crown has its own
 //! rounded cutting edge and neck; the continuous gingival margin rises in
 //! the spaces between crowns. Both arches share the lip mesh and material.
+mod contour;
 use super::*;
 use crate::scene::procedural_indoor::{geometry::Geometry, humans::HumanSurface};
+use contour::{Sector, Smile};
 
 const SECTION: [[f32; 2]; 10] = [
     [-0.67, 0.88],
@@ -61,7 +63,7 @@ struct Crown {
     tilt: f32,
 }
 impl Crown {
-    fn append(&self, g: &mut Geometry, arch: &Arch, angle: f32) {
+    fn append(&self, g: &mut Geometry, arch: &Arch, angle: f32, sector: Option<Sector>) {
         let (centre, tangent, front) = arch.at(angle);
         let up = Vec3::Y * arch.up;
         let first = g.positions.len() as u32;
@@ -75,12 +77,17 @@ impl Crown {
         .enumerate()
         {
             for [x, z] in SECTION {
-                let tip = self.cusp * x.abs().powi(2) * (1. - level);
-                let p = centre
-                    + tangent * (0.5 * self.width * x * width + level * self.tilt)
-                    + front * (0.5 * self.depth * z * thickness)
-                    + up * (level * self.height + tip);
-                let n = tangent * x.powi(3) + front * z + up * slope;
+                let (p, n) = if let Some(fit) = &sector {
+                    fit.point(arch, self, row, level, [x, z])
+                } else {
+                    let tip = self.cusp * x.abs().powi(2) * (1. - level);
+                    let p = centre
+                        + tangent * (0.5 * self.width * x * width + level * self.tilt)
+                        + front * (0.5 * self.depth * z * thickness)
+                        + up * (level * self.height + tip);
+                    let n = tangent * x.powi(3) + front * z + up * slope;
+                    (p, n)
+                };
                 vertex(g, p, n, Tissue::Enamel.uv(self.tone + 0.18 * x, level));
             }
             if row > 0 {
@@ -94,7 +101,12 @@ impl Crown {
         }
         // The gingiva encloses the neck. The cutting edge is visible from below.
         let tip = g.positions.len() as u32;
-        vertex(g, centre, -up, Tissue::Enamel.uv(self.tone, 0.08));
+        vertex(
+            g,
+            sector.map_or(centre, |s| s.tip(arch)),
+            -up,
+            Tissue::Enamel.uv(self.tone, 0.08),
+        );
         for j in 0..SECTION.len() as u32 {
             let a = first + j;
             let b = first + (j + 1) % SECTION.len() as u32;
@@ -145,7 +157,9 @@ impl Mouth {
         mesh: &mut HumanAssembly,
         posed_head: Mat4,
         seed: u64,
+        fitted: bool,
     ) -> [usize; 2] {
+        let smile = fitted.then(|| Smile::new(seed));
         let mut r = stream(seed, u64::from_le_bytes(*b"Crowns01"));
         let arch_scale = r.random_range(0.97..1.03);
         [true, false].map(|upper| {
@@ -156,12 +170,14 @@ impl Mouth {
                 tip_y: -self.appearance.incisor_show_m + if upper { 0. } else { 0.0014 },
                 up: if upper { 1. } else { -1. },
             };
-            let mut quadrants = [Vec::with_capacity(9), Vec::with_capacity(9)];
+            // Four crowns per side with two margin samples each. Start
+            // both sides at the same central station, keeping the left height.
+            let mut stations = [(0., 0., 0.); 17];
             let bind = mesh.facial_rig.is_some();
             let g = mesh.part(HumanSurface::Lip);
             let first = g.positions.len();
-            for (side, stations) in quadrants.iter_mut().enumerate() {
-                let sign = [-1., 1.][side];
+            for (side, sign) in [-1.0_f32, 1.0].into_iter().enumerate() {
+                let index = |k| if side == 0 { 8 - k } else { 8 + k };
                 let mut angle = 0.0_f32;
                 let widths = if upper {
                     [0.0085, 0.0067, 0.0075, 0.0069]
@@ -184,18 +200,20 @@ impl Mouth {
                         tone: r.random_range(0.28..0.72),
                         tilt: r.random_range(-0.00042..0.00042),
                     };
-                    crown.append(g, &arch, sign * mid);
-                    stations.push((sign * angle, height, 0.));
-                    stations.push((sign * mid, height, 1.));
+                    let sector = smile
+                        .as_ref()
+                        .map(|s| s.sector(&arch, i, sign * mid, delta, &crown));
+                    crown.append(g, &arch, sign * mid, sector);
+                    if side == 0 || i != 0 {
+                        stations[index(2 * i)] = (sign * angle, height, 0.);
+                    }
+                    stations[index(2 * i + 1)] = (sign * mid, height, 1.);
                     angle += delta;
                     if i == 3 {
-                        stations.push((sign * angle, height, 0.));
+                        stations[index(8)] = (sign * angle, height, 0.);
                     }
                 }
             }
-            quadrants[0].reverse();
-            let [mut stations, right] = quadrants;
-            stations.extend(right.into_iter().skip(1));
             margin(g, &arch, &stations, upper);
             let transform = posed_head
                 * Mat4::from_scale_rotation_translation(
@@ -223,3 +241,6 @@ impl Mouth {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

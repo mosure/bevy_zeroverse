@@ -33,7 +33,7 @@ pub mod gpu;
 mod probe_classification;
 use super::{
     architecture,
-    layout::{IndoorManifest, ObjectKind},
+    layout::IndoorManifest,
     materials::{IndoorMaterials, Surface},
     objects::{self, Assembly},
 };
@@ -239,7 +239,7 @@ impl GiPrefetch {
                     &mut images,
                     &mut materials,
                     Some(&selection),
-                    Some(&geometry.clipper_lines(&scene)),
+                    Some(&geometry.groom_lines(&scene)),
                     false,
                 )
                 .await;

@@ -107,7 +107,7 @@ pub(super) fn build(a: &mut Assembly, p: &TeachingSeat) {
     if let Some(t) = p.tablet {
         let side = t.side();
         let (plate, size) = t.mounting_plate();
-        let bend = Vec3::new(side * x, 0.49 + lift, plate.translation.z + 0.025);
+        let bend = t.bend(p, plate.translation);
         a.part(s, "chair").tube(
             &[Vec3::new(side * x, beam_y, front), bend, plate.translation],
             0.013,

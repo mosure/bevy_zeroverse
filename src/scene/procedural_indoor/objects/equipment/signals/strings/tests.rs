@@ -5,6 +5,37 @@ use crate::scene::procedural_indoor::{
 use bevy::ecs::world::CommandQueue;
 
 #[test]
+fn courtyard_strands_fit_every_drop_and_reserve_the_full_weatherproof_flex() {
+    for seed in 0..192 {
+        let mut o = audit::fixture(ObjectKind::StringLights, seed);
+        o.variant = FESTOON;
+        for size in [
+            Vec3::new(3.03, 0.39, 0.24),
+            Vec3::new(14.07, 0.79, 0.24),
+            Vec3::new(11., 1.55, 0.48),
+        ] {
+            o.size = size;
+            let p = program(&o);
+            assert_eq!(p.anchors(size).count(), 2);
+            let boxes = p.local_reservations(&o);
+            assert!(boxes.iter().all(|(a, b)| a.y >= 0. && b.y < size.y + 1e-5));
+            let l = p.line(size);
+            for (segment, &(a, b)) in l.windows(2).zip(&boxes) {
+                assert!((segment[0].min(segment[1]) - a).min_element() > 0.0049);
+                assert!((b - segment[0].max(segment[1])).min_element() > 0.0049);
+            }
+            let mut end = -0.5 * size.x;
+            for bulb in p.sockets(&o) {
+                let (lo, hi) = bulb.bounds();
+                assert!(lo.x > end && hi.x < size.x * 0.5);
+                end = hi.x;
+                assert!(bulb.axis.dot(Vec3::NEG_Y) > 0.96);
+            }
+        }
+    }
+}
+
+#[test]
 fn bulb_poses_stay_on_the_cable_and_clear_neighbors_and_backing() {
     let mut gravity_tilts = Vec::new();
     let mut clip_tilts = Vec::new();

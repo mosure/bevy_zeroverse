@@ -9,13 +9,24 @@ use crate::scene::procedural_indoor::{
     objects::Assembly,
 };
 use bevy::prelude::*;
-use rand::{seq::IteratorRandom, Rng};
+use rand::{
+    seq::{IteratorRandom, SliceRandom},
+    Rng,
+};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const TERRACE_VERSION: u32 = 418;
 pub(crate) const LANDSCAPED_COURT_VERSION: u32 = 419;
+pub(crate) const OPEN_EDGE_VERSION: u32 = 498;
+mod posts;
+mod site;
+pub(crate) use site::room_size;
 pub mod frontage;
 pub(crate) mod ground;
+mod overhead;
+pub(crate) use overhead::{Overhead, Wing};
+pub(crate) mod sail;
+pub(super) mod windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CourtyardRoof {
@@ -28,6 +39,14 @@ pub struct CourtyardRoof {
 
 pub(super) fn corners(lo: Vec2, hi: Vec2) -> [Vec2; 4] {
     [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)]
+}
+
+/// Each eligible side (or corner) should have the same chance, including
+/// when the edge before it is open or a tree rules out a neighboring bay.
+fn installation_order(r: &mut impl Rng) -> [usize; 4] {
+    let mut order = [0, 1, 2, 3];
+    order.shuffle(r);
+    order
 }
 
 impl CourtyardRoof {
@@ -47,6 +66,11 @@ impl CourtyardRoof {
             fascia: [Surface::Metal, Surface::Concrete, Surface::WoodEdge][r.random_range(0..3)],
         };
         if version >= TERRACE_VERSION {
+            let open = if version >= OPEN_EDGE_VERSION {
+                site::open_edges(seed)
+            } else {
+                [false; 4]
+            };
             let mut plan = stream(seed, u64::from_le_bytes(*b"CourtBay"));
             // Back, right, entrance and left in perimeter order. The entrance
             // always has a covered walk. A short eave can bear on its wall.
@@ -62,13 +86,17 @@ impl CourtyardRoof {
                 }
                 _ => [true; 4],
             };
+            let galleries: [bool; 4] = std::array::from_fn(|i| galleries[i] && !open[i]);
             let dominant = (0..4)
                 .filter(|&i| galleries[i])
                 .choose(&mut plan)
                 .expect("entrance gallery");
             let [back, right, front, left] = std::array::from_fn(|i| {
                 let span = if i % 2 == 0 { size.z } else { size.x };
-                if !galleries[i] {
+                if open[i] {
+                    return 0.;
+                }
+                let depth = if !galleries[i] {
                     plan.random_range(0.86..1.37)
                 } else if i == dominant {
                     plan.random_range(2.80..4.55_f32).min(span * 0.34)
@@ -76,6 +104,13 @@ impl CourtyardRoof {
                     plan.random_range(2.30..3.48)
                 } else {
                     plan.random_range(1.68..3.16)
+                };
+                // Leave at least a three metre clear court between opposite
+                // walks, even on the short dimension of a narrow site.
+                if version >= OPEN_EDGE_VERSION {
+                    depth.min((span - 3.15) * 0.5)
+                } else {
+                    depth
                 }
             });
             roof.min = -half + Vec2::new(left, back);
@@ -93,6 +128,12 @@ impl CourtyardRoof {
             half.y - self.max.y,
             self.min.x + half.x,
         ]
+    }
+
+    /// Zero walk depth means the sky opening reaches the lot line.
+    /// This is exact in both the generated and archived f32 coordinates.
+    pub(crate) fn open_edges(&self, size: Vec3) -> [bool; 4] {
+        self.walk_depths(size).map(|d| d == 0.)
     }
 
     pub(crate) fn galleries(&self, size: Vec3) -> [bool; 4] {
@@ -160,8 +201,11 @@ impl CourtyardRoof {
                         return true;
                     }
                     posts.iter().any(|post| {
-                        let offset = (post.center - corner)
-                            * (corner - self.min.midpoint(self.max)).signum();
+                        let mut out = (corner - self.min.midpoint(self.max)).signum();
+                        // Terminal posts sit inside a parapet. An ordinary
+                        // corner sits just outside the aperture along both axes.
+                        out = Vec2::select(corner.abs().cmpeq(size.xz() * 0.5), -out, out);
+                        let offset = (post.center - corner) * out;
                         offset.cmpge(Vec2::splat(post.radius)).all()
                             && offset.cmple(Vec2::splat(post.radius + 0.16)).all()
                     })
@@ -179,11 +223,17 @@ impl CourtyardRoof {
         )
     }
 
-    pub(super) fn columns(&self, seed: u64, size: Vec3) -> Vec<Pillar> {
+    pub(super) fn columns(&self, seed: u64, size: Vec3, version: u32) -> Vec<Pillar> {
+        let sections = (version >= OPEN_EDGE_VERSION).then(|| posts::Colonnade::sample(seed));
         let mut r = stream(seed, u64::from_le_bytes(*b"CourtCol"));
         let radius = r.random_range(0.14..0.26);
         let inset = Vec2::splat(radius + r.random_range(0.05..0.15));
-        let points = corners(self.min - inset, self.max + inset);
+        let half = size.xz() * 0.5;
+        let clearance = Vec2::splat(radius + 0.135);
+        let points = corners(
+            (self.min - inset).max(-half + clearance),
+            (self.max + inset).min(half - clearance),
+        );
         let pitch = r.random_range(3.5..5.8);
         let mut out = Vec::with_capacity(16);
         let galleries = self.galleries(size);
@@ -196,16 +246,19 @@ impl CourtyardRoof {
             } else {
                 usize::from(galleries[(i + 3) % 4])
             };
-            for i in 0..count {
+            for bay in 0..count {
+                let (sides, profile) = match &sections {
+                    Some(order) => order.at(i, bay),
+                    None => (
+                        32,
+                        ColumnProfile::for_layout(seed, out.len(), IndoorLayout::Courtyard),
+                    ),
+                };
                 out.push(Pillar {
-                    center: a.lerp(b, i as f32 / bays as f32),
+                    center: a.lerp(b, bay as f32 / bays as f32),
                     radius,
-                    sides: 32,
-                    profile: Some(ColumnProfile::for_layout(
-                        seed,
-                        out.len(),
-                        IndoorLayout::Courtyard,
-                    )),
+                    sides,
+                    profile: Some(profile),
                 });
             }
         }
@@ -216,8 +269,9 @@ impl CourtyardRoof {
         let half = size.xz() * 0.5;
         self.min.is_finite()
             && self.max.is_finite()
-            && self.min.cmpge(-half + Vec2::splat(0.85)).all()
-            && self.max.cmple(half - Vec2::splat(0.85)).all()
+            && self.min.cmpge(-half).all()
+            && self.max.cmple(half).all()
+            && self.walk_depths(size).iter().all(|&v| v == 0. || v >= 0.85)
             && (self.max - self.min).cmpge(Vec2::splat(3.)).all()
             && (0.14..=0.45).contains(&self.slab_m)
             && matches!(
@@ -232,7 +286,7 @@ impl CourtyardRoof {
 
     /// Floor fraction receiving a parallel daylight ray at the metering plane.
     /// Project both lips of the aperture and clip the footprint to the court.
-    fn lit_fraction(&self, size: Vec3, light: Vec3) -> f32 {
+    fn lit_fraction(&self, size: Vec3, light: Vec3, cover: Option<&Overhead>) -> f32 {
         if light.y <= 0. {
             return 0.;
         }
@@ -242,10 +296,12 @@ impl CourtyardRoof {
         let half = size.xz() * 0.5;
         let lo = (self.min - lower.min(upper)).max(-half);
         let hi = (self.max - lower.max(upper)).min(half);
-        (hi - lo).max(Vec2::ZERO).element_product() / size.xz().element_product()
+        let area = (hi - lo).max(Vec2::ZERO).element_product();
+        let shade = cover.map_or(0., |s| s.shadow_area(t, lo, hi));
+        (area - shade).max(0.) / size.xz().element_product()
     }
 
-    pub(crate) fn daylight_factors(&self, size: Vec3, sun: Vec3) -> Vec2 {
+    pub(crate) fn daylight_factors(&self, size: Vec3, sun: Vec3, cover: Option<&Overhead>) -> Vec2 {
         // Midpoint quadrature, uniform in cosine-weighted solid angle. This
         // meter runs during room setup; direct lighting uses the actual mesh.
         let mut sky = 0.;
@@ -254,11 +310,17 @@ impl CourtyardRoof {
             let horizontal = (1. - mu * mu).sqrt();
             for j in 0..12 {
                 let dir = Vec2::from_angle((j as f32 + 0.5) * std::f32::consts::TAU / 12.);
-                sky +=
-                    self.lit_fraction(size, Vec3::new(dir.x * horizontal, mu, dir.y * horizontal));
+                sky += self.lit_fraction(
+                    size,
+                    Vec3::new(dir.x * horizontal, mu, dir.y * horizontal),
+                    cover,
+                );
             }
         }
-        Vec2::new(sky / 48., self.lit_fraction(size, sun) * sun.y.max(0.))
+        Vec2::new(
+            sky / 48.,
+            self.lit_fraction(size, sun, cover) * sun.y.max(0.),
+        )
     }
 
     /// Physical roof hit from inside the court, including grazing views of the
@@ -293,13 +355,18 @@ impl CourtyardRoof {
                 continue;
             }
             for edge in [self.min[axis], self.max[axis]] {
+                // The vertical reveal ends where the aperture runs out to
+                // the parapet. Only the end caps of adjacent walks remain.
+                let exposed = edge.abs() == 0.5 * size.xz()[axis];
                 let t = (edge - origin.xz()[axis]) / d;
                 if !(t > 1e-5 && t < closest) {
                     continue;
                 }
                 let at = origin + ray * t;
                 if (size.y..=top).contains(&at.y)
+                    && at.xz()[1 - axis].abs() <= 0.5 * size.xz()[1 - axis]
                     && (self.min[1 - axis]..=self.max[1 - axis]).contains(&at.xz()[1 - axis])
+                        != exposed
                 {
                     closest = t;
                 }
@@ -313,22 +380,34 @@ impl CourtyardRoof {
         let inner = corners(self.min, self.max);
         let y = size.y;
         let top = y + self.slab_m;
+        let open = self.open_edges(size);
         let at = |p: Vec2, h: f32| Vec3::new(p.x, h, p.y);
         for i in 0..4 {
             let j = (i + 1) % 4;
             let strip = [outer[i], outer[j], inner[j], inner[i]];
-            a.part(self.soffit, "ceiling")
-                .metric_quad(strip.map(|p| at(p, y)), Vec3::NEG_Y);
-            a.part(Surface::Concrete, "ceiling")
-                .metric_quad(strip.map(|p| at(p, top)), Vec3::Y);
+            if !open[i] {
+                a.part(self.soffit, "ceiling")
+                    .metric_quad(strip.map(|p| at(p, y)), Vec3::NEG_Y);
+                a.part(Surface::Concrete, "ceiling")
+                    .metric_quad(strip.map(|p| at(p, top)), Vec3::Y);
+            }
             let tangent = outer[j] - outer[i];
             let normal = Vec3::new(tangent.y, 0., -tangent.x).normalize();
             let edge = |g: &mut Geometry, p, q, n| {
                 g.metric_quad([at(p, y), at(q, y), at(q, top), at(p, top)], n);
             };
             let face = a.part(self.fascia, "ceiling");
-            edge(face, outer[i], outer[j], normal);
-            edge(face, inner[i], inner[j], -normal);
+            if open[i] {
+                if outer[i] != inner[i] {
+                    edge(face, outer[i], inner[i], normal);
+                }
+                if inner[j] != outer[j] {
+                    edge(face, inner[j], outer[j], normal);
+                }
+            } else {
+                edge(face, outer[i], outer[j], normal);
+                edge(face, inner[i], inner[j], -normal);
+            }
         }
     }
 }
@@ -349,7 +428,7 @@ mod tests {
             assert!(roof.valid(size));
             let galleries = roof.galleries(size);
             profiles.insert(galleries);
-            let columns = roof.columns(seed, size);
+            let columns = roof.columns(seed, size, TERRACE_VERSION);
             assert!(roof.supported_corners(size, &columns));
             assert!(!roof.supported_corners(size, &[]));
             for (i, (a, b)) in
@@ -449,16 +528,16 @@ mod tests {
                     assert_eq!(roof.ray_hit_before(size, eye, ray, d.next_up()), Some(d));
                 }
             }
-            let factors = roof.daylight_factors(size, Vec3::Y);
+            let factors = roof.daylight_factors(size, Vec3::Y, None);
             let open = roof.open_area_m2() / size.xz().element_product();
             assert!((factors.y - open).abs() < 2e-6);
             assert!(factors.x > 0. && factors.x < open);
             assert_eq!(
-                roof.daylight_factors(size, Vec3::new(1., 0.01, 0.).normalize())
+                roof.daylight_factors(size, Vec3::new(1., 0.01, 0.).normalize(), None)
                     .y,
                 0.
             );
-            assert_eq!(roof.daylight_factors(size, Vec3::NEG_Y).y, 0.);
+            assert_eq!(roof.daylight_factors(size, Vec3::NEG_Y, None).y, 0.);
         }
     }
 }

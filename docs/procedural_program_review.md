@@ -69,8 +69,9 @@ unlimited-process memory stability.
 `indoor_validate` exports existing object counts, camera calibration, path and placement
 heatmaps, plus continuous zone/portal/material/furniture/pose/appearance distributions.
 Joint histograms expose zone-count/chair-count and wood-roughness/repeat correlations.
-A constant-memory HyperLogLog sketch estimates distinct coarse spatial signatures,
-ignoring seeds and colours (4096 registers; about 1.63 percent relative standard error).
+The occupancy sketch counts up to 512 distinct coarse spatial fingerprints
+exactly, ignoring seeds and colours. For larger samples it folds all fingerprints
+into 4096 HyperLogLog registers with about 1.63 percent relative standard error.
 That estimate is a spatial diagnostic, not a measure of semantic training diversity.
 Captured manifests contain the complete scene program and resolved joints for replay.
 

@@ -3,11 +3,12 @@
 //! generated here independently, without its assets, shaders or runtime dependency.
 pub(super) mod bed;
 mod broadleaf;
+mod cactus;
 mod cane;
 pub(crate) use cane::CaneHabit;
 pub(super) mod landscape;
 mod leaf;
-pub(super) use leaf::append_patch as append_leaf_patch;
+pub(super) use super::geometry::patch::append_patch as append_leaf_patch;
 use leaf::{blade, incline};
 mod habits;
 mod palm;
@@ -308,6 +309,10 @@ fn build_plant(a: &mut Assembly, o: &IndoorObject, version: u32, roots: Roots) {
         spread,
         radius: o.size.x.min(o.size.z) * 0.48,
     };
+    if version >= cactus::VERSION && matches!(o.variant % SPECIES, 8 | 9) {
+        cactus::build(a, o, &growth, space);
+        return;
+    }
     if version >= CANOPY_VERSION {
         match o.variant % SPECIES {
             2 => return upright::Sword::sample(o.seed, &growth).build(a, o.seed, &growth, space),

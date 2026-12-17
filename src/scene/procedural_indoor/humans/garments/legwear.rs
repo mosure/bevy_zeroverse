@@ -21,6 +21,9 @@ pub struct Legwear {
     pub cut: LegCut,
     /// Turned hem width, measured on the rest garment. Zero is a flat hem.
     pub turnup_m: f32,
+    /// Width of the sewn band exposed below a fully tucked shirt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waistband_m: Option<f32>,
     /// Visible hosiery above the shoe; wholly covered hosiery is omitted.
     pub socks: Option<Socks>,
 }
@@ -51,6 +54,9 @@ impl LegCut {
 impl Legwear {
     pub(crate) fn valid(self) -> bool {
         (0.0..=0.045).contains(&self.turnup_m)
+            && self
+                .waistband_m
+                .is_none_or(|w| (0.020..=0.068).contains(&w))
             && self.socks.is_none_or(|s| {
                 (0.08..=0.64).contains(&s.shin_fraction)
                     && s.dye.into_iter().all(|v| (0.0..=1.0).contains(&v))
@@ -136,9 +142,23 @@ impl GarmentProgram {
         let socks = (coverage < 0.82
             && sock_rng.random_bool(if pose.is_some() { 0.77 } else { 0.58 }))
         .then(|| Socks::sample(&mut sock_rng));
+        // Cut a straight band only where the whole waist is exposed.
+        // Following a loose shirt tail would bend a belt over the lap.
+        let waistband_m = self
+            .tuck
+            .filter(|t| t.front_offset_m.is_none())
+            .filter(|_| r.random_bool(0.87))
+            .map(|_| {
+                if cut.knitted() {
+                    r.random_range(0.034..0.062)
+                } else {
+                    r.random_range(0.026..0.047)
+                }
+            });
         self.legwear = Some(Legwear {
             cut,
             turnup_m,
+            waistband_m,
             socks,
         });
     }
@@ -249,6 +269,32 @@ mod tests {
             dye: [0.4; 3],
         });
         assert!(!w.valid());
+    }
+
+    #[test]
+    fn straight_waistbands_replay_only_on_exposed_waists() {
+        let mut tucked = 0;
+        let mut widths = Vec::new();
+        for seed in 0..512 {
+            let program = GarmentProgram::sample_for(seed, HumanOutfit::Shirt);
+            let mut wear = program.legwear.unwrap();
+            if program.tuck.is_none_or(|t| t.front_offset_m.is_some()) {
+                assert!(wear.waistband_m.is_none());
+                continue;
+            }
+            tucked += 1;
+            if let Some(width) = wear.waistband_m.take() {
+                widths.push(width);
+                let old = serde_json::to_value(wear).unwrap();
+                assert!(old.get("waistband_m").is_none());
+                assert_eq!(serde_json::from_value::<Legwear>(old).unwrap(), wear);
+                wear.waistband_m = Some(f32::NAN);
+                assert!(!wear.valid());
+            }
+        }
+        widths.sort_by(f32::total_cmp);
+        assert!(widths.len() > 160 && widths.len() < tucked);
+        assert!(widths[0] < 0.028 && *widths.last().unwrap() > 0.045);
     }
 
     #[test]

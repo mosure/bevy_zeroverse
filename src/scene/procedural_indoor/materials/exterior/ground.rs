@@ -2,6 +2,7 @@
 //! a few shared metric, mip-filtered maps supply aggregate, grass and slab detail.
 use super::*;
 use std::collections::BTreeMap;
+mod courtyard;
 
 pub(crate) const VERSION: u32 = 415;
 const FIRST: usize = 2360;
@@ -19,6 +20,12 @@ pub(crate) enum Cover {
 }
 
 impl Cover {
+    pub(crate) fn is_paving(self) -> bool {
+        matches!(
+            self,
+            Self::Brick | Self::PaleStone | Self::Slab | Self::Asphalt
+        )
+    }
     const ALL: [Self; 8] = [
         Self::Asphalt,
         Self::Slab,
@@ -183,19 +190,25 @@ pub(in super::super) fn install(
         return;
     }
     let seed = scene.material_seed();
+    let court = courtyard::surface(scene);
     let mut sheets: [Option<StandardMaterial>; 3] = Default::default();
     for cover in Cover::ALL {
         let key = (cover.surface(), FIRST + cover as usize);
         if selection.is_some_and(|s| !s.finishes.contains(&key)) {
             continue;
         }
-        let family = cover.family();
-        let mut m = sheets[family as usize]
-            .get_or_insert_with(|| family.sheet(images, seed))
-            .clone();
+        let mut m = if court == Some(cover) {
+            courtyard::material(cover, images, seed)
+        } else {
+            let family = cover.family();
+            let mut m = sheets[family as usize]
+                .get_or_insert_with(|| family.sheet(images, seed))
+                .clone();
+            m.uv_transform = bevy::math::Affine2::from_scale(cover.period(seed).recip());
+            m
+        };
         let c = cover.pigment(seed);
         m.base_color = Color::linear_rgb(c.x, c.y, c.z);
-        m.uv_transform = bevy::math::Affine2::from_scale(cover.period(seed).recip());
         variants.insert(key, materials.add(m));
     }
 }

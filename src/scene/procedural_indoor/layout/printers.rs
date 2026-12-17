@@ -40,7 +40,7 @@ impl IndoorManifest {
             let weight = match o.kind {
                 ObjectKind::DrawerUnit | ObjectKind::MobileCart => 2.2,
                 ObjectKind::Cabinet => 2.8,
-                ObjectKind::Desk => 1.,
+                ObjectKind::Desk if !self.is_lecture_desk(o) => 1.,
                 _ => continue,
             };
             let height = o.position.y + o.size.y - self.floor_height(o.position.xz());

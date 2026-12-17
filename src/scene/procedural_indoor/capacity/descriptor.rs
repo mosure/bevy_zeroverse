@@ -319,7 +319,7 @@ fn assigned_materials(
                     materials::screens::DisplayKind::Television
                 )),
                 Surface::Whiteboard => json!(materials::boards::parameters(seed)),
-                Surface::Art => json!(materials::art::parameters(seed)),
+                Surface::Art => json!(materials::art::parameters_at(seed, scene.generator_version)),
                 _ => Value::Null,
             });
         recipes.push(json!([

@@ -1,5 +1,5 @@
 use super::super::super::humans::{
-    activity::{Clip, SeatedHandMotion, SupportedAction},
+    activity::{ArmSweep, Clip, SeatedHandMotion, SupportedAction, ARM_CLEARANCE_VERSION},
     exercise::ExerciseSupport,
 };
 use super::*;
@@ -56,6 +56,7 @@ pub(super) fn admit(
         // Respect the authored hand contacts even if only the head can move.
         let mut allowed = None;
         let mut head_regions = None;
+        let mut arm_sweep = None;
         // A blocked cardio user can keep the fitted pedal/stride without upper-body
         // movement. At shared tables try a fixed-elbow gesture before reducing
         // to wrist motion, even for a sitter who hasn't turned toward a peer.
@@ -145,6 +146,17 @@ pub(super) fn admit(
             if !has_motion {
                 break;
             }
+            // The room index cannot detect contact with the moving actor's
+            // own clothes. Use the same shortening rules as a blocked reach.
+            if blocked == [false; 2] && scene.generator_version >= ARM_CLEARANCE_VERSION {
+                if let SupportedAction::Seated { hands } = a.action {
+                    if hands != [SeatedHandMotion::Still; 2] {
+                        blocked = arm_sweep
+                            .get_or_insert_with(|| ArmSweep::fit(body))
+                            .blocked(&clip, hands);
+                    }
+                }
+            }
             if blocked == [false; 2] {
                 allowed = Some((full, clip));
                 break;
@@ -194,7 +206,14 @@ pub(super) fn admit(
                 if blocked[i] {
                     let next = hands[i].smaller(elbow_gestures);
                     if next == SeatedHandMotion::Forearm && body.tucked_forearms()[i] {
-                        SeatedHandMotion::Still
+                        // A bent arm touching the shirt must stay planted.
+                        // With the dressed sweep, a free wrist can still
+                        // turn if the palm and digits clear all obstacles.
+                        if scene.generator_version >= ARM_CLEARANCE_VERSION {
+                            SeatedHandMotion::Wrist
+                        } else {
+                            SeatedHandMotion::Still
+                        }
                     } else {
                         next
                     }

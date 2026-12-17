@@ -1,5 +1,6 @@
 //! Continuous neighborhood and construction controls, isolated from room RNG.
 use super::*;
+use crate::scene::procedural_indoor::materials::exterior::recess::evening::Occupancy;
 
 #[derive(Debug, serde::Serialize)]
 pub(super) struct District {
@@ -51,6 +52,10 @@ pub(super) struct Building {
     pub fins: bool,
     pub hood: f32,
     pub window_installation: WindowInstallation,
+    #[serde(skip)]
+    pub recessed_lighting: bool,
+    #[serde(skip)]
+    pub occupancy: Option<Occupancy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plinth: Option<plinth::Course>,
 }
@@ -89,14 +94,35 @@ impl WindowInstallation {
 }
 
 impl Building {
+    pub fn in_scene(scene: &IndoorManifest, p: &Parcel) -> Self {
+        let radius = super::super::background::radius(scene);
+        if courtside::active(scene) {
+            let mut building = Self::fit(
+                p,
+                radius * 0.965,
+                scene.generator_version,
+                courtside::height_ratio(p),
+            );
+            building.occupancy = Occupancy::sample(scene, p.seed);
+            building
+        } else {
+            Self::sample(p, radius, scene.generator_version)
+        }
+    }
     pub fn sample(p: &Parcel, sky_radius: f32, generator_version: u32) -> Self {
+        Self::fit(p, sky_radius, generator_version, 3.8)
+    }
+
+    fn fit(p: &Parcel, sky_radius: f32, generator_version: u32, height_ratio: f32) -> Self {
         let mut r = stream(p.seed, 6381);
         let pitch = r.random_range(2.65_f32..3.65);
         // All projections, roofs and services fit within this conservative ball.
         let horizontal = p.center.length() + p.size.length() * 0.5 + 0.30;
         let available = (sky_radius.powi(2) - horizontal.powi(2)).max(0.).sqrt();
         let requested: usize = r.random_range(1..=5);
-        let slenderness_limit = (p.size.min_element() * 3.8 / pitch).floor().max(1.) as usize;
+        let slenderness_limit = (p.size.min_element() * height_ratio / pitch)
+            .floor()
+            .max(1.) as usize;
         let levels = requested
             .min(slenderness_limit)
             .min(((available - 1.7) / pitch).floor().max(1.) as usize);
@@ -157,6 +183,9 @@ impl Building {
                 0.
             },
             window_installation: WindowInstallation::sample(p.seed, wall),
+            recessed_lighting: generator_version
+                >= crate::scene::procedural_indoor::materials::exterior::recess::VERSION,
+            occupancy: None,
             plinth: (generator_version >= plinth::FIRST_VERSION)
                 .then(|| plinth::Course::sample(p.seed, wall)),
         }

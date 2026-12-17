@@ -1,4 +1,5 @@
 use super::*;
+mod tablets;
 use crate::scene::procedural_indoor::{
     humans::{self, activity::digits, contact::WorktopContact},
     layout::ObjectKind,
@@ -21,7 +22,7 @@ fn desktop_depth(body: &HumanAssembly, support: &WorktopContact, f: &Frame) -> [
         }
         for (p, &bind) in part.positions.iter().zip(&skin.parts[&surface]) {
             let bone = digits::body_bone(skin.palette[bind as usize].bones[0] as usize);
-            if !matches!(bone,6..=8|10..=12) {
+            if !matches!(bone, 6..=8 | 10..=12) {
                 continue;
             }
             let q = m[bind as usize].transform_point3(Vec3::from(*p));
@@ -38,35 +39,172 @@ fn desktop_depth(body: &HumanAssembly, support: &WorktopContact, f: &Frame) -> [
 #[test]
 #[ignore = "full moving office silhouettes against the rib cage and desk"]
 fn desk_motion_fitted_population() {
+    let rooms = [IndoorLayout::Coworking, IndoorLayout::OpenOffice]
+        .into_iter()
+        .flat_map(|l| [549, 543, 546, 557, 564, 583, 550, 563, 589, 599].map(|s| (l, s, 0.52, 1.)));
+    check_desk_motion(rooms);
+}
+
+#[test]
+#[ignore = "fitted students in moving lecture halls against the desk, sleeves and armrests"]
+fn lecture_motion_fitted_population() {
+    check_desk_motion(classrooms());
+}
+
+fn classrooms() -> impl Iterator<Item = (IndoorLayout, u64, f32, f32)> {
+    (0..192).map(|s| (IndoorLayout::LectureHall, s, 0.65, 0.75))
+}
+
+fn prepare_seated_motion(scene: &mut IndoorManifest, lecture: bool) -> SceneGeometry {
     let preset = crate::app::BevyZeroverseConfig {
         dynamic_scene: true,
         ..default()
     };
-    let policy = preset.effective_human_motion().unwrap().unwrap();
+    let mut policy = preset.effective_human_motion().unwrap().unwrap();
+    if lecture {
+        // Exercise whole rows, including the readers. The default
+        // dynamic preset animates only a subset of the occupants.
+        policy.max_actors = 32;
+        policy.fraction = 1.;
+        policy.locomotion_fraction = 0.;
+    }
+    stage(scene, &policy);
+    scene.indoor_motion = preset
+        .effective_indoor_motion()
+        .unwrap()
+        .map(motion::IndoorMotionReport::new);
+    select(scene, &policy);
+    let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(scene));
+    motion::prepare_world(scene, &mut geometry);
+    humans::validate(scene).unwrap();
+    geometry
+}
+
+// The listener's original forearm stroke put the hand 36 mm through the
+// side of the top. Check every key, including the turns of the thumb.
+#[test]
+fn lifted_forearms_clear_the_turning_listener_and_keep_both_gestures() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(69, IndoorLayout::LectureHall, 0.65, 0, 0.75).unwrap();
+    let geometry = prepare_seated_motion(&mut scene, true);
+    let index = scene.wearer_index(10_086_442_365_811_912_301);
+    let body = &geometry.humans[index];
+    let ribs = contact::RibCage::dressed_arms(body);
+    let mut excursion = [0.0_f32; 2];
+    let mut depth = 0.0_f32;
+    let frames = &body.fast_clip.as_ref().unwrap().0;
+    for f in frames {
+        depth = depth.max(ribs.depth(body, f)[1]);
+        for (i, k) in [7, 11].into_iter().enumerate() {
+            excursion[i] = excursion[i].max(f.joints[k].distance(body.local_joints[k]));
+            assert!(f.joints[k - 1].distance(body.local_joints[k - 1]) < 1e-5);
+        }
+    }
+    eprintln!(
+        "TURNED_LISTENER keys={} wrists_m={excursion:?} depth_m={depth}",
+        frames.len()
+    );
+    assert!(depth < 0.005 && excursion.into_iter().all(|v| v > 0.04));
+}
+
+// The elbow clears the desk. Without testing the moving body against
+// itself, a rotating wrist can still put the thumb through the shirt.
+#[test]
+fn free_hands_clear_the_listener_through_the_entire_stroke() {
+    for (seed, wearer) in [
+        (19, 5_656_103_738_958_140_734),
+        (108, 12_995_761_216_960_948_705),
+        (118, 10_059_448_756_012_225_700),
+    ] {
+        let mut scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::LectureHall, 0.65, 0, 0.75)
+                .unwrap();
+        let geometry = prepare_seated_motion(&mut scene, true);
+        let index = scene.wearer_index(wearer);
+        let actor = scene.humans[index].id;
+        let body = &geometry.humans[index];
+        let ribs = contact::RibCage::dressed_arms(body);
+        let clip = body.fast_clip.as_ref().unwrap();
+        let mut travel = [0.0_f32; 2];
+        for frame in &clip.0 {
+            assert!(ribs.depth(body, frame)[1] < 0.005);
+            for (i, k) in [7, 11].into_iter().enumerate() {
+                travel[i] = travel[i].max(frame.joints[k].distance(body.local_joints[k]));
+            }
+        }
+        eprintln!(
+            "LISTENER_HANDS room={seed} actor={actor} keys={} wrists_m={travel:?}",
+            clip.0.len()
+        );
+        if seed == 19 {
+            assert!(travel.into_iter().all(|v| v > 0.01));
+        }
+    }
+}
+
+#[test]
+#[ignore = "measure the one-time clothing profile and a full seated gesture sweep"]
+fn measure_seated_sweeps() {
+    use humans::activity::{ArmSweep, SeatedHandMotion};
+    use std::{hint::black_box, time::Instant};
+    let mut n = 0;
+    let mut keys = 0;
+    let mut elapsed = std::time::Duration::ZERO;
+    const REPS: usize = 13;
+    for seed in [19, 44, 69, 89, 91] {
+        let mut room =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::LectureHall, 0.65, 0, 0.75)
+                .unwrap();
+        let geometry = prepare_seated_motion(&mut room, true);
+        for (person, body) in room.humans.iter().zip(&geometry.humans) {
+            let Some(clip) = &body.fast_clip else {
+                continue;
+            };
+            if !person.pose.seated() {
+                continue;
+            }
+            n += 1;
+            keys += clip.0.len();
+            let start = Instant::now();
+            for _ in 0..REPS {
+                let model = ArmSweep::fit(black_box(body));
+                black_box(model.blocked(black_box(clip), [SeatedHandMotion::Arm; 2]));
+            }
+            elapsed += start.elapsed();
+        }
+    }
+    assert!(n >= 20);
+    eprintln!(
+        "SEATED_SWEEP actors={n} keys={keys} microseconds_per_actor={:.3}",
+        elapsed.as_secs_f64() * 1e6 / (n * REPS) as f64
+    );
+}
+
+fn check_desk_motion(rooms: impl IntoIterator<Item = (IndoorLayout, u64, f32, f32)>) {
+    let mut readers = 0;
+    let mut lecture = false;
     let mut population = 0;
     let mut animated = 0;
     let mut mobile = 0;
     let mut bound = 0;
-    for (layout, seed) in [IndoorLayout::Coworking, IndoorLayout::OpenOffice]
-        .into_iter()
-        .flat_map(|l| [549, 543, 546, 557, 564, 583, 550, 563, 589, 599].map(|s| (l, s)))
-    {
-        let mut scene = IndoorManifest::generate_with_humans(seed, layout, 0.52, 0, 1.).unwrap();
-        stage(&mut scene, &policy);
-        scene.indoor_motion = preset
-            .effective_indoor_motion()
-            .unwrap()
-            .map(motion::IndoorMotionReport::new);
-        select(&mut scene, &policy);
-        let (mut geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&scene));
-        motion::prepare_world(&mut scene, &mut geometry);
-        humans::validate(&scene).unwrap();
+    let mut collisions = Vec::new();
+    for (layout, seed, density, attendance) in rooms {
+        let mut scene =
+            IndoorManifest::generate_with_humans(seed, layout, density, 0, attendance).unwrap();
+        let classroom = matches!(layout, IndoorLayout::LectureHall | IndoorLayout::Classroom);
+        if classroom && !scene.objects.iter().any(|o| scene.has_study_places(o)) {
+            continue;
+        }
+        lecture |= classroom;
+        let geometry = prepare_seated_motion(&mut scene, classroom);
         for (h, b) in scene.humans.iter().zip(&geometry.humans) {
             let Some(table) = h
                 .chair
                 .and_then(|i| scene.objects[i].interaction_target)
                 .map(|i| &scene.objects[i])
-                .filter(|t| t.kind == ObjectKind::Desk && h.pose.seated())
+                .filter(|t| {
+                    (t.kind == ObjectKind::Desk || scene.has_study_places(t)) && h.pose.seated()
+                })
             else {
                 continue;
             };
@@ -81,6 +219,11 @@ fn desk_motion_fitted_population() {
                 continue;
             };
             animated += 1;
+            readers += usize::from(
+                h.pose_program
+                    .as_ref()
+                    .is_some_and(|p| p.page_target_m().is_some()),
+            );
             let ribs = contact::RibCage::dressed_arms(b);
             let support = WorktopContact::new(h, table);
             let mut excursion = [0_f32; 2];
@@ -92,13 +235,13 @@ fn desk_motion_fitted_population() {
             for i in 0..=20 {
                 let f = b.fast_clip.as_ref().unwrap().at(a.phase(i as f32 / 20.));
                 let d = desktop_depth(b, &support, &f);
-                let d1 = ribs.depth(b, &f)[1];
+                let intrusion = ribs.depth(b, &f)[1];
                 if let Some(pads) = &pads {
                     let [x, y] = pads.measure(b, &f);
                     pad_hit = pad_hit.max(x.max(y));
                 }
-                assert!(d1.is_finite());
-                torso = torso.max(d1);
+                assert!(intrusion.is_finite());
+                torso = torso.max(intrusion);
                 for (side, k) in [7, 11].into_iter().enumerate() {
                     depth[side] = depth[side].max(d[side]);
                     if palms[side] {
@@ -113,21 +256,21 @@ fn desk_motion_fitted_population() {
                     assert!(f.joints[k].distance(b.local_joints[k]) < 1e-5);
                 }
             }
-            assert!(
-                depth.iter().all(|&d| d < 0.005),
-                "room {seed} person {} desk {depth:?}",
-                h.id
-            );
-            assert!(
-                torso < 0.005 && pad_hit < 0.003,
-                "room {seed} person {} ribs {torso} pads {pad_hit}",
-                h.id
-            );
+            if !depth.iter().all(|&d| d < 0.005) || torso >= 0.005 || pad_hit >= 0.003 {
+                collisions.push(format!(
+                    "{layout:?} room {seed} person {} {:?} ribs {torso} pads {pad_hit} desk {depth:?}",
+                    h.id, a.action
+                ));
+            }
             mobile += usize::from(excursion[0].max(excursion[1]) > 0.08);
             eprintln!("OFFICE {layout:?} {seed} {} {:?} {palms:?} wrist={excursion:.4?} rib={torso:.4} pad={pad_hit:.4} desk={depth:.4?} contacts={:?}",h.id,h.pose,h.worktop_contact.as_ref().map(|_|&b.contacts));
         }
     }
-    eprintln!("OFFICE_SUMMARY n={population} animated={animated} mobile={mobile} contact={bound}");
+    eprintln!("OFFICE_SUMMARY n={population} animated={animated} mobile={mobile} contact={bound} readers={readers}");
+    assert!(collisions.is_empty(), "{collisions:#?}");
+    if lecture {
+        assert!(readers >= 12 && animated * 2 > population);
+    }
     assert!(population > 20 && bound > 0 && animated > 6 && mobile > 2);
 }
 
@@ -257,33 +400,54 @@ fn check_seated_surfaces(rooms: impl IntoIterator<Item = (IndoorLayout, u64, f32
 fn tight_office_chairs_do_not_pin_a_hand_inside_the_wearer() {
     // Includes two listeners with different builds, one with the chair
     // hemmed in by other desks. Test the dressed mesh, not a wrist target.
+    use IndoorLayout::{Classroom, Conference, Coworking, LectureHall, Mixed, OpenOffice};
+    let busy = |layout, room, wearer| (layout, room, wearer, 0.52, 1.);
+    let mixed = |room, wearer| (Mixed, room, wearer, 0.7, 0.7);
+    let listener = |layout, room, wearer| (layout, room, wearer, 0.65, 0.75);
     for (layout, seed, person, density, population) in [
-        (IndoorLayout::Coworking, 549, 187, 0.52, 1.),
-        (IndoorLayout::Coworking, 557, 98, 0.52, 1.),
-        (IndoorLayout::OpenOffice, 560, 241, 0.52, 1.),
-        (IndoorLayout::Conference, 554, 49, 0.52, 1.),
-        (IndoorLayout::Coworking, 550, 289, 0.52, 1.),
-        (IndoorLayout::Coworking, 561, 169, 0.52, 1.),
-        (IndoorLayout::Conference, 550, 130, 0.52, 1.),
-        (IndoorLayout::Conference, 554, 53, 0.52, 1.),
+        busy(Coworking, 549, 10_026_513_863_984_771_407),
+        busy(Coworking, 557, 5_881_375_814_339_983_572),
+        busy(OpenOffice, 560, 5_584_620_127_464_711_407),
+        busy(Conference, 554, 4_002_184_543_931_751_807),
+        busy(Coworking, 550, 17_943_195_072_323_679_242),
+        busy(Coworking, 561, 15_138_438_393_501_020_515),
+        busy(Conference, 550, 16_579_647_384_295_521_864),
+        busy(Conference, 554, 8_813_074_350_118_519_931),
         // The backrest and the shirt must both clear the new arm pose.
-        (IndoorLayout::Coworking, 547, 167, 0.52, 1.),
-        (IndoorLayout::OpenOffice, 553, 204, 0.52, 1.),
-        (IndoorLayout::Conference, 561, 103, 0.52, 1.),
+        busy(Coworking, 547, 12_574_813_302_772_394_161),
+        busy(OpenOffice, 553, 3_236_028_563_310_129_356),
+        busy(Conference, 561, 9_788_917_787_811_954_055),
         // Tight desks, including one wearer with a shoulder already on
         // the support and another with no room to spread the elbows.
-        (IndoorLayout::Mixed, 5, 256, 0.7, 0.7),
-        (IndoorLayout::Mixed, 37, 98, 0.7, 0.7),
-        (IndoorLayout::Mixed, 116, 201, 0.7, 0.7),
-        (IndoorLayout::Mixed, 225, 58, 0.7, 0.7),
-        (IndoorLayout::Mixed, 232, 139, 0.7, 0.7),
-        (IndoorLayout::Mixed, 258, 139, 0.7, 0.7),
+        mixed(5, 7_522_302_659_267_881_464),
+        mixed(37, 7_418_619_886_077_843_596),
+        mixed(116, 12_119_644_196_639_822_121),
+        mixed(225, 15_265_379_028_929_604_699),
+        mixed(232, 9_436_087_417_544_309_748),
+        mixed(258, 14_851_531_500_442_984_400),
+        // In a tight study bay, the sleeve needs room beside the pad.
+        listener(LectureHall, 29, 5_609_376_655_652_486_190),
+        // Linked rows with little lateral space on the left and right,
+        // an upright hand beside the chest and a low projecting cushion.
+        listener(LectureHall, 110, 10_286_455_862_158_379_217),
+        listener(LectureHall, 150, 6_324_044_578_344_836_991),
+        listener(LectureHall, 166, 8_222_523_570_900_754_626),
+        listener(LectureHall, 170, 3_370_870_754_429_135_592),
+        listener(LectureHall, 145, 4_448_519_176_327_227_731),
+        // Listeners turn towards opposite writing tablets, bringing
+        // the other sleeve close to the belly. At the inside corner
+        // of two tables a low elbow also passes through an armrest.
+        listener(Classroom, 77, 4_556_265_417_461_773_795),
+        listener(Classroom, 197, 17_018_457_672_084_141_777),
+        // The wrist doubles back over the rear of the upper leg.
+        listener(Classroom, 309, 13_903_513_214_525_642_632),
+        listener(Classroom, 416, 2_401_304_805_667_861_292),
         // A deeper cushion fit lowers the real elbow below its estimate.
-        (IndoorLayout::Coworking, 93004, 75, 0.65, 0.85),
+        (Coworking, 93004, 14_238_782_600_437_751_591, 0.65, 0.85),
     ] {
         let scene =
             IndoorManifest::generate_with_humans(seed, layout, density, 0, population).unwrap();
-        let h = scene.humans.iter().find(|h| h.id == person).unwrap();
+        let h = scene.wearer(person);
         assert!(h.pose.seated());
         let b = humans::body::build_gesturing(h);
         let f = Frame {
@@ -446,4 +610,18 @@ fn a_compact_response_still_moves_and_keeps_the_thumb_outside_the_shirt() {
     }
     eprintln!("FITTED_RESPONSE travel_m={travel} depth_m={depth}");
     assert!(travel > 0.06 && depth < 0.004);
+}
+
+#[test]
+#[ignore = "dressed students in shared rows"]
+fn dressed_student_census() {
+    check_seated_surfaces(classrooms());
+}
+
+#[test]
+#[ignore = "dressed students and moving hands on angled classroom tables"]
+fn classroom_table_pose_survey() {
+    let grouped = || (0..512).map(|s| (IndoorLayout::Classroom, s, 0.65, 0.75));
+    check_seated_surfaces(grouped());
+    check_desk_motion(grouped());
 }

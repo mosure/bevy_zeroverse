@@ -2,6 +2,30 @@ use super::*;
 use crate::scene::procedural_indoor::validation::{validate_geometry, validate_layout};
 
 #[test]
+fn a_tight_island_keeps_its_aisle_when_the_cart_parks_on_a_return_wall() {
+    let mut s =
+        IndoorManifest::generate_with_humans(320987, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
+    assert_eq!(s.layout, IndoorLayout::Kitchenette);
+    let island = s
+        .objects
+        .iter()
+        .find(|o| crate::scene::procedural_indoor::objects::kitchen::is_island(o))
+        .unwrap();
+    let cart = s
+        .objects
+        .iter()
+        .find(|o| o.kind == ObjectKind::MobileCart)
+        .unwrap();
+    assert_eq!(cart.position.y, island.position.y);
+    assert!(s.placement_clear(island, 0.90));
+    validate_layout(&s).unwrap();
+    validate_geometry(&s).unwrap();
+    let furnished = s.clone();
+    s.complete_underfilled_activity_groups();
+    assert_eq!(s, furnished);
+}
+
+#[test]
 fn rejected_mixed_rig_seed_has_a_furnished_primary_room() {
     for density in [0., 0.65, 1.] {
         let scene = IndoorManifest::initial_mixed_fixture(65_459_150, density, 0, 0.).unwrap();

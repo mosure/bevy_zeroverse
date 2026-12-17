@@ -1,47 +1,19 @@
 use super::*;
 use crate::{
     app::BevyZeroverseConfig,
-    render::{depth::DepthFormat, glass::AnnotationGlass, semantic::SemanticLabel, RenderMode},
-    scene::{
-        procedural_indoor::{
-            layout::IndoorLayout,
-            motion::capture_tests::{aim, capture, load, save_color_gallery_to, SAMPLER},
+    render::{semantic::SemanticLabel, RenderMode},
+    scene::procedural_indoor::{
+        layout::IndoorLayout,
+        motion::capture_tests::{
+            aim, camera_config, capture, load, save_color_gallery_to, SAMPLER,
         },
-        ZeroverseSceneType,
     },
 };
+mod canvas;
+mod daylight;
+mod greenery;
 mod outlooks;
-
-fn camera_config(seed: u64, layout: IndoorLayout) -> BevyZeroverseConfig {
-    BevyZeroverseConfig {
-        scene_type: ZeroverseSceneType::ProceduralIndoor,
-        indoor_layout: layout,
-        indoor_seed: Some(seed),
-        indoor_density: 0.65,
-        indoor_human_density: 0.,
-        indoor_camera: Some(
-            r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
-                .into(),
-        ),
-        indoor_appearance: Some(r#"{"sensor":{"probability":0}}"#.into()),
-        num_cameras: 2,
-        width: 448.,
-        height: 320.,
-        playback_steps: 1,
-        render_modes: vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic],
-        annotation_glass: AnnotationGlass::Through,
-        z_depth: true,
-        depth_format: DepthFormat::Linear,
-        initialize_scene: false,
-        rotation_augmentation: false,
-        headless: true,
-        editor: false,
-        gizmos: false,
-        keybinds: false,
-        image_copiers: true,
-        ..default()
-    }
-}
+mod visitors;
 
 #[test]
 #[ignore = "furnished multi-view RGB, metric depth and semantics on software or hardware Vulkan"]
@@ -134,6 +106,11 @@ fn courtyard_arcades_in_furnished_color_views() {
 /// Reconstruct samples using each exposure's actual calibration. Test the
 /// complete wall thickness so oblique rays onto jambs are not counted as sky.
 fn open_bay_depths(room: &IndoorManifest, view: &crate::sample::View) -> (usize, usize) {
+    let (beyond, parapet, _) = inspect_bay_depths(room, view);
+    (beyond, parapet)
+}
+
+fn inspect_bay_depths(room: &IndoorManifest, view: &crate::sample::View) -> (usize, usize, usize) {
     let e = room.envelope.as_ref().unwrap();
     let k = view.calibration.as_ref().unwrap();
     let world = Mat4::from_cols_array_2d(&view.world_from_view);
@@ -145,6 +122,7 @@ fn open_bay_depths(room: &IndoorManifest, view: &crate::sample::View) -> (usize,
     let [width, height] = k.image_size;
     let mut beyond = 0;
     let mut parapet = 0;
+    let mut arch_faces = 0;
     for w in &e.walls {
         let Some(f) = &w.open_frontage else { continue };
         let tf = e.wall_transform(w.edge);
@@ -169,10 +147,30 @@ fn open_bay_depths(room: &IndoorManifest, view: &crate::sample::View) -> (usize,
                         continue;
                     }
                     let actual_z = eye.z + point.z;
-                    if [front, back]
-                        .iter()
-                        .all(|p| p.y > f.sill_m + 0.08 && p.y < f.head_m - 0.08)
-                    {
+                    // Independent of the mesh and ray clipper. Chords sit
+                    // inside the analytic ellipse by at most 1-cos(pi/32)
+                    // in normalized space. Stay away from its silhouette.
+                    let radius = |p: Vec3| {
+                        f.arch_rise_m.map_or(0., |rise| {
+                            let u = (2. * p.x - b.x - b.y) / (b.y - b.x);
+                            let v = (1. + (p.y - f.head_m) / rise).max(0.);
+                            if v > 0. {
+                                u.hypot(v)
+                            } else {
+                                0.
+                            }
+                        })
+                    };
+                    if front.y < f.head_m - 0.04 && radius(front) > 1.025 {
+                        assert!(
+                            actual_z > -0.015,
+                            "missing spandrel at {}, pixel {pixel:?}",
+                            room.seed
+                        );
+                        arch_faces += usize::from(classes[idx] == wall && actual_z.abs() < 0.015);
+                    } else if [front, back].iter().all(|p| {
+                        p.y > f.sill_m + 0.08 && p.y < f.head_m - 0.08 && radius(*p) < 0.975
+                    }) {
                         if actual_z < -e.wall_thickness() - 0.3 {
                             assert!(colors[idx].iter().all(|c| c.is_finite()));
                             beyond += 1;
@@ -197,7 +195,7 @@ fn open_bay_depths(room: &IndoorManifest, view: &crate::sample::View) -> (usize,
             }
         }
     }
-    (beyond, parapet)
+    (beyond, parapet, arch_faces)
 }
 
 #[derive(Clone, Copy)]
@@ -208,9 +206,21 @@ struct WindowSite {
     score: f32,
 }
 
+impl WindowSite {
+    fn interior(&self, table: Vec3, height: f32) -> (Vec3, Vec3) {
+        let w = self.opening;
+        let target = table + Vec3::Y * (height + 0.05);
+        let glass = w.center.extend(w.sill + 0.52 * (w.head - w.sill)).xzy();
+        (glass + (glass - target).normalize() * 1.15, target)
+    }
+}
+
 fn dining_windows() -> [WindowSite; 3] {
     let mut best = [None; 3];
-    for (expected, seed) in [5, 19, 73].into_iter().enumerate() {
+    // Mixed scenes can change use, glazing and vistas as the generator evolves.
+    // Choose by the physical sightline before rendering. Each kind needs a
+    // real interior view and enough space outdoors for its control camera.
+    for seed in 0..512 {
         let room =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
         let plan = ExteriorPlan::new(&room, &District::sample(seed));
@@ -248,14 +258,12 @@ fn dining_windows() -> [WindowSite; 3] {
             let Some(dining) = Dining::fit(&p, room.generator_version) else {
                 continue;
             };
-            let kind = match &dining.furniture {
-                Furniture::Picnic { .. } => 0,
-                Furniture::Cafe(cafe) => 1 + usize::from(cafe.shade.is_some()),
+            let (kind, height) = match &dining.furniture {
+                Furniture::Picnic { top, .. } => (0, top.y),
+                Furniture::Cafe(cafe) => (1 + usize::from(cafe.shade.is_some()), cafe.height),
             };
-            if kind != expected {
-                continue;
-            }
-            let target = dining.transform(&p).translation.xz();
+            let table = dining.transform(&p).translation;
+            let target = table.xz();
             for w in &panes {
                 let direction = target - w.center;
                 let distance = direction.length();
@@ -264,23 +272,38 @@ fn dining_windows() -> [WindowSite; 3] {
                     || w.sill > 1.45
                     || w.width < 0.52
                     || w.head - w.sill < 0.55
-                    || distance > 14.
+                    || !(4.6..=14.).contains(&distance)
                 {
                     continue;
                 }
                 let score = distance + 6. * (1. - front) + w.sill - w.width.min(2.8) * 0.5;
                 if best[kind].is_none_or(|b: WindowSite| score < b.score) {
-                    best[kind] = Some(WindowSite {
+                    let site = WindowSite {
                         seed,
                         parcel: i,
                         opening: *w,
                         score,
-                    });
+                    };
+                    let (eye, aim) = site.interior(table, height);
+                    if room.camera_clear(eye) && room.camera_view_clear(eye, aim) {
+                        best[kind] = Some(site);
+                    }
                 }
             }
         }
     }
-    best.map(|b| b.expect("window sightline to each outdoor dining installation"))
+    std::array::from_fn(|i| {
+        best[i].unwrap_or_else(|| {
+            panic!(
+                "no clear window onto {}",
+                [
+                    "a picnic table",
+                    "an open café table",
+                    "a shaded café table"
+                ][i]
+            )
+        })
+    })
 }
 
 #[test]
@@ -302,10 +325,7 @@ fn outdoor_dining_is_visible_through_room_windows() {
             Furniture::Picnic { top, .. } => (top.y, top.xz() * 0.5),
             Furniture::Cafe(cafe) => (cafe.height, Vec2::splat(cafe.radius)),
         };
-        let target = tf.translation + Vec3::Y * (h + 0.05);
-        let w = site.opening;
-        let glass = w.center.extend(w.sill + 0.52 * (w.head - w.sill)).xzy();
-        let eye = glass + (glass - target).normalize() * 0.70;
+        let (eye, target) = site.interior(tf.translation, h);
         let toward_window = (eye - target).xz().normalize().extend(0.).xzy();
         aim(
             &mut app,
@@ -321,6 +341,7 @@ fn outdoor_dining_is_visible_through_room_windows() {
         let sample = capture(&mut app, vec![], modes);
         assert_eq!(sample.views.len(), 2);
         let table = SemanticLabel::Table.color().to_linear().to_f32_array();
+        let sky = SemanticLabel::Sky.color().to_linear().to_f32_array();
         let inv = tf.compute_affine().inverse();
         for (i, view) in sample.views.iter().enumerate() {
             let k = view.calibration.as_ref().unwrap();
@@ -333,17 +354,25 @@ fn outdoor_dining_is_visible_through_room_windows() {
                 .iter()
                 .enumerate()
                 .filter(|&(j, label)| {
-                    if *label != table {
+                    if *label != table && *label != sky {
                         return false;
                     }
-                    let Some(point) = k.unproject(
-                        [(j % width) as f32 + 0.5, (j / width) as f32 + 0.5],
-                        depth[j][0],
-                    ) else {
+                    let point = k
+                        .unproject(
+                            [(j % width) as f32 + 0.5, (j / width) as f32 + 0.5],
+                            depth[j][0],
+                        )
+                        .expect("finite depth on the tabletop or sky shell");
+                    let point = world.transform_point3(Vec3::from_array(point));
+                    if *label == sky {
+                        assert!(
+                            point.y >= ground::GRADE - 0.02,
+                            "sky below patio grade at {}: {point}",
+                            site.seed
+                        );
                         return false;
-                    };
-                    let local =
-                        inv.transform_point3(world.transform_point3(Vec3::from_array(point)));
+                    }
+                    let local = inv.transform_point3(point);
                     local.xz().abs().cmple(half + 0.015).all()
                         && (local.y - h).abs() < 0.04
                         && rgb[j].iter().all(|c| c.is_finite())

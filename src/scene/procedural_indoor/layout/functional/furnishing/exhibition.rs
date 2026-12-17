@@ -1,34 +1,30 @@
 use super::*;
+mod station;
+pub(super) use station::anchors;
+
 impl IndoorManifest {
     pub(super) fn exhibition_program(&mut self, index: usize, r: &mut ChaCha8Rng) {
         let p = self.assembly_diagnostics.programs[index].clone();
         let aisle = &p.reservations[0];
         let across = usize::from(aisle.min.x == p.min.x && aisle.max.x == p.max.x);
         let along = 1 - across;
-        let panel_fraction = r.random_range(0.20..0.65);
-        let case_fraction = r.random_range(0.12..0.48);
+        let stations = station::Stations::sample(self, &p, r);
         let rows = ((p.max[along] - p.min[along] - 3.0) / p.parameters.display_spacing_metres)
             .floor()
             .max(1.) as usize;
-        self.assembly_diagnostics.programs[index].requested_capacity = rows * 2
-            + if p.activity == IndoorLayout::Gallery {
-                2
-            } else {
-                1
-            };
+        self.assembly_diagnostics.programs[index].requested_capacity =
+            rows * 2 + stations.requested;
         for row in 0..rows {
             for side in [-1., 1.] {
-                let kind = if p.activity == IndoorLayout::Gallery && r.random_bool(panel_fraction) {
+                let kind = if stations.panel_share > 0. && r.random_bool(stations.panel_share) {
                     ObjectKind::ExhibitionPanel
-                } else if r.random_bool(case_fraction) {
+                } else if r.random_bool(stations.case_share) {
                     ObjectKind::DisplayCase
                 } else {
                     ObjectKind::ExhibitPlinth
                 };
                 let size = geometry::dimensions(kind, r.random());
-                let yaw = side * p.parameters.group_rotation_radians
-                    + r.random_range(-0.24..0.24)
-                    + if across == 1 { FRAC_PI_2 } else { 0. };
+                let yaw = stations.heading(side, across, p.parameters.group_rotation_radians, r);
                 let (s, c) = yaw.sin_cos();
                 let half = Vec2::new(
                     size.x * c.abs() + size.z * s.abs(),
@@ -69,6 +65,10 @@ impl IndoorManifest {
             .collect();
         for support in surfaces {
             let mut r = super::super::super::sampling::Domain::PublicDressing.rng(support.seed);
+            if self.has_study_places(&support) {
+                self.dress_study_places(&support);
+                continue;
+            }
             if support.kind == ObjectKind::Desk
                 && self.generator_version
                     >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION

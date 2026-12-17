@@ -26,7 +26,30 @@ impl WallComposition {
     pub(crate) fn sample(scene: &IndoorManifest) -> Self {
         let mut rng = stream(scene.seed, 5810);
         let mut weights = [0, 1, 2].map(|_| rng.random_range(0.12..1.0));
-        if scene.layout.prefers_soft_seating()
+        if scene.generator_version >= 498 {
+            // A reading corner or an art display can coexist with teaching or
+            // meeting areas. Listen to each use of the space independently.
+            // Only count fixed furnishings that predate *all* wall passes.
+            let mut display = 0.;
+            let mut teaching = 0.;
+            for o in scene
+                .objects
+                .iter()
+                .filter(|o| !o.neighbor && o.support.is_none())
+            {
+                use ObjectKind::*;
+                match o.kind {
+                    ExhibitPlinth | ExhibitionPanel | ArtistEasel => display += 2.5,
+                    Sofa | ReceptionDesk | CoffeeTable => display += 0.85,
+                    Lectern | TeachingBoard => teaching += 2.5,
+                    Desk => teaching += 0.10,
+                    Table if o.size.x * o.size.z > 3. => teaching += 1.45,
+                    _ => {}
+                }
+            }
+            weights[0] *= 1. + 1.86 * display / (display + 1.6);
+            weights[1] *= 1. + 1.86 * teaching / (teaching + 1.6);
+        } else if scene.layout.prefers_soft_seating()
             || matches!(
                 scene.layout,
                 IndoorLayout::Studio | IndoorLayout::Gallery | IndoorLayout::Showroom

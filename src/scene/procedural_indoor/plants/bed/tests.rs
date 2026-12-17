@@ -14,7 +14,7 @@ pub(super) fn fixture(seed: u64) -> IndoorObject {
 }
 
 // Independent vertical intersection with the triangles that will be uploaded.
-fn heights(mesh: &Geometry, p: Vec2) -> impl Iterator<Item = f32> + '_ {
+pub(super) fn heights(mesh: &Geometry, p: Vec2) -> impl Iterator<Item = f32> + '_ {
     mesh.indices
         .as_chunks::<3>()
         .0
@@ -206,6 +206,8 @@ fn courtyard_tree_wells_share_grade_fit_full_crowns_and_keep_access() {
     let mut diameters_m = Vec::new();
     let mut outlines = std::collections::BTreeMap::<String, usize>::new();
     let mut first = [None; 4];
+    let mut tree_counts = [0; 4];
+    let mut sky_trees = 0;
     let mut max_tris = 0;
     for seed in 0..96 {
         let density = [0., 0.65, 1.][seed as usize % 3];
@@ -223,6 +225,10 @@ fn courtyard_tree_wells_share_grade_fit_full_crowns_and_keep_access() {
             };
             assert!(TreeWell::for_object(o, LANDSCAPED_COURT_VERSION - 1).is_none());
             let t = well.canopy;
+            let [(base, radius), (shaft, shaft_radius), _] = well.sight_boxes();
+            let rim = base.y + radius.y;
+            assert!((rim - (shaft.y - shaft_radius.y)).abs() < 1e-5);
+            assert!(rim < t.root.y + t.height * t.clear_stem * 0.70);
             let kind = t.habit as usize;
             habits[kind] += 1;
             count += 1;
@@ -230,6 +236,23 @@ fn courtyard_tree_wells_share_grade_fit_full_crowns_and_keep_access() {
             diameters_m.push(2. * t.radius);
             let (lo, hi) = o.bounds();
             assert!(lo.xz().cmpge(roof.min).all() && hi.xz().cmple(roof.max).all());
+            if o.size.y > s.room_size.y + roof.slab_m {
+                sky_trees += 1;
+                assert_eq!(
+                    s.installation_top_limit(o, lo.xz(), hi.xz()),
+                    tree_well::MAX_COURT_TREE_M
+                );
+                // The extra height belongs exclusively to stock with the
+                // entire crown in the aperture, including its overhang.
+                let mut pot = o.clone();
+                pot.kind = ObjectKind::Plant;
+                assert!(s.installation_top_limit(&pot, lo.xz(), hi.xz()) < o.size.y);
+                assert!(s.installation_top_limit(o, roof.min - 0.02, hi.xz()) < o.size.y);
+                let mut old = s.clone();
+                old.generator_version =
+                    crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION - 1;
+                assert!(old.installation_top_limit(o, lo.xz(), hi.xz()) < o.size.y);
+            }
             for route in &s.functional_programs()[0].reservations {
                 assert!(Rect::from_corners(lo.xz(), hi.xz())
                     .intersect(Rect::from_corners(route.min, route.max))
@@ -268,16 +291,138 @@ fn courtyard_tree_wells_share_grade_fit_full_crowns_and_keep_access() {
                 validate_geometry(&with_rig).unwrap();
             }
         }
-        assert!(count <= 1);
+        tree_counts[count] += 1;
     }
     heights_m.sort_by(f32::total_cmp);
     diameters_m.sort_by(f32::total_cmp);
     let three = |v: &[f32]| [v[0], v[v.len() / 2], v[v.len() - 1]];
     eprintln!("96 courtyard rooms: trees {}, forms {habits:?}, fixtures {first:?}, total heights {:?}, crown diameters {:?}, most tree-well triangles {max_tris}, outlines {outlines:?}", heights_m.len(), three(&heights_m), three(&diameters_m));
-    assert!((22..70).contains(&heights_m.len()) && habits.iter().all(|n| *n >= 2));
+    eprintln!("trees per plot {tree_counts:?}, {sky_trees} above a gallery");
+    assert!((22..70).contains(&(96 - tree_counts[0])) && habits.iter().all(|n| *n >= 2));
+    assert!(tree_counts[1] > 10 && tree_counts[2] + tree_counts[3] >= 3 && sky_trees > 4);
     assert!(
         heights_m.last().unwrap() - heights_m[0] > 0.70
             && diameters_m.last().unwrap() - diameters_m[0] > 1.2
     );
     assert!(max_tris < 30_000 && outlines.len() == 5);
+}
+
+#[test]
+fn courtyard_borders_distribute_fitted_crowns_along_the_actual_raised_soil() {
+    let mut counts = [0; 5];
+    let mut mixed = 0;
+    for seed in 0..72 {
+        let mut o = fixture(seed);
+        let mut r = stream(seed, 0x4198);
+        let stock = Collection::sample(&mut r);
+        o.variant = stock.border_variant(stock.specimens()[0]);
+        o.size = Vec3::new(
+            r.random_range(2.12..4.48),
+            r.random_range(1.28..2.44),
+            r.random_range(0.88..1.42),
+        );
+        assert!(tree_well::TreeWell::stock(&o, u32::MAX).is_none());
+        let garden = Garden::sample(&o);
+        assert_eq!(stock, garden.collection);
+        counts[garden.crowns.len()] += 1;
+        mixed += usize::from(
+            garden
+                .crowns
+                .iter()
+                .any(|c| c.species != garden.crowns[0].species),
+        );
+        let mut soil = Assembly::default();
+        garden.ground.mesh(&mut soil);
+        let surface = soil.parts.values().next().unwrap();
+        let mut last = None;
+        for c in &garden.crowns {
+            let at = c.root_m.xz();
+            assert!(
+                stock.specimens().contains(&c.species) || stock.companions().contains(&c.species)
+            );
+            assert!(c.width_m > 0.1 && c.width_m * 0.5 <= garden.ground.at(at).clearance_m);
+            assert!(heights(surface, at).any(|y| (y - c.root_m.y).abs() < 2e-6));
+            if let Some(x) = last {
+                assert!(at.x - x > 0.25);
+            }
+            last = Some(at.x);
+        }
+        let assembly = objects::build_object(&o);
+        audit::check(&o, &assembly).unwrap();
+        let (lo, hi) = assembly.bounds();
+        assert!(lo.y.abs() < 1e-5 && hi.y <= o.size.y + 0.002);
+        let half = o.size.xz() * 0.5 + 0.002;
+        assert!(lo.xz().cmpge(-half).all() && hi.xz().cmple(half).all());
+    }
+    assert!(
+        counts[2..].iter().all(|&n| n > 0) && (10..65).contains(&mixed),
+        "{counts:?} {mixed}"
+    );
+}
+
+#[test]
+fn courtyard_planted_screens_grow_at_grade_and_leave_the_unsupported_air_open() {
+    use crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION;
+    let (mut frames, mut blooming, mut max_tris, mut overshoot) = (0, 0, 0, 0_f32);
+    let mut low = 0;
+    for seed in 0..192 {
+        let mut o = fixture(seed);
+        let mut r = stream(seed, u64::from_le_bytes(*b"GradeRow"));
+        let stock = Collection::sample(&mut r);
+        if seed % 3 != 0 {
+            o.size = Vec3::new(
+                r.random_range(2.12..4.48),
+                r.random_range(1.28..2.44),
+                r.random_range(0.88..1.42),
+            );
+            o.variant = stock.border_variant(stock.specimens()[0]);
+        }
+        let mut hulls = Vec::new();
+        assert!(!sight_boxes(
+            &o,
+            OPEN_EDGE_VERSION - 1,
+            |_, _| unreachable!()
+        ));
+        assert!(sight_boxes(&o, OPEN_EDGE_VERSION, |p, h| hulls.push((p, h))));
+        assert!((2..=6).contains(&hulls.len()));
+        let garden = Garden::sample(&o);
+        if let Some(t) = garden.trellis {
+            frames += 1;
+            let mut a = Assembly::default();
+            t.build(&mut a, &garden.ground);
+            let tris: usize = a.parts.values().map(|g| g.indices.len() / 3).sum();
+            max_tris = max_tris.max(tris);
+            blooming += usize::from(
+                a.parts
+                    .keys()
+                    .any(|(s, name)| *s == Surface::LeafLight && name.contains("#finish")),
+            );
+            let (lo, hi) = a.bounds();
+            assert!(lo.y < garden.edging.height_m && hi.y > o.size.y * 0.8);
+            assert!(garden
+                .crowns
+                .iter()
+                .all(|c| c.root_m.z + c.width_m * 0.5 < t.front() + 0.001));
+        }
+        let assembly = objects::build_object(&o);
+        audit::check(&o, &assembly).unwrap();
+        let (lo, hi) = assembly.bounds();
+        assert!(lo.y >= -0.001 && hi.y <= o.size.y + 0.001);
+        let half = o.size.xz() * 0.5 + 0.001;
+        assert!(lo.xz().cmpge(-half).all() && hi.xz().cmple(half).all());
+        let proxy = hulls.iter().map(|(c, h)| c.y + h.y).fold(0., f32::max);
+        low += usize::from(proxy < o.size.y - 0.30);
+        for g in assembly.parts.values() {
+            for &p in &g.positions {
+                let d = hulls
+                    .iter()
+                    .map(|(c, h)| ((Vec3::from_array(p) - *c).abs() - *h).max_element())
+                    .fold(f32::INFINITY, f32::min);
+                overshoot = overshoot.max(d);
+            }
+        }
+    }
+    eprintln!("192 gardens, {frames} climbing frames, {blooming} in bloom, <= {max_tris} frame triangles, {low} open at least 30 cm above shrubs, proxy overshoot {overshoot:.5}");
+    assert!(frames >= 25 && blooming >= 8 && blooming < frames && max_tris <= 5600);
+    assert!(low >= 30 && overshoot < 0.002);
 }

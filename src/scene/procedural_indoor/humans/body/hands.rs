@@ -8,6 +8,44 @@ pub(super) struct HandBones {
     digits: [[usize; 3]; 5],
 }
 
+/// Shape the fingers relative to this person's fitted wrist, before
+/// the seated gesture palette moves them. The shoulder solver and the
+/// skinning pass must agree on whether this hand is still over the lap.
+#[derive(Clone, Copy)]
+struct Rest {
+    spread: f32,
+    bend: f32,
+    cascade: f32,
+}
+
+impl Rest {
+    fn at(h: &IndoorHuman, joints: &[Vec3], arm: usize, supported: bool) -> Option<Self> {
+        let pose = h.pose_program.as_ref()?;
+        let spread = pose.resting_spread?[arm];
+        if pose.exercise.is_some()
+            || (!supported && !super::super::poses::lap::palm_down(h, joints, arm))
+        {
+            return None;
+        }
+        let release = ((0.33 - pose.finger_curl[arm]) / 0.25).clamp(0., 1.);
+        Some(Self {
+            spread,
+            bend: 0.125 + 0.22 * (1. - release),
+            cascade: pose.finger_cascade.map_or(0.2, |v| v[arm]),
+        })
+    }
+
+    fn finger(self, finger: usize, wrist: Mat4, forward: Vec3, ulnar: Vec3) -> (Vec3, f32) {
+        let across = [-0.67, -0.08, 0.19, 0.52][finger - 1];
+        let fan = forward + ulnar * (across * (0.02 + self.spread * 0.20));
+        let curve = self.cascade * (finger - 1) as f32 / 3.;
+        (
+            wrist.transform_vector3(fan).normalize_or_zero(),
+            self.bend + 0.53 * curve,
+        )
+    }
+}
+
 impl HandBones {
     pub(super) fn new(index: impl Fn(&str) -> usize, side: &str) -> Self {
         Self {
@@ -66,7 +104,15 @@ impl HandBones {
         let fwd = forward.normalize_or(Vec3::NEG_Z);
         let ulnar = across.reject_from_normalized(fwd).normalize_or(Vec3::X);
         let palm_axis = joints[8 + arm * 4] - joints[7 + arm * 4];
+        let rest = Rest::at(h, joints, arm, supported);
+        let normal = wrist.transform_vector3(dorsal).normalize_or_zero();
         for (f, digit) in self.digits.iter().enumerate() {
+            // The shaped rest mesh is already fanned and flexed. Guide
+            // each non-thumb digit about its own knuckles in the palm
+            // frame. Leave opposition on its own anatomical axis.
+            let resting = rest
+                .filter(|_| f != 0)
+                .map(|r| (r, r.finger(f, wrist, fwd, ulnar)));
             for (j, &i) in digit.iter().enumerate() {
                 let parent = transforms[parents[i] as usize];
                 let a = heads[i];
@@ -77,13 +123,36 @@ impl HandBones {
                 };
                 if supported {
                     let end = a + direction * if j == 2 { 0.65 } else { 1. };
+                    let fan = resting.map(|(r, (aim, _))| (aim, 0.94 - 0.44 * r.spread));
                     transforms[i] =
-                        rig::supported_finger(wrist, a, end, parent.transform_point3(a));
+                        rig::supported_finger(wrist, a, end, parent.transform_point3(a), fan);
                     continue;
                 }
                 let Some(p) = &h.pose_program else { continue };
+                if let Some((_, (aim, bend))) = resting {
+                    // A relaxed little finger wraps farther around the
+                    // leg than the index. Curl accumulates along the
+                    // chain without the full bend of a grasp.
+                    let target = aim - normal * (bend * [1., 1.78, 2.31][j]);
+                    transforms[i] = rig::point_finger(parent, a, direction, target, 0.88);
+                    continue;
+                }
                 if f == 0 {
-                    if let Some(hand) = posture {
+                    if let Some(r) = rest {
+                        // Open the thumb beside the index. The unsupported
+                        // opposing thumb otherwise props up the whole palm.
+                        let closure = posture.map_or(0.5, |p| p.opposition);
+                        let angle = [1.08, 0.46, 0.18][j] * (0.76 + 0.47 * r.spread)
+                            - [0.38, 0.86, 0.72][j] * closure;
+                        let aim = fwd - angle * ulnar - (0.15 + 0.055 * j as f32) * dorsal;
+                        transforms[i] = rig::point_finger(
+                            parent,
+                            a,
+                            direction,
+                            wrist.transform_vector3(aim),
+                            [0.55, 0.62, 0.58][j],
+                        );
+                    } else if let Some(hand) = posture {
                         // Aim the thumb pad below the proximal index. The goal is
                         // expressed on this shaped palm, beyond the thumb's reach.
                         let knuckle = heads[self.digits[1][0]].lerp(heads[self.digits[1][1]], 0.84);
@@ -127,7 +196,6 @@ impl HandBones {
                     // The shaped mesh has substantial resting flexion even
                     // at zero procedural curl. Release it in the palm plane
                     // without closing the sampled fan or moving a knuckle.
-                    let normal = wrist.transform_vector3(dorsal).normalize_or_zero();
                     let bent = basis.transform_vector3(direction);
                     let flat = bent.reject_from_normalized(normal);
                     basis = rig::point_finger(basis, a, direction, flat, opening);

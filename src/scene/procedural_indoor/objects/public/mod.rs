@@ -207,7 +207,7 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
         ObjectKind::Lectern | ObjectKind::TeachingBoard => furnishing::build(a, o, version),
         ObjectKind::Sculpture => sculpture::build(a, o, version),
         ObjectKind::InformationStand => signage::stand(a, o, version),
-        ObjectKind::ExhibitionPanel => signage::exhibition(a, o),
+        ObjectKind::ExhibitionPanel => signage::exhibition(a, o, version),
         _ => unreachable!("public program item"),
     }
 }

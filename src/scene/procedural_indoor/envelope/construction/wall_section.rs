@@ -39,6 +39,16 @@ impl WallSection {
         &self,
         holes: &[WindowOpening],
         finish_line: f32,
+        emit: impl FnMut(&[Vec3], Vec3, bool),
+    ) {
+        self.build_with_heads(holes, finish_line, None, emit);
+    }
+
+    pub(super) fn build_with_heads(
+        &self,
+        holes: &[WindowOpening],
+        finish_line: f32,
+        arch_rise: Option<f32>,
         mut emit: impl FnMut(&[Vec3], Vec3, bool),
     ) {
         let half = self.span * 0.5;
@@ -47,6 +57,40 @@ impl WallSection {
         let front = self.frame.rotation * Vec3::Z;
         let at = |p: Vec2, d: f32| self.frame.transform_point(p.extend(-d));
         let eq = |a: f32, b: f32| (a - b).abs() < 1e-5;
+
+        // Close the spandrels from each spring to the crown on both
+        // skins. Each chord has one return across the full wall depth.
+        if let Some(rise) = arch_rise {
+            for h in holes {
+                let head = h.max.y;
+                let arch = courtyard::frontage::Arch {
+                    span: Vec2::new(h.min.x, h.max.x),
+                    head,
+                    rise,
+                };
+                debug_assert!(finish_line < head - rise);
+                for (a, b) in arch.chords() {
+                    let top_a = Vec2::new(a.x, head);
+                    let top_b = Vec2::new(b.x, head);
+                    for (d, n, inside) in [(0., front, true), (self.depth, -front, false)] {
+                        let p = [at(a, d), at(b, d), at(top_b, d), at(top_a, d)];
+                        if a.y == head {
+                            emit(&p[..3], n, inside);
+                        } else if b.y == head {
+                            emit(&[p[0], p[1], p[3]], n, inside);
+                        } else {
+                            emit(&p, n, inside);
+                        }
+                    }
+                    let normal = self.frame.rotation * (-(b - a).perp()).extend(0.);
+                    emit(
+                        &[at(a, 0.), at(b, 0.), at(b, self.depth), at(a, self.depth)],
+                        normal,
+                        false,
+                    );
+                }
+            }
+        }
 
         for (lo, hi) in solid_rectangles(
             Vec2::new(-half, 0.),
@@ -126,6 +170,15 @@ impl WallSection {
                         let mut v = b;
                         u[axis] = a[axis].min(b[axis]).max(h.min[axis]);
                         v[axis] = a[axis].max(b[axis]).min(h.max[axis]);
+                        if let Some(rise) = arch_rise {
+                            // Straight jambs stop at spring level. The
+                            // arched soffit entirely replaces the lintel.
+                            if axis == 1 {
+                                v.y = v.y.min(h.max.y - rise);
+                            } else if eq(boundary, h.max.y) {
+                                continue;
+                            }
+                        }
                         if v[axis] > u[axis] {
                             reveal(u, v, 0., self.depth);
                         }

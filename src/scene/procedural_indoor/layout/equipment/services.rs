@@ -96,9 +96,13 @@ pub(crate) fn mounted_clear_against(
     }
     // Match the existing fan/pendant reservation margin in both directions.
     // A late service must not invalidate an already accepted fixture (seed 66).
+    let margin = if o.kind == ObjectKind::StringLights && o.variant == signals::strings::FESTOON {
+        crate::scene::procedural_indoor::objects::tables::bistro::CANOPY_CLEARANCE
+    } else {
+        INSTALLATION_GAP
+    };
     let overlaps = |lo: Vec3, hi: Vec3, a: Vec3, b: Vec3| {
-        lo.cmplt(b + Vec3::splat(INSTALLATION_GAP)).all()
-            && hi.cmpgt(a - Vec3::splat(INSTALLATION_GAP)).all()
+        lo.cmplt(b + margin).all() && hi.cmpgt(a - margin).all()
     };
     let (lo, hi) = clearance_bounds(o);
     let bounds = (lo, hi);
@@ -155,9 +159,9 @@ fn clearance_bounds(o: &IndoorObject) -> (Vec3, Vec3) {
     }
 }
 
-/// The human can turn after installation. Match the device's mounting
-/// clearance even when its physical case is outside the person's bounds.
-pub(crate) fn clears_person(o: &IndoorObject, (lo, hi): (Vec3, Vec3)) -> bool {
+/// Apply the same mounting margin to later props, chairs and changes of pose.
+/// The reserved space can extend beyond a device's physical case.
+pub(crate) fn clears_installation(o: &IndoorObject, (lo, hi): (Vec3, Vec3)) -> bool {
     let gap = Vec3::splat(INSTALLATION_GAP);
     let free = |(a, b): (Vec3, Vec3)| !(lo.cmplt(b + gap).all() && hi.cmpgt(a - gap).all());
     match o.kind {
@@ -167,6 +171,17 @@ pub(crate) fn clears_person(o: &IndoorObject, (lo, hi): (Vec3, Vec3)) -> bool {
         }
         _ => free(clearance_bounds(o)),
     }
+}
+
+pub(crate) fn clears_moved_furniture(
+    scene: &IndoorManifest,
+    installation: &IndoorObject,
+    moved: &IndoorObject,
+    bounds: (Vec3, Vec3),
+) -> bool {
+    clears_installation(installation, bounds)
+        && (installation.kind != ObjectKind::FireExtinguisher
+            || !extinguishers::blocks_approach(extinguishers::approach(scene, installation), moved))
 }
 
 pub(crate) fn av_clears_person((lo, hi): (Vec3, Vec3), (a, b): (Vec3, Vec3)) -> bool {

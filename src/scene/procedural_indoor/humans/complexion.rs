@@ -225,14 +225,19 @@ pub(super) fn nail_uv(along: f32, across: f32) -> Vec2 {
 pub(super) struct SkinMapping {
     eyes: Vec3,
     inv_scale: f32,
+    parted: bool,
     repeat: f32,
     phase: Vec2,
 }
 impl SkinMapping {
-    pub(super) fn new(eyes: [Vec3; 2], tone: &Complexion) -> Self {
+    pub(super) fn new(eyes: [Vec3; 2], tone: &Complexion, h: &super::IndoorHuman) -> Self {
+        // The cut determines which scalp is visible. Fading its roots may
+        // slide the V coordinate but must not move the underlying chart.
+        let parted = h.has_parted_crown();
         Self {
             eyes: (eyes[0] + eyes[1]) * 0.5,
             inv_scale: 0.064 / eyes[0].distance(eyes[1]),
+            parted,
             repeat: tone.pore_repeat,
             phase: Vec2::from_array(tone.pore_phase),
         }
@@ -242,13 +247,24 @@ impl SkinMapping {
         let d = (p - self.eyes) * self.inv_scale;
         // The nape must not mirror a frontal face. All transitions fall
         // outside the compact pigment fields in the atlas.
-        (-0.122..0.102).contains(&d.y) && d.z < 0.078 && d.x.abs() < 0.12
+        d.x.abs() < 0.12
+            && ((-0.122..0.102).contains(&d.y) && d.z < 0.078
+                || self.parted && (0.055..0.17).contains(&d.y) && d.z < 0.19)
     }
 
     pub(super) fn uv(self, rest: Vec3, original: Vec2, facial: bool) -> Vec2 {
         if facial {
             let q = (rest - self.eyes) * self.inv_scale;
-            face_uv(q.x.atan2(0.072 - q.z), q.y)
+            let mut uv = face_uv(q.x.atan2(0.072 - q.z), q.y);
+            if self.parted && q.y > 0.040 {
+                // Avoid polar wrapping behind the top of the skull.
+                // V is fitted to the hairline in map_roots. Let U run
+                // diagonally along the part, including on a centre part.
+                let crown_u = (0.5 + 2.85 * q.x + 1.12 * (q.z - 0.070)).clamp(0.08, 0.92);
+                let w = super::eyes::smoothstep(0.040, 0.063, q.y);
+                uv.x += w * (crown_u - uv.x);
+            }
+            uv
         } else {
             // Albedo clamps to the neutral border. The independent pore
             // normal and roughness samplers repeat at their original scale.

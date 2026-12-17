@@ -125,7 +125,7 @@ pub(super) fn append(
                     // The shared scalp cage is already posed. Convert its remaining
                     // rest-space offsets with the same head scale used by the locks.
                     let outer = outer + rotation * (correction * scale);
-                    let (height, field, uv) = groom.sample(p);
+                    let (height, field, uv, bank) = groom.sample_scalp(p);
                     let (height, normal) = if let Some(curls) = &curls {
                         let t = (field / 0.021).clamp(0., 1.);
                         (height + t * t * (3. - 2. * t) * curls.height(p), n)
@@ -167,7 +167,7 @@ pub(super) fn append(
                         n: normal,
                         uv,
                         field,
-                        bank: groom.part_coordinates(p),
+                        bank,
                     }
                 };
                 let vertex = match shared_point(indices, x, y, steps) {

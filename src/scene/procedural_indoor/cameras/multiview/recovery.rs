@@ -368,11 +368,23 @@ pub(super) fn complete(
                 // Dense rigs need new curves inside the already visible free pockets.
                 // Reserve at most half of the remaining proposal slots for this;
                 // preserve room-space exploration and the original total budget.
-                let derived_attempts = if count >= 6 && scene.camera_settings.handheld.is_none() {
-                    96.min(attempts.saturating_sub(replay_slots + NEARBY_ATTEMPTS) / 2)
-                } else {
-                    0
-                };
+                // An occupied room can leave just one navigable strip beside a
+                // worktop. With three views already placed, translating a path
+                // alone often fails spread or relative motion. Vary the last
+                // peer around an admitted path within the same proposal budget.
+                let crowded_quad = scene.generator_version >= 498
+                    && count == 4
+                    && scene.cameras.len() == 3
+                    && scene.camera_diagnostics.person_framing_camera.is_some()
+                    && targets.is_empty()
+                    && policy.target_variation > 0.
+                    && policy.trajectory_variation > 0.;
+                let derived_attempts =
+                    if (count >= 6 || crowded_quad) && scene.camera_settings.handheld.is_none() {
+                        96.min(attempts.saturating_sub(replay_slots + NEARBY_ATTEMPTS) / 2)
+                    } else {
+                        0
+                    };
                 let nearby_end = replay_slots + NEARBY_ATTEMPTS + derived_attempts;
                 for attempt in 0..attempts {
                     if beam {

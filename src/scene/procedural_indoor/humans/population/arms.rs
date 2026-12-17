@@ -3,6 +3,8 @@
 //! shoulders are turned relative to the desk. Work in the wearer's frame.
 use super::*;
 mod back;
+mod study;
+mod writing;
 use crate::scene::procedural_indoor::layout::SeatFit;
 
 /// Always reserve the middle of the shirt. Prefer a generous sleeve
@@ -29,6 +31,7 @@ impl Allowance {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Clearance {
     from_person: Quat,
     pelvis: Vec3,
@@ -39,6 +42,26 @@ struct Clearance {
 }
 
 impl Clearance {
+    fn for_seat(
+        h: &IndoorHuman,
+        pad: Option<(Vec3, Vec3)>,
+        back: Option<(Vec3, Vec3)>,
+    ) -> Option<Self> {
+        let pose = h.pose_program.as_ref()?;
+        let scale = h.stature / 1.75;
+        let mass = h.build.sqrt();
+        Some(Self {
+            pad,
+            back,
+            from_person: pose.torso_rotation().inverse(),
+            pelvis: h.joints[0],
+            scale,
+            // Lean people still have room across the clavicles and a sleeve.
+            // The skeleton's shoulder span is independent of body mass.
+            girth: mass.max(0.5 * (mass + h.shoulder_width / (0.37 * scale))),
+        })
+    }
+
     fn distance_squared(&self, joints: &[Vec3], arm: usize) -> f32 {
         let index = 6 + 4 * arm;
         let local = |point: Vec3| {
@@ -67,6 +90,48 @@ impl Clearance {
                 (p + t * d).length_squared()
             })
             .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Use the axes of the chair even when the shoulders turn.
+    fn reach_goal(&self, pass: usize, side: f32, shoulder: Vec3, rng: &mut impl Rng) -> Vec3 {
+        if let Some((lo, hi)) = self.pad.filter(|_| pass > 8) {
+            // At an inside corner two desks can block every
+            // forward reach. Fold the forearm up beside the
+            // shoulder, just outside the pad on the free side.
+            let clearance = if pass == 9 { 0.064 } else { 0.084 };
+            Vec3::new(
+                side * (hi.x + clearance * self.scale * self.girth),
+                shoulder.y + rng.random_range(0.006..0.022) * self.scale,
+                lo.z.lerp(hi.z, rng.random_range(0.15..0.30)),
+            )
+        } else {
+            let (x, y, z) = match pass {
+                1..=2 => (0.12..0.17, 0.118..0.19, 0.334..0.412),
+                3..=4 => (0.098..0.16, 0.168..0.222, 0.410..0.482),
+                5..=6 => (0.096..0.19, 0.232..0.315, 0.315..0.408),
+                _ => (0.12..0.213, 0.334..0.426, 0.22..0.36),
+            };
+            self.pelvis
+                + Vec3::new(
+                    side * rng.random_range(x),
+                    rng.random_range(y),
+                    -rng.random_range(z),
+                ) * self.scale
+        }
+    }
+
+    fn clear_elbow(&self, joints: &mut [Vec3], i: usize, allowance: Allowance) -> bool {
+        if !self.crowded(joints, i, allowance) {
+            return true;
+        }
+        let k = 6 + 4 * i;
+        let elbow = joints[k];
+        [0.18, -0.18, 0.36, -0.36, 0.55, -0.55, 0.76]
+            .into_iter()
+            .any(|angle| {
+                joints[k] = elbow;
+                swivel(joints, i, angle) && !self.crowded(joints, i, allowance)
+            })
     }
 
     fn crowded(&self, joints: &[Vec3], arm: usize, allowance: Allowance) -> bool {
@@ -158,6 +223,18 @@ fn support(scene: &IndoorManifest, h: &IndoorHuman) -> Option<Support> {
     })
 }
 
+/// Detached chairs and linked audience banks can be so close that
+/// stretching one elbow first prevents the neighbour clearing their torso.
+fn free_row(scene: &IndoorManifest, h: &IndoorHuman) -> bool {
+    h.chair
+        .and_then(|id| scene.objects.get(id))
+        .is_some_and(|seat| {
+            seat.kind == ObjectKind::Chair
+                && seat.variant >= 10
+                && seat.interaction_target.is_none()
+        })
+}
+
 fn fit(
     scene: &IndoorManifest,
     h: &IndoorHuman,
@@ -176,19 +253,7 @@ fn fit(
     let shifted =
         back.and_then(|space| back::settle(scene, h, columns, support.as_ref(), space, pad));
     let h = shifted.as_ref().unwrap_or(h);
-    let pose = h.pose_program.as_ref()?;
-    let scale = h.stature / 1.75;
-    let mass = h.build.sqrt();
-    let chest = Clearance {
-        pad,
-        back: back.map(|s| s.sides),
-        from_person: pose.torso_rotation().inverse(),
-        pelvis: h.joints[0],
-        scale,
-        // Lean people still have room across the clavicles and a sleeve.
-        // The skeleton's shoulder span is independent of body mass.
-        girth: mass.max(0.5 * (mass + h.shoulder_width / (0.37 * scale))),
-    };
+    let chest = Clearance::for_seat(h, pad, back.map(|s| s.sides))?;
     let active = [0, 1].map(|i| {
         !h.worktop_contact.as_ref().is_some_and(|w| w.palms[i])
             && chest.crowded(&h.joints, i, Allowance::loose(1.115))
@@ -211,6 +276,17 @@ fn fit(
         }),
         _ => try_arms(h, active),
     };
+    let candidate = support
+        .as_ref()
+        .and_then(|fit| study::relax(scene, candidate.as_ref().unwrap_or(h), columns, fit, &chest))
+        .or(candidate);
+    let candidate =
+        if scene.generator_version >= activity::ARM_CLEARANCE_VERSION && !free_row(scene, h) {
+            let seated = candidate.as_ref().unwrap_or(h);
+            relieve(scene, seated, columns, support.as_ref(), chest).or(candidate)
+        } else {
+            candidate
+        };
     let wearer = candidate.as_ref().unwrap_or(h);
     // A planted hand or a close desktop can still hold the elbow against
     // the back. Move the chair once at most, never the contact target.
@@ -222,6 +298,166 @@ fn fit(
         }
     }
     candidate.or(shifted)
+}
+
+/// When the shoulders are turned, the shortest path to a hand over the
+/// thigh can pass through the shirt. An upright forearm can also bring
+/// the thumb inside the ribs even though the wrist itself clears them.
+fn relieve(
+    scene: &IndoorManifest,
+    h: &IndoorHuman,
+    columns: &PlacementStructure,
+    table: Option<&SeatFit>,
+    chest: Clearance,
+) -> Option<IndoorHuman> {
+    let seat = scene.objects.get(h.chair?)?;
+    if seat.kind != ObjectKind::Chair {
+        return None;
+    }
+    let tablet = crate::scene::procedural_indoor::objects::chairs::TeachingSeat::writing_support(
+        seat,
+        scene.generator_version,
+    );
+    let mut better: Option<IndoorHuman> = None;
+    for (arm, side) in [-1., 1.].into_iter().enumerate() {
+        let h = better.as_ref().unwrap_or(h);
+        if h.worktop_contact.as_ref().is_some_and(|c| c.palms[arm]) {
+            continue;
+        }
+        let k = 5 + 4 * arm;
+        let risk = |j: &[Vec3], supported: bool| {
+            let local = |p: Vec3| chest.from_person * (p - chest.pelvis) / chest.scale;
+            let elbow = local(j[k + 1]);
+            let palm = local(j[k + 3]);
+            let low = elbow.y < 0.22 && elbow.z > -0.185;
+            // A listener turned toward a writing shelf can put the other
+            // hand over the correct knee in chair space but across their
+            // belly in torso space. Reserve room for the inside of the
+            // sleeve as the free wrist comes down towards the midline.
+            let mut ribs: f32 = if low { 1.18 } else { 1.075 };
+            if tablet.as_ref().is_some_and(|t| t.left != (arm == 0)) {
+                let wrist = local(j[k + 2]);
+                let inside = (1. - wrist.x.abs() / 0.124).max(0.);
+                let down = ((0.32 - wrist.y) / 0.10).clamp(0., 1.);
+                ribs = ribs.max(1.075 + 0.145 * inside * down);
+            }
+            // A short reach to the very back of a thigh folds a sleeve
+            // between the wearer's abdomen and armrest. Settling the skin
+            // on the knee can lower that elbow even further. Test the
+            // dressed wrist as well as the palm before accepting a swivel.
+            let wrist = local(j[k + 2]);
+            let folded = chest.pad.is_some()
+                && elbow.z > 0.
+                && wrist.z > -0.158
+                && wrist.y < 0.30
+                && wrist.x.abs() < 0.256 * chest.girth
+                && palm.z < wrist.z;
+            let margin = Allowance::loose(ribs);
+            folded
+                || (palm.x.abs() < 0.241 && palm.z > -0.164 && (0.22..0.43).contains(&palm.y))
+                || (elbow.z > 0.023 && elbow.x.abs() < 0.217 * chest.girth)
+                || chest.crowded(j, arm, margin)
+                || matches!(seat.variant, 10..=12) && j[k + 1].z > 0.157
+                || !supported
+                    && tablet.as_ref().is_some_and(|t| {
+                        let [s, e, w, p] = std::array::from_fn(|i| j[k + i]);
+                        let girth = chest.scale * chest.girth;
+                        t.blocks(s, e, 0.082 * girth)
+                            || t.blocks(e, w, 0.064 * girth)
+                            || t.blocks(w, p + (p - w) * 0.94, 0.054 * chest.scale)
+                    })
+        };
+        if !risk(&h.joints, false) {
+            continue;
+        }
+        let mut trial = h.clone();
+        if let Some(t) = tablet.as_ref().filter(|t| t.left == (arm == 0)) {
+            let mut rest = stream(h.seed, u64::from_le_bytes(*b"ArmShelf"));
+            let mut gesture = stream(h.seed, u64::from_le_bytes(*b"PadSweep"));
+            let lift = if gesture.random_bool(if h.pose == HumanPoseKind::SeatedTalking {
+                0.53
+            } else {
+                0.19
+            }) {
+                gesture.random_range(0.23_f32..0.92)
+            } else {
+                0.
+            };
+            let (lower_xz, upper_xz) = t.bounds();
+            let anchor = poses::TabletArm {
+                left_handed: t.left,
+                height_m: t.height(),
+                lower_xz,
+                upper_xz,
+            };
+            if (0..14).any(|pass| {
+                if !writing::rest(&mut trial, &chest, anchor, pass, lift, &mut rest)
+                    || risk(&trial.joints, true)
+                {
+                    return false;
+                }
+                update_bounds(&mut trial);
+                placement_clear_at_seat(scene, &trial, columns, table)
+            }) {
+                better = Some(trial);
+                continue;
+            }
+            trial.clone_from(h);
+        }
+        let mut rng = stream(h.seed, u64::from_le_bytes(*b"KneeRest") ^ arm as u64);
+        // Work in the chair axes. Reach toward the same knee before
+        // trying a higher gesture. Keep the torso, the opposite hand and
+        // the shoulder-to-wrist lengths unchanged. A larger elbow swivel
+        // can move the cuff forwards in the space between linked chairs.
+        let last = if table.is_some() && chest.pad.is_some() {
+            10
+        } else {
+            8
+        };
+        'targets: for pass in 0..=last {
+            if pass > 0 {
+                let target = chest.reach_goal(pass, side, h.joints[k], &mut rng);
+                let pose = trial.pose_program.as_mut()?;
+                let target = if let Some(t) = tablet.as_ref().filter(|t| t.left == (arm == 0)) {
+                    let above = match pass {
+                        1..=3 => 0.074..0.106,
+                        4..=6 => 0.11..0.19,
+                        _ => 0.18..0.30,
+                    };
+                    target.with_y(t.height() + rng.random_range(above) * chest.scale)
+                } else {
+                    target
+                };
+                pose.aim_wrist(arm, chest.from_person * (target - h.joints[k]), h.stature);
+                let j = pose.solve(h.stature, h.build, h.shoulder_width, true);
+                // Don't fold the forearm back on the upper arm to fit a
+                // narrow seat. Elbow swivels preserve this angle.
+                if pass > 8 {
+                    let upper = j[k + 1] - j[k];
+                    let lower = j[k + 2] - j[k + 1];
+                    if upper.dot(lower) < -0.81 * upper.length() * lower.length() {
+                        continue;
+                    }
+                }
+                trial.joints[k + 1..k + 4].copy_from_slice(&j[k + 1..k + 4]);
+            }
+            let elbow = trial.joints[k + 1];
+            for angle in [0., 0.20, 0.40, 0.62, 0.82, 1.01, 1.20, 1.36, -0.21, -0.43] {
+                trial.joints[k + 1] = elbow;
+                if (angle != 0. && !swivel(&mut trial.joints, arm, angle))
+                    || risk(&trial.joints, false)
+                {
+                    continue;
+                }
+                update_bounds(&mut trial);
+                if placement_clear_at_seat(scene, &trial, columns, table) {
+                    better = Some(trial);
+                    break 'targets;
+                }
+            }
+        }
+    }
+    better
 }
 
 /// Rotate a free elbow about the fixed shoulder-to-wrist line. Both bones
@@ -378,18 +614,7 @@ fn propose(
     // Resolve each swivel independently, then test the two arms together.
     let attempt = |next: &mut IndoorHuman, allowance: Allowance| {
         for (i, &needed) in active.iter().enumerate() {
-            if !needed || !chest.crowded(&next.joints, i, allowance) {
-                continue;
-            }
-            let k = 6 + 4 * i;
-            let elbow = next.joints[k];
-            if ![0.18, -0.18, 0.36, -0.36, 0.55, -0.55, 0.76]
-                .into_iter()
-                .any(|angle| {
-                    next.joints[k] = elbow;
-                    swivel(&mut next.joints, i, angle) && !chest.crowded(&next.joints, i, allowance)
-                })
-            {
+            if needed && !chest.clear_elbow(&mut next.joints, i, allowance) {
                 return false;
             }
         }
@@ -490,6 +715,22 @@ pub(in crate::scene::procedural_indoor) fn settle_task_poses(
                 scene.objects[id].position = person.position;
             }
             scene.humans[i] = person;
+        }
+    }
+    // In tight rows, settle the essential reaches of both neighbours
+    // before one listener takes the last few centimetres of elbow room.
+    for i in 0..scene.humans.len() {
+        let person = &scene.humans[i];
+        if scene.generator_version >= activity::ARM_CLEARANCE_VERSION
+            && person.pose.seated()
+            && person.exercise_support().is_none()
+            && free_row(scene, person)
+        {
+            if let Some(person) = Clearance::for_seat(person, None, None)
+                .and_then(|chest| relieve(scene, person, columns, None, chest))
+            {
+                scene.humans[i] = person;
+            }
         }
         eyes::attend_to_hands(&mut scene.humans[i]);
     }

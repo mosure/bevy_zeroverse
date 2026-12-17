@@ -7,6 +7,36 @@ fn cafeteria() -> IndoorManifest {
     IndoorManifest::generate_with_humans(50800, IndoorLayout::Cafeteria, 0.65, 0, 0.25).unwrap()
 }
 
+#[test]
+fn courtyard_alternate_wiring_keeps_the_entrance_bay_separate() {
+    let mut styles = [0; 2];
+    for seed in 0..64 {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.64, 0, 0.)
+                .unwrap();
+        let mounts = architecture::fixture_positions(&scene);
+        let n = architecture::primary_fixture_count(&scene, &mounts);
+        if n < 4 {
+            continue;
+        }
+        let (wiring, _) = wire_mounts(&scene, &scene.program.as_ref().unwrap().zones, &mounts, n);
+        assert!(wiring[n..].iter().all(|k| !wiring[..n].contains(k)));
+        let walk = alternating_walk(&scene, &mounts[..n]);
+        styles[usize::from(walk.is_some())] += 1;
+        if let Some(walk) = walk {
+            let mut counts = [0_i32; 5];
+            for (i, &switch) in walk.iter().enumerate() {
+                counts[switch as usize] += 1;
+                for j in 0..i {
+                    assert_eq!(walk[j] == switch, wiring[j] == wiring[i]);
+                }
+            }
+            assert!(counts[1] > 0 && counts.iter().all(|&c| c == 0 || (counts[0] - c).abs() <= 1));
+        }
+    }
+    assert!(styles.into_iter().all(|n| n > 3));
+}
+
 fn controls(scene: &mut IndoorManifest) -> &mut Photometry {
     &mut scene
         .program

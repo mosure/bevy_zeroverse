@@ -19,6 +19,31 @@ pub(super) fn append_ceiling(scene: &IndoorManifest, colliders: &mut Vec<Collide
     }
 }
 
+pub(super) fn append_shades(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
+    use crate::scene::procedural_indoor::objects::{tables::bistro, Assembly};
+    if let Some(cover) =
+        crate::scene::procedural_indoor::envelope::courtyard::Overhead::for_scene(scene)
+    {
+        let mut assembly = Assembly::default();
+        cover.build(&mut assembly);
+        for ((_, label), geometry) in assembly.parts {
+            let class = match crate::scene::procedural_indoor::objects::part_label(&label) {
+                "window" => "window",
+                "blinds" => "blinds",
+                _ => "other_structure",
+            };
+            append_geometry(&geometry, class, colliders);
+        }
+    }
+    for (table, shade) in bistro::installations(scene) {
+        let mut assembly = Assembly::default();
+        shade.install(&mut assembly, table);
+        for geometry in assembly.parts.into_values() {
+            append_geometry(&geometry, "other_structure", colliders);
+        }
+    }
+}
+
 pub(super) fn append_stair(
     stair: &crate::scene::procedural_indoor::envelope::Mezzanine,
     colliders: &mut Vec<Collider>,
@@ -44,6 +69,25 @@ fn append_geometry(
     for indices in geometry.indices.as_chunks::<3>().0 {
         let p = indices.map(|i| Vec3::from_array(geometry.positions[i as usize]));
         colliders.push(Collider::triangle(p, label));
+    }
+}
+
+/// Pierced and bent pieces are mostly air. Trace the same faces as the
+/// renderer, including the bore lining and foot, once per placement search.
+pub(super) fn append_sculpture(
+    scene: &IndoorManifest,
+    o: &crate::scene::procedural_indoor::layout::IndoorObject,
+    colliders: &mut Vec<Collider>,
+) {
+    use crate::scene::procedural_indoor::objects;
+    let tf = o.transform();
+    let mut assembly = objects::Assembly::default();
+    objects::public::sculpture::build(&mut assembly, o, scene.generator_version);
+    for mut g in assembly.parts.into_values() {
+        for pos in &mut g.positions {
+            *pos = tf.transform_point(Vec3::from(*pos)).to_array();
+        }
+        append_geometry(&g, o.kind.class_name(), colliders);
     }
 }
 
@@ -128,6 +172,264 @@ mod tests {
         },
         layout::IndoorLayout,
     };
+
+    #[test]
+    fn courtyard_upper_window_rays_reach_the_recessed_panes_and_mullions() {
+        use crate::scene::procedural_indoor::{
+            envelope::{courtyard::Overhead, ray_triangle},
+            materials::Surface,
+            objects::Assembly,
+        };
+        let mut glass = 0;
+        let mut frame = 0;
+        let mut wall = 0;
+        let mut blinds = 0;
+        for seed in 0..48 {
+            let s =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.65, 0, 0.)
+                    .unwrap();
+            let Some(cover @ Overhead::Wing(w)) = Overhead::for_scene(&s) else {
+                continue;
+            };
+            let mut a = Assembly::default();
+            cover.build(&mut a);
+            let coverage = Coverage::new(&s);
+            let ray = -w.normal;
+            for k in 0..69 {
+                let x = ((k as f32 + 0.255) / 69. - 0.5) * w.width;
+                let from =
+                    w.origin + w.normal * 0.042 + Vec3::Y * 1.68 + Vec3::Y.cross(w.normal) * x;
+                let (d, surface, part) = a
+                    .parts
+                    .iter()
+                    .filter_map(|((m, key), g)| {
+                        let d = g
+                            .indices
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .filter_map(|&t| {
+                                ray_triangle(
+                                    from,
+                                    ray,
+                                    t.map(|i| Vec3::from(g.positions[i as usize])),
+                                )
+                            })
+                            .min_by(f32::total_cmp)?;
+                        Some((
+                            d,
+                            *m,
+                            crate::scene::procedural_indoor::objects::part_label(key),
+                        ))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .expect("unsealed upper facade");
+                let measured = coverage.first_hit(from, ray, 0.5).unwrap();
+                assert!(
+                    (d - measured).abs() < 1e-4,
+                    "seed {seed}: {d} vs {measured}"
+                );
+                match (part, surface) {
+                    ("window", Surface::Glass) => glass += 1,
+                    ("window", Surface::Metal) => frame += 1,
+                    ("blinds", Surface::Metal | Surface::FabricAlt) => blinds += 1,
+                    ("other_structure", _) => wall += 1,
+                    _ => panic!("seed {seed}: unexpected {part} with {surface:?}"),
+                }
+                assert_eq!(coverage.content_label(from, ray), part, "seed {seed}");
+            }
+        }
+        eprintln!(
+            "courtyard upper rays: {glass} panes {frame} mullions {wall} masonry {blinds} blinds"
+        );
+        assert!(glass > 100 && frame > 5 && wall > 50 && blinds > 20);
+    }
+
+    #[test]
+    fn courtyard_open_shades_block_rays_only_on_the_installed_geometry() {
+        use crate::scene::procedural_indoor::{
+            envelope::{courtyard::Overhead, ray_triangle},
+            objects::Assembly,
+        };
+        let mut covered = [0; 2];
+        let mut open = [0; 2];
+        for seed in 0..96 {
+            let s =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.65, 0, 0.)
+                    .unwrap();
+            let Some(shade) = Overhead::for_scene(&s) else {
+                continue;
+            };
+            let index = match shade {
+                Overhead::Sail(_) => 0,
+                Overhead::Louvers(_) => 1,
+                Overhead::Wing(_) => continue,
+            };
+            let roof = s.envelope.as_ref().unwrap().courtyard.unwrap();
+            let mut a = Assembly::default();
+            shade.build(&mut a);
+            let coverage = Coverage::new(&s);
+            let triangles = a
+                .parts
+                .values()
+                .flat_map(|g| {
+                    g.indices
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(move |ids| ids.map(|i| Vec3::from(g.positions[i as usize])))
+                })
+                .collect::<Vec<_>>();
+            for k in 0..196 {
+                let uv = Vec2::new((k % 14) as f32 + 0.43, (k / 14) as f32 + 0.62) / 14.;
+                let p = roof.min + uv * (roof.max - roof.min);
+                let from = Vec3::new(p.x, s.room_size.y - 0.021, p.y);
+                if s.objects.iter().any(|o| {
+                    let (lo, hi) = o.bounds();
+                    hi.y >= from.y && p.cmpge(lo.xz() - 0.05).all() && p.cmple(hi.xz() + 0.05).all()
+                }) {
+                    continue;
+                }
+                let expected = triangles
+                    .iter()
+                    .filter_map(|&t| ray_triangle(from, Vec3::Y, t))
+                    .min_by(f32::total_cmp);
+                let hit = coverage.first_hit(from, Vec3::Y, 2.5);
+                match (expected, hit) {
+                    (Some(a), Some(b)) if (a - b).abs() < 0.001 => covered[index] += 1,
+                    (None, None) => open[index] += 1,
+                    pair => panic!("shade seed {seed}, from {from}, {pair:?}"),
+                }
+            }
+        }
+        eprintln!("courtyard sail and louver optical rays: {covered:?} blocked {open:?} clear");
+        assert!(covered.into_iter().all(|n| n > 45) && open.into_iter().all(|n| n > 300));
+    }
+    #[test]
+    fn courtyard_sight_lines_cross_the_canopy_box_only_at_the_actual_fabric() {
+        use crate::scene::procedural_indoor::{
+            envelope::ray_triangle,
+            objects::{tables::bistro, Assembly},
+        };
+        let mut compared = 0;
+        for seed in 0..96 {
+            let scene =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.65, 0, 0.)
+                    .unwrap();
+            let Some((table, shade)) = bistro::installations(&scene).next() else {
+                continue;
+            };
+            let mut mesh = Assembly::default();
+            shade.install(&mut mesh, table);
+            let coverage = Coverage::new(&scene);
+            let r = shade.radius;
+            let mut clear = 0;
+            let mut shaded = 0;
+            for iz in -7..=7 {
+                for ix in -7..=7 {
+                    let xz = Vec2::new(ix as f32 + 0.21, iz as f32 - 0.13) * (r / 7.4);
+                    let from = table.position + Vec3::new(xz.x, 1.95, xz.y);
+                    let expected = mesh
+                        .parts
+                        .values()
+                        .flat_map(|g| {
+                            g.indices.as_chunks::<3>().0.iter().filter_map(|f| {
+                                ray_triangle(
+                                    from,
+                                    Vec3::Y,
+                                    f.map(|idx| Vec3::from_array(g.positions[idx as usize])),
+                                )
+                            })
+                        })
+                        .min_by(f32::total_cmp);
+                    let actual =
+                        coverage.first_hit(from, Vec3::Y, shade.edge + shade.rise + 0.04 - from.y);
+                    if let Some(t) = expected {
+                        assert!(
+                            actual.is_some_and(|v| (v - t).abs() < 0.0001),
+                            "{seed}, {from}, {t} vs {actual:?}"
+                        );
+                        shaded += 1;
+                    } else {
+                        assert!(actual.is_none(), "blocked sky at {seed} {from}");
+                        clear += 1;
+                    }
+                }
+            }
+            assert!(clear > 10 && shaded > 100);
+            compared += 1;
+            if compared == 4 {
+                break;
+            }
+        }
+        assert_eq!(compared, 4);
+    }
+
+    #[test]
+    fn courtyard_art_allows_sight_lines_through_open_work() {
+        use crate::scene::procedural_indoor::{
+            envelope::ray_triangle, layout::ObjectKind, objects,
+        };
+        let mut pieces = 0;
+        let mut through = 0;
+        let mut solid = 0;
+        for seed in 0..120 {
+            let scene =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.65, 0, 0.)
+                    .unwrap();
+            let Some(o) = scene.objects.iter().find(|o| {
+                o.kind == ObjectKind::Sculpture && o.variant == objects::public::sculpture::OUTDOOR
+            }) else {
+                continue;
+            };
+            let mesh = objects::build_manifest_object(&scene, o);
+            let tf = o.transform();
+            let coverage = Coverage::new(&scene);
+            let direction = tf.rotation * Vec3::Z;
+            let mut faces = Vec::new();
+            for g in mesh.parts.values() {
+                for face in g.indices.as_chunks::<3>().0 {
+                    faces.push(
+                        face.map(|i| tf.transform_point(Vec3::from(g.positions[i as usize]))),
+                    );
+                }
+            }
+            for j in 0..11 {
+                for i in 0..11 {
+                    let local = Vec3::new(
+                        (i as f32 + 0.43) / 11. - 0.5,
+                        (j as f32 + 0.57) / 11.,
+                        -0.51,
+                    );
+                    let from = tf.transform_point(local * o.size);
+                    let distance = o.size.z * 1.02;
+                    let t = faces
+                        .iter()
+                        .filter_map(|f| ray_triangle(from, direction, *f))
+                        .filter(|t| *t < distance)
+                        .min_by(f32::total_cmp);
+                    let result = coverage.first_hit(from, direction, distance);
+                    if let Some(t) = t {
+                        assert!(
+                            result.is_some_and(|d| (t - d).abs() < 1e-4),
+                            "seed {seed} ray {local} {t} vs {result:?}"
+                        );
+                        solid += 1;
+                    } else {
+                        assert!(result.is_none(), "seed {seed} blocked opening at {local}");
+                        through += 1;
+                    }
+                }
+            }
+            pieces += 1;
+            if pieces == 12 {
+                break;
+            }
+        }
+        eprintln!("courtyard sculptures {pieces}, {through} open and {solid} occupied rays");
+        assert_eq!(pieces, 12);
+        assert!(through > 150 && solid > 150);
+    }
 
     #[test]
     fn washbasin_visibility_preserves_the_open_knee_space_and_recessed_bowl() {

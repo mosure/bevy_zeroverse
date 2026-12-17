@@ -61,6 +61,15 @@ impl Complexion {
 pub struct LayerFinishes {
     /// Garment visible inside the front opening.
     pub shirt: [f32; 3],
+    /// Omit the print on the main top and legwear respectively. Thread
+    /// relief and roughness still follow the knit or woven fabric. Saved
+    /// wardrobes without these choices keep their original finish maps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solid_dyes: Option<[bool; 2]>,
+    /// Fibre lustre of the outer top, independent underlayer and lower
+    /// garment. Zero is brushed and matte, one is a smooth finished yarn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yarn_lustre: Option<[f32; 3]>,
     /// Trouser and undershirt grain relative to the cloth atlas.
     pub weave_scale: [f32; 2],
     pub weave_angle: [f32; 2],
@@ -91,6 +100,8 @@ impl LayerFinishes {
             fastening_density: rng.random(),
             pocket_side: if rng.random_bool(0.75) { 1. } else { -1. },
             pocket_offset: rng.random_range(0.069..0.102),
+            solid_dyes: Some([rng.random_bool(0.51), rng.random_bool(0.69)]),
+            yarn_lustre: Some(std::array::from_fn(|_| rng.random::<f32>().powi(2))),
         }
     }
     pub(super) fn cloth(&self, surface: HumanSurface) -> Option<(f32, f32, f32)> {
@@ -106,6 +117,9 @@ impl LayerFinishes {
             && self.weave_scale.iter().all(|v| (0.4..=2.).contains(v))
             && self.weave_angle.iter().all(|v| (-0.5..=0.5).contains(v))
             && self.roughness.iter().all(|v| (0.5..=1.).contains(v))
+            && self
+                .yarn_lustre
+                .is_none_or(|values| values.into_iter().all(|v| (0.0..=1.).contains(&v)))
             && self.button_side.abs() == 1.
             && self.pocket_side.abs() == 1.
             && (0.003..=0.012).contains(&self.button_radius)

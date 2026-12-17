@@ -147,7 +147,13 @@ fn pull_chair(
         return None;
     }
     seat.position += away * advance;
+    let (lo, hi) = seat.bounds();
     if scene.objects.iter().any(|o| {
+        if equipment::services::is_wall_service(o)
+            && !equipment::services::clears_moved_furniture(scene, o, &seat, (lo, hi))
+        {
+            return true;
+        }
         if o.support == Some(id) {
             return true;
         }
@@ -172,7 +178,6 @@ fn pull_chair(
     if !equipment::cables_clear_proposed_prop(scene, &seat) {
         return None;
     }
-    let (lo, hi) = seat.bounds();
     if scene.humans.iter().any(|o| {
         if o.id == h.id {
             return false;
@@ -219,6 +224,23 @@ mod tests {
                 checked += 1;
             }
             assert!(checked > 0);
+        }
+    }
+
+    #[test]
+    fn a_late_seat_adjustment_leaves_wall_equipment_reachable() {
+        for seed in [1651890, 1662067, 1662886] {
+            let room =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45)
+                    .unwrap();
+            let device = room
+                .objects
+                .iter()
+                .find(|o| o.kind == ObjectKind::FireExtinguisher)
+                .unwrap();
+            assert!(room.humans.iter().any(|h| h.chair.is_some()));
+            assert!(equipment::services::mounted_clear(&room, device), "{seed}");
+            crate::scene::procedural_indoor::validation::validate_layout(&room).unwrap();
         }
     }
 

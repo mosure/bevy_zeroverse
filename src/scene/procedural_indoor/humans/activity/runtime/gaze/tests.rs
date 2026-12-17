@@ -3,6 +3,8 @@ use crate::scene::procedural_indoor::humans::body;
 use bevy::mesh::VertexAttributeValues;
 
 mod displays;
+mod pages;
+mod teaching;
 
 fn motion(seed: u64) -> FacialMotion {
     FacialMotion {

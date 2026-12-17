@@ -6,8 +6,8 @@ use super::*;
 fn courtyard_lookouts_at_seated_and_standing_heights() {
     let _guard = SAMPLER.lock().unwrap();
     let mut used = None;
-    for long in [false, true] {
-        let (seed, edge) = (0..64)
+    for (long, arched) in [(false, false), (true, false), (false, true)] {
+        let (seed, edge) = (0..128)
             .filter(|s| Some(*s) != used)
             .find_map(|seed| {
                 let room = IndoorManifest::generate_with_humans(
@@ -25,7 +25,9 @@ fn courtyard_lookouts_at_seated_and_standing_heights() {
                     .iter()
                     .find(|w| {
                         w.open_frontage.as_ref().is_some_and(|f| {
-                            if long {
+                            if arched {
+                                f.arch_rise_m.is_some_and(|r| r > 0.72) && f.bays_m.len() >= 2
+                            } else if long {
                                 f.bays_m.len() >= 4
                             } else {
                                 f.bays_m.len() == 1
@@ -63,10 +65,18 @@ fn courtyard_lookouts_at_seated_and_standing_heights() {
         aim(&mut app, &shots, 68.);
         let sample = capture(&mut app, vec![], modes);
         assert_eq!(sample.views.len(), shots.len());
+        let mut arches = 0;
         for (i, view) in sample.views.iter().enumerate() {
-            let (beyond, parapet) = open_bay_depths(&room, view);
-            eprintln!("outlook seed {seed}, {} bays, view {i}: {beyond} samples outside, {parapet} parapet", bays.len());
+            let (beyond, parapet, faces) = inspect_bay_depths(&room, view);
+            eprintln!("outlook seed {seed}, {} bays, view {i}: {beyond} samples outside, {parapet} parapet, {faces} on arches", bays.len());
+            arches += faces;
             assert!(beyond >= 48 && parapet >= 20);
+        }
+        if arched {
+            assert!(
+                arches >= 16,
+                "expected measurable depth and wall labels above arch at {seed}"
+            );
         }
         if let Some(dir) = std::env::var_os("ZEROVERSE_PATIO_VIEWS") {
             let dir = std::path::PathBuf::from(dir);

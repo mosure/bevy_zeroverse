@@ -26,6 +26,8 @@ mod station;
 pub use seated::SeatedPhrases;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::walking_fixture;
 
 const STANDING_VERSION: u32 = 463;
 const PICKUP_ARC_VERSION: u32 = 492;
@@ -284,16 +286,53 @@ fn cast(scene: &IndoorManifest, policy: &HumanMotionConfig) -> Vec<usize> {
     );
     selected
 }
-fn wants_walk(seed: u64, h: &IndoorHuman, policy: &HumanMotionConfig) -> bool {
+/// A diner is more likely to stay than someone already in circulation.
+/// Tablemates share a chance to be finishing up, but the decision to leave
+/// still belongs to each visitor. Treat attached seats as one support.
+fn courtyard_travel_share(scene: &IndoorManifest, h: &IndoorHuman, travel: f32) -> f32 {
+    if travel == 0.
+        || travel == 1.
+        || !h.pose.seated()
+        || h.neighbor
+        || !super::super::population::terrace(scene)
+    {
+        return travel;
+    }
+    let Some(seat) = h.chair.and_then(|id| scene.objects.get(id)) else {
+        return travel;
+    };
+    let table = h.meeting_table(scene);
+    let mut r = stream(table.unwrap_or(seat).seed, u64::from_le_bytes(*b"YardStay"));
+    // Scale the odds of staying. At the busy preset's 92% walking
+    // share, 12–24% of diners leave a meal in progress, compared with
+    // 74–92% at a table that's clearing. Benches turn over faster.
+    let stay = if r.random_bool(if table.is_some() { 0.16 } else { 0.24 }) {
+        r.random_range(1.0..4.0)
+    } else if table.is_some() {
+        r.random_range(36.0..84.0)
+    } else {
+        r.random_range(13.0..48.0)
+    };
+    travel / (travel + (1. - travel) * stay)
+}
+
+fn wants_walk(scene: &IndoorManifest, h: &IndoorHuman, policy: &HumanMotionConfig) -> bool {
+    let share = policy
+        .prompt_sampling
+        .travel_share(policy.locomotion_fraction);
+    // Reuse the original draw after staging. A walk accepted at the
+    // reduced seated probability remains accepted once the actor stands.
+    walk_draw(scene.seed, h, courtyard_travel_share(scene, h, share))
+}
+
+fn walk_draw(seed: u64, h: &IndoorHuman, travel: f32) -> bool {
     let mut r = stream(
         seed ^ h.seed.rotate_left(17),
         u64::from_le_bytes(*b"FastWalk"),
     );
-    let travel = policy
-        .prompt_sampling
-        .travel_share(policy.locomotion_fraction);
     r.random_bool(travel as f64) && h.exercise_support().is_none()
 }
+
 /// Reuse the existing obstacle-aware staging solver. Seat and worktop occupants
 /// can start in circulation space; the remaining occupants retain their fits.
 pub(crate) fn stage(scene: &mut IndoorManifest, policy: &HumanMotionConfig) -> bool {
@@ -301,7 +340,7 @@ pub(crate) fn stage(scene: &mut IndoorManifest, policy: &HumanMotionConfig) -> b
         .into_iter()
         .filter(|&id| {
             let h = scene.humans.iter().find(|h| h.id == id).unwrap();
-            wants_walk(scene.seed, h, policy)
+            wants_walk(scene, h, policy)
         })
         .collect();
     let walked = crate::human_motion::planning::stage_people(scene, policy, ids, 24);
@@ -379,7 +418,7 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
         let mut route = Vec::new();
         if pickup.is_none()
             && !at_counter
-            && wants_walk(scene.seed, h, policy)
+            && wants_walk(scene, h, policy)
             && h.position.y.abs() < 0.002
             && !h.pose.seated()
             && h.worktop_contact.is_none()

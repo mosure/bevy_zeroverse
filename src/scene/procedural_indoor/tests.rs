@@ -179,15 +179,29 @@ fn procedural_texture_uploads_have_complete_mips_and_correct_color_spaces() {
         let pixels: u32 = (0..descriptor.mip_level_count)
             .map(|level| (size >> level).pow(2))
             .sum();
+        let bytes_per_pixel = match descriptor.format {
+            TextureFormat::R8Unorm => {
+                // A uniform, linear visibility term for a recessed exterior
+                // room only needs the red channel. Never use it as albedo.
+                assert_eq!(
+                    descriptor.size,
+                    bevy::render::render_resource::Extent3d::default()
+                );
+                assert!(materials
+                    .iter()
+                    .any(|(_, m)| { m.occlusion_texture.as_ref().is_some_and(|v| v.id() == id) }));
+                assert!(materials
+                    .iter()
+                    .all(|(_, m)| { m.base_color_texture.as_ref().is_none_or(|v| v.id() != id) }));
+                1
+            }
+            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => 4,
+            TextureFormat::Rgba16Float => 8,
+            format => panic!("unexpected procedural texture format {format:?}"),
+        };
         assert_eq!(
             image.data.as_ref().unwrap().len(),
-            (pixels
-                * descriptor.size.depth_or_array_layers
-                * if descriptor.format == TextureFormat::Rgba16Float {
-                    8
-                } else {
-                    4
-                }) as usize
+            (pixels * descriptor.size.depth_or_array_layers * bytes_per_pixel) as usize
         );
     }
     assert_eq!(
@@ -1017,7 +1031,7 @@ fn check_everyday_poses(poses: &[super::humans::HumanPoseKind]) {
 
 #[test]
 fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
-    use super::humans::{build_human, HUMAN_BONE_NAMES};
+    use super::humans::{build_human, cloth_finish, HumanSurface, HUMAN_BONE_NAMES};
     use std::collections::BTreeSet;
     let mut poses = Vec::new();
     let mut outfits = BTreeSet::new();
@@ -1025,6 +1039,9 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
     let mut hair = BTreeSet::new();
     let mut counts = [0_usize; 3];
     let mut neighbor_count = 0;
+    let mut fabric = [[0usize; 4]; 2];
+    let mut paired = [0usize; 4];
+    let mut bands = 0usize;
     for seed in 0..128 {
         let empty =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 2, 0.0).unwrap();
@@ -1194,6 +1211,26 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                 skin.insert(human.skin_tone);
                 hair.insert(human.hairstyle);
                 neighbor_count += usize::from(human.neighbor);
+                if density == 1. {
+                    // Audit the worn materials after room placement, including
+                    // wardrobe changes for equipment users. A solid dye alone
+                    // cannot tell a knit from a plain woven garment.
+                    let mut mapped = 0;
+                    for (i, part) in [HumanSurface::Top, HumanSurface::Trousers]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let knit = human.uses_knit(part);
+                        let dyed = !human.solid_cloth(part);
+                        assert_eq!(cloth_finish(human, part).is_some(), !knit && dyed);
+                        let slot = 2 * usize::from(knit) + usize::from(dyed);
+                        fabric[i][slot] += 1;
+                        mapped |= usize::from(dyed) << i;
+                    }
+                    paired[mapped] += 1;
+                    let garment = &human.appearance.as_ref().unwrap().garment;
+                    bands += usize::from(garment.legwear.is_some_and(|w| w.waistband_m.is_some()));
+                }
                 let saddle = matches!(
                     human.exercise_support(),
                     Some(super::humans::exercise::ExerciseSupport::Cycle { .. })
@@ -1227,6 +1264,9 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
     assert_eq!(skin.len(), 8);
     assert_eq!(hair.len(), super::humans::hair::HairStyle::ALL.len());
     assert!(neighbor_count > 50, "neighbor chair occupancy disappeared");
+    eprintln!("Full occupancy, solid and mapped weave / solid and mapped knit by layer {fabric:?}, albedo maps on neither / top / trousers / both {paired:?}, waistbands {bands}");
+    assert!(fabric.into_iter().flatten().all(|n| n > 0));
+    assert!(paired.iter().all(|&n| n > 10) && bands > 10);
     eprintln!(
         "128-seed human counts at densities 0/.25/1: {counts:?}; neighbor instances={neighbor_count}"
     );

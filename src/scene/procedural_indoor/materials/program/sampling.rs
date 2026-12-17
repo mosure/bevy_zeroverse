@@ -315,10 +315,13 @@ pub(crate) fn room_floor_finish(
         materials::flooring::sampling::sports_resilient(&mut recipes[Surface::Floor as usize]);
     } else if style == 2 && layout.is_exercise() {
         materials::flooring::sampling::exercise_floor(&mut recipes[Surface::Floor as usize]);
-    } else if style == 2
-        && layout == crate::scene::procedural_indoor::layout::IndoorLayout::Courtyard
-    {
-        materials::flooring::sampling::courtyard_paving(&mut recipes[Surface::Floor as usize]);
+    } else if layout == crate::scene::procedural_indoor::layout::IndoorLayout::Courtyard {
+        let floor = &mut recipes[Surface::Floor as usize];
+        match style {
+            0 => materials::flooring::sampling::courtyard_deck(floor),
+            2 => materials::flooring::sampling::courtyard_paving(floor),
+            _ => {}
+        }
     }
 }
 

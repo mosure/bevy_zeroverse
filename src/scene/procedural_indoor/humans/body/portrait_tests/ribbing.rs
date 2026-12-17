@@ -17,7 +17,16 @@ fn widths(b: &HumanAssembly, neck: bool) -> Vec<f32> {
     let trim = &b.parts[&HumanSurface::Shirt];
     let mut inner = Vec::new();
     let mut outer = Vec::new();
-    for t in trim.indices.as_chunks::<3>().0 {
+    for (triangle, t) in trim.indices.as_chunks::<3>().0.iter().enumerate() {
+        // Turn-down tips overlap the shirt and turn back to its colour on
+        // their lower edge. They are intentionally long and meet their own
+        // bevel, not the strip sewn into the neckline.
+        if b.collar_wings
+            .iter()
+            .any(|(part, span)| *part == HumanSurface::Shirt && span.contains(&(triangle * 3)))
+        {
+            continue;
+        }
         let [a, b, c] = t.map(|i| trim.positions[i as usize]);
         for (p, q) in [(a, b), (b, c), (c, a)] {
             if skin.contains(&p.map(f32::to_bits)) && skin.contains(&q.map(f32::to_bits)) {
@@ -240,4 +249,170 @@ fn a_loose_top_turns_back_smoothly_at_the_neck() {
     });
     eprintln!("FACING_P95 {p95:?}");
     assert!(p95[1] < 44. && p95[1] < 0.70 * p95[0]);
+}
+
+#[test]
+fn turned_sleeves_share_skin_bindings_through_gestures_and_strides() {
+    use crate::scene::procedural_indoor::humans::activity::{fast, Clip, SupportedActivity};
+    use HumanSurface::{Skin, Top};
+
+    for pose in [HumanPoseKind::SeatedTalking, HumanPoseKind::StandingWalking] {
+        let mut tested = 0;
+        let mut travel = 0.0_f32;
+        for seed in 0..128 {
+            let h = sample_person(
+                seed,
+                0,
+                Vec3::ZERO,
+                0.,
+                pose,
+                pose.seated().then_some(1),
+                false,
+            );
+            let mut plain = h.clone();
+            let s = plain
+                .appearance
+                .as_mut()
+                .unwrap()
+                .garment
+                .sleeves
+                .as_mut()
+                .unwrap();
+            if s.turnup_m == 0. {
+                continue;
+            }
+            let width = s.turnup_m;
+            s.turnup_m = 0.;
+            let plain = build_impl(&plain, reference(), false, Some(ActivityRig::Body)).0;
+            let dressed = build_impl(&h, reference(), false, Some(ActivityRig::Body)).0;
+            assert_eq!(plain.local_joints, dressed.local_joints);
+            assert_eq!(plain.parts[&Skin].positions, dressed.parts[&Skin].positions);
+            let g = &dressed.parts[&Top];
+            let extra = (g.indices.len() - plain.parts[&Top].indices.len()) / 3;
+            assert!((40..1300).contains(&extra), "seed {seed} {extra}");
+            assert!(g
+                .normals
+                .iter()
+                .all(|&v| Vec3::from_array(v).is_normalized()));
+            let clip = if pose.seated() {
+                Clip::new(&SupportedActivity::sample(&h, 1.).unwrap(), &h, &dressed)
+            } else {
+                fast::walking_fixture(&h, &dressed)
+            };
+            let (shared, distance) = legwear::shared_ring(&dressed, Top, Skin, &clip);
+            assert_eq!(shared, legwear::shared_ring(&plain, Top, Skin, &clip).0);
+            assert!(shared > 32, "lost sleeve seams on {seed}");
+            travel = travel.max(distance);
+            println!("Cuffs {seed} {:?} {pose:?}, {width:.3} m, {extra} added cloth faces, {shared} shared positions, {distance:.3} m",h.outfit);
+            tested += 1;
+            if tested == 6 {
+                break;
+            }
+        }
+        assert_eq!(tested, 6);
+        assert!(travel > 0.020, "{pose:?} {travel}");
+    }
+}
+
+/// Measure the span of the finished sleeve seam along the posed upper
+/// arm, with no access to the tailor's signed distance field.
+#[test]
+fn short_sleeve_ends_square_to_the_worn_upper_arm() {
+    let mut spans = [Vec::new(), Vec::new()];
+    let mut edges = 0;
+    for seed in 0..16 {
+        let mut h = actor(seed);
+        h.outfit = HumanOutfit::Tee;
+        let a = h.appearance.as_mut().unwrap();
+        a.garment.fit_top(h.seed, h.outfit);
+        a.garment.binding_width_m = None;
+        a.garment.upper_panels = None;
+        a.sleeve_coverage = 0.16;
+        let mut old = h.clone();
+        old.appearance.as_mut().unwrap().garment.sleeves = None;
+        for (arm, person) in [&old, &h].into_iter().enumerate() {
+            let mesh = build_gesturing(person);
+            let skin: HashSet<_> = mesh.parts[&HumanSurface::Skin]
+                .positions
+                .iter()
+                .map(|p| p.map(f32::to_bits))
+                .collect();
+            let shirt = &mesh.parts[&HumanSurface::Top].positions;
+            for shoulder in [5, 9] {
+                let root = mesh.local_joints[shoulder];
+                let limb = mesh.local_joints[shoulder + 1] - root;
+                let center = root + limb * 0.54;
+                let axis = limb.normalize();
+                let points: Vec<_> = shirt
+                    .iter()
+                    .filter_map(|&p| {
+                        let v = Vec3::from(p);
+                        (v.distance(center) < 0.125 && skin.contains(&p.map(f32::to_bits)))
+                            .then(|| (v - root).dot(axis))
+                    })
+                    .collect();
+                assert!(
+                    points.len() >= 12,
+                    "seed {seed}, arm {arm}/{shoulder}, samples {}",
+                    points.len()
+                );
+                let min = points.iter().copied().fold(f32::INFINITY, f32::min);
+                let max = points.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                spans[arm].push(1000. * (max - min));
+                edges += points.len();
+            }
+        }
+    }
+    let stats = spans.map(|mut s| {
+        s.sort_by(f32::total_cmp);
+        [s[0], s[s.len() / 2], s[s.len() - 1]]
+    });
+    println!("Short sleeves, {edges} edge samples, span along worn upper arm before and after (mm), min median max {stats:?}");
+    // Keep the slight rake of a worn edge. The old forearm-based
+    // cut sliced some hems diagonally for more than 10 cm.
+    assert!((0.7..7.).contains(&stats[1][1]) && stats[1][2] < 17.);
+    assert!(stats[1][1] < stats[0][1] * 0.15);
+}
+
+#[test]
+fn shirt_facings_and_collar_stands_do_not_flare_over_the_shoulders() {
+    use crate::scene::procedural_indoor::humans::garments::ShirtCollar;
+    for (i, outfit) in [HumanOutfit::Polo, HumanOutfit::Shirt]
+        .into_iter()
+        .enumerate()
+    {
+        let mut spans: [Vec<f32>; 2] = Default::default();
+        for seed in 0..12 {
+            let mut h = actor(seed);
+            h.outfit = outfit;
+            let a = h.appearance.as_mut().unwrap();
+            a.garment.fit_top(seed, outfit);
+            a.garment.upper_panels = None;
+            a.garment.binding_width_m = Some(0.016);
+            a.garment.sleeves.as_mut().unwrap().turnup_m = 0.;
+            if i == 1 {
+                a.garment.collar = Some(ShirtCollar::Band { height_m: 0.026 });
+            } else if matches!(a.garment.collar, Some(ShirtCollar::Band { .. })) {
+                continue;
+            }
+            let mut old = h.clone();
+            old.appearance.as_mut().unwrap().garment.sleeves = None;
+            for (s, person) in [&old, &h].into_iter().enumerate() {
+                let b = build_gesturing(person);
+                spans[s].extend(widths(&b, true).into_iter().map(|w| w * 1.75 / h.stature));
+            }
+        }
+        let ranges = spans.map(|mut x| {
+            assert!(x.len() > 120);
+            x.sort_by(f32::total_cmp);
+            [
+                x[x.len() / 2],
+                x[95 * x.len() / 100],
+                x[99 * x.len() / 100],
+                x[x.len() - 1],
+            ]
+        });
+        println!("Fitted {outfit:?} neck trim p50 p95 p99 max in rest metres {ranges:?}");
+        assert!(ranges[1][2] < ranges[0][2] * 0.85 && ranges[1][2] < [0.028, 0.038][i]);
+    }
 }

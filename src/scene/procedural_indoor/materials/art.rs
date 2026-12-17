@@ -4,10 +4,13 @@
 //! abstract print has meaningful large-scale structure, while canvas/ink
 //! relief and roughness remain small, non-emissive PBR effects.
 mod composition;
+mod editions;
 mod fields;
 mod finish;
 mod frame;
+pub(crate) mod mural;
 mod poster;
+pub(crate) mod sheets;
 pub(crate) mod studies;
 use super::{
     raster::{Canvas, N},
@@ -37,10 +40,21 @@ pub struct ArtProgram {
     pub brush: f32,
     pub canvas: bool,
 }
+impl ArtProgram {
+    /// Painted marks on an individual print. Plaster uses a separate
+    /// limewash treatment even when its underlying subject is the same.
+    pub(crate) fn broken_color(&self) -> bool {
+        self.finish.paint_body_m > 0. && matches!(self.subject, 14..=17 | 20 | 21 | 23)
+    }
+}
+
 pub fn parameters(seed: u64) -> ArtProgram {
+    parameters_at(seed, bevy_zeroverse_capture::GENERATOR_VERSION)
+}
+pub(crate) fn parameters_at(seed: u64, version: u32) -> ArtProgram {
     let mut rng = stream(seed, 3090);
     let finish = ArtFinish::sample(seed);
-    ArtProgram {
+    let mut work = ArtProgram {
         composition: ArtComposition::sample(seed),
         canvas: finish.canvas > 0.,
         finish,
@@ -57,7 +71,11 @@ pub fn parameters(seed: u64) -> ArtProgram {
         // Pigment variation stays below the depicted marks; visible canvas
         // texture belongs in the separately filtered physical finish.
         brush: rng.random_range(0.003..0.028),
+    };
+    if version >= editions::VERSION {
+        editions::plan(&mut work, seed);
     }
+    work
 }
 fn color(p: &ArtProgram, rgb: [u8; 3], distance: f32) -> [u8; 3] {
     let gray = rgb.iter().map(|&v| v as f32).sum::<f32>() / 3.;
@@ -159,14 +177,18 @@ pub(super) fn landscape(seed: u64, p: &ArtProgram, coast: bool) -> Canvas {
     c
 }
 pub fn pixels(seed: u64) -> Vec<u8> {
-    let p = parameters(seed);
+    paint(seed, &parameters(seed), 1.)
+}
+fn paint(seed: u64, p: &ArtProgram, aspect: f32) -> Vec<u8> {
     let mut rng = stream(seed, 3092);
-    let mut c = if p.composed || p.subject >= 7 {
-        composition::paint(&p)
+    let mut c = if let Some(print) = editions::paint(p, aspect) {
+        print
+    } else if p.composed || p.subject >= 7 {
+        composition::paint(p)
     } else if p.subject < 2 {
-        landscape(seed, &p, p.subject == 1)
+        landscape(seed, p, p.subject == 1)
     } else {
-        Canvas::new(color(&p, [233, 225, 208], 0.))
+        Canvas::new(color(p, [233, 225, 208], 0.))
     };
     if !p.composed {
         match p.subject {
@@ -180,7 +202,7 @@ pub fn pixels(seed: u64) -> Vec<u8> {
                     for i in 1..18 {
                         let t = i as f32 / 17.;
                         let point = [base + bend * t * t, 242. + (top - 242.) * t];
-                        c.ink_stroke(previous, point, 2, color(&p, [58, 85, 54], 0.));
+                        c.ink_stroke(previous, point, 2, color(p, [58, 85, 54], 0.));
                         if i % 2 == 0 {
                             let side = if i % 4 == 0 { -1. } else { 1. };
                             let tip = [
@@ -194,9 +216,9 @@ pub fn pixels(seed: u64) -> Vec<u8> {
                                     tip,
                                     [point[0] + side * 13., point[1] - 1.],
                                 ],
-                                color(&p, [67, 105, 63], 0.),
+                                color(p, [67, 105, 63], 0.),
                             );
-                            c.ink_stroke(point, tip, 1, color(&p, [128, 148, 99], 0.));
+                            c.ink_stroke(point, tip, 1, color(p, [128, 148, 99], 0.));
                         }
                         previous = point;
                     }
@@ -204,13 +226,13 @@ pub fn pixels(seed: u64) -> Vec<u8> {
             }
             3 => {
                 // Architectural elevation: common horizon, varied building rhythms.
-                c.rect(0, 0, 256, 155, color(&p, [170, 192, 199], 0.));
+                c.rect(0, 0, 256, 155, color(p, [170, 192, 199], 0.));
                 let mut x = -9;
                 while x < N {
                     let w = rng.random_range(17..49);
                     let h = rng.random_range(43..163);
                     let facade = color(
-                        &p,
+                        p,
                         [
                             rng.random_range(119..202),
                             rng.random_range(120..198),
@@ -221,12 +243,12 @@ pub fn pixels(seed: u64) -> Vec<u8> {
                     c.rect(x, 228 - h, w, h, facade);
                     for y in ((233 - h)..220).step_by(rng.random_range(10..17)) {
                         for wx in ((x + 4)..(x + w - 3)).step_by(9) {
-                            c.rect(wx, y, 4, 6, color(&p, [63, 79, 87], 0.));
+                            c.rect(wx, y, 4, 6, color(p, [63, 79, 87], 0.));
                         }
                     }
                     x += w + rng.random_range(1..7);
                 }
-                c.rect(0, 229, 256, 27, color(&p, [134, 130, 119], 0.));
+                c.rect(0, 229, 256, 27, color(p, [134, 130, 119], 0.));
             }
             4 | 5 => {
                 // Intentional abstract compositions with bounded earth-tone palette.
@@ -238,7 +260,7 @@ pub fn pixels(seed: u64) -> Vec<u8> {
                     let w = rng.random_range(18.0..107.0);
                     let h = rng.random_range(18.0..106.0);
                     if p.subject == 4 {
-                        c.ellipse([x, y], [w * 0.5, h * 0.5], color(&p, rgb, 0.));
+                        c.ellipse([x, y], [w * 0.5, h * 0.5], color(p, rgb, 0.));
                     } else {
                         c.polygon(
                             &[
@@ -247,7 +269,7 @@ pub fn pixels(seed: u64) -> Vec<u8> {
                                 [x + w * 0.8, y + h],
                                 [x - w * 0.2, y + h * 0.65],
                             ],
-                            color(&p, rgb, 0.),
+                            color(p, rgb, 0.),
                         );
                     }
                 }
@@ -269,7 +291,7 @@ pub fn pixels(seed: u64) -> Vec<u8> {
                             point(t),
                             point(t + std::f32::consts::TAU / 80.),
                             1,
-                            color(&p, [65, 78, 80], 0.),
+                            color(p, [65, 78, 80], 0.),
                         );
                     }
                 }
@@ -294,15 +316,26 @@ pub fn pixels(seed: u64) -> Vec<u8> {
 }
 /// Bounded image content without generating unused PBR maps or grain passes.
 pub(super) fn illustration(seed: u64) -> Vec<u8> {
-    composition::paint(&parameters(seed)).0
+    // Thumbnails on unrelated displays and documents keep the original
+    // economical illustration grammar, independent of framed print choices.
+    composition::paint(&parameters_at(seed, 0)).0
 }
 
 /// Production color/normal/ORM images, including coupled GGX mip filtering.
 pub fn maps(seed: u64) -> [Image; 3] {
-    parameters(seed).finish.maps(seed, pixels(seed))
+    maps_at(seed, bevy_zeroverse_capture::GENERATOR_VERSION, 1.)
 }
-pub(super) fn apply(seed: u64, mat: &mut StandardMaterial, images: &mut impl AssetStore<Image>) {
-    apply_prepared(seed, maps(seed), mat, images);
+pub(super) fn maps_at(seed: u64, version: u32, aspect: f32) -> [Image; 3] {
+    let p = parameters_at(seed, version);
+    p.finish.maps(seed, paint(seed, &p, aspect))
+}
+pub(super) fn apply(
+    seed: u64,
+    version: u32,
+    mat: &mut StandardMaterial,
+    images: &mut impl AssetStore<Image>,
+) {
+    apply_prepared(seed, maps_at(seed, version, 1.), mat, images);
 }
 pub(super) fn apply_prepared(
     seed: u64,
@@ -310,7 +343,7 @@ pub(super) fn apply_prepared(
     mat: &mut StandardMaterial,
     images: &mut impl AssetStore<Image>,
 ) {
-    bind(&parameters(seed).finish, maps, mat, images);
+    bind(&ArtFinish::sample(seed), maps, mat, images);
 }
 fn bind(
     finish: &ArtFinish,
@@ -466,16 +499,49 @@ mod tests {
     #[test]
     fn compositions_replay_and_cover_subjects_without_pixel_noise() {
         let mut subjects = std::collections::BTreeSet::new();
-        let mut images = std::collections::BTreeSet::new();
-        for seed in 0..128 {
+        let mut archived = std::collections::BTreeSet::new();
+        for seed in 0..512 {
             subjects.insert(parameters(seed).subject);
+            archived.insert(parameters_at(seed, editions::VERSION - 1).subject);
+        }
+        // A stack of identical horizons in different hues passes an RGBA
+        // uniqueness check. Compare a low-resolution luminance proof after
+        // removing the average and normalizing contrast per impression.
+        let mut proofs = Vec::<[f32; 256]>::new();
+        let mut close_pairs = 0;
+        for seed in 0..256 {
             let image = pixels(seed);
             assert_eq!(image.len(), 256 * 256 * 4);
-            assert!(image.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
-            images.insert(image);
+            let mut proof = [0.; 256];
+            for (i, &[r, g, b, a]) in image.as_chunks::<4>().0.iter().enumerate() {
+                assert_eq!(a, 255);
+                proof[i / 4096 * 16 + i % 256 / 16] +=
+                    0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+            }
+            let mean = proof.iter().sum::<f32>() / 256.;
+            let norm = proof
+                .iter()
+                .map(|&v| (v - mean).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            assert!(norm > 1., "blank print {seed}");
+            for v in &mut proof {
+                *v = (*v - mean) / norm;
+            }
+            for other in &proofs {
+                let similarity = proof.iter().zip(other).map(|(a, b)| a * b).sum::<f32>();
+                assert!(similarity < 0.9999, "repeated composition {seed}");
+                close_pairs += usize::from(similarity > 0.8);
+            }
+            proofs.push(proof);
         }
-        assert_eq!(subjects.len(), 14);
-        assert_eq!(images.len(), 128);
+        assert!(
+            close_pairs < 12,
+            "{close_pairs} very similar pairs in 32,640"
+        );
+        assert_eq!(archived.len(), 14);
+        assert!(archived.is_subset(&subjects));
+        assert_eq!(subjects.len(), 26);
         assert_eq!(pixels(299), pixels(299));
     }
     #[test]
@@ -484,7 +550,12 @@ mod tests {
         let mut textures = std::collections::BTreeSet::new();
         for seed in 0..8 {
             let mut material = StandardMaterial::default();
-            apply(seed, &mut material, &mut images);
+            apply(
+                seed,
+                bevy_zeroverse_capture::GENERATOR_VERSION,
+                &mut material,
+                &mut images,
+            );
             assert_eq!(material.metallic, 0.);
             assert_eq!(material.emissive, LinearRgba::BLACK);
             assert!(material.emissive_texture.is_none());

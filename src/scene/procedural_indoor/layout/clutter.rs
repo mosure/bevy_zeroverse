@@ -91,7 +91,8 @@ impl IndoorManifest {
             .iter()
             .filter(|o| {
                 // Each student place receives its own study materials and personal effects.
-                !super::super::objects::tables::is_classroom_table(o)
+                !self.is_lecture_desk(o)
+                    && !super::super::objects::tables::is_classroom_table(o)
                     && matches!(
                         o.kind,
                         ObjectKind::Desk

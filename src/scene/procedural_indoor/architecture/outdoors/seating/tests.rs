@@ -262,7 +262,14 @@ fn courtyard_pocket_trees_root_in_real_soil_and_respect_bench_approaches() {
             }
         }
         let mut measurements = Vec::new();
-        ground::measure(&room, &lots.windows, &d, &lots.sites, &mut measurements);
+        ground::measure(
+            &room,
+            &lots.windows,
+            &d,
+            &lots.sites,
+            &mut Vec::new(),
+            &mut measurements,
+        );
         assert_eq!(
             measurements
                 .iter()

@@ -1,7 +1,9 @@
 use super::super::{
     default_mullion_pitch, stream, IndoorLayout, IndoorManifest, IndoorProgram, Partition,
-    PartitionAccess,
+    PartitionAccess, Zone,
 };
+use crate::scene::procedural_indoor::envelope::polygon;
+use bevy::prelude::{Vec2, Vec3Swizzles};
 use rand::Rng;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -10,6 +12,67 @@ mod optical;
 impl Partition {
     pub fn has_portal(&self) -> bool {
         self.access != PartitionAccess::Solid
+    }
+
+    pub(in super::super) fn portal_probe_offset(&self) -> Vec2 {
+        let normal = if self.axis == 0 { Vec2::X } else { Vec2::Y };
+        normal * (self.thickness * 0.5 + 0.12)
+    }
+
+    /// Clipping just the partition centreline misses an exterior recess
+    /// that runs beside the wall. Move a pinched interior opening within
+    /// the original pair of bays, before its arch, hardware or glass exist.
+    pub(in crate::scene::procedural_indoor) fn fit_to_outline(
+        &mut self,
+        outline: &[Vec2],
+        zones: &[Zone],
+    ) {
+        let offset = self.portal_probe_offset();
+        let center = self.position(self.door_center, 0.).xz();
+        let fits = |p: Vec2, width| {
+            let half = self.size(width, 0., 0.).xz() * 0.5 + offset;
+            polygon::box_inside(outline, p - half, p + half, 0.)
+        };
+        if fits(center, self.door_width) {
+            return;
+        }
+        let bay = |p: Vec2| {
+            zones
+                .iter()
+                .find(|z| p.cmpge(z.min).all() && p.cmple(z.max).all())
+        };
+        let (Some(a), Some(b)) = (bay(center - offset), bay(center + offset)) else {
+            return; // A frontage with only one interior side.
+        };
+        let axis = self.axis;
+        if a.max[axis] != self.coordinate || b.min[axis] != self.coordinate {
+            return;
+        }
+        let along = 1 - axis;
+        // Reserve the same space at a T junction as the recursive split.
+        let lo = (self.start + 0.26).max(a.min[along].max(b.min[along]) + 0.65);
+        let hi = (self.end - 0.26).min(a.max[along].min(b.max[along]) - 0.65);
+        let min = if self.access == PartitionAccess::OpenPassage {
+            1.8
+        } else {
+            0.9
+        };
+        for width in [self.door_width, min] {
+            if hi - lo < width {
+                continue;
+            }
+            let candidates =
+                (0..=20).map(|i| lo + width * 0.5 + (hi - lo - width) * i as f32 / 20.);
+            let delta = |x: f32| (x - self.door_center).abs();
+            if let Some(at) = candidates
+                .filter(|&x| fits(self.position(x, 0.).xz(), width))
+                .min_by(|&x, &y| delta(x).total_cmp(&delta(y)))
+            {
+                self.door_center = at;
+                self.door_width = width;
+                return;
+            }
+        }
     }
 
     /// Fit a shared opening between the finished wall ends before choosing any leaf.

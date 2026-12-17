@@ -84,6 +84,31 @@ impl PaletteProgram {
         let mut ink = stream(seed, 0x57414c4c544f4e45);
         let hue =
             self.hue + self.harmony_angle * ink.random::<f32>() + ink.random_range(-34.0..34.0);
+        // Sometimes a single painted wall carries most of a room's colour.
+        // Sample a complementary or mineral pigment independently of activity.
+        // Retain low-contrast limewash and tonal interiors in the same rooms.
+        let mut pigment = stream(seed, u64::from_le_bytes(*b"ColorBay"));
+        if pigment.random_bool(if self.pigment_strength < 0.09 {
+            0.52
+        } else {
+            0.30
+        }) {
+            let h = if pigment.random_bool(0.39) {
+                hue
+            } else {
+                // Iron oxide, ochre, sage, turquoise, ink blue and damson.
+                [10., 37., 106., 174., 208., 329.][pigment.random_range(0..6)]
+                    + pigment.random_range(-17.0..17.)
+            };
+            let lightness = if self.wall_lightness < 0.48 {
+                pigment.random_range(0.48..0.74)
+            } else if pigment.random_bool(0.39) {
+                pigment.random_range(0.24..0.41)
+            } else {
+                pigment.random_range(0.37..0.65)
+            };
+            return Self::rgb(h, pigment.random_range(0.32..0.68), lightness);
+        }
         let (saturation, lightness) = if ink.random_bool(0.65) {
             (ink.random_range(0.025..0.26), ink.random_range(0.46..0.87))
         } else {

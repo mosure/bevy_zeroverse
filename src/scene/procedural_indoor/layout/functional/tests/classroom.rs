@@ -1,9 +1,13 @@
 use super::*;
-use crate::scene::procedural_indoor::{objects::tables, validation::validate_layout};
+use crate::scene::procedural_indoor::{
+    objects::{literature, tables},
+    validation::validate_layout,
+};
 
 #[test]
 fn classroom_groups_share_worktops_and_keep_writing_places_out_of_the_aisle() {
     let (mut paired, mut single, mut hybrid, mut rows, mut props) = (0, 0, 0, 0, 0);
+    let mut open_books = 0;
     for seed in 0..96 {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Classroom, 0.65, 0, 0.25)
@@ -83,6 +87,38 @@ fn classroom_groups_share_worktops_and_keep_writing_places_out_of_the_aisle() {
                     piece.kind
                 );
                 assert!(p.members.contains(&piece.id));
+                if matches!(
+                    piece.kind,
+                    ObjectKind::Notebook | ObjectKind::Notepad | ObjectKind::Laptop
+                ) {
+                    let seat = &scene.objects[piece.interaction_target.unwrap()];
+                    assert_eq!(seat.kind, ObjectKind::Chair);
+                    assert_eq!(seat.interaction_target, Some(table.id));
+                    assert!(
+                        scene.chair_item_in_reach(piece, seat),
+                        "seed {seed}, {:?} on table {}",
+                        piece.kind,
+                        table.id
+                    );
+                    if piece.kind == ObjectKind::Notebook {
+                        let book = literature::parameters(piece);
+                        if book.opened {
+                            let spread = literature::spread::Spread::new(piece, &book);
+                            let down = spread.leaf(&book, false, 0.5, 1.).0
+                                - spread.leaf(&book, false, 0.5, 0.).0;
+                            // Measure the page's printed direction, including its slope and opening.
+                            let toward =
+                                Quat::from_rotation_y(piece.yaw - seat.yaw) * down.normalize();
+                            assert!(
+                                toward.z > 0.72,
+                                "seed {seed} page {:?} faces away from seat {}",
+                                piece.id,
+                                seat.id
+                            );
+                            open_books += 1;
+                        }
+                    }
+                }
                 assert!(
                     piece.finish_seed.is_none(),
                     "student belongings inherited furniture stock"
@@ -92,8 +128,8 @@ fn classroom_groups_share_worktops_and_keep_writing_places_out_of_the_aisle() {
         }
     }
     assert!(
-        paired > 4 && single > 4 && hybrid > 4 && rows > 4 && props > 4,
-        "paired={paired} single={single} hybrid={hybrid} rows={rows} props={props}"
+        paired > 4 && single > 4 && hybrid > 4 && rows > 4 && props > 4 && open_books > 4,
+        "paired={paired} single={single} hybrid={hybrid} rows={rows} props={props} open_books={open_books}"
     );
 }
 

@@ -1,3 +1,4 @@
+use super::super::seams::assert_closed_top;
 use super::*;
 use crate::scene::procedural_indoor::{layout::stream, program::court::room_size};
 use rand::Rng;
@@ -106,28 +107,6 @@ fn practice_paint_partitions_timber_and_preserves_the_volleyball_lines() {
             }
             assert!(checked.into_iter().all(|n| n > 0));
         }
-    }
-}
-
-/// Every interior edge has the exact same two world-space endpoints on both
-/// sides. Equal total area alone cannot catch raster cracks at T-junctions.
-fn assert_closed_top(a: &Assembly, size: Vec3) {
-    use std::collections::BTreeMap;
-    let mut edges = BTreeMap::<_, u32>::new();
-    let key = |v: Vec2| v.to_array().map(|x| if x == 0. { 0 } else { x.to_bits() });
-    for tri in a.parts.values().flat_map(triangles) {
-        for i in 0..3 {
-            let mut edge = [key(tri[i]), key(tri[(i + 1) % 3])];
-            edge.sort_unstable();
-            *edges.entry(edge).or_default() += 1;
-        }
-    }
-    for (edge, count) in edges {
-        let [a, b] = edge.map(|v| Vec2::from_array(v.map(f32::from_bits)));
-        let exterior = (0..2).any(|axis| {
-            a[axis] == b[axis] && (a[axis].abs() - size.xz()[axis] * 0.5).abs() < 0.00001
-        });
-        assert_eq!(count, if exterior { 1 } else { 2 }, "floor edge {a} to {b}");
     }
 }
 

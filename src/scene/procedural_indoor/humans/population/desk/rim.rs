@@ -57,7 +57,12 @@ impl Reach {
         pose.stride = pose.stride.min(rng.random_range(0.0..0.025));
         pose.lean.y = rng.random_range(-0.018..0.097);
         pose.torso_twist *= rng.random_range(0.32..0.84);
-        pose.free_hands = None;
+        // The wrist supported by the desk is solved again in place().
+        // Its opposite hand still needs the seated thigh fit, including
+        // on trials where the edge precludes both planted hands.
+        if pose.resting_spread.is_none() {
+            pose.free_hands = None;
+        }
         h.worktop_contact = None;
         h.joints = pose.solve(h.stature, h.build, h.shoulder_width, true);
         let lead = rng.random_range(0..2);

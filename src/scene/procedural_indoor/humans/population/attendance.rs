@@ -254,7 +254,7 @@ pub(super) fn pull_back_chair(
     None
 }
 
-fn attendee_pose(rng: &mut ChaCha8Rng) -> HumanPoseKind {
+pub(super) fn attendee_pose(rng: &mut ChaCha8Rng) -> HumanPoseKind {
     match rng.random_range(0..10) {
         0..=3 => HumanPoseKind::StandingConversation,
         4..=6 => HumanPoseKind::StandingRelaxed,

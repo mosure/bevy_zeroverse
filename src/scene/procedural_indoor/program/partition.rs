@@ -85,8 +85,50 @@ impl Partition {
         [(start + 0.006, left), (right, end - 0.006)]
     }
 
+    /// The local X axis runs along the finished wall. Local +Z faces
+    /// the occupied space, on either side of the partition.
+    pub(crate) fn face_at(&self, along: f32, sign: f32) -> Transform {
+        let normal = if self.axis == 0 { Vec3::X } else { Vec3::Z };
+        let yaw = if self.axis == 0 {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            0.
+        } + if sign < 0. { std::f32::consts::PI } else { 0. };
+        Transform::from_translation(self.position(along, 0.) + normal * sign * self.thickness * 0.5)
+            .with_rotation(Quat::from_rotation_y(yaw))
+    }
+
     pub fn build(&self, height: f32, a: &mut Assembly) {
-        self.build_with_finishes(height, a, None, super::super::layout::GENERATOR_VERSION);
+        self.build_with_finishes(
+            height,
+            a,
+            None,
+            super::super::layout::GENERATOR_VERSION,
+            None,
+        );
+    }
+
+    pub(crate) fn spandrel_finish(
+        version: u32,
+        seed: u64,
+        walls: &[Self],
+        height: f32,
+    ) -> Option<String> {
+        use super::super::{layout::stream, materials::polymer};
+        use rand::Rng;
+        if version < polymer::VERSION
+            || !walls
+                .iter()
+                .any(|p| p.sill >= 0.43 && p.glazing_height(height) > 0.01)
+        {
+            return None;
+        }
+        let mut r = stream(seed, u64::from_le_bytes(*b"Spandrel"));
+        if !r.random_bool(0.53) {
+            return None;
+        }
+        let slot = polymer::product_slot(Surface::Accent, r.random())?;
+        Some(format!("wall#finish{slot}"))
     }
 
     pub(crate) fn build_with_finishes(
@@ -95,6 +137,7 @@ impl Partition {
         a: &mut Assembly,
         finishes: Option<&FinishParameters>,
         generator_version: u32,
+        spandrel: Option<&str>,
     ) {
         let glazing = finishes.and_then(|f| f.interior_glazing.as_ref());
         let fw = glazing.map_or(0.035, |p| p.frame_width_m);
@@ -142,9 +185,14 @@ impl Partition {
             };
             for (bottom, upper) in plaster {
                 if upper - bottom > 0.002 {
+                    let (surface, label) = spandrel
+                        .filter(|_| has_pane && self.sill >= 0.43 && bottom == 0.)
+                        .map_or((Surface::Paint, "wall"), |finish| {
+                            (Surface::Plastic, finish)
+                        });
                     a.box_part(
-                        Surface::Paint,
-                        "wall",
+                        surface,
+                        label,
                         self.position(center, (bottom + upper) * 0.5),
                         self.size(length, upper - bottom, self.thickness),
                         0.003,
@@ -213,17 +261,8 @@ impl Partition {
                     // Keep the existing conservative obstacle envelope. A thin
                     // applied skirting is plausible on a demountable partition.
                     base.depth_m = base.depth_m.min(0.022);
-                    let normal = if self.axis == 0 { Vec3::X } else { Vec3::Z };
                     for sign in [-1., 1.] {
-                        let yaw = if self.axis == 0 {
-                            std::f32::consts::FRAC_PI_2
-                        } else {
-                            0.
-                        } + if sign < 0. { std::f32::consts::PI } else { 0. };
-                        let tf = Transform::from_translation(
-                            self.position(center, 0.) + normal * sign * self.thickness * 0.5,
-                        )
-                        .with_rotation(Quat::from_rotation_y(yaw));
+                        let tf = self.face_at(center, sign);
                         // A low glazed sill leaves trim only on its solid backing.
                         let mut base = base.clone();
                         if glazed > 0.01 {

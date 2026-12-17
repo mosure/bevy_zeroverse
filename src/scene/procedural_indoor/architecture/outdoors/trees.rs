@@ -35,13 +35,27 @@ pub(super) fn sites(scene: &IndoorManifest, parcels: &[Parcel]) -> Vec<usize> {
     // A pocket patio can use one unassigned planting slot. Its sampled dining
     // use still takes precedence when furnishing the site.
     if scene.generator_version >= LANDSCAPED_COURT_VERSION && selected.len() < MAX_TREES {
+        let shared = scene.generator_version
+            >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION;
+        let span = if shared { 3.05 } else { 3.4 };
         let pocket = parcels
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.kind == 2 && p.size.min_element() >= 3.4)
+            .filter(|(_, p)| p.kind == 2 && p.size.min_element() >= span)
             .filter_map(|(i, p)| {
+                // Do not spend a tree slot on a lot where the dining plan
+                // takes the same space. Frame it exactly as in construction.
+                if shared
+                    && patio::Dining::fit(
+                        &seating::patio_frame(p, scene.generator_version),
+                        scene.generator_version,
+                    )
+                    .is_some()
+                {
+                    return None;
+                }
                 let mut r = stream(p.seed, u64::from_le_bytes(*b"PocketTr"));
-                r.random_bool(0.58)
+                r.random_bool(if shared { 0.78 } else { 0.58 })
                     .then(|| (i, p.size.min_element() * r.random_range(0.62..1.38)))
             })
             .max_by(|a, b| a.1.total_cmp(&b.1));
@@ -59,7 +73,8 @@ impl Tree {
         plants: &mut [IndoorObject],
     ) -> Option<Self> {
         let mut r = stream(p.seed, u64::from_le_bytes(*b"TreeForm"));
-        let habit = Habit::sample(planting::collection(scene.seed), &mut r);
+        let collection = planting::collection(scene.seed);
+        let habit = Habit::sample(collection, &mut r);
         let aspect = habit.radius_ratio(&mut r);
         let clear_stem = habit.first_branch_fraction(&mut r);
         let target = r.random_range(3.4_f32..8.7);
@@ -74,6 +89,10 @@ impl Tree {
             Vec2::new(r.random_range(-0.26..0.26), r.random_range(-0.26..0.26)) * p.size
         });
         let mut best: Option<Self> = None;
+        let mut best_score = 0.;
+        let shared = p.kind == 2
+            && scene.generator_version
+                >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION;
         for (stem, plant) in plants.iter().enumerate() {
             let original = frame.local(plant.position.xz());
             for at in [original, stations[0], stations[1]] {
@@ -101,7 +120,18 @@ impl Tree {
                 if !fits {
                     height = beside;
                 }
-                if height >= 2.65 && best.is_none_or(|b| height > b.canopy.height) {
+                // A centred tree can consume the whole pocket terrace.
+                // Favour sites with a full seat-and-approach strip along
+                // an edge, leaving the bench planner to check every plant,
+                // the actual coping and both approaches.
+                let spare = (p.size * 0.5 + at.abs()).max_element() - height * aspect;
+                let score = if shared && spare >= 1.27 {
+                    height + 2.4
+                } else {
+                    height
+                };
+                if height >= 2.65 && score > best_score {
+                    best_score = score;
                     best = Some(Self {
                         stem,
                         canopy: Canopy {
@@ -113,6 +143,8 @@ impl Tree {
                             narrow,
                             yaw,
                             seed,
+                            planting: (scene.generator_version >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION)
+                                .then_some(collection),
                         },
                     });
                 }

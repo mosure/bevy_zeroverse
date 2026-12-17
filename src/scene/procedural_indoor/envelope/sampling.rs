@@ -123,6 +123,9 @@ impl EnvelopeProgram {
                     lo + p.door_width * 0.5 + 0.26,
                     hi - p.door_width * 0.5 - 0.26,
                 );
+                if scene.generator_version >= 498 {
+                    p.fit_to_outline(&result.footprint, &program.zones);
+                }
                 let top = if p.access == PartitionAccess::OpenPassage {
                     let normal = if p.axis == 0 { Vec2::X } else { Vec2::Y } * (p.thickness * 0.5);
                     result.minimum_ceiling_height(
@@ -255,7 +258,7 @@ impl EnvelopeProgram {
             }
         }
         if let Some(roof) = &result.courtyard {
-            result.pillars = roof.columns(scene.seed, size);
+            result.pillars = roof.columns(scene.seed, size, scene.generator_version);
         } else if !matches!(
             scene.layout,
             IndoorLayout::Gymnasium | IndoorLayout::LectureHall
@@ -272,6 +275,10 @@ impl EnvelopeProgram {
         } else {
             [false; 4]
         };
+        let parapets = result
+            .courtyard
+            .map(|roof| roof.open_edges(size))
+            .unwrap_or_default();
         for (edge, (a, b)) in polygon::edges(&result.footprint).enumerate() {
             if result.shared_edge(edge, size) {
                 continue;
@@ -285,11 +292,13 @@ impl EnvelopeProgram {
                     .mezzanine
                     .as_ref()
                     .is_some_and(|m| m.abuts_wall_segment(a, b));
-            let open_frontage = open_edges
-                .get(edge)
-                .copied()
-                .unwrap_or(false)
-                .then(|| OpenFrontage::sample(scene.seed, edge, span, height));
+            let open_frontage = if parapets.get(edge) == Some(&true) {
+                Some(OpenFrontage::parapet(scene.seed, span, height))
+            } else if open_edges.get(edge) == Some(&true) {
+                Some(OpenFrontage::sample(scene.seed, edge, span, height))
+            } else {
+                None
+            };
             let facade = if !abutment
                 && span > (2. * wall_thickness + 1.2).max(1.5)
                 && r.random_bool(exposure)
@@ -316,12 +325,7 @@ impl EnvelopeProgram {
                 // Both ends retain the full adjacent wall cap, including re-entrant corners.
                 let mut f = Facade::sample_edge(seed, span, height, wall_thickness, frontage);
                 if courtyard {
-                    // This face is outdoors. A shade on the far side of a window
-                    // belongs to the room behind it, outside this assembly.
-                    f.shade = crate::scene::procedural_indoor::architecture::facade::Shade::None;
-                    f.treatment = None;
-                    f.shade_coverage = 0.;
-                    f.shade_tilt = 0.;
+                    courtyard::windows::exterior(&mut f);
                 }
                 if scene.layout == IndoorLayout::LockerRoom {
                     f.fit_clerestory(scene.window_sill, height);
@@ -338,7 +342,22 @@ impl EnvelopeProgram {
                 lining: None,
             });
         }
+        if courtyard && scene.generator_version >= courtyard::OPEN_EDGE_VERSION {
+            courtyard::windows::clerestory(&mut result, scene, wall_thickness, frontage_bias);
+        }
         lining::install(&mut result, scene);
+        if courtyard && scene.generator_version >= courtyard::OPEN_EDGE_VERSION {
+            // Keep a bonded lining on its original datum. A curved head
+            // needs enough unlined masonry above it to take the spring.
+            for wall in &mut result.walls {
+                if let Some(bays) = &mut wall.open_frontage {
+                    if bays.head_m < size.y {
+                        let lining = wall.lining.as_ref().map_or(0., |s| s.height_m);
+                        bays.sample_arch(scene.seed, wall.edge, lining);
+                    }
+                }
+            }
+        }
         result
     }
 

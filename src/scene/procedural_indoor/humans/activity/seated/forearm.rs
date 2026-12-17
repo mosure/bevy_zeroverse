@@ -6,9 +6,17 @@ impl HumanAssembly {
     /// fitted shape when the shoulder is fixed. Joint centres alone miss this
     /// on folded arms and thick garments. Measure the dressed body once.
     pub(crate) fn tucked_forearms(&self) -> [bool; 2] {
+        self.forearm_fit().tucked
+    }
+
+    fn forearm_fit(&self) -> ForearmFit {
         *self.tucked_forearms.get_or_init(|| {
             let Some(skin) = &self.activity_skin else {
-                return [false; 2];
+                return ForearmFit {
+                    tucked: [false; 2],
+                    front: f32::INFINITY,
+                    back: f32::NEG_INFINITY,
+                };
             };
             let j = &self.local_joints;
             let width = j[5].distance(j[9]);
@@ -47,7 +55,11 @@ impl HumanAssembly {
                     tucked[usize::from(b >= 10)] = true;
                 }
             }
-            tucked
+            ForearmFit {
+                tucked,
+                front,
+                back,
+            }
         })
     }
 }
@@ -91,7 +103,8 @@ impl SupportedActivity {
             (0.38 * height - sleeve..1.02 * height + sleeve).contains(&p.y)
                 && (p.x / width).powi(2) + (p.z / depth).powi(2) < 1.
         };
-        if body.tucked_forearms()[side] || probes.iter().any(|v| near_ribs(elbow + *v)) {
+        let fit = body.forearm_fit();
+        if fit.tucked[side] || probes.iter().any(|v| near_ribs(elbow + *v)) {
             for f in &mut clip.0 {
                 f.bones[k + 2] = Mat4::IDENTITY;
                 f.joints[k + 3] = j[k + 3];
@@ -99,6 +112,27 @@ impl SupportedActivity {
             }
             return;
         }
+        // The undressed torso ellipse can miss the flank of a turned sitter.
+        // Use the shirt's actual front and back (measured in the same pass
+        // as the tucked sleeves). Keep the distal sleeve and rotating thumb
+        // clear of the central panel without stopping the whole gesture.
+        let fitted = h
+            .appearance
+            .as_ref()
+            .is_some_and(|a| a.garment.sleeves.is_some());
+        let half_panel = 0.36 * j[5].distance(j[9]);
+        let shirt = |p: Vec3, radius: f32| {
+            if !fitted {
+                return false;
+            }
+            let p = chest_from_actor * (p - j[0]);
+            let beyond = Vec3::new(
+                p.x.abs() - half_panel,
+                (0.40 * height - p.y).max(p.y - 0.99 * height),
+                (fit.front - p.z).max(p.z - fit.back),
+            );
+            beyond.max(Vec3::ZERO).length_squared() < radius * radius
+        };
         let spine = j[2] - j[1];
         let torso_distance = |p: Vec3| {
             let t = ((p - j[1]).dot(spine) / spine.length_squared().max(1e-6)).clamp(0., 1.);
@@ -118,6 +152,7 @@ impl SupportedActivity {
                     0.
                 };
                 near_ribs(p)
+                    || shirt(p, sleeve)
                     || p.y < rest.y + clearance - 0.003 * scale
                     || p.distance(j[4]) < rest.distance(j[4]).min(0.245 * scale) - 0.0001
                     || torso_distance(p)
@@ -175,7 +210,10 @@ impl SupportedActivity {
                 let tips = hand[side].fingertips(f, side);
                 let blocked = |limit| {
                     let q = hinge.rotation(limit * effort * self.amplitude);
-                    tips.iter().any(|&p| near_ribs(elbow + q * (p - elbow)))
+                    tips.iter().any(|&p| {
+                        let tip = elbow + q * (p - elbow);
+                        near_ribs(tip) || shirt(tip, 0.016 * scale)
+                    })
                 };
                 if blocked(bend) && !blocked(0.) {
                     let (mut lo, mut hi) = (0., bend);

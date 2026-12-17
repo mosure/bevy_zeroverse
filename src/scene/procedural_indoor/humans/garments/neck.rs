@@ -71,7 +71,20 @@ impl GarmentCut {
         quads: &[i64],
         cuts: &[(f32, HumanSurface)],
     ) {
-        let Some(width) = self.program.neck_binding_width_m else {
+        // A polo's facing and a shirt's collar stand have the same problem
+        // as a ribbed tee on the shoulder. A vertical cut can send a patch
+        // of contrast fabric far down one side of the back. Use the actual
+        // rim of the neck even when the sleeves have no contrasting binding.
+        let facing = match self.program.collar {
+            Some(ShirtCollar::Band { height_m }) => Some(height_m),
+            Some(ShirtCollar::TurnDown { .. }) => self.program.binding_width_m,
+            None => None,
+        };
+        let Some(width) = self
+            .program
+            .neck_binding_width_m
+            .or(facing.filter(|_| self.program.sleeves.is_some()))
+        else {
             return;
         };
         let cuff = self.program.binding_width_m.unwrap_or(0.);

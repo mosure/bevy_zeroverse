@@ -9,13 +9,12 @@ pub(crate) struct SceneGeometry {
     pub humans: Vec<humans::HumanAssembly>,
 }
 impl SceneGeometry {
-    pub(crate) fn clipper_lines(&self, manifest: &IndoorManifest) -> humans::hair::ClipperLines {
-        manifest
-            .humans
-            .iter()
-            .zip(&self.humans)
-            .filter_map(|(h, body)| Some((h.id, body.groom_binding.clipper_line.clone()?)))
-            .collect()
+    pub(crate) fn groom_lines(&self, manifest: &IndoorManifest) -> humans::grooming::GroomLines {
+        let mut lines = humans::grooming::GroomLines::default();
+        for (h, body) in manifest.humans.iter().zip(&self.humans) {
+            lines.record(h.id, &body.groom_binding);
+        }
+        lines
     }
 
     /// Geometry, rather than probabilistic object kinds, decides which texture
@@ -67,8 +66,7 @@ impl SceneGeometry {
         // classification as rendering and GI for every worn cloth panel.
         for (person, body) in manifest.humans.iter().zip(&self.humans) {
             for &surface in body.parts.keys() {
-                if surface.is_cloth() && !person.uses_knit(surface) {
-                    let finish = humans::cloth_finish(person, surface);
+                if let Some(finish) = humans::cloth_finish(person, surface) {
                     selection.surfaces.insert(finish.0);
                     selection.finishes.insert(finish);
                 }

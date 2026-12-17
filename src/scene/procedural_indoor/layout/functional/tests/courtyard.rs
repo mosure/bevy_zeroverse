@@ -12,7 +12,7 @@ fn courtyard_has_clear_entrance_weatherproof_furniture_paving_and_supported_ligh
     let mut species = BTreeSet::new();
     let mut layouts = BTreeSet::new();
     let mut spans = Vec::new();
-    let mut planted_beds = 0;
+    let mut bedded_rooms = 0;
     for seed in 0..32 {
         let density = [0., 0.65, 1.][seed as usize % 3];
         let s = IndoorManifest::generate_with_humans(
@@ -54,11 +54,24 @@ fn courtyard_has_clear_entrance_weatherproof_furniture_paving_and_supported_ligh
             s.objects[i].kind,
             ObjectKind::Plant | ObjectKind::PlantingBed
         )));
+        bedded_rooms += usize::from(
+            s.objects
+                .iter()
+                .any(|o| o.kind == ObjectKind::PlantingBed && !o.neighbor),
+        );
         for o in s.objects.iter().filter(|o| !o.neighbor) {
             match o.kind {
                 ObjectKind::Bench => {
                     if let Some(dining) = crate::scene::procedural_indoor::objects::tables::garden::GardenFurniture::for_object(o) {
                         assert_eq!(bench::parameters(o).seat, dining.deck);
+                        continue;
+                    }
+                    if o.variant == bench::CLUB {
+                        assert!(bench::terrace::paired(
+                            o,
+                            &s.objects[o.interaction_target.unwrap()]
+                        ));
+                        assert_eq!(bench::parameters(o).seat, Surface::FabricAlt);
                         continue;
                     }
                     assert_eq!(o.variant, bench::OUTDOOR);
@@ -72,8 +85,16 @@ fn courtyard_has_clear_entrance_weatherproof_furniture_paving_and_supported_ligh
                 }
                 ObjectKind::PlantingBed => {
                     let (lo, hi) = o.bounds();
-                    assert!(lo.xz().cmpge(roof.min).all() && hi.xz().cmple(roof.max).all());
-                    planted_beds += 1;
+                    if crate::scene::procedural_indoor::plants::bed::wall::stock(o).is_some() {
+                        assert!(s.wall_attachment_clear(o));
+                        assert!(
+                            lo.y > 0.47
+                                && !(lo.xz().cmplt(roof.max).all()
+                                    && hi.xz().cmpgt(roof.min).all())
+                        );
+                    } else {
+                        assert!(lo.xz().cmpge(roof.min).all() && hi.xz().cmple(roof.max).all());
+                    }
                 }
                 _ => {}
             }
@@ -107,7 +128,7 @@ fn courtyard_has_clear_entrance_weatherproof_furniture_paving_and_supported_ligh
         }
     }
     assert!(species.len() >= 8 && layouts.len() >= 3);
-    assert!((10..32).contains(&planted_beds), "{planted_beds}");
+    assert!((10..32).contains(&bedded_rooms), "{bedded_rooms}");
     assert!(spans.iter().copied().fold(0., f32::max) - spans.into_iter().fold(1., f32::min) > 0.12);
 }
 
@@ -131,4 +152,36 @@ fn courtyard_low_foliage_stays_above_the_bed_base() {
         .iter()
         .any(|o| o.kind == ObjectKind::PlantingBed));
     crate::scene::procedural_indoor::validation::validate_geometry(&scene).unwrap();
+}
+
+#[test]
+fn courtyard_decks_use_exterior_wood_with_metric_board_widths() {
+    let mut width = [1_f32, 0.];
+    let mut directions = BTreeSet::new();
+    let mut count = 0;
+    for seed in 0..96 {
+        let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.65, 0, 0.)
+            .unwrap();
+        let floor = &s.program.as_ref().unwrap().materials[Surface::Floor as usize];
+        floor.validate().unwrap();
+        let finish = floor.flooring.as_ref().unwrap();
+        assert!(floor.carpet.is_none() && floor.roughness >= 0.65);
+        if s.floor_style == 0 {
+            count += 1;
+            let wood = floor.wood.as_ref().unwrap();
+            assert!(wood.clearcoat <= 0.08 && wood.pore_fill <= 0.51);
+            let w = floor.period_m / finish.cells[0] as f32;
+            assert!(
+                (0.084..0.183).contains(&w) && (0.004..=0.009).contains(&floor.joint_width),
+                "{floor:?}"
+            );
+            width = [width[0].min(w), width[1].max(w)];
+            directions.insert(finish.laying.as_ref().unwrap().turn_radians.to_bits());
+        } else {
+            assert_eq!(s.floor_style, 2);
+            assert!(floor.mineral.is_some());
+        }
+    }
+    eprintln!("96 courtyard lots with {count} decks, board width {width:?}");
+    assert!((15..50).contains(&count) && width[1] - width[0] > 0.075 && directions.len() == 3);
 }

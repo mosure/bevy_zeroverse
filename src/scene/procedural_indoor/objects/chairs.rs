@@ -60,6 +60,15 @@ fn seat_material(o: &IndoorObject, detail: &mut rand_chacha::ChaCha8Rng) -> Surf
     }
 }
 
+/// A loose cushion is viable under a gallery. Prefer the unpadded
+/// timber or moulded seat stock when the chair is out in the weather.
+pub(crate) fn bare_seat(o: &IndoorObject) -> bool {
+    matches!(
+        seat_material(o, &mut stream(o.seed, 6430)),
+        Surface::Wood | Surface::Plastic
+    )
+}
+
 /// The formed shell is centred. Upholstery sits a little forward of the
 /// support frame. Derive the bearing and the lip before building the chair.
 #[derive(Clone, Copy)]

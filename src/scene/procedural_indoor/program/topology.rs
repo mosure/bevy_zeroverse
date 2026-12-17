@@ -112,7 +112,7 @@ impl IndoorManifest {
                 continue;
             }
             let center = p.position(p.door_center, 0.);
-            let offset = if p.axis == 0 { Vec2::X } else { Vec2::Y } * (p.thickness * 0.5 + 0.12);
+            let offset = p.portal_probe_offset();
             let pair = [
                 region_at(center.xz() - offset),
                 region_at(center.xz() + offset),

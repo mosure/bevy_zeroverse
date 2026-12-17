@@ -2,13 +2,16 @@
 //! Select a use only when the furniture and its approach fit the actual lot.
 use super::*;
 use crate::scene::procedural_indoor::{
-    envelope::courtyard::TERRACE_VERSION,
+    envelope::courtyard::{OPEN_EDGE_VERSION, TERRACE_VERSION},
     materials::exterior,
     objects::{build_object_at_version, tables::garden},
 };
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 mod cafe;
+mod edge;
+mod service;
+pub(super) use edge::Divider;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod optical;
 #[cfg(test)]
@@ -18,6 +21,8 @@ pub(super) struct Dining {
     local_center: Vec2,
     angle: f32,
     furniture: Furniture,
+    /// Includes chair backs, entrance, and canvas overhang in parcel coordinates.
+    reserved: Rect,
 }
 
 enum Furniture {
@@ -30,13 +35,28 @@ impl Dining {
         if p.kind != 2 || version < TERRACE_VERSION {
             return None;
         }
+        Self::place(p, version)
+    }
+
+    /// The supplied footprint is the free bay *inside* the pergola, in the
+    /// same coordinate system as the finished deck. Keep the opening to the
+    /// sides or the front, away from the screen on the back beam.
+    pub(super) fn sheltered(bay: &Parcel, version: u32) -> Option<Self> {
+        debug_assert_eq!(bay.kind, 3);
+        Self::place(bay, version)
+    }
+
+    fn place(p: &Parcel, version: u32) -> Option<Self> {
         let mut r = stream(p.seed, u64::from_le_bytes(*b"PatioUse"));
         let use_draw = r.random_range(0..100);
         if use_draw < 40 {
             return None;
         }
         let along = if p.size.x >= p.size.y { 0. } else { FRAC_PI_2 };
-        let angle = along + r.random_range(-0.19..0.19) + if r.random_bool(0.5) { PI } else { 0. };
+        let covered = p.kind == 3;
+        let twist = r.random_range(-0.19..0.19);
+        let reverse = (!covered || along == 0.) && r.random_bool(0.5);
+        let angle = along + twist + if reverse { PI } else { 0. };
         let (furniture, bounds) = if use_draw < 69 {
             let top = Vec3::new(
                 r.random_range(1.38..2.52),
@@ -57,7 +77,7 @@ impl Dining {
             );
             (Furniture::Picnic { top, seat, offset }, bounds)
         } else {
-            let setting = cafe::Setting::sample(&mut r, p.size.min_element());
+            let setting = cafe::Setting::sample(&mut r, p, version);
             let radius = setting.clear_radius();
             (
                 Furniture::Cafe(setting),
@@ -88,9 +108,24 @@ impl Dining {
                 local_center: offset - x * center.x - z * center.y,
                 angle,
                 furniture,
+                reserved: Rect::from_center_half_size(offset, extent),
             });
         }
         None
+    }
+
+    pub(super) fn border(&self, p: &Parcel, scene: &IndoorManifest) -> Vec<IndoorObject> {
+        if scene.generator_version < OPEN_EDGE_VERSION {
+            return Vec::new();
+        }
+        let reserved = self.with_access(p);
+        let plants = planting::terrace(p, scene.seed, reserved);
+        if ground::patio_bed(p, &plants, scene.generator_version)
+            .is_some_and(|bed| !bed.inflate(0.08).intersect(reserved).is_empty())
+        {
+            return Vec::new();
+        }
+        plants
     }
 
     fn transform(&self, p: &Parcel) -> Transform {
@@ -149,7 +184,10 @@ impl Dining {
     pub(super) fn measure(&self, out: &mut Vec<(&'static str, f32)>) {
         let (benches, seats, shade) = match &self.furniture {
             Furniture::Picnic { .. } => (2., 0., None),
-            Furniture::Cafe(cafe) => (0., cafe.seats.len() as f32, cafe.shade.as_ref()),
+            Furniture::Cafe(cafe) => {
+                cafe.measure(out);
+                (0., cafe.seats.len() as f32, cafe.shade.as_ref())
+            }
         };
         out.extend([
             ("exterior_patio_dining_tables", 1.),

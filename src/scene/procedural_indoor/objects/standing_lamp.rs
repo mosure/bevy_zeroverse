@@ -1,6 +1,7 @@
 //! Floor lamp supports, shades and emitter share one metric program.
 use super::super::geometry::{ProfileJoints, RevolvedOutline};
 use super::*;
+pub(crate) mod path;
 mod shade;
 pub use shade::{Fitter, ShadeCut, ShadeSection};
 pub(super) const CUT_SHADE_VERSION: u32 = 242;
@@ -81,6 +82,9 @@ pub fn parameters(o: &IndoorObject) -> LampProgram {
     }
 }
 pub fn emitter(o: &IndoorObject) -> Vec3 {
+    if path::applies(o) {
+        return path::Head::sample(o).beam(o).position;
+    }
     let p = parameters(o);
     o.transform().transform_point(Vec3::new(
         o.size.x * p.stem_offset,
@@ -89,6 +93,9 @@ pub fn emitter(o: &IndoorObject) -> Vec3 {
     ))
 }
 pub(crate) fn emitting_area(o: &IndoorObject) -> f32 {
+    if path::applies(o) {
+        return path::Head::sample(o).area();
+    }
     let p = parameters(o);
     let r = luminaires::bulb_radii(&p.shade, p.bulb_radius);
     // Knud Thomsen ellipsoid approximation (below 1.1% error for these bulbs).
@@ -96,6 +103,10 @@ pub(crate) fn emitting_area(o: &IndoorObject) -> f32 {
     4. * PI * (q.element_sum() / 3.).powf(1. / 1.6075)
 }
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    if path::applies(o) {
+        path::Head::sample(o).build(a, o);
+        return;
+    }
     let p = parameters(o);
     let s = o.size;
     let x = s.x * p.stem_offset;

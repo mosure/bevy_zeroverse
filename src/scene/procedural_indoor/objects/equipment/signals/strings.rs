@@ -12,6 +12,18 @@ pub(crate) use light::{
 const SEGMENTS: usize = 16;
 const MAX_PRACTICAL: usize = 4;
 
+/// A tensioned weatherproof run has two outdoor anchors. Its globes are
+/// miniature sources, with no extra shadow maps (suspended bit only).
+pub(crate) const FESTOON: u32 = 0x4653_5401;
+
+fn cable_radius(o: &IndoorObject) -> f32 {
+    if o.variant == FESTOON {
+        0.005
+    } else {
+        0.002
+    }
+}
+
 /// Dimensions relative to socket radius. The opening and recess set the
 /// fully visible and fully occluded angles of the circular diffuser.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -70,15 +82,20 @@ pub struct StringProgram {
 pub fn program(o: &IndoorObject) -> StringProgram {
     let mut r = stream(o.seed, 0x535452494e4753);
     let practical = practical(o);
-    let clipped = r.random_bool(if practical { 0.24 } else { 0.56 });
+    let garden = o.variant == FESTOON;
+    let clipped = !garden && r.random_bool(if practical { 0.24 } else { 0.56 });
     let irregular: f32 = r.random();
-    let radius = if practical {
+    let radius = if garden {
+        r.random_range(0.017..0.032)
+    } else if practical {
         r.random_range(0.025..0.052)
     } else {
         r.random_range(0.006..0.020)
     };
     let radius = f32::min(radius, (o.size.z * 0.18).min(o.size.y * 0.075));
-    let pitch = if practical {
+    let pitch = if garden {
+        r.random_range(0.42..0.88)
+    } else if practical {
         r.random_range(0.56..1.25)
     } else {
         r.random_range(0.14..0.40)
@@ -87,14 +104,29 @@ pub fn program(o: &IndoorObject) -> StringProgram {
     let capacity = (0.96 * o.size.x * (1. - 2. * jitter) / (2.26 * radius + 0.008))
         .floor()
         .max(1.) as usize;
+    let limit = if practical {
+        MAX_PRACTICAL
+    } else if garden {
+        18
+    } else {
+        36
+    };
     let bulbs = ((o.size.x / pitch).round() as usize)
-        .clamp(2, if practical { MAX_PRACTICAL } else { 36 })
+        .clamp(2, limit)
         .min(capacity);
-    let bays = r.random_range(1..=(o.size.x / 1.1).round().clamp(1., 4.) as usize);
+    let bays = if garden {
+        1
+    } else {
+        r.random_range(1..=(o.size.x / 1.1).round().clamp(1., 4.) as usize)
+    };
     let skew = r.random_range(-0.16..0.16);
     let margin = (1.14 * radius + 0.004) / o.size.z;
     let bow = r.random_range(0.035..0.34_f32.min((0.5 - margin).max(0.036)));
-    let sag = r.random_range(0.085..0.52);
+    let sag = if garden {
+        r.random_range(0.28..0.58)
+    } else {
+        r.random_range(0.085..0.52)
+    };
     let drop_m = if clipped {
         radius * r.random_range(0.28..0.85)
     } else {
@@ -173,7 +205,7 @@ pub fn program(o: &IndoorObject) -> StringProgram {
             .luminance
             .min(4. / (4. * PI * PI * (1.06 * radius).powi(2) * 1.14));
     }
-    p.sample_palette(&mut r);
+    p.sample_palette(&mut r, garden);
     p
 }
 
@@ -187,8 +219,12 @@ impl StringProgram {
             .count()
     }
 
-    fn sample_palette(&mut self, r: &mut impl Rng) {
-        let style = r.random_range(0..5);
+    fn sample_palette(&mut self, r: &mut impl Rng, garden: bool) {
+        let style = if garden && r.random_bool(0.48) {
+            0
+        } else {
+            r.random_range(0..5)
+        };
         let n = if style < 2 {
             1
         } else if style == 2 {
@@ -201,7 +237,11 @@ impl StringProgram {
         for i in 0..n {
             let rgb = if n == 1 {
                 crate::scene::procedural_indoor::photometry::tinted_white(
-                    r.random_range(1900.0..6200.),
+                    if garden {
+                        r.random_range(2130.0..3780.)
+                    } else {
+                        r.random_range(1900.0..6200.)
+                    },
                     r.random_range(-0.025..0.025),
                 )
                 .to_array()
@@ -271,7 +311,7 @@ impl StringProgram {
         let segment =
             |a: Vec3, b: Vec3, r: f32| (a.min(b) - Vec3::splat(r), a.max(b) + Vec3::splat(r));
         for pair in line.windows(2) {
-            boxes.push(segment(pair[0], pair[1], 0.003));
+            boxes.push(segment(pair[0], pair[1], cable_radius(o).max(0.003)));
         }
         for q in self.anchors(o.size) {
             let end = self.fastener(q, o.size);
@@ -290,7 +330,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
     let p = program(o);
     let l = o.kind.class_name();
     let line = p.line(o.size);
-    a.part(Surface::Rubber, l).tube(&line, 0.002, 6);
+    a.part(Surface::Rubber, l).tube(&line, cable_radius(o), 6);
     for q in p.anchors(o.size) {
         let end = p.fastener(q, o.size);
         a.part(Surface::Metal, l).rod(q, end, 0.0025);

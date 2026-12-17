@@ -1416,6 +1416,18 @@ mod tests {
     }
 
     #[test]
+    fn crowded_workshop_can_complete_the_last_moving_view() {
+        let scene = check_recovery_group(762, 0.65, 1., 4);
+        assert_eq!(scene.layout, IndoorLayout::Workshop);
+        assert_eq!(scene.camera_diagnostics.person_framing_camera, Some(2));
+        assert!(scene.cameras.iter().enumerate().all(|(index, camera)| {
+            scene
+                .camera_settings
+                .accepts_motion(scene.seed, index, camera)
+        }));
+    }
+
+    #[test]
     fn dense_full_occupancy_workshop_completes_valid_camera_group() {
         assert_recovery_group(670, 0.65, 1.);
     }

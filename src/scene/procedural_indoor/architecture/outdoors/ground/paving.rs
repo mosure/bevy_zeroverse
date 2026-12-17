@@ -67,7 +67,10 @@ pub(in super::super) struct Frame {
 
 impl Frame {
     pub fn new(center: Vec2, yaw: f32) -> Self {
-        let rotation = Quat::from_rotation_y(yaw);
+        Self::oriented(center, Quat::from_rotation_y(yaw))
+    }
+
+    pub(super) fn oriented(center: Vec2, rotation: Quat) -> Self {
         Self {
             origin: Vec3::new(center.x, 0., center.y),
             x: rotation * Vec3::X,
@@ -198,6 +201,16 @@ impl Frame {
         outer.without(Some(inner), |r| self.top(g, r, crest, Vec2::ZERO));
         self.sides(g, outer, base, crest, false);
         self.sides(g, inner, soil, crest, true);
+    }
+
+    /// Recess the outer wall under an overhanging cap. Only the exposed
+    /// return gets a bottom face, so no hidden plane crosses the soil.
+    pub(super) fn skirt(self, g: &mut Geometry, cap: Rect, low: f32, high: f32, inset: f32) {
+        let wall = cap.inset(inset);
+        self.sides(g, wall, low, high, false);
+        cap.without(Some(wall), |edge| {
+            g.metric_quad(self.corners(edge, high), -Vec3::Y);
+        });
     }
 
     /// The substrate has no hidden top spanning a tree pit.

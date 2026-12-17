@@ -1,10 +1,19 @@
 //! An entrance walk goes through a real bay of the colonnade. Plant groups
 //! and outdoor seats fit around that walk and the individual column bases.
 use super::*;
+mod art;
+mod bistro;
+mod borders;
+mod containers;
+mod conversation;
 mod dining;
+mod lights;
 mod planting_plan;
+mod walls;
 use crate::scene::procedural_indoor::{
-    envelope::courtyard::CourtyardRoof, objects::services::bench, plants,
+    envelope::courtyard::{CourtyardRoof, OPEN_EDGE_VERSION},
+    objects::services::bench,
+    plants,
 };
 pub(in crate::scene::procedural_indoor::layout::functional) use dining::seating_valid;
 use planting_plan::PlantingPlan;
@@ -56,7 +65,7 @@ impl IndoorManifest {
         let opening = roof.max - roof.min;
         let landscape = PlantingPlan::for_room(self.seed, self.generator_version);
         let center = (roof.min + roof.max) * 0.5;
-        let stations = (self.density * 3.2 + rng.random_range(1.3..3.4)).round() as usize;
+        let stations = conversation::capacity(self, roof, &mut rng);
         self.assembly_diagnostics.programs.push(ProgramAssembly {
             zone: 0,
             activity: IndoorLayout::Courtyard,
@@ -83,9 +92,22 @@ impl IndoorManifest {
         let mut planted = Vec::new();
         if let Some(id) = landscape.fit_bed(self, roof, planting, &structure) {
             planted.push(self.objects[id].position.xz());
+        }
+        landscape.grove(self, roof, planting, &structure, groups, &mut planted);
+        landscape.borders(
+            self,
+            roof,
+            planting,
+            &structure,
+            groups.saturating_sub(planted.len()),
+            &mut planted,
+        );
+        if !planted.is_empty() {
             self.assembly_diagnostics.programs[0].required[0] = ObjectKind::PlantingBed;
         }
         // Trade a group of nursery containers for the island's planted crowns.
+        let tiered = self.generator_version >= OPEN_EDGE_VERSION;
+        let mut accents = stream(self.seed, u64::from_le_bytes(*b"PotBanks"));
         for group_index in planted.len()..groups {
             let group = center
                 + opening
@@ -94,7 +116,7 @@ impl IndoorManifest {
                         group_index,
                     );
             let count = rng.random_range(1..=3);
-            let mut anchor = None;
+            let mut anchor: Option<(Vec2, f32)> = None;
             for i in 0..count {
                 let species = collection[rng.random_range(0..collection.len())];
                 let scale = if i == 0 {
@@ -103,13 +125,30 @@ impl IndoorManifest {
                     rng.random_range(0.78..1.23)
                 };
                 let mut size = plants::sample_size(species, false, &mut rng) * scale;
+                if tiered {
+                    // Keep rosettes broad and bamboo narrow. The first *admitted*
+                    // planter should be a visible specimen even when the intended
+                    // anchor did not fit. Small nursery pots remain as accents.
+                    let minimum = if anchor.is_none() {
+                        accents.random_range(0.47..0.73_f32)
+                    } else {
+                        accents.random_range(0.28..0.405_f32)
+                    };
+                    size *= (minimum / size.y).max(1.);
+                }
                 size.y = size.y.min(self.room_size.y - 0.40);
+                let radius = size.xz().min_element() * 0.5;
+                let low = tiered && size.y < 0.47;
                 for trial in 0..6 {
                     let at = match anchor {
-                        Some(origin) => {
-                            origin
-                                + Vec2::from_angle(rng.random_range(-PI..PI))
-                                    * rng.random_range(0.72..2.0)
+                        Some((origin, base)) => {
+                            let dir = Vec2::from_angle(rng.random_range(-PI..PI));
+                            let gap = if low {
+                                radius + base + rng.random_range(0.065..0.31)
+                            } else {
+                                rng.random_range(0.72..2.0)
+                            };
+                            origin + dir * gap
                         }
                         None if trial == 0 => group,
                         None => {
@@ -134,12 +173,17 @@ impl IndoorManifest {
                     if let Some(id) =
                         self.public_fit_with_structure(0, proposal, &mut rng, &structure, |o| {
                             o.variant = species;
-                            true
+                            // Recheck after local fitting offsets. Never turn a
+                            // failed accent into a small isolated trip hazard.
+                            !low || anchor.is_some_and(|(pos, r)| {
+                                o.position.xz().distance_squared(pos)
+                                    <= (radius + r + 0.355).powi(2)
+                            })
                         })
                     {
                         let pos = self.objects[id].position.xz();
                         planted.push(pos);
-                        anchor.get_or_insert(pos);
+                        anchor.get_or_insert((pos, radius));
                         break;
                     }
                 }
@@ -172,10 +216,51 @@ impl IndoorManifest {
                 }
             }
         }
-        let eased = |r: &mut ChaCha8Rng| r.random_range(0.12..0.88);
-        let dining_seats =
-            self.courtyard_dining(roof, stations, landscape.dining_probability(), &structure);
-        for _ in dining_seats..stations {
+        // Include planted passages and forecourts. Public art can stand on
+        // its own or share the space with any of the seating collections.
+        art::install(self, &roof, &structure);
+        if stations > 0 {
+            self.courtyard_seats(roof, stations, landscape, &planted, &structure, &mut rng);
+        }
+        let p = &mut self.assembly_diagnostics.programs[0];
+        p.members = (first..self.objects.len()).collect();
+        p.accepted_capacity = p.realized_capacity(&self.objects);
+        if tiered {
+            containers::group(self, &roof, &structure);
+            lights::install(self, roof, &structure);
+            walls::install(self, &structure, planting);
+        }
+    }
+
+    fn courtyard_seats(
+        &mut self,
+        roof: CourtyardRoof,
+        stations: usize,
+        landscape: PlantingPlan,
+        planted: &[Vec2],
+        structure: &PlacementStructure,
+        rng: &mut ChaCha8Rng,
+    ) {
+        let center = (roof.min + roof.max) * 0.5;
+        let half = self.room_size.xz() * 0.5;
+        let opening = roof.max - roof.min;
+        // Independent samples can produce a planted retreat, shared picnic
+        // furniture, or a terrace with loose groups of chairs. Even terrace
+        // service leaves some space for unrelated visitors.
+        let service = bistro::Service::sample(self, landscape);
+        let (orders, guests) = match service {
+            Some(order) => order.furnish(self, &roof, structure),
+            None => (0, 0),
+        };
+        let dining_seats = if guests > 0 {
+            self.assembly_diagnostics.programs[0].requested_capacity =
+                orders + stations.saturating_sub(guests);
+            guests
+        } else {
+            self.courtyard_dining(roof, stations, landscape.dining_probability(), structure)
+        };
+        let lounge = self.conversation_groups(stations.saturating_sub(dining_seats), structure);
+        for _ in dining_seats + lounge..stations {
             let size = Vec3::new(
                 rng.random_range(1.08..2.58),
                 rng.random_range(0.62..1.02),
@@ -191,11 +276,12 @@ impl IndoorManifest {
                 let wall = if low { -half[axis] } else { half[axis] };
                 pos[axis] = if (wall - edge).abs() < 1.5 {
                     // A seat facing the garden needs more depth than a short eave.
-                    edge - (wall - edge).signum() * rng.random_range(0.32..0.86)
+                    let inward = if low { 1. } else { -1. };
+                    edge + inward * rng.random_range(0.32..0.86)
                 } else {
                     edge + (wall - edge) * rng.random_range(0.40..0.72)
                 };
-                pos[other] = roof.min[other] + opening[other] * eased(&mut rng);
+                pos[other] = roof.min[other] + opening[other] * rng.random_range(0.12..0.88);
                 let focus = planted
                     .iter()
                     .min_by(|a, b| a.distance_squared(pos).total_cmp(&b.distance_squared(pos)))
@@ -210,7 +296,7 @@ impl IndoorManifest {
                     yaw,
                 };
                 if self
-                    .public_fit_with_structure(0, proposal, &mut rng, &structure, |o| {
+                    .public_fit_with_structure(0, proposal, rng, structure, |o| {
                         o.variant = bench::OUTDOOR;
                         bench::fit_height(o);
                         true
@@ -221,9 +307,6 @@ impl IndoorManifest {
                 }
             }
         }
-        let p = &mut self.assembly_diagnostics.programs[0];
-        p.members = (first..self.objects.len()).collect();
-        p.accepted_capacity = p.realized_capacity(&self.objects);
     }
 }
 

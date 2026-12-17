@@ -47,6 +47,7 @@ pub(super) fn choice(
         return None;
     }
     let desk = scene.objects[h.chair?].interaction_target?;
+    let study_place = scene.has_study_places(&scene.objects[desk]);
     let mut rng = stream(h.seed, u64::from_le_bytes(*b"DeskLook"));
     if !rng.random_bool(0.80) {
         return None;
@@ -56,7 +57,9 @@ pub(super) fn choice(
         .objects
         .iter()
         .filter(|o| {
-            o.support == Some(desk) && matches!(o.kind, ObjectKind::Monitor | ObjectKind::Laptop)
+            o.support == Some(desk)
+                && (!study_place || o.interaction_target == h.chair)
+                && matches!(o.kind, ObjectKind::Monitor | ObjectKind::Laptop)
         })
         .filter_map(|screen| {
             let uv = Vec2::new(rng.random_range(-0.26..0.26), rng.random_range(-0.17..0.22));

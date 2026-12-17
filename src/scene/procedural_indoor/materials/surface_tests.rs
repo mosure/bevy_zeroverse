@@ -631,7 +631,13 @@ fn wardrobe_reuses_bounded_structure_maps_with_independent_tint() {
                 .get(&person.id)
                 .map(|maps| &maps.color)
         );
-        assert_eq!(lip.perceptual_roughness, skin.perceptual_roughness);
+        // Skin scales a shared map, the lip chart bakes that same scale
+        // per wearer so the recessed mouth can be more diffuse.
+        assert_eq!(lip.perceptual_roughness, 1.);
+        assert_eq!(
+            skin.perceptual_roughness,
+            person.appearance.as_ref().unwrap().skin_roughness
+        );
         let cord = person_material(person, HumanSurface::ShoeDetail, &indoor, &materials);
         assert_eq!(
             cord.normal_map_texture,
@@ -650,17 +656,55 @@ fn wardrobe_reuses_bounded_structure_maps_with_independent_tint() {
             assert_eq!(material.metallic, 0.);
             assert_eq!(material.clearcoat, 0.);
         }
+        // Recolour one yarn from brushed to smooth. Leave the light,
+        // palette, textures and exact drape fixed.
+        let top = |value| {
+            let mut dressed = person.clone();
+            dressed
+                .appearance
+                .as_mut()
+                .unwrap()
+                .layers
+                .as_mut()
+                .unwrap()
+                .yarn_lustre = value;
+            person_material(&dressed, HumanSurface::Top, &indoor, &materials)
+        };
+        let matte = top(Some([0.; 3]));
+        let smooth = top(Some([1.; 3]));
+        let legacy = top(None);
+        assert!(
+            matte.reflectance + 0.11 < smooth.reflectance
+                && smooth.reflectance < legacy.reflectance
+        );
+        assert!(matte.perceptual_roughness > smooth.perceptual_roughness);
+        for fabric in [matte, smooth] {
+            assert_eq!(fabric.base_color_texture, legacy.base_color_texture);
+            assert_eq!(fabric.normal_map_texture, legacy.normal_map_texture);
+            assert_eq!(
+                fabric.metallic_roughness_texture,
+                legacy.metallic_roughness_texture
+            );
+            assert_eq!(fabric.uv_transform, legacy.uv_transform);
+        }
         for surface in [HumanSurface::Top, HumanSurface::Trousers] {
             let m = person_material(person, surface, &indoor, &materials);
             let base = if person.uses_knit(surface) {
                 materials.get(&indoor.knit).unwrap()
+            } else if let Some(key) = cloth_finish(person, surface) {
+                materials.get(&indoor.variants[&key]).unwrap()
             } else {
-                materials
-                    .get(&indoor.variants[&cloth_finish(person, surface)])
-                    .unwrap()
+                assert!(person.solid_cloth(surface));
+                materials.get(&indoor.cloth).unwrap()
             };
             assert_eq!(m.base_color, person.material_color(surface));
-            assert_eq!(m.base_color_texture, base.base_color_texture);
+            assert!((0.19..=0.39).contains(&m.reflectance));
+            assert!((0.85..=1.).contains(&m.perceptual_roughness));
+            if person.solid_cloth(surface) {
+                assert!(m.base_color_texture.is_none());
+            } else {
+                assert_eq!(m.base_color_texture, base.base_color_texture);
+            }
             assert_eq!(m.normal_map_texture, base.normal_map_texture);
             assert_eq!(
                 m.metallic_roughness_texture,
@@ -701,7 +745,10 @@ fn garments_keep_opaque_geometry_and_resolvable_maps_for_every_outfit() {
             h.id = i;
             h.seed = h.seed.wrapping_add(i as u64);
             h.outfit = outfit;
-            let garment = &mut h.appearance.as_mut().unwrap().garment;
+            let a = h.appearance.as_mut().unwrap();
+            // Cover woven and knit, both with and without prints.
+            a.layers.as_mut().unwrap().solid_dyes = Some([i % 2 == 0, i % 3 == 0]);
+            let garment = &mut a.garment;
             *garment = humans::garments::GarmentProgram::sample_for(h.seed, outfit);
             if let Some(front) = &mut garment.outer_front {
                 // Exercise both solid-dyed and printed inner shirts.
@@ -713,6 +760,7 @@ fn garments_keep_opaque_geometry_and_resolvable_maps_for_every_outfit() {
                 garment.legwear = Some(Legwear {
                     cut: LegCut::TrainingShorts,
                     turnup_m: 0.,
+                    waistband_m: None,
                     socks: Some(Socks {
                         shin_fraction: 0.35,
                         dye: [0.16, 0.27, 0.38],
@@ -776,7 +824,13 @@ fn garments_keep_opaque_geometry_and_resolvable_maps_for_every_outfit() {
                     (m.alpha_mode, m.base_color.alpha(), m.specular_transmission),
                     (AlphaMode::Opaque, 1., 0.)
                 );
-                let solid = person.outfit == Blazer && surface == HumanSurface::Shirt;
+                let solid = match surface {
+                    HumanSurface::Top | HumanSurface::Seam => person.id % 2 == 0,
+                    HumanSurface::Trousers => person.id % 3 == 0,
+                    HumanSurface::Shirt if person.outfit.open_front() => person.outfit == Blazer,
+                    HumanSurface::Shirt => person.id % 2 == 0,
+                    _ => false,
+                };
                 assert_eq!(m.base_color_texture.is_none(), solid);
                 if solid {
                     assert_eq!(m.base_color, person.material_color(surface));

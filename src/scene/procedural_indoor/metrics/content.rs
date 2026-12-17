@@ -282,10 +282,19 @@ pub(super) fn record_scene(
             )?;
         }
     }
-    numeric.push(
-        "feature_wall_edges",
-        materials::wall::feature_edges(scene).len() as f64,
-    )?;
+    let mut edges = materials::wall::feature_edges(scene);
+    if let Some(work) = materials::art::mural::Mural::sample(scene) {
+        edges.retain(|&edge| edge != work.edge);
+        let ink = materials::variants::content_seed(scene.material_seed(), Surface::Art, work.slot);
+        category(
+            categories,
+            "wall_mural_subject",
+            materials::art::parameters_at(ink, scene.generator_version).subject,
+        );
+        numeric.push("wall_mural_width_m", work.width as f64)?;
+        numeric.push("wall_mural_height_m", (work.top - work.bottom) as f64)?;
+    }
+    numeric.push("feature_wall_edges", edges.len() as f64)?;
     numeric.push("functional_programs", groups.programs.len() as f64)?;
     for p in &groups.programs {
         service_furniture::record_dining_tables(scene, p, numeric)?;
@@ -2344,8 +2353,56 @@ pub(super) fn record_object(
         numeric.push("cable_route_points", path.len() as f64)?;
     }
     if o.kind == ObjectKind::WallArt {
-        let p = materials::art::parameters(finish_seed(scene, o));
+        let site = if o.support.is_some() {
+            "Furniture"
+        } else if o.neighbor {
+            "Adjacent"
+        } else if scene.partition_art_backed(o) {
+            "Partition"
+        } else {
+            "Perimeter"
+        };
+        category(categories, "art_location", site);
+        for (key, value) in [
+            ("art_width_m", o.size.x),
+            ("art_height_m", o.size.y),
+            ("art_aspect", o.size.x / o.size.y),
+            ("art_lower_edge_m", o.position.y),
+            ("art_center_height_m", o.position.y + o.size.y * 0.5),
+        ] {
+            numeric.push(key, f64::from(value))?;
+        }
+    }
+    use super::super::objects::presentation::artwork::{relief, weaving};
+    if weaving::applies(o) {
+        category(categories, "art_medium", "Woven");
+    } else if relief::applies(o) {
+        let medium = if o.variant == relief::ROUNDELS {
+            "Roundels"
+        } else {
+            "Relief"
+        };
+        category(categories, "art_medium", medium);
+        numeric.push("art_relief_depth_m", f64::from(o.size.z))?;
+    } else if o.kind == ObjectKind::WallArt {
+        let p = materials::art::parameters_at(finish_seed(scene, o), scene.generator_version);
+        category(
+            categories,
+            "art_medium",
+            if p.canvas { "Canvas" } else { "Paper" },
+        );
         let frame = materials::art::frame_parameters(o);
+        let aperture = frame.print_size(o);
+        category(
+            categories,
+            "art_mount",
+            if super::super::objects::presentation::artwork::stand::applies(o) {
+                "Standing"
+            } else {
+                "Hanging"
+            },
+        );
+        numeric.push("art_print_aspect", f64::from(aperture.x / aperture.y))?;
         let set = super::super::objects::presentation::artwork::canvas_set(o);
         numeric.push(
             "art_panel_count",
@@ -2356,6 +2413,7 @@ pub(super) fn record_object(
             numeric.push("art_panel_gap_m", f64::from(set.gap_m))?;
         }
         category(categories, "art_subject", p.subject);
+        category(categories, "art_broken_color", p.broken_color());
         category(categories, "art_frame", frame.style);
         if let Some(section) = frame.moulding {
             category(
@@ -2376,11 +2434,6 @@ pub(super) fn record_object(
             category(categories, "art_printed_returns", frame.image_wrap);
         }
         for (key, value) in [
-            ("art_width_m", o.size.x),
-            ("art_height_m", o.size.y),
-            ("art_aspect", o.size.x / o.size.y),
-            ("art_lower_edge_m", o.position.y),
-            ("art_center_height_m", o.position.y + o.size.y * 0.5),
             ("art_horizon", p.horizon),
             ("art_relief", p.relief),
             ("art_viewpoint", p.viewpoint),
@@ -3415,6 +3468,10 @@ mod tests {
         assert_eq!(values["whiteboard_occupancy"].mean, board.occupancy as f64);
         assert_eq!(values["screen_time_minutes"].mean, screen.minutes as f64);
         assert_eq!(categories["art_subject"][&art.subject.to_string()], 1);
+        assert_eq!(
+            categories["art_broken_color"][&art.broken_color().to_string()],
+            1
+        );
         assert_eq!(
             categories["whiteboard_content"][&board.layout.to_string()],
             1

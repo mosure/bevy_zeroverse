@@ -1,6 +1,6 @@
 use super::*;
 
-fn site(seed: u64) -> Parcel {
+pub(super) fn site(seed: u64) -> Parcel {
     Parcel {
         center: Vec2::new(14., -11.),
         size: Vec2::new(
@@ -52,7 +52,7 @@ fn roofs_land_on_beams_and_posts_and_plants_fit_at_all_installation_angles() {
             .with_rotation(Quat::from_rotation_y(p.yaw));
         let inverse = tf.compute_affine().inverse();
         let mut frame = Assembly::default();
-        build(&mut frame, &p);
+        build(&mut frame, &p, &plan);
         let triangles = super::super::qualification::check(&frame);
         assert!((100..=3500).contains(&triangles), "{seed} {triangles}");
         assert!(frame.parts.values().flat_map(|g| &g.positions).all(|v| {

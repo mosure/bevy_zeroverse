@@ -62,6 +62,41 @@ struct Bank {
     on: bool,
 }
 
+/// Some galleries alternate switched fittings around the perimeter. Others
+/// retain local switches and can darken a whole wing. Do not change the
+/// sampled power budget or wire the adjoining building into the terrace.
+fn alternating_walk(scene: &IndoorManifest, mounts: &[Vec3]) -> Option<Vec<u32>> {
+    if mounts.len() < 4
+        || scene.generator_version < super::super::envelope::courtyard::OPEN_EDGE_VERSION
+    {
+        return None;
+    }
+    let roof = scene.envelope.as_ref()?.courtyard?;
+    let mut r = stream(scene.seed, u64::from_le_bytes(*b"WalkWire"));
+    if !r.random_bool(0.76) {
+        return None;
+    }
+    let center = (roof.min + roof.max) * 0.5;
+    let mut order: Vec<_> = mounts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let d = p.xz() - center;
+            (i, d.y.atan2(d.x))
+        })
+        .collect();
+    order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    let switches = (mounts.len() as f32 / r.random_range(1.6..2.9))
+        .round()
+        .clamp(2., 5.) as usize;
+    let offset = r.random_range(0..mounts.len());
+    let mut groups = vec![0; mounts.len()];
+    for (k, (i, _)) in order.into_iter().enumerate() {
+        groups[i] = ((k + offset) % mounts.len() % switches) as u32;
+    }
+    Some(groups)
+}
+
 fn wire_mounts(
     scene: &IndoorManifest,
     zones: &[Zone],
@@ -86,9 +121,13 @@ fn wire_mounts(
     let mut keys = BTreeMap::new();
     let mut banks = Vec::<Bank>::new();
     let mut mount_circuits = Vec::with_capacity(mounts.len());
+    let walk = alternating_walk(scene, &mounts[..primary]);
     for (i, &p) in mounts.iter().enumerate() {
         let zone = (i < primary).then(|| zone_at(zones, p.xz())).flatten();
         let cell = zone.map_or(UVec2::ZERO, |z| {
+            if let Some(ref walk) = walk {
+                return UVec2::new(walk[i], 0);
+            }
             let bounds = &zones[z];
             let uv = (p.xz() - bounds.min) / (bounds.max - bounds.min);
             (uv * grids[z])
@@ -181,6 +220,24 @@ impl CeilingCircuits {
                 }
             })
             .collect();
+
+        // In low light a covered entrance usually retains a courtesy light.
+        // Score the actual landing, not the centroid of an alternating bank,
+        // a person's current position or anything derived from a camera.
+        if scene.generator_version >= super::super::envelope::courtyard::OPEN_EDGE_VERSION {
+            if let Some(roof) = scene.envelope.as_ref().and_then(|e| e.courtyard) {
+                let landing = Vec2::new(scene.door_x, (roof.max.y + scene.room_size.z * 0.5) * 0.5);
+                let distance = |p: &Vec3| p.xz().distance_squared(landing);
+                if let Some((i, _)) = mounts[..primary]
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+                {
+                    let ambient = controls.diffuse_sky_lux() + 0.20 * controls.sun_lux;
+                    banks[mount_circuits[i]].priority += 1.1 / (1. + ambient / 22.);
+                }
+            }
+        }
 
         // Select whole banks against a budget in *fixtures*. One occupied bank
         // stays on even in a small suite. The adjoining bay has independent use.

@@ -9,6 +9,7 @@ mod attendance;
 pub(super) mod conversation;
 pub(super) mod desk;
 mod focus;
+pub(super) use focus::focused_tablemate;
 mod screens;
 pub use attendance::RoomAttendance;
 pub(super) use attendance::VERSION as ATTENDANCE_VERSION;
@@ -245,6 +246,7 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
         .collect();
     let room = RoomGeometry::default();
     let gathering = attendance::gathering(scene);
+    let courtyard = terrace(scene);
     let mut seats: Vec<_> = scene
         .objects
         .iter()
@@ -254,7 +256,10 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
         })
         .map(|o| Seat::Chair(o.id))
         .collect();
-    if gathering {
+    // Linked picnic benches are real dining stations. Give each usable
+    // portion a chance to host a diner instead of relying solely on the
+    // small pool of passengers who happen to stop on their way through.
+    if gathering || courtyard {
         seats.extend(waiting::dining_places(scene).map(Seat::Booth));
     }
     seats.shuffle(&mut rng);
@@ -272,13 +277,13 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
                 break;
             }
         } else if (scene.generator_version < attendance::VERSION && scene.humans.len() >= 16)
-            || !rng.random_bool(density.into())
+            || !seat.requested(scene, courtyard, density, &mut rng)
         {
             continue;
         }
         let occupant = match seat {
             Seat::Chair(id) => {
-                let saved = attendance.map(|_| rng.clone());
+                let saved = (attendance.is_some() || courtyard).then(|| rng.clone());
                 let person =
                     chair_occupant(scene, id, engagement, &computer_surfaces, &mut rng, &room);
                 if person.is_none() {
@@ -289,8 +294,10 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
                 person
             }
             Seat::Booth(bay) => {
-                let pose = seated_pose(true, false, engagement, &mut rng);
                 let bank = &scene.objects[bay.bank];
+                // A drink on a knee-high coffee table isn't a work surface.
+                let working_height = !waiting::club_seat(bank);
+                let pose = seated_pose(working_height, false, engagement, &mut rng);
                 let mut person = sample_person(
                     rng.random(),
                     scene.objects.len() + scene.humans.len(),
@@ -312,21 +319,14 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
             scene.rejected_human_placements += 1;
         }
     }
-    if let Some(demand) = attendance {
-        for (id, saved) in pullbacks {
-            if scene.humans.len() >= demand.requested_seated {
-                break;
-            }
-            if let Some(person) = attendance::pull_back_chair(
-                scene,
-                id,
-                engagement,
-                &computer_surfaces,
-                &saved,
-                &room,
-            ) {
-                scene.humans.push(person);
-            }
+    for (id, saved) in pullbacks {
+        if attendance.is_some_and(|d| scene.humans.len() >= d.requested_seated) {
+            break;
+        }
+        if let Some(person) =
+            attendance::pull_back_chair(scene, id, engagement, &computer_surfaces, &saved, &room)
+        {
+            scene.humans.push(person);
         }
     }
     let mat_class = scene.program.as_ref().and_then(|p| p.gym_use)
@@ -356,7 +356,11 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
         let standing = attendance::count(2, density, &mut rng);
         for _ in 0..standing {
             for _ in 0..96 {
-                let pose = standing_pose(&mut rng);
+                let pose = if courtyard {
+                    attendance::attendee_pose(&mut rng)
+                } else {
+                    standing_pose(&mut rng)
+                };
                 let (p, yaw) = standing_candidate(scene, pose, &mut rng);
                 if place_standing(scene, p, yaw, pose, false, &mut rng, &room) {
                     break;
@@ -373,6 +377,37 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
 enum Seat {
     Chair(usize),
     Booth(waiting::Bay),
+}
+
+pub(super) fn terrace(scene: &IndoorManifest) -> bool {
+    scene.layout == IndoorLayout::Courtyard
+        && scene.generator_version
+            >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION
+}
+
+impl Seat {
+    /// Some visitors arrive together, others find a place on their own.
+    /// Mix a common draw from the installed table with an independent one.
+    /// Each has the caller's probability, so no table size is favoured.
+    fn requested(
+        &self,
+        scene: &IndoorManifest,
+        courtyard: bool,
+        density: f32,
+        rng: &mut ChaCha8Rng,
+    ) -> bool {
+        if courtyard && rng.random_bool(0.68) {
+            let id = match self {
+                Self::Chair(id) => *id,
+                Self::Booth(bay) => bay.bank,
+            };
+            if let Some(table) = scene.objects[id].interaction_target {
+                return stream(scene.objects[table].seed, u64::from_le_bytes(*b"TableDay"))
+                    .random_bool(density.into());
+            }
+        }
+        rng.random_bool(density.into())
+    }
 }
 
 fn chair_occupant(
@@ -414,6 +449,12 @@ fn chair_occupant(
             .as_mut()
             .expect("sampled person has a pose program");
         program.chair_seat_height_m = seat;
+        if let Some(side) = chairs::TeachingSeat::writing_side(chair, scene.generator_version) {
+            // Settle a little off the centre of the pan. A single arm with
+            // a writing tablet needs room on that side of the waist.
+            program.weight_shift = 0.65 * program.weight_shift - 0.023 * side;
+            program.lean.y = program.lean.y.max(-0.094);
+        }
         program.stool_support = stool
             .then(|| chairs::stool::parameters_at(chair, scene.generator_version).support(chair));
         person.joints = program.solve(person.stature, person.build, person.shoulder_width, true);
@@ -466,7 +507,7 @@ fn chair_occupant(
             }
         }
     }
-    if scene.attendance.is_some() {
+    if scene.attendance.is_some() || terrace(scene) {
         // Keep this person's morphology and clothes. In a crowded row a quiet,
         // compact lap pose can fit where the original gesture or knees cannot.
         person.pose = HumanPoseKind::SeatedListening;
@@ -474,6 +515,12 @@ fn chair_occupant(
         let mut lap = poses::PoseProgram::sample(person.seed, person.pose);
         lap.chair_seat_height_m = base.chair_seat_height_m;
         lap.pan_posture = base.pan_posture;
+        if chair.variant == 10
+            && scene.generator_version >= super::super::program::STUDY_PLACES_VERSION
+        {
+            lap.weight_shift = base.weight_shift;
+            lap.lean.y = lap.lean.y.max(-0.094);
+        }
         lap.stool_support = base.stool_support;
         lap.stride *= 0.35;
         let mut fit_rng = stream(person.seed, u64::from_le_bytes(*b"ChairLap"));
@@ -563,6 +610,39 @@ fn place_standing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn courtyard_parties_can_share_a_table_without_filling_every_table() {
+        use crate::scene::procedural_indoor::objects::tables::bistro;
+        let mut covers = [0; 5];
+        let mut choices = [0; 2];
+        let mut rng = stream(9, 41);
+        for seed in 0..192 {
+            let scene =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.65, 0, 0.45)
+                    .unwrap();
+            super::super::validate(&scene).unwrap_or_else(|e| panic!("courtyard {seed}: {e}"));
+            for t in scene.objects.iter().filter(|o| bistro::applies(o)) {
+                let mut guests = 0;
+                for o in scene
+                    .objects
+                    .iter()
+                    .filter(|o| o.kind == ObjectKind::Chair && o.interaction_target == Some(t.id))
+                {
+                    let s = Seat::Chair(o.id);
+                    assert!(!s.requested(&scene, true, 0., &mut rng));
+                    assert!(s.requested(&scene, true, 1., &mut rng));
+                    choices[usize::from(s.requested(&scene, true, 0.45, &mut rng))] += 1;
+                    guests += usize::from(scene.humans.iter().any(|h| h.chair == Some(o.id)));
+                }
+                covers[guests] += 1;
+            }
+        }
+        let rate = choices[1] as f32 / (choices[0] + choices[1]) as f32;
+        eprintln!("courtyard café demand {rate:.3}, table occupancy {covers:?}");
+        assert!((0.35..0.55).contains(&rate));
+        assert!(covers[0] > 30 && covers[1] > 10 && covers[2..].iter().sum::<usize>() > 14);
+    }
 
     #[test]
     fn furniture_and_continuous_engagement_condition_pose_mixture() {

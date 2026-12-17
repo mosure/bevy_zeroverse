@@ -15,6 +15,7 @@ pub(crate) mod equipment;
 pub(crate) mod floor;
 pub mod functional;
 mod furnishing;
+mod indoor_features;
 pub mod kitchen;
 mod lounge_storage;
 pub use lounge_storage::SupportPlane;
@@ -299,6 +300,7 @@ pub struct IndoorObject {
     pub support: Option<usize>,
     pub neighbor: bool,
     /// Chair or dining banquette -> table/work surface. Served dish -> its seat.
+    /// Lecture notebook or pad -> designated student chair.
     /// Display/laptop or aimed desk fan -> work chair. Music desk or piano -> player chair.
     /// Recycling bin -> its general-waste partner. Changing bench -> its locker bank.
     /// Each side of a back-to-back locker island identifies the opposing bank.
@@ -787,7 +789,12 @@ impl IndoorManifest {
         };
         // Choose the installed floor before sampling its finish and metric scale.
         if layout == IndoorLayout::Courtyard {
-            scene.floor_style = 2;
+            scene.floor_style = if stream(seed, u64::from_le_bytes(*b"YardDeck")).random_bool(0.31)
+            {
+                0
+            } else {
+                2
+            };
         } else if layout == IndoorLayout::Gymnasium {
             use super::program::court::GymUse;
             let resilient = match scene.program.as_ref().and_then(|p| p.gym_use) {
@@ -895,6 +902,14 @@ impl IndoorManifest {
         let open_floor = matches!(layout, IndoorLayout::Courtyard | IndoorLayout::Gymnasium);
         let printer = if open_floor {
             scene.select_primary_room();
+            // The courtyard already fits outdoor commissions to its arcades.
+            // Clear-span halls can use perimeter space above the equipment.
+            if layout == IndoorLayout::Gymnasium {
+                let walls = wall_runs::installation_walls(&scene);
+                let structure = scene.camera_obstacles();
+                scene.furnish_wall_features(&walls, &structure);
+                scene.finish_artwork(0);
+            }
             None
         } else {
             scene.furnish_interior_details()
@@ -923,6 +938,7 @@ impl IndoorManifest {
         scene.furnish_meeting_microphones(&service_structure);
         scene.furnish_extinguisher(&service_structure);
         scene.furnish_ceiling_devices(&service_structure);
+        scene.furnish_festoons(&service_structure);
         // Routing depends on settled people, but may append new object instances.
         // Assign the final disjoint human ID range before camera/annotation export.
         for (index, human) in scene.humans.iter_mut().enumerate() {
@@ -1153,9 +1169,7 @@ impl IndoorManifest {
         structure: &PlacementStructure,
         fit: Option<&SeatFit>,
     ) -> bool {
-        let peers = self
-            .objects
-            .iter()
+        let peers = SeatFit::visit(&self.objects, fit)
             .filter(|o| o.id != object.id && o.blocks_placement(allow_furniture));
         self.placement_clear_among_fitting(object, margin, structure, peers, fit)
     }
@@ -1168,6 +1182,31 @@ impl IndoorManifest {
         peers: impl Iterator<Item = &'a IndoorObject>,
     ) -> bool {
         self.placement_clear_among_fitting(object, margin, structure, peers, None)
+    }
+
+    /// The gallery limits objects under it. Only an installed specimen tree
+    /// with its entire crown in open air gets the outdoor height allowance.
+    /// Keep the original ceiling for cameras, lights and every other object.
+    pub(crate) fn installation_top_limit(&self, object: &IndoorObject, lo: Vec2, hi: Vec2) -> f32 {
+        use super::plants::bed::tree_well::{TreeWell, EAVE_SETBACK_M, MAX_COURT_TREE_M};
+        if object.kind == ObjectKind::PlantingBed
+            && self.layout == IndoorLayout::Courtyard
+            && self.generator_version >= super::envelope::courtyard::OPEN_EDGE_VERSION
+            && !object.neighbor
+            && TreeWell::stock(object, self.generator_version).is_some()
+            && self
+                .envelope
+                .as_ref()
+                .and_then(|e| e.courtyard)
+                .is_some_and(|roof| {
+                    lo.cmpge(roof.min + EAVE_SETBACK_M).all()
+                        && hi.cmple(roof.max - EAVE_SETBACK_M).all()
+                })
+        {
+            MAX_COURT_TREE_M
+        } else {
+            self.minimum_ceiling_height(lo, hi) - object.overhead_clearance()
+        }
     }
 
     fn placement_clear_among_fitting<'a>(
@@ -1195,7 +1234,7 @@ impl IndoorManifest {
                 } else {
                     !self.floor_support_clear(lo, hi)
                 }
-        }) || hi.y > self.minimum_ceiling_height(lo.xz(), hi.xz()) - object.overhead_clearance()
+        }) || hi.y > self.installation_top_limit(object, lo.xz(), hi.xz())
         {
             return false;
         }
@@ -1307,7 +1346,11 @@ impl IndoorManifest {
         {
             // An accepted functional group owns this relationship. Nearest
             // surface assignment is only for independently placed seating.
+            // An integral writing tablet is already a work surface.
+            // A separate desk nearby belongs to a different student.
             if chair.interaction_target.is_some()
+                || (chair.variant == 10
+                    && self.generator_version >= super::program::STUDY_PLACES_VERSION)
                 || (self.layout == IndoorLayout::RehearsalRoom && !chair.neighbor)
             {
                 continue;
@@ -1818,6 +1861,14 @@ impl IndoorManifest {
     /// Visibility may replace ceiling-installation reserves with their actual
     /// triangles. Collision queries always include the full reserves.
     pub(crate) fn structural_obstacles_with_ceiling(&self, ceiling: bool) -> Vec<(Vec3, Vec3)> {
+        let mut obstacles = self.sight_obstacles(ceiling);
+        self.append_shade_clearance(&mut obstacles);
+        obstacles
+    }
+
+    /// The coverage BVH supplies the actual shade fabric and pole in
+    /// place of the conservative volumes used by the clearance tests.
+    pub(super) fn sight_obstacles(&self, ceiling: bool) -> Vec<(Vec3, Vec3)> {
         let mut obstacles = self.column_obstacles(ceiling, true);
         if let Some(program) = &self.program {
             for p in &program.partitions {
@@ -1828,7 +1879,15 @@ impl IndoorManifest {
     }
 
     pub(super) fn columns(&self) -> Vec<(Vec3, Vec3)> {
-        self.column_obstacles(true, true)
+        let mut boxes = self.column_obstacles(true, true);
+        self.append_shade_clearance(&mut boxes);
+        boxes
+    }
+
+    fn append_shade_clearance(&self, boxes: &mut Vec<(Vec3, Vec3)>) {
+        for (table, shade) in super::objects::tables::bistro::installations(self) {
+            boxes.extend(shade.obstacles(table));
+        }
     }
 
     pub(super) fn append_installed_obstacles(

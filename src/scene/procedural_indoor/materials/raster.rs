@@ -2,12 +2,13 @@
 mod ink;
 
 pub(super) const N: i32 = 256;
-pub(super) struct Canvas(pub Vec<u8>, [i32; 4]);
-impl Canvas {
+pub(super) type Canvas = Raster<256>;
+pub(super) struct Raster<const SIDE: usize>(pub Vec<u8>, [i32; 4]);
+impl<const SIDE: usize> Raster<SIDE> {
     pub(super) fn new(color: [u8; 3]) -> Self {
         Self(
-            [color[0], color[1], color[2], 255].repeat((N * N) as usize),
-            [0, 0, N, N],
+            [color[0], color[1], color[2], 255].repeat(SIDE * SIDE),
+            [0, 0, SIDE as i32, SIDE as i32],
         )
     }
     /// Nested panel clipping prevents graphs, text and media from bleeding into neighbors.
@@ -27,7 +28,7 @@ impl Canvas {
         if !(self.1[0]..self.1[2]).contains(&x) || !(self.1[1]..self.1[3]).contains(&y) {
             return;
         }
-        let i = ((y * N + x) * 4) as usize;
+        let i = ((y * SIDE as i32 + x) * 4) as usize;
         let alpha = alpha.clamp(0., 1.);
         for (channel, value) in color.into_iter().enumerate() {
             self.0[i + channel] =
@@ -35,7 +36,7 @@ impl Canvas {
         }
     }
     pub(super) fn ellipse(&mut self, center: [f32; 2], radius: [f32; 2], color: [u8; 3]) {
-        self.ellipse_clipped(center, radius, color, [0, 0, N, N]);
+        self.ellipse_clipped(center, radius, color, [0, 0, SIDE as i32, SIDE as i32]);
     }
     pub(super) fn ellipse_clipped(
         &mut self,
@@ -62,13 +63,14 @@ impl Canvas {
         }
         // Reuse the exact divided/squared coordinates, not reciprocal products
         // or an approximate ellipse boundary. Clip once, before pixel work.
-        let mut horizontal = [0.; N as usize];
+        let mut horizontal = [0.; SIDE];
         for (x, value) in (x0..=x1).zip(&mut horizontal) {
             *value = ((x as f32 - center[0]) / radius[0].max(0.1)).powi(2);
         }
         for y in y0..=y1 {
             let vertical = ((y as f32 - center[1]) / radius[1].max(0.1)).powi(2);
-            let row = &mut self.0[((y * N + x0) * 4) as usize..((y * N + x1 + 1) * 4) as usize];
+            let row = &mut self.0
+                [((y * SIDE as i32 + x0) * 4) as usize..((y * SIDE as i32 + x1 + 1) * 4) as usize];
             for (pixel, &horizontal) in row.as_chunks_mut::<4>().0.iter_mut().zip(&horizontal) {
                 if horizontal + vertical <= 1. {
                     // Opaque blending is exactly this RGB assignment. Preserve
@@ -89,18 +91,29 @@ impl Canvas {
             .fold(f32::NEG_INFINITY, f32::max);
         // Scanline filling visits each covered pixel once, rather than testing
         // every edge at every texel. Small paths are bounded by the 256px atlas.
-        let mut intersections = Vec::with_capacity(points.len());
-        for y in (min_y.floor() as i32).max(0)..=(max_y.ceil() as i32).min(N - 1) {
-            intersections.clear();
+        // Leaves, sails and cut paper can contain hundreds of small
+        // polygons. Each edge can contribute at most one crossing.
+        let mut small = [0.; 96];
+        let mut large;
+        let intersections = if points.len() <= small.len() {
+            &mut small[..]
+        } else {
+            large = vec![0.; points.len()];
+            &mut large[..]
+        };
+        for y in (min_y.floor() as i32).max(self.1[1])..=(max_y.ceil() as i32).min(self.1[3] - 1) {
+            let mut count = 0;
             let fy = y as f32 + 0.5;
             for i in 0..points.len() {
                 let a = points[i];
                 let b = points[(i + 1) % points.len()];
                 if (a[1] <= fy && b[1] > fy) || (b[1] <= fy && a[1] > fy) {
-                    intersections.push(a[0] + (fy - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+                    intersections[count] = a[0] + (fy - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                    count += 1;
                 }
             }
-            intersections.sort_by(f32::total_cmp);
+            let intersections = &mut intersections[..count];
+            intersections.sort_unstable_by(f32::total_cmp);
             for pair in intersections.as_chunks::<2>().0 {
                 self.rect(
                     pair[0].ceil() as i32,
@@ -171,7 +184,8 @@ impl Canvas {
             return;
         }
         for y in y.max(self.1[1])..(y + h).min(self.1[3]) {
-            let row = &mut self.0[((y * N + x0) * 4) as usize..((y * N + x1) * 4) as usize];
+            let row = &mut self.0
+                [((y * SIDE as i32 + x0) * 4) as usize..((y * SIDE as i32 + x1) * 4) as usize];
             for pixel in row.as_chunks_mut::<4>().0 {
                 pixel[..3].copy_from_slice(&color);
             }

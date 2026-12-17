@@ -12,7 +12,7 @@ pub(in super::super) const VERSION: u32 = 489;
 /// Intersect the arm's horizontal heading with the usable part of a convex
 /// desktop. Shrink by the palm margin and reserve the fingertip span at the
 /// far end. Worktop outlines have positive winding in the local XZ plane.
-fn desk_target(
+pub(super) fn desk_target(
     surface: &WorktopContact,
     origin: Vec3,
     goal: Vec3,

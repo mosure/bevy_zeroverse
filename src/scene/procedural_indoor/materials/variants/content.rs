@@ -1,6 +1,7 @@
 //! Owned content synthesis jobs. Only immutable images cross worker boundaries;
 //! asset handles are allocated in the original surface/slot order on binding.
 use super::*;
+use art::sheets::Format;
 
 enum Prepared {
     Screen(Box<screens::PreparedScreen>),
@@ -11,7 +12,13 @@ enum Prepared {
 }
 
 impl Prepared {
-    fn new((surface, slot): (Surface, usize), seed: u64, version: u32) -> Self {
+    fn new(input: Input) -> Self {
+        let Input {
+            key: (surface, slot),
+            seed,
+            version,
+            format,
+        } = input;
         match surface {
             Surface::Screen | Surface::PhoneScreen | Surface::Television => {
                 let kind = match surface {
@@ -22,7 +29,13 @@ impl Prepared {
                 Self::Screen(Box::new(screens::prepare(seed, kind)))
             }
             Surface::Whiteboard => Self::Board(Box::new(boards::prepare(seed))),
-            Surface::Art => Self::Art(seed, Box::new(art::maps(seed))),
+            Surface::Art => Self::Art(
+                seed,
+                Box::new(match format {
+                    Format::Print(aspect) => art::maps_at(seed, version, aspect),
+                    Format::Plaster(aspect) => art::mural::maps(seed, version, aspect),
+                }),
+            ),
             Surface::PrintedPaper if (paper::jacket::FIRST..paper::jacket::END).contains(&slot) => {
                 Self::Jacket(Box::new(paper::jacket::prepare(seed, slot, version)))
             }
@@ -42,11 +55,18 @@ impl Prepared {
     }
 }
 
+struct Input {
+    key: (Surface, usize),
+    seed: u64,
+    version: u32,
+    format: Format,
+}
+
 pub(super) struct Job {
     #[cfg(not(target_arch = "wasm32"))]
     prepared: Prepared,
     #[cfg(target_arch = "wasm32")]
-    input: ((Surface, usize), u64, u32),
+    input: Input,
 }
 
 impl Job {
@@ -58,7 +78,7 @@ impl Job {
         #[cfg(not(target_arch = "wasm32"))]
         let prepared = self.prepared;
         #[cfg(target_arch = "wasm32")]
-        let prepared = Prepared::new(self.input.0, self.input.1, self.input.2);
+        let prepared = Prepared::new(self.input);
         prepared.apply(mat, images);
     }
 }
@@ -66,6 +86,7 @@ impl Job {
 pub(super) fn queue(
     seed: u64,
     version: u32,
+    formats: &[Format; CONTENT_COUNT],
     wants: impl Fn(Surface, usize) -> bool + Copy,
 ) -> BTreeMap<(Surface, usize), Job> {
     let inputs: Vec<_> = [
@@ -80,7 +101,16 @@ pub(super) fn queue(
     .flat_map(|surface| {
         (0..count(surface))
             .filter(move |&slot| wants(surface, slot))
-            .map(move |slot| ((surface, slot), content_seed(seed, surface, slot)))
+            .map(move |slot| Input {
+                key: (surface, slot),
+                seed: content_seed(seed, surface, slot),
+                version,
+                format: if surface == Surface::Art {
+                    formats[slot]
+                } else {
+                    Format::Print(1.)
+                },
+            })
     })
     .collect();
     #[cfg(not(target_arch = "wasm32"))]
@@ -90,12 +120,12 @@ pub(super) fn queue(
         // individually spawned Tasks here would deadlock that supported case.
         crate::scene::procedural_indoor::preparation::workers::pool()
             .scope(|scope| {
-                for (key, seed) in inputs {
+                for input in inputs {
                     scope.spawn(async move {
                         (
-                            key,
+                            input.key,
                             Job {
-                                prepared: Prepared::new(key, seed, version),
+                                prepared: Prepared::new(input),
                             },
                         )
                     });
@@ -107,14 +137,7 @@ pub(super) fn queue(
     #[cfg(target_arch = "wasm32")]
     inputs
         .into_iter()
-        .map(|(key, seed)| {
-            (
-                key,
-                Job {
-                    input: (key, seed, version),
-                },
-            )
-        })
+        .map(|input| (input.key, Job { input }))
         .collect()
 }
 
@@ -188,9 +211,12 @@ mod tests {
                     (Surface::PrintedPaper, paper::score::FIRST + 1),
                 ])
                 .collect();
-            let mut jobs = queue(seed, version, |surface, slot| {
-                used.contains(&(surface, slot))
-            });
+            let mut jobs = queue(
+                seed,
+                version,
+                &[Format::Print(1.); CONTENT_COUNT],
+                |surface, slot| used.contains(&(surface, slot)),
+            );
             assert_eq!(jobs.len(), used.len());
             for (surface, slot) in used {
                 let content_seed = content_seed(seed, surface, slot);
@@ -208,7 +234,7 @@ mod tests {
                     Surface::PhoneScreen => screens::apply(content_seed, true, &mut a, &mut ia),
                     Surface::Television => screens::apply_tv(content_seed, &mut a, &mut ia),
                     Surface::Whiteboard => boards::apply(content_seed, &mut a, &mut ia),
-                    Surface::Art => art::apply(content_seed, &mut a, &mut ia),
+                    Surface::Art => art::apply(content_seed, version, &mut a, &mut ia),
                     Surface::PrintedPaper
                         if (paper::jacket::FIRST..paper::jacket::END).contains(&slot) =>
                     {
@@ -231,7 +257,13 @@ mod tests {
                 assert_materials_equal(&a, &ia, &b, &ib);
             }
             assert!(jobs.is_empty());
-            assert!(queue(seed, version, |_, _| false).is_empty());
+            assert!(queue(
+                seed,
+                version,
+                &[Format::Print(1.); CONTENT_COUNT],
+                |_, _| false
+            )
+            .is_empty());
         }
     }
 }

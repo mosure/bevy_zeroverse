@@ -38,15 +38,23 @@ pub(crate) fn feature_edges(
         .filter_map(|wall| {
             let p = envelope.footprint[wall.edge];
             let q = envelope.footprint[(wall.edge + 1) % envelope.footprint.len()];
-            let area = p.distance(q)
-                * (envelope.ceiling_height(scene.room_size, p)
-                    + envelope.ceiling_height(scene.room_size, q))
-                * 0.5;
+            let left = envelope.ceiling_height(scene.room_size, p);
+            let right = envelope.ceiling_height(scene.room_size, q);
+            let span = p.distance(q);
+            let area = span * (left + right) * 0.5;
+            // A timber dado or a full masonry lining has already replaced
+            // this part of the paint face. Match the wall mesh's finish line.
+            let base = if scene.generator_version >= 498 {
+                wall.lining
+                    .map_or(0., |lining| lining.installed_height(left, right))
+            } else {
+                0.
+            };
             let openings = wall
                 .aperture_bounds()
-                .map(|(lo, hi)| (hi - lo).element_product())
+                .map(|(lo, hi)| (hi.x - lo.x) * (hi.y - lo.y.max(base)).max(0.))
                 .sum::<f32>();
-            let solid = (area - openings).max(0.);
+            let solid = (area - span * base - openings).max(0.);
             (solid > 2. && solid > area * 0.20)
                 .then(|| (wall.edge, solid * rng.random_range(0.25_f32..1.)))
         })

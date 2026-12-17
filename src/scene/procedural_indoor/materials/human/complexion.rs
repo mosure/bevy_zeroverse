@@ -14,6 +14,7 @@ use bevy::prelude::*;
 use rand::Rng;
 use std::collections::BTreeMap;
 
+mod brows;
 mod freckles;
 mod occlusion;
 mod surface;
@@ -82,8 +83,16 @@ fn paint_roots(pixels: &mut [[u8; 4]], person: &IndoorHuman, skin: Vec3) {
     let drift = r.random_range(-0.65..0.65);
     let reach = r.random_range(3.0..5.8);
     let length: [f32; SIZE] = std::array::from_fn(|_| r.random_range(0.50..1.30));
+    let fitted = person.portrait_detail().is_some();
     for y in 1..13 {
         let t = y as f32 + 0.5 - SIZE as f32 * ROOT_V;
+        // The packed inner roots receive less light than the sparse
+        // fringe. Keep the exposed forehead side at its original value.
+        let shade = if fitted {
+            1. - 0.28 * (-t).clamp(0., 1.)
+        } else {
+            1.
+        };
         for x in 8..SIZE - 8 {
             let u = x as f32 / SIZE as f32 - 0.5;
             let part = (drift + 0.9 * u) * t;
@@ -101,8 +110,7 @@ fn paint_roots(pixels: &mut [[u8; 4]], person: &IndoorHuman, skin: Vec3) {
                     // At the scalp the fine fringe overlaps the undercoat.
                     // Away from the cut, only the isolated ends remain.
                     let fill = weight + 0.84 * amount * weight * (1. - weight);
-                    let [r, g, b] = base
-                        .lerp(roots, fill)
+                    let [r, g, b] = (base.lerp(roots, fill) * shade)
                         .to_array()
                         .map(|v| transfer.encode(v));
                     [r, g, b, 255]
@@ -137,18 +145,32 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     };
     let skin = srgb(HumanSurface::Skin) * 0.985;
     let brow = srgb(HumanSurface::Brow);
+    let detail = person.portrait_detail();
     let neutral = rgb(skin);
     let mut pixels = vec![neutral; SIZE * SIZE];
     // The lobes have compact support. Most of the chart, including the
     // entire neck and nape transition, has exactly the body pigment.
+    let region = -0.075..if detail.is_some() { 0.016 } else { 0.008 };
     for y in 0..SIZE * 3 / 4 {
         let height = (0.34 - (y as f32 + 0.5) / SIZE as f32) / 3.45;
-        if !(-0.075..0.008).contains(&height) {
+        if !region.contains(&height) {
             continue;
         }
         for x in 2..SIZE - 2 {
             let angle = ((x as f32 + 0.5) / SIZE as f32 - 0.5) * 3.20;
-            pixels[y * SIZE + x] = rgb(tint(skin, pigment, angle, height));
+            let mut c = tint(skin, pigment, angle, height);
+            if let Some(detail) = detail {
+                // Work in the face chart, so the tear duct and lids stay
+                // with the socket when the eyes turn to a new fixation.
+                let a = angle.abs();
+                let corner = lobe((a - 0.235) / 0.073, height / 0.005);
+                let lid = lobe((a - 0.38) / 0.23, (height - 0.004) / 0.012);
+                c *= Vec3::ONE
+                    + Vec3::new(-0.008, -0.102, -0.065)
+                        * (corner * (0.48 + 0.52 * detail.sclera_flush))
+                    + Vec3::new(-0.083, -0.107, -0.091) * (lid * (0.42 + 0.58 * pigment.under_eye));
+            }
+            pixels[y * SIZE + x] = rgb(c);
         }
     }
     if let Some(finish) = pigment.finish {
@@ -180,7 +202,7 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     if let Some(lines) = Lines::for_wearer(person) {
         lines.tint(&mut pixels);
     }
-    if person.has_forehead_roots() {
+    if person.has_root_chart() {
         paint_roots(&mut pixels, person, skin);
     }
 
@@ -189,6 +211,7 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     // existing fitted strip without transparent cards.
     let paired = pigment.finish.is_some();
     let fitted = person.portrait().is_some();
+    let detail = detail.filter(|_| paired);
     let brow_at = |side, x, y| {
         if paired {
             paired_brow_uv(side, x, y, fitted)
@@ -198,6 +221,16 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     };
     let row_start = SIZE * (SIZE * 3 / 4);
     for side in 0..if paired { 2 } else { 1 } {
+        if let Some(detail) = detail {
+            brows::paint(
+                &mut coverage,
+                person.seed,
+                side,
+                pigment.brow_density,
+                detail.brow_sweep,
+            );
+            continue;
+        }
         let salt = if side == 0 {
             *b"BrowHair"
         } else {
@@ -254,7 +287,11 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
             .min((1. - v) * 5.)
             .clamp(0., 1.);
         // Leave room for individual fibres and visible skin within the brow.
-        let undercoat = if paired {
+        let undercoat = if detail.is_some() {
+            // Keep skin between fibres, especially above and below the ridge.
+            let ridge = (1. - (v - 0.5).abs() * 1.95).clamp(0., 1.);
+            (0.12 + 0.33 * pigment.brow_density) * ridge * (1. - 0.43 * u)
+        } else if paired {
             0.10 + 0.36 * pigment.brow_density
         } else {
             0.27 + 0.51 * pigment.brow_density
@@ -278,7 +315,7 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     }
     if pigment.lid_margins.is_some() {
         image.texture_descriptor.label = Some("Indoor facial pigment with lid margins");
-        paint_lid_ramp(&mut image, skin, brow);
+        paint_lid_ramp(&mut image, skin, brow, detail.is_some());
     }
     if fitted && paired {
         paint_nails(&mut image, person, skin);
@@ -289,7 +326,7 @@ fn chart(person: &IndoorHuman, pigment: FacePigment) -> Image {
     image
 }
 
-fn paint_lid_ramp(image: &mut Image, skin: Vec3, brow: Vec3) {
+fn paint_lid_ramp(image: &mut Image, skin: Vec3, brow: Vec3, fitted: bool) {
     // The brow and frontal skin stop before the last row. Author a small
     // coverage ramp at its useful mip levels so a subpixel lid margin
     // filters smoothly. The coarser levels keep the neutral skin color.
@@ -308,7 +345,12 @@ fn paint_lid_ramp(image: &mut Image, skin: Vec3, brow: Vec3) {
             let filtered = ((size as f32 - 4.) / 12.).clamp(0., 1.);
             let t =
                 ((u - 0.06) / 0.22).clamp(0., 1.) * ((0.39 - u) / 0.09).clamp(0., 1.) * filtered;
-            let c = Srgba::from(base.mix(&root, t));
+            let coverage = if fitted {
+                t * (1. + 0.55 * (1. - t))
+            } else {
+                t
+            };
+            let c = Srgba::from(base.mix(&root, coverage));
             let i = offset + ((size - 1) * size + x) * 4;
             data[i..i + 4].copy_from_slice(&rgb(Vec3::new(c.red, c.green, c.blue)));
         }

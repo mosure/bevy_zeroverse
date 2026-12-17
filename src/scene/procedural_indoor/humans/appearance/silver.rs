@@ -2,6 +2,51 @@
 //! never the choice of cut or the colour of pigmented hair.
 use super::{stream, Color, Deserialize, Mix, Rng, Serialize};
 
+/// Keep the existing appearance and brow draws. In particular the decision
+/// to lighten the hair must never select a different face or outfit.
+pub(super) fn base_pigment(rng: &mut impl Rng, pigment: &mut impl Rng) -> ([f32; 3], f32) {
+    let darkness = rng.random_range(0.045..0.56);
+    let hair = if rng.random_bool(0.08) {
+        [darkness; 3]
+    } else {
+        let green = darkness * rng.random_range(0.50..0.86);
+        [darkness, green, green * rng.random_range(0.45..0.78)]
+    };
+    let hair = if pigment.random::<f32>() < 0.31 {
+        let copper = pigment.random::<f32>().powi(2);
+        let light = pigment.random_range(0.42..0.89);
+        [
+            light,
+            light * (0.84 - 0.39 * copper),
+            light * (0.62 - 0.39 * copper),
+        ]
+    } else {
+        hair
+    };
+    (hair, pigment.random_range(0.52..0.93))
+}
+
+/// Tone the pigmented fibres before the mixture with silver hair. Include
+/// cool charcoal, ash, mushroom brown and less saturated sandy highlights
+/// alongside the original warmer brunettes, flax and copper.
+pub(super) fn tone([r, g, b]: [f32; 3], rng: &mut impl Rng) -> [f32; 3] {
+    let mix = match rng.random_range(0..100) {
+        0..=16 => rng.random_range(1.02..1.23),
+        17..=58 => rng.random_range(0.48..0.97),
+        59..=82 => rng.random_range(0.12..0.48),
+        _ => return [r, g, b],
+    };
+    // Retain most of the value contrast. A small independent undertone
+    // separates ashy from beige shades even at the neutral end of the range.
+    let neutral = 0.58 * r + 0.36 * g + 0.06 * b;
+    let shift = rng.random_range(-0.05..0.04) * neutral;
+    [
+        r + (neutral - r) * mix,
+        g + (neutral - g) * mix + shift * 0.34,
+        b + (neutral - b) * mix - shift,
+    ]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SilverHair {
     /// Pale fibre albedo in sRGB.
@@ -62,6 +107,41 @@ mod tests {
     use crate::scene::procedural_indoor::humans::{
         appearance::Appearance, morphology::BodyProgram, HumanOutfit, HumanSurface,
     };
+
+    #[test]
+    fn hair_can_be_cool_muted_or_warm_at_each_value_without_reselecting_the_wearer() {
+        let mut counts = [[[0_u32; 3]; 3]; 2];
+        for seed in 0..4096 {
+            let mut body = stream(seed, 46);
+            let _ = super::super::wardrobe::base_dyes(&mut body);
+            let mut pigment = stream(seed, 0x48414952544f4e45);
+            let (base, brow) = base_pigment(&mut body, &mut pigment);
+            let toned = tone(base, &mut pigment);
+            if seed < 64 {
+                let p = Appearance::sample_dressed(seed, HumanOutfit::Knitwear);
+                assert_eq!(p.hair, toned);
+                assert_eq!(p.brow_value, Some(brow));
+                assert_eq!(p.melanin, body.random_range(0.0..1.0));
+                assert_eq!(
+                    p.hair,
+                    Appearance::sample_dressed(seed, HumanOutfit::Polo).hair
+                );
+            }
+            for (i, colour @ [r, _, b]) in [base, toned].into_iter().enumerate() {
+                assert!(colour.iter().all(|v| (0.0..=1.).contains(v)));
+                let value = usize::from(r >= 0.24) + usize::from(r >= 0.54);
+                let warmth = usize::from(b < r * 1.02) + usize::from(b < r * 0.60);
+                counts[i][value][warmth] += 1;
+            }
+        }
+        println!("4096 hair colours by value and relative blue/red channel, cool, muted, warm {counts:?}");
+        for [cool, _, _] in counts[0] {
+            assert_eq!(cool, 0);
+        }
+        for [cool, muted, warm] in counts[1] {
+            assert!(cool > 30 && muted > 200 && warm > 65, "{counts:?}");
+        }
+    }
 
     #[test]
     fn pigmentation_is_diverse_at_both_ends_of_the_adult_range() {

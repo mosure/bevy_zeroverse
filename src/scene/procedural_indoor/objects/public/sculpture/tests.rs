@@ -32,6 +32,37 @@ fn hits(a: &Assembly, origin: Vec3, direction: Vec3) -> bool {
 }
 
 #[test]
+fn low_casts_and_narrow_tabletop_work_stay_on_their_feet() {
+    let mut forms = BTreeSet::new();
+    for seed in 0..192 {
+        let mut o = audit::fixture(ObjectKind::Sculpture, seed);
+        o.finish_seed = None;
+        for size in [
+            Vec3::new(0.53, 0.245, 0.255),
+            Vec3::new(0.228, 0.11, 0.108),
+            Vec3::new(0.172, 0.42, 0.184),
+        ] {
+            o.size = size;
+            let p = parameters(&o);
+            forms.insert(p.form);
+            let a = build_object_at_version(&o, None, 498);
+            let bounds = audit::check(&o, &a).unwrap();
+            assert!(bounds.min_y_m.abs() < 1e-5);
+            assert!(bounds.max_envelope_overrun_m < 1e-5);
+            if p.form == 2 {
+                let mut slab = Assembly::default();
+                folded_slab(slab.part(p.surface, o.kind.class_name()), size, &p);
+                audit::check_shell(&slab);
+                let (lo, hi) = slab.bounds();
+                assert!(lo.y < size.y * p.base_height && hi.y > size.y * 0.9);
+                assert!(hi.x - lo.x > size.x * 0.23);
+            }
+        }
+    }
+    assert_eq!(forms.len(), 11);
+}
+
+#[test]
 fn pierced_sculpture_bores_are_open_and_welded_across_material_and_uv_seams() {
     let mut counts = [0; 2];
     let mut stocks = BTreeSet::new();

@@ -11,13 +11,17 @@ pub mod fast;
 pub use binding::Skin as SupportedSkin;
 mod mat;
 mod pose;
+mod ribs;
 #[cfg(test)]
 pub(super) use pose::Frame;
 pub(crate) mod runtime;
 mod seated;
 pub(crate) use pose::{fit_pedals, Clip};
+pub(crate) use seated::ArmSweep;
 pub use seated::{SeatedGesture, TableAttention};
 pub(crate) const VERSION: u32 = 353;
+/// Keep the new resting poses and their swept sleeve clearance together.
+pub(crate) const ARM_CLEARANCE_VERSION: u32 = 497;
 pub(crate) const STEPS: usize = 64;
 
 /// Realized range of a seated gesture after support and collision checks.

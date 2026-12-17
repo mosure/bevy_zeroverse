@@ -157,6 +157,7 @@ impl IndoorManifest {
         } else {
             (obj.kind == ObjectKind::LightSwitch && self.entry_wall_attachment_clear(obj))
                 || self.perimeter_attachment_clear(obj)
+                || self.partition_art_backed(obj)
         }
     }
 
@@ -197,15 +198,27 @@ impl IndoorManifest {
                 self.layout,
                 IndoorLayout::Classroom | IndoorLayout::LectureHall
             );
-        let dining = matches!(
-            self.layout,
-            IndoorLayout::Cafe | IndoorLayout::Cafeteria | IndoorLayout::Restaurant
-        );
         let (domain, probability) = match kind {
-            ObjectKind::WallArt => (
-                sampling::Domain::WallArt,
-                if public && !dining { 0.6 } else { 0.2 },
-            ),
+            ObjectKind::WallArt => {
+                // A change of venue name alone shouldn't triple picture
+                // demand. The same collection can dress a foyer or a cafe.
+                let exhibits = self
+                    .objects
+                    .iter()
+                    .filter(|o| {
+                        !o.neighbor
+                            && matches!(
+                                o.kind,
+                                ObjectKind::ArtistEasel
+                                    | ObjectKind::ExhibitionPanel
+                                    | ObjectKind::ExhibitPlinth
+                            )
+                    })
+                    .take(8)
+                    .count() as f64;
+                let chance = 0.04 + 0.32 * self.art_interest() + 0.42 * exhibits / (2. + exhibits);
+                (sampling::Domain::WallArt, chance)
+            }
             ObjectKind::Display => return self.display_demand(),
             ObjectKind::Whiteboard => (
                 sampling::Domain::Whiteboards,

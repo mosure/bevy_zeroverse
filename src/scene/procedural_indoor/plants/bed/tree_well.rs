@@ -4,6 +4,11 @@ use super::*;
 use crate::scene::procedural_indoor::envelope::courtyard::LANDSCAPED_COURT_VERSION;
 use crate::scene::procedural_indoor::plants::landscape::{Canopy, Habit};
 
+/// Upper limit on nursery stock, measured from the finished paving. Only
+/// crowns clear of the surrounding arcades can grow past the eaves.
+pub(crate) const MAX_COURT_TREE_M: f32 = 7.4;
+pub(crate) const EAVE_SETBACK_M: f32 = 0.075;
+
 const HABITS: [Habit; 4] = [
     Habit::Spreading,
     Habit::Vase,
@@ -25,6 +30,8 @@ pub(crate) struct TreeWell {
     edging: Edging,
     ground: Ground,
     pub(crate) canopy: Canopy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    understory: Option<Drift>,
 }
 
 impl TreeWell {
@@ -69,14 +76,30 @@ impl TreeWell {
             narrow: r.random_range(0.73..1.),
             yaw: r.random_range(-PI..PI),
             seed: r.random(),
+            planting: (version
+                >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION)
+                .then_some(collection),
         };
+        let understory = Drift::sample(
+            o,
+            version,
+            collection,
+            &ground,
+            root.y + clear_stem * canopy.height * 0.62,
+            |p| p.length() - Self::trunk_radius(canopy),
+        );
         Some(Self {
             collection,
             well_radii_m,
             edging,
             ground,
             canopy,
+            understory,
         })
+    }
+
+    fn trunk_radius(tree: Canopy) -> f32 {
+        0.03 * tree.height + 0.04 * tree.radius
     }
 
     /// The camera proposal heuristic sees through the open space under the
@@ -85,7 +108,11 @@ impl TreeWell {
         let tree = self.canopy;
         let crown_base = tree.root.y + (tree.clear_stem - 0.045) * tree.height;
         let top = tree.root.y + tree.height;
-        let trunk = 0.03 * tree.height + 0.04 * tree.radius;
+        let trunk = Self::trunk_radius(tree);
+        let basin = self
+            .edging
+            .height_m
+            .max(self.understory.as_ref().map_or(0., Drift::top));
         let layer = |bottom: f32, top: f32, radius: Vec2| {
             (
                 Vec3::Y * ((bottom + top) * 0.5),
@@ -93,8 +120,8 @@ impl TreeWell {
             )
         };
         [
-            layer(0., self.edging.height_m, self.well_radii_m),
-            layer(self.edging.height_m, crown_base, Vec2::splat(trunk)),
+            layer(0., basin, self.well_radii_m),
+            layer(basin, crown_base, Vec2::splat(trunk)),
             layer(crown_base, top, Vec2::splat(tree.radius)),
         ]
     }
@@ -102,6 +129,9 @@ impl TreeWell {
     pub(super) fn build(&self, a: &mut Assembly) {
         self.edging.mesh(a, self.well_radii_m, &self.ground);
         self.ground.mesh(a);
+        if let Some(drift) = &self.understory {
+            drift.build(a);
+        }
         self.canopy.build(a);
     }
 }

@@ -446,11 +446,7 @@ pub(super) fn spawn_metered_lights(
         Transform::from_translation(direction * 30.0).looking_at(Vec3::ZERO, Vec3::Y),
         ChildOf(root),
     ));
-    for lamp in scene
-        .objects
-        .iter()
-        .filter(|o| o.kind == ObjectKind::FloorLamp)
-    {
+    for lamp in super::photometry::point_fixtures(scene) {
         // The bulb sits within a real open fabric shade; its shadowed point light
         // illuminates the nearby seating and wall instead of merely glowing.
         let power = super::photometry::lamp(scene, lamp);
@@ -495,6 +491,8 @@ pub(super) fn spawn_metered_lights(
         let mut entity = commands.spawn((
             Name::new(if lamp.kind == ObjectKind::ExtractionHood {
                 format!("indoor_extraction_hood_{}", lamp.id)
+            } else if lamp.kind == ObjectKind::FloorLamp {
+                format!("courtyard_path_light_{}", lamp.id)
             } else {
                 format!("indoor_desk_lamp_{}", lamp.id)
             }),
@@ -506,7 +504,7 @@ pub(super) fn spawn_metered_lights(
                 radius: beam.radius,
                 shadow_map_near_z: if matches!(
                     lamp.kind,
-                    ObjectKind::DeskLamp | ObjectKind::ExtractionHood
+                    ObjectKind::DeskLamp | ObjectKind::ExtractionHood | ObjectKind::FloorLamp
                 ) {
                     0.012
                 } else {
@@ -593,6 +591,8 @@ pub(crate) fn object_fixture_photometry(
     }
     let beam = if lamp.kind == ObjectKind::DeskLamp {
         super::objects::accessories::lamps::beam(lamp)
+    } else if super::objects::standing_lamp::path::applies(lamp) {
+        super::objects::standing_lamp::path::Head::sample(lamp).beam(lamp)
     } else {
         super::objects::equipment::fixture_beam(lamp)
     };
@@ -703,7 +703,7 @@ fn fixture_lumens_for_count(scene: &IndoorManifest, count: usize) -> f32 {
     // N*flux*utilization/area. More fixtures maintain plausible office lighting
     // as room area changes. Evening retains a slightly lower occupied level.
     let illuminance = scene.target_lux;
-    let area = fixture_floor_area(scene);
+    let area = fixture_layout::gallery::serviced_area(scene, fixture_floor_area(scene));
     let count = count as f32;
     (illuminance * area / (count.max(1.0) * 0.70)).clamp(0.1, 16000.0)
 }

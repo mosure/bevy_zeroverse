@@ -158,6 +158,10 @@ fn expanded_content_finishes_resolve_without_baking_unused_slots() {
     );
     let handle = set.for_part(Surface::Art, &label);
     assert_ne!(handle, set.get(Surface::Art));
+    let stock = materials.get(&set.get(Surface::Art)).unwrap();
+    assert!(stock.base_color_texture.is_none());
+    assert!(stock.normal_map_texture.is_none());
+    assert!(stock.metallic_roughness_texture.is_none());
     let mat = materials.get(&handle).unwrap();
     let image = images
         .get(mat.base_color_texture.as_ref().unwrap())

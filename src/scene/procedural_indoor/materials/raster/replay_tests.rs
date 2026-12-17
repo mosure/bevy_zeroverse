@@ -42,7 +42,7 @@ fn raster_fast_paths_preserve_original_coverage_and_alpha() {
     for case in 0..96_i32 {
         let background = [case as u8, 37, 239];
         let mut actual = Canvas::new(background);
-        let mut expected = Canvas(vec![255; (N * N * 4) as usize], [0, 0, N, N]);
+        let mut expected = Canvas::new([255; 3]);
         rect_reference(&mut expected, 0, 0, N, N, background);
         assert_eq!(actual.0, expected.0);
         for (i, pixel) in actual.0.as_chunks_mut::<4>().0.iter_mut().enumerate() {

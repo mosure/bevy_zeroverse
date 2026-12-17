@@ -1,6 +1,8 @@
 //! Metric stock and aperture specification shared by the artwork mesh and audits.
 use super::*;
-use crate::scene::procedural_indoor::layout::IndoorObject;
+use crate::scene::procedural_indoor::{
+    layout::IndoorObject, objects::presentation::artwork::stand,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,7 +42,19 @@ pub struct FrameProgram {
     /// Printed edge continuation on a stretched or floated work.
     pub image_wrap: bool,
 }
+
+impl FrameProgram {
+    /// On a multi-panel work the print is registered to the outer master,
+    /// not to any one stretcher. Mat offset changes its origin but not its size.
+    pub(crate) fn print_size(&self, o: &IndoorObject) -> Vec2 {
+        stand::panel_size(o).truncate()
+            - 2. * (Vec2::splat(self.border_width + self.shadow_gap)
+                + self.mat_scale * self.mat_width)
+    }
+}
+
 pub fn frame_parameters(o: &IndoorObject) -> FrameProgram {
+    let size = stand::panel_size(o);
     let mut rng = stream(o.seed, 3094);
     let style = o.variant % 6;
     let mut section = stream(o.seed, 3095);
@@ -55,7 +69,7 @@ pub fn frame_parameters(o: &IndoorObject) -> FrameProgram {
     let stepped = style != 0 && section.random_bool(0.56);
     let outer_fraction = section.random_range(0.30..0.70);
     let recess_fraction = section.random_range(0.18..0.62);
-    let short = o.size.x.min(o.size.y);
+    let short = size.x.min(size.y);
     let border_width = if style == 0 {
         0.
     } else if style == 5 {
@@ -77,8 +91,8 @@ pub fn frame_parameters(o: &IndoorObject) -> FrameProgram {
     let picture_inset = if style == 0 {
         0.
     } else {
-        let shallow = rng.random_range(0.003..0.008_f32).min(o.size.z * 0.20);
-        let deep = (o.size.z * 0.62).min(0.048);
+        let shallow = rng.random_range(0.003..0.008_f32).min(size.z * 0.20);
+        let deep = (size.z * 0.62).min(0.048);
         shallow + (deep - shallow).max(0.) * mount.random::<f32>().powi(2)
     };
     let mat_thickness_m = if mat_width > 0. {
@@ -92,7 +106,7 @@ pub fn frame_parameters(o: &IndoorObject) -> FrameProgram {
     let mat_bevel_m =
         (mat_thickness_m * mount.random_range(0.68..1.34)).min(narrowest_margin * 0.48);
     let float_depth_m = if style == 4 {
-        ((o.size.z - picture_inset) * mount.random_range(0.22..0.79)).min(0.046)
+        ((size.z - picture_inset) * mount.random_range(0.22..0.79)).min(0.046)
     } else {
         0.
     };
@@ -106,13 +120,13 @@ pub fn frame_parameters(o: &IndoorObject) -> FrameProgram {
         };
         Moulding {
             shape,
-            rise_m: (o.size.z * recess_fraction)
+            rise_m: (size.z * recess_fraction)
                 .min((picture_inset - mat_thickness_m) * 0.86)
                 .min(border_width * mount.random_range(0.34..0.98)),
             arris_m: mount
                 .random_range(0.0005..0.0026_f32)
                 .min(border_width * 0.12)
-                .min(o.size.z * 0.06),
+                .min(size.z * 0.06),
             curvature: mount.random_range(1.52..2.80),
         }
     });

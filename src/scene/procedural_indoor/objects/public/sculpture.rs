@@ -6,6 +6,9 @@ pub use carving::{Aperture, Carving, CarvingAxis};
 #[cfg(test)]
 mod tests;
 
+/// Freestanding work in the landscape, including its own anchored foot.
+pub(crate) const OUTDOOR: u32 = 0x0c46;
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct SculptureProgram {
     pub form: u32,
@@ -52,12 +55,85 @@ pub fn parameters_at(o: &IndoorObject, version: u32) -> SculptureProgram {
         base: [Surface::Metal, Surface::Wood, Surface::Concrete][f.random_range(0..3)],
         carving: None,
     };
+    if o.variant == OUTDOOR
+        && version >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION
+    {
+        p.base = if f.random_bool(0.63) {
+            Surface::Concrete
+        } else {
+            Surface::Metal
+        };
+        p.base_height = r.random_range(0.033..0.055);
+        p.breadth = r.random_range(0.19..0.35);
+        // Bound the number of separately turned leaves on a full-size piece.
+        if matches!(p.form, 0 | 4 | 7) {
+            p.elements = r.random_range(2..=5);
+        }
+    }
     if let Some(carving) = Carving::sample(o, version, &mut p) {
         p.form = 8 + carving.apertures.len() as u32;
         p.elements = 1;
         p.carving = Some(carving);
+    } else if version >= 498 && o.variant != OUTDOOR {
+        // Powder-coated constructions and fired clay appear both in
+        // galleries and on everyday furniture. Keep the original footing.
+        match f.random_range(0..10) {
+            0..=2 => p.surface = Surface::Accent,
+            3 => p.surface = Surface::Terracotta,
+            _ if p.surface == p.base && f.random_bool(0.65) => {
+                p.base = if p.surface == Surface::Metal {
+                    Surface::Wood
+                } else {
+                    Surface::Metal
+                };
+            }
+            _ => {}
+        }
     }
     p
+}
+
+/// Fold a broad slab in both axes. Parallel edges on consecutive sections
+/// give planar facets, even where the section tapers. Strictly increasing
+/// section heights prevent the tight returns from cutting into each other.
+fn folded_slab(g: &mut Geometry, s: Vec3, p: &SculptureProgram) {
+    let steps = p.elements.clamp(3, 7);
+    let section = |i: usize| {
+        let t = i as f32 / steps as f32;
+        let phase = t * p.turns * TAU + p.phase;
+        let neck = 1. - t * p.taper * 0.68;
+        let dx = neck * (0.07 + p.breadth * 0.38);
+        let dz = neck * (0.07 + p.thickness * 1.5);
+        let y = p.base_height * 0.8 + t * 0.91;
+        // Sink the foot into the base and keep all its corners on it.
+        let x = if i == 0 {
+            0.
+        } else {
+            (0.12 + p.bend.abs()) * phase.sin()
+        };
+        let z = p.bend * phase.cos() * 0.85;
+        [
+            Vec3::new(x - dx, y, z - dz),
+            Vec3::new(x + dx, y, z - dz),
+            Vec3::new(x + dx, y, z + dz),
+            Vec3::new(x - dx, y, z + dz),
+        ]
+        .map(|pt| pt * s)
+    };
+    let mut lo = section(0);
+    g.metric_quad(lo, Vec3::NEG_Y);
+    for i in 1..=steps {
+        let hi = section(i);
+        for (j, normal) in [Vec3::NEG_Z, Vec3::X, Vec3::Z, Vec3::NEG_X]
+            .into_iter()
+            .enumerate()
+        {
+            let k = (j + 1) % 4;
+            g.metric_quad([lo[j], lo[k], hi[k], hi[j]], normal);
+        }
+        lo = hi;
+    }
+    g.metric_quad(lo, Vec3::Y);
 }
 
 /// Fit tube thickness to the realized bends, including the closed-loop seam.
@@ -101,7 +177,7 @@ fn sweep_radius(points: &[Vec3], desired: f32) -> f32 {
     radius
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+pub(crate) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = parameters_at(o, version);
     let s = o.size;
     let label = o.kind.class_name();
@@ -174,6 +250,9 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
                 radius,
             );
         }
+        2 if version >= 498 && o.variant != OUTDOOR => {
+            folded_slab(a.part(p.surface, label), s, &p);
+        }
         2 => {
             // A folded, faceted column, distinct from the rounded loop/totem.
             let pts: Vec<_> = (0..=p.elements)
@@ -211,6 +290,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         }
         4 => {
             // Cantilevered kinetic-style discs remain attached to their armature.
+            let tilted = version >= 498 && o.variant != OUTDOOR;
             a.part(p.base, label).rod(
                 Vec3::Y * s.y * p.base_height,
                 Vec3::Y * s.y * 0.94,
@@ -219,17 +299,34 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             for i in 0..p.elements {
                 let t = (i as f32 + 0.5) / p.elements as f32;
                 let angle = p.phase + t * p.turns * TAU;
-                let center = Vec3::new(
-                    angle.cos() * p.breadth * 0.65,
-                    0.15 + t * 0.68,
-                    angle.sin() * p.breadth * 0.65,
-                ) * s;
+                let center = if tilted {
+                    let reach = 0.195 + p.breadth * 0.27;
+                    Vec3::new(angle.cos() * reach, 0.15 + t * 0.68, angle.sin() * reach) * s
+                } else {
+                    Vec3::new(
+                        angle.cos() * p.breadth * 0.65,
+                        0.15 + t * 0.68,
+                        angle.sin() * p.breadth * 0.65,
+                    ) * s
+                };
                 a.part(p.base, label)
                     .rod(Vec3::new(0., center.y, 0.), center, radius * 0.50);
-                a.part(p.surface, label).ellipsoid(
-                    Vec3::new(s.x * 0.15, s.y * 0.022, s.z * 0.15),
-                    Transform::from_translation(center),
-                );
+                let disc = a.part(p.surface, label);
+                let tf = Transform::from_translation(center);
+                if tilted {
+                    // Pivot about the weld. Reserve separate height bands
+                    // including the rim on low, densely spaced sculptures.
+                    let pitch = s.y * 0.68 / p.elements as f32;
+                    let r = s.x.min(s.z) * (0.119 + 0.038 * (p.phase + t * TAU).cos());
+                    let rise = (pitch * 0.35 / r).min(1.12) * (p.phase + t * TAU * 1.27).sin();
+                    let axis = Vec3::new(center.x, 0., center.z).normalize();
+                    disc.ellipsoid(
+                        Vec3::new(r, (r * 0.12).min(pitch * 0.07), r),
+                        tf.with_rotation(Quat::from_axis_angle(axis, rise)),
+                    );
+                } else {
+                    disc.ellipsoid(Vec3::new(s.x * 0.15, s.y * 0.022, s.z * 0.15), tf);
+                }
             }
         }
         5 => {

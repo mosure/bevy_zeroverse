@@ -3,7 +3,7 @@
 use super::*;
 use crate::scene::procedural_indoor::humans::{
     appearance::SilverHair,
-    hair::{ClipperTaper, HairStyle, ScalpCoverage},
+    hair::{ClipperTaper, CombedPart, HairStyle, ScalpCoverage},
     HumanSurface, IndoorHuman,
 };
 use std::collections::BTreeMap;
@@ -55,11 +55,19 @@ fn fitted_chart(
         Some((delta * g.min(1. - g), mix.temples))
     });
     let mut budget = 16 * 1024;
+    let part = taper.and_then(|_| CombedPart::for_taper(person));
     let comb = buzz.is_none().then(|| {
+        // Longer locks above a taper. Keep the two scales independent
+        // and vary their length without allocating another texture.
+        let [fine, locks, flow] = if part.is_some() {
+            [[81, 10], [36, 5], [8, 4]]
+        } else {
+            [[89, 21], [41, 9], [9, 7]]
+        };
         (
-            field::PreparedPeriodic::new([89, 21], person.seed ^ 0x7c49, &mut budget),
-            field::PreparedPeriodic::new([41, 9], person.seed ^ 0x491f, &mut budget),
-            field::PreparedPeriodic::new([9, 7], person.seed ^ 0xc358, &mut budget),
+            field::PreparedPeriodic::new(fine, person.seed ^ 0x7c49, &mut budget),
+            field::PreparedPeriodic::new(locks, person.seed ^ 0x491f, &mut budget),
+            field::PreparedPeriodic::new(flow, person.seed ^ 0xc358, &mut budget),
         )
     });
     let mut transfer = super::super::mip_transfer::ColorTransfer::new();
@@ -96,7 +104,12 @@ fn fitted_chart(
                 skin
             } else if let Some((fibres, bundles, flow)) = &comb {
                 let direction = flow.sample(uv.x, uv.y) - 0.5;
-                let across = uv.x + 0.19 * uv.y * p.x + 0.044 * direction;
+                let (across, root_tone) = if let Some(part) = &part {
+                    let (sweep, shade) = part.pigment(p);
+                    (uv.x + 0.10 * uv.y * p.x + 0.023 * direction + sweep, shade)
+                } else {
+                    (uv.x + 0.19 * uv.y * p.x + 0.044 * direction, 1.)
+                };
                 let grain = fibres.sample(across, uv.y) - 0.5;
                 let bundle = bundles.sample(across, uv.y) - 0.5;
                 // Aggregate short locks with visible skin between sparse
@@ -104,11 +117,15 @@ fn fitted_chart(
                 let occupied = coverage * guard;
                 let texture = guard * (2.3 * grain + 1.3 * bundle) + (1. - guard) * 1.70 * roots;
                 let amount = (occupied + texture * occupied * (1. - occupied)).clamp(0., 1.);
-                skin.lerp(
-                    fibre(guard * bundle + (1. - guard) * roots)
-                        * (0.90 + 0.73 * (guard * grain) + 0.52 * (guard * bundle)),
-                    amount,
-                )
+                let tone = if part.is_some() {
+                    // Keep the fine locks visible in bright hair. Short
+                    // stubble fades back to the uncombed pigment.
+                    let combed = 0.95 * grain + 0.66 * bundle + 0.062 * roots;
+                    (0.91 + guard * combed).max(0.23) * root_tone
+                } else {
+                    0.90 + 0.73 * (guard * grain) + 0.52 * (guard * bundle)
+                };
+                skin.lerp(fibre(guard * bundle + (1. - guard) * roots) * tone, amount)
             } else {
                 let occupied = max_coverage * coverage * guard;
                 let amount = occupied + 1.70 * roots * occupied * (1. - occupied);
@@ -132,7 +149,7 @@ fn fitted_chart(
 pub(super) fn install(
     scene: &IndoorManifest,
     images: &mut impl AssetStore<Image>,
-    lines: Option<&crate::scene::procedural_indoor::humans::hair::ClipperLines>,
+    lines: &crate::scene::procedural_indoor::humans::hair::ClipperLines,
 ) -> BTreeMap<usize, Handle<Image>> {
     scene
         .humans
@@ -143,31 +160,16 @@ pub(super) fn install(
             if cut.is_none() && taper.is_none() {
                 return None;
             }
-            let line = if taper.is_some()
-                && person
-                    .appearance
-                    .as_ref()
-                    .is_some_and(|a| a.face.portrait.is_some())
-            {
-                if let Some(lines) = lines {
-                    lines.get(&person.id).cloned()
-                } else {
-                    // The standalone palette builder has no prepared geometry.
-                    // Share the same cached fit as its subsequent GI assembly.
-                    crate::scene::procedural_indoor::humans::build_human(person)
-                        .groom_binding
-                        .clipper_line
-                }
-            } else {
-                None
-            };
+            let line = lines
+                .get(&person.id)
+                .filter(|_| taper.is_some() && person.portrait().is_some());
             Some((
                 person.id,
                 images.add(fitted_chart(
                     person,
                     cut,
                     taper,
-                    line.as_deref().unwrap_or_default(),
+                    line.map(|l| l.as_ref()).unwrap_or_default(),
                 )),
             ))
         })
@@ -394,7 +396,8 @@ mod tests {
             h.appearance.as_mut().unwrap().hair_program.clipper = None;
         }
         let mut images = Assets::<Image>::default();
-        let maps = install(&room, &mut images, None);
+        let fitted = crate::scene::procedural_indoor::humans::body::palette_grooms(&room.humans);
+        let maps = install(&room, &mut images, &fitted.clippers);
         let h = &room.humans[0];
         assert_eq!(images.len(), 1);
         let im = images.get(&maps[&h.id]).unwrap();

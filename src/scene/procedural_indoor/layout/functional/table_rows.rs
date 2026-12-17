@@ -56,3 +56,6 @@ impl TableRowSeating {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod study;

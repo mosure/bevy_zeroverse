@@ -3,6 +3,7 @@ mod clipping;
 mod cuboid;
 mod housing;
 pub(crate) use housing::{housing_front_z, housing_outline, housing_outline_at, housing_station};
+pub(crate) mod patch;
 #[cfg(test)]
 pub(crate) mod preview;
 mod primitives;

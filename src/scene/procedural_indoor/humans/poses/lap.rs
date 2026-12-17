@@ -3,7 +3,7 @@
 //! all start from the same wrists. Installed worktop contacts are fitted later.
 use super::*;
 
-pub(super) fn fit(joints: &mut [Vec3], scale: f32, build: f32) {
+pub(super) fn fit(joints: &mut [Vec3], scale: f32, build: f32, across: Option<Vec3>) {
     let girth = scale * build.sqrt();
     let legs = [(joints[13], joints[14]), (joints[17], joints[18])];
     for (i, side) in [-1., 1.].into_iter().enumerate() {
@@ -37,10 +37,17 @@ pub(super) fn fit(joints: &mut [Vec3], scale: f32, build: f32) {
                 (0.122 - 0.022 * t) * girth + 0.044 * scale,
                 0.,
             );
+        // On a turned torso the wrist can be near the shirt centreline
+        // even though it's above the correct thigh. Turn the bent elbow
+        // out as it crosses the stomach. Keep the supported goal in place.
+        let tuck = across.map_or(0., |right| {
+            let gap = (goal - joints[0]).dot(right) * side;
+            (1. - gap / (0.105 * girth)).clamp(0., 1.)
+        });
         let (new_elbow, new_wrist) = super::two_bone(
             shoulder,
             goal,
-            Vec3::new(0.29 * side, -1., 0.18),
+            Vec3::new((0.29 + 0.61 * tuck) * side, -1., 0.18),
             elbow.distance(shoulder),
             wrist.distance(elbow),
         );
@@ -55,10 +62,12 @@ pub(super) fn fit(joints: &mut [Vec3], scale: f32, build: f32) {
 
 pub(in super::super) fn palm_down(h: &IndoorHuman, joints: &[Vec3], arm: usize) -> bool {
     if !h.pose.seated()
-        || !h
-            .pose_program
-            .as_ref()
-            .is_some_and(|p| p.free_hands.is_some() && p.exercise.is_none())
+        || !h.pose_program.as_ref().is_some_and(|p| {
+            p.free_hands.is_some() && p.exercise.is_none()
+                // A low writing pad can put the wrist near the thigh. Its
+                // fitted height and palm turn already account for the pad.
+                && p.tablet_arm.is_none_or(|support| support.index() != arm)
+        })
     {
         return false;
     }

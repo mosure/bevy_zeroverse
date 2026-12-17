@@ -24,6 +24,9 @@ pub(crate) struct Canopy {
     pub clear_stem: f32,
     pub yaw: f32,
     pub seed: u64,
+    /// Earlier sites grew a single upright leader with sparse foliage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planting: Option<Collection>,
 }
 
 impl Habit {

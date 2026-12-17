@@ -108,6 +108,9 @@ impl ShirtHem {
 pub struct GarmentProgram {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collar: Option<super::ShirtCollar>,
+    /// Omitted by earlier wardrobes, whose cuffs use the forearm axis at every length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sleeves: Option<super::Sleeves>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tuck: Option<ShirtTuck>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,6 +178,7 @@ impl Default for GarmentProgram {
     fn default() -> Self {
         Self {
             collar: None,
+            sleeves: None,
             tuck: None,
             upper_panels: None,
             front_suspension: None,
@@ -312,6 +316,7 @@ impl GarmentProgram {
                 _ => None,
             })
             .flatten();
+        self.sleeves = Some(super::Sleeves::sample(seed, outfit, self));
     }
     pub(crate) fn sample_for(seed: u64, outfit: HumanOutfit) -> Self {
         let mut program = Self::sewn_base(seed, outfit);
@@ -327,6 +332,7 @@ impl GarmentProgram {
         let mut fit = super::super::stream(seed, 0x5345574e464954);
         let mut program = Self {
             collar: None,
+            sleeves: None,
             tuck: None,
             upper_panels: None,
             front_suspension: None,

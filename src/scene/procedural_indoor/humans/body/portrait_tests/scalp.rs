@@ -25,17 +25,16 @@ fn scalp_openings_are_present_on_the_fitted_mesh_and_follow_the_head() {
         control.appearance.as_mut().unwrap().hair_program.coverage = None;
         let old = build_impl(&control, reference(), true, Some(ActivityRig::Body)).0;
         let current = build_impl(&person, reference(), true, Some(ActivityRig::Body)).0;
-        // A full cut may tint the forehead right up to its hairline. Exposed
-        // scalp must instead keep *all* the neutral skin coordinates. Compare
-        // those to a full cut with the forehead ramp explicitly disabled.
-        assert!(!person.has_forehead_roots());
-        let neutral_skin = control.has_forehead_roots().then(|| {
-            control
-                .appearance
-                .as_mut()
-                .unwrap()
-                .hair_program
-                .root_fade_m = None;
+        // A full cut can tint both forehead and parted crown. An exposed
+        // scalp must keep *all* the neutral skin coordinates. Use the
+        // unpainted skin as the UV/normal reference and the matching
+        // full cut above as the geometry reference.
+        assert!(!person.has_root_chart() && !person.has_parted_crown());
+        let neutral_skin = control.has_root_chart().then(|| {
+            let program = &mut control.appearance.as_mut().unwrap().hair_program;
+            program.root_fade_m = None;
+            program.scalp_cut = None;
+            assert!(!control.has_root_chart() && !control.has_parted_crown());
             let mut neutral = build_impl(&control, reference(), true, Some(ActivityRig::Body)).0;
             neutral.parts.remove(&HumanSurface::Skin).unwrap()
         });
@@ -292,7 +291,7 @@ fn front_roots_follow_the_skull_and_leave_room_for_a_fringe() {
     use crate::scene::procedural_indoor::layout::{IndoorLayout, IndoorManifest};
     let room =
         IndoorManifest::generate_with_humans(547, IndoorLayout::Coworking, 0.52, 0, 1.).unwrap();
-    let wearer = room.humans.into_iter().find(|p| p.id == 164).unwrap();
+    let wearer = room.wearer(9_117_946_858_677_661_086).clone();
     let mut gaps = Vec::new();
     let mut lower = 0;
     for person in std::iter::once(wearer).chain(

@@ -21,12 +21,23 @@ fn incidence(layout: IndoorLayout) -> f64 {
 
 /// A clear place to stand directly in front, measured from the finished floor.
 /// This is a placement reservation. Cameras and rays only see the actual fixture.
-fn approach(scene: &IndoorManifest, o: &IndoorObject) -> (Vec3, Vec3) {
+pub(super) fn approach(scene: &IndoorManifest, o: &IndoorObject) -> (Vec3, Vec3) {
     let center = o
         .transform()
         .transform_point(Vec3::Z * (o.size.z * 0.5 + 0.33));
     let floor = scene.floor_height(center.xz());
     oriented_bounds(center.with_y(floor), Vec3::new(0.53, 1.82, 0.62), o.yaw)
+}
+
+fn intersects((a, b): (Vec3, Vec3), (lo, hi): (Vec3, Vec3)) -> bool {
+    lo.cmplt(b).all() && hi.cmpgt(a.with_y(a.y + 0.045)).all()
+}
+
+pub(super) fn blocks_approach(area: (Vec3, Vec3), other: &IndoorObject) -> bool {
+    intersects(area, other.bounds())
+        && other
+            .obstacle_bounds()
+            .any(|bounds| intersects(area, bounds))
 }
 
 pub(super) fn mounted(
@@ -66,18 +77,17 @@ pub(super) fn mounted(
     {
         return false;
     }
-    let blocks = |&(l, h): &(Vec3, Vec3)| l.cmplt(b).all() && h.cmpgt(a.with_y(a.y + 0.045)).all();
     // The travel reservation also covers a sliding leaf parked beyond its jamb.
     // Its Y extent is zero by design, so compare the plan footprints.
     !scene.door_installations().iter().any(|door| {
         let (l, h) = door.reservation();
         l.xz().cmplt(outer_hi.xz()).all() && h.xz().cmpgt(outer_lo.xz()).all()
-    }) && !structure.iter().any(blocks)
+    }) && !structure.iter().any(|&bounds| intersects((a, b), bounds))
         && !scene
             .objects
             .iter()
             .filter(|p| p.id != o.id)
-            .any(|p| blocks(&p.bounds()) && p.obstacle_bounds().any(|bounds| blocks(&bounds)))
+            .any(|p| blocks_approach((a, b), p))
 }
 
 impl IndoorManifest {

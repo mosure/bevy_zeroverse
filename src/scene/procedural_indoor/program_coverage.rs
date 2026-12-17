@@ -1,15 +1,24 @@
-//! Constant-memory estimate of spatial diversity, excluding seed/colour identity.
+//! Bounded-memory count of spatial signatures, excluding seed/colour identity.
 use super::layout::{IndoorManifest, ObjectKind};
-pub struct OccupancySketch {
-    registers: [u8; 4096],
+
+const REGISTER_BITS: u32 = 12;
+const REGISTERS: usize = 1 << REGISTER_BITS;
+const EXACT_LIMIT: usize = REGISTERS / size_of::<u64>();
+
+// Keep whole fingerprints while they fit in the same space as the register
+// table. Distinct single-object layouts can hit the same low 12 bits even
+// in tiny catalogs. No estimator can recover those lost distinctions.
+pub enum OccupancySketch {
+    Exact(Vec<u64>),
+    Dense(Box<[u8; REGISTERS]>),
 }
+
 impl Default for OccupancySketch {
     fn default() -> Self {
-        Self {
-            registers: [0; 4096],
-        }
+        Self::Exact(Vec::new())
     }
 }
+
 impl OccupancySketch {
     pub fn insert(&mut self, scene: &IndoorManifest) {
         let mut grid = [[0u64; ObjectKind::ALL.len().div_ceil(64)]; 144];
@@ -47,24 +56,56 @@ impl OccupancySketch {
         hash ^= hash >> 33;
         hash = hash.wrapping_mul(0xc4ceb9fe1a85ec53);
         hash ^= hash >> 33;
-        let index = (hash & 4095) as usize;
-        let rank = ((hash >> 12).leading_zeros() - 12 + 1).min(53) as u8;
-        self.registers[index] = self.registers[index].max(rank);
+        self.insert_hash(hash);
     }
+
+    fn insert_hash(&mut self, hash: u64) {
+        match self {
+            Self::Exact(keys) => {
+                let Err(index) = keys.binary_search(&hash) else {
+                    return;
+                };
+                if keys.len() < EXACT_LIMIT {
+                    keys.insert(index, hash);
+                    return;
+                }
+                let mut registers = Box::new([0; REGISTERS]);
+                for &key in keys.iter() {
+                    Self::record(&mut registers, key);
+                }
+                Self::record(&mut registers, hash);
+                *self = Self::Dense(registers);
+            }
+            Self::Dense(registers) => Self::record(registers, hash),
+        }
+    }
+
+    fn record(registers: &mut [u8; REGISTERS], hash: u64) {
+        let index = hash as usize & (REGISTERS - 1);
+        let rank = ((hash >> REGISTER_BITS).leading_zeros() - REGISTER_BITS + 1) as u8;
+        registers[index] = registers[index].max(rank);
+    }
+
     pub fn estimate(&self) -> f64 {
-        let m = 4096.0;
-        let zeros = self.registers.iter().filter(|&&x| x == 0).count();
+        let registers = match self {
+            Self::Exact(keys) => return keys.len() as f64,
+            Self::Dense(registers) => registers,
+        };
+        let m = REGISTERS as f64;
+        let zeros = registers.iter().filter(|&&x| x == 0).count();
         let raw = 0.7213 / (1.0 + 1.079 / m) * m * m
-            / self
-                .registers
+            / registers
                 .iter()
                 .map(|&r| 2f64.powi(-(r as i32)))
                 .sum::<f64>();
-        if raw < 2.5 * m && zeros > 0 {
+        let estimate = if raw < 2.5 * m && zeros > 0 {
             m * (m / zeros as f64).ln()
         } else {
             raw
-        }
+        };
+        // The exact set already proved this many layouts distinct. Hash
+        // collisions in the smaller register index cannot undo that proof.
+        estimate.max((EXACT_LIMIT + 1) as f64)
     }
 }
 
@@ -88,11 +129,33 @@ mod tests {
             sketch.insert(&scene);
         }
         let n = sketch.estimate();
-        assert!(
-            (n - ObjectKind::ALL.len() as f64).abs() < 3.,
-            "estimated {n}"
-        );
+        assert_eq!(n, ObjectKind::ALL.len() as f64);
         sketch.insert(&scene);
         assert_eq!(n, sketch.estimate());
+    }
+
+    #[test]
+    fn repeated_fingerprints_do_not_promote_and_promotion_replays_every_hash() {
+        let mut sketch = OccupancySketch::default();
+        let mut reference = OccupancySketch::Dense(Box::new([0; REGISTERS]));
+        // Three keys per register in different rank orders.
+        let key = |i: usize| ((i / 3) as u64) | (1u64 << [63, 45, 55][i % 3]);
+        for i in (0..EXACT_LIMIT).rev() {
+            sketch.insert_hash(key(i));
+            reference.insert_hash(key(i));
+        }
+        sketch.insert_hash(key(0));
+        assert_eq!(sketch.estimate(), EXACT_LIMIT as f64);
+        assert!(matches!(sketch, OccupancySketch::Exact(_)));
+        for i in EXACT_LIMIT..=EXACT_LIMIT + 8 {
+            sketch.insert_hash(key(i));
+            reference.insert_hash(key(i));
+            assert!(sketch.estimate() > EXACT_LIMIT as f64);
+        }
+        assert_eq!(sketch.estimate(), reference.estimate());
+        let (OccupancySketch::Dense(a), OccupancySketch::Dense(b)) = (sketch, reference) else {
+            panic!("expected a bounded register table");
+        };
+        assert_eq!(a, b);
     }
 }
