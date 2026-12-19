@@ -277,6 +277,18 @@ fn pull_chair(
     let pose = next.pose_program.as_mut()?;
     let pan = pose.pan_posture.as_mut()?;
     pan.forward_m = (pan.forward_m + advance).min(poses::PanPosture::MAX_SLIDE);
+    // The feet stay planted while the chair moves underneath them. The
+    // per-foot limits used to fit around the spokes are in chair space too.
+    // Leaving them behind pulls the feet backwards when clearance rebuilds
+    // the pose with wider shoulders, underestimating the toe envelope.
+    if let Some(reach) = &mut pan.min_ankle_reach_m {
+        for limit in reach {
+            *limit += advance;
+        }
+        if !pan.valid() {
+            return None;
+        }
+    }
     let drawn = pose.seated_ankle_setback_m.is_some();
     for v in &mut next.joints {
         v.z -= advance;
@@ -295,6 +307,25 @@ fn pull_chair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pulling_a_chair_back_preserves_the_planted_feet_in_clearance_and_replay() {
+        use crate::scene::procedural_indoor::humans::build_human;
+
+        let room =
+            IndoorManifest::generate_with_humans(233, IndoorLayout::Mixed, 0., 0, 1.).unwrap();
+        let person = room.wearer(10_256_967_066_400_131_502);
+        let pose = person.pose_program.as_ref().unwrap();
+        let pan = pose.pan_posture.unwrap();
+        assert!(pan.forward_m > 0.06 && pan.min_ankle_reach_m.is_some());
+        let replay = pose.solve(person.stature, person.build, person.shoulder_width, true);
+        for i in [15, 16, 19, 20] {
+            assert!(replay[i].distance(person.joints[i]) < 1e-5, "joint {i}");
+        }
+        let (lo, hi) = build_human(person).bounds();
+        assert!(lo.cmpge(person.bounds_min - Vec3::splat(0.001)).all());
+        assert!(hi.cmple(person.bounds_max + Vec3::splat(0.001)).all());
+    }
 
     #[test]
     fn settling_the_sleeves_cannot_push_a_seat_into_a_power_lead() {
