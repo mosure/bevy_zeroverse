@@ -324,14 +324,11 @@ impl IndoorHuman {
                 .and_then(|a| a.garment.legwear)
                 .is_some_and(|w| w.cut.knitted());
         }
+        // On a closed top the Shirt batch carries the collar, bindings
+        // and contrast panels, even when there are no large panels.
         self.outfit.knitted()
             && (matches!(surface, HumanSurface::Top | HumanSurface::Seam)
-                || surface == HumanSurface::Shirt
-                    && self
-                        .appearance
-                        .as_ref()
-                        .is_some_and(|a| a.garment.upper_panels.is_some())
-                    && !self.outfit.open_front())
+                || surface == HumanSurface::Shirt && !self.outfit.open_front())
     }
     pub(crate) fn wears_knit(&self) -> bool {
         self.outfit.knitted()
@@ -465,9 +462,8 @@ impl IndoorHuman {
         };
         match surface {
             HumanSurface::Trousers => lower,
-            HumanSurface::Top | HumanSurface::Seam => upper,
-            // Contrast panels follow the outer garment's weave and dye method.
-            HumanSurface::Shirt if a.garment.upper_panels.is_some() => upper,
+            // Only the open-front undershirt above has its own dye policy.
+            HumanSurface::Top | HumanSurface::Seam | HumanSurface::Shirt => upper,
             _ => false,
         }
     }

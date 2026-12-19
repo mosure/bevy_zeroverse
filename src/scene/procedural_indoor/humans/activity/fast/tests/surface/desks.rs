@@ -86,8 +86,24 @@ fn prepare_seated_motion(scene: &mut IndoorManifest, lecture: bool) -> SceneGeom
 fn lifted_forearms_clear_the_turning_listener_and_keep_both_gestures() {
     let mut scene =
         IndoorManifest::generate_with_humans(69, IndoorLayout::LectureHall, 0.65, 0, 0.75).unwrap();
-    let geometry = prepare_seated_motion(&mut scene, true);
     let index = scene.wearer_index(10_086_442_365_811_912_301);
+    // Recreate the oblique starting pose. The current seating sampler also
+    // offers an upright, free-elbow gesture for this same listener. Keep
+    // the original regression independent of which gesture wins.
+    let h = &mut scene.humans[index];
+    let pose = h.pose_program.as_mut().unwrap();
+    pose.lean = Vec2::new(0.059005, 0.07266283);
+    pose.arm_reach = [0.6024852, 0.5383109];
+    pose.arm_elevation = [-0.7779833, -0.60118383];
+    pose.arm_sweep = [0.09109053, 0.2738134];
+    h.joints = pose.solve(h.stature, h.build, h.shoulder_width, true);
+    // The desk fit had also swivelled the left elbow about the fixed
+    // shoulder-to-wrist axis. Keep the palm and wrist where they were.
+    let shoulder = h.joints[5];
+    let axis = (h.joints[7] - shoulder).normalize();
+    h.joints[6] = shoulder + Quat::from_axis_angle(axis, 0.36) * (h.joints[6] - shoulder);
+    humans::update_bounds(h);
+    let geometry = prepare_seated_motion(&mut scene, true);
     let body = &geometry.humans[index];
     let ribs = contact::RibCage::dressed_arms(body);
     let mut excursion = [0.0_f32; 2];

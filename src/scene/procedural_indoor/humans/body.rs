@@ -1724,6 +1724,16 @@ mod tests {
             for (surface, part) in &mesh.parts {
                 if *surface == HumanSurface::Lip && pigment.is_some_and(|p| p.lips.is_some()) {
                     assert!(part.uvs != fitted.parts[surface].uvs);
+                } else if *surface == HumanSurface::Hair {
+                    // The fitted groom has its own charts. Refitting against
+                    // different facial landmarks can change them slightly.
+                    // Identical inputs must still reproduce every UV exactly.
+                    let replay = build_uncached(&human, body);
+                    assert!(part.uvs == replay.parts[surface].uvs);
+                    let other = &fitted.parts[surface].uvs;
+                    assert_eq!(part.uvs.len(), other.len());
+                    let mut delta = part.uvs.iter().flatten().zip(other.iter().flatten());
+                    assert!(delta.all(|(a, b)| (a - b).abs() < 5e-6));
                 } else if !matches!(surface, HumanSurface::Skin | HumanSurface::Brow) {
                     assert_eq!(part.uvs, fitted.parts[surface].uvs, "{surface:?}");
                 }

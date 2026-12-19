@@ -206,13 +206,45 @@ fn empty_clutter_and_earlier_manifests_never_get_a_seat_load() {
 
 #[test]
 fn late_floor_bags_keep_the_extinguisher_approach_clear() {
-    let s =
-        IndoorManifest::generate_with_humans(5_249_266, IndoorLayout::Mixed, 0.31, 0, 0.6).unwrap();
-    let fixture = s
-        .objects
-        .iter()
-        .find(|o| o.kind == ObjectKind::FireExtinguisher)
-        .unwrap();
-    assert!(equipment::services::mounted_clear(&s, fixture));
-    validate_layout(&s).unwrap();
+    // Keep the original room in the regression, but don't require a
+    // particular break room to still have the wall space for a cabinet.
+    for seed in [5_249_266, 5_249_278, 5_249_317, 5_249_345] {
+        let s =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.31, 0, 0.6).unwrap();
+        validate_layout(&s).unwrap();
+        let fixture = s
+            .objects
+            .iter()
+            .find(|o| o.kind == ObjectKind::FireExtinguisher);
+        let bag = s
+            .objects
+            .iter()
+            .find(|o| o.kind == ObjectKind::Bag && !o.neighbor && o.support.is_none());
+        let Some((fixture, bag)) = fixture.zip(bag) else {
+            continue;
+        };
+        assert!(equipment::services::mounted_clear(&s, fixture));
+        assert!(equipment::services::clears_moved_furniture(
+            &s,
+            fixture,
+            bag,
+            bag.bounds()
+        ));
+        // Challenge the reservation with the same bag below the case.
+        let mut blocked = bag.clone();
+        let point = fixture
+            .transform()
+            .transform_point(Vec3::Z * (0.5 * fixture.size.z + 0.33));
+        blocked.position = point.with_y(s.floor_height(point.xz()));
+        assert!(blocked.bounds().1.y < fixture.bounds().0.y);
+        assert!(!equipment::services::clears_moved_furniture(
+            &s,
+            fixture,
+            &blocked,
+            blocked.bounds()
+        ));
+        assert!(!s.place_unobstructed(&blocked, EDGE));
+        return;
+    }
+    panic!("expected an installed extinguisher and a floor bag");
 }

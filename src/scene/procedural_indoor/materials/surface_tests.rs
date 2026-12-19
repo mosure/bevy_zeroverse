@@ -772,6 +772,39 @@ fn wardrobe_reuses_bounded_structure_maps_with_independent_tint() {
 }
 
 #[test]
+fn trim_without_colour_panels_follows_its_top_but_an_undershirt_is_independent() {
+    use super::super::{
+        humans::{cloth_finish, garments::GarmentProgram, HumanOutfit, HumanSurface},
+        layout::IndoorLayout,
+    };
+    let scene =
+        IndoorManifest::generate_with_humans(44, IndoorLayout::Coworking, 0.65, 0, 1.).unwrap();
+    let mut wearer = scene.humans[0].clone();
+    for outfit in [HumanOutfit::Tee, HumanOutfit::Shirt, HumanOutfit::Cardigan] {
+        wearer.outfit = outfit;
+        for plain in [false, true] {
+            let a = wearer.appearance.as_mut().unwrap();
+            a.layers.as_mut().unwrap().solid_dyes = Some([plain, !plain]);
+            a.garment = GarmentProgram::sample_for(wearer.seed, outfit);
+            a.garment.upper_panels = None;
+            if outfit.open_front() {
+                a.garment.outer_front.as_mut().unwrap().plain_underlayer = !plain;
+            } else {
+                a.garment.binding_width_m = Some(0.012);
+            }
+            let shirt = HumanSurface::Shirt;
+            let solid = if outfit.open_front() { !plain } else { plain };
+            assert_eq!(wearer.solid_cloth(shirt), solid);
+            assert_eq!(wearer.uses_knit(shirt), outfit == HumanOutfit::Tee);
+            assert_eq!(
+                cloth_finish(&wearer, shirt).is_none(),
+                solid || outfit == HumanOutfit::Tee
+            );
+        }
+    }
+}
+
+#[test]
 fn garments_keep_opaque_geometry_and_resolvable_maps_for_every_outfit() {
     use super::super::{
         humans::{self, HumanOutfit::*, HumanSurface},
