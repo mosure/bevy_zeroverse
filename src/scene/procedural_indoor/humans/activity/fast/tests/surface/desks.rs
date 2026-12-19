@@ -514,9 +514,6 @@ fn tight_office_chairs_do_not_pin_a_hand_inside_the_wearer() {
             0.65,
             0.45,
         ),
-        // A short forearm whose cuff needs the same allowance throughout
-        // the reach, even when the elbow lifts away from the pad.
-        (Mixed, 5_021_701, 11_458_949_932_855_998_985, 0.65, 0.45),
         // Turning the right elbow off a wide armrest must leave
         // space for the front of a blazer on a turned torso.
         (
@@ -548,6 +545,29 @@ fn tight_office_chairs_do_not_pin_a_hand_inside_the_wearer() {
         (416, 2_401_304_805_667_861_292),
     ] {
         check_fitted_wearer(&humans::fixtures::fitted_seat(room, person), person);
+    }
+}
+
+#[test]
+fn short_forearms_clear_the_torso_on_a_deep_lounge_seat() {
+    // The occupied seats in this office can change even though the lounge
+    // chair is still present. Refit the original wearer on that exact seat.
+    let seed = 5_021_701;
+    let person = 11_458_949_932_855_998_985;
+    let fitted = humans::fixtures::fitted_seat(seed, person);
+    let h = fitted.wearer(person);
+    let pan = h.pose_program.as_ref().unwrap().pan_posture.unwrap();
+    assert!(h.arm_lengths()[1] < 0.22);
+    assert!(pan.forward_m > 0.14);
+    check_fitted_wearer(&fitted, person);
+
+    // Also exercise the live allocation, including any replacement sitters.
+    let office =
+        IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
+    let mut seated = office.humans.iter().filter(|h| h.pose.seated()).peekable();
+    assert!(seated.peek().is_some());
+    for sitter in seated {
+        check_fitted_wearer(&office, sitter.seed);
     }
 }
 
