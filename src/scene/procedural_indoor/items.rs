@@ -72,12 +72,21 @@ pub fn parameters(scene: &IndoorManifest, support: &IndoorObject) -> SurfaceProg
     weights.iter_mut().for_each(|w| *w /= sum);
     // Reserve the amount draw for every surface. Changing the clutter policy
     // must not also resample its task alignment, focal point or handedness.
-    let occupancy = 0.18 + 2.42 * rng.random_range(0.0..1.0_f32).powf(1.25);
+    let amount = rng.random_range(0.0..1.0_f32);
+    let occupancy = 0.18 + 2.42 * amount.powf(1.25);
     SurfaceProgram {
         task_weights: weights,
         catalog: catalog::parameters(scene.seed, support.seed),
         occupancy: if distribution::is_table(support.kind) {
             2.6 * scene.clutter.sample(support.seed)
+        } else if scene.generator_version >= 500
+            && support.kind == ObjectKind::Cabinet
+            && amount < 0.24 - 0.17 * scene.density * scene.domain().map_or(0.5, |d| d.clutter)
+        {
+            // Leave some sideboards available for setting things down.
+            // The same draw governs ordinary scatter and late shelf stock.
+            // Appliances and mounted equipment can still be present.
+            0.
         } else {
             occupancy
         },
@@ -160,16 +169,6 @@ impl SurfaceProgram {
                 rng.random_range(0.15..0.22),
                 rng.random_range(0.19..0.28),
                 rng.random_range(0.22..0.31),
-            ),
-            DocumentTray => Vec3::new(
-                rng.random_range(0.23..0.28),
-                rng.random_range(0.07..0.16),
-                rng.random_range(0.30..0.36),
-            ),
-            DeskOrganizer => Vec3::new(
-                rng.random_range(0.13..0.23),
-                rng.random_range(0.10..0.19),
-                rng.random_range(0.09..0.16),
             ),
             Vase => {
                 let d = rng.random_range(0.08..0.18);

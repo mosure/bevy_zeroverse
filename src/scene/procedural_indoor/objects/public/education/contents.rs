@@ -5,6 +5,22 @@ use crate::scene::procedural_indoor::{
     placement::rotated_half,
 };
 
+// Return the stream *after* the original stock decision. Layout can reserve
+// this compartment without generating a single page or changing its edition.
+pub(super) fn books(
+    o: &IndoorObject,
+    p: &LockerProgram,
+    bay: usize,
+    row: usize,
+) -> Option<ChaCha8Rng> {
+    let mut rng = stream(
+        o.seed,
+        0x4c4f_434b_4649_4c4c ^ ((bay as u64) << 8) ^ row as u64,
+    );
+    rng.random_bool(p.contents_probability as f64)
+        .then_some(rng)
+}
+
 pub(super) fn build(
     a: &mut Assembly,
     o: &IndoorObject,
@@ -14,13 +30,9 @@ pub(super) fn build(
     (lo, hi): (f32, f32),
     version: u32,
 ) {
-    let mut rng = stream(
-        o.seed,
-        0x4c4f_434b_4649_4c4c ^ ((bay as u64) << 8) ^ row as u64,
-    );
-    if !rng.random_bool(p.contents_probability as f64) {
+    let Some(mut rng) = books(o, p, bay, row) else {
         return;
-    }
+    };
     let b = &p.bays[bay];
     let rear = -o.size.z * 0.5 + p.panel_m + 0.008;
     let front = -o.size.z * 0.5 + p.body_depth_m - 0.012;
@@ -66,8 +78,8 @@ pub(super) fn build(
         entries.push(book);
     }
     let offset = b.left + 0.009 + rng.random_range(0.0..=usable - span);
-    for mut c in entries {
+    for c in &mut entries {
         c.position.x += offset;
-        contents::build(a, o, &c, version);
     }
+    contents::locker_row(a, o, &mut entries, version);
 }

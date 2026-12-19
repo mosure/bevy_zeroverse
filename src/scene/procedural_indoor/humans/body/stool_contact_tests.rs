@@ -7,13 +7,14 @@ use crate::scene::procedural_indoor::{
 
 #[test]
 fn elevated_stools_ground_both_constructed_shoes_on_the_front_footrest() {
-    let mut checked = [false; 3];
-    for seed in 0..64 {
+    let mut checked = [0; 3];
+    for seed in 0..96 {
         let mut chair = audit::fixture(ObjectKind::Chair, seed);
         chair.variant = 6;
-        chair.size = Vec3::new(0.61, 0.76, 0.59);
+        let gap = 0.022 * (seed % 7) as f32;
+        chair.size = Vec3::new(0.49 + gap, 0.76, 0.62 - gap);
         let params = stool::parameters(&chair);
-        if checked[params.base as usize] {
+        if checked[params.base as usize] >= 4 {
             continue;
         }
         let support = params.support(&chair);
@@ -34,10 +35,21 @@ fn elevated_stools_ground_both_constructed_shoes_on_the_front_footrest() {
         assert!((h.bounds_min.y - mesh.bounds().0.y).abs() < 0.003);
         let sole = &mesh.parts[&HumanSurface::Sole];
         let rail_mesh = crate::scene::procedural_indoor::objects::build_object(&chair);
+        assert!(
+            !super::super::poses::contact_tests::lower_contact(
+                params.seat_height_m,
+                &rail_mesh,
+                &mesh,
+                None
+            ),
+            "boot through a support on stool {seed}"
+        );
         for i in [15, 19] {
             let ankle = h.joints[i];
             assert!((ankle.y - 0.105 - support.rail_top_m).abs() < 0.002);
-            let xz = ankle.xz() - Vec2::Y * (0.065 * h.stature / 1.75);
+            let xz = Vec2::new(ankle.x, -support.rail_at(ankle.x));
+            let offset = (ankle.z - xz.y) * 1.75 / h.stature;
+            assert!((-0.019..=0.066).contains(&offset));
             let rail = rail_mesh
                 .parts
                 .values()
@@ -53,16 +65,16 @@ fn elevated_stools_ground_both_constructed_shoes_on_the_front_footrest() {
                 "{seed} {i} {rail} {support:?}"
             );
             assert!(
-                (-0.003..0.016).contains(&(sole - rail)),
+                (-0.002..0.002).contains(&(sole - rail)),
                 "{seed} {i}: sole {sole}, rail {rail}"
             );
         }
-        checked[params.base as usize] = true;
-        if checked.iter().all(|v| *v) {
+        checked[params.base as usize] += 1;
+        if checked == [4; 3] {
             break;
         }
     }
-    assert_eq!(checked, [true; 3]);
+    assert_eq!(checked, [4; 3]);
 }
 
 // Intersect the exported triangles directly; this also exercises registration

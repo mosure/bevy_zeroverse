@@ -332,7 +332,7 @@ impl Study {
             (hi - lo) * 0.5
         };
         let width = span(forward.perp());
-        let profile = cut.shell(o.size.y, p, &ring);
+        let profile = cut.shell(o.size.y, p, &ring).profile;
         let top = profile
             .iter()
             .enumerate()

@@ -516,14 +516,15 @@ impl PoseProgram {
                 side * self.stance * 0.5,
                 0.105 + lift,
                 if seated {
-                    -0.34 * s + stride + self.seated_ankle_setback_m.unwrap_or(0.) - forward
+                    let z =
+                        -0.34 * s + stride + self.seated_ankle_setback_m.unwrap_or(0.) - forward;
+                    self.pan_posture
+                        .map_or(z, |pan| pan.ankle_z(i, z, s, build))
                 } else {
                     stride
                 },
             );
-            let goal = support
-                .filter(|p| p.uses_rail(stature))
-                .map_or(goal, |p| p.foot_goal(goal.x, stature));
+            let goal = support.map_or(goal, |p| p.foot_goal(goal, stature));
             let goal = match (&self.exercise, cycle) {
                 (_, Some(mount)) => mount.ankle(i, s),
                 (Some(support), None) => goal + Vec3::Y * support.sole_heights()[i],

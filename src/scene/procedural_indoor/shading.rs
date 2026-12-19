@@ -2,14 +2,15 @@
 //! (and its depth, semantic, flow and voxel contracts), without a renderer fork.
 use bevy::{prelude::*, shader::Source};
 
+pub(super) mod contact;
 mod frost;
 #[cfg(not(target_arch = "wasm32"))]
 mod volume;
 
 #[cfg(not(target_arch = "wasm32"))]
-const LIBRARIES: usize = 4;
+const LIBRARIES: usize = 5;
 #[cfg(target_arch = "wasm32")]
-const LIBRARIES: usize = 2;
+const LIBRARIES: usize = 3;
 
 pub(super) struct IndoorShadingPlugin;
 
@@ -45,6 +46,7 @@ impl Plugin for IndoorShadingPlugin {
         let handles = [
             server.load("embedded://bevy_pbr/render/pbr_fragment.wesl"),
             server.load("embedded://bevy_pbr/transmission.wesl"),
+            server.load("embedded://bevy_pbr/render/shadows.wesl"),
             #[cfg(not(target_arch = "wasm32"))]
             server.load("embedded://bevy_pbr/light_probe/irradiance_volume.wesl"),
             #[cfg(not(target_arch = "wasm32"))]
@@ -75,7 +77,7 @@ fn install(
         }
         // Publish the new sampling function before installing its caller.
         #[cfg(not(target_arch = "wasm32"))]
-        if i == 3 && !state.installed[2] {
+        if i == 4 && !state.installed[3] {
             continue;
         }
         let Some(mut shader) = shaders.get_mut(&state.handles[i]) else {
@@ -107,10 +109,11 @@ fn install(
                     .replace("let taps = 16;", "let taps = 2048;"),
                 GlassFilter::LegacyReference => legacy_reference(source),
             },
+            2 => contact::shader(source),
             #[cfg(not(target_arch = "wasm32"))]
-            2 => volume::sampler(source),
+            3 => volume::sampler(source),
             #[cfg(not(target_arch = "wasm32"))]
-            3 => volume::lighting(source),
+            4 => volume::lighting(source),
             _ => unreachable!(),
         };
         shader.source = Source::Wesl(updated.into());

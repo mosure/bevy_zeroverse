@@ -493,6 +493,9 @@ fn validate_layout_integrity(
                 }
             }
         }
+        if super::objects::bags::on_seat(object) && object.support.is_none() {
+            return fail("seated bag lacks its supporting chair");
+        }
         if let Some(support) = object.support {
             let Some(parent) = scene.objects.get(support) else {
                 return fail("missing prop support");

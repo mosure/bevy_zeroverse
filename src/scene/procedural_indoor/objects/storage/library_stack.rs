@@ -1,5 +1,7 @@
 //! A freestanding collection with shelving on both sides of one structural spine.
 use super::*;
+use crate::scene::procedural_indoor::materials::paper::jacket;
+mod covers;
 mod display;
 mod folios;
 mod shelving;
@@ -42,6 +44,17 @@ pub struct StackInventory {
     pub shelf_faces: Vec<ShelfFace>,
     pub featured_books: Vec<FeaturedBook>,
     pub flat_folios: Vec<FlatFolio>,
+}
+
+impl StackInventory {
+    /// Room print slots in the same order as `featured_books`. An unprinted
+    /// legacy binding has no slot. The two aisles have independent selections.
+    pub fn featured_jacket_slots(&self, version: u32) -> impl Iterator<Item = Option<usize>> + '_ {
+        let mut covers = covers::Display::new();
+        self.featured_books
+            .iter()
+            .map(move |b| covers.for_title(b, version))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -165,6 +178,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = Stack::sample_at(o, version);
     let faces = p.shelf_faces(o, version);
     let stocking = Stocking::for_stack(o, version);
+    let mut displays = covers::Display::new();
     let s = o.size;
     let t = p.board_m;
     let l = o.kind.class_name();
@@ -243,7 +257,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
                     if let Some(book) =
                         stocking.fit(o.seed, face, j, &mut cell, |f| f.build(a, version))
                     {
-                        book.build(a, version);
+                        book.build(a, version, displays.for_title(&book, version));
                     }
                     cell.books(o.seed, cell.index(i, j), p.fill, version, |book| {
                         book.build(a, version)

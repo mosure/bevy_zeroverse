@@ -2,6 +2,7 @@
 use super::*;
 use crate::scene::procedural_indoor::geometry::ChairBackGrid;
 mod panels;
+mod slats;
 #[cfg(test)]
 mod tests;
 pub(super) use panels::build as panel_back;

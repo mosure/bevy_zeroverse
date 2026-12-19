@@ -16,6 +16,8 @@ pub(crate) struct Content {
     pub edition: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) jacket_slot: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) series_mark: Option<char>,
     pub bookend: Option<runs::Bookend>,
     pub(super) file: Option<filing::Folder>,
 }
@@ -32,6 +34,7 @@ impl Content {
             lean: 0.,
             edition: None,
             jacket_slot: None,
+            series_mark: None,
             bookend: None,
             file: None,
         }
@@ -44,6 +47,7 @@ pub(in super::super) struct Inventory<'a> {
     object: &'a IndoorObject,
     case: &'a BookcaseProgram,
     mix: Option<stock::Mix>,
+    version: u32,
     items: Vec<Content>,
 }
 
@@ -57,13 +61,21 @@ impl<'a> Inventory<'a> {
             object,
             case,
             mix: (version >= stock::INTRODUCED).then(|| stock::Mix::sample(object)),
+            version,
             items: Vec::new(),
         }
     }
     pub(in super::super) fn shelf(&mut self, bay: usize, level: usize) -> &[Content] {
         if let Some(mix) = &self.mix {
             self.items.clear();
-            mix.place(self.object, self.case, bay, level, &mut self.items);
+            mix.place(
+                self.object,
+                self.case,
+                bay,
+                level,
+                &mut self.items,
+                self.version,
+            );
         } else {
             self.items = legacy(self.object, self.case, bay, level);
         }
@@ -208,6 +220,7 @@ fn legacy(o: &IndoorObject, p: &BookcaseProgram, bay: usize, level: usize) -> Ve
                 lean: 0.,
                 edition: None,
                 jacket_slot: None,
+                series_mark: None,
                 bookend: None,
                 file: None,
             });
@@ -217,16 +230,38 @@ fn legacy(o: &IndoorObject, p: &BookcaseProgram, bay: usize, level: usize) -> Ve
     result
 }
 
+/// The cabinet owns placement. Each occupied locker compartment gets a
+/// fresh run of jackets, including stacks of volumes laid on their sides.
+pub(crate) fn locker_row(
+    a: &mut Assembly,
+    parent: &IndoorObject,
+    row: &mut [Content],
+    version: u32,
+) {
+    let selected = version
+        >= crate::scene::procedural_indoor::objects::public::education::changing::STORAGE_VERSION;
+    if selected {
+        series::dress(row, version);
+    }
+    for c in row {
+        build_one(a, parent, c, version, selected);
+    }
+}
+
 pub(crate) fn build(a: &mut Assembly, parent: &IndoorObject, c: &Content, version: u32) {
+    let selected = (version >= stock::INTRODUCED
+        && matches!(parent.kind, ObjectKind::Bookcase | ObjectKind::Cabinet))
+        || shelf_set::installed(parent, version);
+    build_one(a, parent, c, version, selected);
+}
+
+fn build_one(a: &mut Assembly, parent: &IndoorObject, c: &Content, version: u32, selected: bool) {
     let tf = Transform::from_translation(c.position)
         .with_rotation(Quat::from_rotation_y(c.yaw) * Quat::from_rotation_z(c.lean));
     if let Some(file) = c.file {
-        file.build(a, c.size, tf);
+        file.build(a, c.size, tf, c.series_mark);
         return;
     }
-    // Classroom lockers use the same bindings, but own their stock sampler.
-    let selected = version >= stock::INTRODUCED
-        && matches!(parent.kind, ObjectKind::Bookcase | ObjectKind::Cabinet);
     if c.kind == ObjectKind::Books && !c.upright {
         // Bound volumes share one construction in either orientation. Avoid
         // expanding a shelf stack into many rings of spiral-notebook geometry.
@@ -256,7 +291,8 @@ pub(crate) fn build(a: &mut Assembly, parent: &IndoorObject, c: &Content, versio
             let pose = Transform::from_translation(tf.transform_point(local))
                 .with_rotation(tf.rotation * q * Quat::from_rotation_z(-FRAC_PI_2));
             if selected {
-                binding::with_jacket(a, seed, None, size, pose, prints.take(seed), version);
+                let spine = binding::Spine::stacked(prints.take(seed), c.seed, seed, version);
+                binding::with_jacket(a, seed, None, size, pose, spine, version);
             } else {
                 binding::volume(a, seed, None, size, pose, version);
             }
@@ -281,7 +317,10 @@ pub(crate) fn build(a: &mut Assembly, parent: &IndoorObject, c: &Content, versio
         return;
     }
     if selected {
-        binding::with_jacket(a, c.seed, c.edition, c.size, tf, c.jacket_slot, version);
+        let spine = c
+            .series_mark
+            .map_or_else(|| c.jacket_slot.into(), binding::Spine::Indexed);
+        binding::with_jacket(a, c.seed, c.edition, c.size, tf, spine, version);
     } else {
         binding::volume(a, c.seed, c.edition, c.size, tf, version);
     }

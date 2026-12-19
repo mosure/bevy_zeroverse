@@ -274,8 +274,7 @@ pub(super) fn complete(
         .objects
         .iter()
         .filter(|o| {
-            o.solid
-                && !o.neighbor
+            o.furniture_subject(scene.generator_version)
                 && (!scene.camera_settings.primary_room || scene.in_primary_room(o.position, 0.))
         })
         .take(32)

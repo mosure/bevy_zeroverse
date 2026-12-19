@@ -3,9 +3,12 @@ use crate::{
     render::{depth::DepthFormat, semantic::SemanticLabel},
     scene::{
         procedural_indoor::{
+            architecture::IndoorSpotlight,
+            envelope::ray_triangle,
             layout::{IndoorLayout, ObjectKind, SupportPlane},
             motion::MotionKind,
             objects,
+            shading::contact::ceiling_bias,
         },
         ZeroverseSceneType,
     },
@@ -96,16 +99,65 @@ fn a_sliding_cup_keeps_optical_contact_with_the_table_through_a_seek() {
     let mid = (m.interval[0] + stop) * 0.5;
     let sample = capture(&mut app, vec![mid, stop, 0.], modes);
     assert_eq!(sample.views.len(), 4);
+    // Same draw, changing only the receiver bias. A detached shadow can make a
+    // correctly seated cup look airborne even when every depth check passes.
+    let world = app.world_mut();
+    let mut lights = world.query_filtered::<&mut SpotLight, With<IndoorSpotlight>>();
+    for mut light in lights.iter_mut(world) {
+        if light.shadow_depth_bias == ceiling_bias(500) {
+            light.shadow_depth_bias = ceiling_bias(499);
+        }
+    }
+    let reference = capture(&mut app, vec![mid, stop, 0.], vec![RenderMode::Color]);
+    assert_eq!(reference.views.len(), sample.views.len());
     let geometry = objects::build_manifest_object(&scene, o);
+    let foot: Vec<_> = geometry
+        .parts
+        .values()
+        .flat_map(|g| g.positions.iter().copied())
+        .map(Vec3::from_array)
+        .filter(|p| p.y.abs() < 1e-5)
+        .collect();
+    assert!(foot.len() >= 3);
+    let foot_radius = foot.iter().map(|p| p.xz().length()).fold(0., f32::max);
+    let table = objects::build_manifest_object(&scene, support);
+    let table_tris: Vec<_> = table
+        .parts
+        .values()
+        .flat_map(|g| {
+            g.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| tri.map(|i| Vec3::from_array(g.positions[i as usize])))
+        })
+        .collect();
+    let local = support.transform().compute_affine().inverse();
     let [lo, hi] = sample.aabb.map(Vec3::from_array);
     let label = SemanticLabel::DrinkContainer
         .color()
         .to_linear()
         .to_f32_array();
     let radius = o.size.xz().length() * 0.5 + 0.004;
-    for (v, t) in sample.views.iter().zip([0., mid, stop, 0.]) {
+    for ((v, control), t) in sample
+        .views
+        .iter()
+        .zip(&reference.views)
+        .zip([0., mid, stop, 0.])
+    {
         assert!((v.trajectory_progress.unwrap() - t).abs() < 1e-6);
+        assert_eq!(v.world_from_view, control.world_from_view);
         let model = m.rigid_transform_at(t).unwrap().mul_transform(rest);
+        let frame = local * model.compute_affine();
+        for p in &foot {
+            let from = frame.transform_point3(*p) + Vec3::Y * 0.1;
+            let depth = table_tris
+                .iter()
+                .filter_map(|tri| ray_triangle(from, Vec3::NEG_Y, *tri))
+                .min_by(f32::total_cmp)
+                .expect("table must support the entire foot");
+            assert!((depth - 0.1).abs() < 0.0001, "lost contact at {t}: {depth}");
+        }
         let tris: Vec<_> = geometry
             .parts
             .values()
@@ -122,16 +174,25 @@ fn a_sliding_cup_keeps_optical_contact_with_the_table_through_a_seek() {
         );
         let labels = bytemuck::cast_slice::<u8, [f32; 4]>(&v.semantic);
         let positions = bytemuck::cast_slice::<u8, [f32; 4]>(&v.position);
+        let rgb = bytemuck::cast_slice::<u8, [f32; 4]>(&v.color);
+        let original = bytemuck::cast_slice::<u8, [f32; 4]>(&control.color);
         let top = support.position.y + support.size.y;
         let mut surface_pixels = 0;
+        let mut contact_pixels = 0;
+        let mut darker = 0;
         let mut base = f32::INFINITY;
-        for (p, class) in positions.iter().zip(labels) {
+        for (i, (p, class)) in positions.iter().zip(labels).enumerate() {
             let p = lo + (hi - lo) * Vec3::from_slice(p);
             let distance = p.xz().distance(model.translation.xz());
             if *class == label && distance <= radius {
                 base = base.min(p.y - top);
             } else if *class != label && distance <= radius * 1.7 && (p.y - top).abs() < 0.002 {
                 surface_pixels += 1;
+                if distance <= foot_radius + 0.01 {
+                    contact_pixels += 1;
+                    let diff = Vec3::from_slice(&original[i]) - Vec3::from_slice(&rgb[i]);
+                    darker += usize::from(diff.element_sum() > 0.03);
+                }
             }
         }
         assert!(
@@ -142,6 +203,8 @@ fn a_sliding_cup_keeps_optical_contact_with_the_table_through_a_seek() {
             base.abs() < 0.006,
             "cup base relative to support at {t}: {base} m"
         );
+        eprintln!("shadow at {t:.3}: {darker} of {contact_pixels} tabletop pixels within 1 cm of the foot darkened");
+        assert!(darker >= 8, "missing contact shadow at {t}");
         eprintln!(
             "time {t:.3}, travel {:.3} m, visible base {base:.4} m above tabletop, {} depth rays",
             (model.translation - o.position).length(),
@@ -167,4 +230,10 @@ fn a_sliding_cup_keeps_optical_contact_with_the_table_through_a_seek() {
     assert!(start.position == rewind.position && start.depth == rewind.depth);
     assert!(start.semantic == rewind.semantic);
     save_color_gallery(&sample, 1, &[0, 1, 2], "ZEROVERSE_TABLETOP_SLIDE_GALLERY");
+    save_color_gallery(
+        &reference,
+        1,
+        &[0, 1, 2],
+        "ZEROVERSE_TABLETOP_REFERENCE_GALLERY",
+    );
 }

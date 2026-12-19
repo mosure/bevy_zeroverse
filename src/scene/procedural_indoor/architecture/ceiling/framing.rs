@@ -37,6 +37,10 @@ pub struct FrameMember {
     pub web_pitch: f32,
 }
 impl FrameMember {
+    fn planar(&self) -> bool {
+        (self.top[0] + self.top[2] - self.top[1] - self.top[3]).length() <= 0.001
+    }
+
     pub fn bounds(&self) -> (Vec3, Vec3) {
         let lo = self
             .top
@@ -195,7 +199,7 @@ impl CeilingFraming {
                     m.material,
                     Surface::Wood | Surface::Metal | Surface::Paint | Surface::Concrete
                 )
-                || (m.top[0] + m.top[2] - m.top[1] - m.top[3]).length() > 0.001
+                || !m.planar()
                 || (m.top[1].xz() - m.top[0].xz())
                     .dot(m.top[3].xz() - m.top[0].xz())
                     .abs()

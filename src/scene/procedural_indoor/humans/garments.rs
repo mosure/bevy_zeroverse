@@ -236,6 +236,7 @@ impl GarmentCut {
         bone: &str,
         triangle: [GarmentVertex; 3],
         mesh: &mut HumanAssembly,
+        cuffs: Option<&mut super::footwear::Cuffs>,
     ) {
         if bone.starts_with("eye.") {
             emit(&triangle, HumanSurface::Eye, mesh);
@@ -287,6 +288,11 @@ impl GarmentCut {
             Some(self.stitch(mesh, 0.0011)),
         );
         let (shoes, legs) = split(&legs, |p| p.y - self.shoe_top, None);
+        if !shoes.is_empty() {
+            if let Some(cuffs) = cuffs {
+                cuffs.collect(&legs, self.shoe_top);
+            }
+        }
         let seam = self
             .program
             .legwear
@@ -707,7 +713,7 @@ mod tests {
                 }
             });
             let mut mesh = HumanAssembly::default();
-            cut.append(&person, "spine01", triangle, &mut mesh);
+            cut.append(&person, "spine01", triangle, &mut mesh, None);
             let top = &mesh.parts[&HumanSurface::Top];
             let trousers = &mesh.parts[&HumanSurface::Trousers];
             assert_eq!(
@@ -771,7 +777,7 @@ mod tests {
         .map(vertex);
         let mut assembly = HumanAssembly::default();
         for tri in [[a, b, c], [a, c, d]] {
-            cut.append(&person, "spine01", tri, &mut assembly);
+            cut.append(&person, "spine01", tri, &mut assembly, None);
         }
         let top = &assembly.parts[&HumanSurface::Top];
         let leg = &assembly.parts[&HumanSurface::Trousers];
@@ -847,7 +853,7 @@ mod tests {
                     binding: None,
                 });
                 let mut mesh = HumanAssembly::default();
-                cut.append(&h, &bone, tri, &mut mesh);
+                cut.append(&h, &bone, tri, &mut mesh, None);
                 assert_eq!(mesh.parts.len(), 1);
                 assert_eq!(mesh.parts[&HumanSurface::Skin].positions.len(), 3);
             }
@@ -885,7 +891,7 @@ mod tests {
                 binding: None,
             });
             let mut mesh = HumanAssembly::default();
-            cut.append(&h, bone, tri, &mut mesh);
+            cut.append(&h, bone, tri, &mut mesh, None);
             assert!(mesh.parts.contains_key(&HumanSurface::Top));
             assert_eq!(mesh.parts.contains_key(&HumanSurface::Skin), dx > 0.01);
             assert!(!mesh.parts.contains_key(&HumanSurface::Trousers));
@@ -938,12 +944,12 @@ mod tests {
             binding: None,
         });
         let mut expected = HumanAssembly::default();
-        cut.append(&h, "upperarm01.R", triangle, &mut expected);
+        cut.append(&h, "upperarm01.R", triangle, &mut expected, None);
         assert!(expected.parts.contains_key(&HumanSurface::Top));
         assert!(expected.parts.contains_key(&HumanSurface::Skin));
         for first_bone in ["spine01", "lowerarm01.R", "wrist.R", "metacarpal1.R"] {
             let mut mesh = HumanAssembly::default();
-            cut.append(&h, first_bone, triangle, &mut mesh);
+            cut.append(&h, first_bone, triangle, &mut mesh, None);
             assert_eq!(mesh.parts.len(), expected.parts.len());
             for (surface, g) in &expected.parts {
                 let actual = &mesh.parts[surface];

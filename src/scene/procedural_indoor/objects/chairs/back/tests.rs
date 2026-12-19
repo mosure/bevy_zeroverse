@@ -93,7 +93,11 @@ fn fittings_touch_each_separate_panel_and_never_cross_the_user_facing_skin() {
             let h = 0.18 + 0.41 * ((seed * 7 % 24) as f32 / 23.);
             let field = Vec2::new(1.30 * w, h * 1.02);
             let mut skins = Vec::new();
-            for version in [FITTED_FRAME_VERSION - 1, FITTED_FRAME_VERSION] {
+            for version in [
+                FITTED_FRAME_VERSION - 1,
+                FITTED_FRAME_VERSION,
+                slats::VERSION,
+            ] {
                 let mut a = Assembly::default();
                 panel_back(&mut a, &p, w, h, Transform::IDENTITY, version);
                 let skin = sections(a.part(p.back_surface, "chair"), field, n);
@@ -103,8 +107,10 @@ fn fittings_touch_each_separate_panel_and_never_cross_the_user_facing_skin() {
                     .zip(&metal)
                     .filter(|(s, m)| s[0].is_finite() && m[0] < s[0] - 0.00025)
                     .count();
-                if version == FITTED_FRAME_VERSION {
-                    assert_eq!(skins, skin, "the upholstered surface moved, {kind}/{seed}");
+                if version >= FITTED_FRAME_VERSION {
+                    if version < slats::VERSION || !matches!(kind, 3..=5 | 8) {
+                        assert_eq!(skins, skin, "the upholstered surface moved, {kind}/{seed}");
+                    }
                     assert_eq!(pierced, 0, "visible hardware on front of {kind}/{seed}");
                     if kind == 9 {
                         // Between the two crossbars, open slots should read
@@ -136,7 +142,7 @@ fn fittings_touch_each_separate_panel_and_never_cross_the_user_facing_skin() {
     }
     // The reference must actually reproduce the observed defect.
     assert!(old_failures.iter().sum::<usize>() > 50, "{old_failures:?}");
-    println!("168 backs: prior punctures by construction {old_failures:?}, {before} exposed front samples, {supported} separately supported fitted pieces");
+    println!("168 archived and 336 fitted backs: prior punctures by construction {old_failures:?}, {before} exposed front samples, {supported} separately supported fitted pieces");
 }
 
 #[test]
@@ -199,68 +205,63 @@ fn complete_back_assemblies_hide_their_hardware_in_frontal_and_oblique_views() {
     let n = 120;
     let mut constructions = std::collections::BTreeSet::new();
     let mut views = 0;
-    for family in [0, 1, 2, 3, 4, 5, 9] {
-        for seed in 0..48 {
-            let mut o = audit::fixture(ObjectKind::Chair, seed);
-            o.variant = family;
-            let mut p = parameters(&o);
-            if p.back_construction < 2 {
-                continue;
-            }
-            p.back_surface = Surface::Fabric;
-            let pan = Vec2::new(
-                o.size.x * p.seat_width_fraction,
-                o.size.z * p.seat_depth_fraction,
-            );
-            let width = pan.x * p.back_width_fraction;
-            let height = if p.headrest { 0.37 } else { 0.46 };
-            let tf = Transform::from_xyz(0., 0.60, 0.095)
-                .with_rotation(Quat::from_rotation_x(p.recline));
-            let mut a = Assembly::default();
-            Backrest {
-                size: Vec2::new(width, height),
-                pose: tf,
-            }
-            .install(
-                &mut a,
-                &o,
-                &p,
-                FITTED_FRAME_VERSION,
-                pan,
-                p.seat_height_m - 0.081,
-            );
-            let skin = a
-                .parts
-                .remove(&(Surface::Fabric, "chair".to_owned()))
-                .unwrap();
-            let mut hardware = Geometry::default();
-            for (_, g) in a.parts {
-                hardware.append(g);
-            }
-            for yaw in [-32.0_f32, 0., 32.] {
-                let to_view = (Quat::from_rotation_y(yaw.to_radians())
-                    * Quat::from_rotation_x(0.06))
-                .inverse();
-                let size = Vec2::new(width * 1.45, height + 0.30);
-                let face = sections_from(&skin, size, n, tf.translation, to_view);
-                let metal = sections_from(&hardware, size, n, tf.translation, to_view);
-                // Exclude one sample along each silhouette. A visible rod in
-                // a gap projects against the far edge of an adjoining slat at an angle.
-                for y in 1..n - 1 {
-                    for x in 1..n - 1 {
-                        let i = y * n + x;
-                        if [i, i - 1, i + 1, i - n, i + n]
-                            .iter()
-                            .all(|&j| face[j][0].is_finite())
-                        {
-                            assert!(metal[i][0]>=face[i][0]-0.0003,
-                            "hardware on front face: family {family} seed {seed} back {} head {} yaw {yaw} pixel {x},{y} skin {:?} hardware {:?}",p.back_construction,p.headrest,face[i],metal[i]);
+    for version in [FITTED_FRAME_VERSION, slats::VERSION] {
+        for family in [0, 1, 2, 3, 4, 5, 9] {
+            for seed in 0..48 {
+                let mut o = audit::fixture(ObjectKind::Chair, seed);
+                o.variant = family;
+                let mut p = parameters(&o);
+                if p.back_construction < 2 {
+                    continue;
+                }
+                p.back_surface = Surface::Fabric;
+                let pan = Vec2::new(
+                    o.size.x * p.seat_width_fraction,
+                    o.size.z * p.seat_depth_fraction,
+                );
+                let width = pan.x * p.back_width_fraction;
+                let height = if p.headrest { 0.37 } else { 0.46 };
+                let tf = Transform::from_xyz(0., 0.60, 0.095)
+                    .with_rotation(Quat::from_rotation_x(p.recline));
+                let mut a = Assembly::default();
+                Backrest {
+                    size: Vec2::new(width, height),
+                    pose: tf,
+                }
+                .install(&mut a, &o, &p, version, pan, p.seat_height_m - 0.081);
+                let skin = a
+                    .parts
+                    .remove(&(Surface::Fabric, "chair".to_owned()))
+                    .unwrap();
+                let mut hardware = Geometry::default();
+                for (_, g) in a.parts {
+                    hardware.append(g);
+                }
+                for yaw in [-32.0_f32, 0., 32.] {
+                    let to_view = (Quat::from_rotation_y(yaw.to_radians())
+                        * Quat::from_rotation_x(0.06))
+                    .inverse();
+                    let size = Vec2::new(width * 1.45, height + 0.30);
+                    let face = sections_from(&skin, size, n, tf.translation, to_view);
+                    let metal = sections_from(&hardware, size, n, tf.translation, to_view);
+                    // Exclude one sample along each silhouette. A visible rod in
+                    // a gap projects against the far edge of an adjoining slat at an angle.
+                    for y in 1..n - 1 {
+                        for x in 1..n - 1 {
+                            let i = y * n + x;
+                            if [i, i - 1, i + 1, i - n, i + n]
+                                .iter()
+                                .all(|&j| face[j][0].is_finite())
+                            {
+                                assert!(metal[i][0]>=face[i][0]-0.0003,
+                            "hardware on front face (generator {version}): family {family} seed {seed} back {} head {} yaw {yaw} pixel {x},{y} skin {:?} hardware {:?}",p.back_construction,p.headrest,face[i],metal[i]);
+                            }
                         }
                     }
+                    views += 1;
                 }
-                views += 1;
+                constructions.insert(p.back_construction);
             }
-            constructions.insert(p.back_construction);
         }
     }
     assert_eq!(constructions, (2..=9).collect());

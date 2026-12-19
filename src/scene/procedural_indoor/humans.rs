@@ -1249,6 +1249,11 @@ pub(super) fn drawn_feet_at_worktop(
     let scale = h.stature / 1.75;
     let shin = pose.limb_proportions.leg_lengths(scale)[1];
     let mut rng = stream(h.seed, u64::from_le_bytes(*b"FootBack"));
+    // This exceptional tucked stance is tested against the complete
+    // chair by drawn_feet_clear_chair, including the wheel openings.
+    if let Some(fit) = pose.pan_posture.as_mut() {
+        fit.min_ankle_reach_m = None;
+    }
     pose.seated_ankle_setback_m = Some(shin * rng.random_range(0.08..0.29));
     pose.stance = pose.stance.min(scale * rng.random_range(0.145..0.19));
     fit_worktop(&mut h, table, WORKTOP_POSE_ATTEMPTS, version);
@@ -1690,23 +1695,13 @@ fn placement_clear_for_pose(
                 continue;
             }
         }
-        if object.kind == ObjectKind::Thermostat {
-            if !scene.clears_thermostat_access(object, (lo, hi)) {
-                return false;
-            }
-            continue;
-        }
-        if matches!(
-            object.kind,
-            ObjectKind::CeilingFan | ObjectKind::ConferenceCamera | ObjectKind::VideoBar
-        ) || super::layout::equipment::services::is_wall_service(object)
-        {
+        if super::layout::equipment::services::reserves_access(object) {
             // The complete rotor disk stays clear even when the sampled fan
             // is static. Raised hands cannot enter between stationary blades.
             // Wall-service admission also reserves the whole person envelope.
             // Match that contract in both directions (lecture hall seed 62),
             // before the smaller capsule broad-phase margin can skip a fixture.
-            if !super::layout::equipment::services::clears_installation(object, (lo, hi)) {
+            if !super::layout::equipment::services::clears_installation(scene, object, (lo, hi)) {
                 return false;
             }
             continue;
@@ -1715,13 +1710,16 @@ fn placement_clear_for_pose(
         if !lo.cmplt(oh + Vec3::splat(0.01)).all() || !hi.cmpgt(ol - Vec3::splat(0.01)).all() {
             continue;
         }
-        // Lower-shelf belongings reserve space for the dressed occupant.
+        // Shelf and seat belongings reserve space for the dressed occupant.
         // Keep that same clearance if a conversation or a late arm fit
         // changes the envelope after the shelf was stocked.
         if scene.generator_version >= 494
             && lo.cmplt(oh).all()
             && hi.cmpgt(ol).all()
-            && scene.support_plane(object) == Some(super::layout::SupportPlane::LowerShelf)
+            && matches!(
+                scene.support_plane(object),
+                Some(super::layout::SupportPlane::LowerShelf | super::layout::SupportPlane::Seat)
+            )
         {
             return false;
         }
@@ -1882,10 +1880,10 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
                     || !human
                         .chair
                         .and_then(|id| scene.objects.get(id))
-                        .is_some_and(|chair| {
-                            matches!(chair.variant, 0..=5 | 9)
-                                && fit.front_m == super::objects::chairs::upright_pan(chair).front
+                        .and_then(|chair| {
+                            super::objects::chairs::occupied_pan(chair, scene.generator_version)
                         })
+                        .is_some_and(|pan| fit.front_m == pan.front)
                 {
                     return Err("invalid upright chair posture or seat front".into());
                 }
@@ -1921,7 +1919,7 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
                     .ok_or("stool pose lacks its support")?;
                 let actual =
                     super::objects::chairs::stool::parameters_at(chair, scene.generator_version)
-                        .support(chair);
+                        .support_at(chair, scene.generator_version);
                 if !support.matches(actual) {
                     return Err("seated pose and stool support dimensions disagree".into());
                 }

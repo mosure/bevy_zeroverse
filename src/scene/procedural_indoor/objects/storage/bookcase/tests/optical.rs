@@ -7,7 +7,8 @@ use crate::{
         procedural_indoor::{
             layout::{IndoorLayout, IndoorManifest},
             motion::capture_tests::{
-                aim, capture, labeled_depth_errors, load, save_color_gallery, SAMPLER,
+                aim, capture, labeled_depth_errors, load, save_color_gallery,
+                visible_labeled_depth_errors, SAMPLER,
             },
         },
         ZeroverseSceneType,
@@ -189,6 +190,7 @@ fn printed_spines_align_with_exported_depth_from_opposite_angles() {
     // Only count rays whose nearest visible surface agrees with a printed jacket.
     let a = build_manifest_object(&room, o);
     let jackets = surfaces(&a, tf, "books", |s| s == Surface::PrintedPaper);
+    let other = surfaces(&a, tf, "books", |s| s != Surface::PrintedPaper);
     let books = surfaces(&a, tf, "books", |_| true);
     let label = SemanticLabel::Books.color().to_linear().to_f32_array();
     for (i, view) in sample.views.iter().enumerate() {
@@ -196,14 +198,59 @@ fn printed_spines_align_with_exported_depth_from_opposite_angles() {
         assert!(all.len() > 1000);
         let p95 = all[all.len() * 19 / 20];
         assert!(p95 < 0.001, "view {i}: p95={p95}");
-        let errors = labeled_depth_errors(view, &jackets, label);
+        // The top row includes indexed volumes in front of printed bindings.
+        // Sample more densely to keep >1,000 genuinely visible jacket hits.
+        let errors = visible_labeled_depth_errors(view, &jackets, label, &other, 3);
         let hits = errors.partition_point(|&e| e < 0.0001);
         eprintln!(
             "view {i}: {} book samples, p95={p95}, {hits}/{} printed jacket depth matches",
             all.len(),
             errors.len()
         );
-        assert!(hits > 1000 && hits * 3 > errors.len() * 2);
+        assert!(hits > 1000 && hits * 20 > errors.len() * 19);
+    }
+}
+
+#[test]
+#[ignore = "native calibrated color, depth and semantic capture"]
+fn freestanding_books_and_files_register_with_their_own_mesh_from_both_sides() {
+    let _session = SAMPLER.lock().unwrap();
+    let label = SemanticLabel::Books.color().to_linear().to_f32_array();
+    for (seed, files, output) in [
+        (5_020_309, false, "ZV_FREESTANDING_VOLUMES"),
+        (5_020_308, true, "ZV_FREESTANDING_FILES"),
+    ] {
+        let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
+        let (mut app, room) = load_shelf(seed, IndoorLayout::Mixed, 0.65, 0.45, 2, &modes);
+        let o = room
+            .objects
+            .iter()
+            .find(|o| {
+                shelf_set::installed(o, room.generator_version)
+                    && shelf_set::ShelfSet::sample(o).files == files
+            })
+            .expect("expected a fitted holder");
+        let tf = o.transform();
+        let center = tf.transform_point(Vec3::Y * (o.size.y * 0.5));
+        let shots =
+            [-0.19, 0.19].map(|x| (center + tf.rotation * Vec3::new(x, 0.14, 0.56), center));
+        aim(&mut app, &shots, 50.);
+        let sample = capture(&mut app, vec![], modes);
+        assert_eq!(sample.views.len(), 2);
+        save_color_gallery(&sample, 2, &[0], output);
+        let mesh = build_manifest_object(&room, o);
+        let triangles = surfaces(&mesh, tf, "books", |_| true);
+        for (i, view) in sample.views.iter().enumerate() {
+            let errors = labeled_depth_errors(view, &triangles, label);
+            assert!(
+                errors.len() > 400,
+                "{seed} view {i}: {} samples",
+                errors.len()
+            );
+            let p95 = errors[errors.len() * 19 / 20];
+            eprintln!("{seed} view {i}: {} samples, p95={p95} m", errors.len());
+            assert!(p95 < 0.001);
+        }
     }
 }
 

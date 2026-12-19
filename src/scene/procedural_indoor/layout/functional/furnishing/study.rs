@@ -10,6 +10,8 @@ use crate::scene::procedural_indoor::{
     program::STUDY_PLACES_VERSION,
 };
 
+mod supplies;
+
 struct Place {
     id: usize,
     seed: u64,
@@ -19,6 +21,8 @@ struct Place {
     outward: Vec2,
     edge_yaw: f32,
     laptop: bool,
+    page: bool,
+    pencil: bool,
 }
 
 struct Desk<'a> {
@@ -82,6 +86,8 @@ impl IndoorManifest {
                     outward,
                     edge_yaw,
                     laptop: false,
+                    page: false,
+                    pencil: false,
                 })
             })
             .collect();
@@ -104,7 +110,7 @@ impl IndoorManifest {
                 && self.place_study_laptop(support, p.id, support.size.x * support.size.z, &mut r);
         }
         let first = self.objects.len();
-        for place in &places {
+        for place in &mut places {
             desk.dress(self, place, digital);
         }
         // Settle a writing tool within the space left by the whole
@@ -113,6 +119,11 @@ impl IndoorManifest {
             if self.objects[id].kind == ObjectKind::Pencil {
                 desk.settle_pen(self, id);
             }
+        }
+        if self.generator_version
+            >= crate::scene::procedural_indoor::clutter::pen_holder::case::VERSION
+        {
+            desk.supplies(self, &places);
         }
         if let Some(program) = self
             .assembly_diagnostics
@@ -180,10 +191,22 @@ impl Desk<'_> {
         {
             item.size.x *= 2.;
         }
-        let size = item.size;
         if matches!(kind, ObjectKind::Notebook | ObjectKind::Notepad) {
             item.interaction_target = Some(seat.id);
         }
+        self.at_place(scene, seat, item, setback, poses)
+    }
+
+    fn at_place(
+        &self,
+        scene: &mut IndoorManifest,
+        seat: &Place,
+        mut item: IndoorObject,
+        setback: f32,
+        poses: impl IntoIterator<Item = (f32, f32)>,
+    ) -> Option<f32> {
+        let size = item.size;
+        let surface = self.support;
         // Try the other hand with the same product, seed and dimensions.
         poses.into_iter().find_map(|(offset, angle)| {
             let yaw = seat.yaw + angle;
@@ -210,7 +233,7 @@ impl Desk<'_> {
         })
     }
 
-    fn dress(&self, scene: &mut IndoorManifest, seat: &Place, digital: f32) {
+    fn dress(&self, scene: &mut IndoorManifest, seat: &mut Place, digital: f32) {
         use ObjectKind::*;
         let mut r = stream(seat.seed, u64::from_le_bytes(*b"TakeNote"));
         let writing_hand = if r.random_bool(0.82) { 1. } else { -1. };
@@ -230,9 +253,12 @@ impl Desk<'_> {
             let angle = r.random_range(-0.37..0.28) * writing_hand;
             let setback = r.random_range(0.027..0.118);
             if let Some(half) = self.place(scene, seat, pad, setback, [(offset, angle)], &mut r) {
+                seat.page = true;
                 if r.random_bool(f64::from(0.33 + 0.55 * self.amount)) {
                     let x = offset + writing_hand * (half + r.random_range(0.038..0.099));
-                    self.place(scene, seat, Pencil, setback, [(x, angle * 0.65)], &mut r);
+                    seat.pencil = self
+                        .place(scene, seat, Pencil, setback, [(x, angle * 0.65)], &mut r)
+                        .is_some();
                 }
             }
         }

@@ -5,6 +5,18 @@ use crate::scene::procedural_indoor::{
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
+fn a_narrow_inset_has_space_for_both_working_fronts() {
+    let s = IndoorManifest::generate_with_humans(9_750_695, IndoorLayout::Laundromat, 0.79, 0, 1.)
+        .unwrap();
+    validate_layout(&s).unwrap();
+    crate::scene::procedural_indoor::validation::validate_geometry(&s).unwrap();
+    let p = &s.functional_programs()[0];
+    for kind in [ObjectKind::WashingMachine, ObjectKind::TumbleDryer] {
+        assert!(p.members.iter().any(|&id| s.objects[id].kind == kind));
+    }
+}
+
+#[test]
 fn laundry_banks_share_stock_have_usable_fronts_and_vary_between_rooms() {
     let mut directions = BTreeSet::new();
     let mut capacities = BTreeSet::new();

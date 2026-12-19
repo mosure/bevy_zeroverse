@@ -3,6 +3,8 @@ use crate::scene::procedural_indoor::objects::public::strength;
 use rand::seq::SliceRandom;
 
 const DUMBBELL_ACCESS: f32 = 0.83;
+pub(super) const MAT_RACK_FRONT: f32 = 0.69;
+pub(super) const MAT_MARGIN: Vec2 = Vec2::new(0.29, 0.21);
 
 /// The operational footprint includes its rotated object box plus the working
 /// margins in equipment coordinates. Its outer strips remain free during furnishing.
@@ -25,8 +27,8 @@ impl AccessEnvelope {
             ObjectKind::PowerRack => strength::ACCESS,
             ObjectKind::DumbbellRack => (0., 0., DUMBBELL_ACCESS),
             ObjectKind::WeightBench => (0.49, 0.30, 0.30),
-            ObjectKind::ExerciseMatRack => (0., 0., 0.69),
-            ObjectKind::ExerciseMat => (0.29, 0.21, 0.21),
+            ObjectKind::ExerciseMatRack => (0., 0., MAT_RACK_FRONT),
+            ObjectKind::ExerciseMat => (MAT_MARGIN.x, MAT_MARGIN.y, MAT_MARGIN.y),
             _ => return None,
         };
         let side_pad = Vec2::new(cos.abs(), sin.abs()) * side;

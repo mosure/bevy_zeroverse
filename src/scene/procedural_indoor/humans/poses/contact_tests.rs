@@ -31,15 +31,35 @@ pub(in crate::scene::procedural_indoor::humans) fn contact_at(
     body: &HumanAssembly,
     frame: Option<&activity::Frame>,
 ) -> bool {
+    contact_above::<false>(seat + 0.05, chair, body, frame)
+}
+
+/// Reflect both meshes about the floor. This tests the case, legs and
+/// heel clearance with the same oracle used for the back and arms.
+pub(in crate::scene::procedural_indoor::humans) fn lower_contact(
+    seat: f32,
+    chair: &objects::Assembly,
+    body: &HumanAssembly,
+    frame: Option<&activity::Frame>,
+) -> bool {
+    contact_above::<true>(-seat + 0.07, chair, body, frame)
+}
+
+fn contact_above<const REFLECT: bool>(
+    low: f32,
+    chair: &objects::Assembly,
+    body: &HumanAssembly,
+    frame: Option<&activity::Frame>,
+) -> bool {
+    let point = |[x, y, z]: [f32; 3]| Vec3::new(x, if REFLECT { -y } else { y }, z);
     let bounds = |[a, b, c]: [Vec3; 3]| (a.min(b).min(c), a.max(b).max(c));
     // Bucket by height. A typical chair has thousands of triangles but
     // most of its hardware sits entirely below the clothing under test.
-    let low = seat + 0.05;
     let band = |y: f32| ((y - low) * 32.) as usize;
     let mut rows: Vec<Vec<_>> = Vec::new();
     for g in chair.parts.values() {
         for &indices in g.indices.as_chunks::<3>().0 {
-            let p = indices.map(|i| Vec3::from(g.positions[i as usize]));
+            let p = indices.map(|i| point(g.positions[i as usize]));
             let (a, b) = bounds(p);
             if b.y < low {
                 continue;
@@ -60,7 +80,14 @@ pub(in crate::scene::procedural_indoor::humans) fn contact_at(
     });
     let mut posed = Vec::new();
     for (&label, g) in &body.parts {
-        if !(label.is_cloth() || matches!(label, HumanSurface::Skin | HumanSurface::Hair)) {
+        if !(label.is_cloth()
+            || matches!(label, HumanSurface::Skin | HumanSurface::Hair)
+            || (REFLECT
+                && matches!(
+                    label,
+                    HumanSurface::Sole | HumanSurface::Shoes | HumanSurface::ShoeDetail
+                )))
+        {
             continue;
         }
         let points = if let Some((rig, palette)) = &applied {
@@ -81,7 +108,7 @@ pub(in crate::scene::procedural_indoor::humans) fn contact_at(
             &g.positions
         };
         for &indices in g.indices.as_chunks::<3>().0 {
-            let q = indices.map(|i| Vec3::from(points[i as usize]));
+            let q = indices.map(|i| point(points[i as usize]));
             let (lo, hi) = bounds(q);
             if hi.y < low || band(lo.y) >= rows.len() {
                 continue;
@@ -89,6 +116,12 @@ pub(in crate::scene::procedural_indoor::humans) fn contact_at(
             let end = band(hi.y).min(rows.len() - 1);
             for &(a, b, p) in rows[band(lo.y)..=end].iter().flatten() {
                 if hi.cmplt(a).any() || lo.cmpgt(b).any() {
+                    continue;
+                }
+                // A horizontal outsole rests exactly on the top of a
+                // rung. After reflection, only count penetration beyond
+                // a micron of roundoff. Keep testing the sides of the bar.
+                if REFLECT && label == HumanSurface::Sole && hi.y <= a.y + 1e-6 {
                     continue;
                 }
                 if crosses(p, q, low) || crosses(q, p, low) {

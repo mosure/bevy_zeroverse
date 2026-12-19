@@ -69,8 +69,14 @@ pub(super) fn build(
                 food_case(o)
                     || o.kind == ObjectKind::Bread
                     || matches!(
-                        serving_for_object(o),
-                        Some(Serving::Toast | Serving::Biscuit)
+                        serving_for_object(o, scene.generator_version),
+                        Some(
+                            Serving::Toast
+                                | Serving::Bagel
+                                | Serving::Biscuit
+                                | Serving::Sandwich
+                                | Serving::Flatbread
+                        )
                     )
             })
         };
@@ -93,7 +99,7 @@ pub(super) fn build(
                         && slot == broth::SLOT
                         && super::super::objects::public::hot_food::HotFoodWell::for_object(o)
                             .has_soup()
-                        || super::super::objects::kitchen::serving_for_object(o)
+                        || serving_for_object(o, scene.generator_version)
                             == Some(super::super::objects::kitchen::Serving::Soup)
                 })
             },

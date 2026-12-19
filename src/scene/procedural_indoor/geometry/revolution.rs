@@ -250,7 +250,17 @@ impl RevolvedOutline {
                     && first > 0
                     && has_surface(i - 1)
                 {
-                    join(edge(i - 1).normalize_or_zero(), tangent).unwrap_or(tangent)
+                    // Reproduce the preceding band's upper ring exactly. The
+                    // incoming edge uses division and the lookahead uses a
+                    // reciprocal. Swapping those operations at a material
+                    // split can round the shared normal in opposite directions.
+                    let incoming = edge(i - 1);
+                    let run = incoming.length();
+                    if run > 0. {
+                        join(incoming / run, step.normalize_or_zero()).unwrap_or(tangent)
+                    } else {
+                        tangent
+                    }
                 } else {
                     tangent
                 };

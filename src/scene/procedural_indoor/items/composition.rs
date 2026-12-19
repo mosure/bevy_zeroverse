@@ -65,7 +65,7 @@ pub(crate) fn with_program(
             }
         })
         .collect();
-    ClutterProgram {
+    let mut plan = ClutterProgram {
         target_items,
         target_coverage: (0.10 + amount * r.random_range(0.25..0.50)).min(0.55),
         max_attempts: (target_items * 6).min(288),
@@ -76,7 +76,9 @@ pub(crate) fn with_program(
             * Vec2::new(r.random_range(0.10..0.20), r.random_range(0.10..0.20)))
         .min(Vec2::splat(0.38)),
         scatter_fraction: r.random_range(0.20..0.62),
-    }
+    };
+    scene.reserve_dining_space(support, &mut plan);
+    plan
 }
 
 impl ClutterProgram {
@@ -132,6 +134,18 @@ impl ClutterProgram {
                 .all()
     }
 
+    pub(crate) fn fits_at(
+        &self,
+        support: &IndoorObject,
+        offset: Vec3,
+        size: Vec3,
+        yaw: f32,
+    ) -> bool {
+        let half = rotated_half(size.xz(), yaw);
+        let limit = support.size.xz() * 0.5 - half - Vec2::splat(0.018);
+        self.fits(offset.xz(), limit, half)
+    }
+
     /// Leave the writing area free and put a pencil *beside* a pad, in
     /// the pad's frame. The actual edge and sibling checks still follow.
     pub(crate) fn beside_pad(
@@ -154,9 +168,7 @@ impl ClutterProgram {
         let offset = support.transform().rotation.inverse()
             * (pad.transform().transform_point(local) - support.position);
         let yaw = pad.yaw - support.yaw + angle + if r.random_bool(0.5) { PI } else { 0. };
-        let half = rotated_half(size.xz(), yaw);
-        let limit = support.size.xz() * 0.5 - half - Vec2::splat(0.018);
-        self.fits(offset.xz(), limit, half)
+        self.fits_at(support, offset, size, yaw)
             .then_some((offset.with_y(0.), yaw))
     }
 }

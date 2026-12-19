@@ -135,6 +135,19 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
         })
         .map(|(_, p)| p.fov_degrees)
         .min_by(f32::total_cmp);
+    // With a ceiling reference and a compact baseline the other room
+    // cameras have to fit both its footprint and one another's much
+    // smaller radius. Keep sampling the shared surface or a nearby
+    // room path on late attempts too. Every fourth proposal remains
+    // independent. The peer pass, explicit metric policies, admission
+    // tests and total proposal budget are unchanged.
+    let compact_overview = scene.generator_version >= 505
+        && !peers
+        && targets.is_empty()
+        && contract.is_some()
+        && scene.camera_settings.handheld.is_none()
+        && scene.camera_settings.ceiling_mounted(scene.seed, 0)
+        && policy.is_some_and(|p| p.graph == OverlapGraph::Reference && p.max_baseline < 1.);
     // Keep camera zero as the reference, then place constrained mounts before
     // free room paths. Slot identities remain fixed; restore export order below.
     let mut most = 0;
@@ -259,9 +272,9 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
                 proposals += 1;
                 scene.camera_diagnostics.peer_proposals += 1;
                 let camera = if !scene.camera_settings.ceiling_mounted(scene.seed, index) {
-                    let proposed = if let Some(contract) =
-                        contract.filter(|_| stage > 0 && attempt < 64 && attempt % 4 != 3)
-                    {
+                    let proposed = if let Some(contract) = contract.filter(|_| {
+                        stage > 0 && (attempt < 64 || compact_overview) && attempt % 4 != 3
+                    }) {
                         super::coherent::room(
                             scene,
                             index,

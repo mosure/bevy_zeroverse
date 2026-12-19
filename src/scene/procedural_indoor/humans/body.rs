@@ -921,6 +921,13 @@ fn build_impl(
         }),
         program: garment,
     };
+    let footwear = h
+        .appearance
+        .as_ref()
+        .map_or_else(Default::default, |a| a.footwear.clone());
+    let mut cuffs = footwear
+        .is_grip_sock()
+        .then(|| super::footwear::Cuffs::fit(&mut cut, &vertices, footwear.collar_raise));
     let mut offsets = vec![0.0; posed.len()];
     let mut incident_faces = vec![0_u32; posed.len()];
     for q in faces.as_chunks::<4>().0 {
@@ -1292,11 +1299,18 @@ fn build_impl(
                     .unwrap()
                     .append(triangle, &mut mesh, beard_line.as_mut());
             } else {
-                cut.append(h, &labels[dominant[q[0] as usize]], triangle, &mut mesh);
+                cut.append(
+                    h,
+                    &labels[dominant[q[0] as usize]],
+                    triangle,
+                    &mut mesh,
+                    cuffs.as_mut(),
+                );
             }
         }
     }
     mesh.skin_mapping = None;
+    let collar = super::hair::RaisedPanels::mark(h, &mesh);
     super::garments::details::append(
         h,
         &cut,
@@ -1314,10 +1328,6 @@ fn build_impl(
     // Replace recolored anatomical feet with a padded last and separate sole.
     // The rest body remains available for weight transfer and collision checks.
     mesh.parts.remove(&HumanSurface::Shoes);
-    let footwear = h
-        .appearance
-        .as_ref()
-        .map_or_else(Default::default, |a| a.footwear.clone());
     for side in ["L", "R"] {
         let suffix = format!(".{side}");
         let mut points = Vec::new();
@@ -1329,6 +1339,17 @@ fn build_impl(
                 points.push(point);
                 contact_height = contact_height.min(posed[i].y);
             }
+        }
+        let ankle = head(&format!("foot.{side}"));
+        let mut last = transforms[index(&format!("foot.{side}"))];
+        if footwear.is_grip_sock()
+            || (foot_support > 0.
+                && h.pose_program
+                    .as_ref()
+                    .and_then(|p| p.stool_support)
+                    .is_some_and(|s| s.frame_front_m.is_some() && s.uses_rail(h.stature)))
+        {
+            last = super::footwear::level_sole(last, ankle);
         }
         super::footwear::append(
             &footwear,
@@ -1342,9 +1363,9 @@ fn build_impl(
                         .and_then(|p| p.pan_posture)
                         .map_or(0., |p| p.heel_pitch_rad)
                 },
-                ankle: head(&format!("foot.{side}")),
+                ankle,
                 toe: head(&format!("toe2-1.{side}")),
-                posed_from_rest: transforms[index(&format!("foot.{side}"))],
+                posed_from_rest: last,
                 contact_height: if let Some(activity) =
                     h.exercise_support().filter(|_| !motion_rest)
                 {
@@ -1357,6 +1378,7 @@ fn build_impl(
                 shoe_top: cut.shoe_top,
             },
             &mut mesh,
+            cuffs.as_mut(),
         );
     }
     // Eye and eyewear details attach to Anny's facial rig, following head turns.
@@ -1450,6 +1472,7 @@ fn build_impl(
             torso: Mat4::from_translation(-Vec3::Y * floor) * torso,
             head_origin: head("head"),
         },
+        collar,
         &mut mesh,
     );
     // The deformed surface contains sharp creases at bent joints. Split their
@@ -1490,6 +1513,7 @@ fn build_impl(
     }
     #[cfg(test)]
     {
+        mesh.groom_binding.rear_locks = groom_binding.rear_locks.clone();
         mesh.groom_binding.fall_indices = groom_binding.fall_indices.clone();
         mesh.groom_binding.fringe_vertices = groom_binding.fringe_vertices.clone();
     }

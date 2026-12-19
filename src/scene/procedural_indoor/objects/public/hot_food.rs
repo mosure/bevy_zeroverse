@@ -11,9 +11,13 @@ mod tests;
 pub(super) use mesh::build;
 
 pub(crate) const VERSION: u32 = 293;
-/// Center of the rear cable gland, at its outside face in object space.
-pub(crate) fn power_port(o: &IndoorObject) -> Vec3 {
+fn gland_face(o: &IndoorObject) -> Vec3 {
     Vec3::new(o.size.x * 0.31, 0.069, -o.size.z * 0.5 + 0.006)
+}
+
+/// Overlap the rubber gland so the two flat end caps cannot coincide.
+pub(crate) fn power_port(o: &IndoorObject) -> Vec3 {
+    gland_face(o) + Vec3::Z * 0.001
 }
 
 const GN: Vec2 = Vec2::new(0.530, 0.325);

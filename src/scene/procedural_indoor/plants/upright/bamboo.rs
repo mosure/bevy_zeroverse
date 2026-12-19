@@ -10,12 +10,15 @@ pub(crate) struct Bamboo {
     leaf_width_ratio: f32,
     droop: f32,
     pale_tips: bool,
+    #[serde(skip)]
+    veins: venation::Atlas,
 }
 
 impl Bamboo {
     pub(crate) fn sample(seed: u64, growth: &Growth) -> Self {
         let mut r = stream(seed, u64::from_le_bytes(*b"BambForm"));
         Self {
+            veins: growth.veins,
             culms: growth.count(r.random_range(3..=7)),
             nodes: r.random_range(5..=9),
             lowest_branch: r.random_range(0.19..0.46),
@@ -175,6 +178,7 @@ impl Bamboo {
                 width,
                 arch,
                 r.random_range(-0.79..0.79),
+                self.veins.batch(surface),
             );
         }
     }
@@ -189,6 +193,7 @@ fn lance(
     width: f32,
     arch: f32,
     twist: f32,
+    veins: venation::Atlas,
 ) {
     let mut pts = [root; 14];
     let mut uv = [[0.5, 0.]; 14];
@@ -206,5 +211,5 @@ fn lance(
     }
     pts[13] = root + delta;
     uv[13] = [0.5, 1.];
-    leaf::append_strip::<_, 48>(mesh, pts, uv);
+    veins.strip::<_, 48>(mesh, pts, uv);
 }

@@ -3,6 +3,38 @@
 use super::*;
 use crate::scene::procedural_indoor::materials::{coated_stock, variants};
 
+/// Local to a single bank. Fixed doors share scratch storage and all
+/// hinges in the bank use the same diameter and profile.
+#[derive(Default)]
+pub(super) struct DoorStock {
+    leaf: Assembly,
+    barrel: Geometry,
+}
+
+impl DoorStock {
+    fn barrel(&mut self, radius: f32) -> &Geometry {
+        if self.barrel.positions.is_empty() {
+            self.barrel.lathe(
+                &[(0., -0.015), (radius, -0.015), (radius, 0.015), (0., 0.015)],
+                10,
+                Transform::IDENTITY,
+            );
+        }
+        &self.barrel
+    }
+
+    fn place(&mut self, a: &mut Assembly, rest: Transform) {
+        for ((surface, label), piece) in &mut self.leaf.parts {
+            a.part(*surface, label)
+                .append_rigid(piece, rest.rotation, rest.translation);
+            piece.positions.clear();
+            piece.normals.clear();
+            piece.uvs.clear();
+            piece.indices.clear();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 pub enum Handing {
     Left,
@@ -84,18 +116,19 @@ impl Fittings {
         o: &IndoorObject,
         p: &LockerProgram,
         cell @ [bay, row]: [usize; 2],
-        (lo, hi): (f32, f32),
         case: &str,
         operating: bool,
+        stock: &mut DoorStock,
     ) {
         let b = &p.bays[bay];
+        let (lo, hi) = b.opening(row, p.panel_m);
         let w = b.width - 0.006;
         let h = hi - lo - 0.008;
         let t = p.panel_m;
         let front = -o.size.z * 0.5 + p.body_depth_m;
         let center = Vec3::new(b.left + b.width * 0.5, (lo + hi) * 0.5, front + t * 0.5);
         let stile = self.stile_width_m.min(w * 0.17);
-        let mut leaf = Assembly::default();
+        let leaf = &mut stock.leaf;
         if let Some(vents) = self.vents {
             vents.build(leaf.part(p.finish, case), Vec3::new(w, h, t), p.vent_rows);
         } else if p.front == 2 {
@@ -132,13 +165,13 @@ impl Fittings {
             self.handle_y(lo, hi) - center.y,
             t * 0.5,
         );
-        self.handle(&mut leaf, p, handle);
+        self.handle(leaf, p, handle);
         let visit =
             operating.then(|| operation::DoorUse::sample(o.seed, cell, b.angles[row], side));
         // The pin sits in the reveal at the outer face. Its bearing stays fixed
         // on the jamb while the leaf and latch swing away from the shelf.
         let pin = Vec3::new(center.x - side * b.width * 0.5, 0., front + t);
-        let radius = self.hinge_radius_m;
+        let barrel = stock.barrel(self.hinge_radius_m);
         // Neighbouring doors may share a narrow jamb and hinge toward each other.
         // Each bearing flange occupies only its own half of that jamb.
         let flange = (t * 0.44).min(0.009);
@@ -154,18 +187,21 @@ impl Fittings {
                 Vec3::new(flange, 0.021, t * 1.14),
                 0.,
             );
-            a.part(p.accent, bearing).lathe(
-                &[(0., -0.015), (radius, -0.015), (radius, 0.015), (0., 0.015)],
-                10,
-                Transform::from_translation(hinge),
-            );
+            a.part(p.accent, bearing)
+                .append_translated(barrel, hinge, Vec2::ZERO);
         }
         let rot = Quat::from_rotation_y(-side * b.angles[row]);
         let rest = Transform::from_translation(pin + rot * (center - pin)).with_rotation(rot);
         if let Some(visit) = visit {
-            visit.install(a, leaf, rest, pin.with_y(center.y));
+            // The runtime needs independent ownership of an articulated leaf.
+            visit.install(
+                a,
+                std::mem::take(&mut stock.leaf),
+                rest,
+                pin.with_y(center.y),
+            );
         } else {
-            append_at(a, leaf, rest);
+            stock.place(a, rest);
         }
     }
 

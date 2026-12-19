@@ -17,14 +17,17 @@ pub mod functional;
 mod furnishing;
 mod indoor_features;
 pub mod kitchen;
+mod locker_storage;
 mod lounge_storage;
 pub use lounge_storage::SupportPlane;
+mod places;
 mod printers;
 mod prior;
 mod programs;
 pub(crate) mod refreshments;
 mod sampling;
 mod seating;
+mod shelf_stock;
 pub(super) use seating::SeatFit;
 pub(crate) mod surfaces;
 pub(crate) mod wall_composition;
@@ -42,9 +45,15 @@ use serde::{Deserialize, Serialize};
 
 pub use bevy_zeroverse_capture::GENERATOR_VERSION;
 pub const CAMERA_CLEARANCE: f32 = 0.28;
+
+// Both types of lower shelf must admit the same 10 mm clearance on
+// replay. Keep a small reserve for positioning and support transforms.
+const SHELF_PLACEMENT_MARGIN_M: f32 = 0.012;
+
 enum PropSurface<'a> {
     Top(Option<&'a [Vec2]>),
     Shelf(super::objects::tables::LoungeShelf),
+    Locker,
 }
 /// Depth used by manifests predating metric adjoining floor plans.
 pub const NEIGHBOR_DEPTH: f32 = 3.2;
@@ -323,8 +332,18 @@ impl IndoorObject {
     /// General work surfaces also participate in the room's clutter sampler.
     pub(crate) fn supports_item(&self, kind: ObjectKind) -> bool {
         self.kind.is_surface()
+            || (self.kind == ObjectKind::Chair && kind == ObjectKind::Bag)
             || (self.kind == ObjectKind::ExerciseMat
                 && matches!(kind, ObjectKind::YogaBlock | ObjectKind::YogaBolster))
+            || (self.kind == ObjectKind::Locker
+                && matches!(
+                    kind,
+                    ObjectKind::KitchenTowel
+                        | ObjectKind::Bag
+                        | ObjectKind::WaterBottle
+                        | ObjectKind::StorageBox
+                        | ObjectKind::Notebook
+                ))
             || (self.kind == ObjectKind::Bench
                 && self.variant == super::objects::services::bench::CHANGING
                 && matches!(kind, ObjectKind::Bag | ObjectKind::KitchenTowel))
@@ -914,9 +933,23 @@ impl IndoorManifest {
         } else {
             scene.furnish_interior_details()
         };
+        // Coffee stations assign the final product seed after proposing a
+        // footprint. Resolve the height now, including open-air place settings.
+        if scene.generator_version >= super::clutter::beverages::cups::CERAMIC_FIT {
+            for o in &mut scene.objects {
+                if o.kind == ObjectKind::Mug {
+                    super::clutter::beverages::cups::fit_height(o);
+                }
+            }
+        }
         // A shared furniture finish also selects frame, runner and caster
         // geometry. Fit feet and settle chairs against the installed frame.
         scene.assign_assembly_finishes();
+        // Shelf stock is part of the fixed installation. People, loose
+        // belongings and cables fit around it. Reuse the structural bounds
+        // for the service installations that follow occupancy.
+        let service_structure = PlacementStructure::new();
+        scene.furnish_shelf_stock(&service_structure);
         super::humans::populate(&mut scene, human_density);
         scene.settle_seating();
         if !open_floor {
@@ -933,24 +966,34 @@ impl IndoorManifest {
             scene.settle_studio_sightlines();
         }
         scene.furnish_video_bar();
-        let service_structure = PlacementStructure::new();
         scene.furnish_conference_camera();
         scene.furnish_meeting_microphones(&service_structure);
         scene.furnish_extinguisher(&service_structure);
         scene.furnish_ceiling_devices(&service_structure);
         scene.furnish_festoons(&service_structure);
-        // Routing depends on settled people, but may append new object instances.
-        // Assign the final disjoint human ID range before camera/annotation export.
-        for (index, human) in scene.humans.iter_mut().enumerate() {
-            human.id = scene.objects.len() + index;
-        }
+        // Routed cables and fittings may have taken temporary person IDs.
+        scene.assign_human_ids();
         super::program::room_signs::install(&mut scene);
         super::materials::flooring::refit::finish_workshop_floors(&mut scene);
         super::humans::orient_conversations(&mut scene);
         super::humans::settle_task_poses(&mut scene, &service_structure);
+        // A late reach can move an occupied chair. Fit nearby belongings
+        // after that adjustment so a bag never changes an occupant's pose.
+        let before = scene.objects.len();
+        scene.furnish_seat_belongings(&service_structure);
+        scene.furnish_locker_shelves();
+        if scene.objects.len() != before {
+            scene.assign_human_ids();
+        }
         scene.meter_indoor_lighting();
         scene.sample_cameras(cameras)?;
         Ok(scene)
+    }
+
+    fn assign_human_ids(&mut self) {
+        for (index, human) in self.humans.iter_mut().enumerate() {
+            human.id = self.objects.len() + index;
+        }
     }
 
     fn furnish_interior_details(&mut self) -> Option<IndoorObject> {
@@ -959,8 +1002,9 @@ impl IndoorManifest {
             self.furnish_amenities();
         }
         self.furnish_botany();
-        self.furnish_equipment();
+        let service_tops = self.furnish_equipment();
         self.furnish_waste_stations();
+        self.face_storage_into_aisles();
         // Install fixed desk fittings first. Computers face their own operator,
         // and later poses, loose belongings and cable routes clear the installation.
         self.furnish_desk_screens();
@@ -969,6 +1013,9 @@ impl IndoorManifest {
             self.dress_public_programs();
         }
         let printer = self.furnish_worktop_printer();
+        // Appliances have claimed their working footprint. Fit the strip
+        // before loose items can occupy every narrow span along the edge.
+        self.furnish_service_power(&service_tops);
         self.furnish_supported_botany();
         self.scatter_clutter();
         self.finish_program_equipment();
@@ -1171,7 +1218,14 @@ impl IndoorManifest {
     ) -> bool {
         let peers = SeatFit::visit(&self.objects, fit)
             .filter(|o| o.id != object.id && o.blocks_placement(allow_furniture));
-        self.placement_clear_among_fitting(object, margin, structure, peers, fit)
+        self.placement_clear_among_fitting(
+            object,
+            margin,
+            structure,
+            peers,
+            fit,
+            programs::access::envelope(object),
+        )
     }
 
     pub(super) fn placement_clear_among<'a>(
@@ -1181,7 +1235,14 @@ impl IndoorManifest {
         structure: &PlacementStructure,
         peers: impl Iterator<Item = &'a IndoorObject>,
     ) -> bool {
-        self.placement_clear_among_fitting(object, margin, structure, peers, None)
+        self.placement_clear_among_fitting(
+            object,
+            margin,
+            structure,
+            peers,
+            None,
+            programs::access::envelope(object),
+        )
     }
 
     /// The gallery limits objects under it. Only an installed specimen tree
@@ -1216,9 +1277,9 @@ impl IndoorManifest {
         structure: &PlacementStructure,
         mut peers: impl Iterator<Item = &'a IndoorObject>,
         fit: Option<&SeatFit>,
+        access: Option<programs::access::StandingSpace>,
     ) -> bool {
         use super::footprint::Footprint;
-        let access = programs::access::envelope(object);
         let footprint = access.map_or_else(|| Footprint::object(object), |a| a.footprint);
         let (lo, hi) = access.map_or_else(|| object.bounds(), |a| a.bounds());
         let half = self.room_size * 0.5;
@@ -1458,14 +1519,18 @@ impl IndoorManifest {
                 if super::items::parameters(self, &surface).dominant_task() == "refreshment" {
                     self.appliance_group(&surface);
                 }
-                self.place_prop(
-                    &surface,
-                    ObjectKind::Books,
-                    Vec3::new(-0.40, 0.0, 0.0),
-                    Vec3::new(0.35, 0.12, 0.22),
-                    0.05,
-                    rng,
-                );
+                // Contemporary stock is fitted to the free spans left by
+                // service equipment. Don't propose the same stack twice.
+                if self.generator_version < super::objects::storage::bookcase::shelf_set::VERSION {
+                    self.place_prop(
+                        &surface,
+                        ObjectKind::Books,
+                        Vec3::new(-0.40, 0.0, 0.0),
+                        Vec3::new(0.35, 0.12, 0.22),
+                        0.05,
+                        rng,
+                    );
+                }
                 // Greenery is selected and fitted by the shared botanical pass.
                 continue;
             }
@@ -1538,7 +1603,11 @@ impl IndoorManifest {
         let pos = support
             .transform()
             .transform_point(offset + Vec3::Y * support.size.y);
-        let obj = self.candidate(kind, pos, size, support.yaw + yaw, rng);
+        let mut obj = self.candidate(kind, pos, size, support.yaw + yaw, rng);
+        if let Some((style, dimensions)) = self.portable_case(support, kind, 0) {
+            obj.size = dimensions;
+            obj.variant = style as u32;
+        }
         self.admit_supported_prop(support, obj);
     }
 
@@ -1592,6 +1661,10 @@ impl IndoorManifest {
         {
             super::objects::desktop::pointer::fit_operator_side(&mut obj, &self.objects);
         }
+        if kind == ObjectKind::Vase && self.generator_version >= super::objects::vessels::CUT_STEMS
+        {
+            super::objects::vessels::dress(&mut obj, support.kind);
+        }
         self.objects.push(obj);
         true
     }
@@ -1613,6 +1686,13 @@ impl IndoorManifest {
         if object.kind == ObjectKind::Cable {
             return object.support == Some(support.id)
                 && equipment::cable_route_clear(self, object);
+        }
+        if support.kind == ObjectKind::Chair || super::objects::bags::on_seat(object) {
+            return self.seat_item_clear(object, support, margin);
+        }
+        if support.kind == ObjectKind::Locker {
+            return self.locker_contact(object, support, margin)
+                && self.prop_clear_on(object, support, margin, PropSurface::Locker);
         }
         if self.has_lower_contact_candidate(object, support) {
             let Some(deck) = self.lower_shelf_contact(object, support) else {
@@ -1682,8 +1762,11 @@ impl IndoorManifest {
         {
             return false;
         }
-        if support.kind == ObjectKind::KitchenCounter {
-            let (top_lo, top_hi) = super::objects::kitchen::counter_top_bounds(support);
+        if matches!(
+            support.kind,
+            ObjectKind::KitchenCounter | ObjectKind::Bookcase
+        ) {
+            let (top_lo, top_hi) = surfaces::accents::top_bounds(support, self.generator_version);
             if lo.cmplt(top_lo + Vec2::splat(margin)).any()
                 || hi.cmpgt(top_hi - Vec2::splat(margin)).any()
             {
@@ -1710,6 +1793,11 @@ impl IndoorManifest {
             return false;
         }
         match surface {
+            PropSurface::Locker => {
+                if !self.shelf_access_clear(object, support, margin) {
+                    return false;
+                }
+            }
             PropSurface::Shelf(deck) => {
                 let (min, max) = deck.storage_bounds();
                 if !deck.carries(object.kind, object.size, margin)
@@ -1744,7 +1832,7 @@ impl IndoorManifest {
                 // Belongings on two different levels may share a plan footprint.
                 if (o.position.y + o.size.y + margin <= object.position.y
                     || object.position.y + object.size.y + margin <= o.position.y)
-                    && (matches!(surface, PropSurface::Shelf(_))
+                    && (matches!(surface, PropSurface::Shelf(_) | PropSurface::Locker)
                         || self.has_lower_contact_candidate(o, support))
                 {
                     return false;
@@ -1754,6 +1842,7 @@ impl IndoorManifest {
                 } else {
                     local_bounds(o)
                 };
+                let margin = self.service_prop_gap(support.kind, object.kind, o.kind, margin);
                 let overlap = lo.x < b.x + margin
                     && hi.x + margin > a.x
                     && lo.y < b.y + margin
@@ -1791,6 +1880,12 @@ impl IndoorManifest {
             return false;
         }
         if world_hi.y > self.minimum_ceiling_height(world_lo.xz(), world_hi.xz()) - 0.08 {
+            return false;
+        }
+        if self.generator_version >= 500
+            && !object.neighbor
+            && super::architecture::facade::overlaps_sill(self, object, margin)
+        {
             return false;
         }
         if !object.neighbor

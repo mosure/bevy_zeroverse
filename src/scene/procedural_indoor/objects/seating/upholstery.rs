@@ -6,6 +6,19 @@ pub(super) fn maximum_back_padding(p: &SofaProgram) -> f32 {
     p.back_padding_m
 }
 
+const TRIM: f32 = 0.19;
+const OFFSET: f32 = 0.085;
+
+/// The upholstered lip sits forward of the centre of the frame. A
+/// split waterfall edge has the same allowance as a one-piece cushion.
+pub(super) fn pan(depth: f32) -> super::super::chairs::PanSize {
+    let depth = depth - TRIM;
+    super::super::chairs::PanSize {
+        depth,
+        front: depth * 0.5 + OFFSET,
+    }
+}
+
 /// Each entry describes one seat before upholstery, in sofa-local metres.
 /// A bench has one supporting surface across all of its frame modules.
 pub(super) fn seats(
@@ -27,9 +40,9 @@ pub(super) fn seats(
             Vec3::new(
                 x,
                 p.seat_height - p.cushion * 0.5,
-                (o.size.z - depth) * 0.5 - 0.085,
+                (o.size.z - depth) * 0.5 - OFFSET,
             ),
-            Vec3::new(width - p.cushion_gap_m, p.cushion, depth - 0.19),
+            Vec3::new(width - p.cushion_gap_m, p.cushion, depth - TRIM),
         );
         if p.seat_style == 1 {
             break;
@@ -164,6 +177,53 @@ pub(super) fn back_top(o: &IndoorObject, p: &SofaProgram, x: f32, base_top: f32)
         .max(base_top + 0.08)
 }
 
+fn back_frame(o: &IndoorObject, p: &SofaProgram, x: f32, top: f32) -> (Transform, f32) {
+    let h = (top - p.seat_height + 0.055).max(0.18);
+    let tf = Transform::from_xyz(
+        x,
+        p.seat_height + h * 0.5 - 0.04,
+        o.size.z * 0.5 - 0.11 - h * p.back_tilt.abs() * 0.5,
+    )
+    .with_rotation(Quat::from_rotation_x(p.back_tilt - FRAC_PI_2));
+    (tf, h)
+}
+
+impl SofaProgram {
+    /// One bay, centred. Intersect the tilted front plane of the cushion
+    /// at hip and shoulder height. Use the thicker section for split backs.
+    pub(crate) fn armchair_back(
+        &self,
+        o: &IndoorObject,
+    ) -> Option<super::super::chairs::BackSpace> {
+        if self.recliner || o.kind != ObjectKind::Chair {
+            return None;
+        }
+        let bottom = self.seat_height;
+        let top = back_top(o, self, 0., bottom - self.cushion);
+        let (tf, _) = back_frame(o, self, 0., top);
+        let centre = tf.translation;
+        let normal = tf.rotation * Vec3::Y;
+        let half = self.back_padding_m
+            * if matches!(self.back_style, 2 | 4) {
+                0.35
+            } else {
+                0.5
+            };
+        let plane = |y: f32| centre.z + (half - (y - centre.y) * normal.y) / normal.z;
+        let side = 0.5 * o.size.x - self.arm_width;
+        let front = plane(bottom).min(plane(top));
+        Some(super::super::chairs::BackSpace {
+            lumbar: plane(bottom + 0.080),
+            shoulder: plane((bottom + 0.37).min(top)),
+            rise: top - bottom,
+            sides: (
+                Vec3::new(-side, bottom, front),
+                Vec3::new(side, top, 0.5 * o.size.z),
+            ),
+        })
+    }
+}
+
 pub(super) fn back_pads(
     o: &IndoorObject,
     p: &SofaProgram,
@@ -172,14 +232,7 @@ pub(super) fn back_pads(
     top: f32,
     mut emit: impl FnMut(Vec3, CushionProfile, Transform),
 ) {
-    let s = o.size;
-    let h = (top - p.seat_height + 0.055).max(0.18);
-    let tf = Transform::from_xyz(
-        x,
-        p.seat_height + h * 0.5 - 0.04,
-        s.z * 0.5 - 0.11 - h * p.back_tilt.abs() * 0.5,
-    )
-    .with_rotation(Quat::from_rotation_x(p.back_tilt - FRAC_PI_2));
+    let (tf, h) = back_frame(o, p, x, top);
     let profile = CushionProfile {
         roundness: 4. + p.roundness * 20.,
         crown: p.cushion_crown,

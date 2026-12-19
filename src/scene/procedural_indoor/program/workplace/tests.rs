@@ -123,6 +123,23 @@ fn compatible_frontages_keep_both_enclosed_and_walk_through_layouts() {
 }
 
 #[test]
+fn perimeter_returns_do_not_seal_the_last_bay_of_a_split_floor() {
+    for layout in [
+        IndoorLayout::Workshop,
+        IndoorLayout::Training,
+        IndoorLayout::Studio,
+    ] {
+        let room = IndoorManifest::generate_with_humans(5_240_888, layout, 0.31, 0, 0.).unwrap();
+        validate_layout(&room).unwrap();
+        let t = room.room_topology();
+        assert!(t.regions.len() > 2);
+        assert!(t.connected());
+        assert!(t.boundary_partitions.is_empty());
+        assert!(room.envelope.as_ref().unwrap().footprint.len() > 4);
+    }
+}
+
+#[test]
 fn rig_size_preserves_the_floor_plan_and_a_full_solid_return_cannot_claim_connectivity() {
     let build = |cameras| {
         IndoorManifest::generate_with_humans(1024, IndoorLayout::Coworking, 0.65, cameras, 0.)

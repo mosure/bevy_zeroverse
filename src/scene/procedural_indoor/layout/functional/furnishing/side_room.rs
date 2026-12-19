@@ -68,8 +68,24 @@ impl IndoorManifest {
                     )
                 });
                 let yaw = inward + rng.random_range(-0.18..0.18);
+                let proposal = FloorProposal {
+                    kind,
+                    position: Vec3::new(pos.x, 0., pos.y),
+                    size,
+                    yaw,
+                };
+                let fitted = self.generator_version
+                    >= crate::scene::procedural_indoor::objects::chairs::OCCUPIED_LOUNGE;
                 if self
-                    .public_fit(index, kind, Vec3::new(pos.x, 0., pos.y), size, yaw, rng)
+                    .public_fit_with(index, proposal, rng, |o| {
+                        // This bay reserves a compact side chair. A lounge
+                        // shell with both arms leaves as little as 30 cm
+                        // across the cushion when squeezed into that space.
+                        if fitted && kind == ObjectKind::Chair && o.variant == 8 {
+                            o.variant = [0, 1, 5][(o.seed % 3) as usize];
+                        }
+                        true
+                    })
                     .is_some()
                 {
                     break;

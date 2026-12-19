@@ -11,20 +11,27 @@ impl IndoorManifest {
     ) -> bool {
         if self.generator_version < INTRODUCED
             || self.assembly_diagnostics.kitchens.is_empty()
-            || !matches!(
+            || !(matches!(
                 panel.kind,
                 ObjectKind::NoticeBoard
                     | ObjectKind::Whiteboard
                     | ObjectKind::WallArt
                     | ObjectKind::Display
                     | ObjectKind::ProjectionScreen
-            )
+            ) || (self.generator_version >= 500 && panel.kind == ObjectKind::WallShelf))
         {
             return false;
         }
         let face = panel.transform().rotation * Vec3::Z;
         let patch = Footprint::object(panel);
-        let margin = 0.16;
+        // Shelves must be reachable past the canopy too. A shelf on a
+        // recessed wall can clear the burner cutout yet sit behind the
+        // extraction hood installed later in the layout.
+        let margin = if panel.kind == ObjectKind::WallShelf {
+            0.32
+        } else {
+            0.16
+        };
         self.assembly_diagnostics
             .kitchens
             .iter()
@@ -78,6 +85,13 @@ mod tests {
         board.yaw += std::f32::consts::PI;
         assert!(!scene.covers_cooktop_splashback(&board));
         board.yaw = range.yaw;
+        board.kind = ObjectKind::WallShelf;
+        board.position = center + transform * Vec3::new(0., 0.65, -size.y * 0.5 - 0.24);
+        assert!(scene.covers_cooktop_splashback(&board));
+        board.position += transform * Vec3::X * (size.x + board.size.x);
+        assert!(!scene.covers_cooktop_splashback(&board));
+        board.kind = ObjectKind::NoticeBoard;
+        board.position = pose;
         scene.generator_version = INTRODUCED - 1;
         assert!(!scene.covers_cooktop_splashback(&board));
     }

@@ -29,17 +29,24 @@ impl EnvelopeProgram {
         let boardroom = scene.program.as_ref().and_then(|p| p.executive_boardroom);
         let facade_allowance = boardroom.map(|p| p.facade_allowance());
         let front = outline::Front::sample(size, facade_allowance, &mut r);
-        let available_drop = (size.y - 2.50).clamp(0., 1.3);
+        // The sum of the two slope components is the drop at the low corner.
+        // Leave room there for a tray fascia, including in short corridors.
+        let headroom = ceilings::circulation_headroom(scene.layout);
+        let available_drop = (size.y - headroom.map_or(2.50, |h| h + 0.16)).clamp(0., 1.3);
         let slope = if r.random_bool(0.70) && available_drop > 0. {
-            r.random_range(0.1_f32.min(0.9 * available_drop)..available_drop)
+            let start = if headroom.is_some() { 0.25 } else { 0.9 };
+            r.random_range(0.1_f32.min(start * available_drop)..available_drop)
         } else {
             0.
         };
         let fraction = r.random_range(0.0..1.0);
-        let ceiling_drop = Vec2::new(
+        let mut ceiling_drop = Vec2::new(
             slope * fraction * if r.random_bool(0.5) { 1. } else { -1. },
             slope * (1. - fraction) * if r.random_bool(0.5) { 1. } else { -1. },
         );
+        if headroom.is_some() {
+            ceiling_drop = ceiling_drop.clamp(Vec2::splat(-0.35), Vec2::splat(0.35));
+        }
         let wall_thickness = super::super::architecture::facade::reveal::wall_thickness(scene.seed);
         let mut result = Self {
             courtyard: courtyard.then(|| {
@@ -58,6 +65,14 @@ impl EnvelopeProgram {
                     front.footprint(scene.seed, size),
                     size,
                     boardroom,
+                    scene
+                        .program
+                        .as_ref()
+                        .filter(|_| {
+                            scene.generator_version >= 510
+                                && IndoorLayout::OFFICE_PROFILES.contains(&scene.layout)
+                        })
+                        .map_or(&[], |p| p.partitions.as_slice()),
                 )
             },
             soffits: vec![],

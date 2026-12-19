@@ -2,7 +2,8 @@
 use super::*;
 use crate::scene::procedural_indoor::{
     cameras::{coverage::Coverage, CameraSettings},
-    layout::{stream, IndoorLayout},
+    layout::{stream, IndoorLayout, ObjectKind},
+    objects::bags,
     validation::validate_layout,
 };
 
@@ -92,6 +93,9 @@ impl IndoorManifest {
                     .filter(|o| {
                         o.solid
                             && !o.neighbor
+                            && !(self.generator_version >= 499
+                                && o.kind == ObjectKind::Bag
+                                && o.variant & bags::BESIDE_SEAT != 0)
                             && zone.is_none_or(|z| {
                                 o.position.x > z.min.x
                                     && o.position.x < z.max.x

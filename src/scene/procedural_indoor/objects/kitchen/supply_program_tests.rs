@@ -31,18 +31,34 @@ fn receipt(name: &str, value: serde_json::Value) {
 #[test]
 fn served_food_contacts_the_inside_of_the_dish_and_inventory_stays_bare() {
     use super::serving::Serving;
-    let mut counts = [0; 5];
-    for seed in 0..192 {
+    let version = bevy_zeroverse_capture::GENERATOR_VERSION;
+    let mut counts = [0; 8];
+    for seed in 0..512 {
         let mut o = fixture(ObjectKind::Dishware, seed);
-        assert!(serving::sample(&o).is_none());
+        assert!(serving::sample(&o, version).is_none());
         assert!(metadata(&o).get("serving").is_none());
         for (variant, style) in [(dishware::SERVED_PLATE, 0), (dishware::SERVED_BOWL, 1)] {
             o.variant = variant;
             o.size =
                 crate::scene::procedural_indoor::items::sizing::dish(style, &mut stream(seed, 321));
-            let d = dishware::object_parameters(&o, bevy_zeroverse_capture::GENERATOR_VERSION);
-            let meal = serving::sample(&o).unwrap();
-            assert_eq!(meal, serving::sample(&o).unwrap());
+            let d = dishware::object_parameters(&o, version);
+            let meal = serving::sample(&o, version).unwrap();
+            assert_eq!(meal, serving::for_dish(&o, &d, version).unwrap());
+            if matches!(
+                meal,
+                Serving::Sandwich | Serving::Flatbread | Serving::Bagel
+            ) {
+                assert_eq!(style, 0);
+                let previous = serving::sample(&o, 498).unwrap();
+                assert!(!matches!(
+                    previous,
+                    Serving::Sandwich | Serving::Flatbread | Serving::Bagel
+                ));
+                assert_eq!(
+                    metadata_for_version(&o, 498)["serving"],
+                    serde_json::json!(previous)
+                );
+            }
             assert_eq!(metadata(&o)["serving"], serde_json::json!(meal));
             counts[meal as usize] += 1;
             let built = super::super::build_object(&o);

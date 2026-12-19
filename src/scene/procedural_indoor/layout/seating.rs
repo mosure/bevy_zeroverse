@@ -287,7 +287,7 @@ impl IndoorManifest {
                 angle.copysign((desired_yaw - chair.yaw - turn).sin())
             };
             let mut screens = Vec::new();
-            let mut paper = None;
+            let mut settings = Vec::new();
             for o in self
                 .objects
                 .iter()
@@ -295,7 +295,10 @@ impl IndoorManifest {
             {
                 match o.kind {
                     ObjectKind::Laptop | ObjectKind::Monitor => screens.push(o.clone()),
-                    ObjectKind::Notepad | ObjectKind::Notebook => paper = Some(o.id),
+                    ObjectKind::Notepad
+                    | ObjectKind::Notebook
+                    | ObjectKind::Dishware
+                    | ObjectKind::TableNapkin => settings.push(o.id),
                     _ => {}
                 }
             }
@@ -318,9 +321,11 @@ impl IndoorManifest {
                 let mut moved = chair.clone();
                 moved.position += offset;
                 moved.yaw += turn + pivot;
-                // A lateral adjustment can move a student past their pad.
-                // The pad stays on the desk when an empty chair tucks under it.
-                if paper.is_some_and(|i| !self.chair_item_in_reach(&self.objects[i], &moved))
+                // A sideways adjustment must leave the original place setting
+                // within reach, including a napkin on the far side of a plate.
+                if settings
+                    .iter()
+                    .any(|&i| !self.chair_item_in_reach(&self.objects[i], &moved))
                     || !self.placement_clear_fitting(&moved, 0.014, false, &structure, Some(&fit))
                 {
                     continue;

@@ -183,9 +183,13 @@ pub(super) fn pull_back_chair(
 ) -> Option<IndoorHuman> {
     let chair = scene.objects[id].clone();
     let table = scene.objects.get(chair.interaction_target?)?;
+    let lounge = scene.generator_version
+        >= crate::scene::procedural_indoor::objects::chairs::OCCUPIED_LOUNGE
+        && chair.variant == 8;
+    let low = lounge && table.kind == ObjectKind::CoffeeTable;
     if chair.neighbor
         || chair.variant == 11
-        || !matches!(table.kind, ObjectKind::Table | ObjectKind::Desk)
+        || !(low || matches!(table.kind, ObjectKind::Table | ObjectKind::Desk))
     {
         return None;
     }
@@ -211,13 +215,20 @@ pub(super) fn pull_back_chair(
         && table.kind == ObjectKind::Desk
         && scene.generator_version
             >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION;
-    let sideways = desk_row.then(|| {
+    // A full backward step can put a plate or its linen just out of
+    // reach. Try a shorter diagonal slide to clear a leg or an elbow.
+    let dining = scene.generator_version >= 499
+        && settings
+            .iter()
+            .any(|&i| scene.objects[i].kind == ObjectKind::Dishware);
+    let sideways = (desk_row || dining || lounge).then(|| {
         let right = chair.transform().rotation * Vec3::X;
+        let shift = if dining { 0.63 * pitch } else { pitch };
         right
             * if fit_rng.random_bool(0.5) {
-                pitch
+                shift
             } else {
-                -pitch
+                -shift
             }
     });
     // A desk leg or a neighboring elbow can be beside the user's midline.

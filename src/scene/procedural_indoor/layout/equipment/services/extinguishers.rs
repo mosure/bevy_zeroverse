@@ -127,6 +127,7 @@ impl IndoorManifest {
             .objects
             .iter()
             .find(|p| p.kind == ObjectKind::Thermostat && !p.neighbor);
+        let mut fallback = None;
         for i in 0..10 {
             let (p, yaw) = if let Some(door) = self.entry_door.as_ref().filter(|_| i < entry_tries)
             {
@@ -161,11 +162,13 @@ impl IndoorManifest {
                     p.position.xz().distance_squared(o.position.xz()) > 1.
                         || self.thermostat_accessible_with(p, structure, Some(&o))
                 })
+                && prefer_visible(self, &o, &mut fallback)
             {
                 self.objects.push(o);
                 return;
             }
         }
+        self.objects.extend(fallback);
     }
 }
 

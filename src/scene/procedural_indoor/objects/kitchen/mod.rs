@@ -430,7 +430,7 @@ pub(crate) fn metadata_for_version(o: &IndoorObject, version: u32) -> serde_json
                                 o.finish_seed.unwrap_or(o.seed)
                             ));
                     }
-                    if let Some(meal) = serving::sample(o) {
+                    if let Some(meal) = serving::for_dish(o, &dish, version) {
                         value["serving"] = serde_json::json!(meal);
                         if meal == serving::Serving::Soup && version >= serving::soup::INTRODUCED {
                             value["soup"] =

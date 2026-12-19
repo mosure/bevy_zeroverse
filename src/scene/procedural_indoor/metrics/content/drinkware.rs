@@ -31,7 +31,7 @@ pub(super) fn cup(
     categories: &mut Categories,
     numeric: &mut NumericCollector,
 ) -> io::Result<()> {
-    let p = beverages::parameters(o);
+    let p = beverages::parameters_at(o, version);
     let f = CupForm::sample_at(o, &p, version);
     if o.kind == ObjectKind::Mug {
         let profile = if p.belly_fraction > p.taper.max(1.) {
@@ -159,6 +159,10 @@ pub(super) fn bottle(
 ) -> io::Result<()> {
     let p = beverages::parameters(o);
     let cap = Closure::sample(o, &p);
+    if version >= bottle::WALL_CONTACT {
+        let finish = crate::scene::procedural_indoor::materials::flask::Stock::sample(o, &p);
+        category(categories, "bottle_body_finish", finish.name());
+    }
     let (stock, height, coverage) = if version >= bottle::FITTED {
         let m = Mould::sample(o, &p, &cap);
         let stock = match p.style {

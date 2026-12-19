@@ -47,6 +47,28 @@ fn quad(width: f32, height: f32) -> Mesh {
     mesh
 }
 
+// A foreground grille with many steep silhouettes. Offset the pivot to
+// expose rounding differences between CPU and GPU matrix products.
+fn grille(center: Vec3) -> Mesh {
+    let mut positions = Vec::new();
+    for i in -32..=32 {
+        let x = center.x + i as f32 * 0.0063;
+        let y = center.y;
+        let corners = [
+            [x, y - 0.22, center.z],
+            [x + 0.0031, y - 0.22, center.z],
+            [x + 0.0031, y + 0.22, center.z],
+            [x, y + 0.22, center.z],
+        ];
+        positions.extend([0, 1, 2, 0, 2, 3].map(|i| corners[i]));
+    }
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 0., 1.]; positions.len()]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0., 0.]; positions.len()]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh
+}
+
 fn spawn(
     app: &mut App,
     mesh: Mesh,
@@ -126,7 +148,7 @@ fn verify(
     size: UVec2,
     target_camera: Transform,
     fov: f32,
-    map: impl Fn(Vec3, u32) -> Vec3,
+    mut map: impl FnMut(Vec3, u32) -> Vec3,
 ) -> (usize, f32) {
     let positions = floats(&source.planes[1]);
     let labels = floats(&source.planes[2]);
@@ -477,4 +499,41 @@ pub fn run_validation() {
         }
     }
     println!("occlusion mask: {hidden} hidden person pixels; {outside_pixels} valid offscreen pixels; behind-camera targets, topology changes, despawn, camera pauses and sequence reset passed");
+
+    app.world_mut().despawn(boundary_subject);
+    app.world_mut()
+        .entity_mut(camera)
+        .insert(Transform::IDENTITY);
+    let pivot = Vec3::new(15.27, -6.38, 10.25);
+    let mut pose = Transform::from_rotation(Quat::from_euler(EulerRot::ZXY, 0.416, 0.187, 0.245))
+        .with_scale(Vec3::new(1.177, 0.93, 0.875));
+    pose.translation = Vec3::new(0., 0., -0.19) - pose.transform_point(pivot);
+    let (screen, _) = spawn(&mut app, grille(pivot), pose, SemanticLabel::Window);
+    let source = capture(&mut app, &copier, 17);
+    let shift = Vec3::new(0.024, -0.003, 0.);
+    app.world_mut().entity_mut(screen).insert(Transform {
+        translation: pose.translation + shift,
+        ..pose
+    });
+    let moved = capture(&mut app, &copier, 18);
+    let mut slats = 0;
+    let (pixels, _) = verify(
+        &source,
+        &moved,
+        size,
+        Transform::IDENTITY,
+        fov2,
+        |p, label| {
+            if label == semantic_id(&SemanticLabel::Window) {
+                slats += 1;
+                p + shift
+            } else {
+                p
+            }
+        },
+    );
+    assert!(
+        slats > 1500 && pixels - slats > 1500,
+        "grille and wall must both be visible"
+    );
 }

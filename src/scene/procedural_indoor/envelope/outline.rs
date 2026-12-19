@@ -1,6 +1,7 @@
 //! Metric returns and setbacks on the exposed perimeter. The adjoining +Z wall stays whole.
 use super::*;
 use crate::scene::procedural_indoor::layout::stream;
+use crate::scene::procedural_indoor::program::Partition;
 use rand::Rng;
 
 /// The executive seating reservation bounds both components of a corner cut.
@@ -129,6 +130,7 @@ pub(super) fn articulate(
     original: Vec<Vec2>,
     size: Vec3,
     boardroom: Option<super::super::program::boardroom::BoardroomPlan>,
+    partitions: &[Partition],
 ) -> Vec<Vec2> {
     let mut r = stream(seed, 4116);
     let mut result = original.clone();
@@ -156,27 +158,66 @@ pub(super) fn articulate(
             index + 1..index + 1,
             [
                 a + d * start,
-                a + d * (start + bevel) + normal * depth,
-                a + d * (end - bevel) + normal * depth,
+                a + d * (start + bevel),
+                a + d * (end - bevel),
                 a + d * end,
             ],
         );
-        if polygon::validate(&proposal).is_ok()
-            && polygon::area(&proposal) > polygon::area(&original) * 0.78
-            && boardroom.is_none_or(|p| {
-                polygon::box_inside(
-                    &proposal,
-                    p.center() - p.reserved_half(),
-                    p.center() + p.reserved_half(),
-                    0.,
-                )
-            })
-        {
+        // A deep exterior return can pinch an interior connection down
+        // to a slit. Keep the bevel and shorten just this return before
+        // fitting portals, selecting room finishes or placing any props.
+        for scale in [1., 0.67, 0.4] {
+            proposal[index + 2] = a + d * (start + bevel) + normal * (depth * scale);
+            proposal[index + 3] = a + d * (end - bevel) + normal * (depth * scale);
+            if polygon::validate(&proposal).is_err()
+                || polygon::area(&proposal) <= polygon::area(&original) * 0.78
+                || boardroom.is_some_and(|p| {
+                    !polygon::box_inside(
+                        &proposal,
+                        p.center() - p.reserved_half(),
+                        p.center() + p.reserved_half(),
+                        0.,
+                    )
+                })
+            {
+                break;
+            }
+            let cut = &proposal[index + 1..=index + 4];
+            if partitions
+                .iter()
+                .any(|wall| pinched(wall, cut, &result, &proposal))
+            {
+                continue;
+            }
             result = proposal;
             accepted += 1;
+            break;
         }
     }
     result
+}
+
+fn pinched(wall: &Partition, cut: &[Vec2], before: &[Vec2], after: &[Vec2]) -> bool {
+    let axis = wall.axis;
+    let along = 1 - axis;
+    if !wall.has_portal()
+        || cut.iter().all(|p| p[axis] < wall.coordinate)
+        || cut.iter().all(|p| p[axis] > wall.coordinate)
+        || cut.iter().all(|p| p[along] < wall.start)
+        || cut.iter().all(|p| p[along] > wall.end)
+    {
+        return false;
+    }
+    // Below the minimum partition span the divider is omitted, but the
+    // open floor must still connect the zones. Allow for both wall ends.
+    let width = |outline| {
+        polygon::line_intervals(outline, wall.axis, wall.coordinate)
+            .into_iter()
+            .map(|(lo, hi)| hi.min(wall.end) - lo.max(wall.start))
+            .fold(0.0_f32, f32::max)
+    };
+    let span = width(after);
+    span < 1.25 && span < width(before)
 }
 
 #[cfg(test)]

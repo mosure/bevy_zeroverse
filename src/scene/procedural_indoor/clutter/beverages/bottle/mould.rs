@@ -34,6 +34,8 @@ pub(crate) struct Mould {
     pub extension_m: f32,
     pub label_band_m: Option<Vec2>,
     pub grip_y_m: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) wall: Option<barrel::Wall>,
     foot: f32,
     taper: f32,
     shoulder_turn: f32,
@@ -50,6 +52,15 @@ pub(crate) struct Handle {
 
 impl Mould {
     pub(crate) fn sample(o: &IndoorObject, p: &BeverageProgram, c: &Closure) -> Self {
+        Self::sample_at(o, p, c, bevy_zeroverse_capture::GENERATOR_VERSION)
+    }
+
+    pub(super) fn sample_at(
+        o: &IndoorObject,
+        p: &BeverageProgram,
+        c: &Closure,
+        version: u32,
+    ) -> Self {
         let mut r = stream(o.seed, u64::from_le_bytes(*b"FlaskDie"));
         let h = o.size.y;
         let body_m = o.size.x.min(o.size.z) * r.random_range(0.423..0.488);
@@ -123,6 +134,17 @@ impl Mould {
         };
         let throat_m = skirt_m - 1.25 * band_m - h * r.random_range(0.014..0.089);
         let shoulder_m = (h * p.shoulder_fraction).min(throat_m - 0.064 * h);
+        let wall = if !commercial && version >= barrel::VERSION {
+            barrel::Wall::sample(o.seed, body_m)
+        } else {
+            None
+        };
+        let shoulder_m = wall.map_or(shoulder_m, |cut| {
+            // The rolled shoulder ends below the spout, even on short products.
+            let length = (body_m - neck_m) * cut.slope + body_m * 0.32;
+            let latest = throat_m - 0.064 * h;
+            (throat_m - length).clamp((0.47 * h).min(latest), latest)
+        });
         let label_band_m = c
             .label_band
             .map(|b| Vec2::new(b.x * h, (b.y * h).min(shoulder_m - 0.021 * h)));
@@ -145,8 +167,9 @@ impl Mould {
             extension_m,
             label_band_m,
             grip_y_m: skirt_m + height * 0.09,
-            foot: r.random_range(0.69..0.88),
-            taper: r.random_range(0.86..1.0),
+            wall,
+            foot: wall.map_or(r.random_range(0.69..0.88), |cut| cut.foot()),
+            taper: wall.map_or(r.random_range(0.86..1.0), |cut| cut.ratio()),
             shoulder_turn: r.random_range(0.24..0.48),
             rim: r.random_range(0.36..0.62),
             carry,
@@ -157,8 +180,25 @@ impl Mould {
     /// and the liquid. The two extra slots allow the label to split a band.
     pub(super) fn profile(&self, p: &BeverageProgram, heel: f32) -> Vec<(f32, f32)> {
         let r = self.body_m;
-        let mut path = Vec::with_capacity(if p.style == 0 { 3 * p.ribs + 10 } else { 17 });
+        let mut path = Vec::with_capacity(if p.style == 0 { 3 * p.ribs + 11 } else { 17 });
         path.push((r * self.foot, 0.));
+        let start = if let Some(cut) = self.wall {
+            cut.append(&mut path, r, heel, self.shoulder_m)
+        } else {
+            self.legacy_side(p, r, heel, &mut path)
+        };
+        path.push((start, self.shoulder_m));
+        self.add_shoulder(&mut path, start);
+        path
+    }
+
+    fn legacy_side(
+        &self,
+        p: &BeverageProgram,
+        r: f32,
+        heel: f32,
+        path: &mut Vec<(f32, f32)>,
+    ) -> f32 {
         let width = |t: f32| {
             let waist = 1. - (1. - p.waist) * (-(t - p.waist_height).powi(2) / 0.035).exp();
             r * waist * (1. + (self.taper - 1.) * t)
@@ -185,8 +225,10 @@ impl Mould {
                 path.push((width(t), y(t)));
             }
         }
-        let start = width(1.);
-        path.push((start, self.shoulder_m));
+        width(1.)
+    }
+
+    fn add_shoulder(&self, path: &mut Vec<(f32, f32)>, start: f32) {
         let turn = self.shoulder_turn;
         let knots: &[(f32, f32)] = match self.shoulder {
             Shoulder::Sloped => &[(0.11, 0.045), (0.90, 0.95)],
@@ -202,14 +244,19 @@ impl Mould {
         }
         path.push((self.neck_m, self.throat_m));
         path.push((self.neck_m, self.skirt_m));
-        path
     }
 }
 
 impl Mould {
+    // Both materials meet the mould at exactly the same two stations.
+    pub(super) fn seal(&self) -> Option<[f32; 2]> {
+        let top = self.skirt_m - self.band_m * 0.25;
+        (self.band_m > 0.).then_some([top - self.band_m, top])
+    }
+
     /// The top is formed from one continuous grip and deck. In particular
     /// the push valve and button replace the centre of the deck.
-    pub(super) fn close(&self, a: &mut Assembly, o: &IndoorObject, c: &Closure) {
+    pub(super) fn close(&self, a: &mut Assembly, o: &IndoorObject, c: &Closure, version: u32) {
         let g = a.part(Surface::Plastic, package_print::cap(o));
         let cap = self.cap_m;
         let lo = self.skirt_m;
@@ -219,28 +266,52 @@ impl Mould {
         let sides = n as usize;
         let band = self.band_m;
         // Horizontal decks split the normal and UV charts. Two end fans
-        // together consume one band of indices. The seal has four creased bands.
-        let (rings, bands) = match self.top {
-            Top::Sport => (15, 9),
-            Top::Button => (16, 8),
-            _ => (8, 4),
+        // together consume one band of indices.
+        let turned = version >= WALL_CONTACT && matches!(self.top, Top::Button | Top::Sport);
+        let (vertices, triangles) = if turned {
+            // The grip owns six rings and seven triangles per sector.
+            // Allow one extra ring on either side of the level shoulder.
+            let (rings, faces) = if self.top == Top::Sport {
+                (14, 16)
+            } else {
+                (9, 8)
+            };
+            (
+                7 * (sides + 1) + rings * (valve::SIDES + 1),
+                8 * sides + faces * valve::SIDES,
+            )
+        } else {
+            let (rings, bands) = match self.top {
+                Top::Sport => (15, 9),
+                Top::Button => (16, 8),
+                _ => (8, 4),
+            };
+            ((sides + 1) * rings, 2 * sides * bands)
         };
-        let seal = if band > 0. { 4 } else { 0 };
+        let seal = self.seal();
+        let segments = if seal.is_some() {
+            4 + usize::from(version >= WALL_CONTACT)
+        } else {
+            0
+        };
         g.reserve_mesh(
-            (sides + 1) * rings + 2 * 33 * seal,
-            6 * (sides * bands + 32 * seal),
+            vertices + 2 * 33 * segments,
+            3 * (triangles + 64 * segments),
         );
-        if band > 0. {
-            let at = lo - band * 0.25;
+        if let Some([bottom, at]) = seal {
+            // Rays can reach the back through the opposite side of a clear
+            // neck, including when annotations look through glass.
+            let profile = [
+                (self.neck_m, bottom),
+                (cap * 0.93, bottom),
+                (cap * 0.96, at - band * 0.7),
+                (cap * 0.96, at),
+                (self.neck_m, at),
+                (self.neck_m, bottom),
+            ];
             outline(32).sweep(
                 g,
-                &[
-                    (self.neck_m, at - band),
-                    (cap * 0.93, at - band),
-                    (cap * 0.96, at - band * 0.7),
-                    (cap * 0.96, at),
-                    (self.neck_m, at),
-                ],
+                &profile[..=segments],
                 ProfileJoints::Creased,
                 Transform::IDENTITY,
             );
@@ -284,6 +355,10 @@ impl Mould {
         };
         // A planar deck joins both sections. Its inner edge belongs to
         // the cylindrical chart on the spout, with a separate upward normal.
+        if turned {
+            valve::build(g, &grip, &grip_profile, crown, self.top == Top::Sport);
+            return;
+        }
         let mut profile = [(0., 0.); 11];
         let count = grip_profile.len();
         profile[..count].copy_from_slice(&grip_profile);

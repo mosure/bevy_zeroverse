@@ -453,6 +453,14 @@ fn reported_sunken_room_props_remain_on_their_supports() {
                 continue;
             }
             let height = match scene.support_plane(prop).unwrap() {
+                SupportPlane::Seat => {
+                    super::super::objects::chairs::SeatBearing::for_chair(
+                        support,
+                        scene.generator_version,
+                    )
+                    .unwrap()
+                    .height
+                }
                 SupportPlane::Top => support.size.y,
                 SupportPlane::Vise => {
                     super::super::objects::public::workbench::Bench::clamped_bottom(support)

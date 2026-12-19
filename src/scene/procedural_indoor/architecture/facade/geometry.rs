@@ -349,33 +349,14 @@ pub(crate) fn glazing_at_version(a: &mut Assembly, tf: Transform, f: &Facade, ve
             super::pane::build(a, tf, f, o, pane, motion);
         }
 
-        if o.min.y > 0.25 && f.sill_projection > 0. {
-            let (surface, thickness, extension, y) = f.joinery.as_ref().map_or(
-                (Surface::WoodEdge, 0.028, 0.015, o.min.y - 0.010),
-                |j| {
-                    (
-                        j.sill_surface,
-                        j.sill_thickness_m,
-                        j.sill_extension_m,
-                        o.min.y - 0.002 - j.sill_thickness_m * 0.5,
-                    )
-                },
-            );
+        if let Some(sill) = f.sill(o) {
             part(
                 a,
                 tf,
-                surface,
+                sill.surface,
                 &frame_label,
-                Vec3::new(
-                    c.x,
-                    y,
-                    (f.sill_projection - (f.wall_thickness_m() - 0.006)) * 0.5,
-                ),
-                Vec3::new(
-                    size.x + 2. * extension,
-                    thickness,
-                    f.wall_thickness_m() - 0.006 + f.sill_projection,
-                ),
+                sill.center,
+                sill.size,
                 0.003,
             );
         }

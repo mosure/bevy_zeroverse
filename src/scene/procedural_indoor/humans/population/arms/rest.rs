@@ -1,10 +1,56 @@
-//! Work from the finished chair, torso and props. A desk edge can rule out
-//! both low gestures during insertion. Try to set each hand down separately
-//! so that a book or a tight armrest need only rule out one reach.
+//! An occupied table edge can rule out both low gestures during insertion.
+//! Fit each arm against the settled layout so that a book, plate or armrest
+//! need only rule out one reach.
 use super::*;
 use crate::scene::procedural_indoor::humans::{
     contact::WorktopContact, population::desk::desk_target,
 };
+
+pub(super) mod corner;
+mod intent;
+mod padded;
+mod sleeves;
+#[cfg(test)]
+mod tests;
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub(super) enum Round {
+    Seating,
+    Settled,
+}
+
+pub(super) fn finish(
+    scene: &IndoorManifest,
+    h: &IndoorHuman,
+    columns: &PlacementStructure,
+    Support { pad, back }: Support,
+) -> Option<IndoorHuman> {
+    if h.worktop_contact
+        .as_ref()
+        .is_some_and(|w| w.palms == [true; 2])
+    {
+        return None;
+    }
+    let chair = h.chair?;
+    let seat = scene.objects.get(chair)?;
+    let waiting = h.waiting_seat().is_some();
+    if !waiting && seat.kind != ObjectKind::Chair {
+        return None;
+    }
+    let station = seat.interaction_target.filter(|&i| {
+        !waiting && matches!(scene.objects[i].kind, ObjectKind::Table | ObjectKind::Desk)
+    });
+    let chest = Clearance::for_seat(h, pad, back.map(|b| b.sides))?;
+    let table = station.map(|t| SeatFit::new(chair, t));
+    let resting = table
+        .as_ref()
+        .and_then(|fit| relax(scene, h, columns, fit, &chest, Round::Settled));
+    let wearer = resting.as_ref().unwrap_or(h);
+    let Some(limits) = sleeves::limits(wearer, chest, station.is_some(), waiting) else {
+        return resting;
+    };
+    relieve(scene, wearer, columns, table.as_ref(), chest, Some(limits)).or(resting)
+}
 
 pub(super) fn relax(
     scene: &IndoorManifest,
@@ -12,12 +58,11 @@ pub(super) fn relax(
     columns: &PlacementStructure,
     fit: &SeatFit,
     chest: &Clearance,
+    round: Round,
 ) -> Option<IndoorHuman> {
     let seat = scene.objects.get(h.chair?)?;
     let table = scene.objects.get(seat.interaction_target?)?;
-    if !scene.has_study_places(table) || h.pose_program.as_ref()?.free_hands.is_none() {
-        return None;
-    }
+    h.pose_program.as_ref()?.free_hands?;
     let height = table.position.y + table.size.y - h.position.y;
     let raised = [0, 1].map(|arm| {
         !h.worktop_contact.as_ref().is_some_and(|w| w.palms[arm])
@@ -27,35 +72,31 @@ pub(super) fn relax(
     if !raised.contains(&true) {
         return None;
     }
-    let mut rng = stream(h.seed, u64::from_le_bytes(*b"SeatRest"));
-    let lead = if raised[0] && raised[1] {
-        rng.random_range(0..2)
-    } else {
-        usize::from(raised[1])
-    };
-    // A speaker is more likely to keep a free hand for emphasis.
-    let both = match h.pose {
-        HumanPoseKind::SeatedTalking if raised == [true; 2] => rng.random_bool(0.21),
-        HumanPoseKind::SeatedListening => rng.random_bool(0.87),
-        HumanPoseKind::SeatedWorking => rng.random_bool(0.81),
-        _ => return None,
-    };
+    let intent::Plan {
+        lead,
+        both,
+        reach,
+        edge,
+        fold,
+        mut rng,
+    } = intent::plan(scene, h, seat, table, raised, chest.pad.is_some(), round)?;
     let mut next: Option<IndoorHuman> = None;
     let mut trial = h.clone();
     let worktop = std::cell::OnceCell::new();
+    // Only try the tighter poses after outright failure of the natural
+    // reaches. A near-edge palm fits beside some laptops. A folded
+    // forearm can relax in front of the worktop without touching it.
+    let pad_end = if chest.pad.is_some() { 9 } else { 6 };
+    let edge_end = pad_end + if edge { 4 } else { 0 };
+    let trials = edge_end + if fold { padded::FOLDED_POSES } else { 0 };
     for arm in [lead, 1 - lead] {
         if !raised[arm] {
             continue;
         }
-        let desk_first = rng.random_bool(if h.pose == HumanPoseKind::SeatedWorking {
-            0.83
-        } else {
-            0.53
-        });
+        let desk_first = rng.random_bool(reach);
         // The first four trials alternate between the lap and the
         // desk. Then try a deep knee bay and a tight one. A chair
         // with arms offers one more place to lower the forearm.
-        let trials = if chest.pad.is_some() { 9 } else { 6 };
         for pass in 0..trials {
             if pass != 0 || arm != lead && next.is_none() {
                 // Only the joints, pose and contact can be changed below.
@@ -70,8 +111,13 @@ pub(super) fn relax(
                 plant(&mut trial, arm, chest, contact, pass >= 2, &mut rng)
             } else if pass < 6 {
                 over_thigh(&mut trial, arm, chest, pass, &mut rng)
+            } else if pass < pad_end {
+                padded::over_pad(&mut trial, arm, chest, pass - 6)
+            } else if pass < edge_end {
+                let contact = worktop.get_or_init(|| WorktopContact::new(h, table));
+                near_edge(&mut trial, arm, chest, contact, pass - pad_end)
             } else {
-                over_pad(&mut trial, arm, chest, pass - 6)
+                padded::fold_in(&mut trial, arm, chest, height, pass - edge_end)
             };
             if ok {
                 update_bounds(&mut trial);
@@ -97,9 +143,6 @@ fn plant(
     rng: &mut ChaCha8Rng,
 ) -> bool {
     let s = chest.scale;
-    let [upper, forearm] = h.arm_lengths();
-    let reach = 0.95 * (upper + forearm);
-    let origin = h.joints[5 + 4 * arm];
     let side = [-1., 1.][arm];
     const WIDE_REACH_M: f32 = 318. / 1000.;
     let lateral = if wide {
@@ -112,7 +155,48 @@ fn plant(
         worktop.height + 0.045 * s,
         -rng.random_range(0.30..0.415) * s,
     );
-    let Some(wrist) = desk_target(worktop, origin, aim, reach, s) else {
+    place_palm(h, arm, chest, worktop, aim, false)
+}
+
+fn near_edge(
+    h: &mut IndoorHuman,
+    arm: usize,
+    chest: &Clearance,
+    worktop: &WorktopContact,
+    pass: usize,
+) -> bool {
+    let mut rng = stream(
+        h.seed,
+        u64::from_le_bytes(*b"DeskEdge") ^ (arm * 8 + pass) as u64,
+    );
+    let lateral = match pass {
+        0 => 0.095..0.171,
+        1 => 0.30..0.363,
+        2 => 0.18..0.239,
+        _ => 0.251..0.30,
+    };
+    let s = chest.scale;
+    let aim = Vec3::new(
+        [-1., 1.][arm] * rng.random_range(lateral) * s,
+        worktop.height + 0.045 * s,
+        -rng.random_range(0.174..0.27) * s,
+    );
+    place_palm(h, arm, chest, worktop, aim, true)
+}
+
+fn place_palm(
+    h: &mut IndoorHuman,
+    arm: usize,
+    chest: &Clearance,
+    worktop: &WorktopContact,
+    aim: Vec3,
+    short: bool,
+) -> bool {
+    let k = 5 + 4 * arm;
+    let [upper, forearm] = h.arm_lengths();
+    let reach = 0.95 * (upper + forearm);
+    let origin = h.joints[k];
+    let Some(wrist) = desk_target(worktop, origin, aim, reach, chest.scale) else {
         return false;
     };
     // A planted elbow is solved again during skinning. Require a fit
@@ -122,6 +206,17 @@ fn plant(
         || chest.crowded(&h.joints, arm, Allowance::loose(1.115))
     {
         return false;
+    }
+    if short {
+        // A very close wrist can turn sharply back on the forearm
+        // or put both hands across the centre of the keyboard.
+        let hand = h.joints[k + 3] - wrist;
+        let forward = (wrist - h.joints[k + 1]).normalize_or_zero();
+        if [-1., 1.][arm] * (wrist + 2. * hand).x < 0.034 * chest.scale
+            || forward.dot(hand) < 0.39 * hand.length()
+        {
+            return false;
+        }
     }
     h.worktop_contact = Some(contact);
     h.pose_program.as_mut().unwrap().aim_wrist(
@@ -202,75 +297,4 @@ fn over_thigh(
         }
     }
     false
-}
-
-/// The front edge can be a forearm's length past the student. In a
-/// narrow chair a low elbow also cannot get to the thigh from above.
-/// Work from the top of the pad instead. Choose a point on the upper
-/// arm's sphere over the pad, then direct the forearm across the thigh.
-/// Keep this as a free gesture. It is not a palm planted on a table.
-fn over_pad(h: &mut IndoorHuman, arm: usize, chest: &Clearance, pass: usize) -> bool {
-    let Some((lo, hi)) = chest.pad else {
-        return false;
-    };
-    let [upper, lower] = h.arm_lengths();
-    let s = chest.scale;
-    let side = [-1., 1.][arm];
-    let k = 5 + arm * 4;
-    let shoulder = h.joints[k];
-    let margin = Allowance::loose(1.115);
-    let mut rng = stream(
-        h.seed,
-        u64::from_le_bytes(*b"StudyPad") ^ (arm * 8 + pass) as u64,
-    );
-    // The shoulder sphere cuts the plane above an armrest twice.
-    // A tucked elbow gives fingers more room in front of the desk.
-    // A forward elbow can clear a tall shell by turning the hand in.
-    let (back, lateral, turn, pitch) = match pass {
-        0 => (true, 0.69..0.96, 0.18..0.5, 0.016..0.119),
-        1 => (false, 0.86..0.995, 0.84..1., 0.047..0.155),
-        _ => (false, 0.32..0.85, 0.54..0.97, 0.124..0.24),
-    };
-    let x = side * lo.x.lerp(hi.x, rng.random_range(lateral));
-    let minimum = hi.y + s * (0.018 + margin.sleeve_m * chest.girth);
-    let y = minimum + rng.random_range(0.002..0.008) * s;
-    let drop = shoulder.y - y;
-    let span = upper.powi(2) - (x - shoulder.x).powi(2) - drop.powi(2);
-    if span < 0. || drop < 0.155 * s {
-        return false;
-    }
-    let z = shoulder.z + if back { span.sqrt() } else { -span.sqrt() };
-    if z < lo.z - 0.02 * s || z > hi.z - 0.01 * s || z > shoulder.z + 0.15 * s {
-        return false;
-    }
-    let elbow = Vec3::new(x, y, z);
-    // Reserve the fingertip span before sampling the turn. An outward
-    // elbow gives the wrist more room to come in toward the notebook.
-    let limit = ((x.abs() - 0.031 * s) / (lower + 0.145 * s)).min(0.71);
-    if limit <= 0.25 {
-        return false;
-    }
-    let sin = 0.25_f32.lerp(limit, rng.random_range(turn));
-    let cos = (1. - sin * sin).sqrt();
-    let (lift, flat) = rng.random_range::<f32, _>(pitch).sin_cos();
-    let dir = Vec3::new(-side * sin * flat, lift, -cos * flat);
-    let wrist = elbow + dir * lower;
-    let delta = wrist - shoulder;
-    if delta.length() > 0.97 * (upper + lower) {
-        return false;
-    }
-    let hand =
-        Vec3::new(-side * sin, -rng.random_range(0.03..0.145), -cos).normalize() * (0.075 * s);
-    if side * (wrist + 1.9 * hand).x < 0.024 * s {
-        return false;
-    }
-    h.joints[k + 1..k + 4].copy_from_slice(&[elbow, wrist, wrist + hand]);
-    if chest.crowded(&h.joints, arm, margin) {
-        return false;
-    }
-    h.pose_program
-        .as_mut()
-        .unwrap()
-        .aim_wrist(arm, chest.from_person * delta, h.stature);
-    true
 }

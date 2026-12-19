@@ -312,11 +312,53 @@ impl IndoorManifest {
         for fraction in [1.0, 0.5, 0.2, 0.0] {
             chair.yaw = yaw + delta * fraction;
             if self.placement_clear(&chair, 0.06) {
+                if self.generator_version >= super::super::objects::chairs::OCCUPIED_LOUNGE
+                    && chair.variant == 8
+                {
+                    if let Some(top) = collection {
+                        match top.kind {
+                            ObjectKind::Desk => {
+                                super::super::objects::seating::fit_work_chair(&mut chair)
+                            }
+                            ObjectKind::CoffeeTable => self.make_foot_room(&mut chair, top),
+                            _ => {}
+                        }
+                    }
+                }
                 self.objects.push(chair);
                 return;
             }
         }
         self.rejected_placements += 1;
+    }
+
+    // At a low table a solid front leaves no room to tuck the shoes.
+    // Keep the angle of the armchair. When a wall or an aisle prevents
+    // the full setback, use a shorter cushion inside the proven footprint.
+    fn make_foot_room(&self, chair: &mut IndoorObject, table: &IndoorObject) {
+        let away = chair.transform().rotation * Vec3::Z;
+        let front = chair.position - away * (0.5 * chair.size.z);
+        let local = table.transform().rotation.inverse() * (front - table.position);
+        let gap = (local.xz().abs() - table.size.xz() * 0.5)
+            .max(Vec2::ZERO)
+            .length();
+        let pitch = stream(chair.seed, u64::from_le_bytes(*b"LoungeFt")).random_range(0.31..0.43);
+        let shortage = pitch - gap;
+        if shortage <= 0.01 {
+            return;
+        }
+        let origin = chair.position;
+        for shift in [shortage, shortage * 0.5] {
+            chair.position = origin + shift * away;
+            if self.placement_clear(chair, 0.06) {
+                if shift < shortage {
+                    super::super::objects::seating::fit_work_chair(chair);
+                }
+                return;
+            }
+        }
+        chair.position = origin;
+        super::super::objects::seating::fit_work_chair(chair);
     }
 
     fn chair_product(

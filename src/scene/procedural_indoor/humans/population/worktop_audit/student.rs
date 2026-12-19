@@ -93,7 +93,7 @@ fn a_reader_with_two_armrests_can_lower_both_hands() {
     // class. Locate the reader by the arm supports and the actual page.
     let mut padded = 0;
     let mut lowered = 0;
-    for seed in [129, 130, 133, 137, 141, 142] {
+    for seed in 100..356 {
         let room =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Classroom, 0.65, 0, 0.75)
                 .unwrap();

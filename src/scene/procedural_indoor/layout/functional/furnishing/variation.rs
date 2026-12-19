@@ -82,6 +82,12 @@ impl Collection {
         )
     }
 
+    /// Maximum footprint of the sampled products before rotation.
+    pub(super) fn writing_set(&self) -> (Vec2, Vec2) {
+        let scale = 1. + self.variation;
+        (self.chair.xz() * scale, self.desk.xz() * scale)
+    }
+
     pub(super) fn chair(&self, r: &mut ChaCha8Rng) -> Vec3 {
         self.instance(self.chair, r)
     }

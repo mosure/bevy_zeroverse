@@ -8,6 +8,7 @@ pub(super) mod arms;
 mod attendance;
 pub(super) mod conversation;
 pub(super) mod desk;
+mod dining;
 mod focus;
 pub(super) use focus::focused_tablemate;
 mod screens;
@@ -270,6 +271,9 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
         (None, attendance::StandingPlan::default())
     };
     scene.attendance = attendance;
+    if let Some(demand) = attendance {
+        dining::prefer_served(scene, &mut seats, demand.requested_seated);
+    }
     let mut pullbacks = Vec::new();
     for seat in seats {
         if let Some(demand) = attendance {
@@ -283,7 +287,13 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
         }
         let occupant = match seat {
             Seat::Chair(id) => {
-                let saved = (attendance.is_some() || courtyard).then(|| rng.clone());
+                // Upholstery or a footrest can leave less room to tuck.
+                // Retry from the same random state after the other seats,
+                // using the ordinary clearances and table reach checks.
+                let deep_seat = scene.generator_version
+                    >= super::super::objects::chairs::OCCUPIED_LOUNGE
+                    && matches!(scene.objects[id].variant, 6..=8);
+                let saved = (attendance.is_some() || courtyard || deep_seat).then(|| rng.clone());
                 let person =
                     chair_occupant(scene, id, engagement, &computer_surfaces, &mut rng, &room);
                 if person.is_none() {
@@ -386,6 +396,13 @@ pub(super) fn terrace(scene: &IndoorManifest) -> bool {
 }
 
 impl Seat {
+    fn support(&self) -> usize {
+        match self {
+            Self::Chair(id) => *id,
+            Self::Booth(bay) => bay.bank,
+        }
+    }
+
     /// Some visitors arrive together, others find a place on their own.
     /// Mix a common draw from the installed table with an independent one.
     /// Each has the caller's probability, so no table size is favoured.
@@ -397,11 +414,7 @@ impl Seat {
         rng: &mut ChaCha8Rng,
     ) -> bool {
         if courtyard && rng.random_bool(0.68) {
-            let id = match self {
-                Self::Chair(id) => *id,
-                Self::Booth(bay) => bay.bank,
-            };
-            if let Some(table) = scene.objects[id].interaction_target {
+            if let Some(table) = scene.objects[self.support()].interaction_target {
                 return stream(scene.objects[table].seed, u64::from_le_bytes(*b"TableDay"))
                     .random_bool(density.into());
             }
@@ -423,6 +436,12 @@ fn chair_occupant(
         .interaction_target
         .and_then(|i| scene.objects.get(i))
         .filter(|o| o.kind.is_surface());
+    // A coffee table by a lounge chair is below the knees. Keep it
+    // as an obstacle, but do not pose a typist at that height.
+    let low_table = scene.generator_version >= super::super::objects::chairs::OCCUPIED_LOUNGE
+        && chair.variant == 8
+        && surface.is_some_and(|o| o.kind == ObjectKind::CoffeeTable);
+    let surface = surface.filter(|_| !low_table);
     let working_surface = surface.is_some();
     let pose = seated_pose(
         working_surface,
@@ -455,19 +474,43 @@ fn chair_occupant(
             program.weight_shift = 0.65 * program.weight_shift - 0.023 * side;
             program.lean.y = program.lean.y.max(-0.094);
         }
-        program.stool_support = stool
-            .then(|| chairs::stool::parameters_at(chair, scene.generator_version).support(chair));
+        program.stool_support = stool.then(|| {
+            chairs::stool::parameters_at(chair, scene.generator_version)
+                .support_at(chair, scene.generator_version)
+        });
         person.joints = program.solve(person.stature, person.build, person.shoulder_width, true);
-        if let Some(height) = seat.filter(|_| {
-            scene.generator_version >= poses::PAN_VERSION && matches!(chair.variant, 0..=5 | 9)
-        }) {
-            let fit = poses::PanPosture::fit(&person, height, chairs::upright_pan(chair));
+        if let Some((height, pan)) = seat.zip(chairs::occupied_pan(chair, scene.generator_version))
+        {
+            let mut fit = poses::PanPosture::fit(&person, height, pan);
             let program = person
                 .pose_program
                 .as_mut()
                 .expect("seated person has a pose");
+            if scene.generator_version >= chairs::OCCUPIED_LOUNGE
+                && matches!(chair.variant, 0..=5 | 9 | chairs::ENSEMBLE_CHAIR)
+            {
+                let scale = person.stature / 1.75;
+                let limits = chairs::heel_limits(
+                    chair,
+                    scene.generator_version,
+                    program.stance * 0.5,
+                    0.087 * scale * person.build.sqrt(),
+                );
+                let close = [15, 19].into_iter().zip(limits).any(|(ankle, limit)| {
+                    limit + 0.025 * scale > -person.joints[ankle].z + fit.forward_m
+                });
+                // Reaching for the worktop can shorten the forward stride;
+                // the compact lap proposal can also draw a shoe back by 42 mm.
+                if close
+                    || limits
+                        .iter()
+                        .any(|&limit| limit + 0.025 * scale > 0.34 * scale - 0.042 + fit.forward_m)
+                {
+                    fit.min_ankle_reach_m = Some(limits);
+                }
+            }
             program.pan_posture = Some(fit);
-            if fit.forward_m != 0. || fit.heel_pitch_rad != 0. {
+            if fit.forward_m != 0. || fit.heel_pitch_rad != 0. || fit.min_ankle_reach_m.is_some() {
                 person.joints =
                     program.solve(person.stature, person.build, person.shoulder_width, true);
             }
@@ -507,7 +550,7 @@ fn chair_occupant(
             }
         }
     }
-    if scene.attendance.is_some() || terrace(scene) {
+    if low_table || scene.attendance.is_some() || terrace(scene) {
         // Keep this person's morphology and clothes. In a crowded row a quiet,
         // compact lap pose can fit where the original gesture or knees cannot.
         person.pose = HumanPoseKind::SeatedListening;
@@ -515,6 +558,12 @@ fn chair_occupant(
         let mut lap = poses::PoseProgram::sample(person.seed, person.pose);
         lap.chair_seat_height_m = base.chair_seat_height_m;
         lap.pan_posture = base.pan_posture;
+        if lap
+            .pan_posture
+            .is_some_and(|pan| pan.min_ankle_reach_m.is_some())
+        {
+            lap.stance = base.stance;
+        }
         if chair.variant == 10
             && scene.generator_version >= super::super::program::STUDY_PLACES_VERSION
         {

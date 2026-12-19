@@ -143,6 +143,35 @@ fn free_hands_clear_the_listener_through_the_entire_stroke() {
 }
 
 #[test]
+fn the_palm_clears_the_shirt_when_a_seated_worker_turns_the_hand() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(5_025_207, IndoorLayout::LectureHall, 0.65, 0, 0.45)
+            .unwrap();
+    let geometry = prepare_seated_motion(&mut scene, true);
+    let index = scene.wearer_index(14_455_921_404_485_047_435);
+    let body = &geometry.humans[index];
+    let ribs = contact::RibCage::dressed_arms(body);
+    let clip = body.fast_clip.as_ref().unwrap();
+    let mut worst = 0.0_f32;
+    let mut excursion = [0.0_f32; 2];
+    let mut check = |frame: &Frame| {
+        worst = worst.max(ribs.depth(body, frame)[1]);
+        for (i, joint) in [7, 11].into_iter().enumerate() {
+            let travel = frame.joints[joint].distance(body.local_joints[joint]);
+            excursion[i] = excursion[i].max(travel);
+        }
+    };
+    for frame in &clip.0 {
+        check(frame);
+    }
+    for i in 0..=64 {
+        check(&clip.at(i as f32 / 64.));
+    }
+    assert!(worst < 0.005, "palm inside shirt by {worst} m");
+    assert!(excursion[0] > 0.01 && excursion[1] > 0.03, "{excursion:?}");
+}
+
+#[test]
 #[ignore = "measure the one-time clothing profile and a full seated gesture sweep"]
 fn measure_seated_sweeps() {
     use humans::activity::{ArmSweep, SeatedHandMotion};
@@ -167,7 +196,7 @@ fn measure_seated_sweeps() {
             keys += clip.0.len();
             let start = Instant::now();
             for _ in 0..REPS {
-                let model = ArmSweep::fit(black_box(body));
+                let model = ArmSweep::fit(black_box(body), room.generator_version);
                 black_box(model.blocked(black_box(clip), [SeatedHandMotion::Arm; 2]));
             }
             elapsed += start.elapsed();
@@ -407,12 +436,9 @@ fn tight_office_chairs_do_not_pin_a_hand_inside_the_wearer() {
     for (layout, seed, person, density, population) in [
         busy(Coworking, 549, 10_026_513_863_984_771_407),
         busy(Coworking, 557, 5_881_375_814_339_983_572),
-        busy(OpenOffice, 560, 5_584_620_127_464_711_407),
-        busy(Conference, 554, 4_002_184_543_931_751_807),
         busy(Coworking, 550, 17_943_195_072_323_679_242),
         busy(Coworking, 561, 15_138_438_393_501_020_515),
         busy(Conference, 550, 16_579_647_384_295_521_864),
-        busy(Conference, 554, 8_813_074_350_118_519_931),
         // The backrest and the shirt must both clear the new arm pose.
         busy(Coworking, 547, 12_574_813_302_772_394_161),
         busy(OpenOffice, 553, 3_236_028_563_310_129_356),
@@ -423,7 +449,6 @@ fn tight_office_chairs_do_not_pin_a_hand_inside_the_wearer() {
         mixed(37, 7_418_619_886_077_843_596),
         mixed(116, 12_119_644_196_639_822_121),
         mixed(225, 15_265_379_028_929_604_699),
-        mixed(232, 9_436_087_417_544_309_748),
         mixed(258, 14_851_531_500_442_984_400),
         // In a tight study bay, the sleeve needs room beside the pad.
         listener(LectureHall, 29, 5_609_376_655_652_486_190),
@@ -437,39 +462,103 @@ fn tight_office_chairs_do_not_pin_a_hand_inside_the_wearer() {
         // Listeners turn towards opposite writing tablets, bringing
         // the other sleeve close to the belly. At the inside corner
         // of two tables a low elbow also passes through an armrest.
-        listener(Classroom, 77, 4_556_265_417_461_773_795),
         listener(Classroom, 197, 17_018_457_672_084_141_777),
         // The wrist doubles back over the rear of the upper leg.
         listener(Classroom, 309, 13_903_513_214_525_642_632),
         listener(Classroom, 416, 2_401_304_805_667_861_292),
+        // A centre bay and an end bay, both with the forearm near
+        // the edge of the shared support. Keep the original allocation.
+        (
+            IndoorLayout::ElevatorLanding,
+            5_024_998,
+            15_896_125_965_891_114_699,
+            0.65,
+            0.45,
+        ),
+        (
+            IndoorLayout::ElevatorLanding,
+            5_025_018,
+            12_646_934_230_975_327_504,
+            0.65,
+            0.45,
+        ),
+        // On short wearers a cross-body sweep can clear the wrist
+        // target while the inside of the sleeve passes through the ribs.
+        (
+            IndoorLayout::ClothingStore,
+            5_025_516,
+            8_445_401_593_080_871_153,
+            0.65,
+            0.45,
+        ),
+        (
+            IndoorLayout::RehearsalRoom,
+            5_025_920,
+            365_973_488_966_956_733,
+            0.65,
+            0.45,
+        ),
+        // A short forearm whose cuff needs the same allowance throughout
+        // the reach, even when the elbow lifts away from the pad.
+        (Mixed, 5_021_701, 11_458_949_932_855_998_985, 0.65, 0.45),
+        // Turning the right elbow off a wide armrest must leave
+        // space for the front of a blazer on a turned torso.
+        (
+            IndoorLayout::Hallway,
+            5_025_583,
+            13_756_567_564_591_758_555,
+            0.65,
+            0.45,
+        ),
         // A deeper cushion fit lowers the real elbow below its estimate.
         (Coworking, 93004, 14_238_782_600_437_751_591, 0.65, 0.85),
     ] {
         let scene =
             IndoorManifest::generate_with_humans(seed, layout, density, 0, population).unwrap();
-        let h = scene.wearer(person);
-        assert!(h.pose.seated());
-        let b = humans::body::build_gesturing(h);
-        let f = Frame {
-            joints: b.local_joints.as_slice().try_into().unwrap(),
-            bones: [Mat4::IDENTITY; 21],
-            fingers: [None, None],
-            face: None,
-            head: b.local_head_rotation,
-        };
-        if let Some(pads) = Pads::new(&scene, h) {
-            let overlap = pads.measure(&b, &f);
-            assert!(
-                overlap.iter().all(|&v| v < 0.003),
-                "chair {seed} {person} {overlap:?}"
-            );
-        }
-        let depth = contact::RibCage::dressed_arms(&b).depth(&b, &f)[1];
+        check_fitted_wearer(&scene, person);
+    }
+    // Include the original hemmed-in office chair, two different
+    // conference builds, and a tight tablet on the listening side.
+    // The same wearer seed can move from a tablet to a writing desk
+    // when the banks change. Keep those original chair fits as well.
+    for (room, person) in [
+        (560, 5_584_620_127_464_711_407),
+        (554, 4_002_184_543_931_751_807),
+        (554, 8_813_074_350_118_519_931),
+        (77, 4_556_265_417_461_773_795),
+        (232, 9_436_087_417_544_309_748),
+        (197, 17_018_457_672_084_141_777),
+        (309, 13_903_513_214_525_642_632),
+        (416, 2_401_304_805_667_861_292),
+    ] {
+        check_fitted_wearer(&humans::fixtures::fitted_seat(room, person), person);
+    }
+}
+
+fn check_fitted_wearer(scene: &IndoorManifest, person: u64) {
+    let seed = scene.seed;
+    let h = scene.wearer(person);
+    assert!(h.pose.seated());
+    let b = humans::body::build_gesturing(h);
+    let f = Frame {
+        joints: b.local_joints.as_slice().try_into().unwrap(),
+        bones: [Mat4::IDENTITY; 21],
+        fingers: [None, None],
+        face: None,
+        head: b.local_head_rotation,
+    };
+    if let Some(pads) = Pads::new(scene, h) {
+        let overlap = pads.measure(&b, &f);
         assert!(
-            depth < 0.005,
-            "room {seed}, wearer {person}, intrusion {depth}"
+            overlap.iter().all(|&v| v < 0.003),
+            "chair {seed} {person} {overlap:?}"
         );
     }
+    let depth = contact::RibCage::dressed_arms(&b).depth(&b, &f)[1];
+    assert!(
+        depth < 0.005,
+        "room {seed}, wearer {person}, intrusion {depth}"
+    );
 }
 
 // The ordinary human clearance mask deliberately skips the occupied chair.
@@ -555,14 +644,48 @@ impl Pads {
     }
 }
 
+#[test]
+fn a_listener_at_an_oblique_edge_keeps_the_cuff_out_of_the_shirt() {
+    // Left and right corners, with different desk edges and chair backs.
+    // In each case the original hand cleared the table by folding through
+    // the wearer's abdomen. Check both the initial fit and moving fingers.
+    for (layout, seed, wearer) in [
+        (
+            IndoorLayout::Conference,
+            5_024_425,
+            2_722_036_563_473_534_526,
+        ),
+        (IndoorLayout::Mixed, 5_020_682, 624_677_312_083_160_698),
+        (IndoorLayout::Mixed, 5_020_718, 9_413_971_967_263_503_277),
+    ] {
+        let mut scene = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.45).unwrap();
+        check_fitted_wearer(&scene, wearer);
+        let geometry = prepare_seated_motion(&mut scene, true);
+        let actor = scene.wearer(wearer);
+        let i = scene.humans.iter().position(|p| p.seed == wearer).unwrap();
+        let seat = &scene.objects[actor.chair.unwrap()];
+        let top = WorktopContact::new(actor, &scene.objects[seat.interaction_target.unwrap()]);
+        let body = &geometry.humans[i];
+        let ribs = contact::RibCage::dressed_arms(body);
+        let clip = body.fast_clip.as_ref().unwrap();
+        assert!(!clip.0.is_empty());
+        for frame in &clip.0 {
+            let arm = ribs.depth(body, frame)[1];
+            let edge = desktop_depth(body, &top, frame);
+            assert!(
+                arm < 0.005 && edge.iter().all(|d| *d < 0.005),
+                "{seed} {arm} {edge:?}"
+            );
+        }
+    }
+}
+
 /// The chair blocked the first gesture. Its replacement planted the
 /// elbow and lifted a rotated thumb 31 mm inside the wearer's shirt.
 /// The final accepted clip, including articulated fingers, is the test.
 #[test]
 fn a_compact_response_still_moves_and_keeps_the_thumb_outside_the_shirt() {
-    let mut scene =
-        IndoorManifest::generate_with_humans(93003, IndoorLayout::Conference, 0.65, 0, 0.85)
-            .unwrap();
+    let mut scene = humans::fixtures::fitted_seat(93003, 1_702_615_953_611_218_326);
     let cfg = crate::app::BevyZeroverseConfig {
         dynamic_scene: true,
         ..default()

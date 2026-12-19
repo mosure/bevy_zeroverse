@@ -8,7 +8,7 @@ pub(crate) const BINDING_VERSION: u32 = 476;
 
 pub(crate) const INTRODUCED: u32 = 272;
 pub(crate) const FIRST: usize = 2 * variants::COUNT;
-const BOOK_EDITIONS: usize = 8;
+pub(crate) const BOOK_EDITIONS: usize = 8;
 const PRINT_CHANCE: f64 = 0.76;
 pub(crate) const END: usize = FIRST + BOOK_EDITIONS + 3;
 const BACK_END: i32 = 114;
@@ -29,8 +29,8 @@ pub(crate) fn slot(version: u32, edition: u64, notebook: bool) -> Option<usize> 
 }
 
 /// Draw from the existing room print textures without replacement inside a shelf row.
-/// A whole set of matching volumes makes one draw. Plain bindings consume no
-/// print slot and remain available after the last distinct title.
+/// Copies of one title can share a draw. Plain and indexed bindings consume
+/// no print slot and remain available after the last distinct title.
 pub(crate) struct BookRun {
     slots: [usize; BOOK_EDITIONS],
     remaining: usize,
@@ -45,11 +45,25 @@ impl BookRun {
     }
 
     pub(crate) fn take(&mut self, edition: u64) -> Option<usize> {
-        let mut r = stream(edition, u64::from_le_bytes(*b"BookWrap"));
-        if self.remaining == 0 || !r.random_bool(PRINT_CHANCE) {
+        if self.remaining == 0 {
             return None;
         }
-        let index = r.random_range(0..self.remaining);
+        self.cycle(edition, false)
+    }
+
+    /// Long library rows can use the whole catalogue more than once. The
+    /// last draw of a complete cycle ends up at index zero. Excluding it
+    /// from the next draw prevents a duplicate at the refill boundary.
+    pub(crate) fn cycle(&mut self, edition: u64, require_print: bool) -> Option<usize> {
+        let mut r = stream(edition, u64::from_le_bytes(*b"BookWrap"));
+        if !require_print && !r.random_bool(PRINT_CHANCE) {
+            return None;
+        }
+        let skip = usize::from(self.remaining == 0);
+        if self.remaining == 0 {
+            self.remaining = BOOK_EDITIONS;
+        }
+        let index = r.random_range(skip..self.remaining);
         self.remaining -= 1;
         self.slots.swap(index, self.remaining);
         Some(self.slots[self.remaining])

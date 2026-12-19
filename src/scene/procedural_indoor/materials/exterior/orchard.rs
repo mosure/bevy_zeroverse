@@ -4,11 +4,13 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-const AMBER: usize = 224;
+pub(crate) const AMBER: usize = 224;
 const RUSSET: usize = 225;
-const SILVER: usize = 226;
+pub(crate) const SILVER: usize = 226;
 const CHARTREUSE: usize = 227;
-const WINE: usize = 228;
+pub(crate) const WINE: usize = 228;
+pub(crate) const OAT: usize = 229;
+pub(crate) const REED: usize = 230;
 pub(crate) const GOLD: &str = "plant#finish224";
 pub(crate) const COPPER: &str = "plant#finish225";
 pub(crate) const SAGE: &str = "plant#finish226";
@@ -16,7 +18,7 @@ pub(crate) const LIME: &str = "plant#finish227";
 pub(crate) const CLARET: &str = "plant#finish228";
 
 pub(super) fn supports(surface: Surface, slot: usize) -> bool {
-    matches!(slot, AMBER..=WINE) && matches!(surface, Surface::Leaf | Surface::LeafLight)
+    matches!(slot, AMBER..=REED) && matches!(surface, Surface::Leaf | Surface::LeafLight)
 }
 
 pub(super) fn install(
@@ -26,7 +28,7 @@ pub(super) fn install(
     used: Option<&BTreeSet<(Surface, usize)>>,
     result: &mut BTreeMap<(Surface, usize), Handle<StandardMaterial>>,
 ) {
-    for slot in [AMBER, RUSSET, SILVER, CHARTREUSE, WINE] {
+    for slot in AMBER..=REED {
         let targets = [Surface::Leaf, Surface::LeafLight].map(|s| (s, slot));
         if used.is_some_and(|set| targets.iter().all(|key| !set.contains(key))) {
             continue;
@@ -40,6 +42,9 @@ pub(super) fn install(
             SILVER => (102.0..174.0, 0.35..0.53, 0.08..0.24),
             CHARTREUSE => (68.0..97.0, 0.29..0.44, 0.40..0.67),
             WINE => (324.0..358.0, 0.17..0.29, 0.32..0.55),
+            // Straw and olive. The same stock supplies culms and panicles.
+            OAT => (27.0..42.0, 0.35..0.53, 0.23..0.46),
+            REED => (49.0..77.0, 0.24..0.39, 0.19..0.38),
             _ => unreachable!(),
         };
         let hue: f32 = dye.random_range(h);
@@ -87,6 +92,8 @@ fn courtyard_leaf_pigments_share_baked_structure_and_select_only_visible_stock()
         (SAGE, SILVER),
         (LIME, CHARTREUSE),
         (CLARET, WINE),
+        ("vase#finish229", OAT),
+        ("vase#finish230", REED),
     ] {
         assert_eq!(
             finish_slot(Surface::Leaf, &format!("{label}#exterior")),
@@ -96,10 +103,10 @@ fn courtyard_leaf_pigments_share_baked_structure_and_select_only_visible_stock()
         used.insert((Surface::LeafLight, slot));
     }
     install(53, &base, &mut materials, Some(&used), &mut selected);
-    assert_eq!(selected.len(), 5);
+    assert_eq!(selected.len(), 7);
     let mut all = BTreeMap::new();
     install(53, &base, &mut materials, None, &mut all);
-    assert_eq!(all.len(), 10);
+    assert_eq!(all.len(), 14);
     let source = materials.get(&parent).unwrap();
     for (key, handle) in &all {
         let mat = materials.get(handle).unwrap();

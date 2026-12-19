@@ -16,7 +16,7 @@ fn erect_fronds_can_show_a_vertical_leaf_face() {
     };
     for kind in [Kind::Palm, Kind::Fern] {
         let mut mesh = Geometry::default();
-        leaflet.write(&mut mesh, kind);
+        leaflet.write(&mut mesh, kind, venation::Atlas::default());
         assert!(mesh
             .normals
             .iter()
@@ -54,7 +54,7 @@ fn leaf_bases_land_on_the_mesh_path_with_staggered_ranks_and_registered_veins() 
                     &mut rng,
                 );
                 let mut geo = Geometry::default();
-                frond.add_leaves(&mut geo, &habit, space, &mut rng);
+                frond.add_leaves(&mut geo, &habit, Surface::Leaf, space, &mut rng);
                 let mut nodes = Vec::new();
                 for (pos, uv) in geo
                     .positions

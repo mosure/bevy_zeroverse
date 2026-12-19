@@ -36,6 +36,7 @@ mod environment;
 pub(crate) mod exterior;
 mod field;
 mod filter;
+pub(crate) mod flask;
 pub mod flooring;
 pub(crate) mod garment_stock;
 pub mod glass;

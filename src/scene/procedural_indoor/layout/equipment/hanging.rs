@@ -10,7 +10,7 @@ impl IndoorManifest {
                 .filter(|o| {
                     !o.neighbor
                         && (o.support.is_some() || o.kind == ObjectKind::PcTower)
-                        && matches!(
+                        && (matches!(
                             o.kind,
                             ObjectKind::PowerStrip
                                 | ObjectKind::PcTower
@@ -19,7 +19,11 @@ impl IndoorManifest {
                                 | ObjectKind::Printer
                                 | ObjectKind::Monitor
                                 | ObjectKind::Projector
-                        )
+                        ) || (self.generator_version >= 500
+                            && equipment::wired_appliance(o)
+                            && o.support
+                                .and_then(|id| self.objects.get(id))
+                                .is_some_and(|host| host.kind == ObjectKind::Cabinet)))
                         && !self.objects.iter().any(|c| {
                             c.kind == ObjectKind::Cable && c.interaction_target == Some(o.id)
                         })

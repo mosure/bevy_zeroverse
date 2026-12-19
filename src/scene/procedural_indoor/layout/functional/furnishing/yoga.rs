@@ -1,4 +1,5 @@
 use super::*;
+use fitness::{MAT_MARGIN, MAT_RACK_FRONT};
 mod props;
 
 impl IndoorManifest {
@@ -43,6 +44,44 @@ impl IndoorManifest {
             }
             direction = -direction;
         }
+        if instructor.is_none() && self.generator_version >= 510 {
+            // An angled mat takes extra width along the aisle. Turn the
+            // instructor down the bank, retaining the sampled mat and the
+            // same working room on all four sides.
+            'parallel: for _ in 0..2 {
+                let yaw = if direction > 0. { 0. } else { PI };
+                for (left, right) in banks {
+                    if right - left < fleet.x + 2. * MAT_MARGIN.x {
+                        continue;
+                    }
+                    let front = 0.5 * fleet.z + MAT_MARGIN.y;
+                    for distance in [front + 0.19, front + 0.60, front + 1.04] {
+                        let site = FloorProposal {
+                            kind,
+                            size: fleet,
+                            yaw,
+                            position: Vec3::new(
+                                (left + right) * 0.5,
+                                0.,
+                                z_at(distance, direction),
+                            ),
+                        };
+                        if let Some(id) = self.public_fit_at_offsets(
+                            index,
+                            site,
+                            rng,
+                            &structure,
+                            &[Vec2::ZERO],
+                            |_| true,
+                        ) {
+                            instructor = Some(id);
+                            break 'parallel;
+                        }
+                    }
+                }
+                direction = -direction;
+            }
+        }
         let Some(instructor_id) = instructor else {
             return;
         };
@@ -52,8 +91,21 @@ impl IndoorManifest {
             |o: &mut IndoorObject| class_stations_face(IndoorLayout::YogaStudio, &instructor, o);
         let mut count = 1;
         self.assembly_diagnostics.programs[index].focus = front + Vec3::Y * 0.74;
-        if rng.random_bool(0.87) {
-            let size = geometry::dimensions(ObjectKind::ExerciseMatRack, rng.random());
+        let rack = rng
+            .random_bool(0.87)
+            .then(|| geometry::dimensions(ObjectKind::ExerciseMatRack, rng.random()));
+        // On a short or narrow bank the rack and its loading strip can
+        // take the last usable space opposite the instructor. Give the
+        // class first choice of the floor there.
+        let mats_first = self.generator_version >= 510
+            && rack.is_some_and(|size| {
+                hi.y - lo.y < 3. * (fleet.z + 2. * MAT_MARGIN.y) + size.x
+                    || banks.iter().any(|&(left, right)| {
+                        right - left < (fleet.x + 2. * MAT_MARGIN.x) + size.z + MAT_RACK_FRONT
+                    })
+            });
+        let store = |scene: &mut Self, rng: &mut ChaCha8Rng| {
+            let Some(size) = rack else { return };
             'storage: for (left, right) in banks {
                 let on_left = left == lo.x;
                 let wall = if on_left { left } else { right };
@@ -69,7 +121,7 @@ impl IndoorManifest {
                             z_at(depth * (hi.y - lo.y), direction),
                         ),
                     };
-                    if self
+                    if scene
                         .public_fit_with_structure(index, site, rng, &structure, |_| true)
                         .is_some()
                     {
@@ -77,6 +129,9 @@ impl IndoorManifest {
                     }
                 }
             }
+        };
+        if !mats_first {
+            store(self, rng);
         }
         let start = (front.z - z_at(0., direction)).abs() + fleet.z * 0.5 + 1.46;
         let end = hi.y - lo.y - 1.37;
@@ -129,7 +184,7 @@ impl IndoorManifest {
         // remaining free bays when fewer than two participant stations fitted.
         if count < 3 {
             let size = Vec3::new(fleet.x.min(0.66), fleet.y, fleet.z.min(1.76));
-            let space = Vec3::new(size.x + 0.58, 1.90, size.z + 0.42);
+            let space = Vec3::new(size.x + 2. * MAT_MARGIN.x, 1.90, size.z + 2. * MAT_MARGIN.y);
             let heading = if direction > 0. { PI } else { 0. };
             let lead_yaw = instructor.yaw;
             let forward = Vec2::new(lead_yaw.sin(), lead_yaw.cos());
@@ -158,7 +213,7 @@ impl IndoorManifest {
                 // A rack or the central aisle may leave only a side bay.
                 // Face the instructor from there, keeping the full mat,
                 // working margins and the same mutual sightline checks.
-                for uv in variation::recovery_points(6, rng) {
+                'recovery: for uv in variation::recovery_points(6, rng) {
                     let center = lo + uv * (hi - lo);
                     let toward = front.xz() - center;
                     let along_bank = if toward.y < 0. { PI } else { 0. };
@@ -180,11 +235,14 @@ impl IndoorManifest {
                             )
                             .is_some()
                         {
-                            return;
+                            break 'recovery;
                         }
                     }
                 }
             }
+        }
+        if mats_first {
+            store(self, rng);
         }
     }
 }

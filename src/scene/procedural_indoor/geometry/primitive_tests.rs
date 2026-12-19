@@ -480,6 +480,8 @@ fn material_splits_match_continuous_profiles_across_collapsed_bands_and_caps() {
         (0., 0.10),
         (0., 0.13),
         (0.09, 0.15),
+        (0.0813, 0.167),
+        (0.078, 0.2117),
         (0.11, 0.25),
         (0., 0.25),
     ];

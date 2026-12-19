@@ -402,9 +402,10 @@ pub(super) fn spawn_metered_lights(
                 // Every emitting source must respect walls/decks. Truncating
                 // this at eight leaked later fixtures through solid partitions.
                 shadow_maps_enabled: quality.shadows(),
-                shadow_depth_bias: 0.015,
+                shadow_depth_bias: super::shading::contact::ceiling_bias(scene.generator_version),
                 // Bevy expresses normal bias in shadow texels, not metres.
-                // Sub-texel offsets caused broad self-shadowing moire on walls.
+                // Retain the full offset on walls. The receiver shader can
+                // tighten it on a tabletop parallel to a ceiling shadow map.
                 shadow_normal_bias: SpotLight::DEFAULT_SHADOW_NORMAL_BIAS,
                 ..default()
             },
@@ -812,6 +813,14 @@ mod lighting_tests {
                 assert_eq!(light.intensity, spot_intensity_for_lumens(lm, inner, outer));
                 assert_eq!(tf.translation, fixtures::emitter(&scene, p));
                 assert!(light.shadow_maps_enabled);
+                assert_eq!(
+                    light.shadow_depth_bias,
+                    super::super::shading::contact::ceiling_bias(scene.generator_version)
+                );
+                assert_eq!(
+                    light.shadow_normal_bias,
+                    SpotLight::DEFAULT_SHADOW_NORMAL_BIAS
+                );
             }
         }
         assert!(ceiling.len() > 8 && ceiling.len() < mounts.len());

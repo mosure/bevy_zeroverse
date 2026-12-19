@@ -271,7 +271,7 @@ mod tests {
             o.variant = dishware::SERVED_BOWL;
             o.size =
                 crate::scene::procedural_indoor::items::sizing::dish(1, &mut stream(seed, 321));
-            if sample(&o) != Some(Serving::Soup) {
+            if sample(&o, INTRODUCED) != Some(Serving::Soup) {
                 continue;
             }
             let d = dishware::object_parameters(&o, INTRODUCED);

@@ -146,7 +146,7 @@ pub(crate) fn booth_places<'a>(
     })
 }
 
-fn facing_edge(outline: &[Vec2], seat: Vec2, front: Vec2) -> Option<(Vec2, Vec2)> {
+pub(super) fn facing_edge(outline: &[Vec2], seat: Vec2, front: Vec2) -> Option<(Vec2, Vec2)> {
     outline
         .iter()
         .zip(outline.iter().cycle().skip(1))

@@ -80,7 +80,28 @@ impl IndoorManifest {
             (floor + 1.02 - o.size.y, floor + 2.20 - o.size.y)
         };
         let high = high.min(highest);
-        (low <= high).then(|| low.lerp(high, 0.68 * draw + 0.32 * use_case.random::<f32>()))
+        if low > high {
+            return None;
+        }
+        let t = 0.68 * draw + 0.32 * use_case.random::<f32>();
+        let base = low.lerp(high, t);
+        if self.generator_version >= 500 {
+            // A usable ledge needs room above its top, even when the
+            // brackets alone miss the sill. Preserve the sampled quantile
+            // in the smaller interval instead of pinning every shelf to it.
+            let deck = base + o.size.y;
+            if let Some(limit) = crate::scene::procedural_indoor::architecture::facade::sill_limit(
+                self,
+                o,
+                deck,
+                deck + load_space,
+                0.012,
+            ) {
+                let high = limit - o.size.y - load_space - 0.012;
+                return (low <= high).then(|| low.lerp(high, t));
+            }
+        }
+        Some(base)
     }
 }
 

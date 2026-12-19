@@ -1,4 +1,6 @@
 //! Standing/browsing space belongs to placement only. Rays and cameras see the actual millwork.
+mod storage_faces;
+
 use super::*;
 use crate::scene::procedural_indoor::footprint::{oriented_bounds, Footprint};
 use crate::scene::procedural_indoor::objects::public::furnishing::lectern;
@@ -111,6 +113,10 @@ pub(in crate::scene::procedural_indoor::layout) fn envelope(
         }
         _ => return None,
     };
+    Some(with_margins(o, side, front, rear))
+}
+
+fn with_margins(o: &IndoorObject, side: f32, front: f32, rear: f32) -> StandingSpace {
     let size = Vec3::new(
         o.size.x + 2. * side,
         o.size.y.max(1.90),
@@ -129,12 +135,12 @@ pub(in crate::scene::procedural_indoor::layout) fn envelope(
     } else {
         center
     };
-    Some(StandingSpace {
+    StandingSpace {
         position: center,
         size,
         yaw: o.yaw,
         footprint: Footprint::oriented(center.xz(), size.xz(), o.yaw),
-    })
+    }
 }
 
 /// A later aisle or door approach must leave the working face of an installed fixture usable.

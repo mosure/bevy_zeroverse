@@ -38,6 +38,7 @@ impl MaterialSelection {
         self.finishes.insert((surface, slot));
         if let Some(stock) = garment_stock::parent(surface, slot)
             .or_else(|| sport::stock_parent(surface, slot))
+            .or_else(|| mat_stock::ink::parent(surface, slot))
             .or_else(|| polymer::parent(surface, slot))
         {
             self.finishes.insert((surface, stock));
@@ -45,7 +46,12 @@ impl MaterialSelection {
     }
 
     pub(super) fn omits_parent_maps(&self, scene: &IndoorManifest, surface: Surface) -> bool {
-        if scene.program.is_none()
+        // Only a stock map set (or the custom artwork atlas) would have
+        // applied a unit roughness multiplier. Scalar parents such as glass,
+        // ink and drinks retain their own optical properties even when all
+        // visible parts have independent finishes.
+        if (!surface.has_procedural_maps() && surface != Surface::Art)
+            || scene.program.is_none()
             || !self.surfaces.contains(&surface)
             || self.direct_surfaces.contains(&surface)
         {
@@ -84,7 +90,6 @@ impl MaterialSelection {
                 || roast::supports(surface, slot)
                 || baking::supports(surface, slot)
                 || glass::carboy::supports(surface, slot)
-                || glass::tableware::supports(surface, slot)
                 || glass::mirror::supports(surface, slot)
                 || coated_stock::supports(surface, slot)
                 || drum_stock::supports(surface, slot)
@@ -95,7 +100,6 @@ impl MaterialSelection {
                         (surface, slot),
                         (Surface::Ceramic, broth::SLOT) | (Surface::Paper, broth::HERB_SLOT)
                     ))
-                || (surface == Surface::Ink && slot == produce_skin::SLOT)
                 || coffee_beans::supports(surface, slot)
                 || cork::supports(surface, slot)
                 || potting::supports(surface, slot)
@@ -103,7 +107,6 @@ impl MaterialSelection {
                 || structural_steel::supports(surface, slot)
                 || appliance_panel::supports(surface, slot)
                 || point_of_sale::supports(surface, slot)
-                || printer_lcd::supports(surface, slot)
                 || paper::floor_guide::supports(surface, slot)
                 || paper::extinguisher::supports(surface, slot)
                 || paper::menus::supports(surface, slot)
@@ -115,6 +118,7 @@ impl MaterialSelection {
                 || tissue_stock::supports(surface, slot)
                 || masonry::supports(surface, slot)
                 || cup_board::supports(surface, slot)
+                || flask::supports(surface, slot)
                 || package_print::supports(surface, slot)
                 || bin_film::supports(surface, slot)
                 || input_housing::supports(surface, slot)
@@ -658,10 +662,12 @@ impl IndoorMaterials {
         glass::door::install(scene, quality, materials, selection, &mut variants);
         variants.extend(supplies::build(scene, &handles, materials, selection));
         coated_stock::install(scene, materials, selection, &mut variants);
+        flask::install(scene, images, materials, selection, &mut variants);
         package_print::install(scene, images, materials, selection, &mut variants);
         cup_board::install(scene, images, materials, selection, &mut variants);
         coffee_beans::install(scene, images, materials, selection, &mut variants);
         cork::install(scene, images, materials, selection, &mut variants);
+        mat_stock::ink::install(scene, materials, selection, &mut variants);
         potting::install(scene, images, materials, selection, &mut variants);
         appliance_panel::install(scene, images, materials, selection, &mut variants);
         point_of_sale::install(scene, images, materials, selection, &mut variants);
@@ -927,6 +933,7 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
         || potting::supports(surface, slot)
         || masonry::supports(surface, slot)
         || cup_board::supports(surface, slot)
+        || flask::supports(surface, slot)
         || package_print::supports(surface, slot)
         || polymer::parent(surface, slot).is_some()
         || bin_film::supports(surface, slot)

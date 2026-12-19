@@ -9,13 +9,22 @@ use crate::scene::procedural_indoor::{
 use rand::seq::SliceRandom;
 pub(in crate::scene::procedural_indoor::layout) fn top_bounds(
     support: &IndoorObject,
+    version: u32,
 ) -> (Vec2, Vec2) {
     let mut half = support.size.xz() * 0.5;
     if support.kind == ObjectKind::KitchenCounter {
         return objects::kitchen::counter_top_bounds(support);
     }
-    if support.kind == ObjectKind::Cabinet {
-        // Open leaves occupy part of the declared envelope, not of the shelf.
+    if support.kind == ObjectKind::Bookcase
+        && version >= objects::storage::bookcase::shelf_set::VERSION
+    {
+        return objects::storage::bookcase::parameters_at(support, version)
+            .top_bounds(support.size);
+    }
+    if support.kind == ObjectKind::Cabinet
+        && version < objects::storage::bookcase::shelf_set::VERSION
+    {
+        // Older proposals reserved swing room even on the full-width cap.
         let p = objects::storage::parameters(support);
         half.y -= support.size.x / p.columns as f32 * p.opening_radians.sin();
     }
@@ -47,9 +56,23 @@ impl IndoorManifest {
                 Desk if !self.is_lecture_desk(support) => 0.13,
                 _ => continue,
             };
+            let too_high = if self.generator_version
+                >= objects::storage::bookcase::shelf_set::VERSION
+                && matches!(support.kind, WallShelf | Cabinet | Bookcase | DrawerUnit)
+            {
+                // The viewer sees a frame from the aisle. An elevated deck
+                // can still hold a picture or a small sculpture, with fewer
+                // such displays as the viewing angle becomes steeper.
+                self.access_height(support)
+                    > stream(support.seed, u64::from_le_bytes(*b"ViewWork"))
+                        .random_range(1.60..2.22)
+            } else {
+                support.position.y + support.size.y > 1.77
+            };
             if support.neighbor
-                || support.position.y + support.size.y > 1.77
+                || too_high
                 || !self.permits_table_item(support, WallArt)
+                || self.reserved_landing(support)
             {
                 continue;
             }
@@ -80,7 +103,7 @@ impl IndoorManifest {
         rng: &mut ChaCha8Rng,
     ) -> Option<IndoorObject> {
         use ObjectKind::*;
-        let (min, max) = top_bounds(support);
+        let (min, max) = top_bounds(support, self.generator_version);
         let desk = support.kind == Desk;
         let open = matches!(support.kind, CoffeeTable | SideTable);
         let span = max - min;
@@ -193,7 +216,10 @@ impl IndoorManifest {
         item: &IndoorObject,
         support: &IndoorObject,
     ) -> bool {
-        if !self.prop_clear(item, support, 0.012) {
+        if !self.prop_clear(item, support, 0.012)
+            || self.hides_installed_work(item)
+            || self.blocked_front(item)
+        {
             return false;
         }
         let (lo, hi) = item.bounds();
@@ -204,8 +230,8 @@ impl IndoorManifest {
             .iter()
             .filter(|o| o.id != support.id && o.id != item.id && o.neighbor == item.neighbor)
             .any(|o| {
-                if services::is_wall_service(o) {
-                    return !services::clears_installation(o, (lo, hi));
+                if services::reserves_access(o) {
+                    return !services::clears_installation(self, o, (lo, hi));
                 }
                 o.obstacle_bounds().into_iter().any(|(a, b)| {
                     lo.cmplt(b + Vec3::splat(0.012)).all() && hi.cmpgt(a - Vec3::splat(0.012)).all()

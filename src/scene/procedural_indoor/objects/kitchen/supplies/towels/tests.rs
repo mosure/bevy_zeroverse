@@ -43,7 +43,7 @@ fn cuts_rest_inside_the_admitted_envelope_and_finish_is_independent() {
             rng.random_range(0.018..0.07),
             rng.random_range(0.15..0.31),
         );
-        dress_changing_bench(&mut o);
+        dress_changing_towel(&mut o);
         let p = Towel::for_object(&o);
         let a = build_object_at_version(&o, None, VERSION);
         let r = audit::check(&o, &a).unwrap_or_else(|e| panic!("{p:?} {:?}: {e}", o.size));
@@ -232,6 +232,7 @@ fn drawer_cloth_bears_on_the_bar_and_travels_with_the_pull() {
 #[test]
 fn changing_bench_rolls_and_folds_pass_actual_room_placement() {
     let mut counts = [0; 4];
+    let mut lockers = [0; 2];
     let mut mounted = 0;
     for layout in [
         IndoorLayout::LockerRoom,
@@ -246,6 +247,17 @@ fn changing_bench_rolls_and_folds_pass_actual_room_placement() {
                     let v = r.objects.iter().find(|s| Some(s.id) == o.support).unwrap();
                     let bench = v.kind == ObjectKind::Bench;
                     let roll = Towel::for_object(o).fold == Fold::Roll;
+                    if v.kind == ObjectKind::Locker {
+                        lockers[usize::from(roll)] += 1;
+                        assert_eq!(
+                            r.support_plane(o),
+                            Some(crate::scene::procedural_indoor::layout::SupportPlane::LowerShelf)
+                        );
+                        if roll {
+                            assert!((0.083..=0.144).contains(&o.size.z));
+                        }
+                        continue;
+                    }
                     counts[if bench {
                         usize::from(roll)
                     } else {
@@ -267,8 +279,9 @@ fn changing_bench_rolls_and_folds_pass_actual_room_placement() {
         }
     }
     println!(
-        "96 furnished rooms, bench folded/rolled, other folded/rolled {counts:?}, mounted {mounted}"
+        "96 furnished rooms, bench folded/rolled, other folded/rolled {counts:?}, lockers {lockers:?}, mounted {mounted}"
     );
+    assert!(lockers.into_iter().all(|count| count > 0));
     assert!(counts[0] > 4 && counts[1] > 4 && counts[2] > 0 && counts[3] == 0 && mounted > 3);
 }
 
@@ -307,4 +320,51 @@ fn compare_towel_construction_cost() {
             times[0][4], times[1][4]
         );
     }
+}
+
+#[test]
+fn towels_keep_folded_dimensions_with_independently_registered_prints() {
+    let mut directions = [0; 2];
+    let mut origins = HashSet::new();
+    for seed in 0..64 {
+        let mut o = audit::fixture(ObjectKind::KitchenTowel, seed);
+        o.finish_seed = Some(33452);
+        o.size = Vec3::new(0.30, 0.048, 0.22);
+        let mesh = |o: &IndoorObject, v| {
+            build_object_at_version(o, None, v)
+                .parts
+                .into_values()
+                .next()
+                .unwrap()
+        };
+        let old = mesh(&o, LinenWeave::DYE_VERSION - 1);
+        let new = mesh(&o, LinenWeave::DYE_VERSION);
+        assert_eq!(old.positions, new.positions);
+        assert_eq!(old.indices, new.indices);
+        assert_eq!(old.normals, new.normals);
+        assert_eq!(old.uvs.len(), new.uvs.len());
+        let uv = |g: &Geometry, i: usize| Vec2::from_array(g.uvs[i]);
+        // Estimate the cut from its longest baseline. Inferring a small
+        // angle with acos on a short fold loses precision at the far hem.
+        let distance = |i| uv(&old, 0).distance_squared(uv(&old, i));
+        let wide = (1..old.uvs.len())
+            .max_by(|&i, &j| distance(i).total_cmp(&distance(j)))
+            .unwrap();
+        assert!(distance(wide) > 0.08 * 0.08);
+        let a = uv(&old, wide) - uv(&old, 0);
+        let b = uv(&new, wide) - uv(&new, 0);
+        let warp = Vec2::new(a.dot(b), a.perp_dot(b)).normalize();
+        let angle = warp.y.atan2(warp.x);
+        let quarter = angle > 1.;
+        assert!((angle - if quarter { PI * 0.5 } else { 0. }).abs() < 0.022);
+        directions[quarter as usize] += 1;
+        let origin = uv(&new, 0) - warp.rotate(uv(&old, 0));
+        assert!(origins.insert((origin * 1e4).as_ivec2()));
+        for i in 0..old.uvs.len() {
+            assert!((origin + warp.rotate(uv(&old, i))).distance(uv(&new, i)) < 0.000002);
+        }
+        o.finish_seed = Some(102);
+        assert_eq!(new.uvs, mesh(&o, LinenWeave::DYE_VERSION).uvs);
+    }
+    assert!(directions.into_iter().all(|n| n >= 7));
 }

@@ -382,38 +382,46 @@ fn close_seats_clear_the_sleeves_on_both_sides_and_keep_planted_hands() {
     for (seed, wearer) in [
         (153, 11_172_775_684_639_183_351),
         (213, 12_298_303_784_890_747_707),
-        (232, 4_679_782_233_801_520_163),
-        (232, 17_497_921_366_350_329_650),
         (252, 4_066_251_092_634_600_400),
         (256, 1_761_462_252_667_334_924),
         (555, 197_195_908_247_869_938),
-        (93026, 4_250_382_505_007_064_828),
     ] {
-        let scene = if seed == 93026 {
-            IndoorManifest::generate_with_humans(seed, IndoorLayout::Conference, 0.65, 0, 0.85)
-        } else if seed == 555 {
+        let scene = if seed == 555 {
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Coworking, 0.65, 0, 0.75)
         } else {
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.7, 0, 0.7)
         }
         .unwrap();
-        let h = scene.wearer(wearer);
-        let chair = &scene.objects[h.chair.unwrap()];
-        let seat = chairs::seat_surface_height(chair, scene.generator_version);
-        let contact = upper_contact(seat, &objects::build_object(chair), &build_human(h));
-        assert!(!contact, "room {seed}, wearer {wearer}");
-        if matches!(seed, 256 | 555) {
-            // With the other wrist clearing the thigh, the close edge
-            // can take both palms in 256. Keep a one-palm regression too.
-            let desk = h.worktop_contact.as_ref().unwrap();
-            assert_eq!(desk.palms, [true, seed == 256]);
-            assert_eq!(Some(desk.table), chair.interaction_target);
-            for (arm, &planted) in desk.palms.iter().enumerate() {
-                if planted {
-                    let [wrist, palm] = [7, 8].map(|k| h.joints[k + 4 * arm]);
-                    for point in [wrist, palm * 2. - wrist] {
-                        assert!(desk.contains(point, 0.044 * h.stature / 1.75));
-                    }
+        assert_clear(&scene, wearer);
+    }
+    for (seed, wearer) in [
+        (232, 4_679_782_233_801_520_163),
+        (232, 17_497_921_366_350_329_650),
+        (93026, 4_250_382_505_007_064_828),
+    ] {
+        let scene = crate::scene::procedural_indoor::humans::fixtures::fitted_seat(seed, wearer);
+        assert_clear(&scene, wearer);
+    }
+}
+
+fn assert_clear(scene: &IndoorManifest, wearer: u64) {
+    let seed = scene.seed;
+    let h = scene.wearer(wearer);
+    let chair = &scene.objects[h.chair.unwrap()];
+    let seat = chairs::seat_surface_height(chair, scene.generator_version);
+    let contact = upper_contact(seat, &objects::build_object(chair), &build_human(h));
+    assert!(!contact, "room {seed}, wearer {wearer}");
+    if matches!(seed, 256 | 555) {
+        // With the other wrist clearing the thigh, the close edge
+        // can take both palms in 256. Keep a one-palm regression too.
+        let desk = h.worktop_contact.as_ref().unwrap();
+        assert_eq!(desk.palms, [true, seed == 256]);
+        assert_eq!(Some(desk.table), chair.interaction_target);
+        for (arm, &planted) in desk.palms.iter().enumerate() {
+            if planted {
+                let [wrist, palm] = [7, 8].map(|k| h.joints[k + 4 * arm]);
+                for point in [wrist, palm * 2. - wrist] {
+                    assert!(desk.contains(point, 0.044 * h.stature / 1.75));
                 }
             }
         }
@@ -426,22 +434,116 @@ fn folded_arms_and_loose_hair_fit_the_same_mounted_chairs() {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Conference, 0.65, 0, 0.85)
                 .unwrap();
-        let h = scene.wearer(wearer);
-        assert_eq!(h.hairstyle, style);
-        let chair = &scene.objects[h.chair.unwrap()];
-        let seat = chairs::seat_surface_height(chair, scene.generator_version);
-        let grid = upper_profile(seat, &objects::build_object(chair));
-        let mut counts = Default::default();
-        for (fit, body) in [
-            ("still", build_human(h)),
-            (
-                "animated",
-                crate::scene::procedural_indoor::humans::body::build_expressive(h),
-            ),
-        ] {
-            let errors = dressed_overlap(&mut counts, &body, &grid, seat, seed, h.id);
-            println!("BACKREST {fit} {seed} {} {errors:?}", h.id);
-            assert!(errors[0] < 0.01 && errors[1] < 0.01);
+        assert_backrest(&scene, wearer, style);
+    }
+    // Also exercise the original loose-hair fits independently of
+    // which guests have laptops and which seats the group picks.
+    for (seed, wearer, style) in [
+        (93001, 7_030_048_364_488_217_094, 12),
+        (93009, 9_543_644_152_988_348_292, 10),
+    ] {
+        let scene = crate::scene::procedural_indoor::humans::fixtures::fitted_seat(seed, wearer);
+        assert_backrest(&scene, wearer, style);
+    }
+}
+
+fn assert_backrest(scene: &IndoorManifest, wearer: u64, style: u8) {
+    let seed = scene.seed;
+    let h = scene.wearer(wearer);
+    assert_eq!(h.hairstyle, style);
+    let chair = &scene.objects[h.chair.unwrap()];
+    let seat = chairs::seat_surface_height(chair, scene.generator_version);
+    let grid = upper_profile(seat, &objects::build_object(chair));
+    let mut counts = Default::default();
+    for (fit, body) in [
+        ("still", build_human(h)),
+        (
+            "animated",
+            crate::scene::procedural_indoor::humans::body::build_expressive(h),
+        ),
+    ] {
+        let errors = dressed_overlap(&mut counts, &body, &grid, seat, seed, h.id);
+        println!("BACKREST {fit} {seed} {} {errors:?}", h.id);
+        assert!(errors[0] < 0.01 && errors[1] < 0.01);
+    }
+}
+
+#[test]
+fn lounge_occupants_keep_their_shins_and_heels_outside_the_closed_case() {
+    use crate::scene::procedural_indoor::humans::{body, poses::contact_tests::lower_contact};
+    // Listening with a drawn heel, speaking, and two seated worktops.
+    // The old hip fit missed the whole lower part of the upholstery.
+    for (seed, chair) in [
+        (5_020_356, 11),
+        (5_020_434, 25),
+        (5_020_945, 15),
+        (5_023_549, 3),
+    ] {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
+        let h = scene
+            .humans
+            .iter()
+            .find(|h| h.chair == Some(chair))
+            .unwrap();
+        let o = &scene.objects[chair];
+        assert_eq!(o.variant, 8);
+        let seat = chairs::seat_surface_height(o, scene.generator_version);
+        let case = objects::build_object(o);
+        for b in [build_human(h), body::build_gesturing(h)] {
+            assert!(!lower_contact(seat, &case, &b, None), "legs in room {seed}");
+            assert!(!upper_contact(seat, &case, &b), "arms in room {seed}");
+        }
+    }
+}
+
+#[test]
+fn turning_on_a_stool_clears_the_corner_and_bears_on_the_step() {
+    use crate::scene::procedural_indoor::humans::{body, poses::contact_tests::lower_contact};
+    let room = IndoorManifest::generate_with_humans(5_023_800, IndoorLayout::Mixed, 0.65, 0, 0.45)
+        .unwrap();
+    let h = room.wearer(3_968_916_593_586_408_902);
+    let stool = &room.objects[h.chair.unwrap()];
+    let pose = h.pose_program.as_ref().unwrap();
+    assert!(!chairs::is_backless(stool));
+    assert!(pose.torso_twist.abs() > 0.35);
+    let seat = pose.stool_support.unwrap();
+    assert!(seat.uses_rail(h.stature));
+    let assembly = objects::build_object(stool);
+    for b in [build_human(h), body::build_gesturing(h)] {
+        assert!(!upper_contact(seat.seat_height_m, &assembly, &b));
+        assert!(!lower_contact(seat.seat_height_m, &assembly, &b, None));
+    }
+}
+
+#[test]
+fn caster_legs_and_glides_clear_both_shoes_in_the_installed_pose() {
+    use crate::scene::procedural_indoor::humans::{body, poses::contact_tests::lower_contact};
+    // Spoke and wheel contacts, two legged chairs and two rehearsal
+    // chairs with flared glides. Check both mesh paths.
+    for (seed, chair) in [
+        (5_022_001, 5),
+        (5_020_403, 1),
+        (5_022_384, 60),
+        (5_021_956, 18),
+        (5_022_351, 18),
+        (5_024_350, 26),
+    ] {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
+        let h = scene
+            .humans
+            .iter()
+            .find(|h| h.chair == Some(chair))
+            .unwrap_or_else(|| panic!("missing sitter {seed}"));
+        let o = &scene.objects[chair];
+        let seat = chairs::seat_surface_height(o, scene.generator_version);
+        let base = objects::build_object(o);
+        for mesh in [build_human(h), body::build_gesturing(h)] {
+            assert!(
+                !lower_contact(seat, &base, &mesh, None),
+                "room {seed} chair {chair}"
+            );
         }
     }
 }

@@ -1,7 +1,6 @@
 //! Contents on an actual clear shelf. Stock is chosen at cabinet scale, while
 //! use, wear and displacement vary by compartment and individual volume.
 use super::{contents::Content, *};
-use crate::scene::procedural_indoor::materials::paper::jacket::BookRun;
 use crate::scene::procedural_indoor::placement::{rotated_half, SurfacePattern};
 use rand_chacha::ChaCha8Rng;
 
@@ -66,6 +65,7 @@ impl Mix {
         bay: usize,
         level: usize,
         items: &mut Vec<Content>,
+        version: u32,
     ) {
         let index = (bay * 16 + level) as u64;
         let mut r = stream(o.seed, u64::from_le_bytes(*b"BayStock") + index);
@@ -112,23 +112,8 @@ impl Mix {
             // A free edge between groups cannot stop a leaning run.
             if items.first().is_some_and(|book| book.file.is_none()) {
                 runs::arrange(o, p, bay, level, items, other.is_none());
-                let mut prints = BookRun::new();
-                let assign = |group: &mut [Content]| {
-                    let slot = prints.take(group[0].edition.unwrap_or(group[0].seed));
-                    for book in group {
-                        book.jacket_slot = slot;
-                    }
-                };
-                let reverse = items[0].seed >> 63 != 0;
-                let groups =
-                    items.chunk_by_mut(|a, b| a.edition.is_some() && a.edition == b.edition);
-                // Either end can exhaust the stock in a very long row.
-                if reverse {
-                    groups.rev().for_each(assign);
-                } else {
-                    groups.for_each(assign);
-                }
             }
+            series::dress(items, version);
         } else {
             space.single(&mut r, main, items);
         }

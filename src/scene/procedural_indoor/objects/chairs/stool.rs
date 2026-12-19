@@ -3,6 +3,7 @@ use super::*;
 mod base;
 mod fit;
 mod sled;
+mod step;
 use super::seat::FITTED;
 use crate::scene::procedural_indoor::geometry::{
     CushionProfile, CushionSurface, ProfileJoints, RevolvedOutline,
@@ -67,7 +68,17 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> StoolProgram {
         base,
         legs: r.random_range(3..=4),
         foot_spread: r.random_range(0.95..1.17),
-        footrest_height_m: r.random_range(0.15..0.24) + (height - 0.47) * 0.88,
+        footrest_height_m: {
+            let rise = r.random_range(0.15..0.24);
+            if version >= fit::RIM_VERSION && step::needs_step(height) {
+                // On a tall seat, sample the drop from the knee instead of
+                // extending a low dining stretcher with the leg length.
+                let drop = 0.402 - (rise - 0.15) * (0.068 / 0.09);
+                (height - drop).max(0.09)
+            } else {
+                rise + (height - 0.47) * 0.88
+            }
+        },
         phase: r.random_range(0.0..TAU),
         cover: [
             Surface::Wood,
@@ -88,6 +99,10 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> StoolProgram {
             Surface::Plastic => 0.018 + 0.020 * thickness,
             _ => 0.039 + 0.028 * thickness,
         };
+    }
+    if version >= fit::RIM_VERSION && step::needs_step(height) && p.base == 0 {
+        // Aim the open sector at the feet without locking the legs to an axis.
+        p.phase = TAU * (0.75 + 0.5 / p.legs as f32) + (p.phase / TAU - 0.5) * 0.24;
     }
     p
 }
@@ -182,15 +197,21 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         }
     }
     let underside = p.seat_height_m - p.padding_m;
-    base::build(a, &p, radius, version, o.seed, bearing.as_ref());
+    let step = p.step(o, version);
+    base::build(a, &p, radius, version, o.seed, bearing.as_ref(), step);
+    if let Some(step) = step {
+        step.build(a, &p);
+    }
+
     if version >= back::FITTED_FRAME_VERSION && !is_backless(o) {
         let bottom = p.seat_height_m + p.back_gap_m;
         let g = a.part(p.cover, "chair");
+        let panel = p.panel(o, version);
         let skin = g.chair_back_grid(
-            radius * 1.6,
+            panel.width,
             p.back_height_m,
-            [p.back_curve_m, 0., 0.045, 0.025, 0., 0.],
-            Transform::from_xyz(0., bottom, half.z * 0.70),
+            [p.back_curve_m, 0., panel.rake, panel.gauge, 0., 0.],
+            Transform::from_xyz(0., bottom, panel.corners),
         );
         let sockets = [2, 10].map(|col| skin.point(g, 0, col, 0.5) + Vec3::Y * 0.003);
         let stock = (radius * 0.046).clamp(0.0065, 0.009);
@@ -205,9 +226,15 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
                 Vec3::new(3.2 * stock, 2. * stock, half.z * 0.27),
                 stock * 0.25,
             );
+            let mut rear = half.z + stock + 0.003 + bend;
+            if version >= fit::RIM_VERSION {
+                rear = rear
+                    .max(socket.z + 0.014)
+                    .min(0.5 * o.size.z - stock - 0.002);
+            }
             let path = back_mount::rounded_stay(
                 root,
-                half.z + stock + 0.003 + bend,
+                rear,
                 p.seat_height_m + p.back_gap_m * 0.48,
                 bend,
                 socket,

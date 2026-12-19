@@ -140,6 +140,7 @@ mod tests {
                         heel_pitch,
                     },
                     &mut shoe,
+                    None,
                 );
                 shoe
             };

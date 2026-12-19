@@ -6,14 +6,14 @@ use crate::scene::procedural_indoor::geometry::Geometry;
 pub(super) struct Frond {
     fingers: usize,
     taper_from_notch: bool,
-    span: f32,
+    pub(super) span: f32,
     roll: f32,
     edge_taper: f32,
     skew: f32,
     pleat: f32,
     sag: f32,
     web: f32,
-    surface: Surface,
+    pub(super) surface: Surface,
     seed: u64,
 }
 
@@ -59,6 +59,25 @@ impl Frond {
     }
 
     pub(super) fn build(&self, a: &mut Assembly, joint: Vec3, dir: Vec3, pitch: f32, radius: f32) {
+        self.append(
+            a.part(self.surface, "other_prop"),
+            joint,
+            dir,
+            pitch,
+            radius,
+            None,
+        );
+    }
+
+    pub(super) fn append(
+        &self,
+        mesh: &mut Geometry,
+        joint: Vec3,
+        dir: Vec3,
+        pitch: f32,
+        radius: f32,
+        veins: Option<venation::Fan>,
+    ) {
         let mut rng = stream(self.seed, 83923);
         let (sin, cos) = pitch.sin_cos();
         let forward = dir * cos + Vec3::Y * sin;
@@ -76,7 +95,7 @@ impl Frond {
             split,
         };
 
-        let mesh = a.part(self.surface, "other_prop");
+        let start = mesh.uvs.len();
         let mut left_u = -1.;
         let mut left = boundary(left_u, self.web);
         for index in 1..=self.fingers {
@@ -98,6 +117,9 @@ impl Frond {
             finger(mesh, joint, left, mid, right, self.taper_from_notch);
             left = right;
             left_u = right_u;
+        }
+        if let Some(veins) = veins {
+            veins.pleats(self.seed, &mut mesh.uvs[start..]);
         }
     }
 }

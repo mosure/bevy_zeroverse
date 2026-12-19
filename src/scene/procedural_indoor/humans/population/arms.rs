@@ -3,9 +3,9 @@
 //! shoulders are turned relative to the desk. Work in the wearer's frame.
 use super::*;
 mod back;
-mod study;
+mod rest;
 mod writing;
-use crate::scene::procedural_indoor::layout::SeatFit;
+use crate::scene::procedural_indoor::{humans::activity::SEATED_REACH_VERSION, layout::SeatFit};
 
 /// Always reserve the middle of the shirt. Prefer a generous sleeve
 /// and cushion gap, with a smaller allowance in a tight workstation.
@@ -13,6 +13,7 @@ use crate::scene::procedural_indoor::layout::SeatFit;
 struct Allowance {
     ribs: f32,
     sleeve_m: f32,
+    full_pan_travel: bool,
 }
 
 impl Allowance {
@@ -20,6 +21,7 @@ impl Allowance {
         Self {
             ribs,
             sleeve_m: 0.058,
+            full_pan_travel: false,
         }
     }
 
@@ -27,6 +29,7 @@ impl Allowance {
         Self {
             ribs,
             sleeve_m: 0.035,
+            full_pan_travel: false,
         }
     }
 }
@@ -42,6 +45,8 @@ struct Clearance {
 }
 
 impl Clearance {
+    const RIB_RADIUS_M: f32 = 0.20;
+
     fn for_seat(
         h: &IndoorHuman,
         pad: Option<(Vec3, Vec3)>,
@@ -67,7 +72,7 @@ impl Clearance {
         let local = |point: Vec3| {
             let p = self.from_person * (point - self.pelvis) / self.scale;
             Vec3::new(
-                p.x / (0.20 * self.girth),
+                p.x / (Self::RIB_RADIUS_M * self.girth),
                 p.y,
                 (p.z + 0.045) / (0.213 * self.girth),
             )
@@ -173,13 +178,22 @@ impl Clearance {
                 return true;
             }
         }
+        self.hits_pad(joints, arm, allowance)
+    }
+
+    fn hits_pad(&self, joints: &[Vec3], arm: usize, allowance: Allowance) -> bool {
         let Some((lo, hi)) = self.pad else {
             return false;
         };
         // Fitting the loaded seat pan can settle both shoulders below
         // their estimated height. Leave relief on top of the pad where
         // that drop would otherwise drive the cuff into the cushion.
-        let hi = hi + Vec3::Y * (0.018 * self.scale);
+        let drop = if allowance.full_pan_travel {
+            poses::SEAT_FIT_TRAVEL_M
+        } else {
+            0.018 * self.scale
+        };
+        let hi = hi + Vec3::Y * drop;
         let sign = [-1., 1.][arm];
         let [s, e, w, h] = std::array::from_fn(|k| {
             let p = joints[5 + arm * 4 + k];
@@ -202,20 +216,38 @@ impl Clearance {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Support {
     pad: Option<(Vec3, Vec3)>,
     back: Option<crate::scene::procedural_indoor::objects::chairs::BackSpace>,
 }
 fn support(scene: &IndoorManifest, h: &IndoorHuman) -> Option<Support> {
     let seat = scene.objects.get(h.chair?)?;
-    if seat.kind != ObjectKind::Chair || !matches!(seat.variant, 0..=5 | 9) {
+    use crate::scene::procedural_indoor::objects::{chairs, seating};
+    if seat.kind != ObjectKind::Chair {
         return None;
     }
-    let p = crate::scene::procedural_indoor::objects::chairs::parameters_at(
-        seat,
-        scene.generator_version,
-    );
+    if seat.variant == 7
+        && scene.generator_version >= chairs::OCCUPIED_LOUNGE
+        && !chairs::is_backless(seat)
+    {
+        let p = chairs::stool::parameters_at(seat, scene.generator_version);
+        return Some(Support {
+            pad: None,
+            back: Some(p.back_space(seat, scene.generator_version)),
+        });
+    }
+    if seat.variant == 8 && scene.generator_version >= chairs::OCCUPIED_LOUNGE {
+        let p = seating::parameters_at(seat, scene.generator_version);
+        return Some(Support {
+            pad: p.armchair_pad(seat),
+            back: p.armchair_back(seat),
+        });
+    }
+    if !matches!(seat.variant, 0..=5 | 9) {
+        return None;
+    }
+    let p = chairs::parameters_at(seat, scene.generator_version);
     Some(Support {
         pad: p.arm_pad_bounds(seat, scene.generator_version),
         back: (scene.generator_version >= poses::PAN_VERSION)
@@ -239,11 +271,8 @@ fn fit(
     scene: &IndoorManifest,
     h: &IndoorHuman,
     columns: &PlacementStructure,
+    Support { pad, back }: Support,
 ) -> Option<IndoorHuman> {
-    if !h.pose.seated() || h.exercise_support().is_some() {
-        return None;
-    }
-    let Support { pad, back } = support(scene, h).unwrap_or_default();
     let support = h.chair.and_then(|chair| {
         let id = scene.objects[chair].interaction_target?;
         matches!(scene.objects[id].kind, ObjectKind::Table | ObjectKind::Desk)
@@ -278,12 +307,21 @@ fn fit(
     };
     let candidate = support
         .as_ref()
-        .and_then(|fit| study::relax(scene, candidate.as_ref().unwrap_or(h), columns, fit, &chest))
+        .and_then(|fit| {
+            rest::relax(
+                scene,
+                candidate.as_ref().unwrap_or(h),
+                columns,
+                fit,
+                &chest,
+                rest::Round::Seating,
+            )
+        })
         .or(candidate);
     let candidate =
         if scene.generator_version >= activity::ARM_CLEARANCE_VERSION && !free_row(scene, h) {
             let seated = candidate.as_ref().unwrap_or(h);
-            relieve(scene, seated, columns, support.as_ref(), chest).or(candidate)
+            relieve(scene, seated, columns, support.as_ref(), chest, None).or(candidate)
         } else {
             candidate
         };
@@ -309,22 +347,34 @@ fn relieve(
     columns: &PlacementStructure,
     table: Option<&SeatFit>,
     chest: Clearance,
+    cuffs: Option<[Option<Allowance>; 2]>,
 ) -> Option<IndoorHuman> {
     let seat = scene.objects.get(h.chair?)?;
-    if seat.kind != ObjectKind::Chair {
+    let waiting = h.waiting_seat();
+    let tablet = if seat.kind == ObjectKind::Chair {
+        crate::scene::procedural_indoor::objects::chairs::TeachingSeat::writing_support(
+            seat,
+            scene.generator_version,
+        )
+    } else if cuffs.is_some() && waiting.is_some() {
+        None
+    } else {
         return None;
-    }
-    let tablet = crate::scene::procedural_indoor::objects::chairs::TeachingSeat::writing_support(
-        seat,
-        scene.generator_version,
-    );
+    };
     let mut better: Option<IndoorHuman> = None;
-    for (arm, side) in [-1., 1.].into_iter().enumerate() {
+    'arms: for (arm, side) in [-1., 1.].into_iter().enumerate() {
         let h = better.as_ref().unwrap_or(h);
         if h.worktop_contact.as_ref().is_some_and(|c| c.palms[arm]) {
             continue;
         }
         let k = 5 + 4 * arm;
+        let reserve = match cuffs {
+            Some(limits) => {
+                let Some(need) = limits[arm] else { continue };
+                need
+            }
+            None => Allowance::loose(0.),
+        };
         let risk = |j: &[Vec3], supported: bool| {
             let local = |p: Vec3| chest.from_person * (p - chest.pelvis) / chest.scale;
             let elbow = local(j[k + 1]);
@@ -352,7 +402,10 @@ fn relieve(
                 && wrist.y < 0.30
                 && wrist.x.abs() < 0.256 * chest.girth
                 && palm.z < wrist.z;
-            let margin = Allowance::loose(ribs);
+            let margin = Allowance {
+                ribs: ribs.max(reserve.ribs),
+                ..reserve
+            };
             folded
                 || (palm.x.abs() < 0.241 && palm.z > -0.164 && (0.22..0.43).contains(&palm.y))
                 || (elbow.z > 0.023 && elbow.x.abs() < 0.217 * chest.girth)
@@ -414,7 +467,7 @@ fn relieve(
         } else {
             8
         };
-        'targets: for pass in 0..=last {
+        for pass in 0..=last {
             if pass > 0 {
                 let target = chest.reach_goal(pass, side, h.joints[k], &mut rng);
                 let pose = trial.pose_program.as_mut()?;
@@ -450,10 +503,21 @@ fn relieve(
                     continue;
                 }
                 update_bounds(&mut trial);
-                if placement_clear_at_seat(scene, &trial, columns, table) {
+                // Shared rows have separate cushion bays, arm dividers
+                // and through aisles. A swivel must still fit its own bay.
+                if waiting.is_none_or(|w| super::waiting::valid(scene, seat, &trial, w))
+                    && placement_clear_at_seat(scene, &trial, columns, table)
+                {
                     better = Some(trial);
-                    break 'targets;
+                    continue 'arms;
                 }
+            }
+        }
+        if cuffs.is_some() && waiting.is_none() {
+            if let Some(adjusted) = table
+                .and_then(|fit| rest::corner::clear(scene, h, columns, fit, &chest, arm, reserve))
+            {
+                better = Some(adjusted);
             }
         }
     }
@@ -680,6 +744,7 @@ fn propose(
             Allowance {
                 ribs: 1.07,
                 sleeve_m: if proposal < 12 { 0.050 } else { 0.047 },
+                full_pan_travel: false,
             }
         } else {
             Allowance::close(1.07)
@@ -708,8 +773,19 @@ pub(in crate::scene::procedural_indoor) fn settle_task_poses(
     if scene.generator_version < 490 {
         return;
     }
+    // A chair can slide during fitting. Its local pad and back stay
+    // the same, so retain just those bounds for the final arm pass.
+    let mut occupied = Vec::new();
     for i in 0..scene.humans.len() {
-        if let Some(person) = fit(scene, &scene.humans[i], columns) {
+        let person = &scene.humans[i];
+        if !person.pose.seated() || person.exercise_support().is_some() {
+            continue;
+        }
+        let shape = support(scene, person).unwrap_or_default();
+        if scene.generator_version >= SEATED_REACH_VERSION {
+            occupied.push((i, shape));
+        }
+        if let Some(person) = fit(scene, person, columns, shape) {
             if person.position != scene.humans[i].position {
                 let id = person.chair.unwrap();
                 scene.objects[id].position = person.position;
@@ -727,12 +803,22 @@ pub(in crate::scene::procedural_indoor) fn settle_task_poses(
             && free_row(scene, person)
         {
             if let Some(person) = Clearance::for_seat(person, None, None)
-                .and_then(|chest| relieve(scene, person, columns, None, chest))
+                .and_then(|chest| relieve(scene, person, columns, None, chest, None))
             {
                 scene.humans[i] = person;
             }
         }
-        eyes::attend_to_hands(&mut scene.humans[i]);
+    }
+    // An optional gesture can take the last bit of elbow room in a
+    // shared bay. Give every neighbour their seat and essential reaches
+    // before filling that space. These adjustments cannot move a chair.
+    for (i, shape) in occupied {
+        if let Some(adjusted) = rest::finish(scene, &scene.humans[i], columns, shape) {
+            scene.humans[i] = adjusted;
+        }
+    }
+    for person in &mut scene.humans {
+        eyes::attend_to_hands(person);
     }
     super::focus::attend(scene);
 }

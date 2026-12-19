@@ -170,10 +170,11 @@ impl FeaturedBook {
         .with_rotation(frame.rotation * Quat::from_rotation_y(-FRAC_PI_2))
     }
 
-    pub(super) fn build(self, a: &mut Assembly, version: u32) {
+    pub(super) fn build(self, a: &mut Assembly, version: u32, jacket_slot: Option<usize>) {
         self.build_rest(a);
         stock::Book {
             edition: self.edition,
+            jacket_slot,
             size: Vec3::new(self.thickness_m, self.cover_height_m, self.cover_width_m),
             tf: self.book_transform(),
         }

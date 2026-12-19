@@ -1,6 +1,5 @@
-//! Loose objects on fitted occasional-table shelves. Every item remains an
-//! ordinary room instance with its own transform, support, mask and bounds.
-use super::*;
+//! Contact planes for supported objects and the contents of occasional tables.
+use super::{SHELF_PLACEMENT_MARGIN_M as PLACEMENT_MARGIN_M, *};
 use crate::scene::procedural_indoor::{
     objects::{literature, tables},
     placement::SurfacePattern,
@@ -8,15 +7,16 @@ use crate::scene::procedural_indoor::{
 
 const INTRODUCED: u32 = 271;
 const CONTACT_M: f32 = 0.002;
-const PLACEMENT_MARGIN_M: f32 = 0.012;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SupportPlane {
     Top,
+    /// An internal deck below the top of the supporting table or locker.
     LowerShelf,
     Worktop,
     Vise,
+    Seat,
 }
 
 impl SupportPlane {
@@ -26,6 +26,7 @@ impl SupportPlane {
             Self::Vise => "vise",
             Self::Worktop => "worktop",
             Self::LowerShelf => "lower_shelf",
+            Self::Seat => "seat",
         }
     }
 }
@@ -37,6 +38,16 @@ impl IndoorManifest {
         let parent = self.objects.get(object.support?)?;
         if object.kind == ObjectKind::Cable || !parent.supports_item(object.kind) {
             return None;
+        }
+        if parent.kind == ObjectKind::Chair || super::super::objects::bags::on_seat(object) {
+            return self
+                .seat_contact(object, parent, 0.)
+                .then_some(SupportPlane::Seat);
+        }
+        if parent.kind == ObjectKind::Locker {
+            return self
+                .locker_contact(object, parent, 0.)
+                .then_some(SupportPlane::LowerShelf);
         }
         let local_y = object.position.y - parent.position.y;
         if (local_y - parent.size.y).abs() <= CONTACT_M {

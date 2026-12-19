@@ -8,6 +8,25 @@ use crate::scene::procedural_indoor::{
 use std::collections::BTreeSet;
 
 #[test]
+fn grouping_pots_after_seating_respects_installed_parasols() {
+    use crate::scene::procedural_indoor::{objects::tables::bistro, validation::validate_geometry};
+    let s = IndoorManifest::generate_with_humans(9_682_321, IndoorLayout::Courtyard, 0., 0, 0.1)
+        .unwrap();
+    validate_layout(&s).unwrap();
+    validate_geometry(&s).unwrap();
+    let shades = bistro::installations(&s).count();
+    assert_eq!(shades, 2);
+    // The tall bamboo used to move under a valance once both tables
+    // had passed their initial fit checks. Keep the plant as well.
+    let bamboo = s
+        .objects
+        .iter()
+        .find(|o| o.kind == ObjectKind::Plant && o.size.y > 2.7)
+        .unwrap();
+    assert!(s.placement_clear(bamboo, 0.));
+}
+
+#[test]
 fn courtyard_has_clear_entrance_weatherproof_furniture_paving_and_supported_lights() {
     let mut species = BTreeSet::new();
     let mut layouts = BTreeSet::new();

@@ -166,13 +166,23 @@ fn narrow_executive_arm_hardware_stays_inside_its_reservation() {
     o.variant = 9;
     o.finish_seed = Some(15_288_612_462_421_987_095);
     o.size = Vec3::new(0.49278936, 0.9951853, 0.52698463);
-    let p = parameters(&o);
-    assert!(p.armrests);
-    let mut a = Assembly::default();
-    super::super::build(&mut a, &o, FITTED);
-    let (low, high) = a.bounds();
-    assert!(
-        low.x >= -0.5 * o.size.x && high.x <= 0.5 * o.size.x,
-        "{low} {high}"
-    );
+    let narrow = o.size.x;
+    for (version, width, arms) in [
+        (FITTED, narrow, true),
+        (OCCUPIED_LOUNGE - 1, narrow, true),
+        (OCCUPIED_LOUNGE, narrow, false),
+        (OCCUPIED_LOUNGE, 0.55, true),
+    ] {
+        o.size.x = width;
+        let p = parameters_at(&o, version);
+        assert_eq!(p.armrests, arms);
+        assert_eq!(view_supports(&o, version).1.is_some(), arms);
+        let mut a = Assembly::default();
+        super::super::build(&mut a, &o, version);
+        let (low, high) = a.bounds();
+        assert!(
+            low.x >= -0.5 * width && high.x <= 0.5 * width,
+            "{version} {width} {low} {high}"
+        );
+    }
 }

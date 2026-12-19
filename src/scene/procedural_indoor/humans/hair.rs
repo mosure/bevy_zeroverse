@@ -14,6 +14,7 @@ mod strands;
 mod temple;
 mod tied;
 use super::{super::geometry::Geometry, IndoorHuman};
+pub(super) use back::RaisedPanels;
 use bevy::prelude::*;
 pub use clipper::ClipperTaper;
 pub use coverage::{ScalpCoverage, ScalpThinning};
@@ -190,7 +191,7 @@ pub(crate) type ClipperLines = std::collections::BTreeMap<usize, ClipperLine>;
 pub(crate) struct GroomBinding {
     pub clipper_line: Option<ClipperLine>,
     pub beard_line: Option<super::grooming::BeardLine>,
-    /// Quantized upper-back support in the original anatomy, including split seams.
+    /// Quantized torso support in the original anatomy, including split seams.
     pub torso_weights: Vec<u8>,
     /// Generated rear locks, excluding the scalp, fringe and front panels.
     pub rear_locks: std::ops::Range<usize>,
@@ -213,6 +214,7 @@ pub(super) fn append(
     labels: &[String],
     rotation: Quat,
     frame: HairFrame<'_>,
+    panels: Option<RaisedPanels>,
     mesh: &mut super::HumanAssembly,
 ) -> GroomBinding {
     let Some((lo, hi)) = frame.groom_bounds else {
@@ -316,6 +318,8 @@ pub(super) fn append(
         strands::fringe(h, &groom, &triangles, g);
     }
     let falling = style.falls();
+    let front = rear_end..fringe_start;
+    let draped = falling && groom.program.collar_drape && !front.is_empty();
     let mut weights = if falling {
         Vec::with_capacity(g.positions.len())
     } else {
@@ -339,7 +343,12 @@ pub(super) fn append(
         } else {
             torso_weight(h.hairstyle, below, h.stature)
         };
-        if falling && posterior {
+        if draped && front.contains(&(start + i)) {
+            // A strand in front of the shoulder rests on the collar
+            // before it reaches the breast. Preserve its combed root.
+            let depth = below / (h.stature / 1.75);
+            weight = weight.max(cut::smooth((depth - 0.022) / 0.144));
+        } else if falling && posterior {
             // At the nape a lock transitions to the upper back. Compute this
             // from its original anatomy, once, before head rotation or grounding.
             let short = matches!(style, HairStyle::Bob | HairStyle::AsymmetricBob);
@@ -375,18 +384,42 @@ pub(super) fn append(
         #[cfg(test)]
         fringe_vertices: fringe_start..g.positions.len(),
     };
-    if falling
-        && binding.torso_weights[binding.rear_locks.clone()]
-            .iter()
-            .any(|&w| w > 0)
-    {
-        back::Back::fit(&frame, garment, faces, dominant, labels).route(
-            &mut g.positions[binding.rear_locks.clone()],
-            &binding.torso_weights[binding.rear_locks.clone()],
-            &frame,
-            seated,
-        );
+    if falling {
+        // Keep forehead locks separate. Tied styles and short lengths
+        // clear of the shoulders don't need a chest field.
+        let supported =
+            |range: std::ops::Range<usize>| binding.torso_weights[range].iter().any(|&w| w > 0);
+        let rear = binding.rear_locks.clone();
+        let on_back = supported(rear.clone());
+        let on_chest = draped && supported(front.clone());
+        if on_back || on_chest {
+            let mut chest = on_chest.then(|| back::Drape::empty(&frame));
+            let back = back::Drape::fit(&frame, garment, faces, dominant, labels, chest.as_mut());
+            if on_back {
+                back.route::<false>(
+                    &mut mesh.part(super::HumanSurface::Hair).positions[rear.clone()],
+                    &binding.torso_weights[rear],
+                    &frame,
+                    seated,
+                );
+            }
+            if let Some(mut field) = chest {
+                if let Some(panels) = panels {
+                    panels.project(&mut field, mesh, &frame);
+                }
+                field.route::<true>(
+                    &mut mesh.part(super::HumanSurface::Hair).positions[front.clone()],
+                    &binding.torso_weights[front.clone()],
+                    &frame,
+                    seated,
+                );
+                if h.pose.seated() {
+                    back::clear_lap(mesh, front, &frame);
+                }
+            }
+        }
     }
+    let g = mesh.part(super::HumanSurface::Hair);
     strands::recompute_normals(g, start, first_index);
     let plaited = matches!(style, HairStyle::Braid | HairStyle::TwinBraids)
         && groom.program.tie.is_some_and(|t| t.braid.is_some());

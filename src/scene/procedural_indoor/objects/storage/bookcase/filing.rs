@@ -16,6 +16,10 @@ pub(in super::super) struct Folder {
 }
 
 impl Folder {
+    pub(super) fn has_insert(self) -> bool {
+        self.label.is_some()
+    }
+
     pub(super) fn sample(lot: u64, seed: u64, s: Vec3) -> Self {
         let mut r = stream(seed, u64::from_le_bytes(*b"FileCopy"));
         let mut batch = stream(
@@ -50,7 +54,7 @@ impl Folder {
         }
     }
 
-    pub(super) fn build(self, a: &mut Assembly, s: Vec3, tf: Transform) {
+    pub(super) fn build(self, a: &mut Assembly, s: Vec3, tf: Transform, index: Option<char>) {
         let (w, d, h) = (s.x * 0.5, s.z * 0.5, s.y);
         let t = self.gauge;
         let pt = |x, y, z| tf.transform_point(Vec3::new(x, y, z));
@@ -134,9 +138,27 @@ impl Folder {
             self.eyelet(a, &cover, tf, Vec3::new(0., y, d), w);
         }
         if let Some([lo, hi]) = self.label {
+            let tag = [-w * 0.78, w * 0.78];
+            let lo = if let Some(code) = index {
+                let fraction = if self.marks > 0 { 0.54 } else { 0.82 };
+                let top = lo.lerp(hi, fraction);
+                binding::index_card(
+                    a,
+                    code,
+                    tf,
+                    [
+                        pt(tag[0], lo, d),
+                        pt(tag[1], lo, d),
+                        pt(tag[1], top, d),
+                        pt(tag[0], top, d),
+                    ],
+                );
+                top
+            } else {
+                lo
+            };
             let band = (hi - lo) / (2. * self.marks as f32 + 3.);
             let mut y = lo;
-            let tag = [-w * 0.78, w * 0.78];
             let mark = |i| {
                 let line = lo + band * (1.5 + 2. * i as f32);
                 let end = if i + 1 == self.marks {
@@ -235,7 +257,7 @@ fn fitted_spines_have_a_recessed_grip_and_a_flush_card() {
             o.size = Vec3::new(w, if i % 2 == 0 { 0.331 } else { 0.227 }, 0.183);
             let f = Folder::sample(seed / 3, seed, o.size);
             let mut a = Assembly::default();
-            f.build(&mut a, o.size, Transform::IDENTITY);
+            f.build(&mut a, o.size, Transform::IDENTITY, None);
             let audit = audit::check(&o, &a).unwrap();
             assert!(audit.triangles < 220 && audit.batches <= 4);
             let (lo, hi) = a.bounds();

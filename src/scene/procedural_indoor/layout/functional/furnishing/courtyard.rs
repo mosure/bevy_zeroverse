@@ -60,7 +60,7 @@ impl IndoorManifest {
     pub(super) fn furnish_courtyard(&mut self) {
         let roof = self.envelope.as_ref().unwrap().courtyard.unwrap();
         let mut rng = stream(self.seed, u64::from_le_bytes(*b"CourtFit"));
-        let structure = PlacementStructure::new();
+        let mut structure = PlacementStructure::new();
         let half = self.room_size.xz() * 0.5;
         let opening = roof.max - roof.min;
         let landscape = PlantingPlan::for_room(self.seed, self.generator_version);
@@ -220,7 +220,14 @@ impl IndoorManifest {
         // its own or share the space with any of the seating collections.
         art::install(self, &roof, &structure);
         if stations > 0 {
-            self.courtyard_seats(roof, stations, landscape, &planted, &structure, &mut rng);
+            self.courtyard_seats(
+                roof,
+                stations,
+                landscape,
+                &planted,
+                &mut structure,
+                &mut rng,
+            );
         }
         let p = &mut self.assembly_diagnostics.programs[0];
         p.members = (first..self.objects.len()).collect();
@@ -238,7 +245,7 @@ impl IndoorManifest {
         stations: usize,
         landscape: PlantingPlan,
         planted: &[Vec2],
-        structure: &PlacementStructure,
+        structure: &mut PlacementStructure,
         rng: &mut ChaCha8Rng,
     ) {
         let center = (roof.min + roof.max) * 0.5;

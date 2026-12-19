@@ -4,7 +4,9 @@ use super::*;
 pub use crate::scene::procedural_indoor::materials::mat_stock::Stock;
 use std::f32::consts::FRAC_PI_2;
 
+mod print;
 pub mod props;
+pub(crate) use print::Print;
 mod rack;
 pub(super) use rack::build as build_rack;
 pub use rack::{MatRack, MatRoll};
@@ -106,8 +108,9 @@ pub(super) fn rounded_outline(half: Vec2, radius: f32) -> [Vec2; 16] {
     CORNERS.map(|(sign, dir)| sign * (half - Vec2::splat(radius)) + radius * dir)
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let mat = PracticeMat::for_object(o);
+    let print = Print::for_mat(o, version);
     let s = o.size;
     let panel_depth = mat.panel_depth(s);
     let half = Vec2::new(s.x, panel_depth) * 0.5;
@@ -142,13 +145,14 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
                 );
             }
         }
-        let facing = a.part(face, label);
-        if let Some(inner) = &binding {
-            facing.slab_cap(inner, 1., Vec2::ZERO, s.y * 0.5, &tf, |p| p + Vec2::Y * z);
+        let (outline, scale) = binding.as_ref().map_or((&corners, profile.1), |v| (v, 1.));
+        if let Some(print) = print.filter(|p| p.includes(i, mat.panels)) {
+            print.cut(a, mat, outline.map(|v| v * scale), i, s.y, z);
         } else {
-            facing.slab_cap(&corners, profile.1, Vec2::ZERO, s.y * 0.5, &tf, |p| {
-                p + Vec2::Y * z
-            });
+            a.part(face, label)
+                .slab_cap(outline, scale, Vec2::ZERO, s.y * 0.5, &tf, |p| {
+                    p + Vec2::Y * z
+                });
         }
         if i + 1 < mat.panels {
             // Only the flexible web crosses the gap. Its upper face is recessed

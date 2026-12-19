@@ -27,7 +27,7 @@ use std::f32::consts::PI;
 impl IndoorManifest {
     /// Call before ordinary supported clutter, reserving useful presentation and
     /// electrical equipment rather than hoping they fit as late random props.
-    pub(super) fn furnish_equipment(&mut self) {
+    pub(super) fn furnish_equipment(&mut self) -> Vec<usize> {
         let mut count_rng = sampling::Domain::WallEquipment.rng(self.seed);
         let count = (self.density * count_rng.random_range(2.0..6.0)).round() as usize;
         for ordinal in 0..count {
@@ -99,6 +99,7 @@ impl IndoorManifest {
                 }
                 let (lo, hi) = object.bounds();
                 if !self.wall_attachment_clear(&object)
+                    || self.blocked_front(&object)
                     || self
                         .objects
                         .iter()
@@ -137,13 +138,16 @@ impl IndoorManifest {
         // Presentation hardware is a paired installation, not an unrelated
         // late clutter lottery. Reserve its real footprint before power strips.
         self.projector_equipment(&surfaces);
+        let mut service_tops = Vec::new();
         for surface in &surfaces {
-            let mut station = stream(surface.seed, 5790);
-            if station.random_bool(0.35 + self.density as f64 * 0.55) {
-                self.place_power_strip(surface, &mut station);
+            if self.defer_strip(surface) {
+                service_tops.push(surface.id);
+            } else {
+                self.consider_strip(surface);
             }
         }
         self.pendant_equipment();
+        service_tops
     }
 
     /// Call after all supported decoration and occupied-seat settlement, before
@@ -157,14 +161,14 @@ impl IndoorManifest {
             .filter(|o| {
                 !o.neighbor
                     && o.support.is_some()
-                    && matches!(
+                    && (matches!(
                         o.kind,
                         ObjectKind::Laptop
                             | ObjectKind::Monitor
                             | ObjectKind::Projector
                             | ObjectKind::Printer
                             | ObjectKind::PcTower
-                    )
+                    ) || self.generator_version >= 500 && equipment::wired_appliance(o))
             })
             .cloned()
             .collect();
@@ -189,10 +193,14 @@ impl IndoorManifest {
                     continue;
                 }
                 let inv = parent.transform().compute_affine().inverse();
-                let start = inv.transform_point3(equipment::power_port(&source, low).unwrap());
-                let source_dir = inv
-                    .transform_vector3(equipment::power_port_normal(&source, low).unwrap())
-                    .normalize();
+                let (Some(port), Some(normal)) = (
+                    equipment::source_power_port(&source),
+                    equipment::source_power_normal(&source),
+                ) else {
+                    continue;
+                };
+                let start = inv.transform_point3(port);
+                let source_dir = inv.transform_vector3(normal).normalize();
                 let target_dir = inv
                     .transform_vector3(equipment::power_port_normal(&target, low).unwrap())
                     .normalize();

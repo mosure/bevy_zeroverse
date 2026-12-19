@@ -170,6 +170,11 @@ fn cover_outline(width: f32, depth: f32, corner: f32) -> [Vec2; 8] {
     ]
 }
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    use super::storage::bookcase::shelf_set;
+    if shelf_set::installed(o, version) {
+        shelf_set::ShelfSet::sample(o).build(a, o, version);
+        return;
+    }
     let p = parameters_at(o, version);
     if p.opened {
         if o.variant & SPREAD_BINDING == 0 {

@@ -311,7 +311,7 @@ fn geometry_selection_preserves_all_referenced_pbr_and_human_maps() {
                 assert!(mat.normal_map_texture.is_none());
                 assert!(mat.emissive_texture.is_none());
                 if selection.omits_parent_maps(&scene, surface) {
-                    assert_eq!(mat.perceptual_roughness, 1.0);
+                    assert_eq!(mat.perceptual_roughness, 1.0, "room {seed} {surface:?}");
                     assert!(mat.metallic_roughness_texture.is_none());
                     assert!(mat.occlusion_texture.is_none());
                 }
@@ -387,6 +387,50 @@ fn assert_same_gi_part_rays(
         for part in assembly.parts.values() {
             check(part, human.transform());
         }
+    }
+}
+
+#[test]
+fn scalar_parents_keep_their_finish_when_only_their_variants_are_visible() {
+    use super::super::layout::IndoorLayout;
+    let scene = IndoorManifest::generate(207, IndoorLayout::Mixed, 0.65, 0).unwrap();
+    let selection = MaterialSelection {
+        surfaces: [Surface::Ink, Surface::Drink, Surface::ContainerGlass].into(),
+        finishes: [
+            (Surface::Ink, produce_skin::SLOT),
+            (
+                Surface::Drink,
+                finish_slot(Surface::Drink, package_print::DRINK).unwrap(),
+            ),
+            (
+                Surface::ContainerGlass,
+                finish_slot(Surface::ContainerGlass, glass::tableware::IMMERSED).unwrap(),
+            ),
+        ]
+        .into(),
+        direct_surfaces: Default::default(),
+    };
+    let (mut all_images, mut all_materials) = (Assets::default(), Assets::default());
+    let all = IndoorMaterials::build(&scene, &mut all_images, &mut all_materials);
+    let (mut images, mut materials) = (Assets::default(), Assets::default());
+    let selected = IndoorMaterials::build_with_selection(
+        &scene,
+        super::super::IndoorQuality::Auto,
+        &mut images,
+        &mut materials,
+        Some(&selection),
+        false,
+    );
+    for &(surface, slot) in &selection.finishes {
+        assert!(registered_finish(surface, slot));
+        assert!(!selection.omits_parent_maps(&scene, surface));
+        assert_same_material(
+            all_materials.get(&all.get(surface)).unwrap().clone(),
+            materials.get(&selected.get(surface)).unwrap().clone(),
+            &all_images,
+            &images,
+            format_args!("{surface:?}"),
+        );
     }
 }
 

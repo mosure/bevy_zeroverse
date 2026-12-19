@@ -182,6 +182,15 @@ pub(super) fn reserve_seat_fit(parts: &mut Vec<(Vec3, Vec3, f32)>, first_leg: us
     }
 }
 
+/// The fitted shell and buttons project beyond the underlying body.
+/// An elbow fitted between a desk chair and the chest has to leave
+/// the same space for cloth as the leading edge of the desk.
+pub(super) fn chest_ease_m(person: &IndoorHuman) -> f32 {
+    person.appearance.as_ref().map_or(0.028, |a| {
+        a.garment_ease + a.garment.torso_ease_m * (person.stature / 1.75) + 0.005
+    })
+}
+
 pub(super) fn worktop_capsules(
     person: &IndoorHuman,
     tf: Transform,
@@ -203,13 +212,7 @@ pub(super) fn worktop_capsules(
     // Anny's weight anchor does not shrink the chest/bust linearly with `build`.
     // Draped cloth also bridges the chest-to-waist profile instead of following
     // the abdomen inward. Retain an adult torso-depth floor scaled by stature.
-    let depth = (0.145 * person.build.max(person.stature / 1.75)
-        + person.appearance.as_ref().map_or(0.028, |a| {
-            // The fitted shell and buttons project beyond the rest body's
-            // ease. Reserve that construction before admitting a seated pose.
-            a.garment_ease + a.garment.torso_ease_m * (person.stature / 1.75) + 0.005
-        }))
-    .min(width);
+    let depth = (0.145 * person.build.max(person.stature / 1.75) + chest_ease_m(person)).min(width);
     let right = tf.rotation * (person.joints[9] - person.joints[5]).normalize_or(Vec3::X);
     // Discrete capsule centres leave scalloped gaps between neighbouring ribs.
     // Bound the continuous elliptical torso with the half-spacing hypotenuse,

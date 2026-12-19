@@ -110,6 +110,7 @@ pub(super) fn clear(
     // A new proposal has the next unused ID. When sizing an existing
     // work, exclude only the reservation it is replacing.
     scene.wall_attachment_clear(object)
+        && !scene.blocked_front(object)
         && !structure
             .iter()
             .copied()

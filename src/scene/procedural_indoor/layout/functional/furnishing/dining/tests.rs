@@ -558,9 +558,28 @@ fn pastry_cases_leave_the_rear_handles_accessible() {
 
 #[test]
 fn compact_suite_cafe_keeps_its_case_and_both_working_lanes() {
-    // With the full bar already in the only clear end of this narrow bay,
-    // no separate display could keep its staff and guest lanes clear.
-    let room = IndoorManifest::generate_with_humans(695, IndoorLayout::Mixed, 0., 4, 1.).unwrap();
+    // Moving the bar past the return gives both fixtures their full
+    // width. The narrower bay still needs the compact service line.
+    let mut room =
+        IndoorManifest::generate_with_humans(695, IndoorLayout::Mixed, 0., 4, 1.).unwrap();
+    check_cafe_pair(&room, false);
+    validation::validate_layout(&room).unwrap();
+    assert_eq!(
+        room,
+        IndoorManifest::generate_with_humans(695, IndoorLayout::Mixed, 0., 4, 1.).unwrap()
+    );
+
+    // Refit just the anchors within the original working rectangle.
+    // Test the same counter stock, display and access constraints.
+    room.objects.clear();
+    room.humans.clear();
+    room.assembly_diagnostics.programs.clear();
+    room.generator_version = 509;
+    room.furnish_public_anchors();
+    check_cafe_pair(&room, true);
+}
+
+fn check_cafe_pair(room: &IndoorManifest, fitted: bool) {
     let (index, bay) = room
         .functional_programs()
         .iter()
@@ -579,7 +598,11 @@ fn compact_suite_cafe_keeps_its_case_and_both_working_lanes() {
     });
     assert_eq!(counter.yaw, case.yaw);
     assert!((1.45..=3.).contains(&counter.size.x) && (0.80..=1.95).contains(&case.size.x));
-    assert!(counter.size.x < bay.parameters.service_length_metres);
+    if fitted {
+        assert!(counter.size.x < bay.parameters.service_length_metres);
+    } else {
+        assert_eq!(counter.size.x, bay.parameters.service_length_metres);
+    }
     let columns = room.columns();
     for o in [counter, case] {
         for path in [staff_access(o), guest_access(bay.activity, o).unwrap()] {
@@ -588,10 +611,5 @@ fn compact_suite_cafe_keeps_its_case_and_both_working_lanes() {
         }
     }
     assert!(room.staff_turn(index, counter, &columns).is_some());
-    line::validate(&room, bay).unwrap();
-    validation::validate_layout(&room).unwrap();
-    assert_eq!(
-        room,
-        IndoorManifest::generate_with_humans(695, IndoorLayout::Mixed, 0., 4, 1.).unwrap()
-    );
+    line::validate(room, bay).unwrap();
 }

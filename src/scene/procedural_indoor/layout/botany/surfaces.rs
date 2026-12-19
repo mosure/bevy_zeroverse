@@ -38,6 +38,7 @@ impl IndoorManifest {
                 * (0.40 + program.abundance * 0.60)
                 * support_weight(support.kind).unwrap();
             if !self.permits_table_item(&support, ObjectKind::Plant)
+                || self.reserved_landing(&support)
                 || !rng.random_bool(probability.min(0.95) as f64)
             {
                 continue;
@@ -59,7 +60,7 @@ impl IndoorManifest {
         program: &BotanyProgram,
         rng: &mut ChaCha8Rng,
     ) -> bool {
-        let (min, max) = top_bounds(support);
+        let (min, max) = top_bounds(support, self.generator_version);
         for _ in 0..12 {
             let variant = program.species(rng);
             let mut size = plants::sample_size(variant, true, rng);

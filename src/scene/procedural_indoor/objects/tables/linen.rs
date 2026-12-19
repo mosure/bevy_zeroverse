@@ -17,6 +17,9 @@ pub enum LinenWeave {
     BistroCheck,
 }
 impl LinenWeave {
+    pub(crate) const DYE_VERSION: u32 = 502;
+    pub(crate) const SLOTS: std::ops::Range<usize> = 880..888;
+
     pub(crate) const ALL: [Self; 4] = [
         Self::Plain,
         Self::Herringbone,
@@ -24,7 +27,7 @@ impl LinenWeave {
         Self::BistroCheck,
     ];
     pub(crate) fn slot(self) -> usize {
-        880 + self as usize
+        Self::SLOTS.start + self as usize
     }
     pub(crate) fn towel_label(self) -> &'static str {
         [
@@ -32,14 +35,6 @@ impl LinenWeave {
             "towel#finish881#uv_local",
             "towel#finish882#uv_local",
             "towel#finish883#uv_local",
-        ][self as usize]
-    }
-    fn label(self) -> &'static str {
-        [
-            "table#finish880#uv_local",
-            "table#finish881#uv_local",
-            "table#finish882#uv_local",
-            "table#finish883#uv_local",
         ][self as usize]
     }
 }
@@ -130,6 +125,44 @@ struct Station {
 }
 
 impl DiningLinen {
+    pub(crate) fn core_thickness(self, p: &TableProgram) -> f32 {
+        p.top_thickness + 0.007
+    }
+
+    /// Some venues rotate a second dye lot of the same fabric. Both lots
+    /// share the same yarn and repeat, so mixed settings still look related.
+    pub(crate) fn table_slot(self, o: &IndoorObject, version: u32) -> usize {
+        let base = self.weave.slot();
+        if version < LinenWeave::DYE_VERSION {
+            return base;
+        }
+        let mut house = stream(
+            o.finish_seed.unwrap_or(o.seed),
+            u64::from_le_bytes(*b"secondDy"),
+        );
+        if house.random_bool(0.46)
+            && stream(o.seed, u64::from_le_bytes(*b"laidDyes"))
+                .random_bool(house.random_range(0.23..0.62))
+        {
+            base + LinenWeave::ALL.len()
+        } else {
+            base
+        }
+    }
+
+    fn label(self, o: &IndoorObject, version: u32) -> &'static str {
+        [
+            "table#finish880#uv_local",
+            "table#finish881#uv_local",
+            "table#finish882#uv_local",
+            "table#finish883#uv_local",
+            "table#finish884#uv_local",
+            "table#finish885#uv_local",
+            "table#finish886#uv_local",
+            "table#finish887#uv_local",
+        ][self.table_slot(o, version) - LinenWeave::SLOTS.start]
+    }
+
     fn cloth(&self, mesh: &mut Geometry, o: &IndoorObject, outline: &[Vec2], core_scale: f32) {
         let mut r = stream(o.seed, u64::from_le_bytes(*b"clothCut"));
         let perimeter = perimeter(outline);
@@ -228,6 +261,7 @@ impl DiningLinen {
         o: &IndoorObject,
         p: &TableProgram,
         outline: &[Vec2],
+        version: u32,
     ) {
         // Recess the rigid substrate behind the deepest fold. Only its underside
         // and edge can be seen. No second surface sits under the cloth top.
@@ -239,13 +273,13 @@ impl DiningLinen {
         // The return is real, inward-facing geometry. It shares the core edge,
         // so even low cameras can use the ordinary opaque, back-culled pass.
         self.cloth(
-            a.part(Surface::Fabric, self.weave.label()),
+            a.part(Surface::Fabric, self.label(o, version)),
             o,
             outline,
             inset,
         );
         let edge: Vec<_> = outline.iter().map(|v| *v * inset).collect();
-        let thickness = p.top_thickness + 0.007;
+        let thickness = self.core_thickness(p);
         let tf = Transform::from_xyz(0., o.size.y - 0.005 - thickness * 0.5, 0.);
         let g = a.part(Surface::WoodEdge, o.kind.class_name());
         g.slab_cap(&edge, 1., Vec2::ZERO, -thickness * 0.5, &tf, |v| v);

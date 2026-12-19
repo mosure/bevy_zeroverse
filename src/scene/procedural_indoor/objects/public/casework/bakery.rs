@@ -137,9 +137,7 @@ impl BakeryBatch {
         let mut batch = Assembly::default();
         self.tray.build(&mut batch);
         for p in &self.portions {
-            let at = Transform::from_xyz(p.center_m.x, self.tray.deck_m, p.center_m.y)
-                .with_rotation(Quat::from_rotation_y(p.yaw_rad));
-            p.build(&mut batch, self.recipe, at);
+            p.place(&mut batch, self.recipe, self.tray.deck_m);
         }
         append_at(
             a,

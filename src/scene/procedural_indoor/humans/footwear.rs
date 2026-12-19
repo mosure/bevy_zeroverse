@@ -1,5 +1,5 @@
 //! Dimensioned shoe lasts and separate soles. Built once in Anny's rest frame,
-//! then attached rigidly to each foot; toe bones cannot stretch the shoe upper.
+//! then attached to each foot. Only a soft ankle cuff follows the shin.
 use super::{HumanAssembly, HumanSurface};
 use crate::scene::procedural_indoor::{geometry::Geometry, layout::stream};
 use bevy::prelude::*;
@@ -8,9 +8,12 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_2, TAU};
 mod construction;
 mod flex;
+mod knit;
 use construction::Last;
 pub use construction::ShoeConstruction;
+pub(super) use knit::Cuffs;
 
+pub(super) const MAT_KNITS_VERSION: u32 = 515;
 pub(super) const SOLE_CLEARANCE_VERSION: u32 = 235;
 
 /// The anatomical toe joint stops before the toe box. Reserve the full sole
@@ -81,8 +84,23 @@ impl Default for FootwearProgram {
 }
 impl FootwearProgram {
     pub fn validate(&self) -> Result<(), String> {
+        if self.is_grip_sock()
+            && (self.construction.is_none() || self.laces != 0 || self.leather != 0.)
+        {
+            return Err(
+                "a flexible knit sole requires a textile upper, shaped last and no laces".into(),
+            );
+        }
         for (value, lo, hi) in [
-            (self.sole_height, 0.008, 0.04),
+            (
+                self.sole_height,
+                if self.is_grip_sock() {
+                    knit::MIN_SOLE
+                } else {
+                    0.008
+                },
+                0.04,
+            ),
             (self.toe_room, 0.001, 0.025),
             (self.toe_roundness, 2., 5.),
             (self.collar_raise, 0., 0.08),
@@ -205,6 +223,23 @@ impl Section {
     }
 }
 
+/// Ankle and toe landmarks describe the pitch of an anatomical foot.
+/// The undeformed last has a horizontal sole. Level its bearing surface
+/// about the ankle so it can carry weight on a narrow rail under the arch.
+/// Basing the contact on the lowest toe alone leaves the heel in the air.
+pub(super) fn level_sole(transform: Mat4, ankle: Vec3) -> Mat4 {
+    let normal = transform
+        .z_axis
+        .truncate()
+        .cross(transform.x_axis.truncate())
+        .normalize_or(Vec3::Y);
+    let level = Quat::from_rotation_arc(normal, Vec3::Y);
+    let mut aligned = Mat4::from_quat(level) * transform;
+    let offset = transform.transform_point3(ankle) - aligned.transform_point3(ankle);
+    aligned.w_axis += offset.extend(0.);
+    aligned
+}
+
 /// The source points are foot/ankle vertices only, in the unscaled Anny frame.
 pub(super) struct FootFrame {
     pub heel_pitch: f32,
@@ -221,6 +256,7 @@ pub(super) fn append(
     points: &[Vec3],
     frame: FootFrame,
     mesh: &mut HumanAssembly,
+    cuffs: Option<&mut Cuffs>,
 ) {
     let FootFrame {
         heel_pitch,
@@ -247,26 +283,100 @@ pub(super) fn append(
     if !lo.is_finite() || !hi.is_finite() {
         return;
     }
-    let width = lo.x.abs().max(hi.x.abs()) + 0.005;
+    let knit = program.is_grip_sock();
+    let width = lo.x.abs().max(hi.x.abs()) + if knit { 0.0015 } else { 0.005 };
     let front = lo.z - program.toe_room;
-    let back = hi.z + 0.006;
+    let back = hi.z + if knit { 0.002 } else { 0.006 };
     let centre = (front + back) * 0.5;
     let radii = Vec2::new(width, (back - front) * 0.5);
     let sole_top = lo.y + program.sole_height;
     let collar_top = (shoe_top - ankle.y + program.collar_raise).max(sole_top + 0.075);
-    let height = collar_top - sole_top;
     let collar = local()
         .filter(|p| p.y > collar_top - 0.025)
         .fold(Vec2::new(width * 0.50, width * 0.55), |radius, p| {
             radius.max(Vec2::new(p.x.abs() + 0.004, p.z.abs() + 0.004))
         });
+    let last = Last {
+        construction: program.construction.as_ref(),
+        medial: if ankle.x * right.x >= 0. { -1. } else { 1. },
+        width,
+        back,
+        length: back - front,
+    };
+    let base = Section {
+        y: sole_top,
+        centre,
+        radii,
+        heel: program.heel_width,
+    };
+    let mut join = cuffs.and_then(|c| c.at(ankle));
+    let (mut sole, mut upper, mut laces) = if knit {
+        knit::build(
+            program,
+            &last,
+            base,
+            lo.y,
+            collar_top,
+            collar,
+            join.as_deref_mut(),
+        )
+    } else {
+        shoe(program, &last, base, lo.y, collar_top, collar)
+    };
+    let mut transform = posed_from_rest * basis;
+    // Ground the measured outsole. A raised heel at a chair rolls through
+    // the forefoot. A lifted foot in a moving gait retains its posed gap.
+    let y = transform.row(1);
+    let bottom = sole
+        .positions
+        .iter()
+        .map(|p| y.dot(Vec3::from_array(*p).extend(1.)))
+        .fold(f32::INFINITY, f32::min);
+    let bottom = if heel_pitch > 0. {
+        flex::Forefoot::fit(&last, heel_pitch, transform, sole_top, collar_top)
+            .map_or(bottom, |flex| {
+                flex.support(&mut sole, &mut upper, &mut laces, transform, bottom)
+            })
+    } else {
+        bottom
+    };
+    transform.w_axis.y += contact_height - bottom;
+    let normal = Mat3::from_mat4(transform).inverse().transpose();
+    for g in [&mut upper, &mut sole, &mut laces] {
+        for p in &mut g.positions {
+            *p = transform.transform_point3(Vec3::from_array(*p)).to_array();
+        }
+        for n in &mut g.normals {
+            *n = (normal * Vec3::from_array(*n))
+                .normalize_or(Vec3::Y)
+                .to_array();
+        }
+    }
+    mesh.part(HumanSurface::Shoes).append(upper);
+    mesh.part(HumanSurface::Sole).append(sole);
+    mesh.part(HumanSurface::ShoeDetail).append(laces);
+    if let Some(cuff) = join {
+        cuff.connect(mesh, inverse, transform);
+    }
+}
+
+fn shoe(
+    program: &FootwearProgram,
+    last: &Last,
+    base: Section,
+    bottom: f32,
+    collar_top: f32,
+    collar: Vec2,
+) -> (Geometry, Geometry, Geometry) {
+    let Section {
+        y: sole_top,
+        centre,
+        radii,
+        ..
+    } = base;
+    let height = collar_top - sole_top;
     let profiles = [
-        Section {
-            y: sole_top,
-            centre,
-            radii,
-            heel: program.heel_width,
-        },
+        base,
         Section {
             y: sole_top + height * 0.24,
             centre,
@@ -306,13 +416,13 @@ pub(super) fn append(
     ];
     let sole_profile = [
         Section {
-            y: lo.y,
+            y: bottom,
             centre,
             radii: radii * 0.94,
             heel: program.heel_width,
         },
         Section {
-            y: lo.y + 0.0025,
+            y: bottom + 0.0025,
             centre,
             radii: radii * 1.014,
             heel: program.heel_width,
@@ -325,15 +435,8 @@ pub(super) fn append(
         },
         profiles[0],
     ];
-    let last = Last {
-        construction: program.construction.as_ref(),
-        medial: if ankle.x * right.x >= 0. { -1. } else { 1. },
-        width,
-        back,
-        length: back - front,
-    };
     let modern = program.construction.is_some();
-    let mut sole = loft(&sole_profile, program.toe_roundness, 1, &last, false);
+    let mut sole = loft(&sole_profile, program.toe_roundness, 1, last, false);
     for (section, top) in [(sole_profile[0], false), (sole_profile[3], true)] {
         if modern {
             last.cap(&mut sole, section, program.toe_roundness, top);
@@ -341,11 +444,11 @@ pub(super) fn append(
             cap(&mut sole, section, program.toe_roundness, top);
         }
     }
-    let mut upper = loft(
+    let upper = loft(
         &profiles,
         program.toe_roundness,
         if modern { 2 } else { 3 },
-        &last,
+        last,
         true,
     );
     let mut laces = Geometry::default();
@@ -370,38 +473,7 @@ pub(super) fn append(
             laces.tube(&points, 0.0012, 6);
         }
     }
-    let mut transform = posed_from_rest * basis;
-    // Ground the measured outsole. A raised heel at a chair rolls through
-    // the forefoot. A lifted foot in a moving gait retains its posed gap.
-    let y = transform.row(1);
-    let bottom = sole
-        .positions
-        .iter()
-        .map(|p| y.dot(Vec3::from_array(*p).extend(1.)))
-        .fold(f32::INFINITY, f32::min);
-    let bottom = if heel_pitch > 0. {
-        flex::Forefoot::fit(&last, heel_pitch, transform, sole_top, collar_top)
-            .map_or(bottom, |flex| {
-                flex.support(&mut sole, &mut upper, &mut laces, transform, bottom)
-            })
-    } else {
-        bottom
-    };
-    transform.w_axis.y += contact_height - bottom;
-    let normal = Mat3::from_mat4(transform).inverse().transpose();
-    for g in [&mut upper, &mut sole, &mut laces] {
-        for p in &mut g.positions {
-            *p = transform.transform_point3(Vec3::from_array(*p)).to_array();
-        }
-        for n in &mut g.normals {
-            *n = (normal * Vec3::from_array(*n))
-                .normalize_or(Vec3::Y)
-                .to_array();
-        }
-    }
-    mesh.part(HumanSurface::Shoes).append(upper);
-    mesh.part(HumanSurface::Sole).append(sole);
-    mesh.part(HumanSurface::ShoeDetail).append(laces);
+    (sole, upper, laces)
 }
 
 const SIDES: usize = 40;
@@ -431,7 +503,13 @@ fn loft(
         let base = g.positions.len() as u32;
         let first_index = g.indices.len();
         for row in 0..=subdivisions {
-            let section = pair[0].lerp(pair[1], row as f32 / subdivisions as f32);
+            // A single step must copy both rings exactly. a + (b - a)
+            // can round away from b and open the adjoining dye boundary.
+            let section = if subdivisions == 1 && upper {
+                pair[row]
+            } else {
+                pair[0].lerp(pair[1], row as f32 / subdivisions as f32)
+            };
             let mut u = 0.;
             let mut preceding = Vec3::ZERO;
             for side in 0..=SIDES {
@@ -620,6 +698,7 @@ mod tests {
                     shoe_top: 0.105,
                 },
                 &mut mesh,
+                None,
             );
             let sole = &mesh.parts[&HumanSurface::Sole];
             let bottom = sole

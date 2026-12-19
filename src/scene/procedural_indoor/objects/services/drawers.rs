@@ -6,6 +6,11 @@ pub use program::{dimensions, parameters, DrawerBank, DrawerFront, DrawerProgram
 #[cfg(test)]
 mod tests;
 
+/// Full forward travel of the drawer, measured from its closed position.
+pub(crate) fn travel(o: &IndoorObject) -> f32 {
+    o.size.z * 0.60
+}
+
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let p = parameters(o);
     let s = o.size;
@@ -99,7 +104,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
                     Vec3::ZERO,
                     Vec3::Y,
                     0.,
-                    Vec3::Z * s.z * 0.60,
+                    Vec3::Z * travel(o),
                 )
             },
             |a| {

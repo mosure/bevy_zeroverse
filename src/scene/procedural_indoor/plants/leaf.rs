@@ -100,7 +100,7 @@ pub(super) fn blade(
     }
     positions[22] = base + delta - up * half_width * morphology.droop;
     uvs[22] = [0.5, 1.0];
-    append(a, surface, positions, uvs);
+    morphology.veins.blade(a, surface, positions, uvs);
 }
 
 /// Pointed ends and a shared midrib. Each three-vertex section adds four triangles.

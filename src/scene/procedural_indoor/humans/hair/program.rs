@@ -326,6 +326,10 @@ pub struct HairProgram {
     /// Loose groups worn in front of the left and right shoulders, respectively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_sections: Option<[u8; 2]>,
+    /// Support lengths in front of the shoulders on the fitted clothing.
+    /// Older cuts keep their original guide paths and joint weights.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub collar_drape: bool,
     /// Variation in loc section, bend and crown root relief.
     pub loc_relief: f32,
     /// Diameter, worn length and layering of individually rooted locs.
@@ -370,6 +374,7 @@ impl Default for HairProgram {
             layers: 0.35,
             face_frame: [0.; 2],
             front_sections: None,
+            collar_drape: false,
             loc_relief: 0.,
             loc_cut: None,
             fringe_groups: None,
@@ -425,6 +430,7 @@ impl HairProgram {
             drop_m: rng.random_range(0.16..0.56),
             layers: rng.random_range(0.10..0.85),
             front_sections: Some(front_sections),
+            collar_drape: false,
             face_frame: [length - part, length + part].map(|v: f32| v.clamp(0., 0.95)),
             loc_relief: framing.random_range(0.25..1.0),
             loc_cut: None,
@@ -469,6 +475,7 @@ impl HairProgram {
     }
 
     pub(crate) fn fit_style(&mut self, seed: u64, style: HairStyle) {
+        self.collar_drape = style.loose() && self.front_sections.is_some_and(|s| s != [0, 0]);
         self.loc_cut = (style == HairStyle::Locs).then(|| LocCut::sample(seed));
         self.temple_cut = super::TempleCut::sample(seed, style);
         self.tie = HairTie::sample(seed, style);
@@ -615,6 +622,30 @@ pub(crate) fn torso_weight(style: u8, below_head_m: f32, stature: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collar_support_is_recorded_only_for_lengths_worn_forward() {
+        for style in HairStyle::ALL {
+            for sections in [[0, 0], [4, 0], [0, 5], [6, 4]] {
+                let mut cut = HairProgram::sample(97);
+                cut.front_sections = Some(sections);
+                cut.fit_style(97, style);
+                let enabled = style.loose() && sections != [0, 0];
+                assert_eq!(cut.collar_drape, enabled);
+                let mut data = serde_json::to_value(&cut).unwrap();
+                assert_eq!(data.get("collar_drape").is_some(), enabled);
+                assert_eq!(
+                    serde_json::from_value::<HairProgram>(data.clone()).unwrap(),
+                    cut
+                );
+                data.as_object_mut().unwrap().remove("collar_drape");
+                cut.collar_drape = false;
+                let old: HairProgram = serde_json::from_value(data).unwrap();
+                assert_eq!(old, cut);
+            }
+        }
+    }
+
     #[test]
     fn cuts_are_seeded_continuous_and_legacy_ids_stay_stable() {
         let mut lengths = std::collections::HashSet::new();

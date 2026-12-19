@@ -88,7 +88,9 @@ fn label_edges_are_welded_to_the_body_and_one_revolution_spans_one_print() {
             } else {
                 !can::parameters(&o).bare
             };
-            let wrap = a.parts.iter().find(|((_, l), _)| l.ends_with("#uv_local"));
+            let wrap = a.parts.iter().find(|((s, l), _)| {
+                l.ends_with("#uv_local") && (*s == Surface::Plastic || kind == ObjectKind::SodaCan)
+            });
             assert_eq!(wrap.is_some(), expected);
             let Some(((surface, label), g)) = wrap else {
                 continue;
@@ -103,7 +105,7 @@ fn label_edges_are_welded_to_the_body_and_one_revolution_spans_one_print() {
                 .iter()
                 .find(|((s, label), _)| {
                     if i == 0 {
-                        *s == Surface::ContainerGlass
+                        *s == Surface::ContainerGlass && label != crate::scene::procedural_indoor::materials::glass::tableware::IMMERSED
                     } else {
                         label == crate::scene::procedural_indoor::materials::package_print::ALUMINUM
                     }
@@ -176,7 +178,9 @@ fn bottle_cap_and_fill_fit_the_sampled_profile_including_ribs_and_shoulders() {
             .filter(|v| (v.y - level).abs() < 1e-6)
             .map(|v| v.xz().length())
             .fold(0., f32::max);
-        let glass = &a.parts[&(Surface::ContainerGlass, o.kind.class_name().into())];
+        let wall_part =
+            crate::scene::procedural_indoor::materials::flask::Stock::sample(&o, &p).finish();
+        let glass = &a.parts[&(wall_part.0, wall_part.1.into())];
         // Intersect the +X meridian of the actual inner wall at the measured fill line.
         let wall = super::test_geometry::triangles(glass)
             .flat_map(|tri| [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])])
@@ -190,7 +194,7 @@ fn bottle_cap_and_fill_fit_the_sampled_profile_including_ribs_and_shoulders() {
             .map(|(u, v)| u.lerp(v, (level - u.y) / (v.y - u.y)).x)
             .fold(f32::INFINITY, f32::min);
         assert!(
-            (0.00001..0.00032).contains(&(wall - wet)),
+            (wall - wet).abs() < 1e-7,
             "seed {seed}: wall {wall}, water {wet}"
         );
         submerged_shoulders += usize::from(p.fill_fraction > p.shoulder_fraction);

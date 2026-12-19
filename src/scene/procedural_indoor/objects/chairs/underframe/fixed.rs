@@ -119,6 +119,24 @@ impl Trestle {
 }
 
 impl Support {
+    /// Lateral station, forward reach and stock envelope at the front glides.
+    pub(in super::super) fn front_foot(self, p: &ChairProgram, pan: Vec2) -> Option<(Vec2, f32)> {
+        let (x, z, clearance) = match self {
+            Self::Splayed { glide, legs } => (
+                0.43 * (1. + p.leg_splay),
+                legs.front,
+                glide.radius_m.max(legs.shoulder_m * 1.42),
+            ),
+            Self::Trestle { glide, frame } => (
+                frame.mount_x,
+                frame.front,
+                glide.radius_m.max(frame.rail_radius_m * 1.42),
+            ),
+            _ => return None,
+        };
+        Some((pan * Vec2::new(x, z), clearance))
+    }
+
     pub(super) fn fit_carriers(&mut self) {
         match self {
             Self::Splayed { legs, .. } => legs.mount_x = formed::SIDE_STATION,

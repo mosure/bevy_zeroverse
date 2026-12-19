@@ -249,6 +249,18 @@ pub(in crate::scene::procedural_indoor) fn labeled_depth_errors(
     triangles: &[[Vec3; 3]],
     label: [f32; 4],
 ) -> Vec<f32> {
+    visible_labeled_depth_errors(view, triangles, label, &[], 5)
+}
+
+/// A visible semantic label can contain several different materials.
+/// Test visibility against their triangles before consulting captured depth.
+pub(in crate::scene::procedural_indoor) fn visible_labeled_depth_errors(
+    view: &crate::sample::View,
+    triangles: &[[Vec3; 3]],
+    label: [f32; 4],
+    occluders: &[[Vec3; 3]],
+    stride: usize,
+) -> Vec<f32> {
     use super::super::envelope::ray_triangle;
     let k = view.calibration.as_ref().unwrap();
     let [w, h] = k.image_size.map(|n| n as usize);
@@ -257,8 +269,9 @@ pub(in crate::scene::procedural_indoor) fn labeled_depth_errors(
     let sem = bytemuck::cast_slice::<u8, [f32; 4]>(&view.semantic);
     let rgb = bytemuck::cast_slice::<u8, [f32; 4]>(&view.color);
     let mut errors = Vec::new();
-    for y in (2..h - 2).step_by(5) {
-        for x in (2..w - 2).step_by(5) {
+    let eye = world.w_axis.truncate();
+    for y in (2..h - 2).step_by(stride) {
+        for x in (2..w - 2).step_by(stride) {
             let i = y * w + x;
             if [i, i - 1, i + 1, i - w, i + w]
                 .iter()
@@ -272,9 +285,15 @@ pub(in crate::scene::procedural_indoor) fn labeled_depth_errors(
                 .normalize();
             if let Some(dist) = triangles
                 .iter()
-                .filter_map(|&t| ray_triangle(world.w_axis.truncate(), dir, t))
+                .filter_map(|&t| ray_triangle(eye, dir, t))
                 .min_by(f32::total_cmp)
             {
+                if occluders
+                    .iter()
+                    .any(|&t| ray_triangle(eye, dir, t).is_some_and(|d| d < dist))
+                {
+                    continue;
+                }
                 assert!(dep[i][0] > 0. && rgb[i].iter().all(|v| v.is_finite()));
                 let read = Vec3::from_array(k.unproject(pixel, dep[i][0]).unwrap()).length();
                 errors.push((read - dist).abs());

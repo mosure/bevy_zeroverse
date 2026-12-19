@@ -42,6 +42,10 @@ fn punched_and_formed_stock_have_open_throats_and_folded_returns() {
         families.insert((v.upper, v.lower, v.hooded));
         let centers: Vec<_> = v.centers(size.y, rows).collect();
         assert!(centers.windows(2).all(|p| p[1] - p[0] > v.slot_height_m));
+        let n = centers.len();
+        let reveals = n * if v.hooded { 12 } else { 8 };
+        assert_eq!(g.positions.len(), 64 + 32 * n + 4 * reveals);
+        assert_eq!(g.indices.len(), 108 + 108 * n + 6 * reveals);
         for y in centers {
             let x = size.x * 0.043;
             assert!(front_depth(&g, x, y - 0.44 * v.slot_height_m).is_none());
@@ -95,7 +99,15 @@ fn installed_banks_fit_the_admitted_volume_and_glazed_latches_land_on_stiles() {
                 let mut closed = p.clone();
                 closed.bays[i].angles[row] = 0.;
                 let mut leaf = Assembly::default();
-                fit.door(&mut leaf, &o, &closed, [i, row], (lo, hi), "locker", false);
+                fit.door(
+                    &mut leaf,
+                    &o,
+                    &closed,
+                    [i, row],
+                    "locker",
+                    false,
+                    &mut fronts::DoorStock::default(),
+                );
                 let w = b.width - 0.006;
                 let stile = fit.stile_width_m.min(w * 0.17);
                 let center = b.left + b.width * 0.5;
@@ -166,6 +178,54 @@ fn bound_volumes_and_stacks_stay_inside_their_own_shelf() {
 }
 
 #[test]
+fn free_locker_decks_never_displace_bound_volumes() {
+    let mut mixed = 0;
+    let mut multiple_prints = 0;
+    for seed in 0..64 {
+        let mut o = audit::fixture(ObjectKind::Locker, seed);
+        o.variant = WALL_BANK;
+        o.size = super::super::dimensions(ObjectKind::Locker, seed);
+        let p = parameters(&o);
+        let empty: Vec<_> = p.free_decks(&o).map(|d| (d.bay, d.tier)).collect();
+        let mut books = 0;
+        for (bay, b) in p.bays.iter().enumerate() {
+            for (row, &open) in b.open.iter().enumerate() {
+                let mut mesh = Assembly::default();
+                contents::build(
+                    &mut mesh,
+                    &o,
+                    &p,
+                    bay,
+                    row,
+                    b.opening(row, p.panel_m),
+                    changing::STORAGE_VERSION,
+                );
+                if !mesh.parts.is_empty() {
+                    assert!(!empty.contains(&(bay, row)));
+                    books += 1;
+                    let mut titles = 0;
+                    for ((surface, _), g) in &mesh.parts {
+                        if *surface == Surface::PrintedPaper {
+                            // Each jacket starts a new UV chart. Repeating a
+                            // title would put two starts in this print slot.
+                            assert_eq!(g.uvs.iter().filter(|&&p| p == [0., 1.]).count(), 1);
+                            titles += 1;
+                        }
+                    }
+                    multiple_prints += usize::from(titles >= 2);
+                }
+                if !open && p.front == 1 {
+                    assert!(!empty.contains(&(bay, row)));
+                }
+            }
+        }
+        mixed += usize::from(books > 0 && !empty.is_empty());
+    }
+    assert!(multiple_prints > 8);
+    assert!(mixed > 10);
+}
+
+#[test]
 fn changing_locker_fittings_stay_inside_their_own_compartment_and_keep_its_label() {
     let mut furnished = 0;
     let mut empty = 0;
@@ -176,10 +236,10 @@ fn changing_locker_fittings_stay_inside_their_own_compartment_and_keep_its_label
         let p = parameters(&o);
         audit::check(&o, &build_object(&o)).unwrap();
         for (bay, b) in p.bays.iter().enumerate() {
-            for (row, edges) in b.levels.windows(2).enumerate() {
-                let bounds = (edges[0] + p.panel_m * 0.5, edges[1] - p.panel_m * 0.5);
+            for row in 0..b.open.len() {
+                let bounds = b.opening(row, p.panel_m);
                 let mut a = Assembly::default();
-                changing::fittings(&mut a, &o, &p, bay, row, bounds, "locker");
+                changing::fittings(&mut a, &o, &p, bay, row, "locker");
                 if a.parts.is_empty() {
                     empty += 1;
                     continue;

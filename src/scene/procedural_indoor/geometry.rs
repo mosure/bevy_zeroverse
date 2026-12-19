@@ -42,7 +42,11 @@ pub(crate) struct ChairBackGrid {
 impl ChairBackGrid {
     pub(crate) fn point(self, mesh: &Geometry, row: usize, col: usize, depth: f32) -> Vec3 {
         debug_assert!(row <= 8 && col <= 12);
-        let i = 13 * row + col;
+        // The established fitting coordinates are in eighths of the
+        // blank. Narrow horizontal bars only require centre and edge rows.
+        let bands = (self.rear - self.front) / 13 - 1;
+        debug_assert_eq!(bands * row % 8, 0);
+        let i = 13 * (row * bands / 8) + col;
         let front = Vec3::from_array(mesh.positions[self.front + i]);
         let rear = Vec3::from_array(mesh.positions[self.rear + i]);
         front.lerp(rear, depth)
@@ -512,26 +516,46 @@ impl Geometry {
         tf: Transform,
     ) -> ChairBackGrid {
         let [curvature, taper, rake, thickness, lumbar, flare] = profile;
-        let offset = self.positions.len() as u32;
-        for row in 0..=8 {
-            let y = height * row as f32 / 8.0;
-            for col in 0..=12 {
+        self.pressed_back(8, thickness, tf, |row| {
+            let y = height * row as f32 / 8.;
+            let v = y / height;
+            let wave = (std::f32::consts::PI * v).sin();
+            let slope = std::f32::consts::PI * (std::f32::consts::PI * v).cos();
+            let factor = (1.0 - taper * v) * (1.0 + flare * wave);
+            let derivative = -taper * (1.0 + flare * wave) + (1.0 - taper * v) * flare * slope;
+            move |col| {
                 let t = col as f32 / 12.0 * 2.0 - 1.0;
-                let v = y / height;
-                let wave = (std::f32::consts::PI * v).sin();
-                let slope = std::f32::consts::PI * (std::f32::consts::PI * v).cos();
-                let factor = (1.0 - taper * v) * (1.0 + flare * wave);
-                let derivative = -taper * (1.0 + flare * wave) + (1.0 - taper * v) * flare * slope;
                 let x = width * 0.5 * t * factor;
                 let z = curvature * (1.0 - t * t) + y * rake - lumbar * wave;
                 let dx = -4.0 * curvature * t / (width * factor);
                 let dy = rake + 2.0 * curvature * t * t * derivative / (height * factor)
                     - lumbar * slope / height;
                 let n = Vec3::new(dx, dy, -1.0).normalize();
-                self.vertex(Vec3::new(x, y, z), n, Vec2::new(x + width * 0.5, y), &tf);
+                (Vec3::new(x, y, z), n, Vec2::new(x + width * 0.5, y))
+            }
+        })
+    }
+
+    /// Register, close and edge a ruled chair blank, with the same
+    /// winding and attachment coordinates for full panels and short bars.
+    pub(crate) fn pressed_back<C: Fn(u32) -> (Vec3, Vec3, Vec2)>(
+        &mut self,
+        bands: u32,
+        thickness: f32,
+        tf: Transform,
+        section: impl Fn(u32) -> C,
+    ) -> ChairBackGrid {
+        debug_assert!(matches!(bands, 4 | 6 | 8));
+        let offset = self.positions.len() as u32;
+        let draw = tf.rotation * Vec3::Z * (thickness * tf.scale.z);
+        for row in 0..=bands {
+            let sample = section(row);
+            for col in 0..=12 {
+                let (p, n, uv) = sample(col);
+                self.vertex(p, n, uv, &tf);
             }
         }
-        for row in 0..8 {
+        for row in 0..bands {
             for col in 0..12 {
                 let i = offset + row * 13 + col;
                 self.indices.extend([i, i + 14, i + 1, i, i + 13, i + 14]);
@@ -542,9 +566,9 @@ impl Geometry {
         // a smaller radius than the pad depth. The front is a single-valued
         // depth field over (x, y), so the translated skin stays disjoint and
         // keeps the same tangents, even for thick or strongly curved pads.
-        let count = 9 * 13;
+        let count = (bands + 1) * 13;
         let inner = self.positions.len() as u32;
-        let draw = tf.rotation * Vec3::Z * (thickness * tf.scale.z);
+
         let rim_depth = draw.length();
         for i in offset..offset + count {
             let p = Vec3::from_array(self.positions[i as usize]);
@@ -553,19 +577,18 @@ impl Geometry {
             self.normals.push((-n).to_array());
             self.uvs.push(self.uvs[i as usize]);
         }
-        for row in 0..8 {
+        for row in 0..bands {
             for col in 0..12 {
                 let i = inner + row * 13 + col;
                 self.indices.extend([i, i + 1, i + 14, i, i + 14, i + 13]);
             }
         }
-        let mut rim: Vec<u32> = (0..13).collect();
-        rim.extend((1..9).map(|r| r * 13 + 12));
-        rim.extend((0..12).rev().map(|c| 8 * 13 + c));
-        rim.extend((1..8).rev().map(|r| r * 13));
-        for k in 0..rim.len() {
-            let i = rim[k];
-            let j = rim[(k + 1) % rim.len()];
+        let rim = (0..13)
+            .chain((1..=bands).map(|r| r * 13 + 12))
+            .chain((0..12).rev().map(|c| bands * 13 + c))
+            .chain((1..bands).rev().map(|r| r * 13))
+            .chain([0]);
+        for (i, j) in rim.clone().zip(rim.skip(1)) {
             let p = Vec3::from_array(self.positions[(offset + i) as usize]);
             let q = Vec3::from_array(self.positions[(offset + j) as usize]);
             let r = Vec3::from_array(self.positions[(inner + i) as usize]);

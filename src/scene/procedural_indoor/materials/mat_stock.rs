@@ -9,6 +9,7 @@ use crate::scene::procedural_indoor::{
 use rand::Rng;
 use std::collections::BTreeMap;
 mod edge;
+pub(crate) mod ink;
 pub(crate) use edge::CHART_TURNS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -77,7 +78,7 @@ impl Stock {
 }
 
 pub(super) fn supports(s: Surface, slot: usize) -> bool {
-    s == Surface::Rubber && (1002..=1007).contains(&slot)
+    (s == Surface::Rubber && (1002..=1007).contains(&slot)) || ink::parent(s, slot).is_some()
 }
 
 fn pigment(r: &mut impl Rng) -> Vec3 {

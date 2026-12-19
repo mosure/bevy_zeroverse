@@ -51,8 +51,8 @@ pub(crate) fn installed_weave(o: &IndoorObject, version: u32) -> Option<LinenWea
     }
 }
 
-/// Set the finished roll dimensions before the normal bench support and collision checks.
-pub(crate) fn dress_changing_bench(o: &mut IndoorObject) {
+/// Set the finished roll dimensions before bench or compartment support and collision checks.
+pub(crate) fn dress_changing_towel(o: &mut IndoorObject) {
     let mut r = stream(o.seed, u64::from_le_bytes(*b"BenchRol"));
     if !r.random_bool(0.41) {
         return;

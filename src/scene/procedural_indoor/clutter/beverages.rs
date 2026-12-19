@@ -34,9 +34,13 @@ pub struct BeverageProgram {
     pub rib_depth: f32,
 }
 pub fn parameters(o: &IndoorObject) -> BeverageProgram {
+    parameters_at(o, bevy_zeroverse_capture::GENERATOR_VERSION)
+}
+
+pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> BeverageProgram {
     let mut rng = stream(o.seed, 831);
     let mut profile = stream(o.seed, 7455);
-    BeverageProgram {
+    let mut p = BeverageProgram {
         belly_height: profile.random_range(0.30..0.68),
         belly_fraction: profile.random_range(0.76..1.20),
         handle_bottom: profile.random_range(0.12..0.30),
@@ -65,14 +69,18 @@ pub fn parameters(o: &IndoorObject) -> BeverageProgram {
         fill_fraction: rng.random_range(0.32..0.85),
         wall_m: rng.random_range(0.0014..0.0034),
         lid: rng.random_bool(0.72),
+    };
+    if o.kind == ObjectKind::Mug && version >= cups::CERAMIC_FIT {
+        cups::ceramic_profile(o, &mut p, &mut profile);
     }
+    p
 }
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if o.kind == ObjectKind::SodaCan {
         can::build(a, o);
         return;
     }
-    let p = parameters(o);
+    let p = parameters_at(o, version);
     match o.kind {
         ObjectKind::Mug | ObjectKind::CoffeeCup => cups::build(a, o, &p, version),
         ObjectKind::WaterBottle => bottle::build(a, o, &p, version),

@@ -21,6 +21,8 @@ pub(super) fn construct(a: &mut Assembly, o: &IndoorObject, version: u32) {
         }
         LaundryCart if o.support.is_none() => MotionKind::Cart,
         MobileCart if o.support.is_none() || version < ROTOR_CARGO_VERSION => MotionKind::Cart,
+        // A loaded holder is furniture, not a loose reading copy.
+        Books if objects::storage::bookcase::shelf_set::installed(o, version) => return,
         // Fixed/mounted versions are excluded by requiring a surface relationship.
         Laptop | Monitor | Phone | Keyboard | Mouse | Notebook | Notepad | Pencil | Books
         | DrinkingGlass | WaterBottle | Mug | CoffeeCup | SodaCan | PenHolder | Microphone
@@ -33,6 +35,8 @@ pub(super) fn construct(a: &mut Assembly, o: &IndoorObject, version: u32) {
         {
             MotionKind::Prop
         }
+        // A bag on a seat only moves as part of the upper chair assembly.
+        Bag if objects::bags::on_seat(o) => return,
         Bag | StorageBox | TrashCan => MotionKind::Prop,
         _ => return,
     };
@@ -129,52 +133,66 @@ fn sample_pickup(o: &IndoorObject, p: &IndoorMotionConfig) -> Option<(f32, [f32;
     Some((height, [start, start + duration]))
 }
 
-pub(super) struct CartLoads {
+pub(super) struct CarrierLoads {
     pub children: Vec<Vec<usize>>,
-    pub cart_for: Vec<Option<usize>>,
+    pub carrier_for: Vec<Option<usize>>,
 }
 
-/// Resolve each supported item's relationship to the moving floor carts.
-pub(super) fn cargo(scene: &IndoorManifest, g: &mut SceneGeometry) -> CartLoads {
-    let mut loads = CartLoads {
+/// Carts carry their entire support tree. A seated bag follows only its
+/// immediate support, including the swivel of a rolling chair.
+pub(super) fn cargo(scene: &IndoorManifest, g: &mut SceneGeometry) -> CarrierLoads {
+    let mut loads = CarrierLoads {
         children: vec![vec![]; scene.objects.len()],
-        cart_for: vec![None; scene.objects.len()],
+        carrier_for: vec![None; scene.objects.len()],
     };
-    let carts: std::collections::HashSet<_> = g
-        .objects
-        .iter()
-        .enumerate()
-        .filter(|(id, a)| {
-            scene.objects[*id].kind == ObjectKind::MobileCart
-                && a.joints.iter().any(|j| j.kind == MotionKind::Cart)
-        })
-        .map(|(id, _)| id)
-        .collect();
-    if !carts.is_empty() {
-        for o in &scene.objects {
-            let mut parent = o.support;
-            for _ in 0..scene.objects.len() {
-                let Some(p) = parent else { break };
-                if carts.contains(&p) {
-                    loads.children[p].push(o.id);
-                    loads.cart_for[o.id] = Some(p);
-                    if scene.generator_version >= ROTOR_CARGO_VERSION {
-                        // Re-admission after a changed obstacle must recover an
-                        // item's original proposal, even if it was previously
-                        // retagged to ride the cart. First preparation has none
-                        // of these inherited joints and never rebuilds cargo.
-                        if g.objects[o.id]
-                            .joints
-                            .iter()
-                            .any(|j| j.kind == MotionKind::Cart)
-                        {
-                            g.objects[o.id] = objects::build_manifest_object(scene, o);
-                        }
-                        break;
-                    }
-                }
-                parent = scene.objects.get(p).and_then(|o| o.support);
+    for o in &scene.objects {
+        let Some(mut p) = o.support else { continue };
+        if objects::bags::on_seat(o) {
+            // A second admission may park a previously moving chair.
+            if !g.objects[o.id].joints.is_empty() {
+                rest(&mut g.objects[o.id]);
             }
+            if scene
+                .objects
+                .get(p)
+                .is_some_and(|chair| chair.kind == ObjectKind::Chair)
+                && g.objects[p]
+                    .joints
+                    .first()
+                    .is_some_and(|j| j.kind == MotionKind::Chair)
+            {
+                loads.children[p].push(o.id);
+                loads.carrier_for[o.id] = Some(p);
+            }
+            continue;
+        }
+        for _ in 0..scene.objects.len() {
+            let Some(parent) = scene.objects.get(p) else {
+                break;
+            };
+            if parent.kind == ObjectKind::MobileCart
+                && g.objects[p]
+                    .joints
+                    .iter()
+                    .any(|j| j.kind == MotionKind::Cart)
+            {
+                loads.children[p].push(o.id);
+                loads.carrier_for[o.id] = Some(p);
+                if scene.generator_version >= ROTOR_CARGO_VERSION {
+                    // A stationary cart still allows loose items to slide.
+                    // Restore an inherited joint's original motion proposal.
+                    if g.objects[o.id]
+                        .joints
+                        .iter()
+                        .any(|j| j.kind == MotionKind::Cart)
+                    {
+                        g.objects[o.id] = objects::build_manifest_object(scene, o);
+                    }
+                    break;
+                }
+            }
+            let Some(next) = parent.support else { break };
+            p = next;
         }
     }
     loads
@@ -213,8 +231,8 @@ pub(super) fn carry(scene: &IndoorManifest, g: &mut SceneGeometry, cargo: &[Vec<
             let tf = scene.objects[child].transform();
             let inverse = tf.compute_affine().inverse();
             let mut joint = construction::rigid(
-                MotionKind::Cart,
-                scene.objects[id].seed,
+                parent.kind,
+                parent.program_seed,
                 inverse.transform_point3(parent_tf.transform_point(parent.pivot)),
                 tf.rotation.inverse() * parent_tf.rotation * parent.axis,
                 parent.effective_angle(),

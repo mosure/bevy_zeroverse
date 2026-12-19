@@ -534,6 +534,7 @@ impl Coverage {
                 let inverse = tf.rotation.inverse();
                 super::super::objects::chairs::stool::parameters(o).view_boxes(
                     o,
+                    scene.generator_version,
                     |center, half| {
                         colliders.push(Collider {
                             shape: ColliderShape::Box,
@@ -550,7 +551,8 @@ impl Coverage {
                 // A tall chair's full bounding box hides the seated person's
                 // face even when the front of the real chair is completely open.
                 // Use its seat/back/headrest structure for view proposals.
-                let (headrest, arm_height) = super::super::objects::chairs::view_supports(o);
+                let (headrest, arm_height) =
+                    super::super::objects::chairs::view_supports(o, scene.generator_version);
                 let lift = super::super::objects::chairs::installed_seat_height(
                     o,
                     scene.generator_version,

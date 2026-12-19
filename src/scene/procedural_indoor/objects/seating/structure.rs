@@ -36,6 +36,35 @@ pub(super) fn u_support(
     g.tube(&path, radius, 8);
 }
 
+impl SofaProgram {
+    fn arm_stock(&self, o: &IndoorObject) -> (f32, f32) {
+        let top =
+            (self.seat_height + self.arm_rise_m + if self.arm_style == 4 { 0.12 } else { 0. })
+                .min(o.size.y - 0.08);
+        (top, (self.cushion * 0.90).clamp(0.075, 0.13))
+    }
+
+    /// Occupied width, from the side of the seat to the crown of a
+    /// lounge arm. A swept arm lowers the front within these bounds.
+    pub(crate) fn armchair_pad(&self, o: &IndoorObject) -> Option<(Vec3, Vec3)> {
+        if self.arm_style == 5 || self.recliner || o.kind != ObjectKind::Chair {
+            return None;
+        }
+        let (height, pad) = self.arm_stock(o);
+        let top = if self.arm_style == 1 {
+            height
+        } else {
+            height - pad * 0.175
+        };
+        let x = o.size.x * 0.5;
+        let z = (o.size.z - 0.008) * 0.5;
+        Some((
+            Vec3::new(x - self.arm_width, self.seat_height, -z),
+            Vec3::new(x, top, z),
+        ))
+    }
+}
+
 pub(super) fn arms(a: &mut Assembly, o: &IndoorObject, p: &SofaProgram, base_depth: f32) {
     let s = o.size;
     let label = o.kind.class_name();
@@ -63,11 +92,9 @@ pub(super) fn arms(a: &mut Assembly, o: &IndoorObject, p: &SofaProgram, base_dep
         }
         let mut arm = Assembly::default();
         let target = &mut arm;
-        let height = (p.seat_height + p.arm_rise_m + if p.arm_style == 4 { 0.12 } else { 0. })
-            .min(s.y - 0.08);
+        let (height, pad) = p.arm_stock(o);
         let x = side * (s.x - p.arm_width) * 0.5;
         let z = (s.z - depth) * 0.5;
-        let pad = (p.cushion * 0.90).clamp(0.075, 0.13);
         let stem_top = height - pad * 0.60;
         // Connect the arms to the under-seat chassis, including open frames.
         for end in [-1., 1.] {

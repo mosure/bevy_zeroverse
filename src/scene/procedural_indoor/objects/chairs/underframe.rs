@@ -185,14 +185,13 @@ impl Glide {
 
 /// Reuse one rubber sole and one stem across the entire star.
 pub(super) struct Levelers {
-    pub reach: f32,
     pub mount: f32,
     stem: Geometry,
     sole: Geometry,
 }
 
 impl Levelers {
-    pub(super) fn fit(support: Support, radius: f32, span: f32) -> Option<Self> {
+    pub(super) fn fit(support: Support) -> Option<Self> {
         let Support::Leveler {
             glide,
             stem_radius_m: r,
@@ -209,7 +208,6 @@ impl Levelers {
             Transform::IDENTITY,
         );
         Some(Self {
-            reach: radius.min(span * 0.5 - glide.radius_m - 0.001),
             mount: mount_m,
             stem,
             sole: glide.mesh(),

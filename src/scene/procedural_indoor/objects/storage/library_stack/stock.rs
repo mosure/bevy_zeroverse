@@ -1,7 +1,7 @@
 //! Closed book shells share the room's wraparound jacket atlas. Each exterior
 //! face is emitted only once, including the visible page edges of leaning books.
 use super::*;
-use crate::scene::procedural_indoor::materials::{paper::jacket, variants};
+use crate::scene::procedural_indoor::materials::variants;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Cell {
@@ -42,7 +42,8 @@ impl Cell {
         let mut height = r.random_range(0.18..0.31);
         let mut depth = r.random_range(0.15..0.24);
         let mut upright_stop: Option<(f32, f32)> = None;
-        // Related volumes share print and trim dimensions, interrupted by
+        let mut covers = covers::Row::new(seed, index);
+        // Related volumes share tooling and trim dimensions, interrupted by
         // independent titles and genuine open spaces on each face and tier.
         for i in 0..18 {
             if r.random_bool(self.next_edition_probability) {
@@ -85,6 +86,7 @@ impl Cell {
                 * Quat::from_rotation_z(if reverse { -tilt * side } else { tilt * side });
             emit(Book {
                 edition,
+                jacket_slot: covers.for_spine(edition, version),
                 size: Vec3::new(w, h, d),
                 tf: Transform::from_translation(position).with_rotation(rotation),
             });
@@ -101,6 +103,7 @@ impl Cell {
 
 pub(crate) struct Book {
     pub(super) edition: u64,
+    pub(super) jacket_slot: Option<usize>,
     pub size: Vec3,
     pub tf: Transform,
 }
@@ -139,7 +142,7 @@ impl Book {
         let ring = |y| track.map(|(x, z)| self.tf.transform_point(Vec3::new(x, y, z)));
         let bottom = ring(-half.y);
         let top = ring(half.y);
-        let print = jacket::slot(version, self.edition, false);
+        let print = self.jacket_slot;
         let (substrate, label) = if let Some(slot) = print {
             (
                 Surface::PrintedPaper,

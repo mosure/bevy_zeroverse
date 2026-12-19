@@ -10,34 +10,38 @@ fn policy() -> HumanMotionConfig {
 
 #[test]
 fn only_admitted_interlocutors_share_timing_and_camera_count_never_selects_the_pair() {
-    let mut scene =
-        IndoorManifest::generate_with_humans(93001, IndoorLayout::Conference, 0.65, 0, 0.9)
-            .unwrap();
     let cfg = policy();
-    fast::stage(&mut scene, &cfg);
-    fast::select(&mut scene, &cfg);
-    let original = pairs(&scene);
-    let pair = original
-        .iter()
-        .find(|p| p.dialogue)
-        .expect("a conversation");
-    scene.sample_cameras(2).unwrap();
-    assert_eq!(original, pairs(&scene));
-    scene.humans.reverse();
-    scene.supported_activities.reverse();
-    assert_eq!(original, pairs(&scene));
-    let mut old = scene.clone();
-    old.generator_version = PHRASE_VERSION - 1;
-    assert!(pairs(&old).is_empty());
-    let mut quiet = scene.clone();
-    quiet.fast_human_motion = None;
-    assert!(pairs(&quiet).is_empty());
-    scene
-        .supported_activities
-        .retain(|a| a.actor_id != pair.reply);
-    assert!(!pairs(&scene)
-        .iter()
-        .any(|p| p.lead == pair.reply || p.reply == pair.reply));
+    let mut conversations = 0;
+    for seed in 93001..93017 {
+        let mut scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Conference, 0.65, 0, 0.9)
+                .unwrap();
+        fast::stage(&mut scene, &cfg);
+        fast::select(&mut scene, &cfg);
+        let original = pairs(&scene);
+        scene.sample_cameras(2).unwrap();
+        assert_eq!(original, pairs(&scene));
+        scene.humans.reverse();
+        scene.supported_activities.reverse();
+        assert_eq!(original, pairs(&scene));
+        let mut old = scene.clone();
+        old.generator_version = PHRASE_VERSION - 1;
+        assert!(pairs(&old).is_empty());
+        let mut quiet = scene.clone();
+        quiet.fast_human_motion = None;
+        assert!(pairs(&quiet).is_empty());
+        let Some(pair) = original.iter().find(|p| p.dialogue) else {
+            continue;
+        };
+        conversations += 1;
+        scene
+            .supported_activities
+            .retain(|a| a.actor_id != pair.reply);
+        assert!(!pairs(&scene)
+            .iter()
+            .any(|p| p.lead == pair.reply || p.reply == pair.reply));
+    }
+    assert!(conversations > 0);
 }
 
 #[test]

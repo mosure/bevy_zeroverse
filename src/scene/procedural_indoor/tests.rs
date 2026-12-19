@@ -1032,6 +1032,7 @@ fn check_everyday_poses(poses: &[super::humans::HumanPoseKind]) {
 #[test]
 fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
     use super::humans::{build_human, cloth_finish, HumanSurface, HUMAN_BONE_NAMES};
+    use super::objects::bags;
     use std::collections::BTreeSet;
     let mut poses = Vec::new();
     let mut outfits = BTreeSet::new();
@@ -1065,6 +1066,7 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
         let original_stock = shelf_products(&empty);
+        let mut seat_lot = std::collections::BTreeMap::new();
         for (index, density) in [0.0, 0.25, 1.0].into_iter().enumerate() {
             let scene =
                 IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 2, density)
@@ -1074,6 +1076,21 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
             for (key, product) in shelf_products(&scene) {
                 if let Some(original) = original_stock.get(&key) {
                     assert_eq!(&product, original, "seed {seed}, shelf product {key:?}");
+                }
+            }
+            // An occupied seat can move the same bag to the floor or leave
+            // no space for it. Check the product across every admitted pair.
+            // Ordinary floor bags are still part of the fixed comparison.
+            for o in scene.objects.iter().filter(|o| bags::seat_belonging(o)) {
+                assert_eq!(bags::on_seat(o), o.support.is_some());
+                assert_eq!(o.variant & bags::BESIDE_SEAT != 0, o.support.is_none());
+                let product = (
+                    o.size,
+                    o.variant & !(bags::ON_SEAT | bags::BESIDE_SEAT),
+                    o.finish_seed,
+                );
+                if let Some(original) = seat_lot.insert(o.seed, product) {
+                    assert_eq!(product, original, "seed {seed}, bag {}", o.seed);
                 }
             }
             // The fixed furnishing stream precedes occupancy. Routes, loose
@@ -1089,7 +1106,9 @@ fn people_are_deterministic_diverse_supported_and_inside_collision_envelopes() {
                 s.objects
                     .iter()
                     .filter(|o| {
-                        if s.support_plane(o) == Some(SupportPlane::LowerShelf) {
+                        if bags::seat_belonging(o)
+                            || s.support_plane(o) == Some(SupportPlane::LowerShelf)
+                        {
                             return false;
                         }
                         if printer_stand
@@ -1497,7 +1516,8 @@ fn furniture_programs_have_bounded_geometry_and_varied_parameters() {
     assert_eq!(
         chairs,
         (0..super::objects::chairs::FAMILIES)
-            .chain([10, 11]) // Tablet-arm classroom and folding audience seats.
+            // Writing tablet, folding audience and ensemble seats.
+            .chain([10, 11, super::objects::chairs::ENSEMBLE_CHAIR])
             .collect()
     );
     assert_eq!(laptops.len(), 4);

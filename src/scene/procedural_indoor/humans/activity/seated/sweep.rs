@@ -15,20 +15,26 @@ struct Probe {
 /// Measure the fitted sleeve and hand at a few cross sections. Keep the
 /// outermost actual vertices, including their blend weights. An axis-aligned
 /// bounding box around a rolled sleeve is too large in a bent pose.
-fn probes(body: &HumanAssembly, chest: Mat4, ribs: &Ribs) -> [Vec<Probe>; 2] {
-    // Three forearm sections, palm, five fingers. Extreme points on
-    // three axes and four diagonals cover the turns of each section.
-    const SITES: usize = 9;
+fn probes(body: &HumanAssembly, chest: Mat4, ribs: &Ribs, version: u32) -> [Vec<Probe>; 2] {
+    // A palm turned across the body can graze the shirt at the base of
+    // the thumb while both the wrist and fingertips are clear. Keep
+    // cross sections along the fitted hand as well as the sleeve.
+    const FOREARM: usize = 3;
+    const PALM: usize = 2;
+    const DIGITS: usize = FOREARM + PALM;
+    const SITES: usize = DIGITS + digits::HAND_BONES / 2;
     let mut limits = [[[[f32::NEG_INFINITY; 2]; 7]; SITES]; 2];
     let mut rings = [[[[None; 2]; 7]; SITES]; 2];
     let Some(skin) = body.activity_skin.as_ref() else {
         return Default::default();
     };
     let j = &body.local_joints;
-    let axes = [6, 10].map(|k| {
+    let sleeves = [6, 10].map(|k| {
         let d = j[k + 1] - j[k];
-        d * (3. / d.length_squared().max(1e-6))
+        d * (FOREARM as f32 / d.length_squared().max(1e-6))
     });
+    let split = version >= super::super::SEATED_REACH_VERSION;
+    let hands = [7, 11].map(|k| j[k + 1] - j[k]);
     for surface in [HumanSurface::Skin, HumanSurface::Top, HumanSurface::Shirt] {
         let Some(part) = body.parts.get(&surface) else {
             continue;
@@ -43,12 +49,16 @@ fn probes(body: &HumanAssembly, chest: Mat4, ribs: &Ribs) -> [Vec<Probe>; 2] {
             let side = usize::from(key >= 10);
             let p = Vec3::from(p);
             let site = if bone >= digits::BODY_BONES {
-                4 + ((bone - digits::BODY_BONES) % digits::HAND_BONES) / 2
+                DIGITS + ((bone - digits::BODY_BONES) % digits::HAND_BONES) / 2
             } else if key == 6 + 4 * side {
                 let dist = p - j[key];
-                (dist.dot(axes[side]) as usize).min(2)
+                (dist.dot(sleeves[side]) as usize).min(FOREARM - 1)
             } else {
-                3
+                // Split at the fitted palm joint, perpendicular to the
+                // wrist-to-palm axis. A splayed thumb can be the nearest
+                // part of either half, depending on the wrist roll.
+                let offset = p - j[8 + 4 * side];
+                FOREARM + usize::from(split && offset.dot(hands[side]) > 0.)
             };
             let Vec3 { x, y, z } = p;
             for (axis, d) in [x, y, z, x + y + z, x + y - z, x - y + z, x - y - z]
@@ -94,13 +104,13 @@ pub(crate) struct ArmSweep {
 }
 
 impl ArmSweep {
-    pub(crate) fn fit(body: &HumanAssembly) -> Self {
+    pub(crate) fn fit(body: &HumanAssembly, version: u32) -> Self {
         let j = &body.local_joints;
         let rotation = cranial_rotation(j, 0.);
         let ribs = Ribs::fit(body, j, rotation);
         let chest = Mat4::from_rotation_translation(rotation, j[0]).inverse();
         Self {
-            arms: probes(body, chest, &ribs),
+            arms: probes(body, chest, &ribs, version),
             chest,
             ribs,
         }

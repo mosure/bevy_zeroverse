@@ -12,7 +12,7 @@ pub(super) struct Blade {
 }
 
 impl Blade {
-    pub(super) fn write(&self, g: &mut Geometry, kind: Kind) {
+    pub(super) fn write(&self, g: &mut Geometry, kind: Kind, veins: venation::Atlas) {
         // Each row specifies the midrib position and widths towards/away from
         // the frond tip. Fern pinnae have a basal ear on the distal margin.
         const PALM: [[f32; 3]; 4] = [
@@ -30,12 +30,17 @@ impl Blade {
             [0.82, 0.44, 0.40],
         ];
         match kind {
-            Kind::Palm => self.strip::<14, 48>(g, &PALM),
-            Kind::Fern => self.strip::<20, 72>(g, &FERN),
+            Kind::Palm => self.strip::<14, 48>(g, &PALM, veins),
+            Kind::Fern => self.strip::<20, 72>(g, &FERN, veins),
         }
     }
 
-    fn strip<const V: usize, const N: usize>(&self, g: &mut Geometry, rows: &[[f32; 3]]) {
+    fn strip<const V: usize, const N: usize>(
+        &self,
+        g: &mut Geometry,
+        rows: &[[f32; 3]],
+        veins: venation::Atlas,
+    ) {
         let axis = self.delta.normalize();
         let side = axis.cross(self.normal).normalize();
         let up = side.cross(axis);
@@ -60,6 +65,6 @@ impl Blade {
         }
         p[V - 1] = self.root + self.delta;
         uv[V - 1] = [0.5, 1.];
-        leaf::append_strip::<V, N>(g, p, uv);
+        veins.strip::<V, N>(g, p, uv);
     }
 }

@@ -54,7 +54,20 @@ impl TeachingSeat {
     }
 
     // Clearance queries only need the installed dimensions.
-    fn fit(o: &IndoorObject, version: u32) -> Self {
+    /// A rehearsal chair has open sides and no writing arm. Reserve
+    /// the entire front bend from the inner upright to the flared glide.
+    pub(super) fn front_bend(&self) -> Option<(Vec2, f32)> {
+        let underframe::Support::Classroom { glide, tube } = self.underframe?.support else {
+            return None;
+        };
+        let x = self.seat_width * 0.5 + BEARING_OFFSET;
+        Some((
+            Vec2::new(x, tube.front_reach(self.seat_depth)),
+            glide.radius_m,
+        ))
+    }
+
+    pub(super) fn fit(o: &IndoorObject, version: u32) -> Self {
         let fixed = o.variant == 11;
         let ensemble = o.variant == super::ENSEMBLE_CHAIR;
         let mut r = stream(o.seed, u64::from_le_bytes(*b"TeachFit"));
@@ -200,6 +213,19 @@ impl TeachingSeat {
             t.build(a);
         }
     }
+}
+
+pub(super) fn bearing(o: &IndoorObject, version: u32) -> Option<SeatBearing> {
+    let seat = TeachingSeat::fit(o, version);
+    if seat.folded || seat.tablet.is_some() {
+        return None;
+    }
+    let half = Vec2::new(0.439 * seat.seat_width, 0.41 * seat.seat_depth);
+    Some(SeatBearing {
+        min: -half,
+        max: half.with_y(half.y.min(seat.back.z - 0.041)),
+        height: bearing::loaded_height(seat.seat_height_metres, seat.dish),
+    })
 }
 
 pub(super) fn clearance_boxes_at(o: &IndoorObject, version: u32) -> Vec<(Vec3, Vec3)> {

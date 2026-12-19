@@ -79,6 +79,8 @@ fn classroom_groups_share_worktops_and_keep_writing_places_out_of_the_aisle() {
                         ObjectKind::Notebook
                             | ObjectKind::Notepad
                             | ObjectKind::Pencil
+                            | ObjectKind::PenHolder
+                            | ObjectKind::Books
                             | ObjectKind::Phone
                             | ObjectKind::WaterBottle
                             | ObjectKind::Laptop
@@ -170,5 +172,244 @@ fn classroom_groups_follow_density_and_leave_clear_tables_when_clutter_is_off() 
     assert!(
         seats[0] > 0 && seats[1] > seats[0],
         "low/high density seats {seats:?}"
+    );
+}
+
+#[test]
+fn writing_stations_keep_their_working_edge_and_leave_a_teaching_area() {
+    let (mut single, mut double, mut with_tablet, mut with_groups) = (0, 0, 0, 0);
+    let (mut large, mut fitted, mut modest) = (0, 0, 0);
+    let mut families = std::collections::BTreeSet::new();
+    let (mut mixed, mut matching) = (0, 0);
+    for seed in 5042001..5042129 {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Classroom, 0.65, 0, 0.45)
+                .unwrap();
+        validate_layout(&scene).unwrap();
+        for p in scene
+            .functional_programs()
+            .iter()
+            .filter(|p| p.activity == IndoorLayout::Classroom)
+        {
+            let objects = || p.members.iter().map(|&id| &scene.objects[id]);
+            let aisle = &p.reservations[0];
+            let front = p.min.y + CLASSROOM_FRONT_M;
+            let mut frames = std::collections::BTreeSet::new();
+            let mut n = 0;
+            let mut tablet = false;
+            let mut desks = false;
+            for o in objects() {
+                match o.kind {
+                    ObjectKind::Desk => {
+                        desks = true;
+                        let seats = objects().filter(|s| {
+                            s.kind == ObjectKind::Chair && s.interaction_target == Some(o.id)
+                        });
+                        // A chair can be centred yet turned away from its
+                        // desk. Follow the seated person's forward ray until
+                        // it crosses the near edge of their own station.
+                        let mut positions = Vec::new();
+                        for seat in seats {
+                            let relative =
+                                Quat::from_rotation_y(-o.yaw) * (seat.position - o.position);
+                            let direction = Quat::from_rotation_y(seat.yaw - o.yaw) * Vec3::NEG_Z;
+                            let gap = relative.z - 0.5 * o.size.z;
+                            assert!(
+                                relative.y.abs() < 0.001 && gap > 0. && direction.z < 0.,
+                                "{seed} {relative:?} {direction:?}"
+                            );
+                            let hit = relative.x + direction.x * gap / -direction.z;
+                            let half = 0.5 * o.size.x;
+                            assert!(
+                                relative.x.abs() < half && hit.abs() < half,
+                                "{seed} desk {} seat {} at {relative:?}, hit {hit}",
+                                o.id,
+                                seat.id
+                            );
+                            positions.push((relative.x, hit));
+                        }
+                        match positions.as_slice() {
+                            [_] => single += 1,
+                            [(a, u), (b, v)] => {
+                                double += 1;
+                                assert!(
+                                    a * b < 0. && a * u > 0. && b * v > 0.,
+                                    "{seed} shared desk {} {positions:?}",
+                                    o.id
+                                );
+                            }
+                            _ => panic!("room {seed}, desk {}: {positions:?}", o.id),
+                        }
+                    }
+                    ObjectKind::Chair => {
+                        n += 1;
+                        if o.interaction_target.is_none() {
+                            assert_eq!(o.variant, 10);
+                            tablet = true;
+                        } else {
+                            frames.insert(o.variant);
+                        }
+                    }
+                    _ => continue,
+                }
+                let (lo, hi) = o.bounds();
+                assert!(lo.z >= front - 0.001, "{seed} {} in teaching area", o.id);
+                assert!(
+                    hi.x <= aisle.min.x + 0.001 || lo.x >= aisle.max.x - 0.001,
+                    "{seed} {} in aisle",
+                    o.id
+                );
+            }
+            assert!(frames.len() <= 2);
+            mixed += usize::from(frames.len() == 2);
+            matching += usize::from(frames.len() == 1 && n >= 5);
+            families.extend(frames);
+            assert_eq!(p.accepted_capacity, n);
+            assert!(p.requested_capacity >= n);
+            with_tablet += usize::from(tablet && desks);
+            with_groups += usize::from(desks && objects().any(tables::is_classroom_table));
+            let usable = (p.max.x - p.min.x - (aisle.max.x - aisle.min.x)) * (p.max.y - front);
+            if usable > 55. {
+                large += 1;
+                fitted += usize::from(n >= 10);
+                modest += usize::from(n < 15);
+            }
+        }
+    }
+    assert!(
+        mixed >= 8 && matching >= 16,
+        "{mixed} mixed, {matching} matching"
+    );
+    assert_eq!(
+        families.into_iter().collect::<Vec<_>>(),
+        [
+            2,
+            3,
+            4,
+            crate::scene::procedural_indoor::objects::chairs::ENSEMBLE_CHAIR
+        ]
+    );
+    assert!(single > 40 && double > 4 && with_tablet > 6 && with_groups > 4,
+        "{single} singles, {double} pairs, {with_tablet} mixed tablets, {with_groups} mixed islands");
+    assert!(
+        large > 10 && fitted * 2 >= large && modest > 0,
+        "{large} large, {fitted} fitted, {modest} smaller classes"
+    );
+}
+
+#[test]
+fn study_supplies_fit_the_real_working_edge_and_follow_the_clutter_setting() {
+    use crate::scene::procedural_indoor::{
+        clutter::pen_holder::case::Style, items::distribution::ClutterSettings,
+        layout::dining_places::MAX_DINING_REACH_M,
+    };
+    use std::collections::BTreeSet;
+    use ObjectKind::*;
+    for layout in [IndoorLayout::Classroom, IndoorLayout::LectureHall] {
+        let mut pages = 0;
+        let mut loose = 0;
+        let mut books = 0;
+        let mut bags = BTreeSet::new();
+        let mut seats = 0;
+        let mut empty = 0;
+        for seed in 0..96 {
+            let active = seed % 6 != 0;
+            let room = IndoorManifest::generate_with_clutter(
+                seed,
+                layout,
+                0.72,
+                0,
+                0.,
+                ClutterSettings {
+                    probability: if active { 1. } else { 0. },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            validate_layout(&room).unwrap();
+            for surface in room.objects.iter().filter(|o| room.has_study_places(o)) {
+                let mut writing = false;
+                let mut sheet = false;
+                let mut supplied = false;
+                for piece in room
+                    .objects
+                    .iter()
+                    .filter(|o| o.support == Some(surface.id))
+                {
+                    if !matches!(piece.kind, Pencil | Books | PenHolder | Notepad | Notebook) {
+                        continue;
+                    }
+                    assert!(active);
+                    supplied = true;
+                    sheet |= matches!(piece.kind, Notepad | Notebook);
+                    writing |= piece.kind == Pencil;
+                    if piece.kind == Books {
+                        books += 1;
+                        assert_eq!(literature::parameters(piece).volumes, 1);
+                    }
+                    if let Some(style) = Style::identify(piece, room.generator_version) {
+                        bags.insert(style as u32);
+                    }
+                    if matches!(piece.kind, Books | PenHolder) {
+                        assert!(room.prop_clear(piece, surface, 0.));
+                        assert!(
+                            (piece.position.y - surface.position.y - surface.size.y).abs() < 1e-5
+                        );
+                        assert!(room.objects.iter().any(|o| o.kind == Chair
+                            && o.interaction_target == Some(surface.id)
+                            && o.position.xz().distance(piece.position.xz())
+                                <= MAX_DINING_REACH_M + 1e-5));
+                    }
+                }
+                if active {
+                    seats += 1;
+                    pages += usize::from(sheet && writing);
+                    loose += usize::from(!sheet && writing);
+                    empty += usize::from(!supplied);
+                }
+            }
+        }
+        assert!(loose>0 && pages>loose && books>0 && empty>0,
+          "{layout:?}: {seats} worktops, {pages} notes, {loose} spare pens, {books} books, {empty} clear");
+        assert_eq!(bags.len(), 3, "{layout:?}");
+    }
+}
+
+#[test]
+fn study_supplies_travel_to_ordinary_worktops() {
+    use crate::scene::procedural_indoor::clutter::pen_holder::case::{Style, VERSION};
+    use std::collections::BTreeSet;
+    use ObjectKind::*;
+    let mut locations = BTreeSet::new();
+    let mut cases = BTreeSet::new();
+    let mut pots = 0;
+    // Admission depends on the actual desk clutter and footprint.
+    // Stop when every construction has reached an ordinary worktop.
+    for seed in 42..362 {
+        if cases.len() == 3 && locations.len() >= 2 && pots > 0 {
+            break;
+        }
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.73, 0, 0.).unwrap();
+        for piece in scene.objects.iter().filter(|o| o.kind == PenHolder) {
+            let surface = &scene.objects[piece.support.unwrap()];
+            if scene.has_study_places(surface) || surface.neighbor {
+                continue;
+            }
+            if let Some(style) = Style::identify(piece, scene.generator_version) {
+                assert!(Style::identify(piece, VERSION - 1).is_none());
+                assert!(scene.prop_clear(piece, surface, 0.));
+                assert!((piece.position.y - surface.position.y - surface.size.y).abs() < 1e-5);
+                cases.insert(style as u32);
+                locations.insert(surface.kind as u32);
+            } else {
+                pots += 1;
+            }
+        }
+    }
+    assert_eq!(cases.len(), 3, "{cases:?}, {locations:?} and {pots} pots");
+    assert!(
+        pots > 0 && locations.len() >= 2,
+        "{locations:?} and {pots} pots"
     );
 }

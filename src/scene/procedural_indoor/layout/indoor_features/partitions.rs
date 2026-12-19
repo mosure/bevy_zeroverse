@@ -122,6 +122,7 @@ impl Pier {
         let b = hi + pad.max(Vec3::ZERO) + Vec3::splat(0.065);
         let blocked = |(min, max): (Vec3, Vec3)| min.cmplt(b).all() && max.cmpgt(a).all();
         !s.entry_approach_overlaps(a, b)
+            && !s.blocked_front(o)
             && !s
                 .functional_programs()
                 .iter()

@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) struct Trim {
+    pub turned: bool,
     pub paperback: bool,
     pub gauge: f32,
     pub flat: f32,
@@ -88,8 +89,18 @@ impl Trim {
             for i in 0..wrap.count - 1 {
                 let face = wrap.wall(i);
                 let n = (face[1] - face[0]).cross(face[3] - face[0]).normalize();
-                let (u, v) = (wrap.u[i], wrap.u[i + 1]);
-                g.vertex_quad(face, [n; 4], [[u, 1.], [v, 1.], [v, 0.], [u, 0.]]);
+                // The closed binding is symmetric. Turn the full chart
+                // end for end, including both folds, without perturbing
+                // the contact geometry. Both axes turn so text stays legible.
+                let uv = if self.turned {
+                    let k = wrap.count - 1 - i;
+                    let (u, v) = (wrap.u[k], wrap.u[k - 1]);
+                    [[u, 0.], [v, 0.], [v, 1.], [u, 1.]]
+                } else {
+                    let (u, v) = (wrap.u[i], wrap.u[i + 1]);
+                    [[u, 1.], [v, 1.], [v, 0.], [u, 0.]]
+                };
+                g.vertex_quad(face, [n; 4], uv);
             }
         }
         // Page edges can share the paperback stock. Reserve their faces and

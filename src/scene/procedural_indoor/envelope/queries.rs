@@ -390,6 +390,8 @@ impl EnvelopeProgram {
             if !p.min.is_finite()
                 || !p.max.is_finite()
                 || !(2.5..=size.y).contains(&p.height)
+                || (scene.generator_version >= 499
+                    && p.height > self.minimum_roof_height(size, p.min, p.max) + 1e-5)
                 || (p.max - p.min).min_element() < 0.1
                 || !polygon::box_inside(&self.footprint, p.min, p.max, 0.1)
                 || self.soffits[i + 1..]

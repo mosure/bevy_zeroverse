@@ -86,6 +86,27 @@ impl ChairProgram {
         }
     }
 
+    /// A broad cap on a narrow seat can trap the wearer's thigh between
+    /// two posts. First spend unused width on the seat, then trade some
+    /// cap width for room between the rails. The mounts follow the pan.
+    pub(super) fn fit_rails(&mut self, o: &IndoorObject) {
+        if !self.armrests {
+            return;
+        }
+        let width = self.pan_width(o);
+        let inside = width + 0.074 - self.arm_pad_width_m;
+        let need = 0.490 - inside;
+        if need <= 0. {
+            return;
+        }
+        // As a pad narrows both its inner face and its mount can
+        // move outwards. Avoid a single mandatory clear width.
+        let spare = (o.size.x - width - 0.080 - self.arm_pad_width_m).max(0.);
+        let trim = (0.45 * (need - spare).max(0.)).min((self.arm_pad_width_m - 0.026).max(0.));
+        self.arm_pad_width_m -= trim;
+        self.seat_width_fraction += (0.85 * need - trim).min(spare + trim) / o.size.x;
+    }
+
     pub(super) fn mounting(&self, o: &IndoorObject, version: u32) -> Mount {
         // Mount on the rear of the pan. Leave room for the upholstery
         // turnover and keep the crown and braces inside the original box.

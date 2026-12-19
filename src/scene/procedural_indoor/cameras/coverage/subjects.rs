@@ -1,9 +1,28 @@
 use super::Coverage;
-use crate::scene::procedural_indoor::layout::{IndoorManifest, IndoorObject};
+use crate::scene::procedural_indoor::{
+    layout::{IndoorManifest, IndoorObject, ObjectKind},
+    objects::bags,
+};
 use bevy::prelude::Vec3;
 use rand::Rng;
 
 const FURNITURE_AIM_PROBABILITY: f64 = 0.72;
+
+impl IndoorObject {
+    /// A floor bag is a physical occluder. Giving it a separate furniture
+    /// target would double the sampling weight of the seat next to it and
+    /// the minimum aim height would put that target above the bag.
+    pub(in crate::scene::procedural_indoor::cameras) fn furniture_subject(
+        &self,
+        version: u32,
+    ) -> bool {
+        self.solid
+            && !self.neighbor
+            && !(version >= 499
+                && self.kind == ObjectKind::Bag
+                && self.variant & bags::BESIDE_SEAT != 0)
+    }
+}
 
 impl Coverage {
     /// Choose furniture after sampling a clear eye. A remote surface competes
@@ -57,7 +76,7 @@ impl Coverage {
                 .objects
                 .iter()
                 .enumerate()
-                .filter(|(_, o)| o.solid && !o.neighbor)
+                .filter(|(_, o)| o.furniture_subject(scene.generator_version))
             {
                 lists[0].push(i);
                 for (j, z) in zones.iter().enumerate() {
@@ -94,6 +113,28 @@ mod tests {
     use super::*;
     use crate::scene::procedural_indoor::layout::{stream, IndoorLayout};
     use bevy::prelude::*;
+
+    #[test]
+    fn bags_beside_chairs_block_the_camera_without_adding_a_second_target() {
+        let scene =
+            IndoorManifest::generate_with_humans(5_711_214, IndoorLayout::Mixed, 0.65, 0, 0.45)
+                .unwrap();
+        let bag = scene
+            .objects
+            .iter()
+            .find(|o| o.kind == ObjectKind::Bag && o.variant & bags::BESIDE_SEAT != 0)
+            .unwrap();
+        let coverage = Coverage::new(&scene);
+        assert!(bag.furniture_subject(498));
+        assert!(!coverage.subject_ids(&scene, None).contains(&bag.id));
+        assert!(coverage.clearance.bounds(&scene).contains(&bag.bounds()));
+        assert!(!scene.camera_clear(bag.position + Vec3::Y * bag.size.y * 0.5));
+        assert!(coverage
+            .subject_ids(&scene, None)
+            .iter()
+            .any(|&i| scene.objects[i].kind == ObjectKind::Chair));
+    }
+
     #[test]
     fn camera_subject_cache_preserves_zone_membership_order_and_rng_replay() {
         let mut scene =
@@ -119,6 +160,7 @@ mod tests {
                 .filter(|(_, o)| {
                     o.solid
                         && !o.neighbor
+                        && !(o.kind == ObjectKind::Bag && o.variant & bags::BESIDE_SEAT != 0)
                         && zone.is_none_or(|index| {
                             let p = o.position.xz();
                             let z = &zones[index];

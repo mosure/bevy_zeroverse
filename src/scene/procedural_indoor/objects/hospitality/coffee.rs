@@ -92,6 +92,11 @@ pub fn dimensions(seed: u64) -> Vec3 {
     )
 }
 
+/// Seat the end of the lead inside the rear connector.
+pub(crate) fn power_port(o: &IndoorObject) -> Vec3 {
+    Vec3::new(0., o.size.y * 0.10, -o.size.z * 0.49)
+}
+
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
     let p = parameters(o);
     let s = o.size;
@@ -104,11 +109,10 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
         Vec3::new(s.x * 0.98, base, s.z * 0.98),
         0.004,
     );
-    // Rear service connector remains at the published equipment-port location.
     a.box_part(
         Surface::Ink,
         l,
-        Vec3::new(0., s.y * 0.10, -s.z * 0.49),
+        power_port(o),
         Vec3::new(s.x * 0.11, s.y * 0.06, s.z * 0.02),
         0.001,
     );

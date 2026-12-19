@@ -48,9 +48,31 @@ impl Fit {
     }
 }
 
+impl Fit {
+    /// The pad includes a cushion and a hard lower face. A shallow
+    /// installation needs room above the thigh for both layers.
+    pub(super) fn arm_level(&self, version: u32) -> f32 {
+        if version < OCCUPIED_LOUNGE {
+            self.arm_height
+        } else {
+            self.arm_height + 0.78 * (0.649 - self.arm_height).max(0.)
+        }
+    }
+
+    /// Allow a dressed adult between two narrow rails. Below this
+    /// width a compact side chair has to be an armless model. Keep
+    /// the arm draw so the rest of the chair still replays.
+    pub(super) fn arms(&self, o: &IndoorObject, version: u32) -> bool {
+        self.armrests && (version < OCCUPIED_LOUNGE || o.size.x >= 0.537)
+    }
+}
+
 /// Camera placement needs the headrest and arm heights only. Fittings,
 /// upholstery and frame construction use independent streams.
-pub(crate) fn view_supports(o: &IndoorObject) -> (bool, Option<f32>) {
+pub(crate) fn view_supports(o: &IndoorObject, version: u32) -> (bool, Option<f32>) {
     let (fit, _) = Fit::sample(o);
-    (fit.headrest, fit.armrests.then_some(fit.arm_height))
+    (
+        fit.headrest,
+        fit.arms(o, version).then_some(fit.arm_level(version)),
+    )
 }

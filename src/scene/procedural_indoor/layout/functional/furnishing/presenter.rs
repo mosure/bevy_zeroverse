@@ -18,17 +18,10 @@ pub(in crate::scene::procedural_indoor::layout::functional) fn faces_class(
 
 // Sample within the support rectangle after accounting for the entire oriented work area.
 // The same yaw is used for the placement test, the rendered desk and the presenter.
-fn place_on(
-    station: &mut IndoorObject,
-    region: (Vec2, Vec2),
-    uv: Vec2,
-    aim: Vec2,
-    toe: f32,
-) -> bool {
+fn place_on(station: &mut IndoorObject, region: (Vec2, Vec2), uv: Vec2, yaw: f32) -> bool {
     let (min, max) = region;
-    let away = min + (max - min) * uv - aim;
     station.position = Vec3::ZERO;
-    station.yaw = away.x.atan2(away.y) + toe;
+    station.yaw = yaw;
     let (lo, hi) = access::bounds(station);
     let first = min - lo.xz() + 0.025;
     let last = max - hi.xz() - 0.025;
@@ -87,8 +80,31 @@ impl IndoorManifest {
                 .enumerate()
                 .map(|(i, uv)| (if i % 3 == 2 { strip } else { primary }, uv)),
         );
-        for (region, uv) in samples {
-            if !place_on(&mut station, region, uv, aim, toe) {
+        let aimed = samples.map(|((a, b), uv)| {
+            let away = a + (b - a) * uv - aim;
+            ((a, b), uv, away.x.atan2(away.y) + toe)
+        });
+        // A wide board can leave a narrow but usable lane on either side.
+        // Aiming at an off-centre bank rotates part of the standing area
+        // into the board or off the stage, regardless of how often we retry.
+        // Fit the full-size installation parallel to the lip in those lanes.
+        let lanes = board_bounds
+            .filter(|_| self.generator_version >= 499)
+            .into_iter()
+            .flat_map(|(lo, hi)| {
+                let (a, b) = primary;
+                let mut lanes = [(a, b.with_x(lo.x - 0.02)), (a.with_x(hi.x + 0.02), b)];
+                if flank > 0. {
+                    lanes.reverse();
+                }
+                lanes
+            })
+            .flat_map(|region| {
+                [preferred, Vec2::splat(0.5), Vec2::ONE - preferred]
+                    .map(|uv| (region, uv, std::f32::consts::PI))
+            });
+        for (region, uv, yaw) in aimed.chain(lanes) {
+            if !place_on(&mut station, region, uv, yaw) {
                 self.assembly_diagnostics.programs[index].rejected_candidates += 1;
                 continue;
             }

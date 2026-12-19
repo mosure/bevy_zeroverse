@@ -144,6 +144,13 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> SofaProgram {
         p.seat_style = 0;
         p.pillows = false;
     }
+    if version >= super::chairs::OCCUPIED_LOUNGE && o.kind == ObjectKind::Chair && !p.recliner {
+        // A short tub chair uses a slimmer fitted back. A full sofa cushion
+        // on a shallow pan can use up an entire third of the seating depth.
+        let compact = ((0.84 - o.size.z) / 0.21).clamp(0., 1.);
+        p.back_padding_m *= 1. - compact * 0.38;
+        p.back_tilt *= 1. - compact * 0.53;
+    }
     if version >= tailoring::INTRODUCED {
         p.tailoring = Some(tailoring::fit(o, &mut p));
     }
@@ -196,6 +203,27 @@ pub(super) fn audit_program(o: &IndoorObject) -> serde_json::Value {
     }
     data["foundation"] = foundation::Foundation::new(o, &p, &widths).metadata();
     data
+}
+
+/// A desk tub chair shares the padded arms and back of a lounge chair,
+/// with a shorter cushion for an upright posture. Leave the back against
+/// the same point in the aisle and take all the depth off the front.
+/// The installed footprint is a subset of the space already checked.
+pub(crate) fn fit_work_chair(o: &mut IndoorObject) {
+    if o.variant != 8 || is_recliner(o) {
+        return;
+    }
+    let depth = o.size.z;
+    let mut rng = stream(o.seed, u64::from_le_bytes(*b"TubDepth"));
+    // Vary the usable pan independently of the wider lounge frame.
+    let working = rng.random_range(0.628..0.706) + (depth - 0.77).max(0.) * 0.22;
+    let reduction = (depth - working).max(0.);
+    o.size.z -= reduction;
+    o.position += o.transform().rotation * Vec3::Z * (reduction * 0.5);
+}
+
+pub(super) fn armchair_pan(o: &IndoorObject) -> super::chairs::PanSize {
+    upholstery::pan(o.size.z)
 }
 
 pub fn is_recliner(o: &IndoorObject) -> bool {

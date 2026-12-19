@@ -15,6 +15,76 @@ mod stair_hall;
 mod venues;
 
 #[test]
+fn angled_shells_leave_space_for_the_activity_after_allowing_for_aisles() {
+    use crate::scene::procedural_indoor::validation::{validate_geometry, validate_layout};
+    use IndoorLayout::{Cafe, Classroom, ElevatorLanding, Mixed, PublicSuite, YogaStudio};
+    // Each of these has enough area. An inscribed rectangle optimized
+    // only for area loses a complete row, the service front or the lift.
+    for (seed, layout, density, people, activity) in [
+        (5_107_675, PublicSuite, 0.90, 1., Cafe),
+        (9_676_382, PublicSuite, 0.65, 0.6, Cafe),
+        (5_108_418, PublicSuite, 0.90, 0.6, Cafe),
+        (5_108_477, PublicSuite, 0.06, 0.1, Cafe),
+        (5_242_927, PublicSuite, 0.06, 1., ElevatorLanding),
+        (5_104_655, PublicSuite, 0., 1., Classroom),
+        (5_108_302, PublicSuite, 1., 0.6, Classroom),
+        (5_109_278, PublicSuite, 0.65, 0.6, Classroom),
+        (5_109_619, PublicSuite, 0.9, 1., Classroom),
+        (5_109_653, PublicSuite, 0.06, 0.1, Classroom),
+        (5_107_320, YogaStudio, 0., 0., YogaStudio),
+        (5_107_363, YogaStudio, 0.90, 1., YogaStudio),
+        (5_109_947, YogaStudio, 0.31, 1., YogaStudio),
+        (5_109_966, YogaStudio, 0.06, 0.6, YogaStudio),
+        (5_238_129, Mixed, 0.31, 0.1, YogaStudio),
+        (9_750_421, YogaStudio, 0.79, 1., YogaStudio),
+    ] {
+        let s = IndoorManifest::generate_with_humans(seed, layout, density, 0, people).unwrap();
+        validate_layout(&s).unwrap();
+        validate_geometry(&s).unwrap();
+        let p = s
+            .functional_programs()
+            .iter()
+            .find(|p| p.activity == activity)
+            .unwrap();
+        assert!(!p.reservations.is_empty());
+        match activity {
+            Cafe => {
+                assert!(p.accepted_capacity >= 2, "no café seating {seed}");
+                let span = p.max - p.min;
+                assert!(
+                    span.max_element() > 12.,
+                    "café packed into a corner in {seed}: {span}"
+                );
+                for kind in [ObjectKind::ServiceCounter, ObjectKind::DisplayCase] {
+                    assert!(p.members.iter().any(|&i| s.objects[i].kind == kind));
+                }
+                assert!(
+                    p.rejected_candidates < 300,
+                    "repeatedly retrying an empty bay {seed}"
+                );
+            }
+            // A single pair of seats in the emergency bay can satisfy
+            // admission even when every row overlaps the rear aisle.
+            Classroom => assert!(p.accepted_capacity >= 6, "class {seed}"),
+            ElevatorLanding => {
+                assert!(p.accepted_capacity >= 1);
+                // Avoid exhausting the catalog and trying thousands
+                // of points in an impossibly narrow car bay.
+                assert!(p.rejected_candidates < 500, "{seed}");
+            }
+            YogaStudio => {
+                let lead = p.class_instructor(&s.objects).unwrap();
+                assert!(p.accepted_capacity >= 2);
+                assert!(p.members.iter().map(|&i| &s.objects[i]).any(|o| {
+                    o.kind == lead.kind && o.id != lead.id && class_stations_face(activity, lead, o)
+                }));
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
 fn mounted_lights_and_hoods_vary_without_losing_their_hosts() {
     use std::collections::BTreeSet;
     let mut lamps = BTreeSet::new();

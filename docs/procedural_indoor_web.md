@@ -95,6 +95,13 @@ Use `--generator-version` when asserting a specific archived artifact's identity
 The emitted scene log supplies the actual generator version. Keep the Wasm hash,
 configuration, adapter limits and capture evidence with each report.
 
+For a local check without a hardware adapter, add `--headless --software`
+with a Chromium build that includes SwiftShader. This selects software Vulkan
+for both WebGPU and the displayed canvas. Start with one seed and the Auto
+profile. On slower CPUs increase `--timeout` to allow for rendering after
+the room loads. Use this path for scene and annotation checks. Measure
+hardware performance separately.
+
 Hardware browser checks have exercised headed Linux Chrome on NVIDIA Blackwell
 with explicit WebGPU/Vulkan test flags. This does not qualify every browser,
 mobile GPU, baseline-limit adapter or default browser policy. Headless Chrome on

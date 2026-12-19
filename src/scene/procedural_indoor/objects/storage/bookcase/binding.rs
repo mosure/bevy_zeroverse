@@ -5,8 +5,39 @@ use crate::scene::procedural_indoor::materials::{letter_rows, paper::jacket, var
 
 mod bound;
 mod stamp;
+pub(super) use stamp::index_card;
 #[cfg(test)]
 mod tests;
+
+pub(super) enum Spine {
+    Plain,
+    Printed(usize),
+    Turned(usize),
+    Indexed(char),
+}
+
+impl Spine {
+    /// Stack transforms lay the +X board face down. Prefer a stack
+    /// of front covers up, with occasional reversals within the pile.
+    pub(super) fn stacked(slot: Option<usize>, pile: u64, volume: u64, version: u32) -> Self {
+        let Some(slot) = slot else {
+            return Self::Plain;
+        };
+        let pile_up = pile >> 61 != 0;
+        let flipped = volume >> 61 == 0;
+        if version >= 501 && pile_up != flipped {
+            Self::Turned(slot)
+        } else {
+            Self::Printed(slot)
+        }
+    }
+}
+
+impl From<Option<usize>> for Spine {
+    fn from(slot: Option<usize>) -> Self {
+        slot.map_or(Self::Plain, Self::Printed)
+    }
+}
 
 struct Frame(Transform);
 impl Frame {
@@ -44,7 +75,7 @@ pub(super) fn volume(
     version: u32,
 ) {
     let print = jacket::slot(version, edition.unwrap_or(seed), false);
-    with_jacket(a, seed, edition, s, tf, print, version);
+    with_jacket(a, seed, edition, s, tf, print.into(), version);
 }
 
 pub(super) fn with_jacket(
@@ -53,9 +84,14 @@ pub(super) fn with_jacket(
     edition: Option<u64>,
     s: Vec3,
     tf: Transform,
-    print: Option<usize>,
+    decoration: Spine,
     version: u32,
 ) {
+    let (print, index) = match decoration {
+        Spine::Printed(slot) | Spine::Turned(slot) => (Some(slot), None),
+        Spine::Indexed(c) => (None, Some(c)),
+        Spine::Plain => (None, None),
+    };
     let mut r = stream(edition.unwrap_or(seed), 0x424f_4f4b_4249_4e44);
     let paperback = r.random_bool(0.37);
     let cover = if paperback {
@@ -89,7 +125,9 @@ pub(super) fn with_jacket(
     let center_y = s.y * r.random_range(0.13..0.83);
     let ys = [center_y - panel_h * 0.5, center_y + panel_h * 0.5];
     let xs = [-half * flat, half * flat];
-    let stamp = (print.is_none() && mark).then(|| {
+    let stamp = if let Some(c) = index {
+        Some(stamp::index(s, c, &mut r))
+    } else if print.is_none() && mark {
         let stock = if r.random_bool(0.52) {
             Surface::Paper
         } else {
@@ -100,15 +138,18 @@ pub(super) fn with_jacket(
         } else {
             Surface::Ink
         };
-        stamp::Stamp {
+        Some(stamp::Stamp {
             stock,
             ink,
             ys,
             glyph: letter_rows(r.random_range(b'A'..=b'Z')).unwrap(),
-        }
-    });
+        })
+    } else {
+        None
+    };
     if version >= jacket::BINDING_VERSION {
         let trim = bound::Trim {
+            turned: matches!(decoration, Spine::Turned(_)),
             paperback,
             gauge,
             flat,

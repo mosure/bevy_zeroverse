@@ -115,3 +115,92 @@ fn default_furniture_motion_is_visible_in_stationary_training_views() {
         "ZEROVERSE_MOVING_CHAIRS_GALLERY",
     );
 }
+
+#[test]
+#[ignore = "native moving-chair RGB, depth, semantic and optical flow capture"]
+fn supported_bag_agrees_with_the_moving_chair_in_both_views_and_after_seek() {
+    use crate::scene::procedural_indoor::objects;
+    let _session = SAMPLER.lock().unwrap();
+    let mut cfg = camera_config(5_020_431, IndoorLayout::Mixed);
+    cfg.indoor_human_density = 0.45;
+    cfg.indoor_motion = Some(
+        r#"{"chair_fraction":1,"chair_travel_m":0.52,"chair_swivel_degrees":48,"prop_fraction":1}"#
+            .into(),
+    );
+    cfg.render_modes.push(RenderMode::OpticalFlow);
+    cfg.playback_steps = 4;
+    cfg.width = 320.;
+    cfg.height = 224.;
+    let modes = cfg.render_modes.clone();
+    let (mut app, room) = load(cfg);
+    let bag = room
+        .objects
+        .iter()
+        .find(|o| objects::bags::on_seat(o))
+        .unwrap();
+    let chair = &room.objects[bag.support.unwrap()];
+    let report = room.indoor_motion.as_ref().unwrap();
+    let movement = report.mechanism_for_object(bag.id).unwrap();
+    assert_eq!(movement.kind, MotionKind::Chair);
+    assert_eq!(movement.object_id, Some(chair.id));
+    let stop = movement
+        .operation_cycle
+        .map_or(movement.interval[1], |c| c.reaches_stop_at);
+    let mid = (movement.interval[0] + stop) * 0.5;
+    let target = bag.position + 0.5 * (Vec3::Y * bag.size.y + movement.translation_m);
+    let shots = [-0.5, 0.45].map(|dx| {
+        (
+            target + chair.transform().rotation * Vec3::new(dx, 0.55, -1.13),
+            target,
+        )
+    });
+    aim(&mut app, &shots, 53.);
+    let sample = capture(&mut app, vec![mid, stop, 0.], modes);
+    assert_eq!(sample.views.len(), 8);
+    let geometry = objects::build_manifest_object(&room, bag);
+    let label = SemanticLabel::Bag.color().to_linear().to_f32_array();
+    save_color_gallery(&sample, 2, &[0, 1, 2], "ZEROVERSE_SEATED_BAG_GALLERY");
+    for (step, t) in [0., mid, stop, 0.].into_iter().enumerate() {
+        let model = movement.rigid_transform_at(t).unwrap() * bag.transform();
+        let triangles: Vec<_> = geometry
+            .parts
+            .values()
+            .flat_map(|g| {
+                g.indices.as_chunks::<3>().0.iter().map(move |f| {
+                    f.map(|k| model.transform_point(Vec3::from_array(g.positions[k as usize])))
+                })
+            })
+            .collect();
+        for (cam, view) in sample.views[step * 2..][..2].iter().enumerate() {
+            let errors = labeled_depth_errors(view, &triangles, label);
+            assert!(
+                errors.len() > 15,
+                "missing bag in {cam} at {t}, {} depth hits",
+                errors.len()
+            );
+            let p95 = errors[errors.len() * 95 / 100];
+            eprintln!(
+                "chair {} bag {} camera {cam} time {t:.3}, {} depth hits p95 {p95:.6}m",
+                chair.id,
+                bag.id,
+                errors.len()
+            );
+            assert!(p95 < 0.001);
+        }
+    }
+    for cam in 0..2 {
+        let first = &sample.views[cam];
+        let last = &sample.views[4 + cam];
+        let rewind = &sample.views[6 + cam];
+        assert!(first.depth == rewind.depth && first.semantic == rewind.semantic);
+        assert!(first.color != last.color && first.depth != last.depth);
+        let labels = bytemuck::cast_slice::<u8, [f32; 4]>(&first.semantic);
+        let flow = bytemuck::cast_slice::<u8, [f32; 4]>(&first.optical_flow);
+        let moved = labels
+            .iter()
+            .zip(flow)
+            .filter(|(pixel, v)| **pixel == label && v[2] == 1. && v[0].hypot(v[1]) > 1.)
+            .count();
+        assert!(moved > 32, "camera {cam} saw {moved} moving bag pixels");
+    }
+}

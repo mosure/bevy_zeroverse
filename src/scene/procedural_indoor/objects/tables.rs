@@ -307,7 +307,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let outline = outline::sample(s.xz() * 0.5, &p);
     let underside = s.y - p.top_thickness;
     if let Some(linen) = dining_linen(o) {
-        linen.build(a, o, &p, &outline);
+        linen.build(a, o, &p, &outline, version);
         build_structure(a, o, &p, &outline, version);
         return;
     }

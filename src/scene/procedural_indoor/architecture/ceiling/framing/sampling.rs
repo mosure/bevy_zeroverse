@@ -7,7 +7,8 @@ pub(super) fn admissible(
     r: &super::super::sampling::Reservations,
 ) -> bool {
     let (lo, hi) = m.bounds();
-    super::super::sampling::clears_underside(scene, lo, hi)
+    m.planar()
+        && super::super::sampling::clears_underside(scene, lo, hi)
         && scene.envelope.as_ref().is_none_or(|e| {
             polygon::box_inside(&e.footprint, lo.xz(), hi.xz(), 0.16)
                 && !e.soffits.iter().any(|p| {

@@ -25,10 +25,14 @@ fn dining_linen_has_one_load_bearing_face_and_a_bounded_continuous_hem() {
         assert_eq!(cloth.weave, stock);
         assert_eq!(base.frame_surface, parameters(&table).frame_surface);
         assert_eq!(support, super::super::outline(&table));
+        let label = cloth.label(
+            &table,
+            crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+        );
         let assembly = build_object(&table);
         audit::check(&table, &assembly).unwrap();
-        let g = &assembly.parts[&(Surface::Fabric, stock.label().into())];
-        assert_eq!(part_label(stock.label()), "table");
+        let g = &assembly.parts[&(Surface::Fabric, label.into())];
+        assert_eq!(part_label(label), "table");
         // The replaceable fabric has a real inner face for low-angle renders.
         assert!(g
             .positions
@@ -70,7 +74,7 @@ fn dining_linen_has_one_load_bearing_face_and_a_bounded_continuous_hem() {
         }
         let decoded = serde_json::from_slice(&serde_json::to_vec(&table).unwrap()).unwrap();
         let replay = build_object(&decoded);
-        let other = &replay.parts[&(Surface::Fabric, stock.label().into())];
+        let other = &replay.parts[&(Surface::Fabric, label.into())];
         assert_eq!(g.positions, other.positions);
         assert_eq!(g.uvs, other.uvs);
     }
@@ -118,5 +122,39 @@ fn dining_linen_service_samples_bare_mixed_and_uniform_venues() {
         full.lay(&mut t);
         assert_eq!(t.variant, v);
         assert!(dining_linen(&t).is_none());
+    }
+}
+
+#[test]
+fn houses_can_coordinate_two_dye_lots_independently_of_shape_and_place() {
+    let mut table = audit::fixture(ObjectKind::Table, 924);
+    for weave in LinenWeave::ALL {
+        let cloth = DiningLinen {
+            weave,
+            max_drop_m: 0.11,
+        };
+        let mut varied = 0;
+        for room in 0..128 {
+            table.finish_seed = Some(room);
+            let mut alternate = 0;
+            for i in 0..16 {
+                table.seed = 16 * room + i;
+                let slot = cloth.table_slot(&table, LinenWeave::DYE_VERSION);
+                let prior = cloth.table_slot(&table, LinenWeave::DYE_VERSION - 1);
+                assert_eq!(prior, weave.slot());
+                assert!(slot == prior || slot == prior + 4);
+                alternate += usize::from(slot != prior);
+                let mut other = table.clone();
+                other.size.x += 0.4;
+                other.id += 35;
+                assert_eq!(slot, cloth.table_slot(&other, LinenWeave::DYE_VERSION));
+                assert_eq!(
+                    cloth.label(&other, LinenWeave::DYE_VERSION),
+                    format!("table#finish{slot}#uv_local")
+                );
+            }
+            varied += usize::from((1..16).contains(&alternate));
+        }
+        assert!((35..85).contains(&varied), "{weave:?}: {varied}");
     }
 }

@@ -243,9 +243,16 @@ pub fn build_manifest_object(scene: &super::layout::IndoorManifest, o: &IndoorOb
             .supported_activities
             .iter()
             .any(|v| v.support_id == o.id);
+    // The locker leaf has its own hinge. Its contents sit on the fixed
+    // carcass, outside the tabletop slide, turn and pickup sampler.
+    let policy = scene.indoor_motion.as_ref().filter(|_| {
+        o.support
+            .and_then(|id| scene.objects.get(id))
+            .is_none_or(|parent| parent.kind != ObjectKind::Locker)
+    });
     build_product(
         o,
-        scene.indoor_motion.as_ref().map(|m| &m.policy),
+        policy.map(|m| &m.policy),
         scene.generator_version,
         driven_station,
     )

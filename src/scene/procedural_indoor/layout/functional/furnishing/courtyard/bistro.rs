@@ -72,7 +72,7 @@ impl Service {
         &self,
         s: &mut IndoorManifest,
         roof: &CourtyardRoof,
-        structure: &PlacementStructure,
+        structure: &mut PlacementStructure,
     ) -> (usize, usize) {
         let mut r = stream(s.seed, u64::from_le_bytes(*b"YardBays"));
         let mut guests = if self.shared {
@@ -172,9 +172,19 @@ impl Service {
                     }) {
                         s.assembly_diagnostics.programs[0].reservations.push(access);
                         let mut installed = table;
-                        if outside && fits(s, roof, &installed) {
+                        let canopy = outside.then(|| Shade::stock(&installed));
+                        if let Some(shade) = canopy.filter(|p| fits(s, roof, &installed, p)) {
                             installed.variant = stock::SHADED;
                             s.objects[id].variant = stock::SHADED;
+                            // The public fitter may have cached the structure
+                            // before this table took its parasol. Keep the
+                            // same clearance as a fresh scene.columns() when
+                            // grouping pots and installing the next tables.
+                            if s.generator_version >= 510 {
+                                if let Some(boxes) = structure.get_mut() {
+                                    boxes.extend(shade.obstacles(&installed));
+                                }
+                            }
                         }
                         s.courtyard_table_items(&installed, seated);
                         guests += seated;
@@ -203,8 +213,7 @@ fn aprons(table: &IndoorObject) -> [Reservation; 4] {
     })
 }
 
-fn fits(s: &IndoorManifest, roof: &CourtyardRoof, table: &IndoorObject) -> bool {
-    let shade = Shade::stock(table);
+fn fits(s: &IndoorManifest, roof: &CourtyardRoof, table: &IndoorObject, shade: &Shade) -> bool {
     let [_, _, (lo, hi)] = shade.obstacles(table);
     let margin = Vec2::splat(0.08);
     if !(lo.xz() - margin).cmpge(roof.min).all()
@@ -241,7 +250,7 @@ fn courtyard_keep_space_beside_a_diagonal_festoon_but_reject_a_wire_in_the_canva
         .unwrap()
         .clone();
     let (lo, hi) = Shade::stock(&table).obstacles(&table)[2];
-    assert!(fits(&s, &roof, &table));
+    assert!(fits(&s, &roof, &table, &Shade::stock(&table)));
     let wire = s
         .objects
         .iter_mut()
@@ -251,7 +260,7 @@ fn courtyard_keep_space_beside_a_diagonal_festoon_but_reject_a_wire_in_the_canva
     assert!(a.cmplt(hi).all() && b.cmpgt(lo).all());
     let start = wire.obstacle_bounds().next().unwrap();
     wire.position += (lo + hi - start.0 - start.1) * 0.5;
-    assert!(!fits(&s, &roof, &table));
+    assert!(!fits(&s, &roof, &table, &Shade::stock(&table)));
 }
 
 pub(super) fn seating_valid<'a>(
@@ -269,7 +278,7 @@ pub(super) fn seating_valid<'a>(
         .filter(|o| stock::applies(o))
     {
         if s.generator_version < OPEN_EDGE_VERSION
-            || table.variant == stock::SHADED && !fits(s, &roof, table)
+            || table.variant == stock::SHADED && !fits(s, &roof, table, &Shade::stock(table))
             || !aprons_left
                 .next()
                 .is_some_and(|a| aprons(table).contains(a))

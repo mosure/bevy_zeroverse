@@ -4,12 +4,26 @@ use super::*;
 mod details;
 mod fitted;
 pub(super) use details::strap as webbing_strap;
-pub(crate) use fitted::Cut;
+pub(crate) use fitted::{Cut, EndCut, END_VERSION};
 mod tote;
 pub(crate) use tote::ToteCut;
 pub(crate) const OPEN_TOTE_VERSION: u32 = 246;
 /// The original floor placement was admitted beside a seating unit.
 pub(crate) const BESIDE_SEAT: u32 = 1 << 8;
+/// Resting on the pan, including while the chair slides or swivels.
+pub(crate) const ON_SEAT: u32 = 1 << 9;
+/// Fitted to a seat after attendance settles. Earlier floor products can
+/// also be beside a seat, but their positions must not depend on occupancy.
+pub(crate) const SEAT_BELONGING: u32 = 1 << 10;
+
+pub(crate) fn on_seat(o: &IndoorObject) -> bool {
+    o.kind == ObjectKind::Bag && o.variant & ON_SEAT != 0
+}
+
+pub(crate) fn seat_belonging(o: &IndoorObject) -> bool {
+    o.kind == ObjectKind::Bag && o.variant & SEAT_BELONGING != 0
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +52,21 @@ pub struct BagProgram {
     pub flap: bool,
     pub seam: bool,
     pub finish: Surface,
+}
+
+pub(crate) fn dimensions(style: BagStyle, r: &mut impl Rng) -> Vec3 {
+    // Bounding sizes include the grip. A satchel or briefcase is normally
+    // wider than a day pack of the same volume.
+    use BagStyle::*;
+    let (width, height, depth) = match style {
+        Backpack => (0.245..0.362, 1.16..1.54, 0.48..0.74),
+        Tote => (0.238..0.398, 1.08..1.49, 0.39..0.62),
+        Satchel => (0.246..0.387, 0.84..1.19, 0.34..0.56),
+        Briefcase => (0.315..0.462, 0.71..0.93, 0.30..0.46),
+        Duffel => (0.353..0.562, 0.66..0.93, 0.45..0.69),
+    };
+    let w = r.random_range(width);
+    Vec3::new(w, w * r.random_range(height), w * r.random_range(depth))
 }
 
 pub fn parameters(o: &IndoorObject) -> BagProgram {
@@ -196,7 +225,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         }
     }
     if version >= PERSONAL_ITEMS_VERSION {
-        Cut::sample(o, &p).build(a, o, &p);
+        Cut::sample(o, &p).build(a, o, &p, version);
         return;
     }
     let s = o.size;

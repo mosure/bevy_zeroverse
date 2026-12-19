@@ -146,6 +146,12 @@ pub(super) struct Bay {
     place: Place,
 }
 
+impl Bay {
+    pub(super) fn center_x(self) -> f32 {
+        self.place.x
+    }
+}
+
 pub(super) fn club_seat(bank: &IndoorObject) -> bool {
     bank.kind == ObjectKind::Bench && bank.variant == bench::CLUB
 }

@@ -114,15 +114,6 @@ pub fn prepare_architecture(scene: &mut IndoorManifest) {
         e.floor_patches.clear();
         e.step_installation = None;
         e.mezzanine = None;
-        if matches!(
-            scene.layout,
-            IndoorLayout::ElevatorLanding | IndoorLayout::PublicSuite | IndoorLayout::Hallway
-        ) {
-            e.ceiling_drop = e.ceiling_drop.clamp(Vec2::splat(-0.35), Vec2::splat(0.35));
-            for soffit in &mut e.soffits {
-                soffit.height = soffit.height.max(3.1);
-            }
-        }
         // Peripheral columns remain; a central column cannot occupy a required aisle.
         if scene.layout == IndoorLayout::Hallway {
             let hall = &scene.program.as_ref().unwrap().zones[0];

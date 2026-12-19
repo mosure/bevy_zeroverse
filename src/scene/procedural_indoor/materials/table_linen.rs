@@ -12,11 +12,13 @@ use crate::scene::procedural_indoor::{
 use rand::Rng;
 use std::{collections::BTreeMap, f32::consts::TAU};
 
+mod stock;
+
 pub(super) fn supports(surface: Surface, slot: usize) -> bool {
-    surface == Surface::Fabric && (880..884).contains(&slot)
+    surface == Surface::Fabric && LinenWeave::SLOTS.contains(&slot)
 }
 
-fn stock(seed: u64, weave: LinenWeave, images: &mut impl AssetStore<Image>) -> StandardMaterial {
+fn original(seed: u64, weave: LinenWeave, images: &mut impl AssetStore<Image>) -> StandardMaterial {
     let mut r = stream(seed, u64::from_le_bytes(*b"dyeLinen") ^ weave.slot() as u64);
     let ground = match r.random_range(0..7) {
         0 => Vec3::new(0.72, 0.74, 0.68),
@@ -62,6 +64,14 @@ fn stock(seed: u64, weave: LinenWeave, images: &mut impl AssetStore<Image>) -> S
             rough + 0.033 * crossing + 0.024 * slub,
         )
     });
+    finish(maps, period, images)
+}
+
+fn finish(
+    maps: TextureMaps,
+    period: Vec2,
+    images: &mut impl AssetStore<Image>,
+) -> StandardMaterial {
     // Keep unresolved fibre relief in the specular lobe. Reducing quantized
     // normals independently at each mip would also bias a level tabletop.
     let [albedo, normal, roughness] = filter::images(maps, 32);
@@ -87,29 +97,43 @@ pub(super) fn install(
     if scene.generator_version < tables::LINEN_VERSION {
         return;
     }
-    let mut used = [false; 4];
+    let mut used = [false; 8];
+    let current = scene.generator_version >= LinenWeave::DYE_VERSION;
     if let Some(s) = selection {
-        for weave in LinenWeave::ALL {
-            used[weave as usize] = s.finishes.contains(&(Surface::Fabric, weave.slot()));
+        for (flag, slot) in used.iter_mut().zip(LinenWeave::SLOTS) {
+            *flag = s.finishes.contains(&(Surface::Fabric, slot));
         }
     } else {
         for o in &scene.objects {
-            if o.kind == ObjectKind::TableNapkin {
-                used[super::super::clutter::napkin::weave(o) as usize] = true;
+            let slot = if o.kind == ObjectKind::TableNapkin {
+                super::super::clutter::napkin::weave(o).slot()
             } else if let Some(weave) = towels::installed_weave(o, scene.generator_version) {
-                used[weave as usize] = true;
+                weave.slot()
             } else if let Some(linen) = tables::dining_linen(o) {
-                used[linen.weave as usize] = true;
-            }
+                linen.table_slot(o, scene.generator_version)
+            } else {
+                continue;
+            };
+            used[slot - LinenWeave::SLOTS.start] = true;
         }
     }
-    for weave in LinenWeave::ALL {
-        if used[weave as usize] {
-            variants.insert(
-                (Surface::Fabric, weave.slot()),
-                mats.add(stock(scene.material_seed(), weave, images)),
-            );
+    for (idx, needed) in used.into_iter().enumerate() {
+        if !needed {
+            continue;
         }
+        let second = idx >= LinenWeave::ALL.len();
+        let weave = LinenWeave::ALL[idx % LinenWeave::ALL.len()];
+        let material = if current {
+            stock::dyed(scene.material_seed(), weave, second, images)
+        } else if !second {
+            original(scene.material_seed(), weave, images)
+        } else {
+            continue;
+        };
+        variants.insert(
+            (Surface::Fabric, LinenWeave::SLOTS.start + idx),
+            mats.add(material),
+        );
     }
 }
 
@@ -119,54 +143,61 @@ mod tests {
 
     #[test]
     fn dining_linen_stocks_have_bounded_mipmapped_dielectric_maps() {
-        let mut appearance = std::collections::BTreeSet::new();
-        for w in LinenWeave::ALL {
-            assert!(registered_finish(Surface::Fabric, w.slot()));
-            let mut images = Assets::<Image>::default();
-            let m = stock(740, w, &mut images);
-            assert!(!m.double_sided && m.cull_mode == StandardMaterial::default().cull_mode);
-            assert_eq!(m.metallic, 0.);
-            assert_eq!(m.emissive, LinearRgba::BLACK);
-            let map = |h: &Option<Handle<Image>>| images.get(h.as_ref().unwrap()).unwrap();
-            for tex in [
-                &m.base_color_texture,
-                &m.normal_map_texture,
-                &m.metallic_roughness_texture,
-            ] {
-                assert_eq!(map(tex).texture_descriptor.mip_level_count, 6);
+        for mode in 0..3 {
+            let make = |seed, weave, images: &mut Assets<Image>| match mode {
+                0 => original(seed, weave, images),
+                _ => stock::dyed(seed, weave, mode == 2, images),
+            };
+            let mut appearance = std::collections::BTreeSet::new();
+            for w in LinenWeave::ALL {
+                assert!(registered_finish(Surface::Fabric, w.slot()));
+                let mut images = Assets::<Image>::default();
+                let m = make(740, w, &mut images);
+                assert!(!m.double_sided && m.cull_mode == StandardMaterial::default().cull_mode);
+                assert_eq!(m.metallic, 0.);
+                assert_eq!(m.emissive, LinearRgba::BLACK);
+                let map = |h: &Option<Handle<Image>>| images.get(h.as_ref().unwrap()).unwrap();
+                for tex in [
+                    &m.base_color_texture,
+                    &m.normal_map_texture,
+                    &m.metallic_roughness_texture,
+                ] {
+                    assert_eq!(map(tex).texture_descriptor.mip_level_count, 6);
+                }
+                let albedo = map(&m.base_color_texture).data.as_ref().unwrap();
+                assert!(appearance.insert(albedo.clone()));
+                let orm = map(&m.metallic_roughness_texture).data.as_ref().unwrap();
+                assert!(orm
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|v| v[1] > 160 && v[2] == 0));
+                let normal = map(&m.normal_map_texture).data.as_ref().unwrap();
+                assert!(normal[..32 * 32 * 4]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|v| v[0].abs_diff(128) > 3 || v[1].abs_diff(128) > 3));
+                // Filtering folds all the yarn into a nearly flat surface at distance.
+                let last = normal.last_chunk::<4>().unwrap();
+                let v =
+                    Vec3::new(last[0] as f32, last[1] as f32, last[2] as f32) / 127.5 - Vec3::ONE;
+                assert!(
+                    v.normalize().z > 0.9999 && (v.length() - 1.).abs() < 0.005,
+                    "{w:?}: {last:?}"
+                );
+                let mut other = Assets::<Image>::default();
+                let next = make(741, w, &mut other);
+                assert_ne!(
+                    albedo,
+                    other
+                        .get(next.base_color_texture.as_ref().unwrap())
+                        .unwrap()
+                        .data
+                        .as_ref()
+                        .unwrap()
+                );
             }
-            let albedo = map(&m.base_color_texture).data.as_ref().unwrap();
-            assert!(appearance.insert(albedo.clone()));
-            let orm = map(&m.metallic_roughness_texture).data.as_ref().unwrap();
-            assert!(orm
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|v| v[1] > 160 && v[2] == 0));
-            let normal = map(&m.normal_map_texture).data.as_ref().unwrap();
-            assert!(normal[..32 * 32 * 4]
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|v| v[0].abs_diff(128) > 3 || v[1].abs_diff(128) > 3));
-            // Filtering folds all the yarn into a nearly flat surface at distance.
-            let last = normal.last_chunk::<4>().unwrap();
-            let v = Vec3::new(last[0] as f32, last[1] as f32, last[2] as f32) / 127.5 - Vec3::ONE;
-            assert!(
-                v.normalize().z > 0.9999 && (v.length() - 1.).abs() < 0.005,
-                "{w:?}: {last:?}"
-            );
-            let mut other = Assets::<Image>::default();
-            let next = stock(741, w, &mut other);
-            assert_ne!(
-                albedo,
-                other
-                    .get(next.base_color_texture.as_ref().unwrap())
-                    .unwrap()
-                    .data
-                    .as_ref()
-                    .unwrap()
-            );
         }
     }
 }
@@ -177,7 +208,7 @@ mod selection_tests {
     use crate::scene::procedural_indoor::layout::IndoorLayout;
 
     #[test]
-    fn dining_linen_builds_one_shared_material_and_skips_unused_stock() {
+    fn dining_linen_shares_each_dye_lot_and_skips_unused_stock() {
         let scene =
             IndoorManifest::generate_with_humans(55100, IndoorLayout::Restaurant, 0.65, 0, 0.)
                 .unwrap();
@@ -187,8 +218,9 @@ mod selection_tests {
             .filter_map(tables::dining_linen)
             .collect();
         assert!(used.len() >= 2);
-        let key = (Surface::Fabric, used[0].weave.slot());
-        assert!(used.iter().all(|cloth| cloth.weave.slot() == key.1));
+        let house = used[0].weave;
+        assert!(used.iter().all(|cloth| cloth.weave == house));
+        let key = (Surface::Fabric, house.slot() + 4);
         for mode in 0..3 {
             let mut images = Assets::<Image>::default();
             let mut materials = Assets::<StandardMaterial>::default();
@@ -209,7 +241,14 @@ mod selection_tests {
                 &mut variants,
             );
             let expected = if mode == 0 {
-                let mut slots = std::collections::BTreeSet::from([key.1]);
+                let mut slots: std::collections::BTreeSet<_> = scene
+                    .objects
+                    .iter()
+                    .filter_map(|o| {
+                        tables::dining_linen(o)
+                            .map(|cloth| cloth.table_slot(o, scene.generator_version))
+                    })
+                    .collect();
                 slots.extend(
                     scene
                         .objects
@@ -224,13 +263,16 @@ mod selection_tests {
                         .filter_map(|o| towels::installed_weave(o, scene.generator_version))
                         .map(|w| w.slot()),
                 );
-                slots.len()
+                slots
             } else {
-                usize::from(mode == 1)
+                (mode == 1).then_some(key.1).into_iter().collect()
             };
-            assert_eq!(images.len(), 3 * expected);
-            assert_eq!(materials.len(), expected);
-            assert_eq!(variants.contains_key(&key), mode != 2);
+            assert_eq!(images.len(), 3 * expected.len());
+            assert_eq!(materials.len(), expected.len());
+            assert_eq!(variants.len(), expected.len());
+            for slot in expected {
+                assert!(variants.contains_key(&(Surface::Fabric, slot)));
+            }
         }
     }
 }

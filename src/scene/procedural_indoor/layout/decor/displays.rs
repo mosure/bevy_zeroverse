@@ -228,7 +228,8 @@ impl IndoorManifest {
         (self
             .primary_region()
             .contains_projection(o.position.xz(), 0.)
-            && self.attachment_clear(tf, span, &o))
+            && self.attachment_clear(tf, span, &o)
+            && !self.blocked_front(&o))
         .then_some(o)
     }
 

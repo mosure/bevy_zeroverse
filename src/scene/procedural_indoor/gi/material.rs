@@ -2,6 +2,8 @@
 use super::*;
 use std::sync::Arc;
 
+mod metallic;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TransportMap {
     pub size: u32,
@@ -115,18 +117,19 @@ impl DiffuseMaterial {
             .filter(|_| emission != Vec3::ZERO);
         let shared =
             emissive_texture.is_some() && emissive_texture == mat.base_color_texture.as_ref();
-        let base_map = mat
+        let mut base_map = mat
             .base_color_texture
             .as_ref()
             .and_then(|h| TransportMap::read(h, images, baked, shared));
-        let emission_map = match emissive_texture {
+        let mut emission_map = match emissive_texture {
             Some(_) if shared && base_map.is_some() => EmissionMap::SharedWithBase,
             Some(h) if !shared => TransportMap::read(h, images, baked, true)
                 .map_or(EmissionMap::Uniform, EmissionMap::Separate),
             _ => EmissionMap::Uniform,
         };
+        let metallic = metallic::fold(mat, images, &mut base_map, &mut emission_map);
         Self {
-            albedo: (linear(mat.base_color) * (1.0 - mat.metallic))
+            albedo: (linear(mat.base_color) * (1.0 - metallic))
                 .clamp(Vec3::ZERO, Vec3::splat(0.95)),
             emission,
             uv_transform: mat.uv_transform,
