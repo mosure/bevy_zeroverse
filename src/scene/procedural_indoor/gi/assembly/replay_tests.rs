@@ -5,7 +5,7 @@ use crate::scene::procedural_indoor::photometry::source_color;
 use crate::scene::procedural_indoor::{
     geometry::Geometry,
     humans::{HumanAssembly, HumanOutfit, HumanSurface},
-    layout::IndoorLayout,
+    layout::{IndoorLayout, ObjectKind},
     materials,
     preparation::{self, SceneGeometry},
 };
@@ -135,7 +135,8 @@ fn original_from_geometry(
                     | HumanSurface::Shirt
                     | HumanSurface::Seam
             );
-            let mapped_pigment = (surface == HumanSurface::Eye && person.eye_optics().is_some())
+            let mapped_pigment = (cloth && person.solid_cloth(surface))
+                || (surface == HumanSurface::Eye && person.eye_optics().is_some())
                 || (surface == HumanSurface::Hair && set.portraits.scalps.contains_key(&person.id))
                 || (surface == HumanSurface::Lip && set.portraits.mouths.contains_key(&person.id))
                 || (surface == HumanSurface::FacialHair
@@ -148,7 +149,7 @@ fn original_from_geometry(
             } else if person.uses_knit(surface) {
                 knit.as_ref().expect("static knit proxy exists").clone()
             } else if cloth {
-                let key = humans::cloth_finish(person, surface);
+                let key = humans::cloth_finish(person, surface).expect("printed woven variant");
                 let index = finish_indices.get(&key).copied().unwrap_or(key.0 as usize);
                 result.materials[index].clone()
             } else {
@@ -163,9 +164,6 @@ fn original_from_geometry(
             if cloth {
                 material.uv_transform =
                     humans::person_material(person, surface, set, materials).uv_transform;
-            }
-            if person.plain_underlayer(surface) {
-                material.base_map = None;
             }
             if !mapped_pigment {
                 material.albedo = linear(person.material_color(surface));

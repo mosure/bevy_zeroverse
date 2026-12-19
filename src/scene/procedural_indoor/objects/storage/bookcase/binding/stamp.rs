@@ -10,6 +10,47 @@ pub(super) struct Stamp {
     pub glyph: [u8; 5],
 }
 
+pub(super) fn index(s: Vec3, c: char, rng: &mut impl Rng) -> Stamp {
+    let mut mid = rng.random_range(0.12..0.32);
+    if rng.random_bool(0.23) {
+        mid = 1. - mid;
+    }
+    let half = s.y * rng.random_range(0.045..0.085);
+    let y = s.y * mid;
+    lettering(c, [y - half, y + half])
+}
+
+/// Set the index into the lower area of the binder's replaceable card.
+pub(in super::super) fn index_card(a: &mut Assembly, c: char, tf: Transform, face: [Vec3; 4]) {
+    let height = face[0].distance(face[3]);
+    lettering(c, [height * 0.06, height * 0.94]).draw(a, (Surface::Paper, "books"), tf, face);
+}
+
+fn lettering(c: char, ys: [f32; 2]) -> Stamp {
+    // Same three-by-five lettering as the existing inlaid initials.
+    const DIGITS: [[u8; 5]; 9] = [
+        [2, 6, 2, 2, 7],
+        [6, 1, 2, 4, 7],
+        [6, 1, 2, 1, 6],
+        [5, 5, 7, 1, 1],
+        [7, 4, 6, 1, 6],
+        [3, 4, 7, 5, 7],
+        [7, 1, 2, 2, 2],
+        [7, 5, 7, 5, 7],
+        [7, 5, 7, 1, 6],
+    ];
+    let glyph = match c {
+        '1'..='9' => DIGITS[(c as u8 - b'1') as usize],
+        _ => letter_rows(c as u8).expect("shelf index must be a letter or digit"),
+    };
+    Stamp {
+        stock: Surface::Paper,
+        ink: Surface::Ink,
+        ys,
+        glyph,
+    }
+}
+
 impl Stamp {
     fn ink_cells(self) -> usize {
         self.glyph.iter().map(|b| b.count_ones() as usize).sum()

@@ -3,6 +3,65 @@
 use super::*;
 use crate::scene::procedural_indoor::layout::IndoorObject;
 
+pub(super) fn capsule_bounds(body: &[(Vec3, Vec3, f32)]) -> (Vec3, Vec3) {
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for &(a, b, r) in body {
+        lo = lo.min(a.min(b) - Vec3::splat(r));
+        hi = hi.max(a.max(b) + Vec3::splat(r));
+    }
+    (lo, hi)
+}
+
+/// A single wall column or frame may have many component solids. Reject
+/// distant ones against the actual articulated body before the segment tests.
+/// Placed floor bounds alone do not include the undersides of foot capsules.
+pub(super) fn intersects_columns(body: &[(Vec3, Vec3, f32)], columns: &[(Vec3, Vec3)]) -> bool {
+    if columns.is_empty() {
+        return false;
+    }
+    let (lo, hi) = capsule_bounds(body);
+    let pad = Vec3::splat(0.0001);
+    columns.iter().any(|&(a, b)| {
+        (lo - pad).cmple(b).all()
+            && (hi + pad).cmpge(a).all()
+            && body.iter().any(|&(p, q, r)| box_hit(p, q, r, a, b))
+    })
+}
+
+#[test]
+fn fitted_people_clear_the_same_columns_including_tangent_and_below_grade_capsules() {
+    let mut r = stream(54, 2001);
+    let mut random = || {
+        Vec3::new(
+            r.random_range(-2.0..2.),
+            r.random_range(-2.0..2.),
+            r.random_range(-2.0..2.),
+        )
+    };
+    let mut hits = [0; 2];
+    for i in 0..2048 {
+        let body = std::array::from_fn::<_, 8, _>(|_| {
+            let c = random();
+            (c, c + random() * 0.3, 0.125)
+        });
+        let columns = std::array::from_fn::<_, 16, _>(|j| {
+            let lo = if i % 4 == 0 && j == 2 {
+                body[0].0 + Vec3::X * 0.125
+            } else {
+                random() * 2.
+            };
+            (lo, lo + Vec3::new(0.5, 1., 0.3))
+        });
+        let expected = body
+            .iter()
+            .any(|&(a, b, r)| columns.iter().any(|&(p, q)| box_hit(a, b, r, p, q)));
+        assert_eq!(intersects_columns(&body, &columns), expected);
+        hits[usize::from(expected)] += 1;
+    }
+    assert!(*hits.iter().min().unwrap() > 256);
+}
+
 fn capsule_meets_triangle(a: Vec3, b: Vec3, radius: f32, tri: [Vec3; 3]) -> bool {
     use crate::scene::procedural_indoor::objects::equipment::wires::segment_distance_squared;
     let [u, v, w] = tri;
@@ -123,26 +182,37 @@ pub(super) fn reserve_seat_fit(parts: &mut Vec<(Vec3, Vec3, f32)>, first_leg: us
     }
 }
 
-pub(super) fn worktop_capsules(person: &IndoorHuman, tf: Transform) -> Vec<(Vec3, Vec3, f32)> {
+/// The fitted shell and buttons project beyond the underlying body.
+/// An elbow fitted between a desk chair and the chest has to leave
+/// the same space for cloth as the leading edge of the desk.
+pub(super) fn chest_ease_m(person: &IndoorHuman) -> f32 {
+    person.appearance.as_ref().map_or(0.028, |a| {
+        a.garment_ease + a.garment.torso_ease_m * (person.stature / 1.75) + 0.005
+    })
+}
+
+pub(super) fn worktop_capsules(
+    person: &IndoorHuman,
+    tf: Transform,
+    shape: Option<&workstation::Shape>,
+) -> Vec<(Vec3, Vec3, f32)> {
     // The chest is broad across the shoulders, not equally deep front-to-back.
     // Five overlapping longitudinal capsules bound that elliptical volume and
     // let an abdomen approach a desk edge without shrinking the lateral envelope.
-    let mut table_capsules: Vec<_> = collision_capsules_inner(person, true)
-        .into_iter()
-        .map(|(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r))
-        .collect();
+    let map = |(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r);
+    let mut table_capsules: Vec<_> = match shape {
+        Some(local) => local.at_table(person).iter().copied().map(map).collect(),
+        None => collision_capsules_inner(person, true)
+            .into_iter()
+            .map(map)
+            .collect(),
+    };
     let (waist, chest, width) = table_capsules.remove(1);
     let first_leg = table_capsules.len() - 6;
     // Anny's weight anchor does not shrink the chest/bust linearly with `build`.
     // Draped cloth also bridges the chest-to-waist profile instead of following
     // the abdomen inward. Retain an adult torso-depth floor scaled by stature.
-    let depth = (0.145 * person.build.max(person.stature / 1.75)
-        + person.appearance.as_ref().map_or(0.028, |a| {
-            // The fitted shell and buttons project beyond the rest body's
-            // ease. Reserve that construction before admitting a seated pose.
-            a.garment_ease + a.garment.torso_ease_m * (person.stature / 1.75) + 0.005
-        }))
-    .min(width);
+    let depth = (0.145 * person.build.max(person.stature / 1.75) + chest_ease_m(person)).min(width);
     let right = tf.rotation * (person.joints[9] - person.joints[5]).normalize_or(Vec3::X);
     // Discrete capsule centres leave scalloped gaps between neighbouring ribs.
     // Bound the continuous elliptical torso with the half-spacing hypotenuse,
@@ -210,7 +280,7 @@ pub(crate) fn supported_prop_clear(scene: &IndoorManifest, prop: &IndoorObject) 
             }
             let tf = h.transform();
             let capsules = if at_workstation(h, prop) {
-                worktop_capsules(h, tf)
+                worktop_capsules(h, tf, None)
             } else {
                 collision_capsules(h)
                     .into_iter()

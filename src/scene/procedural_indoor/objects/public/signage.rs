@@ -1,5 +1,8 @@
 //! Poster stands and exhibition pinups share admitted bounds, not a fixed layout.
 use super::*;
+mod exhibit;
+pub(super) use exhibit::exhibition;
+pub(crate) use exhibit::exhibition_prints;
 pub mod floor_guide;
 mod insert;
 pub mod menu;
@@ -134,112 +137,5 @@ pub(super) fn stand(a: &mut Assembly, o: &IndoorObject, version: u32) {
     }
     if tops.len() == 2 {
         a.part(p.finish, label).rod(tops[0], tops[1], s.z * 0.015);
-    }
-}
-
-pub(super) fn exhibition(a: &mut Assembly, o: &IndoorObject) {
-    let p = parameters(o);
-    let label = o.kind.class_name();
-    let width = o.size.x * p.width_fraction;
-    let bottom = o.size.y * p.panel_bottom;
-    let height = o.size.y * (1. - p.top_gap) - bottom;
-    let thickness = o.size.z * 0.06;
-    let offset = (o.size.x - width) * p.horizontal_offset;
-    if p.support == 0 || p.support == 3 {
-        super::supports::build(
-            a,
-            o,
-            &p.base,
-            p.finish,
-            Vec3::new(offset, bottom + height * 0.20, -thickness),
-        );
-    } else {
-        for sign in [-1., 1.] {
-            let x = offset + sign * width * p.foot_width * 0.5;
-            let y = o.size.y * 0.018;
-            if p.support == 4 {
-                a.part(p.finish, label).cylinder(
-                    (o.size.z * 0.36).min(o.size.x * 0.5 - x.abs() - 0.002),
-                    y * 2.,
-                    Transform::from_xyz(x, y, 0.),
-                );
-            } else {
-                a.box_part(
-                    p.finish,
-                    label,
-                    Vec3::new(x, y, 0.),
-                    Vec3::new(o.size.x.min(o.size.z) * 0.07, y * 2., o.size.z * 0.94),
-                    0.004,
-                );
-            }
-            a.part(p.finish, label).rod(
-                Vec3::new(x, y * 2., 0.),
-                Vec3::new(x, bottom + height * 0.12, 0.),
-                o.size.x.min(o.size.z) * 0.018,
-            );
-        }
-    }
-    a.box_part(
-        Surface::Plastic,
-        label,
-        Vec3::new(offset, bottom + height * 0.5, 0.),
-        Vec3::new(width, height, thickness),
-        0.004,
-    );
-    for (side_id, side) in [-1., 1.].into_iter().enumerate() {
-        let layout = super::super::super::materials::composition::Composition::scattered(
-            o.seed.wrapping_add(side_id as u64 * 9103),
-            p.artwork_count,
-            [
-                p.margins[0],
-                p.margins[2],
-                1. - p.margins[0] - p.margins[1],
-                1. - p.margins[2] - p.margins[3],
-            ],
-        );
-        for region in layout.regions {
-            let [x, y, w, h] = region.bounds;
-            let mut child = o.clone();
-            child.kind = ObjectKind::WallArt;
-            child.size = Vec3::new(width * w, height * h, 0.024_f32.min(o.size.z * 0.06));
-            child.variant = (region.seed % 6) as u32;
-            child.seed = region.seed;
-            child.position = Vec3::ZERO;
-            let mut picture = Assembly::default();
-            super::super::wall_panel(&mut picture, &child);
-            picture.parts = picture
-                .parts
-                .into_iter()
-                .map(|((surface, label), g)| {
-                    let label = if surface == Surface::Art {
-                        format!(
-                            "{label}#finish{}",
-                            super::super::super::materials::variants::object_slot(
-                                surface,
-                                child.seed,
-                                child.finish_seed
-                            )
-                        )
-                    } else {
-                        label
-                    };
-                    ((surface, label), g)
-                })
-                .collect();
-            append_at(
-                a,
-                picture,
-                Transform::from_xyz(
-                    offset + (x + w * 0.5 - 0.5) * width,
-                    bottom + y * height,
-                    side * (thickness * 0.5 + child.size.z * 0.5 + 0.0006),
-                )
-                .with_rotation(Quat::from_rotation_y(if side > 0. {
-                    0.
-                } else {
-                    PI
-                })),
-            );
-        }
     }
 }

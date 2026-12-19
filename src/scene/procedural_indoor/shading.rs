@@ -2,7 +2,15 @@
 //! (and its depth, semantic, flow and voxel contracts), without a renderer fork.
 use bevy::{prelude::*, shader::Source};
 
+pub(super) mod contact;
 mod frost;
+#[cfg(not(target_arch = "wasm32"))]
+mod volume;
+
+#[cfg(not(target_arch = "wasm32"))]
+const LIBRARIES: usize = 5;
+#[cfg(target_arch = "wasm32")]
+const LIBRARIES: usize = 3;
 
 pub(super) struct IndoorShadingPlugin;
 
@@ -20,8 +28,8 @@ pub enum GlassFilter {
 
 #[derive(Resource)]
 pub(crate) struct IndoorShaders {
-    handles: [Handle<Shader>; 2],
-    installed: [bool; 2],
+    handles: [Handle<Shader>; LIBRARIES],
+    installed: [bool; LIBRARIES],
 }
 
 impl IndoorShaders {
@@ -38,11 +46,16 @@ impl Plugin for IndoorShadingPlugin {
         let handles = [
             server.load("embedded://bevy_pbr/render/pbr_fragment.wesl"),
             server.load("embedded://bevy_pbr/transmission.wesl"),
+            server.load("embedded://bevy_pbr/render/shadows.wesl"),
+            #[cfg(not(target_arch = "wasm32"))]
+            server.load("embedded://bevy_pbr/light_probe/irradiance_volume.wesl"),
+            #[cfg(not(target_arch = "wasm32"))]
+            server.load("embedded://bevy_pbr/render/pbr_functions.wesl"),
         ];
         app.init_resource::<GlassFilter>()
             .insert_resource(IndoorShaders {
                 handles,
-                installed: [false; 2],
+                installed: [false; LIBRARIES],
             })
             .add_systems(PreUpdate, install.run_if(pending));
         frost::build(app);
@@ -58,8 +71,13 @@ fn install(
     mut state: ResMut<IndoorShaders>,
     filter: Res<GlassFilter>,
 ) {
-    for i in 0..2 {
+    for i in 0..LIBRARIES {
         if state.installed[i] {
+            continue;
+        }
+        // Publish the new sampling function before installing its caller.
+        #[cfg(not(target_arch = "wasm32"))]
+        if i == 4 && !state.installed[3] {
             continue;
         }
         let Some(mut shader) = shaders.get_mut(&state.handles[i]) else {
@@ -68,18 +86,19 @@ fn install(
         let Source::Wesl(source) = &shader.source else {
             panic!("Expected Bevy 0.20 WESL PBR libraries");
         };
-        let updated = if i == 0 {
-            let source = clearcoat_prepass(&anisotropy_prepass(source));
-            // Refractive glass is absent from Bevy's opaque prepass. SSAO at
-            // this pixel describes the wall or furniture behind the pane.
-            let ssao = "@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {";
-            assert_eq!(source.matches(ssao).count(), 1, "requalify glass SSAO");
-            directional_sky(&source.replace(
+        let updated = match i {
+            0 => {
+                let source = clearcoat_prepass(&anisotropy_prepass(source));
+                // Refractive glass is absent from Bevy's opaque prepass. SSAO at
+                // this pixel describes the wall or furniture behind the pane.
+                let ssao = "@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {";
+                assert_eq!(source.matches(ssao).count(), 1, "requalify glass SSAO");
+                directional_sky(&source.replace(
                 ssao,
                 "@if(SCREEN_SPACE_AMBIENT_OCCLUSION && !STANDARD_MATERIAL_SPECULAR_TRANSMISSION) {",
             ))
-        } else {
-            match *filter {
+            }
+            1 => match *filter {
                 GlassFilter::Default => transmission_filter(source, false),
                 GlassFilter::Legacy => source.to_string(),
                 GlassFilter::Reference => transmission_filter(source, true)
@@ -89,7 +108,13 @@ fn install(
                     )
                     .replace("let taps = 16;", "let taps = 2048;"),
                 GlassFilter::LegacyReference => legacy_reference(source),
-            }
+            },
+            2 => contact::shader(source),
+            #[cfg(not(target_arch = "wasm32"))]
+            3 => volume::sampler(source),
+            #[cfg(not(target_arch = "wasm32"))]
+            4 => volume::lighting(source),
+            _ => unreachable!(),
         };
         shader.source = Source::Wesl(updated.into());
         state.installed[i] = true;

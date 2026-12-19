@@ -27,7 +27,7 @@ pub(super) fn iris(seed: u64, eye: Vec3, rotation: Quat, scale: f32, mesh: &mut 
             let (inside, rejected) =
                 split(&polygon, |p| p.truncate().dot(direction) - offset, None);
             emit(&rejected, outside, mesh);
-            polygon = inside;
+            polygon = inside.into_owned();
             if polygon.len() < 3 {
                 break;
             }
@@ -58,7 +58,7 @@ pub(super) fn iris(seed: u64, eye: Vec3, rotation: Quat, scale: f32, mesh: &mut 
         }
         let (front, back) = split(&triangle, |p| p.z, None);
         emit(&back, HumanSurface::Eye, mesh);
-        let iris = partition(front, radius, HumanSurface::Eye, mesh);
+        let iris = partition(front.into_owned(), radius, HumanSurface::Eye, mesh);
         let pupil = partition(iris, pupil, HumanSurface::Iris, mesh);
         emit(&pupil, HumanSurface::Detail, mesh);
     }
@@ -68,6 +68,7 @@ pub(super) fn iris(seed: u64, eye: Vec3, rotation: Quat, scale: f32, mesh: &mut 
 pub(super) fn append(
     h: &IndoorHuman,
     posed: &[Vec3],
+    normals: &[Vec3],
     topology: &projection::Topology,
     sources: Option<&[super::activity::binding::Binding]>,
     eyes: &[Vec3],
@@ -121,6 +122,7 @@ pub(super) fn append(
     };
     let world = |p: Vec3| origin + rotation * p;
     let pigmented = h.face_pigment().is_some();
+    let detail = program.portrait.and_then(|p| p.detail);
     // A shared cut with modest bilateral differences. Keep the outer end
     // finer than the nasal end, even when the expression raises one brow.
     let mut brows = super::stream(h.seed, u64::from_le_bytes(*b"BrowSide"));
@@ -186,7 +188,19 @@ pub(super) fn append(
                         ))
                     }));
                 }
-                let (z, n) = hit.map_or((-0.014 * scale, Vec3::NEG_Z), |v| (v.z, v.normal));
+                let (z, n) = hit.map_or((-0.014 * scale, Vec3::NEG_Z), |v| {
+                    // The fibres thin to bare skin at both margins. Match the
+                    // interpolated forehead normal there, including across a
+                    // triangle edge. The support weights also drive animation.
+                    let normal = if detail.is_some() {
+                        let [a, b, c] = v.source.map(|i| normals[usize::from(i)]);
+                        let [u, v, w] = v.weights;
+                        (inverse * (a * u + b * v + c * w)).normalize_or(Vec3::NEG_Z)
+                    } else {
+                        v.normal
+                    };
+                    (v.z, normal)
+                });
                 let lift = if pigmented {
                     0.00045 * scale + (1. - side.abs()) * width * 0.00050 * scale
                 } else if rounded {
@@ -196,7 +210,9 @@ pub(super) fn append(
                 };
                 let p = Vec3::new(x, y, z - lift);
                 g.positions.push(world(p).to_array());
-                let normal = if rounded {
+                let normal = if detail.is_some() {
+                    (n + Vec3::Y * (side * 0.052 * width)).normalize_or(n)
+                } else if rounded {
                     (n + Vec3::Y * (side * 0.28)).normalize_or(n)
                 } else {
                     Vec3::NEG_Z
@@ -316,9 +332,23 @@ mod tests {
         let eyes = [-0.032, 0.032].map(|x| world(Vec3::X * x));
         let mut mesh = HumanAssembly::default();
         let topology = projection::Topology::new(&[0, 1, 2, 3], face.len(), |_| true);
-        append(&h, &face, &topology, None, &eyes, rot, 1., &mut mesh);
+        let normal = rot * Vec3::new(0.14, 0.19, -1.).normalize();
+        append(
+            &h,
+            &face,
+            &[normal; 4],
+            &topology,
+            None,
+            &eyes,
+            rot,
+            1.,
+            &mut mesh,
+        );
         let brow = &mesh.parts[&HumanSurface::Brow];
         assert_eq!(brow.positions.len(), 2 * 17 * 3);
+        for n in &brow.normals {
+            assert!(normal.dot(Vec3::from(*n)) > 0.997);
+        }
         for (i, patch) in brow
             .positions
             .as_chunks::<{ 17 * 3 }>()

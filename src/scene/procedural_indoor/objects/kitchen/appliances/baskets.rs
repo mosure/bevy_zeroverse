@@ -195,6 +195,7 @@ impl WashBasket {
         for utensil in &self.utensils {
             let item = IndoorObject {
                 kind: ObjectKind::Flatware,
+                variant: 0,
                 size: utensil.size,
                 seed: utensil.seed,
                 finish_seed: Some(basket.seed),

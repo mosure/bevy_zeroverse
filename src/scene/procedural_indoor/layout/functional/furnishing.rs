@@ -26,6 +26,7 @@ pub(super) mod rehearsal;
 pub(super) mod retail;
 mod side_room;
 pub(super) mod stair_hall;
+mod study;
 mod table_rows;
 mod teaching;
 pub(super) mod transit;
@@ -75,7 +76,7 @@ impl IndoorManifest {
             && self.layout == IndoorLayout::LockerRoom
             && self.generator_version >= towels::VERSION
         {
-            towels::dress_changing_bench(&mut o);
+            towels::dress_changing_towel(&mut o);
         }
         if !self.permits_table_item(support, kind) {
             return false;
@@ -83,7 +84,8 @@ impl IndoorManifest {
         o.solid = false;
         o.support = Some(support.id);
         let garden = support.kind == ObjectKind::Table
-            && support.variant == crate::scene::procedural_indoor::objects::tables::garden::VARIANT;
+            && self.layout == IndoorLayout::Courtyard
+            && !support.neighbor;
         let personal = matches!(
             kind,
             ObjectKind::Phone
@@ -178,13 +180,13 @@ impl IndoorManifest {
                     SpaceRole::Teaching,
                     vec![ObjectKind::TeachingBoard, ObjectKind::Lectern],
                 ),
-                IndoorLayout::Gallery => (
-                    SpaceRole::Exhibition,
-                    vec![ObjectKind::ExhibitionPanel, ObjectKind::ExhibitPlinth],
-                ),
-                IndoorLayout::Showroom => (
-                    SpaceRole::Demonstration,
-                    vec![ObjectKind::ExhibitPlinth, ObjectKind::InformationStand],
+                IndoorLayout::Gallery | IndoorLayout::Showroom => (
+                    if zone.activity == IndoorLayout::Gallery {
+                        SpaceRole::Exhibition
+                    } else {
+                        SpaceRole::Demonstration
+                    },
+                    exhibition::anchors(self, zone_index, zone.activity),
                 ),
                 IndoorLayout::Workshop => (SpaceRole::Work, vec![]),
                 IndoorLayout::Lounge => (SpaceRole::Waiting, vec![]),
@@ -571,28 +573,32 @@ impl IndoorManifest {
                     {
                         break;
                     }
-                    let q = min + Vec2::splat(0.70) + (max - min - Vec2::splat(1.4)) * uv;
+                    let mut q = min + Vec2::splat(0.70) + (max - min - Vec2::splat(1.4)) * uv;
                     if matches!(
                         zone.activity,
                         IndoorLayout::Classroom | IndoorLayout::LectureHall
                     ) {
                         let size = collection.chair(&mut r);
                         let yaw = r.random_range(-0.12..0.12);
-                        if let Some(id) = self.public_fit(
-                            index,
-                            ObjectKind::Chair,
-                            Vec3::new(q.x, 0., q.y),
-                            size,
-                            yaw,
-                            &mut r,
-                        ) {
-                            self.objects[id].variant = if zone.activity == IndoorLayout::LectureHall
-                            {
-                                11
-                            } else {
-                                10
-                            };
+                        let classroom = zone.activity == IndoorLayout::Classroom;
+                        let front = min.y + CLASSROOM_FRONT_M;
+                        if classroom {
+                            q.y = front + 0.48 + (max.y - front - 0.96).max(0.) * uv.y;
                         }
+                        self.public_fit_with(
+                            index,
+                            FloorProposal {
+                                kind: ObjectKind::Chair,
+                                position: Vec3::new(q.x, 0., q.y),
+                                size,
+                                yaw,
+                            },
+                            &mut r,
+                            |o| {
+                                o.variant = if classroom { 10 } else { 11 };
+                                !classroom || o.bounds().0.z >= front
+                            },
+                        );
                     } else {
                         self.dining_table(
                             index,

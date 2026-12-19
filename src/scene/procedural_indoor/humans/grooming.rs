@@ -2,6 +2,33 @@
 use super::{stream, Deserialize, Rng, Serialize};
 use bevy::prelude::Vec2;
 
+/// Both coordinates refer to the same cut edge in the wearer's rest mesh.
+/// Stubble runs from lip to chin. Skin wraps around the head at eye level.
+#[derive(Clone, Copy)]
+pub(crate) struct CutEdge {
+    pub stubble: [Vec2; 2],
+    pub skin: [Vec2; 2],
+}
+pub(crate) type BeardLine = std::sync::Arc<[CutEdge]>;
+
+/// Small UV guides can outlive the assemblies when mesh packing and
+/// pigment generation run concurrently. No skinning data is retained.
+#[derive(Default)]
+pub(crate) struct GroomLines {
+    pub clippers: super::hair::ClipperLines,
+    pub beards: std::collections::BTreeMap<usize, BeardLine>,
+}
+impl GroomLines {
+    pub fn record(&mut self, id: usize, binding: &super::hair::GroomBinding) {
+        if let Some(line) = &binding.clipper_line {
+            self.clippers.insert(id, line.clone());
+        }
+        if let Some(line) = &binding.beard_line {
+            self.beards.insert(id, line.clone());
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FacialHairStyle {

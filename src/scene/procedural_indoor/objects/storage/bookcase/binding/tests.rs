@@ -3,6 +3,25 @@ use crate::scene::procedural_indoor::objects::audit::check_shell;
 use std::collections::BTreeSet;
 
 #[test]
+fn volume_identifiers_replace_the_spine_surface_without_open_edges() {
+    for (index, c) in "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars().enumerate() {
+        let mut a = Assembly::default();
+        let tf = Transform::from_xyz(-0.04, 1.28, 0.04).with_rotation(Quat::from_rotation_z(-0.18));
+        with_jacket(
+            &mut a,
+            0,
+            Some(index as u64),
+            Vec3::new(0.021, 0.288, 0.168),
+            tf,
+            Spine::Indexed(c),
+            shelf_set::VERSION,
+        );
+        assert!(matches!(check_shell(&a), 92 | 108 | 116));
+        assert!(a.parts.contains_key(&(Surface::Ink, "books".to_string())));
+    }
+}
+
+#[test]
 fn boards_pages_and_inlaid_letters_share_one_closed_skin() {
     let mut counts = BTreeSet::new();
     for edition in 0..128 {
@@ -27,7 +46,7 @@ fn boards_pages_and_inlaid_letters_share_one_closed_skin() {
                     Some(edition),
                     size,
                     tf,
-                    slot,
+                    slot.into(),
                     jacket::BINDING_VERSION,
                 );
                 let faces = check_shell(&a);
@@ -53,7 +72,7 @@ fn spine_chart_follows_the_actual_arc_and_preserves_both_folds() {
             None,
             size,
             Transform::IDENTITY,
-            Some(jacket::FIRST),
+            Spine::Printed(jacket::FIRST),
             jacket::BINDING_VERSION,
         );
         let g = &a.parts[&(
@@ -73,4 +92,50 @@ fn spine_chart_follows_the_actual_arc_and_preserves_both_folds() {
             assert!(ratio > 0. && (ratio - *density.get_or_insert(ratio)).abs() < 1e-4);
         }
     }
+}
+
+#[test]
+fn flat_jackets_can_face_up_or_down_with_unchanged_contact_and_readable_type() {
+    let size = Vec3::new(0.03, 0.22, 0.17);
+    let tf = Transform::from_xyz(-size.y * 0.5, size.x * 0.5, 0.)
+        .with_rotation(Quat::from_rotation_z(-FRAC_PI_2));
+    let slot = Some(jacket::FIRST);
+    let key = (
+        Surface::PrintedPaper,
+        format!("books#finish{}#uv_local", jacket::FIRST),
+    );
+    let mut face_up = 0;
+    for pile in 0_u64..8 {
+        for volume in 0_u64..8 {
+            let seed = ((volume << 61) | (8 * pile + volume)).wrapping_add(1);
+            let assemble = |version| {
+                let mut a = Assembly::default();
+                let spine = Spine::stacked(slot, pile << 61, seed, version);
+                with_jacket(&mut a, seed, None, size, tf, spine, version);
+                a
+            };
+            let prior = assemble(500);
+            let now = assemble(501);
+            assert_eq!(check_shell(&prior), check_shell(&now));
+            let old = &prior.parts[&key];
+            let new = &now.parts[&key];
+            assert_eq!(old.positions, new.positions);
+            assert_eq!(old.indices, new.indices);
+            assert_eq!(old.normals, new.normals);
+            assert_eq!(old.uvs[0], [0., 1.]);
+            assert!(new.normals[0][1] > 0.999);
+            if new.uvs[0] == [1., 0.] {
+                face_up += 1;
+                // Every quad uses the opposite quad of the unfolded cover
+                // rotated 180 degrees. No mirror at the spine or fore edge.
+                let shoulders = old.uvs.as_chunks::<4>().0.iter().rev();
+                for (a, b) in shoulders.zip(new.uvs.as_chunks::<4>().0) {
+                    assert_eq!(*b, [a[2], a[3], a[0], a[1]]);
+                }
+            } else {
+                assert_eq!(old.uvs, new.uvs);
+            }
+        }
+    }
+    assert_eq!(face_up, 50);
 }

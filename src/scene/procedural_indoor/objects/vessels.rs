@@ -2,9 +2,11 @@
 use super::*;
 use crate::scene::procedural_indoor::geometry::{ProfileJoints, RevolvedOutline};
 
+mod cut;
 mod legacy;
 mod section;
 mod wall;
+pub(crate) use cut::{dress, Arrangement, CUT_STEMS};
 pub(crate) use section::{Section, Study};
 pub(crate) const FITTED: u32 = 472;
 
@@ -102,10 +104,13 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if version < FITTED {
         return legacy::build(a, o);
     }
-    let p = parameters(o);
-    let shape = Section::sample(o, &p);
+    let arrangement = Arrangement::sample(o, version);
+    let vessel = arrangement.as_ref().map_or(o, |plan| &plan.vessel);
+    let p = parameters(vessel);
+    let shape = Section::sample(vessel, &p);
     let ring = shape.ring(&p);
-    let profile = shape.shell(o.size.y, &p, &ring);
+    let shell = shape.shell(vessel.size.y, &p, &ring);
+    let profile = &shell.profile;
     let g = a.part(p.finish, o.kind.class_name());
     // Creases at the foot and floor own separate planar UV charts.
     let splits = if p.foot_recess_m > 0. { 4 } else { 2 };
@@ -113,7 +118,10 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         (profile.len() + splits) * ring.meridians().len(),
         6 * (profile.len() - 2) * shape.sides as usize,
     );
-    ring.sweep(g, &profile, ProfileJoints::Smooth, Transform::IDENTITY);
+    ring.sweep(g, profile, ProfileJoints::Smooth, Transform::IDENTITY);
+    if let Some(plan) = arrangement {
+        plan.build(a, o, shape.floor_m, shell.bore_radius());
+    }
 }
 
 fn rolled_lip(profile: &mut Vec<(f32, f32)>, mouth: f32, wall: f32, wall_top: f32, lip_rise: f32) {

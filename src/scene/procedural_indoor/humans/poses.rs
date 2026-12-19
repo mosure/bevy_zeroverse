@@ -1,10 +1,55 @@
 //! Continuous end-effector programs, solved with fixed-length two-bone IK.
 //! Activity labels describe the support context; they are not pose lookup tables.
 use super::*;
+#[cfg(test)]
+pub(super) mod contact_tests;
 pub(super) mod lap;
 mod palm;
 mod pan;
 pub use palm::PalmPose;
+
+/// Resting contact on the writing side of a chair, in metres in
+/// the occupant's frame. The other arm can gesture independently.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TabletArm {
+    pub left_handed: bool,
+    pub height_m: f32,
+    pub lower_xz: Vec2,
+    pub upper_xz: Vec2,
+}
+
+impl TabletArm {
+    pub(super) fn index(self) -> usize {
+        usize::from(!self.left_handed)
+    }
+
+    pub(super) fn matches_seat(self, scene: &IndoorManifest, h: &IndoorHuman) -> bool {
+        use crate::scene::procedural_indoor::objects::chairs::TeachingSeat;
+        if !h.pose.seated() || h.worktop_contact.is_some() {
+            return false;
+        }
+        let Some(support) = h
+            .chair
+            .and_then(|id| scene.objects.get(id))
+            .and_then(|chair| TeachingSeat::writing_support(chair, scene.generator_version))
+        else {
+            return false;
+        };
+        let elbow = 6 + 4 * self.index();
+        let Some([elbow, wrist]) = h.joints.get(elbow..elbow + 2) else {
+            return false;
+        };
+        // The elbow stays near the surface. A speaking occupant can
+        // raise the wrist, within the length of their own forearm.
+        support.left == self.left_handed
+            && support.height() == self.height_m
+            && support.bounds() == (self.lower_xz, self.upper_xz)
+            && (0.015..0.15).contains(&(elbow.y - self.height_m))
+            && (0.015..0.39).contains(&(wrist.y - self.height_m))
+            && wrist.y - elbow.y <= h.arm_lengths()[1] * 0.85
+    }
+}
+
 pub use pan::PanPosture;
 pub(in crate::scene::procedural_indoor) use pan::VERSION as PAN_VERSION;
 pub(super) mod table;
@@ -29,6 +74,48 @@ impl WaitingSeat {
     }
 }
 
+/// Fixation in the initial study space. All points are in the seated
+/// actor's local frame, in metres, independent of any camera or scene IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudyTarget {
+    Page(Vec3),
+    Board(Vec3),
+    Presenter(Vec3),
+}
+
+impl StudyTarget {
+    pub fn point(self) -> Vec3 {
+        match self {
+            Self::Page(p) | Self::Board(p) | Self::Presenter(p) => p,
+        }
+    }
+
+    pub(super) fn fits(self, pose: HumanPoseKind, head: Vec3) -> bool {
+        let distance = self.point().distance(head);
+        match self {
+            Self::Page(_) => {
+                matches!(
+                    pose,
+                    HumanPoseKind::SeatedListening | HumanPoseKind::SeatedWorking
+                ) && (0.20..=1.6).contains(&distance)
+            }
+            Self::Board(_) | Self::Presenter(_) => {
+                pose == HumanPoseKind::SeatedListening && (0.85..=24.2).contains(&distance)
+            }
+        }
+    }
+}
+
+impl PoseProgram {
+    pub fn page_target_m(&self) -> Option<Vec3> {
+        match self.study_target_m? {
+            StudyTarget::Page(point) => Some(point),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PoseProgram {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,6 +124,10 @@ pub struct PoseProgram {
     /// Head orientation already encodes the direction. No scene IDs are needed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seated_focus_m: Option<f32>,
+    /// A visible point on a page, writing surface or presenter. Like
+    /// head yaw and pitch, this describes the initial pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub study_target_m: Option<StudyTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression: Option<super::expression::Expression>,
     #[serde(default)]
@@ -47,6 +138,9 @@ pub struct PoseProgram {
     /// A deep seat or high front edge can call for a forward perch or heel lift.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pan_posture: Option<PanPosture>,
+    /// Reference the exposed top when refitting the shoulder and pelvis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tablet_arm: Option<TabletArm>,
     /// Distance drawn back from the usual floor-supported ankle position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seated_ankle_setback_m: Option<f32>,
@@ -92,6 +186,10 @@ pub struct PoseProgram {
     /// Elbow-relative presentation of unoccupied hands. Omitted on older poses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palm_pose: Option<[PalmPose; 2]>,
+    /// Finger spacing over a thigh or work surface, from close to relaxed.
+    /// Separate from the fan of a gesturing hand. Older poses omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting_spread: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +286,7 @@ impl PoseProgram {
             limb_proportions: morphology::LimbProportions::sample(seed),
             chair_seat_height_m: None,
             pan_posture: None,
+            tablet_arm: None,
             seated_ankle_setback_m: None,
             stool_support: None,
             waiting_seat: None,
@@ -237,6 +336,7 @@ impl PoseProgram {
             expression: Some(super::expression::Expression::sample(seed, pose)),
             hand_fixation: super::eyes::HandFixation::sample(seed, pose),
             seated_focus_m: None,
+            study_target_m: None,
             head_roll: rng.random_range(-0.10..0.10),
             finger_curl: std::array::from_fn(|i| {
                 let open = rng.random_range(0.08..0.32);
@@ -250,6 +350,11 @@ impl PoseProgram {
             index_extension: pointing,
             free_hands: Some(HandPosture::sample(seed, pose, pointing)),
             palm_pose: PalmPose::sample(seed, pose),
+            resting_spread: (seated && pose != HumanPoseKind::Cycling).then(|| {
+                let mut hands = stream(seed, u64::from_le_bytes(*b"LapHands"));
+                let common = hands.random_range(0.0..1.);
+                std::array::from_fn(|_| 0.38 * common + 0.62 * hands.random_range(0.0..1.))
+            }),
         };
         program.fit_free_arms(seed, pose);
         program
@@ -411,14 +516,15 @@ impl PoseProgram {
                 side * self.stance * 0.5,
                 0.105 + lift,
                 if seated {
-                    -0.34 * s + stride + self.seated_ankle_setback_m.unwrap_or(0.) - forward
+                    let z =
+                        -0.34 * s + stride + self.seated_ankle_setback_m.unwrap_or(0.) - forward;
+                    self.pan_posture
+                        .map_or(z, |pan| pan.ankle_z(i, z, s, build))
                 } else {
                     stride
                 },
             );
-            let goal = support
-                .filter(|p| p.uses_rail(stature))
-                .map_or(goal, |p| p.foot_goal(goal.x, stature));
+            let goal = support.map_or(goal, |p| p.foot_goal(goal, stature));
             let goal = match (&self.exercise, cycle) {
                 (_, Some(mount)) => mount.ankle(i, s),
                 (Some(support), None) => goal + Vec3::Y * support.sole_heights()[i],
@@ -431,7 +537,12 @@ impl PoseProgram {
             joints.extend([hip, knee, ankle, toe]);
         }
         if seated && self.free_hands.is_some() && self.exercise.is_none() {
-            lap::fit(&mut joints, s, build);
+            lap::fit(
+                &mut joints,
+                s,
+                build,
+                self.resting_spread.map(|_| torso * Vec3::X),
+            );
         }
         joints
     }
@@ -549,6 +660,31 @@ mod tests {
     }
 
     #[test]
+    fn study_targets_replay_in_person_space_and_require_a_plausible_distance() {
+        use HumanPoseKind::{SeatedListening, SeatedWorking};
+        let mut program = PoseProgram::sample(37, SeatedListening);
+        let head = Vec3::Y * 1.27;
+        let paper = head + Vec3::new(0.15, -0.5, -0.39);
+        let stage = head + Vec3::new(-1., 0.31, -4.);
+        for goal in [
+            StudyTarget::Page(paper),
+            StudyTarget::Board(stage),
+            StudyTarget::Presenter(stage),
+        ] {
+            assert!(goal.fits(SeatedListening, head));
+            program.study_target_m = Some(goal);
+            let replay: PoseProgram =
+                serde_json::from_slice(&serde_json::to_vec(&program).unwrap()).unwrap();
+            assert_eq!(replay, program);
+        }
+        assert!(!StudyTarget::Board(paper).fits(SeatedListening, head));
+        assert!(!StudyTarget::Page(stage).fits(SeatedListening, head));
+        assert!(!StudyTarget::Presenter(stage).fits(SeatedWorking, head));
+        assert!(!StudyTarget::Board(Vec3::NAN).fits(SeatedListening, head));
+        assert!(!StudyTarget::Presenter(100. * stage).fits(SeatedListening, head));
+    }
+
+    #[test]
     fn legacy_program_defaults_keep_unrecorded_head_and_hand_motion_neutral() {
         let program = PoseProgram::sample(42, HumanPoseKind::StandingPresenting);
         let mut json = serde_json::to_value(program).unwrap();
@@ -560,8 +696,10 @@ mod tests {
             "free_hands",
             "expression",
             "palm_pose",
+            "resting_spread",
             "hand_fixation",
             "seated_focus_m",
+            "study_target_m",
             "index_extension",
             "limb_proportions",
         ] {
@@ -569,8 +707,10 @@ mod tests {
         }
         let decoded: PoseProgram = serde_json::from_value(json).unwrap();
         assert!(decoded.palm_pose.is_none());
+        assert!(decoded.resting_spread.is_none());
         assert!(decoded.hand_fixation.is_none());
         assert!(decoded.seated_focus_m.is_none());
+        assert!(decoded.study_target_m.is_none());
         assert_eq!(decoded.head_pitch, 0.);
         assert_eq!(decoded.head_roll, 0.);
         assert_eq!(decoded.finger_curl, [0.; 2]);

@@ -2,6 +2,63 @@
 //! anatomical pelvis-to-seat distance varies with stature and body shape.
 use super::*;
 
+/// Anatomical shoulder fitting can move the elbow, and settling the hips
+/// onto the seat can translate the arm by several centimetres. Keep the
+/// two planned heights relative to the writing pad. At a fixed height
+/// each endpoint moves on a horizontal circle. Use the closest point to
+/// the original reach, retaining the lengths of the two bones.
+fn writing_arm(
+    h: &IndoorHuman,
+    joints: &mut [Vec3],
+    arm: super::super::poses::TabletArm,
+    floor: f32,
+) {
+    fn place(root: Vec3, target: Vec3, length: f32, fallback: Vec3) -> Vec3 {
+        let rise = (target.y - root.y).clamp(-0.996 * length, 0.996 * length);
+        let span = (length * length - rise * rise).sqrt();
+        let step = (target - root).with_y(0.).normalize_or(fallback);
+        root + step * span + Vec3::Y * rise
+    }
+    let k = 5 + 4 * arm.index();
+    let [upper, lower] = h.arm_lengths();
+    let [e, w, p] = [1, 2, 3].map(|i| h.joints[k + i] + Vec3::Y * floor);
+    let elbow = place(joints[k], e, upper, Vec3::NEG_Z);
+    let wrist = place(elbow, w, lower, Vec3::NEG_Z);
+    let hand = wrist + (wrist - elbow).normalize_or(Vec3::NEG_Z) * p.distance(w);
+    joints[k + 1..=k + 3].copy_from_slice(&[elbow, wrist, hand]);
+}
+
+impl super::super::poses::TabletArm {
+    /// The fitted arm sits over the pad before the sleeve is cut. Fold
+    /// down the fabric ease that would otherwise pass into the writing
+    /// surface. Work on the continuous shell, before seams and skinning.
+    pub(super) fn settle_sleeve(
+        self,
+        surface: &mut [Vec3],
+        body: &AnnyBody,
+        dominant: &[usize],
+        labels: &[String],
+    ) {
+        let side = if self.left_handed { ".L" } else { ".R" };
+        let lo = self.lower_xz - Vec2::splat(0.022);
+        let hi = self.upper_xz + Vec2::splat(0.022);
+        for &i in &super::lap::arm_vertices(body)[self.index()] {
+            let p = &mut surface[i];
+            let d = p.y - self.height_m;
+            if !(-0.024..0.008).contains(&d) || p.xz().cmplt(lo).any() || p.xz().cmpgt(hi).any() {
+                continue;
+            }
+            let name = &labels[dominant[i]];
+            if name.ends_with(side)
+                && (super::super::garments::is_arm(name) || name.starts_with("metacarpal"))
+            {
+                let u = (d + 0.004).max(0.);
+                p.y = self.height_m + 0.002 + u * u / 0.024;
+            }
+        }
+    }
+}
+
 pub(super) fn fit(
     h: &IndoorHuman,
     seat_height_m: f32,
@@ -44,11 +101,18 @@ pub(super) fn fit(
         seat_height_m + ease + 0.002
     };
     let offset = (target - underside).clamp(-travel, travel);
-    if offset.abs() < 0.001 {
-        return false;
+    let tablet_arm = h.pose_program.as_ref().and_then(|p| p.tablet_arm);
+    let aligned = offset.abs() < 0.001;
+    if !aligned {
+        for joint in &mut joints[..13] {
+            joint.y += offset;
+        }
     }
-    for joint in &mut joints[..13] {
-        joint.y += offset;
+    if let Some(arm) = tablet_arm {
+        writing_arm(h, joints, arm, floor);
+    }
+    if aligned {
+        return tablet_arm.is_some();
     }
     for (hip, side) in [(13, -1.), (17, 1.)] {
         let root = joints[hip];

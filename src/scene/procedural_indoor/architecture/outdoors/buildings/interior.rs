@@ -1,6 +1,7 @@
 //! A shared shallow room behind a window-facing storey. Neighboring bays look
 //! into the same metric space, so the perspective and occlusions agree.
 use super::*;
+use crate::scene::procedural_indoor::materials::exterior::recess;
 use bay::{Aperture, Face};
 
 pub(super) struct Room {
@@ -27,14 +28,39 @@ impl Room {
         }
     }
 
-    pub(super) fn build(&self, a: &mut Assembly, face: &Face) {
-        let wall = finish(Surface::Paint, "wall", self.seed);
-        face.panel(
-            a.part(Surface::Paint, &wall),
-            self.bounds.lo,
-            self.bounds.hi,
-            self.rear,
-        );
+    pub(super) fn build(
+        &self,
+        a: &mut Assembly,
+        face: &Face,
+        opening_m2: Option<f32>,
+        occupancy: Option<recess::evening::Occupancy>,
+    ) {
+        let light = opening_m2.map(|opening| {
+            recess::Light::sample(
+                self.bounds.hi - self.bounds.lo,
+                self.rear - self.front,
+                opening,
+            )
+        });
+        let lining = |surface, name| match light {
+            Some(day) => day.label(surface, name),
+            None => finish(surface, name, self.seed),
+        };
+        let wash = occupancy.and_then(|schedule| schedule.wall(self.seed));
+        let lit = wash.is_some();
+        let wall = wash.unwrap_or_else(|| lining(Surface::Paint, "wall"));
+        let g = a.part(Surface::Paint, &wall);
+        let start = g.positions.len();
+        face.panel(g, self.bounds.lo, self.bounds.hi, self.rear);
+        if lit {
+            // Map the continuous back wall once across the whole room.
+            // This also handles the reversed winding on opposite facades.
+            let size = self.bounds.hi - self.bounds.lo;
+            for (&p, uv) in g.positions[start..].iter().zip(&mut g.uvs[start..]) {
+                let v = Vec3::from(p) - face.origin;
+                *uv = ((Vec2::new(v.dot(face.axis), v.y) - self.bounds.lo) / size).to_array();
+            }
+        }
         for (i, (surface, name)) in [
             (Surface::WoodEdge, "floor"),
             (Surface::Paint, "wall"),
@@ -45,7 +71,7 @@ impl Room {
         .enumerate()
         {
             face.return_panel(
-                a.part(surface, &finish(surface, name, self.seed)),
+                a.part(surface, &lining(surface, name)),
                 &self.bounds,
                 i,
                 self.front,

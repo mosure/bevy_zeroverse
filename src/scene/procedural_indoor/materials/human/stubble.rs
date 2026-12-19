@@ -2,7 +2,7 @@
 //! across the session and pigment mipmaps average in linear light.
 use super::super::{mip_image, ImageAddressMode, ImageSampler, MapType};
 use crate::scene::procedural_indoor::humans::{
-    grooming::{FacialGroom, FacialHairStyle},
+    grooming::{CutEdge, FacialGroom, FacialHairStyle, GroomLines},
     HumanSurface,
 };
 use crate::scene::procedural_indoor::{
@@ -14,6 +14,7 @@ use rand::Rng;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+mod seam;
 const SIZE: i32 = 128;
 fn follicles() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
@@ -76,6 +77,7 @@ fn chart(
     skin: Color,
     pigment: Color,
     finish: Option<(f32, f32)>,
+    contour: Option<(&Image, &[CutEdge])>,
 ) -> (Image, Option<Image>) {
     let skin = skin.to_linear();
     let pigment = pigment.to_linear();
@@ -144,6 +146,14 @@ fn chart(
             pixels.push(255);
         }
     }
+    if let Some((skin, line)) = contour {
+        seam::feather(
+            &mut pixels,
+            skin,
+            line,
+            groom.style == FacialHairStyle::Stubble,
+        );
+    }
     let pigment = clamped(pixels, SIZE as u32, MapType::Color);
     let roughness = finish.map(|(map, _)| {
         clamped(
@@ -166,6 +176,8 @@ fn clamped(bytes: Vec<u8>, side: u32, kind: MapType) -> Image {
 pub(in crate::scene::procedural_indoor::materials) fn install(
     scene: &IndoorManifest,
     images: &mut impl AssetStore<Image>,
+    skin: &BTreeMap<usize, super::complexion::SkinMaps>,
+    lines: &GroomLines,
 ) -> BTreeMap<usize, GroomMaps> {
     scene
         .humans
@@ -173,12 +185,17 @@ pub(in crate::scene::procedural_indoor::materials) fn install(
         .filter_map(|h| {
             let a = h.appearance.as_ref()?;
             let g = a.face.groom.filter(|_| a.face.stubble > 0.)?;
+            let contour = lines
+                .beards
+                .get(&h.id)
+                .and_then(|edge| Some((images.get(&skin.get(&h.id)?.color)?, edge.as_ref())));
             let (color, roughness) = chart(
                 h.seed,
                 g,
                 h.material_color(HumanSurface::Skin),
                 h.material_color(HumanSurface::FacialHair),
                 h.portrait().map(|_| (a.skin_roughness, a.face.stubble)),
+                contour,
             );
             Some((
                 h.id,
@@ -213,6 +230,7 @@ mod tests {
             skin_color,
             a.color(HumanSurface::FacialHair).unwrap(),
             Some((a.skin_roughness, a.face.stubble)),
+            None,
         );
         let roughness = roughness.unwrap();
         assert_eq!(roughness.texture_descriptor.mip_level_count, 7);
@@ -226,6 +244,7 @@ mod tests {
             a.face.groom.unwrap(),
             skin_color,
             a.color(HumanSurface::FacialHair).unwrap(),
+            None,
             None
         )
         .1
@@ -266,6 +285,7 @@ mod tests {
                     a.color(HumanSurface::Skin).unwrap(),
                     a.color(HumanSurface::FacialHair).unwrap(),
                     Some((a.skin_roughness, a.face.stubble)),
+                    None,
                 );
                 bytes = std::hint::black_box(img).data.unwrap().len()
                     + std::hint::black_box(roughness).unwrap().data.unwrap().len();

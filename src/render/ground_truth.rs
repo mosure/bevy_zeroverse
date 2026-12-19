@@ -599,6 +599,30 @@ struct PreparedCamera {
     bind_group: BindGroup,
 }
 
+impl CameraUniform {
+    /// Depth, labels and forward flow must agree even on subpixel silhouettes.
+    fn new(view: &ExtractedView, camera: &GroundTruthCamera, size: Extent3d) -> Self {
+        let world_from_view = view.world_from_view.to_matrix();
+        let view_from_world = world_from_view.inverse();
+        let clip_from_world = view
+            .clip_from_world
+            .unwrap_or(view.clip_from_view * view_from_world);
+        Self {
+            clip_from_world: clip_from_world.to_cols_array_2d(),
+            view_from_world: view_from_world.to_cols_array_2d(),
+            world_from_view: world_from_view.to_cols_array_2d(),
+            // Match the actual raster projection, including a supplied override.
+            view_from_clip: (clip_from_world * world_from_view)
+                .inverse()
+                .to_cols_array_2d(),
+            // This pass renders the complete annotation texture, independently
+            // of any RGB viewport used to display a camera grid in the viewer.
+            viewport: [0., 0., size.width as f32, size.height as f32],
+            limits: [camera.near, camera.far, 0.0, 0.0],
+        }
+    }
+}
+
 fn prepare_cameras(
     mut commands: Commands,
     cameras: Query<(
@@ -622,29 +646,7 @@ fn prepare_cameras(
         let Some(target) = images.get(&camera.world_depth) else {
             continue;
         };
-        let world_from_view = view.world_from_view.to_matrix();
-        let view_from_world = world_from_view.inverse();
-        let clip_from_world = view
-            .clip_from_world
-            .unwrap_or(view.clip_from_view * view_from_world);
-        let uniform = CameraUniform {
-            clip_from_world: clip_from_world.to_cols_array_2d(),
-            view_from_world: view_from_world.to_cols_array_2d(),
-            world_from_view: world_from_view.to_cols_array_2d(),
-            // Match the actual raster projection, including a supplied override.
-            view_from_clip: (clip_from_world * world_from_view)
-                .inverse()
-                .to_cols_array_2d(),
-            // This pass renders the complete annotation texture, independently
-            // of any RGB viewport used to display a camera grid in the viewer.
-            viewport: [
-                0.,
-                0.,
-                target.texture_descriptor.size.width as f32,
-                target.texture_descriptor.size.height as f32,
-            ],
-            limits: [camera.near, camera.far, 0.0, 0.0],
-        };
+        let uniform = CameraUniform::new(view, camera, target.texture_descriptor.size);
         if let Some(prepared) = prepared {
             queue.write_buffer(&prepared.buffer, 0, bytemuck::bytes_of(&uniform));
         } else {

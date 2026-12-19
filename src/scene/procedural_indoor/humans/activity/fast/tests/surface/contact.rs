@@ -5,31 +5,39 @@ use super::*;
 #[derive(Clone, Copy)]
 struct Vertex(Vec3, usize);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Fall {
+    Front,
+    Back,
+}
+
 pub(super) struct RibCage {
     triangles: Vec<[Vertex; 3]>,
     points: Vec<(usize, Vertex)>,
     rest_from_actor: Mat4,
     width: f32,
     height: f32,
+    fall: Option<Fall>,
 }
 
 impl RibCage {
     pub(super) fn fitted(body: &HumanAssembly) -> Self {
-        Self::new(body, false, false)
+        Self::new(body, None, false)
     }
 
     pub(super) fn hair(body: &HumanAssembly) -> Self {
-        Self::new(body, true, false)
+        Self::new(body, Some(Fall::Back), false)
     }
 
     /// Include every fitted forearm and finger vertex, even when the hand
     /// uses the independent gesture palette. Sampling misses cuff contacts
     /// when a seam or garment tessellation changes the vertex order.
     pub(super) fn dressed_arms(body: &HumanAssembly) -> Self {
-        Self::new(body, false, true)
+        Self::new(body, None, true)
     }
 
-    fn new(body: &HumanAssembly, hair: bool, full_arms: bool) -> Self {
+    fn new(body: &HumanAssembly, fall: Option<Fall>, full_arms: bool) -> Self {
+        let hair = fall.is_some();
         let skin = body.activity_skin.as_ref().unwrap();
         let j = &body.local_joints;
         let rest_from_actor = Mat4::from_rotation_translation(
@@ -51,7 +59,8 @@ impl RibCage {
             if matches!(
                 surface,
                 HumanSurface::Top | HumanSurface::Shirt | HumanSurface::Skin
-            ) {
+            ) || (fall == Some(Fall::Front) && surface == HumanSurface::Seam)
+            {
                 for ids in part.indices.as_chunks::<3>().0 {
                     let tri = ids.map(|i| vertex(i as usize));
                     if tri.iter().all(|v| {
@@ -73,10 +82,11 @@ impl RibCage {
             }
             // The loose fall has two thin surfaces and graduated tips. Sample
             // both across the garment as the head and torso change direction.
-            let sampled = if hair {
-                body.groom_binding.rear_locks.clone()
-            } else {
-                0..part.positions.len()
+            let binding = &body.groom_binding;
+            let sampled = match fall {
+                Some(Fall::Back) => binding.rear_locks.clone(),
+                Some(Fall::Front) => binding.rear_locks.end..binding.fringe_vertices.start,
+                None => 0..part.positions.len(),
             };
             for i in sampled.step_by(if hair || full_arms { 1 } else { 23 }) {
                 let v = vertex(i);
@@ -132,6 +142,7 @@ impl RibCage {
             rest_from_actor,
             width,
             height,
+            fall,
         }
     }
 
@@ -178,13 +189,138 @@ impl RibCage {
                 if !(front < p.z && p.z < back) {
                     continue;
                 }
-                back - p.z
+                if self.fall == Some(Fall::Front) {
+                    p.z - front
+                } else {
+                    back - p.z
+                }
             } else {
                 (p.z - front).min(back - p.z)
             };
             worst[group] = worst[group].max(intrusion);
         }
         worst
+    }
+}
+
+/// Check the visible front in the ordinary, unskinned mesh as well.
+/// Measure against triangles emitted for the garment, independently of
+/// the coarser support field used to fit the locks.
+fn front_of_shirt(body: &HumanAssembly, bound: &HumanAssembly) -> (usize, f32) {
+    let j = &body.local_joints;
+    let local = Mat4::from_rotation_translation(
+        crate::scene::procedural_indoor::humans::rig::cranial_rotation(j, 0.),
+        j[0],
+    )
+    .inverse();
+    let width = j[9].distance(j[5]);
+    let height = j[2].distance(j[0]);
+    let groom = &body.groom_binding;
+    let hair = &body.parts[&HumanSurface::Hair];
+    let mut tips = hair.positions[groom.rear_locks.end..groom.fringe_vertices.start]
+        .iter()
+        .map(|&p| local.transform_point3(p.into()))
+        .filter(|p| p.x.abs() < width * 0.54 && (0.12 * height..height * 1.10).contains(&p.y))
+        .map(|p| (3, p, f32::INFINITY, f32::NEG_INFINITY))
+        .collect::<Vec<_>>();
+    if tips.is_empty() {
+        return (0, 0.);
+    }
+    // A hand resting in front of the chest can be much nearer than
+    // the collar. Reuse the shoulder labels from the matching bind mesh.
+    let skin = bound.activity_skin.as_ref().unwrap();
+    for surface in [HumanSurface::Top, HumanSurface::Shirt, HumanSurface::Seam] {
+        if let Some(part) = body.parts.get(&surface) {
+            if part.indices.is_empty() {
+                continue;
+            }
+            assert!(
+                bound.parts[&surface].indices == part.indices
+                    && bound.parts[&surface].positions == part.positions
+            );
+            project(
+                &mut tips,
+                part.indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|indices| {
+                        indices.iter().all(|&i| {
+                            matches!(
+                                skin.palette[skin.parts[&surface][i as usize] as usize].bones[0],
+                                0..=5 | 9
+                            )
+                        })
+                    })
+                    .map(|indices| {
+                        indices.map(|i| local.transform_point3(part.positions[i as usize].into()))
+                    }),
+            );
+        }
+    }
+    let mut hits = 0;
+    let mut deepest = 0.0_f32;
+    for (_, p, front, back) in tips {
+        if back - front > 0.1 {
+            deepest = deepest.max(p.z - front);
+            hits += 1;
+        }
+    }
+    (hits, deepest)
+}
+
+#[test]
+fn front_lengths_clear_the_sweater_and_raised_lapels() {
+    use crate::scene::procedural_indoor::humans::{body, build_human};
+    // Look down in knitwear, stand in a blazer with locs, lean into
+    // a cardigan and sit in a jacket with layered sections.
+    for (seed, slug) in [
+        (5_021_440, 12_020_791_543_138_118_741),
+        (5_020_319, 12_174_723_373_166_053_834),
+        (5_020_336, 373_197_941_604_474_042),
+        (5_020_336, 4_568_033_615_983_757_495),
+    ] {
+        let room =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
+        let wearer = room.wearer(slug);
+        let mut earlier = wearer.clone();
+        let cut = &mut earlier.appearance.as_mut().unwrap().hair_program;
+        assert!(cut.collar_drape);
+        cut.collar_drape = false;
+        let original = build_human(&earlier);
+        let current = build_human(wearer);
+        let body = body::build_gesturing(wearer);
+        let (old_hits, first) = front_of_shirt(&original, &body);
+        let (hits, revised) = front_of_shirt(&current, &body);
+        assert!(
+            old_hits > 8 && hits * 10 >= old_hits * 9 && first > 0.005 && revised < 0.002,
+            "{seed} {slug}: {old_hits} {hits} {first} {revised}"
+        );
+        let check = RibCage::new(&body, Some(Fall::Front), false);
+        let bind = Frame {
+            joints: body.local_joints.as_slice().try_into().unwrap(),
+            bones: [Mat4::IDENTITY; 21],
+            fingers: [None, None],
+            face: None,
+            head: body.local_head_rotation,
+        };
+        assert!(check.points.len() > 8 && check.depth(&body, &bind)[3] < 0.002);
+        assert_eq!(original.local_joints, current.local_joints);
+        // Creases can split shading normals, but no triangles are added.
+        let hair = |a: &HumanAssembly| a.parts[&HumanSurface::Hair].indices.len();
+        assert_eq!(hair(&original), hair(&current));
+        let before = &original.parts[&HumanSurface::Hair].positions;
+        let after = &current.parts[&HumanSurface::Hair].positions;
+        let collar = &current.groom_binding;
+        assert_eq!(original.groom_binding.rear_locks, collar.rear_locks);
+        assert_eq!(
+            before[..collar.rear_locks.end],
+            after[..collar.rear_locks.end]
+        );
+        assert_eq!(
+            before[collar.fringe_vertices.clone()],
+            after[collar.fringe_vertices.clone()]
+        );
     }
 }
 

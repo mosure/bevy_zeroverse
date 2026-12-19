@@ -3,7 +3,7 @@
 use super::*;
 use crate::scene::procedural_indoor::objects::tables::garden;
 
-fn end_access(table: &IndoorObject, positive: bool) -> Reservation {
+pub(super) fn end_access(table: &IndoorObject, positive: bool) -> Reservation {
     let (lo, hi) = table.bounds();
     let axis = usize::from(table.yaw.sin().abs() > table.yaw.cos().abs());
     let across = 1 - axis;
@@ -62,6 +62,11 @@ pub(in crate::scene::procedural_indoor::layout::functional) fn seating_valid(
                 return false;
             }
         }
+    }
+    if !bistro::seating_valid(scene, program, &mut aprons)
+        || !conversation::seating_valid(scene, program, &mut aprons)
+    {
+        return false;
     }
     aprons.next().is_none()
 }
@@ -150,7 +155,16 @@ impl IndoorManifest {
                         r.random_range(-0.055..0.055)
                     };
                     let along = (size.x - seat.x) * 0.36 + 0.09;
-                    let gap = r.random_range(0.135..0.235) + turn.sin().abs() * seat.x * 0.22;
+                    let gap = if self.generator_version
+                        >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION
+                    {
+                        // A freestanding bench can sit further out than a
+                        // fixed picnic set. Leave space to swing a leg past
+                        // the trestle and retain some close-in installations.
+                        r.random_range(0.14..0.302)
+                    } else {
+                        r.random_range(0.135..0.235)
+                    } + turn.sin().abs() * seat.x * 0.22;
                     let offset = Vec3::new(
                         r.random_range(-along..along),
                         0.,
@@ -208,7 +222,7 @@ impl IndoorManifest {
         seated
     }
 
-    fn courtyard_table_items(&mut self, table: &IndoorObject, benches: usize) {
+    pub(super) fn courtyard_table_items(&mut self, table: &IndoorObject, seats: usize) {
         // Assignment is per table in the common clutter policy. Each item
         // also needs a physical footprint and a free place near its user.
         let mut r = stream(table.seed, u64::from_le_bytes(*b"YardMeal"));
@@ -223,15 +237,21 @@ impl IndoorManifest {
                 _ => (ObjectKind::Mug, Vec3::new(0.122, 0.098, 0.091)),
             };
             let scale = r.random_range(0.86..1.15);
-            let bench = &self.objects[table.id + 1 + i % benches];
-            let side = (table.transform().rotation.inverse() * (bench.position - table.position))
-                .z
-                .signum();
-            let offset = Vec3::new(
-                footprint.x * r.random_range(-0.36..0.36),
-                0.,
-                side * footprint.z * r.random_range(0.04..0.31),
-            );
+            let seat = &self.objects[table.id + 1 + i % seats];
+            let local = table.transform().rotation.inverse() * (seat.position - table.position);
+            let offset = if table.variant == garden::VARIANT {
+                Vec3::new(
+                    footprint.x * r.random_range(-0.36..0.36),
+                    0.,
+                    local.z.signum() * footprint.z * r.random_range(0.04..0.31),
+                )
+            } else {
+                // Drink or book beside a particular seat, clear of the parasol.
+                let axis = local.xz().normalize_or_zero();
+                let reach =
+                    axis * r.random_range(0.19..0.32) + axis.perp() * r.random_range(-0.14..0.14);
+                Vec3::new(reach.x * footprint.x, 0., reach.y * footprint.z)
+            };
             let yaw = r.random_range(-PI..PI);
             self.program_prop(table, kind, offset, size * scale, yaw, &mut r);
         }

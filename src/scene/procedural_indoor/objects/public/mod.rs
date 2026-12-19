@@ -193,7 +193,7 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
         ObjectKind::ExtractionHood => service::hood::build(a, o, version),
         ObjectKind::StationaryBike | ObjectKind::Treadmill => cardio::build(a, o, version),
         ObjectKind::DumbbellRack if version >= dumbbells::VERSION => dumbbells::build(a, o),
-        ObjectKind::ExerciseMat if version >= mats::VERSION => mats::build(a, o),
+        ObjectKind::ExerciseMat if version >= mats::VERSION => mats::build(a, o, version),
         ObjectKind::ExerciseMatRack => mats::build_rack(a, o),
         ObjectKind::YogaBlock | ObjectKind::YogaBolster => mats::props::build(a, o),
         ObjectKind::WeightBench | ObjectKind::DumbbellRack | ObjectKind::ExerciseMat => {
@@ -207,7 +207,7 @@ pub(super) fn build_at_version(a: &mut Assembly, o: &IndoorObject, version: u32)
         ObjectKind::Lectern | ObjectKind::TeachingBoard => furnishing::build(a, o, version),
         ObjectKind::Sculpture => sculpture::build(a, o, version),
         ObjectKind::InformationStand => signage::stand(a, o, version),
-        ObjectKind::ExhibitionPanel => signage::exhibition(a, o),
+        ObjectKind::ExhibitionPanel => signage::exhibition(a, o, version),
         _ => unreachable!("public program item"),
     }
 }

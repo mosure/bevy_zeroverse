@@ -17,6 +17,8 @@ mod pocket;
 pub use panels::{PanelCut, UpperPanels};
 pub use pocket::{PocketCut, PocketShape};
 mod program;
+mod sleeves;
+pub use sleeves::Sleeves;
 mod tailoring;
 mod turnup;
 pub use program::{GarmentProgram, NecklineShape, ShirtHem, ShirtTuck};
@@ -25,6 +27,7 @@ pub(super) mod drape;
 
 use super::{HumanAssembly, HumanSurface, IndoorHuman};
 use bevy::prelude::*;
+use std::borrow::Cow;
 
 pub(super) struct GarmentCut {
     pub waist: f32,
@@ -37,6 +40,7 @@ pub(super) struct GarmentCut {
     pub legs: [legs::LegFit; 2],
     pub shoe_top: f32,
     pub cuffs: [(Vec3, Vec3); 2],
+    pub cuff_support: [Option<f32>; 2],
     pub leg_cuffs: [(Vec3, Vec3); 2],
     pub sock_tops: Option<[(Vec3, Vec3); 2]>,
     pub program: GarmentProgram,
@@ -49,6 +53,12 @@ impl GarmentCut {
     // Split a dyed binding out of the cloth itself. The ordinary top and its
     // binding keep exactly the same posed boundary, UVs and skin weights.
     fn emit_top(&self, poly: &[GarmentVertex], mesh: &mut HumanAssembly) {
+        if let Some(width) = self.sleeve_fold(poly) {
+            let bearing = self.cuff_support[usize::from(poly[0].rest.x > 0.)];
+            return turnup::folded_band(poly, mesh, HumanSurface::Top, width, bearing, |v| {
+                -v.skin_field
+            });
+        }
         let fabric = |piece: &[GarmentVertex], mesh: &mut HumanAssembly| {
             if let Some(panels) = self.program.upper_panels {
                 panels.emit(piece, self, mesh);
@@ -56,7 +66,9 @@ impl GarmentCut {
                 emit(piece, HumanSurface::Top, mesh);
             }
         };
-        if let Some(ShirtCollar::Band { height_m }) = self.program.collar {
+        if let (Some(ShirtCollar::Band { height_m }), None) =
+            (self.program.collar, &self.neck_binding)
+        {
             if poly
                 .iter()
                 .all(|v| v.rest.y > self.neck - 0.10 && v.rest.x.abs() < 0.16)
@@ -82,7 +94,14 @@ impl GarmentCut {
             if poly.iter().any(|&v| trim(v) > 0.) {
                 let (body, rib) = split_values(poly, trim, None);
                 fabric(&body, mesh);
-                emit(&rib, HumanSurface::Shirt, mesh);
+                let band = if self.program.binding_width_m.is_none()
+                    && matches!(self.program.collar, Some(ShirtCollar::Band { .. }))
+                {
+                    HumanSurface::Seam
+                } else {
+                    HumanSurface::Shirt
+                };
+                emit(&rib, band, mesh);
             } else {
                 fabric(poly, mesh);
             }
@@ -140,7 +159,7 @@ impl GarmentCut {
         let surface = if bone.starts_with("eye.") {
             HumanSurface::Eye
         } else {
-            self.surface_with_skin_field(h, p, field)
+            self.surface_with_skin_field(h, p, field, is_arm(bone) || is_hand(bone))
         };
         (field, surface)
     }
@@ -159,9 +178,22 @@ impl GarmentCut {
         }
     }
 
-    fn surface_with_skin_field(&self, h: &IndoorHuman, p: Vec3, field: f32) -> HumanSurface {
+    fn surface_with_skin_field(
+        &self,
+        h: &IndoorHuman,
+        p: Vec3,
+        field: f32,
+        sleeve: bool,
+    ) -> HumanSurface {
         if field > 0.0 {
             return HumanSurface::Skin;
+        }
+        // A long sleeve can extend below the belt even in the bind pose.
+        // Only its cuff decides where the exposed arm begins. Applying a
+        // trouser waistband here recolours the wrist and adds a second fold
+        // that can pierce a desk after the sleeve has been fitted.
+        if sleeve {
+            return HumanSurface::Top;
         }
         if p.y < self.shoe_top {
             return HumanSurface::Shoes;
@@ -204,20 +236,23 @@ impl GarmentCut {
         bone: &str,
         triangle: [GarmentVertex; 3],
         mesh: &mut HumanAssembly,
+        cuffs: Option<&mut super::footwear::Cuffs>,
     ) {
         if bone.starts_with("eye.") {
             emit(&triangle, HumanSurface::Eye, mesh);
             return;
         }
-        let surface = self.surface_with_skin_field(h, triangle[0].rest, triangle[0].skin_field);
+        let sleeve = is_arm(bone) || is_hand(bone);
+        let surface =
+            self.surface_with_skin_field(h, triangle[0].rest, triangle[0].skin_field, sleeve);
         let center = triangle.iter().map(|v| v.rest).sum::<Vec3>() / 3.0;
         let center_field = triangle.iter().map(|v| v.skin_field).sum::<f32>() / 3.0;
         // Almost all faces lie wholly within one garment. Only boundary faces
         // need polygon allocations or clipping; keep dense Anny builds cheap.
         if triangle
             .iter()
-            .all(|v| self.surface_with_skin_field(h, v.rest, v.skin_field) == surface)
-            && self.surface_with_skin_field(h, center, center_field) == surface
+            .all(|v| self.surface_with_skin_field(h, v.rest, v.skin_field, sleeve) == surface)
+            && self.surface_with_skin_field(h, center, center_field, sleeve) == surface
         {
             if surface == HumanSurface::Top {
                 self.emit_top(&triangle, mesh);
@@ -232,7 +267,9 @@ impl GarmentCut {
         // value even when their first corner belongs to a different rig bone.
         // A dyed, fitted binding is itself the edge finish. A second
         // raised strip in the base colour made every opening look outlined.
-        let bound = if is_arm(bone) || is_hand(bone) {
+        let bound = if self.sleeve_fold(&triangle).is_some() {
+            true
+        } else if sleeve {
             self.program.binding_width_m.is_some()
         } else {
             self.program.neck_binding_width_m.is_some() || self.program.collar.is_some()
@@ -241,12 +278,21 @@ impl GarmentCut {
             (!bound || self.program.stitch_width_m.is_none()).then(|| self.stitch(mesh, 0.0022));
         let (below_neck, skin) = split_values(&triangle, |v| v.skin_field, edge);
         emit(&skin, HumanSurface::Skin, mesh);
+        if sleeve {
+            self.emit_top(&below_neck, mesh);
+            return;
+        }
         let (legs, top) = split(
             &below_neck,
             |p| self.hem_field(p),
             Some(self.stitch(mesh, 0.0011)),
         );
         let (shoes, legs) = split(&legs, |p| p.y - self.shoe_top, None);
+        if !shoes.is_empty() {
+            if let Some(cuffs) = cuffs {
+                cuffs.collect(&legs, self.shoe_top);
+            }
+        }
         let seam = self
             .program
             .legwear
@@ -327,7 +373,7 @@ impl GarmentCut {
     }
 }
 
-fn is_arm(bone: &str) -> bool {
+pub(super) fn is_arm(bone: &str) -> bool {
     ["upperarm", "lowerarm", "wrist", "finger", "thumb"]
         .iter()
         .any(|prefix| bone.starts_with(prefix))
@@ -349,30 +395,52 @@ pub(super) struct GarmentVertex {
     pub binding: Option<super::activity::binding::Binding>,
 }
 
-pub(super) fn split(
-    poly: &[GarmentVertex],
+pub(super) type Polygon<'a> = Cow<'a, [GarmentVertex]>;
+
+pub(super) fn split<'a>(
+    poly: &'a [GarmentVertex],
     field: impl Fn(Vec3) -> f32,
     seam: Option<stitch::Stitch<'_>>,
-) -> (Vec<GarmentVertex>, Vec<GarmentVertex>) {
+) -> (Polygon<'a>, Polygon<'a>) {
     split_values(poly, |v| field(v.rest), seam)
 }
 
-fn split_values(
-    poly: &[GarmentVertex],
+fn split_values<'a>(
+    poly: &'a [GarmentVertex],
     field: impl Fn(GarmentVertex) -> f32,
     seam: Option<stitch::Stitch<'_>>,
-) -> (Vec<GarmentVertex>, Vec<GarmentVertex>) {
-    if poly.is_empty() {
-        return (Vec::new(), Vec::new());
+) -> (Polygon<'a>, Polygon<'a>) {
+    // A cuff or waistband can reach several cuts in a row. Most of those
+    // planes miss it completely. Evaluate once per vertex and pass the
+    // polygon straight through when possible. Points right on the seam
+    // still belong to both sides, even at a single touching corner.
+    let mut small = [0.; 8];
+    let mut large;
+    let distances = if let Some(buf) = small.get_mut(..poly.len()) {
+        buf
+    } else {
+        large = vec![0.; poly.len()];
+        &mut large
+    };
+    for (d, &v) in distances.iter_mut().zip(poly) {
+        *d = field(v);
+    }
+    if distances.iter().all(|&d| d < 0.) {
+        return (Cow::Borrowed(poly), Cow::Borrowed(&[]));
+    }
+    if distances.iter().all(|&d| d > 0.) {
+        return (Cow::Borrowed(&[]), Cow::Borrowed(poly));
     }
     let mut inside = Vec::with_capacity(6);
     let mut outside = Vec::with_capacity(6);
-    let mut crossings = Vec::new();
+    let mut crossings = [None; 2];
+    let mut count = 0;
     for i in 0..poly.len() {
+        let next = (i + 1) % poly.len();
         let a = poly[i];
-        let b = poly[(i + 1) % poly.len()];
-        let da = field(a);
-        let db = field(b);
+        let b = poly[next];
+        let da = distances[i];
+        let db = distances[next];
         if da <= 0.0 {
             inside.push(a);
         }
@@ -402,14 +470,17 @@ fn split_values(
             inside.push(v);
             outside.push(v);
             if seam.is_some() {
-                crossings.push(v);
+                if let Some(slot) = crossings.get_mut(count) {
+                    *slot = Some(v);
+                }
+                count += 1;
             }
         }
     }
-    if let (Some(stitch), [a, b]) = (seam, crossings.as_slice()) {
-        stitch.append(*a, *b);
+    if let (Some(stitch), 2, [Some(a), Some(b)]) = (seam, count, crossings) {
+        stitch.append(a, b);
     }
-    (inside, outside)
+    (Cow::Owned(inside), Cow::Owned(outside))
 }
 
 pub(super) fn emit(poly: &[GarmentVertex], surface: HumanSurface, mesh: &mut HumanAssembly) {
@@ -475,6 +546,7 @@ mod tests {
             lap_rise: [0.; 2],
             neck: 1.5,
             neck_binding: None,
+            cuff_support: [None; 2],
             chest: 1.4,
             depth_center: 0.0,
             fit: fit::TorsoFit::new(&[], 1.0, 1.4),
@@ -641,7 +713,7 @@ mod tests {
                 }
             });
             let mut mesh = HumanAssembly::default();
-            cut.append(&person, "spine01", triangle, &mut mesh);
+            cut.append(&person, "spine01", triangle, &mut mesh, None);
             let top = &mesh.parts[&HumanSurface::Top];
             let trousers = &mesh.parts[&HumanSurface::Trousers];
             assert_eq!(
@@ -705,7 +777,7 @@ mod tests {
         .map(vertex);
         let mut assembly = HumanAssembly::default();
         for tri in [[a, b, c], [a, c, d]] {
-            cut.append(&person, "spine01", tri, &mut assembly);
+            cut.append(&person, "spine01", tri, &mut assembly, None);
         }
         let top = &assembly.parts[&HumanSurface::Top];
         let leg = &assembly.parts[&HumanSurface::Trousers];
@@ -781,7 +853,7 @@ mod tests {
                     binding: None,
                 });
                 let mut mesh = HumanAssembly::default();
-                cut.append(&h, &bone, tri, &mut mesh);
+                cut.append(&h, &bone, tri, &mut mesh, None);
                 assert_eq!(mesh.parts.len(), 1);
                 assert_eq!(mesh.parts[&HumanSurface::Skin].positions.len(), 3);
             }
@@ -790,6 +862,40 @@ mod tests {
             cut.surface(&h, Vec3::new(0.0, 1.6, -0.1), "oris05"),
             HumanSurface::Skin
         );
+    }
+
+    #[test]
+    fn sleeves_below_the_waist_do_not_pick_up_a_trouser_panel_or_waistband() {
+        let h = super::super::sample_person(
+            0,
+            0,
+            Vec3::ZERO,
+            0.,
+            super::super::HumanPoseKind::SeatedTalking,
+            None,
+            false,
+        );
+        let mut cut = test_cut();
+        cut.cuffs[1] = (Vec3::new(0.37, 0.81, 0.), Vec3::X);
+        let p = Vec3::new(0.36, 0.81, -0.05);
+        let bone = "lowerarm02.R";
+        assert_eq!(cut.surface(&h, p, bone), HumanSurface::Top);
+        assert_eq!(cut.surface(&h, p, "upperleg01.R"), HumanSurface::Trousers);
+        for dx in [0.004, 0.026] {
+            let tri = [p, p + Vec3::X * dx, p + Vec3::Y * 0.04].map(|p| GarmentVertex {
+                rest: p,
+                position: p,
+                normal: Vec3::Z,
+                uv: p.truncate(),
+                skin_field: cut.skin_field(p, bone),
+                binding: None,
+            });
+            let mut mesh = HumanAssembly::default();
+            cut.append(&h, bone, tri, &mut mesh, None);
+            assert!(mesh.parts.contains_key(&HumanSurface::Top));
+            assert_eq!(mesh.parts.contains_key(&HumanSurface::Skin), dx > 0.01);
+            assert!(!mesh.parts.contains_key(&HumanSurface::Trousers));
+        }
     }
 
     #[test]
@@ -811,6 +917,7 @@ mod tests {
             lap_rise: [0.; 2],
             neck: 1.5,
             neck_binding: None,
+            cuff_support: [None; 2],
             chest: 1.4,
             depth_center: 0.,
             fit: fit::TorsoFit::new(&[], 1.0, 1.4),
@@ -837,12 +944,12 @@ mod tests {
             binding: None,
         });
         let mut expected = HumanAssembly::default();
-        cut.append(&h, "upperarm01.R", triangle, &mut expected);
+        cut.append(&h, "upperarm01.R", triangle, &mut expected, None);
         assert!(expected.parts.contains_key(&HumanSurface::Top));
         assert!(expected.parts.contains_key(&HumanSurface::Skin));
         for first_bone in ["spine01", "lowerarm01.R", "wrist.R", "metacarpal1.R"] {
             let mut mesh = HumanAssembly::default();
-            cut.append(&h, first_bone, triangle, &mut mesh);
+            cut.append(&h, first_bone, triangle, &mut mesh, None);
             assert_eq!(mesh.parts.len(), expected.parts.len());
             for (surface, g) in &expected.parts {
                 let actual = &mesh.parts[surface];
@@ -865,13 +972,32 @@ mod tests {
             binding: None,
         };
         let vertices = [v(0.0, 0.0), v(1.0, 0.0), v(1.0, 1.0), v(0.0, 1.0)];
+        for distance in [1., -1.] {
+            let calls = std::cell::Cell::new(0);
+            let (a, b) = split(
+                &vertices,
+                |_| {
+                    calls.set(calls.get() + 1);
+                    distance
+                },
+                None,
+            );
+            assert_eq!(calls.get(), vertices.len());
+            let (whole, empty) = if distance < 0. { (a, b) } else { (b, a) };
+            assert!(std::ptr::eq(whole.as_ref(), vertices.as_slice()));
+            assert!(empty.is_empty());
+        }
+        let (touch, all) = split(&vertices, |p| p.x, None);
+        assert_eq!(all.len(), vertices.len());
+        assert_eq!(touch.len(), 2);
+        assert!(touch.iter().all(|v| v.rest.x == 0.));
         let mut boundary = Vec::new();
         let mut area = 0.0;
         for indices in [[0, 1, 2], [0, 2, 3]] {
             let triangle = indices.map(|i| vertices[i]);
             let (a, b) = split(&triangle, |p| p.y - 0.37, None);
             for poly in [a, b] {
-                for v in &poly {
+                for v in poly.iter() {
                     if (v.position.y - 0.37).abs() < 1e-6 {
                         boundary.push(v.position);
                     }

@@ -243,9 +243,16 @@ pub fn build_manifest_object(scene: &super::layout::IndoorManifest, o: &IndoorOb
             .supported_activities
             .iter()
             .any(|v| v.support_id == o.id);
+    // The locker leaf has its own hinge. Its contents sit on the fixed
+    // carcass, outside the tabletop slide, turn and pickup sampler.
+    let policy = scene.indoor_motion.as_ref().filter(|_| {
+        o.support
+            .and_then(|id| scene.objects.get(id))
+            .is_none_or(|parent| parent.kind != ObjectKind::Locker)
+    });
     build_product(
         o,
-        scene.indoor_motion.as_ref().map(|m| &m.policy),
+        policy.map(|m| &m.policy),
         scene.generator_version,
         driven_station,
     )
@@ -380,22 +387,35 @@ fn build_product(
     let display_case = (version >= FINISH_VERSION
         && matches!(o.kind, ObjectKind::Monitor | ObjectKind::Display))
     .then(|| Housing::for_object(o));
+    use super::materials::polymer;
     let finish = |s, label: &str| {
-        super::materials::variants::supports(s)
+        // A lift assembly includes the surrounding masonry. It needs the
+        // same plaster as the room, even when the cab uses a lacquer finish.
+        (super::materials::variants::supports(s)
+            || (version >= polymer::VERSION
+                && matches!(s, Surface::Paint | Surface::Accent)
+                && part_label(label) != "wall"))
             && !label.contains("#finish")
             && !label.contains("#rug")
     };
     let source = |s| s == Surface::Light && super::photometry::is_emitter_at(o.kind, version);
     if a.parts.keys().any(|(s, l)| finish(*s, l) || source(*s)) {
         use std::fmt::Write;
-        for ((surface, mut label), geometry) in std::mem::take(&mut a.parts) {
+        for ((mut surface, mut label), geometry) in std::mem::take(&mut a.parts) {
             if finish(surface, &label) {
-                let slot = display_case
-                    .as_ref()
-                    .and_then(|h| h.case_slot_for(surface))
-                    .unwrap_or_else(|| {
-                        super::materials::variants::object_slot(surface, o.seed, o.finish_seed)
-                    });
+                let slot = if let Some(slot) = polymer::part_slot(o, surface, &label, version) {
+                    // A painted product may share a finish lot with its peers.
+                    // It must never inherit the wallpaper or plaster normal.
+                    surface = Surface::Plastic;
+                    slot
+                } else {
+                    display_case
+                        .as_ref()
+                        .and_then(|h| h.case_slot_for(surface))
+                        .unwrap_or_else(|| {
+                            super::materials::variants::object_slot(surface, o.seed, o.finish_seed)
+                        })
+                };
                 label.reserve(10);
                 write!(label, "#finish{slot}").unwrap();
             }

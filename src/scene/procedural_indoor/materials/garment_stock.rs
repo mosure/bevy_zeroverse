@@ -1,9 +1,11 @@
-//! Personal outerwear can share a woven or leather texture with other objects
+//! Dyed fabrics and hides can share a textured substrate with other objects
 //! without inheriting the colour of the room's furniture.
 use super::*;
+mod tapestry;
 use crate::scene::procedural_indoor::{layout::stream, preparation::AssetStore};
 use rand::Rng;
 use std::collections::BTreeMap;
+pub(crate) use tapestry::weaving_lots;
 
 const FIRST: usize = 672;
 const DAMP_FIRST: usize = FIRST + variants::COUNT;
@@ -32,7 +34,7 @@ pub(super) fn parent(surface: Surface, slot: usize) -> Option<usize> {
     {
         Some((slot - DAMP_FIRST) % variants::COUNT)
     } else {
-        None
+        tapestry::parent(surface, slot)
     }
 }
 
@@ -93,6 +95,7 @@ pub(super) fn install(
     if scene.generator_version < super::super::objects::utilities::racks::dressing::INTRODUCED {
         return;
     }
+    tapestry::install(scene, materials, selection, variants);
     let damp_loads = scene.generator_version
         >= super::super::objects::public::laundry::SPIN_EXTRACTION_VERSION
         && (selection.is_some()

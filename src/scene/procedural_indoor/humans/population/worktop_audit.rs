@@ -70,6 +70,7 @@ fn fitted_screen_attention() {
     let mut workers = 0;
     let mut watching = 0;
     let mut selected = 0;
+    let mut obscured = Vec::new();
     for layout in [
         IndoorLayout::Coworking,
         IndoorLayout::OpenOffice,
@@ -158,6 +159,14 @@ fn fitted_screen_attention() {
                         "both eyes should land on one panel in room {seed}, actor {}",
                         h.id
                     );
+                    let local = h
+                        .transform()
+                        .compute_affine()
+                        .inverse()
+                        .transform_point3(focus);
+                    if let Some(surface) = sight::self_occlusion(&head, rig.eyes, local) {
+                        obscured.push((layout, seed, h.id, surface));
+                    }
                 }
                 workers += 1;
                 watching += usize::from(seen);
@@ -172,6 +181,7 @@ fn fitted_screen_attention() {
         }
     }
     println!("DISPLAY_SUMMARY {watching} of {workers} workers aligned, {selected} aimed");
+    assert!(obscured.is_empty(), "screen behind wearer {obscured:?}");
     assert!(workers > 60 && selected > 30 && workers - watching > 30);
 }
 
@@ -209,3 +219,5 @@ fn seated_bound_audit() {
 }
 
 mod social;
+
+mod student;

@@ -1,8 +1,11 @@
 use super::*;
 use crate::scene::procedural_indoor::{
-    envelope::courtyard::{LANDSCAPED_COURT_VERSION, TERRACE_VERSION},
+    envelope::courtyard::{LANDSCAPED_COURT_VERSION, OPEN_EDGE_VERSION, TERRACE_VERSION},
     plants::{
-        bed::{tree_well::TreeWell, Collection},
+        bed::{
+            tree_well::{TreeWell, EAVE_SETBACK_M, MAX_COURT_TREE_M},
+            Collection,
+        },
         landscape::Habit,
     },
 };
@@ -86,7 +89,7 @@ impl PlantingPlan {
             return None;
         }
         if room.generator_version >= LANDSCAPED_COURT_VERSION {
-            if let Some(id) = self.fit_tree(room, roof, planting, structure) {
+            if let Some(id) = self.fit_tree(room, roof, planting, structure, 0) {
                 return Some(id);
             }
         }
@@ -126,40 +129,80 @@ impl PlantingPlan {
         None
     }
 
+    pub(super) fn grove(
+        self,
+        room: &mut IndoorManifest,
+        roof: CourtyardRoof,
+        collection: Collection,
+        structure: &PlacementStructure,
+        groups: usize,
+        planted: &mut Vec<Vec2>,
+    ) {
+        if room.generator_version < OPEN_EDGE_VERSION || !matches!(self, Self::Groves { .. }) {
+            return;
+        }
+        // Companions take the place of other planting groups. Vary the scale
+        // and habit within a compatible collection, even across a pair.
+        let mut r = stream(room.seed, u64::from_le_bytes(*b"TreePair"));
+        let limit = if r.random_bool(0.39) { 3 } else { 2 };
+        for slot in 1..limit.min(groups) {
+            if let Some(id) = self.fit_tree(room, roof, collection, structure, slot) {
+                planted.push(room.objects[id].position.xz());
+            }
+        }
+    }
+
     fn fit_tree(
         self,
         room: &mut IndoorManifest,
         roof: CourtyardRoof,
         collection: Collection,
         structure: &PlacementStructure,
+        slot: usize,
     ) -> Option<usize> {
-        let mut r = stream(room.seed, u64::from_le_bytes(*b"CourtOak"));
-        if !r.random_bool(0.62) {
+        let mut r = stream(room.seed, u64::from_le_bytes(*b"CourtOak") + slot as u64);
+        let outdoor = room.generator_version >= OPEN_EDGE_VERSION;
+        let planted_grove = outdoor && matches!(self, Self::Groves { .. });
+        if !r.random_bool(if planted_grove { 0.91 } else { 0.62 }) {
             return None;
         }
         let habit = Habit::sample(collection, &mut r);
         let aspect = habit.radius_ratio(&mut r);
         let opening = roof.max - roof.min;
         let center = (roof.min + roof.max) * 0.5;
-        let headroom = room.minimum_ceiling_height(roof.min, roof.max) - 0.34;
-        let largest = headroom
-            .min((opening.min_element() - 0.32) / (2. * aspect))
-            .min(5.5);
+        let headroom = if outdoor {
+            if slot == 0 {
+                MAX_COURT_TREE_M
+            } else {
+                5.85
+            }
+        } else {
+            (room.minimum_ceiling_height(roof.min, roof.max) - 0.34).min(5.5)
+        };
+        let largest = headroom.min((opening.min_element() - 0.32) / (2. * aspect));
         if largest <= 2.55 {
             return None;
         }
         // Draw from the usable range. Clamping an oversized nursery tree
         // would put most apices on the same plane beneath the gallery eave.
-        let height = r.random_range(2.55..largest);
-        let radius = height * aspect;
-        let margin = Vec2::splat(radius + 0.09);
+        let mut height = r.random_range(2.55..largest);
         let variant = TreeWell::variant(collection, habit);
         // Reserve the whole crown at placement time. A tree in a narrow pot
         // would otherwise fit the path at ground level and obstruct it above.
         for i in 0..8 {
+            if outdoor && i == 4 && height > 3.45 {
+                // If the larger stock cannot clear the paths, try a younger
+                // tree in the remaining attempts. Never trim a crown to fit.
+                height = r.random_range(2.55..3.45);
+            }
+            let radius = height * aspect;
+            let margin = Vec2::splat(radius + 0.09);
             let site = Vec2::new(r.random_range(-0.47..0.47), r.random_range(-0.47..0.37));
-            let at =
-                (center + opening * self.site(site, i)).clamp(roof.min + margin, roof.max - margin);
+            let at = if outdoor {
+                center + (opening - 2. * margin) * self.site(site, slot + i / 2)
+            } else {
+                (center + opening * self.site(site, i)).clamp(roof.min + margin, roof.max - margin)
+            };
             let proposal = FloorProposal {
                 kind: ObjectKind::PlantingBed,
                 position: Vec3::new(at.x, 0., at.y),
@@ -169,7 +212,8 @@ impl PlantingPlan {
             if let Some(id) = room.public_fit_with_structure(0, proposal, &mut r, structure, |o| {
                 o.variant = variant;
                 let (lo, hi) = o.bounds();
-                lo.xz().cmpge(roof.min).all() && hi.xz().cmple(roof.max).all()
+                let setback = if outdoor { EAVE_SETBACK_M } else { 0. };
+                lo.xz().cmpge(roof.min + setback).all() && hi.xz().cmple(roof.max - setback).all()
             }) {
                 return Some(id);
             }

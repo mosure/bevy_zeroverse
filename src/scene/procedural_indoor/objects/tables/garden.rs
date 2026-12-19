@@ -3,7 +3,12 @@
 use super::*;
 
 pub(crate) const VARIANT: u32 = 0x0c42;
+pub(crate) const LOW_TABLE: u32 = 0x0c45;
 pub(crate) const INTRODUCED: u32 = 342;
+
+pub(crate) fn low_table(o: &IndoorObject) -> bool {
+    o.kind == ObjectKind::CoffeeTable && o.variant == LOW_TABLE
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,17 +49,19 @@ impl FrameRow {
 
 impl GardenFurniture {
     pub(super) fn applies(o: &IndoorObject) -> bool {
-        o.variant == VARIANT && matches!(o.kind, ObjectKind::Table | ObjectKind::Bench)
+        low_table(o)
+            || o.variant == VARIANT && matches!(o.kind, ObjectKind::Table | ObjectKind::Bench)
     }
 
     pub fn for_object(o: &IndoorObject) -> Option<Self> {
         if !Self::applies(o) {
             return None;
         }
-        let mut r = stream(
-            o.finish_seed.unwrap_or(o.seed),
-            u64::from_le_bytes(*b"YardDeck"),
-        );
+        Some(Self::stock(o.finish_seed.unwrap_or(o.seed), o.size))
+    }
+
+    pub(crate) fn stock(seed: u64, size: Vec3) -> Self {
+        let mut r = stream(seed, u64::from_le_bytes(*b"YardDeck"));
         let base = match r.random_range(0..10) {
             0..=3 => GardenBase::TimberTrestle,
             4..=7 => GardenBase::SteelRunner,
@@ -72,12 +79,12 @@ impl GardenFurniture {
         };
         let pitch = r.random_range(0.073..0.158);
         let end_inset_fraction = r.random_range(0.115..0.205);
-        let span = o.size.x * (1. - 2. * end_inset_fraction);
-        Some(Self {
+        let span = size.x * (1. - 2. * end_inset_fraction);
+        Self {
             base,
             deck,
             frame,
-            slats: ((o.size.z / pitch).round() as usize).clamp(2, 16),
+            slats: ((size.z / pitch).round() as usize).clamp(2, 16),
             gap_m: r.random_range(0.005..0.011),
             thickness_m: if deck == Surface::Metal {
                 r.random_range(0.024..0.035)
@@ -96,7 +103,7 @@ impl GardenFurniture {
             } else {
                 2
             },
-        })
+        }
     }
 
     pub(crate) fn paired(bench: &IndoorObject, table: &IndoorObject) -> bool {
@@ -125,7 +132,7 @@ impl GardenFurniture {
 
     /// The centre of load must lie between actual bearing points. A broad
     /// cup may bridge a drainage joint; a narrow foot inside it has no support.
-    pub(super) fn bears(self, size: Vec3, from: f32, to: f32) -> bool {
+    pub(crate) fn bears(self, size: Vec3, from: f32, to: f32) -> bool {
         let (lo, hi) = (from.min(to), from.max(to));
         let center = (lo + hi) * 0.5;
         let half = self.slat_size(size).z * 0.5;

@@ -324,3 +324,60 @@ pub(in super::super) fn courtyard_paving(r: &mut MaterialRecipe) {
         cut.joint_roughness = rng.random_range(0.81..0.97);
     }
 }
+
+/// Dried exterior timber, from recently oiled boards to a greyed open grain.
+/// Use the existing per-board cut and metric joint maps. A single laying
+/// direction runs across the gallery and around any planted area.
+pub(in super::super) fn courtyard_deck(r: &mut MaterialRecipe) {
+    let mut rng = stream(r.seed, u64::from_le_bytes(*b"DeckWear"));
+    let f = r.flooring.as_mut().expect("timber installation");
+    let w = r.wood.as_mut().expect("timber deck");
+    let exposure: f32 = rng.random();
+    let width = rng.random_range(0.085..0.182);
+    let boards = (rng.random_range(3.2_f32..5.8) / width)
+        .round()
+        .clamp(18., 44.) as u32;
+    f.layout = if rng.random_bool(0.77) {
+        FloorLayout::BrokenBond
+    } else {
+        FloorLayout::Straight
+    };
+    f.cells = [boards, if rng.random_bool(0.74) { 2 } else { 3 }];
+    r.period_m = boards as f32 * width;
+    r.joint_width = rng.random_range(0.004..0.009);
+    r.color = super::pigment::hsl(
+        rng.random_range(18.0..40.0),
+        rng.random_range(0.21..0.46) * (1.0 - 0.92 * exposure),
+        rng.random_range(0.30..0.51) + 0.075 * exposure,
+    );
+    r.roughness = rng.random_range(0.66..0.78) + 0.13 * exposure;
+    r.relief_m = rng.random_range(0.00012..0.00042) * r.detail_scale.unwrap_or(1.);
+    w.clearcoat = 0.08 * (1. - exposure);
+    w.coat_roughness = rng.random_range(0.48..0.76);
+    w.pore_fill = rng.random_range(0.25..0.50) * (1. - exposure);
+    w.stain_strength = rng.random_range(0.10..0.38) * (1. - exposure);
+    w.bleach = 0.18 * exposure;
+    f.piece_tone = rng.random_range(0.06..0.23);
+    f.piece_warmth = rng.random_range(0.015..0.08);
+    f.piece_roughness = rng.random_range(0.019..0.064);
+    f.accent_fraction = 0.;
+    if let Some(stock) = &mut f.stock {
+        stock.cut_jitter = [
+            0.,
+            if f.layout == FloorLayout::BrokenBond {
+                rng.random_range(0.015..0.12)
+            } else {
+                0.
+            },
+        ];
+        stock.joint_color = r.color.map(|c| c * 0.37);
+        stock.joint_roughness = 0.94;
+    }
+    if let Some(laying) = &mut f.laying {
+        laying.turn_radians = match rng.random_range(0..10) {
+            0..=3 => 0.,
+            4..=7 => std::f32::consts::FRAC_PI_2,
+            _ => std::f32::consts::FRAC_PI_4,
+        };
+    }
+}

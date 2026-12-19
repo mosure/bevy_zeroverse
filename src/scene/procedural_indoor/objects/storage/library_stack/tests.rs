@@ -92,6 +92,7 @@ fn library_stacks_fit_both_collections_on_their_decks_and_replay() {
     assert!(forms.len() > 12 && tilts > 100 && mismatched_faces > 300);
 }
 
+mod covers;
 mod fitted;
 #[cfg(not(target_arch = "wasm32"))]
 mod optical;
@@ -106,6 +107,7 @@ fn edition_controls_both_shoulders_and_the_unfolded_print_on_the_budget_mesh() {
     for edition in 0..256 {
         let book = Book {
             edition,
+            jacket_slot: jacket::slot(jacket::BINDING_VERSION, edition, false),
             size: Vec3::new(2. * w, 0.28, 2. * d),
             tf: Transform::IDENTITY,
         };

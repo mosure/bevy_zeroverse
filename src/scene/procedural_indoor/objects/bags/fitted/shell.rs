@@ -1,18 +1,19 @@
 //! A shared set of metric stations for the bag, bindings and hardware.
 use super::*;
-const N: usize = 32;
-const ROWS: usize = 8;
+pub(super) const N: usize = 32;
+pub(super) const ROWS: usize = 8;
 
 pub(super) struct Shell<'a> {
     cut: &'a Cut,
     pub(super) points: [[Vec3; N]; ROWS],
     along: [f32; N + 1],
+    trim: [u32; ROWS - 1],
     bottom: usize,
     top: usize,
 }
 
 impl<'a> Shell<'a> {
-    pub(super) fn new(c: &'a Cut, p: &BagProgram) -> Self {
+    pub(super) fn new(c: &'a Cut, p: &BagProgram, ends: &EndCut) -> Self {
         let outline = housing_outline(p.roundness);
         let mut along = [0.; N + 1];
         for i in 0..N {
@@ -44,7 +45,7 @@ impl<'a> Shell<'a> {
             ),
             (1., c.top_width, c.top_depth),
         ];
-        let points = std::array::from_fn(|j| {
+        let mut points = std::array::from_fn(|j| {
             let (y, x, z) = rings[j];
             std::array::from_fn(|i| {
                 let half = c.half_m * outline[i];
@@ -73,7 +74,15 @@ impl<'a> Shell<'a> {
                 pt
             })
         });
+        // Keep one material assignment per quad, even where pieces meet.
+        const {
+            assert!(N == u32::BITS as usize);
+        }
+        let mut trim = [0; ROWS - 1];
+        trim[bottom..top].fill(((1 << (c.span * 2)) - 1) << (c.center - c.span));
+        ends.sew(c, &mut points, &mut trim);
         Self {
+            trim,
             cut: c,
             points,
             along,
@@ -84,30 +93,29 @@ impl<'a> Shell<'a> {
 
     // The body and insert share exact boundary positions. Duplicate only the
     // UV seam, cap edges and material boundaries, even when both use one dye.
-    fn patch(
-        &self,
-        g: &mut Geometry,
-        rows: std::ops::RangeInclusive<usize>,
-        cols: std::ops::RangeInclusive<usize>,
-        insert: bool,
-    ) {
+    fn patch(&self, g: &mut Geometry, insert: bool) {
         let mut previous = [0; N + 1];
         let mut distance = [0.; N + 1];
-        let low = *rows.start();
-        let left = self.cut.center - self.cut.span;
-        let right = self.cut.center + self.cut.span;
-        // Keep the chart continuous when the insert and body share a dye.
-        for j in 0..=*rows.end() {
+        let mut below = 0u64;
+        for j in 0..ROWS {
             let mut current = [0; N + 1];
-            for i in cols.clone() {
+            let above = self
+                .trim
+                .get(j)
+                .map_or(0, |&mask| u64::from(if insert { mask } else { !mask }));
+            // Each quad needs both ends of its lower and upper edges. Use
+            // bit 32 for the UV duplicate of column zero across the seam.
+            let adjacent = below | above;
+            let needed = adjacent | (adjacent << 1);
+            for i in 0..=N {
                 let k = i % N;
                 let row = &self.points[j];
                 let point = row[k];
                 if j > 0 {
                     distance[i] += point.distance(self.points[j - 1][k]);
                 }
-                if j < low || (!insert && j > self.bottom && j < self.top && i > left && i < right)
-                {
+                let bit = 1u64 << i;
+                if needed & bit == 0 {
                     continue;
                 }
                 let across = row[(k + 1) % N] - row[(k + N - 1) % N];
@@ -119,22 +127,19 @@ impl<'a> Shell<'a> {
                 g.positions.push(point.to_array());
                 g.normals.push(normal.to_array());
                 g.uvs.push([self.along[i], distance[i]]);
-                if i == *cols.start() || j == low {
-                    continue;
-                }
-                let inside = j > self.bottom && j <= self.top && i > left && i <= right;
-                if insert == inside {
+                if (below << 1) & bit != 0 {
                     let a = previous[i - 1];
                     g.indices.extend([a, current[i - 1], n, a, n, previous[i]]);
                 }
             }
             previous = current;
+            below = above;
         }
     }
 
     pub(super) fn body(&self, g: &mut Geometry) {
         g.reserve_mesh((N + 1) * (ROWS + 2), 6 * N * ROWS);
-        self.patch(g, 0..=ROWS - 1, 0..=N, false);
+        self.patch(g, false);
         for (j, sign) in [(0, -1.), (ROWS - 1, 1.)] {
             let start = g.positions.len() as u32;
             let center = Vec3::Y * self.points[j][0].y;
@@ -156,17 +161,13 @@ impl<'a> Shell<'a> {
     }
 
     pub(super) fn insert(&self, g: &mut Geometry) {
-        let c = self.cut;
-        g.reserve_mesh(
-            (self.top - self.bottom + 1) * (c.span * 2 + 1) + 304,
-            (self.top - self.bottom) * c.span * 12 + 450,
-        );
-        self.patch(
-            g,
-            self.bottom..=self.top,
-            c.center - c.span..=c.center + c.span,
-            true,
-        );
+        let quads = self
+            .trim
+            .iter()
+            .map(|bits| bits.count_ones() as usize)
+            .sum::<usize>();
+        g.reserve_mesh(quads * 2 + 304, quads * 6 + 450);
+        self.patch(g, true);
     }
 
     pub(super) fn closure(&self, g: &mut Geometry, p: &BagProgram) {

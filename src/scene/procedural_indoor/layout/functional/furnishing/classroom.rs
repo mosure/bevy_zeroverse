@@ -1,14 +1,9 @@
 //! Activity tables assemble by their long edges; each actual seat owns a work
 //! position on one half. Fit complete groups before replacing conventional rows.
+use super::teaching::{Bay, Classroom};
 use super::*;
 use crate::scene::procedural_indoor::{items::sizing, objects::tables};
 use rand::seq::SliceRandom;
-
-#[derive(Clone, Copy)]
-struct Bay {
-    min: Vec2,
-    max: Vec2,
-}
 
 /// A classroom can set out fewer chairs than its tables could accommodate.
 struct SeatOrder {
@@ -27,28 +22,51 @@ impl SeatOrder {
     }
 }
 
-struct Group {
-    zone: usize,
+struct Group<'a> {
+    room: &'a Classroom,
     bay: Bay,
     size: Vec3,
     product: u64,
-    structure: PlacementStructure,
     order: SeatOrder,
 }
 
-impl Group {
-    fn admit(&self, s: &mut IndoorManifest, o: IndoorObject) -> Option<usize> {
-        let (lo, hi) = o.bounds();
-        if !lo.xz().cmpge(self.bay.min).all()
-            || !hi.xz().cmple(self.bay.max).all()
-            || !s.placement_clear_with_structure(&o, 0.035, false, &self.structure)
-        {
-            s.assembly_diagnostics.programs[self.zone].rejected_candidates += 1;
-            return None;
+impl Group<'_> {
+    fn fit(
+        &self,
+        scene: &mut IndoorManifest,
+        heading: f32,
+        prefer_pair: bool,
+        r: &mut ChaCha8Rng,
+    ) -> Option<usize> {
+        let span = self.bay.span();
+        let mid = (self.bay.max + self.bay.min) * 0.5;
+        let align = if span.x > span.y { 0. } else { PI * 0.5 };
+        let turn = if heading.cos() < 0. { PI } else { 0. };
+        let straight = align + turn + r.random_range(-0.13..0.13);
+        // A narrow side may support only two seats along the long edges.
+        // For those placements turn the short axis across the room.
+        let options = [
+            (prefer_pair, heading),
+            (prefer_pair, straight),
+            (prefer_pair, straight + PI * 0.5),
+            (false, heading + 1.20),
+            (false, straight),
+            (false, straight + PI * 0.5),
+        ];
+        for (i, (paired, yaw)) in options.into_iter().enumerate() {
+            let margin = if paired { 1.30 } else { 1.08 };
+            let slack = (span * 0.5 - Vec2::splat(margin)).max(Vec2::splat(0.025));
+            let shift = Vec2::new(r.random_range(-0.82..0.82), r.random_range(-0.82..0.82));
+            let c = mid + slack * shift * if i == 0 || i == 3 { 1. } else { 0.43 };
+            if self.place(scene, Vec3::new(c.x, 0., c.y), yaw, paired, r) {
+                return Some(if paired {
+                    self.order.paired.iter().sum()
+                } else {
+                    self.order.single
+                });
+            }
         }
-        let id = o.id;
-        s.objects.push(o);
-        Some(id)
+        None
     }
 
     fn place(
@@ -57,7 +75,6 @@ impl Group {
         center: Vec3,
         yaw: f32,
         paired: bool,
-        stock: &variation::Collection,
         r: &mut ChaCha8Rng,
     ) -> bool {
         let first = s.objects.len();
@@ -81,7 +98,7 @@ impl Group {
             );
             table.variant = tables::CLASSROOM_VARIANT;
             table.finish_seed = Some(self.product);
-            if self.admit(s, table).is_none() {
+            if self.room.admit(s, self.bay, table).is_none() {
                 s.objects.truncate(first);
                 return false;
             }
@@ -108,7 +125,7 @@ impl Group {
                 let a = corners[edge];
                 let b = corners[(edge + 1) % 4];
                 let outward = -(b - a).normalize().perp();
-                let size = stock.chair(r);
+                let size = self.room.stock.chair(r);
                 let target = a.lerp(b, r.random_range(0.39..0.61));
                 let local = target + outward * (size.z * 0.5 + r.random_range(0.075..0.17));
                 let pos = table
@@ -117,10 +134,10 @@ impl Group {
                     .with_y(0.);
                 let heading = table.yaw + outward.x.atan2(outward.y) + r.random_range(-0.19..0.19);
                 let mut chair = s.floor_candidate(ObjectKind::Chair, pos, size, heading, r);
-                chair.variant = 3;
+                chair.variant = self.room.chair_family(chair.seed);
                 chair.finish_seed = Some(self.product);
                 chair.interaction_target = Some(table.id);
-                *count += usize::from(self.admit(s, chair).is_some());
+                *count += usize::from(self.room.admit(s, self.bay, chair).is_some());
             }
         }
         let enough = if paired {
@@ -136,13 +153,15 @@ impl Group {
 }
 
 impl IndoorManifest {
-    /// Per-bank design capacity. Zero leaves the existing individual desk or
-    /// tablet-chair program in charge of the entire bank.
+    /// Try complete islands in both dimensions. A blocked island gives back
+    /// only its own floor. If a side has no usable group, return the whole
+    /// side so that conventional rows can span the cell boundaries.
     pub(super) fn classroom_groups(
         &mut self,
-        zone: usize,
-        stock: &variation::Collection,
-    ) -> [usize; 2] {
+        room: &Classroom,
+        banks: [Bay; 2],
+    ) -> (usize, Vec<(u64, Bay)>) {
+        let zone = room.zone;
         let p = &self.assembly_diagnostics.programs[zone];
         let mut r = stream(
             self.seed,
@@ -152,11 +171,8 @@ impl IndoorManifest {
         if self.generator_version < tables::CLASSROOM_VERSION
             || !r.random_bool((0.22 + 0.66 * fraction) as f64)
         {
-            return [0, 0];
+            return (0, vec![(0, banks[0]), (1, banks[1])]);
         }
-        let aisle = p.parameters.aisle_metres * 0.5;
-        let (lo, hi) = (p.min, p.max);
-        let axis = p.longitudinal_axis();
         let product = r.random();
         let width = r.random_range(1.18..1.66);
         let size = Vec3::new(
@@ -168,71 +184,59 @@ impl IndoorManifest {
         let hybrid = r
             .random_bool((0.52 - 0.27 * fraction) as f64)
             .then(|| r.random_range(0..2));
-        let mut capacity = [0; 2];
-        for (side, (left, right)) in [(lo.x, axis - aisle), (axis + aisle, hi.x)]
-            .into_iter()
-            .enumerate()
-        {
-            if hybrid == Some(side) {
+
+        let mut requested = 0;
+        let mut free = Vec::new();
+        for (side, bay) in banks.into_iter().enumerate() {
+            let slot = side as u64;
+            let span = bay.span();
+            if hybrid == Some(side) || span.min_element() < 1.98 {
+                free.push((slot, bay));
                 continue;
             }
-            let bay = Bay {
-                min: Vec2::new(left + 0.04, lo.y + CLASSROOM_FRONT_M),
-                max: Vec2::new(right - 0.04, hi.y - 0.04),
+            let pitch = width + r.random_range(1.43..1.89) + 0.84 * (1. - self.density);
+            let divide = |d: f32| {
+                (d / pitch)
+                    .round()
+                    .min((d / (width + 1.05)).floor())
+                    .clamp(1., 6.) as usize
             };
-            let span = bay.max - bay.min;
-            if span.min_element() < 1.66 {
-                continue;
-            }
-            let pitch = r.random_range(2.68..3.21_f32) + 0.82 * (1. - self.density);
-            let count = (span.y / pitch).floor().clamp(1., 4.) as usize;
-            for row in 0..count {
-                let depth = span.y / count as f32;
-                let band = Bay {
-                    min: bay.min + Vec2::Y * (depth * row as f32),
-                    max: Vec2::new(bay.max.x, bay.min.y + depth * (row + 1) as f32),
-                };
-                let mut demand = stream(product, 0x434c4153_53454154 + (side * 4 + row) as u64);
-                let order = SeatOrder::sample(self.density, &mut demand);
-                let group = Group {
-                    zone,
-                    bay: band,
-                    size,
-                    product,
-                    structure: PlacementStructure::new(),
-                    order,
-                };
-                let prefer_pair = r.random_bool(pair_probability);
-                let orientation = r.random_range(-PI..PI);
-                for attempt in 0..4 {
-                    let paired = prefer_pair && attempt < 3;
-                    // Sample in the free part of the bay. Reorient the kit as a
-                    // unit when a column, doorway or side wall prevents a fit.
-                    let slack =
-                        ((band.max - band.min) * 0.5 - Vec2::splat(1.05)).max(Vec2::splat(0.035));
-                    let c = (band.max + band.min) * 0.5
-                        + slack
-                            * Vec2::new(r.random_range(-0.77..0.77), r.random_range(-0.81..0.81));
-                    let heading = orientation + attempt as f32 * 1.20;
-                    if group.place(
-                        self,
-                        Vec3::new(c.x, 0., c.y),
-                        heading,
-                        paired,
-                        stock,
-                        &mut r,
-                    ) {
-                        capacity[side] += if paired {
-                            group.order.paired.iter().sum::<usize>()
-                        } else {
-                            group.order.single
-                        };
-                        break;
+            let grid = [divide(span.x), divide(span.y)];
+            let start = free.len();
+            let before = requested;
+            // A freshly set room can have square islands. Other classes
+            // reorient them to work across the aisle or face a presentation.
+            let base_angle = r.random_range(-0.50..0.50);
+            let spread = r.random_range(0.07..1.52);
+            for row in 0..grid[1] {
+                for column in 0..grid[0] {
+                    let section = bay.cell(grid, column, row);
+                    let site = 2 + (row * 16 + column * 2) as u64 + slot;
+                    let mut loc = stream(product, 0x434c4153_53454154 + site);
+                    let group = Group {
+                        room,
+                        bay: section,
+                        size,
+                        product,
+                        order: SeatOrder::sample(self.density, &mut loc),
+                    };
+                    let prefer_pair = loc.random_bool(pair_probability);
+                    let heading = base_angle
+                        + loc.random_range(-spread..spread)
+                        + if loc.random_bool(0.5) { PI } else { 0. };
+                    if let Some(capacity) = group.fit(self, heading, prefer_pair, &mut loc) {
+                        requested += capacity;
+                    } else {
+                        free.push((site, section));
                     }
                 }
             }
+            if requested == before {
+                free.truncate(start);
+                free.push((slot, bay));
+            }
         }
-        capacity
+        (requested, free)
     }
 
     pub(super) fn dress_classroom_table(&mut self, table: &IndoorObject, r: &mut ChaCha8Rng) {

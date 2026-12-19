@@ -3,6 +3,7 @@
 //! guarded cells in the existing lip material for the different tissues.
 pub(super) mod contact;
 mod dentition;
+mod interior;
 
 use super::{activity::binding::Binding, activity::facial, stream, HumanAssembly};
 use bevy::prelude::*;
@@ -33,7 +34,9 @@ impl OralAppearance {
             gum_pigment: r.random(),
             arch_depth: r.random_range(0.84..1.12),
             incisor_show_m: r.random_range(0.0013..0.0038),
-            overjet_m: r.random_range(0.0022..0.0040),
+            // Keep room for the combined thickness of the incisal edges
+            // while the relaxed jaw overlaps the upper teeth.
+            overjet_m: r.random_range(0.0030..0.0040),
         }
     }
     pub(super) fn valid(self) -> bool {

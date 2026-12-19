@@ -2,6 +2,7 @@
 //! break repeated room-axis grids while retaining coverage and clear mounts.
 use super::*;
 use fixtures::stock::{self, Stock};
+pub(super) mod gallery;
 
 #[derive(Clone, Copy)]
 struct Alignment {
@@ -50,6 +51,11 @@ impl Alignment {
             self.heading + stream(scene.seed ^ key, 7594).random_range(-self.spread..self.spread),
         );
         let mut r = stream(scene.seed ^ key, 0x41494d4544464958);
+        if shape == fixtures::FixtureShape::Downlight {
+            if let Some(axis) = gallery::aim(scene, position.xz(), &mut r) {
+                return Quat::from_rotation_arc(Vec3::NEG_Y, axis) * yaw;
+            }
+        }
         if scene.generator_version >= stock::INSTALLATION_VERSION {
             // Adjustable recessed spots can aim to either side of a run. Suspended
             // and surface-mounted housings hang close to level.
@@ -215,6 +221,7 @@ pub(super) fn positions(scene: &IndoorManifest) -> Vec<Vec3> {
                 shape,
             )
         };
+        let gallery = gallery::roof(scene);
         let mut install = |p: Vec2| {
             let mut position = Vec3::new(p.x, 0., p.y);
             let body_half = Mat3::from_quat(alignment.rotation(scene, position, shape)).abs()
@@ -223,6 +230,15 @@ pub(super) fn positions(scene: &IndoorManifest) -> Vec<Vec3> {
             if scene.envelope.as_ref().is_some_and(|e| {
                 e.courtyard
                     .is_some_and(|roof| roof.overlaps(p - half, p + half))
+                    || (gallery.is_some()
+                        && e.pillars.iter().any(|post| {
+                            // Leave space beside the aperture too. A hot spot at
+                            // the top of a post wastes most of a small spot's beam.
+                            ((p - post.center).abs() - half)
+                                .max(Vec2::ZERO)
+                                .length_squared()
+                                < (post.radius + 0.30).powi(2)
+                        }))
                     || !super::super::envelope::polygon::box_inside(
                         &e.footprint,
                         p - half,
@@ -288,6 +304,11 @@ pub(super) fn positions(scene: &IndoorManifest) -> Vec<Vec3> {
             positions.push(position);
             true
         };
+        if let Some(roof) = gallery {
+            if gallery::fit(scene, roof, count, &mut install) {
+                continue;
+            }
+        }
         let mut fitted = false;
         for p in field(
             zone.min,

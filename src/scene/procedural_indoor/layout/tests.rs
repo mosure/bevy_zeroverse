@@ -95,7 +95,8 @@ fn contact_clothing_clears_table_edges_across_public_programs() {
     // to select a particular seated person there. Exercise all admitted
     // contacts in a fixed cohort, with an explicit nonempty coverage guard.
     let mut checked = 0;
-    for seed in (0..128).chain([411]) {
+    // 151 and 162 include split cuffs straddling the edge on supported arms.
+    for seed in (0..128).chain([151, 162, 411]) {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.7, 3, 0.7).unwrap();
         for human in &scene.humans {
@@ -452,6 +453,14 @@ fn reported_sunken_room_props_remain_on_their_supports() {
                 continue;
             }
             let height = match scene.support_plane(prop).unwrap() {
+                SupportPlane::Seat => {
+                    super::super::objects::chairs::SeatBearing::for_chair(
+                        support,
+                        scene.generator_version,
+                    )
+                    .unwrap()
+                    .height
+                }
                 SupportPlane::Top => support.size.y,
                 SupportPlane::Vise => {
                     super::super::objects::public::workbench::Bench::clamped_bottom(support)

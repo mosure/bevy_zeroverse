@@ -21,6 +21,25 @@ pub(crate) struct Weather {
 }
 
 impl Weather {
+    pub(crate) fn for_scene(sky: SkyDistribution, scene: &super::IndoorManifest) -> Self {
+        let mut weather = Self::sample(sky, scene.generator_version);
+        if scene.generator_version >= super::FILTERED_VERSION
+            && scene
+                .envelope
+                .as_ref()
+                .is_some_and(|e| e.courtyard.is_some())
+        {
+            // Keep the solar fit and physical cloud field identical. Only
+            // change the density of the quadrature used for the final bake.
+            weather.size = match weather.lower.form {
+                CloudForm::Clear if weather.upper.is_none() => super::BASE_SIZE,
+                CloudForm::Stratus if weather.upper.is_none() => super::DETAILED_SIZE,
+                _ => super::OPEN_SKY_SIZE,
+            };
+        }
+        weather
+    }
+
     pub(crate) fn sample(sky: SkyDistribution, version: u32) -> Self {
         let mut lower = CloudLayer::sample(sky);
         let mut upper = None;

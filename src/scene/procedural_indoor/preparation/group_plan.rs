@@ -554,7 +554,7 @@ mod tests {
             &mut images,
             &mut materials,
             Some(&selection),
-            Some(&geometry.clipper_lines(&manifest)),
+            Some(&geometry.groom_lines(&manifest)),
             false,
         ));
         let (plans, jobs) = bevy::tasks::block_on(plan(&manifest, geometry, &meshes));

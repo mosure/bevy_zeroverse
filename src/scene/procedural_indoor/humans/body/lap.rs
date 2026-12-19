@@ -38,7 +38,16 @@ pub(super) fn settle(
         let ease = h.appearance.as_ref().map_or(0.016, |a| {
             a.garment.trouser_ease + 0.016 * a.garment.leg_straightness
         });
-        let dy = (ease + 0.016 - gap).clamp(-0.016, LAP_FIT_TRAVEL_M);
+        let relaxed = h
+            .pose_program
+            .as_ref()
+            .is_some_and(|p| p.resting_spread.is_some());
+        let (fold, lower) = if relaxed {
+            (0.010, 0.028)
+        } else {
+            (0.016, 0.016)
+        };
+        let dy = (ease + fold - gap).clamp(-lower, LAP_FIT_TRAVEL_M);
         if dy.abs() < 0.002 {
             continue;
         }
@@ -52,9 +61,18 @@ pub(super) fn settle(
         for fraction in [1., 0.5] {
             let (e, w) = two_bone(root, wrist + Vec3::Y * dy * fraction, pole, upper, lower);
             if e.distance(elbow).max(w.distance(wrist)) <= LAP_FIT_TRAVEL_M + 1e-5 {
-                joints[k + 1] = e;
+                let palm = joints[k + 3];
                 joints[k + 2] = w;
                 joints[k + 3] += w - wrist;
+                // Keep the orientation used to measure the gap. Crossing
+                // the edge of the lap here would turn and curl the fingers
+                // again during the second skinning pass.
+                if relaxed && !palm_down(h, joints, arm) {
+                    joints[k + 2] = wrist;
+                    joints[k + 3] = palm;
+                    continue;
+                }
+                joints[k + 1] = e;
                 *adjusted = true;
                 break;
             }

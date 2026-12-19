@@ -65,7 +65,10 @@ fn fit(p: &Parcel, planted: Rect, first: Option<&Seat>, r: &mut impl Rng) -> Opt
         if strip.size()[axis] < band || strip.size()[1 - axis] < 0.96 {
             continue;
         }
-        let facing = if r.random_bool(0.66) {
+        let facing = if p.kind == 3 && axis == 1 {
+            // Seats parallel to a pergola screen look out of the shelter.
+            Vec2::Y
+        } else if r.random_bool(0.66) {
             -outward
         } else {
             outward

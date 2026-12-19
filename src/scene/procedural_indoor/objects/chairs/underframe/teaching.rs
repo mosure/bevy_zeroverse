@@ -29,10 +29,14 @@ impl Tube {
         }
     }
 
+    pub(in super::super) fn front_reach(self, depth: f32) -> f32 {
+        depth * self.front
+    }
+
     fn build(self, a: &mut Assembly, p: &TeachingSeat, glide: Glide, at: Vec3) {
         let foot_x = at.x + self.flare_m;
         let radius = self.radius_m;
-        let front = -p.seat_depth * self.front;
+        let front = -self.front_reach(p.seat_depth);
         let rear = p.seat_depth * self.rear;
         let corner = -0.28 * p.seat_depth;
         let r = self.bend_m;

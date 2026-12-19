@@ -153,46 +153,8 @@ impl IndoorManifest {
     }
 }
 
-/// Integrate clipped signed fan triangles. Oppositely oriented pieces cancel
-/// outside a concave outline, including disconnected intersections. Unlike
-/// clipping a convex hull, this cannot fill a notch. Fixed scratch storage keeps
-/// primary-domain queries allocation-free in camera clearance hot loops.
-pub(super) fn clipped_area(outline: &[Vec2], lo: Vec2, hi: Vec2) -> f64 {
-    let Some(origin) = outline.first() else {
-        return 0.;
-    };
-    let mut area = 0.;
-    for edge in outline[1..].windows(2) {
-        let mut points = [bevy::math::DVec2::ZERO; 12];
-        points[..3].copy_from_slice(&[origin.as_dvec2(), edge[0].as_dvec2(), edge[1].as_dvec2()]);
-        let mut length = 3;
-        for (axis, boundary, sign) in [(0, lo.x, 1.), (0, hi.x, -1.), (1, lo.y, 1.), (1, hi.y, -1.)]
-        {
-            let mut next = [bevy::math::DVec2::ZERO; 12];
-            let mut count = 0;
-            for i in 0..length {
-                let a = points[i];
-                let b = points[(i + 1) % length];
-                let da = (a[axis] - f64::from(boundary)) * sign;
-                let db = (b[axis] - f64::from(boundary)) * sign;
-                if da >= 0. {
-                    next[count] = a;
-                    count += 1;
-                }
-                if (da >= 0.) != (db >= 0.) {
-                    next[count] = a + (b - a) * (da / (da - db));
-                    count += 1;
-                }
-            }
-            points = next;
-            length = count;
-        }
-        for i in 1..length.saturating_sub(1) {
-            area += (points[i] - points[0]).perp_dot(points[i + 1] - points[0]) * 0.5;
-        }
-    }
-    area.abs()
-}
+pub(super) use polygon::clipped_area;
+
 impl RoomRegion<'_> {
     /// Ray/surface intersections can land just outside a boundary through f32
     /// roundoff. This is for surface ownership only, never body/path clearance.

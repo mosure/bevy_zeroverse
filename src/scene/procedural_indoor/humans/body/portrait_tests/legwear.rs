@@ -21,7 +21,7 @@ fn area(g: &Geometry) -> f64 {
 
 /// Only triangles that actually touch at the same rest positions participate.
 /// Reconstruct their animated positions from each output part's own binding.
-fn shared_ring(
+pub(super) fn shared_ring(
     body: &HumanAssembly,
     a: HumanSurface,
     b: HumanSurface,
@@ -158,4 +158,77 @@ fn worn_shorts_and_socks_share_skin_and_motion_across_their_actual_cuts() {
         "{people:?} {max_travel}"
     );
     println!("worn sock/hem counts {people:?}, shared vertices {rings:?}, largest sock travel {max_travel:.4} m, largest relative area change {max_area_error:.8}");
+}
+
+#[test]
+fn tucked_waistbands_follow_the_shirt_through_seated_and_walking_motion() {
+    use crate::scene::procedural_indoor::humans::activity::fast;
+    use HumanSurface::{Top, Trousers};
+    for pose in [
+        HumanPoseKind::SeatedListening,
+        HumanPoseKind::StandingWalking,
+    ] {
+        let people = (0..256)
+            .map(|seed| {
+                sample_person(
+                    seed,
+                    0,
+                    Vec3::ZERO,
+                    0.,
+                    pose,
+                    pose.seated().then_some(1),
+                    false,
+                )
+            })
+            .filter(|h| {
+                h.appearance
+                    .as_ref()
+                    .unwrap()
+                    .garment
+                    .legwear
+                    .unwrap()
+                    .waistband_m
+                    .is_some()
+            })
+            .take(3);
+        let mut travel = 0.0f32;
+        let mut count = 0;
+        for h in people {
+            let mut plain = h.clone();
+            plain
+                .appearance
+                .as_mut()
+                .unwrap()
+                .garment
+                .legwear
+                .as_mut()
+                .unwrap()
+                .waistband_m = None;
+            let old = build_impl(&plain, reference(), false, Some(ActivityRig::Body)).0;
+            let dressed = build_impl(&h, reference(), false, Some(ActivityRig::Body)).0;
+            assert_eq!(old.parts.len(), dressed.parts.len());
+            assert_eq!(old.local_joints, dressed.local_joints);
+            assert_eq!(old.parts[&Top].positions, dressed.parts[&Top].positions);
+            let from = &old.parts[&Trousers];
+            let to = &dressed.parts[&Trousers];
+            let extra = (to.indices.len() - from.indices.len()) / 3;
+            assert!((20..900).contains(&extra), "{}: {extra}", h.seed);
+            assert!((area(to) / area(from) - 1.).abs() < 0.025);
+            let clip = if pose.seated() {
+                Clip::new(&SupportedActivity::sample(&h, 1.).unwrap(), &h, &dressed)
+            } else {
+                fast::walking_fixture(&h, &dressed)
+            };
+            let (shared, distance) = shared_ring(&dressed, Top, Trousers, &clip);
+            assert!(shared > 12, "lost seam on {}: {shared}", h.seed);
+            assert_eq!(shared, shared_ring(&old, Top, Trousers, &clip).0);
+            travel = travel.max(distance);
+            count += 1;
+            println!("Tucked waist {} {pose:?}, {extra} extra faces, {shared} shared positions, {distance:.4} m",h.seed);
+        }
+        assert_eq!(count, 3);
+        if !pose.seated() {
+            assert!(travel > 0.002, "{pose:?} {travel}");
+        }
+    }
 }

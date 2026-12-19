@@ -22,7 +22,7 @@ fn companion_art_on_both_sides_matches_the_mounted_geometry() {
     let (mut app, room) = load(BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
         indoor_layout: IndoorLayout::Mixed,
-        indoor_seed: Some(464057),
+        indoor_seed: Some(464146),
         indoor_density: 0.65,
         indoor_human_density: 0.25,
         indoor_camera: Some(
@@ -46,30 +46,47 @@ fn companion_art_on_both_sides_matches_the_mounted_geometry() {
         image_copiers: true,
         ..default()
     });
-    // A wall installation is inserted as a contiguous group. Ignore the
-    // number of unrelated furnishings which happened to be placed first.
-    let mut boards = room
-        .objects
-        .iter()
-        .enumerate()
-        .filter_map(|(i, o)| (o.kind == ObjectKind::Whiteboard).then_some(&room.objects[i..]));
-    let groups = [4, 2].map(|n| {
-        let group = boards.next().expect("missing whiteboard installation");
-        &group[..n]
+    // A wall installation is inserted as a contiguous group. Find groups
+    // by the side of their companions, independent of placement order.
+    let groups = [true, false].map(|left| {
+        room.objects
+            .iter()
+            .filter(|b| !b.neighbor && b.kind == ObjectKind::Whiteboard)
+            .find_map(|b| {
+                let frame = b.transform();
+                let group = &room.objects[b.id..];
+                let count = group[1..]
+                    .iter()
+                    .take(3)
+                    .take_while(|o| {
+                        let d = frame.rotation.inverse() * (o.position - b.position);
+                        o.kind == ObjectKind::WallArt
+                            && o.support.is_none()
+                            && o.yaw == b.yaw
+                            && d.z.abs() < 0.055
+                            && (d.x < 0.) == left
+                            && d.x.abs() - 0.5 * (b.size.x + o.size.x) < 0.53
+                    })
+                    .count();
+                (count > 0).then_some(&group[..=count])
+            })
+            .expect("missing companion installation")
     });
+    assert!(groups.iter().all(|g| g.len() == 4));
     let shots = std::array::from_fn::<_, 2, _>(|i| {
         let group = groups[i];
         let board = &group[0];
         assert_eq!(board.kind, ObjectKind::Whiteboard);
         let frame = board.transform();
         let across = frame.rotation * Vec3::X;
+        assert!(across.x.abs().min(across.z.abs()) > 0.2);
         let side = (group[1].position - board.position).dot(across);
         assert_eq!(side < 0., i == 0);
         let target = board.position + across * (side * 0.5) + Vec3::Y * (0.40 * board.size.y);
-        (
-            target + frame.rotation * Vec3::new(if i == 0 { 0.19 } else { -0.19 }, -0.06, 1.25),
-            target,
-        )
+        let eye =
+            target + frame.rotation * Vec3::new(if i == 0 { 0.19 } else { -0.19 }, -0.06, 1.25);
+        assert!(room.camera_clear(eye));
+        (eye, target)
     });
     aim(&mut app, &shots, 50.);
     let sample = capture(&mut app, vec![], modes);

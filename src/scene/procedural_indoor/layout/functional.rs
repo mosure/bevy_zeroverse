@@ -324,7 +324,6 @@ pub struct SupportRegion {
     pub overhead: bool,
 }
 fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
-    use super::super::envelope::polygon;
     // Staff shelving and packing benches use the perimeter of a back room.
     // Every actual piece still checks the finished shell and operating clearance.
     let (inset, margin) = if zone.activity == IndoorLayout::Workshop
@@ -342,35 +341,105 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
     let Some(e) = &scene.envelope else {
         return (lo, hi);
     };
+    let original = inscribed(&e.footprint, lo, hi, margin, Vec2::ZERO, 4, 0.);
+    let full = original.unwrap_or((lo, hi));
+    if scene.generator_version < 510 {
+        return full;
+    }
+    // Optimizing area alone can trade the entire last row of seats for
+    // unusable length along a wall. Leave room for circulation too. These
+    // spans rank proposals, while the actual furniture and access volumes
+    // still have to fit the finished slab, doors and partitions.
+    let target = match zone.activity {
+        IndoorLayout::YogaStudio => Vec2::new(6.3, 7.4),
+        // Two banks of four writing stations and a centre aisle.
+        // A deep but narrow bay can lose more seats to this aisle
+        // than it gains in the rear row.
+        IndoorLayout::Classroom => Vec2::new(9.5, CLASSROOM_FRONT_M + 3.6),
+        IndoorLayout::Cafe | IndoorLayout::ElevatorLanding => Vec2::new(5.8, 6.0),
+        // Two opposing cabinets plus standing space and an open
+        // cross aisle. Extra wall length cannot replace that width.
+        IndoorLayout::Laundromat => Vec2::splat(4.4),
+        _ => return full,
+    };
+    let score = |span: Vec2| span.min(target).element_product();
+    let span = full.1 - full.0;
+    // Keep the perimeter of an already usable classroom. The width
+    // preference only matters when clawing back space around a recess.
+    if zone.activity == IndoorLayout::Classroom && span.x >= 5.9 && span.y >= target.y {
+        return full;
+    }
+    if span.cmpge(target).all() {
+        return full;
+    }
+    let edge = Vec2::splat(0.27);
+    // A row of writing stations can shift clear of a deep notch. Keep
+    // the long service wall in a café. A short square in one corner can
+    // fit the counter and queue but lose the entire seating bay.
+    let (limit, min_area) = match zone.activity {
+        IndoorLayout::Classroom => (8, 0.),
+        // Let a counter shift around a chamfer to keep its turning
+        // space. Spend at most a quarter of a usable rectangle on
+        // that shift. A failed first search has no area to preserve.
+        IndoorLayout::Cafe => (8, original.map_or(0., |_| 0.75 * span.element_product())),
+        _ => (4, 0.),
+    };
+    inscribed(
+        &e.footprint,
+        zone.min + edge,
+        zone.max - edge,
+        0.22,
+        target,
+        limit,
+        min_area,
+    )
+    .filter(|(a, b)| score(*b - *a) > score(span))
+    .unwrap_or(full)
+}
+
+fn inscribed(
+    outline: &[Vec2],
+    lo: Vec2,
+    hi: Vec2,
+    margin: f32,
+    target: Vec2,
+    limit: usize,
+    min_area: f32,
+) -> Option<(Vec2, Vec2)> {
+    use super::super::envelope::polygon;
+    let score = |span: Vec2| (span.min(target).element_product(), span.element_product());
     // Bounded maximum-area search. A single chamfer must not shrink all four
     // sides and erase otherwise usable teaching or dining space.
     let step = (hi - lo) * 0.075;
+    // Keep at least a tenth of each span even on the longer search.
     let mut best = None;
-    for a in 0..5 {
-        for b in 0..5 {
+    for a in 0..=limit {
+        for b in 0..=limit {
             let min = lo + step * Vec2::new(a as f32, b as f32);
             if best
                 .as_ref()
-                .is_some_and(|(score, _, _)| *score >= (hi - min).element_product())
+                .is_some_and(|(best, _, _)| *best >= score(hi - min))
             {
                 break; // Larger b only shortens the available depth.
             }
             // This corner is shared by every upper-right candidate. If it is
             // outside the clearance envelope, none of those boxes can fit.
-            if !polygon::contains(&e.footprint, min, margin) {
+            if !polygon::contains(outline, min, margin) {
                 continue;
             }
-            for c in 0..5 {
-                for d in 0..5 {
+            for c in 0..=limit.min(12 - a) {
+                for d in 0..=limit.min(12 - b) {
                     let max = hi - step * Vec2::new(c as f32, d as f32);
-                    let area = (max - min).x * (max - min).y;
+                    let area = score(max - min);
                     // Increasing d only shortens this rectangle at fixed width.
-                    if best.as_ref().is_some_and(|(score, _, _)| *score >= area) {
+                    if area.1 < min_area
+                        || best.as_ref().is_some_and(|(score, _, _)| *score >= area)
+                    {
                         break;
                     }
-                    if polygon::box_from_inside_corner(&e.footprint, min, max, margin) {
+                    if polygon::box_from_inside_corner(outline, min, max, margin) {
                         if min == lo && max == hi {
-                            return (min, max);
+                            return Some((min, max));
                         }
                         best = Some((area, min, max));
                         break;
@@ -379,11 +448,10 @@ fn usable_region(scene: &IndoorManifest, zone: &Zone) -> (Vec2, Vec2) {
             }
         }
     }
-    best.map_or((lo, hi), |(_, a, b)| (a, b))
+    best.map(|(_, a, b)| (a, b))
 }
 
-/// Keep the teaching strip accessible even when fitting an occupant moves
-/// a loose chair after the classroom groups have been installed.
+/// Keep the front teaching area clear as students pull out their chairs.
 const CLASSROOM_FRONT_M: f32 = 2.65;
 
 impl ProgramAssembly {
@@ -400,13 +468,14 @@ impl ProgramAssembly {
             && scene.generator_version >= 482
             && o.kind == ObjectKind::Chair
             && lo.z < self.min.y + CLASSROOM_FRONT_M - 0.001
-            && o.interaction_target.is_some_and(|id| {
-                scene
-                    .objects
-                    .get(id)
-                    .is_some_and(super::super::objects::tables::is_classroom_table)
-                    && self.members.contains(&id)
-            })
+            && ((scene.generator_version >= 504 && self.members.contains(&o.id))
+                || o.interaction_target.is_some_and(|id| {
+                    scene
+                        .objects
+                        .get(id)
+                        .is_some_and(super::super::objects::tables::is_classroom_table)
+                        && self.members.contains(&id)
+                }))
         {
             return false;
         }

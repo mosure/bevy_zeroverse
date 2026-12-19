@@ -115,3 +115,64 @@ fn tabletop_pixels_match_the_admitted_writing_set() {
         assert!(errors[errors.len() * 99 / 100] < 0.001);
     }
 }
+
+#[test]
+#[ignore = "native two-view RGB, semantic and depth replay of seated meals"]
+fn lunch_and_plate_have_separate_labels_and_match_their_own_depth() {
+    use crate::scene::procedural_indoor::{
+        motion::capture_tests::camera_config,
+        objects::kitchen::{serving_for_object, Serving},
+    };
+    let _lock = SAMPLER.lock().unwrap();
+    let mut config = camera_config(8_000_445, IndoorLayout::Restaurant);
+    config.indoor_human_density = 0.6;
+    let modes = config.render_modes.clone();
+    let (mut app, scene) = load(config);
+    let plates = [Serving::Flatbread, Serving::Sandwich].map(|meal| {
+        scene
+            .objects
+            .iter()
+            .find(|o| serving_for_object(o, scene.generator_version) == Some(meal))
+            .unwrap()
+    });
+    let shots = plates.map(|plate| {
+        let table = &scene.objects[plate.support.unwrap()];
+        let toward = (table.position - plate.position).with_y(0.).normalize();
+        let eye = (Vec3::Y * 1.08 - toward * 0.73 + toward.cross(Vec3::Y) * 0.43) * plate.size.x;
+        (plate.position + eye, plate.position + Vec3::Y * 0.018)
+    });
+    aim(&mut app, &shots, 48.);
+    let sample = capture(&mut app, vec![], modes);
+    assert_eq!(sample.views.len(), plates.len());
+    save_color_gallery(&sample, 2, &[0], "ZV_SERVED_LUNCH");
+    for (plate, view) in plates.into_iter().zip(&sample.views) {
+        let mesh = objects::build_manifest_object(&scene, plate);
+        let frame = plate.transform();
+        for (name, label) in [
+            ("food#", SemanticLabel::Food),
+            ("dishware#", SemanticLabel::Dishware),
+        ] {
+            let triangles: Vec<_> = mesh
+                .parts
+                .iter()
+                .filter(|((_, part), _)| part.starts_with(name))
+                .flat_map(|(_, g)| {
+                    g.indices.as_chunks::<3>().0.iter().map(|t| {
+                        t.map(|k| frame.transform_point(Vec3::from(g.positions[k as usize])))
+                    })
+                })
+                .collect();
+            let errors =
+                labeled_depth_errors(view, &triangles, label.color().to_linear().to_f32_array());
+            assert!(
+                errors.len() >= 45,
+                "{name} {} only {} samples",
+                plate.id,
+                errors.len()
+            );
+            let p99 = errors[errors.len() * 99 / 100];
+            eprintln!("{} {name} samples {} p99 {p99:.7}m", plate.id, errors.len());
+            assert!(p99 < 0.001);
+        }
+    }
+}

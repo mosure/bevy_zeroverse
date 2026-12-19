@@ -422,6 +422,9 @@ pub fn bind(
         for (vertex, &p) in g.positions.iter().enumerate() {
             let p = Vec3::from_array(p);
             let b = match surface {
+                // The top edge of a knit cuff shares the shin's exact skin
+                // weights. Soles, laces and ordinary shoes remain rigid.
+                HumanSurface::ShoeDetail if let Some(Some(edge)) = attached.get(vertex) => *edge,
                 HumanSurface::Shoes | HumanSurface::Sole | HumanSurface::ShoeDetail => {
                     Binding::rigid(15 + 4 * shoe_side(p, feet) as u8)
                 }

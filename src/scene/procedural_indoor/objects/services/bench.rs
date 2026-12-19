@@ -1,8 +1,10 @@
 //! Supported bench constructions with ergonomic seat height independent of the back.
 mod backrest;
+pub(crate) mod terrace;
 use super::*;
 use crate::scene::procedural_indoor::objects::tables::garden::{GardenBase, GardenFurniture};
 pub use backrest::{Backrest, BackrestStyle};
+pub(crate) use terrace::CLUB;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct BenchProgram {
@@ -26,6 +28,9 @@ pub struct BenchProgram {
 
 /// Slatted timber, cast stone or coated metal for outdoor installations.
 pub(crate) const OUTDOOR: u32 = 0x4245_4e43;
+pub(crate) const ARM_X_FRACTION: f32 = 0.46;
+pub(crate) const ARM_DEPTH_FRACTION: f32 = 0.73;
+pub(crate) const ARM_WIDTH_M: f32 = 0.045;
 pub(crate) const SUPPORTED_SEATS_VERSION: u32 = 329;
 /// Backless changing bench with a rigid, cleanable seat and a floor-mounted frame.
 pub(crate) const CHANGING: u32 = 0x4348_4e47;
@@ -42,6 +47,9 @@ pub fn parameters(o: &IndoorObject) -> BenchProgram {
 }
 
 fn parameters_at_version(o: &IndoorObject, version: u32) -> BenchProgram {
+    if o.variant == CLUB {
+        return terrace::product(o);
+    }
     if let Some(g) = GardenFurniture::for_object(o) {
         return BenchProgram {
             seat_height: o.size.y,
@@ -370,8 +378,12 @@ pub(crate) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         for side in [-1., 1.] {
             for z in [-1., 1.] {
                 a.part(hardware, label).rod(
-                    Vec3::new(side * s.x * 0.46, p.seat_height - 0.01, z * s.z * 0.31),
-                    Vec3::new(side * s.x * 0.46, y, z * s.z * 0.31),
+                    Vec3::new(
+                        side * s.x * ARM_X_FRACTION,
+                        p.seat_height - 0.01,
+                        z * s.z * 0.31,
+                    ),
+                    Vec3::new(side * s.x * ARM_X_FRACTION, y, z * s.z * 0.31),
                     if supported && o.variant == OUTDOOR {
                         p.rail * 0.36
                     } else {
@@ -382,8 +394,8 @@ pub(crate) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
             a.board(
                 &mut cuts,
                 (hardware, label),
-                Vec3::new(side * s.x * 0.46, y, 0.),
-                Vec3::new(s.x.min(1.) * 0.045, 0.025, s.z * 0.73),
+                Vec3::new(side * s.x * ARM_X_FRACTION, y, 0.),
+                Vec3::new(s.x.min(1.) * ARM_WIDTH_M, 0.025, s.z * ARM_DEPTH_FRACTION),
                 0.008,
                 GrainAxis::Z,
             );
@@ -431,7 +443,8 @@ fn build_seat(
         if rigid {
             a.board(cuts, (p.seat, label), pos, size, bevel, grain);
         } else {
-            a.part(p.seat, label).cushion(
+            let fabric = terrace::fabric(o);
+            a.part(p.seat, fabric.as_deref().unwrap_or(label)).cushion(
                 size,
                 super::super::super::geometry::CushionProfile {
                     roundness: p.roundness,

@@ -2,12 +2,15 @@
 use super::*;
 use crate::scene::procedural_indoor::materials::{drinkware::Brew, variants};
 
+mod ceramic;
 mod handle;
 mod jacket;
 mod lid;
 mod mesh;
 #[cfg(test)]
 mod tests;
+pub(super) use ceramic::ceramic_profile;
+pub(crate) use ceramic::{fit_height, CERAMIC_FIT};
 pub(crate) use lid::SipLid;
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -58,6 +61,7 @@ impl CupForm {
 
     pub(crate) fn sample_at(o: &IndoorObject, p: &BeverageProgram, version: u32) -> Self {
         let paper = o.kind == ObjectKind::CoffeeCup;
+        let fitted = !paper && version >= CERAMIC_FIT;
         let s = o.size;
         let mut r = stream(o.seed, u64::from_le_bytes(*b"CupBuild"));
         let yaw_rad = if paper {
@@ -69,14 +73,20 @@ impl CupForm {
         let mut center_m = if paper {
             Vec2::ZERO
         } else {
-            -heading * (s.x * r.random_range(0.055..0.11))
+            let inset = if fitted && p.style < 3 {
+                r.random_range(0.108..0.154)
+            } else {
+                r.random_range(0.055..0.11)
+            };
+            -heading * (s.x * inset)
         };
         let stock = s.xz() * 0.5;
         let saucer = (!paper && p.style >= 3).then(|| {
-            let radius_m = (stock - center_m.abs()).min_element() * r.random_range(0.87..0.99);
+            let radius_m = (stock - center_m.abs()).min_element()
+                * r.random_range(if fitted { 0.935..0.995 } else { 0.87..0.99 });
             let center = center_m;
             let offset = Vec2::from_angle(r.random_range(0.0..TAU))
-                * (radius_m * r.random_range(0.0..0.085));
+                * (radius_m * r.random_range(0.0..if fitted { 0.055 } else { 0.085 }));
             center_m += offset;
             let seat_y_m = (s.y * r.random_range(0.036..0.085)).min(0.0075);
             let slot = variants::object_slot(Surface::Ceramic, o.seed, o.finish_seed);
@@ -88,7 +98,8 @@ impl CupForm {
             Saucer {
                 center_m: center,
                 radius_m,
-                well_radius_m: radius_m * r.random_range(0.66..0.84),
+                well_radius_m: radius_m
+                    * r.random_range(if fitted { 0.73..0.84 } else { 0.66..0.84 }),
                 seat_y_m,
                 rim_y_m: seat_y_m + (radius_m * r.random_range(0.08..0.18)).min(s.y * 0.13),
                 foot_fraction: r.random_range(0.43..0.64),
@@ -154,8 +165,18 @@ impl CupForm {
             let reach_limit = ((edge - heading.signum() * center_m)
                 / heading.abs().max(Vec2::splat(1e-5)))
             .min_element();
-            let reach =
-                (reach_limit - body_radius_m * max_scale).max(0.) * r.random_range(0.60..0.99);
+            if fitted {
+                // On the narrowest stock, let the bowl yield a few mm
+                // rather than filling the finger opening with ceramic.
+                let limit = (reach_limit - gauge - 0.014) / max_scale;
+                body_radius_m = body_radius_m.min(limit.max(body_radius_m * 0.90));
+            }
+            let usable = (reach_limit - body_radius_m * max_scale).max(0.);
+            let reach = if fitted {
+                ceramic::handle_reach(usable, gauge, &mut r)
+            } else {
+                usable * r.random_range(0.60..0.99)
+            };
             (Some(gauge.min(reach * 0.45)), reach)
         };
         Self {

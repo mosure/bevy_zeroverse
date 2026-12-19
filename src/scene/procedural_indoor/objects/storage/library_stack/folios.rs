@@ -26,6 +26,7 @@ impl FlatFolio {
     pub(super) fn build(&self, a: &mut Assembly, version: u32) {
         Book {
             edition: self.edition,
+            jacket_slot: jacket::slot(version, self.edition, false),
             size: self.book_size_m,
             tf: self.transform(),
         }

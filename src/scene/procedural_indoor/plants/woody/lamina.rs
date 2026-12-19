@@ -79,7 +79,7 @@ impl Blade {
         } else {
             Surface::Leaf
         };
-        leaf::append(leaves, surface, points, uv);
+        g.veins.blade(leaves, surface, points, uv);
     }
 }
 

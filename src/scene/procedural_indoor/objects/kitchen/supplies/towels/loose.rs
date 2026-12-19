@@ -67,7 +67,8 @@ impl Towel {
         }
     }
 
-    pub(crate) fn build(&self, a: &mut Assembly, size: Vec3) {
+    pub(crate) fn build(&self, a: &mut Assembly, o: &IndoorObject, version: u32) {
+        let size = o.size;
         let g = a.part(Surface::Fabric, self.weave.towel_label());
         let start = g.positions.len();
         if self.fold == Fold::Roll {
@@ -76,6 +77,17 @@ impl Towel {
             self.folded(g, size)
         }
         sheet::rest(g, start, size.y);
+        if version >= LinenWeave::DYE_VERSION {
+            // One rigid cut of the roll, including all the return folds.
+            // Keep the repeat in metres and the yarn close to the selvage.
+            let mut r = stream(o.seed, u64::from_le_bytes(*b"towelCut"));
+            let offset = Vec2::new(r.random_range(-0.40..0.40), r.random_range(-0.40..0.40));
+            let angle = if r.random_bool(0.32) { PI * 0.5 } else { 0. };
+            let warp = Vec2::from_angle(angle + r.random_range(-0.021..0.021));
+            for uv in &mut g.uvs[start..] {
+                *uv = (offset + warp.rotate(Vec2::from_array(*uv))).to_array();
+            }
+        }
     }
 
     fn folded(&self, g: &mut Geometry, s: Vec3) {

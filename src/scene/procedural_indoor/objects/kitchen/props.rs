@@ -47,7 +47,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
                 &program,
                 o.finish_seed.unwrap_or(o.seed),
             );
-            if let Some(meal) = serving::sample(o) {
+            if let Some(meal) = serving::for_dish(o, &program, version) {
                 serving::build(a, o, &program, meal, version);
             }
         }

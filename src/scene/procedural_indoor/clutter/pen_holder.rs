@@ -6,6 +6,7 @@ use crate::scene::procedural_indoor::{
     materials::variants,
 };
 
+pub(crate) mod case;
 mod clearance;
 mod packing;
 mod pocket;
@@ -197,7 +198,11 @@ pub fn contents(o: &IndoorObject, p: &PenHolderProgram) -> Vec<Pen> {
     packing::settle(o.seed, o.finish_seed, o.size, &Cup::new(o, p).pocket)
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    if let Some(case) = case::Case::sample(o, version) {
+        case.build(a, o);
+        return;
+    }
     let p = parameters(o);
     let cup = Cup::new(o, &p);
     let label = o.kind.class_name();

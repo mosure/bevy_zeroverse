@@ -143,12 +143,14 @@ impl Schematic {
                 };
                 let mut x = -half_span;
                 for bay in &frontage.bays_m {
-                    add(
-                        "Masonry pier".into(),
-                        None,
-                        FootprintKind::Wall,
-                        segment(x, bay.x, 0.),
-                    );
+                    if x < bay.x {
+                        add(
+                            "Masonry pier".into(),
+                            None,
+                            FootprintKind::Wall,
+                            segment(x, bay.x, 0.),
+                        );
+                    }
                     add(
                         "Courtyard parapet".into(),
                         None,
@@ -157,12 +159,14 @@ impl Schematic {
                     );
                     x = bay.y;
                 }
-                add(
-                    "Masonry pier".into(),
-                    None,
-                    FootprintKind::Wall,
-                    segment(x, half_span, 0.),
-                );
+                if x < half_span {
+                    add(
+                        "Masonry pier".into(),
+                        None,
+                        FootprintKind::Wall,
+                        segment(x, half_span, 0.),
+                    );
+                }
                 continue;
             }
             add(

@@ -53,7 +53,10 @@ pub(super) fn check(a: &Assembly) -> usize {
                 .iter()
                 .map(|&i| Vec3::from_array(g.normals[i as usize]))
                 .sum();
-            assert!(cross.dot(normal) > 0., "winding {label}");
+            assert!(
+                cross.dot(normal) > 0.,
+                "winding {surface:?} {label} at {v0}, {v1}, {v2}"
+            );
             triangles += 1;
         }
     }
@@ -355,7 +358,7 @@ fn exterior_population_qualification() {
             ExteriorPlan::new(&scene, &District::sample(seed));
         let mut programs = Vec::new();
         for p in sites.iter().filter(|p| p.kind == 0) {
-            programs.push(json!({"parcel":p,"program":Building::sample(p,super::super::background::radius(&scene),scene.generator_version)}));
+            programs.push(json!({"parcel":p,"program":Building::in_scene(&scene,p)}));
         }
         let image = preview::orthographic(
             &a,

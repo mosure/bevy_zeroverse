@@ -60,7 +60,13 @@ impl Pattern {
     }
 }
 
-fn specimen(seed: u64, variant: u32, size: Vec3, position: Vec3, yaw: f32) -> IndoorObject {
+pub(super) fn specimen(
+    seed: u64,
+    variant: u32,
+    size: Vec3,
+    position: Vec3,
+    yaw: f32,
+) -> IndoorObject {
     IndoorObject {
         kind: ObjectKind::Plant,
         id: 0,
@@ -251,6 +257,67 @@ pub(super) fn measure(
             area / p.size.element_product(),
         ));
     }
+}
+
+/// Reserve a planting strip in the spare area alongside a dining group.
+/// Fit the entire rotated crowns into that strip, independent of the
+/// smaller coping which will be cut for their roots.
+pub(super) fn terrace(p: &Parcel, scene_seed: u64, occupied: Rect) -> Vec<IndoorObject> {
+    let mut r = stream(p.seed, u64::from_le_bytes(*b"DineHort"));
+    if !r.random_bool(0.64) {
+        return Vec::new();
+    }
+    let half = p.size * 0.5;
+    let Some((axis, side, width)) = [
+        (0, -1., half.x + occupied.min.x),
+        (0, 1., half.x - occupied.max.x),
+        (1, -1., half.y + occupied.min.y),
+        (1, 1., half.y - occupied.max.y),
+    ]
+    .into_iter()
+    .filter(|&(_, _, width)| width > 1.15)
+    .max_by(|a, b| a.2.total_cmp(&b.2)) else {
+        return Vec::new();
+    };
+    let along = 1 - axis;
+    let width = width.min(2.12);
+    let mut reserve = half;
+    reserve[axis] = 0.5 * width - 0.075;
+    let mut centre = Vec2::ZERO;
+    centre[axis] = (half[axis] - reserve[axis]) * side;
+    let count = if r.random_bool(0.48) { 2 } else { 1 };
+    let mut sites = [Vec2::ZERO; 2];
+    let phase = r.random_range(-0.23..0.23_f32);
+    for (i, at) in sites[..count].iter_mut().enumerate() {
+        at[axis] = reserve[axis] * r.random_range(-0.13..0.13);
+        at[along] = if count == 1 {
+            r.random_range(-0.63..0.63)
+        } else {
+            phase + (2. * i as f32 - 1.) * r.random_range(0.22..0.48)
+        } * half[along];
+    }
+    let group = collection(scene_seed);
+    let frame = ground::Frame::new(p.center, p.yaw);
+    (0..count)
+        .map(|i| {
+            let options = if i == 0 {
+                group.specimens()
+            } else {
+                group.companions()
+            };
+            let species = options[r.random_range(0..options.len())];
+            let yaw = r.random_range(-PI..PI);
+            let stock = plants::sample_size(species, false, &mut r) * r.random_range(1.04..2.36);
+            let size = fit(stock, yaw, reserve, &sites[..count], i, None);
+            specimen(
+                r.random(),
+                species,
+                size,
+                frame.point(centre + sites[i], 0.),
+                p.yaw + yaw,
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

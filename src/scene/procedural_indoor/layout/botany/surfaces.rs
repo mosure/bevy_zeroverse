@@ -1,7 +1,7 @@
 //! Greenery on real furniture tops, after shelves and functional equipment exist.
 //! The entire canopy is admitted, not only the pot's smaller contact patch.
 use super::*;
-use crate::scene::procedural_indoor::{objects, plants};
+use crate::scene::procedural_indoor::{layout::surfaces::accents::top_bounds, objects, plants};
 use std::f32::consts::TAU;
 
 /// Eligible, genuinely flat tops. Cooking/washing surfaces, appliance lids and
@@ -16,19 +16,6 @@ fn support_weight(kind: ObjectKind) -> Option<f32> {
     })
 }
 
-fn top_bounds(support: &IndoorObject) -> (Vec2, Vec2) {
-    let mut half = support.size.xz() * 0.5;
-    if support.kind == ObjectKind::KitchenCounter {
-        return objects::kitchen::counter_top_bounds(support);
-    }
-    if support.kind == ObjectKind::Cabinet {
-        // Open leaves occupy part of the declared envelope, not of the shelf.
-        let p = objects::storage::parameters(support);
-        half.y -= support.size.x / p.columns as f32 * p.opening_radians.sin();
-    }
-    (-half, half)
-}
-
 impl IndoorManifest {
     pub(in crate::scene::procedural_indoor::layout) fn furnish_supported_botany(&mut self) {
         let program = BotanyProgram::sample(self.seed);
@@ -40,7 +27,8 @@ impl IndoorManifest {
             .filter(|o| {
                 !o.neighbor
                     && support_weight(o.kind).is_some()
-                    && !crate::scene::procedural_indoor::objects::tables::is_classroom_table(o)
+                    && !self.is_lecture_desk(o)
+                    && !objects::tables::is_classroom_table(o)
             })
             .cloned()
             .collect();
@@ -50,6 +38,7 @@ impl IndoorManifest {
                 * (0.40 + program.abundance * 0.60)
                 * support_weight(support.kind).unwrap();
             if !self.permits_table_item(&support, ObjectKind::Plant)
+                || self.reserved_landing(&support)
                 || !rng.random_bool(probability.min(0.95) as f64)
             {
                 continue;
@@ -71,7 +60,7 @@ impl IndoorManifest {
         program: &BotanyProgram,
         rng: &mut ChaCha8Rng,
     ) -> bool {
-        let (min, max) = top_bounds(support);
+        let (min, max) = top_bounds(support, self.generator_version);
         for _ in 0..12 {
             let variant = program.species(rng);
             let mut size = plants::sample_size(variant, true, rng);
@@ -114,7 +103,7 @@ impl IndoorManifest {
             plant.variant = variant;
             plant.solid = false;
             plant.support = Some(support.id);
-            if !self.plant_surface_clear(&plant, support) {
+            if !self.ornament_clear(&plant, support) {
                 self.rejected_placements += 1;
                 continue;
             }
@@ -122,24 +111,6 @@ impl IndoorManifest {
             return true;
         }
         false
-    }
-
-    fn plant_surface_clear(&self, plant: &IndoorObject, support: &IndoorObject) -> bool {
-        if !self.prop_clear(plant, support, 0.012) {
-            return false;
-        }
-        let (lo, hi) = plant.bounds();
-        // Tall foliage must also miss unrelated upper cabinets and plants on
-        // adjacent supports, which the same-top clutter test does not cover.
-        !self
-            .objects
-            .iter()
-            .filter(|o| o.id != support.id && o.id != plant.id && o.neighbor == plant.neighbor)
-            .any(|o| {
-                o.obstacle_bounds().into_iter().any(|(a, b)| {
-                    lo.cmplt(b + Vec3::splat(0.012)).all() && hi.cmpgt(a - Vec3::splat(0.012)).all()
-                })
-            })
     }
 }
 

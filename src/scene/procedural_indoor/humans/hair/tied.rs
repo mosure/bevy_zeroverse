@@ -129,7 +129,7 @@ mod tests {
                 let dir =
                     |s: f32| target(style, groom.program.tie_height, Some(tie), s).normalize();
                 if style == HairStyle::TwinBraids {
-                    let bank = groom.part_coordinates(Vec3::Y * size.y * 0.5);
+                    let bank = groom.sample_scalp(Vec3::Y * size.y * 0.5).3;
                     assert!(bank.y > 0.0005);
                     assert!(groom.parting.unwrap().start_x.abs() < 0.14);
                 } else {

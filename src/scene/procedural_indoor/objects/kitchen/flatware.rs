@@ -4,6 +4,9 @@ use super::*;
 mod handle;
 pub use handle::FittedGrip;
 const FITTED_GRIP_VERSION: u32 = 264;
+/// A utensil set out with a specific bowl of soup. The stock and the
+/// original seeded handle and head proportions still belong to this piece.
+pub(crate) const SOUP_SPOON: u32 = 1 << 8;
 
 #[derive(Debug, Serialize)]
 pub struct FlatwareProgram {
@@ -39,6 +42,9 @@ pub(super) fn parameters_at(o: &IndoorObject, version: u32) -> FlatwareProgram {
         },
         fitted_grip: None,
     };
+    if version >= 499 && o.variant & SOUP_SPOON != 0 {
+        p.tines = 0;
+    }
     if version >= FITTED_GRIP_VERSION {
         let mut stock = stream(
             o.finish_seed.unwrap_or(o.seed),

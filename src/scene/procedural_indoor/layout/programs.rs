@@ -55,6 +55,18 @@ impl IndoorManifest {
             None
         };
         let boardroom = self.program.as_ref().unwrap().executive_boardroom;
+        // On split levels, total floor area overestimates the number of
+        // independent workstations that fit on contiguous usable floor.
+        // Leave the rest of the budget for a shared table and side pieces
+        // after a run of misses. Keep the usual search if no group fits.
+        let split_meeting = self.generator_version >= 505
+            && self.layout == IndoorLayout::Conference
+            && boardroom.is_none()
+            && zones.len() == 1
+            && self
+                .envelope
+                .as_ref()
+                .is_some_and(|e| e.step_installation.is_some());
         let mut dimension_rng = stream(self.seed, 0x5245_5041_4952_5349);
         for (zone_index, zone) in zones.into_iter().enumerate() {
             // Placement refinements must not consume the activity/composition
@@ -178,7 +190,22 @@ impl IndoorManifest {
                 }
             }
             if boardroom.is_none() && workshop_zone != Some(zone_index) {
-                self.fill_functional_zone(&zone, zone_index, rng);
+                self.fill_functional_zone(&zone, zone_index, rng, split_meeting);
+            }
+            // A mixed-use meeting room may first try independent desks.
+            // Give a small group priority over perimeter storage when
+            // none of those work surfaces fitted.
+            if self.generator_version >= 505
+                && boardroom.is_none()
+                && self.layout == IndoorLayout::Conference
+                && zone.activity == IndoorLayout::Conference
+                && activity != IndoorLayout::Conference
+                && self.primary_activity_surface_missing()
+            {
+                self.assembly_diagnostics.proposed_meetings += 1;
+                if !self.meeting_bay(&zone, zone_index, 0) {
+                    self.assembly_diagnostics.rejected_meetings += 1;
+                }
             }
             // Sample perimeter service objects by free space, not fixed global
             // corners. Plants, storage and bins compete for valid placements.
@@ -311,7 +338,12 @@ impl IndoorManifest {
         }
         // Constraint rejection can remove a complete group near a portal. Repair
         // underfilled rooms with supported workstations before adding service pieces.
-        for _ in 0..384 {
+        let repair_attempts = if split_meeting && !self.primary_activity_surface_missing() {
+            48
+        } else {
+            384
+        };
+        for _ in 0..repair_attempts {
             if self
                 .objects
                 .iter()
@@ -479,6 +511,7 @@ impl IndoorManifest {
         zone: &super::super::program::Zone,
         zone_index: usize,
         rng: &mut ChaCha8Rng,
+        split_meeting: bool,
     ) {
         let mut dimension_rng = stream(self.seed, 0x4649_4c4c_5349_5a45 + zone_index as u64);
         let extent = zone.max - zone.min;
@@ -491,7 +524,11 @@ impl IndoorManifest {
         let target = (area * (0.30 + 0.70 * self.density) / area_per_seat)
             .ceil()
             .clamp(1.0, 32.0) as usize;
+        let mut misses = 0;
         for _ in 0..128 {
+            if split_meeting && misses == 32 {
+                break;
+            }
             let seats: usize = self
                 .objects
                 .iter()
@@ -517,6 +554,7 @@ impl IndoorManifest {
                 rng.random_range(zone.min.y + 0.7..zone.max.y - 0.7),
             );
             let yaw = zone.orientation + rng.random_range(-0.65..0.65);
+            let before = self.objects.len();
             let lounge = zone
                 .composition
                 .as_ref()
@@ -545,6 +583,11 @@ impl IndoorManifest {
                 yaw,
                 rng,
             );
+            if self.objects.len() == before {
+                misses += 1;
+            } else {
+                misses = 0;
+            }
         }
     }
 }

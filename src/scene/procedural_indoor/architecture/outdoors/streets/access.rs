@@ -4,6 +4,7 @@ use super::*;
 use crate::scene::procedural_indoor::footprint::Footprint;
 
 pub(super) struct Walk {
+    pub to_patio: bool,
     pub side: usize,
     pub opening: [f32; 2],
     pub start: [Vec2; 2],
@@ -28,13 +29,25 @@ pub(super) fn plan(
         .map(|s| Footprint::oriented(s.center, s.size, s.yaw))
         .collect();
     let mut walks: Vec<Walk> = Vec::new();
-    for &(index, entry) in entrances {
+    // The build loop encounters doors and patios in parcel order. Keep
+    // the same priority as the distribution report, with doors first.
+    let patios = |e: &&(usize, Entrance)| sites[e.0].kind == 2;
+    let ordered = entrances
+        .iter()
+        .filter(|e| !patios(e))
+        .chain(entrances.iter().filter(patios));
+    for &(index, entry) in ordered {
         if walks.len() == 5 {
             break;
         }
         let mut r = stream(sites[index].seed, 0x444f_4f52_5041_5448);
         let width = (entry.width + r.random_range(0.08..0.33)).clamp(0.86, 1.62);
-        let start_width = width.min(entry.width + 0.10);
+        let to_patio = sites[index].kind == 2;
+        let start_width = if to_patio {
+            entry.width
+        } else {
+            width.min(entry.width + 0.10)
+        };
         let apron_axis = Vec2::new(entry.outward.y, -entry.outward.x);
         let source = entry.threshold + entry.outward * 0.003;
         let mut best: Option<(f32, Walk)> = None;
@@ -89,6 +102,7 @@ pub(super) fn plan(
                     best = Some((
                         cost,
                         Walk {
+                            to_patio,
                             side,
                             opening: [u - width * 0.5 - 0.05, u + width * 0.5 + 0.05],
                             start,

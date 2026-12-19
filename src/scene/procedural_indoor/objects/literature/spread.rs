@@ -45,7 +45,13 @@ impl Spread {
     }
 
     /// t runs from the gutter to the fore-edge; v runs from page head to foot.
-    fn leaf(&self, p: &BindingProgram, right: bool, t: f32, v: f32) -> (Vec3, Vec3) {
+    pub(in crate::scene::procedural_indoor) fn leaf(
+        &self,
+        p: &BindingProgram,
+        right: bool,
+        t: f32,
+        v: f32,
+    ) -> (Vec3, Vec3) {
         let sign = if right { 1. } else { -1. };
         let balance = if right {
             1. - p.page_balance

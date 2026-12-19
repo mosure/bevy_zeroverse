@@ -192,13 +192,13 @@ fn shaped_columns_match_the_collision_radius_and_sloping_roof() {
 fn bracket_anchors_meet_rendered_tapered_column_skin_including_recessed_joints() {
     let mut scene =
         IndoorManifest::generate_with_humans(202, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-    for seed in 0..8 {
+    for (seed, sides) in (0..8).flat_map(|seed| [4, 24, 32].map(|sides| (seed, sides))) {
         let e = scene.envelope.as_mut().unwrap();
         e.ceiling_drop = Vec2::new(0.7, -0.5);
         e.pillars = vec![Pillar {
             center: Vec2::ZERO,
             radius: 0.29,
-            sides: 32,
+            sides,
             profile: Some(ColumnProfile::sample(seed, 0)),
         }];
         let assembly = construction::build(&scene);
@@ -231,7 +231,7 @@ fn bracket_anchors_meet_rendered_tapered_column_skin_including_recessed_joints()
                     .unwrap();
                 assert!(
                     (0.0195..0.026).contains(&hit),
-                    "stock {seed}, face {side}, height {y}: {hit}"
+                    "stock {seed}, {sides} sides, face {side}, height {y}: {hit}"
                 );
             }
         }

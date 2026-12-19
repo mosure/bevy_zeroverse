@@ -114,6 +114,68 @@ fn ceramic_feet_sit_in_the_saucer_well_and_drinks_meet_the_actual_inner_wall() {
 }
 
 #[test]
+fn tall_refreshment_stock_fits_the_bowl_and_leaves_a_grip() {
+    let mut supports = [0; 2];
+    let mut slender = 0;
+    let mut squat = 0;
+    let mut total = 0;
+    for seed in 0..96 {
+        for (width, height, depth) in [
+            (0.080, 0.15, 0.065),
+            (0.118, 0.136, 0.089),
+            (0.146, 0.087, 0.111),
+            (0.132, 0.053, 0.100),
+        ] {
+            let mut o = audit::fixture(ObjectKind::Mug, seed);
+            o.size = Vec3::new(width, height, depth);
+            fit_height(&mut o);
+            assert_eq!(o.size.xz(), Vec2::new(width, depth));
+            assert!(o.size.y <= height);
+            let p = parameters(&o);
+            let f = CupForm::sample(&o, &p);
+            let breadth = 2. * f.body_radius_m * p.belly_fraction.max(p.taper).max(1.);
+            let ratio = f.height_m / breadth;
+            assert!(ratio < 2.1, "seed {seed}, size {:?}, ratio {ratio}", o.size);
+            let grip = finger_space(&o, &p, &f);
+            assert!(grip > 0.010, "seed {seed}, size {:?}, grip {grip}", o.size);
+            let mesh = build_object(&o);
+            let checked = audit::check(&o, &mesh).unwrap();
+            assert!(checked.max_envelope_overrun_m < 2e-6);
+            assert!((mesh.bounds().1.y - o.size.y).abs() < 2e-6);
+            supports[usize::from(f.saucer.is_some())] += 1;
+            slender += usize::from(ratio > 1.4);
+            squat += usize::from(ratio < 0.9);
+            total += 1;
+        }
+    }
+    assert!(supports.into_iter().all(|n| n > total / 6));
+    assert!(slender > total / 12 && squat > total / 12);
+}
+
+fn finger_space(o: &IndoorObject, p: &BeverageProgram, f: &CupForm) -> f32 {
+    use crate::scene::procedural_indoor::envelope::ray_triangle;
+
+    let profile = mesh::Section::new(f, p);
+    let mut body = Assembly::default();
+    let mut handle = Assembly::default();
+    let label = o.kind.class_name();
+    profile.draw(&mut body, f, label);
+    profile.handle(&mut handle, f, p, f.handle_gauge_m.unwrap(), label);
+    let (lo, hi) = handle.bounds();
+    let origin = Vec3::new(f.center_m.x, (lo.y + hi.y) * 0.5, f.center_m.y);
+    let heading = f.transform().rotation * Vec3::X;
+    let hits = |part: &Assembly, reduce: fn(f32, f32) -> f32| {
+        part.parts
+            .values()
+            .flat_map(triangles)
+            .filter_map(|t| ray_triangle(origin, heading, t))
+            .reduce(reduce)
+            .unwrap()
+    };
+    hits(&handle, f32::min) - hits(&body, f32::max)
+}
+
+#[test]
 fn lid_opens_to_the_real_drink_or_floor_and_printed_sleeve_wraps_once() {
     let mut open_to = [0; 2];
     let mut prints = 0;

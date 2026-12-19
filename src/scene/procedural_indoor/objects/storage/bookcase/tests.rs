@@ -1,6 +1,8 @@
 use super::*;
 use crate::scene::procedural_indoor::placement::{rotated_half, Footprint};
 
+mod holders;
+
 #[test]
 fn upright_book_runs_use_both_ends_and_the_middle_of_shelves() {
     let mut bins = [0; 4];
@@ -474,6 +476,7 @@ fn embedded_storage_boxes_follow_the_room_version_like_standalone_boxes() {
         lean: 0.,
         edition: None,
         jacket_slot: None,
+        series_mark: None,
         bookend: None,
         file: None,
     };

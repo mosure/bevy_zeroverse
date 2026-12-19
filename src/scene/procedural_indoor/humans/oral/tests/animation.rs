@@ -74,36 +74,39 @@ fn check(seed: u64) {
         (0.45, 0.05, 0.71, 0.82),
         (1., 0., 0.45, 0.65),
     ] {
-        let action = Action {
-            jaw,
-            rounding,
-            smile,
-            upper_lip_lift,
-            ..default()
-        };
-        frame.face = Some(Box::new(rig.matrices(action, Mat4::IDENTITY)));
-        let vertices: Vec<_> = skin.parts[&HumanSurface::Lip]
-            .iter()
-            .zip(&g.positions)
-            .map(|(&i, &p)| {
-                skin.palette[i as usize]
-                    .matrix(&frame)
-                    .transform_point3(p.into())
-            })
-            .collect();
-        let mut past = Vec::with_capacity(faces.len());
-        for &face in &faces {
-            let source = normal(face.map(|i| Vec3::from(g.positions[i])));
-            let moved = face.map(|i| vertices[i]);
-            assert!(
-                source.length_squared() <= 1e-17 || source.dot(normal(moved)) > 0.,
-                "inverted lip triangle {seed} {face:?} {action:?}"
-            );
-            assert!(
-                !past.iter().any(|&other| folds(moved, other)),
-                "intersecting lips {seed} {face:?} {action:?}"
-            );
-            past.push(moved);
+        for smile_skew in [-0.31, 0., 0.31] {
+            let action = Action {
+                smile_skew,
+                jaw,
+                rounding,
+                smile,
+                upper_lip_lift,
+                ..default()
+            };
+            frame.face = Some(Box::new(rig.matrices(action, Mat4::IDENTITY)));
+            let vertices: Vec<_> = skin.parts[&HumanSurface::Lip]
+                .iter()
+                .zip(&g.positions)
+                .map(|(&i, &p)| {
+                    skin.palette[i as usize]
+                        .matrix(&frame)
+                        .transform_point3(p.into())
+                })
+                .collect();
+            let mut past = Vec::with_capacity(faces.len());
+            for &face in &faces {
+                let source = normal(face.map(|i| Vec3::from(g.positions[i])));
+                let moved = face.map(|i| vertices[i]);
+                assert!(
+                    source.length_squared() <= 1e-17 || source.dot(normal(moved)) > 0.,
+                    "inverted lip triangle {seed} {face:?} {action:?}"
+                );
+                assert!(
+                    !past.iter().any(|&other| folds(moved, other)),
+                    "intersecting lips {seed} {face:?} {action:?}"
+                );
+                past.push(moved);
+            }
         }
     }
 }

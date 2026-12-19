@@ -1,5 +1,13 @@
 # Reproducible indoor datasets
 
+[Capture](#capturing-a-room) · [Furnishings](#furnishing-a-room) ·
+[Prefetch](#worker-scheduling-and-prefetch) · [Scene metrics](#reading-the-scene-metrics) ·
+[Resume](#resuming-a-dataset) · [People](#people-and-motion) ·
+[Live RGB](#live-rgb-textures-in-a-bevy-app) · [Python](#python-capture-and-storage) ·
+[Lighting](#exposure-and-spotlight-shadows) · [Checks](#qualification)
+
+## Capturing a room
+
 Multi-view reconstruction uses four cameras and the default
 [shared-surface camera policy](multiview_cameras.md), equivalent to
 `--indoor-camera '{"baseline":0.5}'`. This requests at least 0.27 m pair
@@ -33,6 +41,10 @@ default. `--per-process=false --workers=1` runs one engine directly. Concurrent
 capture threads sharing one engine are rejected for indoor generation because
 they cannot preserve index ordering. The seed for global sample index `i` is
 `base_seed.wrapping_add(i)`, independent of process count or chunk size.
+
+## Furnishing a room
+
+### Power and workstations
 
 Wall outlets, desktop power strips and floor service boxes share the room’s socket
 convention. A portable strip fits one or two rows of polarized, round-well or three-pin
@@ -87,6 +99,8 @@ An asymmetric grip follows the neighboring keyboard's operating side when availa
 Object metrics report the control family, grip, control diameter, exposed fraction and trackball finish.
 All parts share the mouse semantic label and object bounding box.
 
+### Foliage and planting
+
 Potted succulents can form a single off-centre rosette or a parent and a smaller
 offset in a wide planter. The pot opening bounds both roots, and its rim height
 sets the clearance for the lowest fleshy leaves. The plant object audit records
@@ -118,6 +132,25 @@ from the two edges of its notch to a common tip. Its width limits the height
 of the central fold so even a narrow, drooping finger keeps its faces oriented.
 Manifests from 443 through 446 retain their recorded tip shape.
 
+From generator 507, nursery plants vary vein spacing and mottling from
+blade to blade. Each blade samples a seeded region of its shared leaf map.
+The centre vein stays on the midrib, including on folded palms and arching
+ferns. Split leaves keep their existing age-dependent vein layout.
+
+From generator 503, tropical crowns fit each curved blade to the free space
+above the rim. A leaf that would exceed the reserved height or radius shrinks
+as a whole around its stalk. A narrow pot can support an upright, full-length
+leaf, while a broad planter can hold low, spreading growth. Split-leaf plants
+keep their sampled holes and clefts. Fan palms may have a shorter offshoot
+with a separate root. The frond count in `fan_palm_crown` includes both crowns.
+
+Birds of paradise grow alternating ranks of paddles from one or two shoots.
+Some new leaves are still folded. Older leaves may have a narrow tear in one
+edge. The object audit records the shoot allocation, pitch, blade proportions
+and weathering in `paddle_fan`. These shapes use solid stalks and curved leaf
+meshes for rendering, shadows and annotations. Planter dimensions, soil and
+placement draws are unchanged.
+
 Planters sample loam, perlite mix, bark chips, expanded clay or mineral gravel.
 The opening and the sampled grain size determine how many coarse pieces appear
 above the fine bed. Each plant keeps a single semantic label. The object audit
@@ -129,11 +162,23 @@ planters use the same materials. Trees planted directly in the ground generate
 only their foliage and stems. Archived manifests predating generator 222 replay
 their original soil geometry.
 
+### Wall details and fittings
+
 Wall pictures and exhibition-panel artworks share a physical mount. Front
 images use the full normalized image domain. Framed prints may have a cut mat,
 and floated canvases sit above a recessed channel. For wall pictures, the dataset
 metrics record moulding shape and relief, mat thickness and bevel, float depth,
 and whether the canvas edges carry the image.
+
+Generator 498 also fits [murals, living walls, textiles and smaller works](interior_art.md)
+to the space available. The dataset distinguishes furniture, perimeter and
+partition mounts. A painted wall stays a wall in depth and semantics.
+
+In generator 499, hallways, elevator landings and public suites reserve
+3.10 m of clear height when sampling roof slopes and soffits. A service
+run fits below the lowest roof corner above it. The four sides of a
+recessed ceiling share the same underside height. The meshes, frame
+supports and camera clearance queries use this same ceiling profile.
 
 Ceiling pendants hang from a flex, a downrod, or three suspension wires.
 Their open bulb, recessed lens, or opal bowl supplies the emitting area for
@@ -141,6 +186,8 @@ both the visible material and the lighting model. The metrics export records
 the installed optic, suspension, emitting area, canopy diameter and drop.
 Diffuser dimensions contribute to the distributions only for fixtures with a physical diffuser.
 Static reflection probes resolve the exposed bulb or lens, including occlusion by its shade.
+
+### Kitchens and serving stations
 
 Kitchen extraction hoods fit their flues to the ceiling above each cooktop.
 The canopy carries folded grease baffles or a perimeter intake panel and a
@@ -164,6 +211,82 @@ the built major-axis width, outline exponent, foot height, lip radius and
 whether the interior has a contrasting glaze. Flat-bottomed bowls contribute
 zero foot height. The vessel and its serving have separate `dishware` and
 `food` labels.
+
+### Shared tables and seating
+
+From generator 505, personal belongings at shared work tables tend to sit
+within arm's reach of a chair. Proposals follow the usable edge of the
+actual tabletop, including rounded and angled ends. People may still
+leave a book or drink in the middle. Chairs guide dressing before the
+room samples its occupants, so belongings can outnumber the people
+present. Workshop supplies depend on the activity at the table. Shared
+printers can still stand on a desk, a sideboard or a dedicated stand.
+On desks and tables, extension strips favour installed equipment and
+leave clearance around open drinks.
+
+A conference room with a change of level can fit a small table on the
+floor beside the steps or beyond the landing. The table and its chairs
+stay at the same elevation and leave the stair approach free. Narrow
+rooms can seat a pair across from one another or around a corner. A
+clear centre can still take a full-size table.
+
+From generator 511, some vases on shared tables, desks and storage surfaces
+hold cut flowers or foliage. Vase variants 0–2 are empty. Variants 3–6 hold
+daisies, tulips, eucalyptus and dried grasses respectively. The manifest
+dimensions include the whole arrangement. The cuttings share the vase's
+instance, semantic label and motion. The content survey records
+`vase_contents` and the actual vessel height in `vase_body_height_m`.
+Side tables with still-life subjects and exhibition plinths keep the
+original open vessel.
+
+From generator 516, exercise mats can have plain surfaces, printed alignment
+marks, bands or curves. A class can share a design and still include personal
+mats. The ink uses the grip texture of the underlying foam or cork. Its
+triangles replace part of the top face and keep the same depth, instance and
+`floormat` label. The object audit describes the motif and ink under `print`,
+which is null for a plain mat.
+
+From generator 510, a narrow public space can use a slightly smaller
+furniture setback to leave room for a teaching row, exercise mat, service
+counter, appliance bank or lift. Circulation and access checks use the same clearances.
+Classrooms account for a full-width rear passage before planning each row.
+Shallow rows can use chairs with writing tablets. In a tight yoga studio,
+mats can take precedence over a storage rack. Exterior recesses can be
+shallower where a workplace passage crosses the return. Courtyards add
+the pole and canopy to the clearance check as soon as a table receives
+a parasol. This keeps later planting and lighting clear of the cloth.
+
+From generator 499, dining tables can be bare, set for a meal or used for
+work. Each dining area shares a service level, with different numbers of
+places set at each table. The table clutter controls still apply. Meal settings
+leave space near the centre and follow the seats along the edge. When a room
+is partly occupied, diners are more likely to sit in front of food. This
+preference only exchanges candidate seats within the same dining area.
+The `dining_serving` metric includes cut sandwiches, flatbreads and bagels.
+These need enough space on the flat part of a plate, inside the rim. Sliced
+citrus and grapes both count as `fruit`. Cutlery placed with soup uses a
+spoon from the table's sampled stock.
+When dishes leave little room for two hands, a diner can rest one arm on
+a free part of the table, over a thigh or by the armrest. The other hand
+can still gesture. Existing palm contacts and laptop tasks take precedence.
+
+From generator 509, the horizontal slats of a chair follow one curved
+back profile. Taper and waist run along the whole chair. Individual
+boards retain separate rounded ends, grain and rear attachments.
+
+From generator 508, seated workers and meeting participants can also
+lower a free hand independently after chair placement. Workers favour
+reaching for a clear part of the work surface. Listeners can settle over
+a knee or an armrest, while speakers tend to keep a hand free to gesture.
+The solver keeps planted hands in place. If the sleeve, hand or fingers
+would be obstructed, the original gesture remains available.
+For readers with armrests and a book at their seat, a bent elbow can
+clear the outside of the armrest while the hand turns in over the lap.
+At an oblique edge, a blocked elbow can lead a reach over the top once
+the other arm is settled. On linked waiting seats each forearm still
+has to clear the dividers and leave the through aisle open.
+
+### Teaching boards and overhead fixtures
 
 Freestanding teaching boards have one leaf, a fixed bank, or one or two hinged
 wings. Writing can span adjacent leaves or use a separate layout on each.
@@ -190,6 +313,8 @@ retaining independent rotor phases and motion. Their downrods fit the available
 headroom and their mounting pads meet the finished ceiling. The exported fan
 metrics include blade family, count, chord ratios, pitch, sweep and camber.
 
+### Work surfaces and desk accessories
+
 Laminate, ceramic and cast-mineral desks and tables share the room's PBR stock.
 Each top takes a seeded cut in metres. Tables from the same order can share a
 finish and cutting direction without repeating the same fleck or vein at the
@@ -208,6 +333,8 @@ thickness in metres. `held_writing_upper_end` distinguishes pencil points,
 ballpoints, marker caps, erasers, push buttons and plain barrel ends. Loose tools
 also record whether a barrel face or the barrel and pocket clip support them on
 the worktop.
+
+### Speakers and building services
 
 Wall loudspeakers can sit flush or tilt down on a pivoting bracket. Speakers on
 furniture rest on their cabinets. Exposed drivers, woven acoustic cloth and
@@ -235,9 +362,14 @@ probes have an open guard, and status lenses have their own material. All
 parts retain the `fire_detector` class and instance ID. Metrics include the
 face design, inlet count, angular opening fraction, diameter and chamber setback.
 
-Mugs can sit directly on a table or off-centre in a dished saucer. The cup foot
-rests on the saucer well, and liquid follows the inside of the cup, including
-faceted rims. Takeaway cup sleeves use smooth, fluted or embossed paper stock,
+### Drinks and table settings
+
+Mugs can sit directly on a table or off-centre in a dished saucer. From
+generator 500, a narrow space favors a bare mug. The saucer shares the
+reserved footprint with a shorter cup. The rim, body and handle fit together
+before the layout places people or samples cameras. The cup foot rests on
+the saucer well, and liquid follows the inside of the cup, including faceted
+rims. Takeaway cup sleeves use smooth, fluted or embossed paper stock,
 with optional roaster ink, shaped cut edges and a glued lap. The artwork wraps
 once around the stock. Unsleeved cups and fitted lids with open sip ports also occur. These parts share the cup's `drink_container` label
 and instance ID. Metrics record saucer support height and offset, lid rise and
@@ -249,11 +381,34 @@ opening and printed or bare wall of the generated can.
 Beverage cans have scored lids or physical pour openings with an attached folded
 panel. The oval score follows the available lid diameter and leaves room for
 the rivet and seam. An open can shows its interior floor or a liquid surface below the rim.
-Bottle water levels follow the moulded walls. Product labels wrap once around
+
+From generator 502, clear, aqua and amber bottles share the same glass and
+water finishes as drinking glasses. A filled bottle has a shallow meniscus.
+Its edge meets the dry and submerged walls at the sampled fill height. Reusable
+bottles can have exposed steel, paint, two-tone gradients or bands of brushed
+steel. The knurled grip surrounds a smooth spout or push button on sport and
+button caps. Product labels wrap once around
 the container and share the container’s semantic class and instance ID. Metrics
 include `can_score_area_mm2`, `can_panel_fold_deg` for open cans, `can_visible_fill_fraction` when
-drink is present, `bottle_cap_flutes` and `bottle_visible_fill_height_m` for
-filled transparent bottles.
+drink is present, `bottle_body_finish` and `bottle_cap_flutes` for bottles, and
+`bottle_visible_fill_height_m` for filled transparent bottles.
+
+From generator 506, reusable bottles can have straight or tapered sides,
+a gradual flare, a stepped base for a cup holder, a gently barrelled
+body or a waisted grip.
+The die has its own seed stream. A different colour or closure can occur on
+any of these bodies. Opaque labels on clear bottles are visible from both
+sides, including through the shoulder above the liquid. Through-glass
+annotations still see the label when the transparent wall is omitted.
+
+In generator 502, dressed tables, napkins and towels have metric weave
+repeats with warp and weft relief. A venue may use a second dye lot with
+the same weave and swapped ground and accent colours. Each loose towel
+has its own cut of the roll, including the hems and returns. A dressed
+table contributes `Fabric` to `table_top_surface` with `table_linen_weave`,
+`table_linen_dye` and `table_linen_max_drop_m`. Its `table_top_thickness_m`
+measures the rigid core under the cloth. Older manifests retain their
+original cloth materials.
 
 Table settings, cupboards, basins and drying racks share the same plate
 geometry. Plates have a recessed underside, a foot ring, a rolled rim and
@@ -261,6 +416,8 @@ round, oval or softly squared outlines. A stack can be centred or slightly
 staggered. Each foot rests in the well below it. Dataset metrics for loose
 and served plates include stack pitch, lateral offset, outline, foot dimensions
 and contrasting ceramic rim finishes.
+
+## Worker scheduling and prefetch
 
 Sequential CLI generation enables `--indoor-prefetch=true` and
 `--indoor-prefetch-depth=3`: up to three future rooms are constructed on the CPU
@@ -319,6 +476,8 @@ children. Completed files remain on disk. If parallel work leaves a gap after a
 failure, resume refuses the incomplete index sequence; it does not silently skip
 failed scenes or overwrite surviving outputs.
 
+### Time and capture identity
+
 `--playback-step` is **normalized trajectory progress**, not seconds. Three
 steps with increment `0.5` capture the start, midpoint, and endpoint. Each sample
 contains `[time, camera, height, width, channels]`; the Rust in-memory view list
@@ -345,6 +504,9 @@ A dataset made by an older capture engine remains readable, but appending with a
 incompatible engine requires a new output directory. `--indoor-gi-rays` selects
 64–16384 rays per probe: 256 is the efficient default; 1024 reduces measured
 probe integration noise at higher GPU cost. Portable mode omits GI.
+
+## Reading the scene metrics
+
 Successful finite generation also
 writes `metrics/metrics.json`, scene/object/camera CSVs, `windows.csv`, and SVG distributions
 and heatmaps for the **complete exported seed population**. Disable these
@@ -357,6 +519,8 @@ primary-room facade walls/openings separately from the internal glass partition.
 dimensions, shade coverage and near-full-height classification. Architecture
 metrics and `architecture.jsonl` record polygon outlines, roof slopes, floor
 patches, pillars, arches and mezzanines; see the [architectural evaluation](architecture_v22.md).
+
+### Doorways and wall finishes
 
 From generator 496, a solid partition beside a doorway uses continuous plaster
 from floor to ceiling. A sill and its rails interrupt this surface only where
@@ -392,6 +556,8 @@ the flat header face between its beveled edges. Lining dimensions, joint widths
 and joint depths are in metres. Both masonry and mortar carry the wall semantic.
 [Brick Industry Association, *Bonds and Patterns in Brickwork*](https://www.gobrick.com/media/file/30-bonds-and-patterns-in-brickwork.pdf)
 
+### Rugs and floor coverings
+
 The `rug_cut` and `rug_binding` distributions describe installed products.
 `rug_binding_width_m` measures the physical edge band. For sink mats,
 `sink_mat_toe_gap_m` measures the distance from the nearest rotated corner
@@ -405,6 +571,8 @@ histograms `rug_medallion_count`, `rug_guard_stripes` and `rug_pattern_pile`
 count features present in the installed material. Medallion diameters are
 fractions of the rug UV chart along and across the row.
 
+### Seating and personal items
+
 Chair seat construction distinguishes crowned upholstery (0), upholstered waterfall
 edges (1), separate front bolsters (2), pressed plywood (3), carved timber (4)
 and moulded polymer (5). Formed seats report centre thickness, lateral and rear
@@ -417,6 +585,24 @@ its footrest. Low tables, dining tables and counter-height worktops can have
 different stool heights. Cafés and cafeterias can mix high tables with stools
 and ordinary dining sets in one room. A seated person's pose records the stool
 support in local metres, including whether the front footrest is curved.
+
+From generator 499, `bag_initial_placement` distinguishes bags resting
+`on_chair` from those on the floor `beside_seat`. The `bag_placement_source`
+metric separates `seat_belonging` items fitted after attendance settles
+from the original `furnishing` stream. Both can put bags beside a seat.
+Standing and reach space at wall controls stays clear. A bag on a vacant chair
+references it through `support`, reports `seat` as its `support_plane`
+and keeps its own object ID. When a chair rolls or swivels, its
+`carried_object_ids` include the bag. The motion
+planner checks clearance for both objects together. A bag beside a chair
+stays independent. It affects camera clearance and visibility, while the
+chair represents that location when sampling furniture to frame.
+
+From generator 501, a stowed bag reports `in_locker` as its placement and
+`locker_shelf` as its source. Closed fitted bags can have plain, pleated,
+gusseted, elasticated or reinforced ends. The seams and folds share the
+body mesh and its existing binding material. `bag_end` counts both ends
+per closed bag and `bag_reinforced_base` records its base treatment once.
 
 For sled and cantilever chairs, `chair_runner_section` distinguishes tubular
 metal from laminated bent plywood. Width, thickness and nominal bend radius
@@ -445,6 +631,8 @@ timber rests have thinner edges. Pairs can share tooling across a table order,
 while the fore-aft adjustment varies by chair. `chair_arm_pad_gauge_m` measures
 the centre thickness in metres. Positive taper narrows an end, while negative
 taper widens it into a paddle. Positive lateral sweep moves each nose away from the seat.
+
+### Displays and electronics
 
 Desktop monitors and wall televisions sample flush, recessed and slightly raised glass.
 Their front frame, optical face and rear electronics enclosure share edges across the
@@ -508,6 +696,8 @@ distribution report distinguishes the projector's outer barrel radius from
 `projector_slot_orientation` and `projector_vent_depth_m` describe each bank
 of cooling slots, including both banks on a two-sided case.
 
+### Everyday objects and built-in furniture
+
 Open notebooks report their fitted cover width and depth in metres, the fraction
 of pages on the left, and the ruling shared by the two facing leaves. Both
 leaves use the `paper` semantic class. Writing is part of the paper color map
@@ -567,11 +757,101 @@ and `support_plane` identifies the contact level (`top` or `lower_shelf`).
 The manifest exposes the same level through `IndoorManifest::support_plane`.
 Floor objects and routed cables have an empty contact-level field.
 
+### Storage and access
+
+From generator 501, open cubbies and lockers with ajar, glazed or vented
+doors can hold bags, small storage boxes and water bottles. Ordinary lockers
+also accept closed notebooks. Changing lockers can hold folded or rolled
+towels, including on the shorter shelf above a hanging rail.
+The room's clutter settings control personal belongings. Each item has
+its own instance and a `lower_shelf` contact with its locker. It stays on
+the shelf as the door moves. A bank can mix personal items and books,
+with existing book sets keeping their compartments. Upright and stacked
+books draw distinct cover designs within each compartment, up to the
+eight designs available in a room. Stacks on shelves and in lockers
+usually show the front cover on top. A pile can also face down or mix
+orientations. Closed opaque doors
+at the start of a clip have no new belongings behind them.
+
+`locker_shelf_item` counts loose items by kind. `locker_shelf_items`
+counts them per primary bank, including banks with none. The count excludes
+books built into the locker assembly. The room samples a limit of up to
+20 loose locker items from its clutter amount. It shuffles shelf order
+before placement so the first bank has no privileged position.
+
 Bookcase metrics count clear compartments per bay (`bookshelf_levels`) and
 installed bays (`bookshelf_columns`). `bookshelf_fill` is the sampled stocking
 parameter. `bookshelf_usable_depth_m` measures the deck between its front and
 rear edges. Rear bracing, post width and deck bearing are recorded for open
 racks equipped with those members.
+
+From generator 500, bookcases, cabinets, drawer units and wall shelves can
+carry freestanding runs of books or files. Each loaded holder is one
+`Books` instance with a `support` link to the furniture. Its frame and
+contents stay together during playback. `shelf_stock` distinguishes books
+from files and `shelf_frame` records the construction. `shelf_copies` counts
+volumes per holder. `shelf_copy_height_m` and `shelf_copy_lean_rad` describe
+individual volumes. A matching set can have different titles, ordered spine
+marks or a few repeated copies.
+
+On a two-sided library stack, each aisle draws face-out covers from
+the eight existing book prints without replacement. A long display can
+reuse the catalogue after showing every title. In the object audit,
+`featured_jacket_slots` follows `featured_books` in order. Upright books
+on stacks and return carts can have matching trim with different jackets.
+Short groups of the same title remain possible. Cover choices use their
+own random stream and leave packing, inclination and deck positions intact.
+
+The height above the adjacent floor influences how a ledge is used. A low
+ledge can hold personal items. A high ledge favors display and storage.
+Nearby equipment in the same zone can influence one of the selected items.
+For example, a shelf near a coffee maker can carry a stack of spare plates.
+A tray for documents needs a deep enough shelf within reach of a desk user.
+Adding more desks at the same distance leaves those odds unchanged.
+The generator fits this stock to the deck edges and projecting window
+sills before adding people. Occupants and cable routes must clear these
+objects, so a change in attendance leaves the display in place. Wall art,
+boards and screens also check for nearby furniture that would hide much
+of the face. This check is independent of the sampled cameras and permits
+partial occlusion. When a group of pictures needs a clearer stretch of
+wall, the group keeps its spacing, frames and print identities.
+
+Some sideboards keep space clear for setting things down. The same
+occupancy draw governs loose items and shelf stock on their tops.
+Appliances and their fittings can still use them. On carts and sideboards,
+fixed projectors reserve space for power early. Otherwise the installed
+appliances and accessories influence the chance of a power strip.
+A serving cart with only dishes rarely needs one. The layout keeps
+open cups apart from the strip in either order of placement.
+Coffee makers, grinders, food warmers and electric drink dispensers can
+also connect to available sockets when a clear route exists. The cable
+starts at the appliance's inlet. Gravity-fed dispensers have no inlet.
+The recorded endpoints let replay check the same connections.
+
+Before dressing the furniture, the layout checks the working side of loose
+bookcases, cabinets and drawer units. If the front is blocked and the other
+side has room, the unit can turn in place. A drawer unit between two desks
+can also face the end of the aisle if its rotated base fits. Drawers use
+the same full travel distance here and during motion planning. This
+preference leaves fitted units and furniture with attachments in place.
+People and cameras can still use the open floor in front.
+
+### Teaching spaces and partitions
+
+From generator 504, each side of a classroom can hold several activity
+islands across its width as well as along its length. A blocked island leaves
+its own area available for a smaller group or for conventional desks. Row
+spacing follows the sizes of the chairs and writing surfaces. The layout
+can mix individual places, two students at one continuous worktop, and
+chairs with an integral tablet. A classroom can have matching timber,
+upholstered, moulded or armless frames, sometimes mixed with spares
+from a second set. Larger classrooms can reserve storage and locker
+access first. A desk and its chairs fit together, with
+each chair linked to the actual desk through `interaction_target`. Their
+notebooks and laptops use the student's side of the desk. Power strips
+fit around that equipment. The teaching area and circulation aisle stay
+clear of the student seating. `requested_capacity` includes planned vacancies.
+`accepted_capacity` counts the installed seats, independent of attendance.
 
 Classroom tablet chairs report the writing surface's side, outline, yaw in degrees,
 face and edge materials. `teaching_back_carry_opening` counts solid and pierced
@@ -616,6 +896,8 @@ appear in through-glass geometry annotations. A material-seed override
 resamples the glass optics and frost strength with the installed layout,
 pane thickness and marking positions held fixed.
 
+## Resuming a dataset
+
 To append another 100 samples, repeat the capture settings with `--resume
 --samples 100`. The seed can be omitted on resume: the saved base seed is
 restored. The sample count means additional samples, not a target total.
@@ -625,6 +907,8 @@ incomplete records. New generation refuses existing indexed output. Writes
 publish completed chunks or sample folders atomically. Failed or missing
 modalities, non-finite buffers, unexpected seed/index ordering, and geometric
 alignment failures stop generation; they do not silently skip scene seeds.
+
+### Image planes and coordinates
 
 `--output-mode fs` produces one sample folder with `meta.safetensors`, the
 manifest/color metadata, float32 NPZ image planes, and previews. Under the
@@ -656,6 +940,8 @@ available. Clear glass retains its sharp refraction. The surface/through glass
 annotation policy still determines which physical intersection supplies depth,
 normals, semantics and co-visibility.
 
+### People and motion
+
 Procedural people use an independent seeded stream. `--indoor-human-density`
 defaults to `0.25`; zero disables people without changing room furnishings.
 The manifest records pose, chair support, stature/build, clothing, skin/hair
@@ -664,6 +950,10 @@ manifest IDs; `human_count` excludes padded rows in a chunk. Pose positions
 are world coordinates. A static person's joints stay fixed as the camera
 moves. For a moving person, the joints follow the sampled motion timestep.
 The 21-joint bone names and parent indices are exported with poses.
+
+See the [human appearance and motion checks](human_quality.md#portraits-and-clothing-in-generator-497)
+for the fitted face, hair, clothing and speech controls behind those poses.
+
 `object_obb_instance_ids` associate furniture and person oriented boxes with
 manifest IDs; `-1` indicates padding or an unlabelled legacy instance.
 People use the bundled AnnyBody reference. Static poses sample forearm and shin
@@ -686,6 +976,46 @@ stores the sampled eyewear program. Distribution metrics count spectacles worn
 by people in the room and report their frame dimensions, roughness and lens
 opacity. The frame and lens follow the head during playback. Garments follow
 the rig during playback without cloth simulation.
+
+From generator 514, a student can bring a loose pen, reference book
+or pencil case independently of an open notebook. The table clutter
+sampler still controls whether the surface is in use. The extras use
+the actual desk outline and leave the first choice of space to the
+neighbouring screens, paper and drinks. A kit can also replace a pen
+cup on a shared table or a regular workstation when space allows.
+`PenHolder` variants 0–2 are upright desk cups. Variants 3–5 are a
+zipped pouch, a closed box and
+an open tin. Its contents share the case's instance, motion and
+`stationery` label. The content survey reports `pen_case_style`,
+`pen_case_finish` and `pen_case_visible_tools`.
+
+From generator 515, people stretching on mats may wear grip socks.
+A room-level preference and individual choices vary the mix of trainers
+and knit pairs, including the cuff height, toe and heel patches and trim.
+The thin sole rests on the mat while the cuff shares the position and
+skin weights of the ankle. Riders and treadmill users retain their laced
+trainers.
+
+From generator 513, stools with a back carry it around the rear rim.
+Camera coverage uses the same panel width, rake and thickness. Tall
+stools have a wider ring or a forward rail. The pose uses that rail's
+shape and height to place both feet clear of the frame. Shorter people can
+rest their feet on the rail while taller people can reach the floor. Seat
+fitting accounts for the front of a deep lounge cushion and the full
+width of its padded arms. An upholstered desk chair uses a shorter pan
+and a slimmer back while leaving the same space along the aisle. The
+person can shift forward to clear the cushion, or the planner can try
+pulling the seat away from the desk. Compact break-room bays use side
+chairs where a lounge frame would leave too little space between the arms.
+
+From generator 512, long sections worn in front of the shoulders follow
+the fitted chest and collar. The stored hair program records
+`collar_drape` for these cuts. Replaying a manifest without this field
+keeps the previous front guides. The rear lengths and the fringe retain
+their own support, so wearing a lock over one shoulder leaves the other
+side independent.
+
+### Writer memory
 
 The native CLI uses a rendezvous CPU writer: one batch may be encoding while
 the next is captured. There is no waiting batch queue. Maximum batch residency
@@ -773,13 +1103,28 @@ five RGB/geometric/semantic modalities. Temporal and co-visibility exports have
 separate [flow](optical_flow.md) and [membership](co_visibility.md) regressions.
 Pixel equality across GPU drivers or rendering backends is not promised.
 
+Recorded qualifications retain their configuration, build and adapter identity.
+Re-run the commands above to qualify a deployment; archived results do not establish
+current throughput, a memory plateau or cross-device determinism. The
+[architectural evaluation](architecture_v22.md) reports the latest bounded scene
+and annotation audit.
+
+## Windows and exterior context
+
 Window-opening metrics record the roller housing and drive, housing radius,
 hem height and loop drop in metres. A bank can use left-hand loops, right-hand
 loops or cordless operation with any housing. Cordless openings omit loop drop.
 
 `sky_cloud_form` records the main cloud layer, `sky_high_cirrus_present`
 records a separate high ice layer as 0 or 1, and `sky_map_side_texels` gives
-the side length of the shared directional sky map.
+the side length of the shared directional sky map. From generator 498
+the baker filters cloud edges in linear light before normalizing for
+the room's diffuse illuminance. Rooms with an open courtyard use a
+192 × 192 map for layered weather, cirrus or cumulus and 128 × 128
+for a single stratus layer. Clear skies stay at 64 × 64. Window-only
+rooms retain their 64 or 128 texels per side. The field depends on
+the architecture and weather seed. All cameras, reflections and
+indirect lighting use the same decoded radiance.
 
 The architecture distributions include the base treatment of each nearby building.
 `exterior_plinth_stock` encodes continuous cladding (0), render (1), precast
@@ -800,6 +1145,8 @@ room. Each tree contributes `exterior_tree_habit` (0 spreading, 1 vase,
 The rooted-plant height distribution includes these trees. The separate
 `exterior_rooted_plant_species` distribution describes the nursery stock.
 
+### Exposure and spotlight shadows
+
 Automatic SDR output gives high-contrast daylight scenes a highlight shoulder
 above exposed white. All cameras in the room share the response. Sample metadata
 records the exponent in `exposure.auto_sdr_highlight_gamma`. A value of one
@@ -815,8 +1162,10 @@ linear HDR exports retain their selected response. The raster sun uses spatial
 Gaussian shadow filtering for stable penumbrae across camera poses. Exposure
 and light intensity retain their metric meanings.
 
-Recorded qualifications retain their configuration, build and adapter identity.
-Re-run the commands above to qualify a deployment; archived results do not establish
-current throughput, a memory plateau or cross-device determinism. The
-[architectural evaluation](architecture_v22.md) reports the latest bounded scene
-and annotation audit.
+From generator 500, ceiling spotlights reduce the shadow offset on upward
+surfaces nearly parallel to the light's shadow map. Small objects can cast
+shadows right up to their bases. Walls and steeply tilted fixtures retain
+the usual offset to suppress self-shadowing. This adjustment uses the mesh
+normal and lamp axis, independent of the camera and animation clock. It
+applies to Gaussian and hardware 2×2 filtering and uses the existing shadow
+maps and taps. The sun, other lights, exposure and geometry labels are unchanged.

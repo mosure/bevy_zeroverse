@@ -47,7 +47,17 @@ impl Pillar {
         if self.sides < 4 || !self.sides.is_multiple_of(4) || side >= 4 {
             return None;
         }
-        let v = shape.section_vertex(side * (self.sides / 4), self.sides);
+        let mut v = shape.section_vertex(side * (self.sides / 4), self.sides);
+        let normal = if self.sides == 4 {
+            // A four-sided post has sharp corners. Mount on the middle
+            // of a flat face, perpendicular to that edge.
+            let next = shape.section_vertex((side + 1) % 4, self.sides);
+            let outward = (v - next).perp().normalize();
+            v = v.midpoint(next);
+            outward
+        } else {
+            v.normalize()
+        };
         let top = envelope.ceiling_height(size, self.center + v * (self.radius * shape.taper));
         if height <= shape.collar_height || height >= top {
             return None;
@@ -55,7 +65,7 @@ impl Pillar {
         let t = (height - shape.collar_height) / (top - shape.collar_height);
         Some((
             self.center + v * (self.radius * (1. + t * (shape.taper - 1.))),
-            v.normalize(),
+            normal,
         ))
     }
 }

@@ -1,6 +1,5 @@
 //! Coherent installations on real opaque walls. A group is accepted atomically,
 //! with the same reveal, opening, ceiling and occupied-space tests as wall props.
-use super::super::architecture::facade::FacadeSide;
 use super::*;
 mod art;
 mod presentation;
@@ -26,7 +25,30 @@ impl WallComposition {
     pub(crate) fn sample(scene: &IndoorManifest) -> Self {
         let mut rng = stream(scene.seed, 5810);
         let mut weights = [0, 1, 2].map(|_| rng.random_range(0.12..1.0));
-        if scene.layout.prefers_soft_seating()
+        if scene.generator_version >= 498 {
+            // A reading corner or an art display can coexist with teaching or
+            // meeting areas. Listen to each use of the space independently.
+            // Only count fixed furnishings that predate *all* wall passes.
+            let mut display = 0.;
+            let mut teaching = 0.;
+            for o in scene
+                .objects
+                .iter()
+                .filter(|o| !o.neighbor && o.support.is_none())
+            {
+                use ObjectKind::*;
+                match o.kind {
+                    ExhibitPlinth | ExhibitionPanel | ArtistEasel => display += 2.5,
+                    Sofa | ReceptionDesk | CoffeeTable => display += 0.85,
+                    Lectern | TeachingBoard => teaching += 2.5,
+                    Desk => teaching += 0.10,
+                    Table if o.size.x * o.size.z > 3. => teaching += 1.45,
+                    _ => {}
+                }
+            }
+            weights[0] *= 1. + 1.86 * display / (display + 1.6);
+            weights[1] *= 1. + 1.86 * teaching / (teaching + 1.6);
+        } else if scene.layout.prefers_soft_seating()
             || matches!(
                 scene.layout,
                 IndoorLayout::Studio | IndoorLayout::Gallery | IndoorLayout::Showroom
@@ -107,21 +129,7 @@ impl IndoorManifest {
         // Only accepted groups extend occupancy; failed proposals leave no trace.
         let mut occupied: Vec<_> = self.objects.iter().map(IndoorObject::bounds).collect();
         let columns = self.columns();
-        let walls: Vec<_> = if let Some(e) = &self.envelope {
-            e.walls
-                .iter()
-                .map(|w| {
-                    let a = e.footprint[w.edge];
-                    let b = e.footprint[(w.edge + 1) % e.footprint.len()];
-                    (e.wall_transform(w.edge), a.distance(b))
-                })
-                .collect()
-        } else {
-            FacadeSide::ALL
-                .into_iter()
-                .map(|side| (side.transform(self.room_size), side.span(self.room_size)))
-                .collect()
-        };
+        let walls = wall_runs::installation_walls(self);
         // A TV in a presentation/art group is still an installed display.
         // Both passes share demand, regardless of their shuffled execution order.
         let tv_budget = self.display_demand();
@@ -224,6 +232,14 @@ impl IndoorManifest {
                     group.push(o);
                 }
                 if !group.is_empty() {
+                    // Preserve the composition when only its sight line failed.
+                    // Resampling the panels here preferentially loses wide or
+                    // tall groups in furnished rooms.
+                    if group.iter().any(|o| self.blocked_front(o))
+                        && !self.resite_panels(&walls, &columns, &mut group)
+                    {
+                        continue;
+                    }
                     occupied.extend(group.iter().map(IndoorObject::bounds));
                     self.objects.extend(group);
                     installed_tvs += usize::from(has_tv);

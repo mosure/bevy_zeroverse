@@ -88,6 +88,98 @@ fn vertical_hits(g: &Geometry, xz: Vec2) -> impl Iterator<Item = f32> + '_ {
 }
 
 #[test]
+fn courtyard_visitors_rest_on_real_park_benches_without_blocking_the_path() {
+    let mut occupied = [0; 4];
+    let mut club = [0; 2];
+    let mut shared = 0;
+    let mut visitors = 0;
+    let mut contacts = 0;
+    for seed in 0..128 {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.68, 0, 0.93)
+                .unwrap();
+        let program = &scene.functional_programs()[0];
+        let mut guests = std::collections::BTreeSet::new();
+        for h in &scene.humans {
+            let Some(support) = h.waiting_seat() else {
+                continue;
+            };
+            let bank = &scene.objects[h.chair.unwrap()];
+            if bank.kind != ObjectKind::Bench
+                || !matches!(bank.variant, bench::OUTDOOR | bench::CLUB)
+            {
+                continue;
+            }
+            let p = bench::parameters(bank);
+            let count = if club_seat(bank) {
+                let table = bank.interaction_target.unwrap();
+                assert!(bench::terrace::paired(bank, &scene.objects[table]));
+                shared += usize::from(!guests.insert(table));
+                &mut club[usize::from(p.arms)]
+            } else {
+                visitors += 1;
+                &mut occupied[2 * usize::from(p.backed) + usize::from(p.arms)]
+            };
+            *count += 1;
+            assert!(!matches!(h.pose, HumanPoseKind::SeatedWorking));
+            assert!(
+                valid(&scene, bank, h, support),
+                "seed {seed} invalid waiting place"
+            );
+            assert!(bench_access_clear(bank, program, h));
+            assert!(places(
+                bank,
+                crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION - 1
+            )
+            .is_empty());
+            assert_eq!(p.seat_height, support.seat_height_m);
+            if *count > 4 {
+                continue;
+            }
+            let person = humans::build_human(h);
+            let seat = objects::build_manifest_object(&scene, bank);
+            let local =
+                bank.transform().compute_affine().inverse() * h.transform().compute_affine();
+            let mut nearest = f32::INFINITY;
+            for x in [-0.1, -0.05, 0., 0.05, 0.10] {
+                for z in [-0.11, -0.05, 0., 0.05, 0.09] {
+                    let pt = h.joints[0].xz() + Vec2::new(x, z);
+                    let target = local.transform_point3(Vec3::new(pt.x, 0., pt.y)).xz();
+                    let below = seat
+                        .parts
+                        .values()
+                        .flat_map(|g| vertical_hits(g, target))
+                        .filter(|&y| (y - p.seat_height).abs() < 0.035)
+                        .max_by(f32::total_cmp);
+                    let above = vertical_hits(&person.parts[&HumanSurface::Trousers], pt)
+                        .filter(|&y| y > p.seat_height - 0.20)
+                        .min_by(f32::total_cmp);
+                    if let Some((top, hips)) = below.zip(above) {
+                        nearest = nearest.min(hips - top);
+                    }
+                }
+            }
+            assert!(
+                nearest.abs() <= 0.025,
+                "seed {seed} bench {} contact {nearest}",
+                bank.id
+            );
+            let sole = person.parts[&HumanSurface::Sole]
+                .positions
+                .iter()
+                .map(|v| v[1])
+                .fold(f32::INFINITY, f32::min);
+            assert!(sole.abs() < 0.003);
+            contacts += 1;
+        }
+        humans::validate(&scene).unwrap_or_else(|why| panic!("seed {seed}: {why}"));
+    }
+    eprintln!("128 courtyards, {visitors} visitors on standalone benches [plain, arms, backed, both] {occupied:?}, club guests [plain, arms] {club:?}, {shared} sharing a table, {contacts} mesh fits");
+    assert!(club.iter().all(|n| *n >= 4) && shared > 6);
+    assert!(visitors >= 16 && contacts >= 8 && occupied[2] > 0 && occupied[1] + occupied[3] > 0);
+}
+
+#[test]
 fn waiting_passengers_bear_on_the_rendered_seat_with_grounded_shoes() {
     let mut count = 0;
     let mut materials = std::collections::BTreeSet::new();

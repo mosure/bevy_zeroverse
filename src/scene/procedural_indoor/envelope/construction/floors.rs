@@ -2,6 +2,8 @@
 //! An inlaid tread is flush with the support and has no underlying coplanar cap.
 use super::*;
 mod court;
+mod edging;
+mod seams;
 use crate::scene::procedural_indoor::envelope::steps::{StepInstallation, StepNosing};
 use crate::scene::procedural_indoor::materials::flooring::refit::FloorRefit;
 use crate::scene::procedural_indoor::program::court::{FreeThrowMark, VolleyballCourt};
@@ -150,6 +152,61 @@ fn build_top(
     }
 }
 
+fn garden_top(
+    a: &mut Assembly,
+    scene: &IndoorManifest,
+    field: &super::super::courtyard::ground::GardenField,
+) {
+    let label = field.cover.label("floor");
+    field.tiles(scene, |corners, is_field| {
+        let (surface, label) = if is_field {
+            (field.cover.surface(), label.as_str())
+        } else {
+            (Surface::Floor, "floor")
+        };
+        let g = a.part(surface, label);
+        let p = corners.map(|v| Vec3::new(v.x, 0., v.y));
+        if scene.generator_version >= super::super::courtyard::OPEN_EDGE_VERSION {
+            // At a path/border intersection even a sub-millimetre triangle can
+            // close a seam. The general face builder discards tiny triangles
+            // to avoid normalizing near-zero cross products. Here the normal,
+            // winding and UV frame are already known.
+            let ids = if corners[0] == corners[1] {
+                [1, 2, 3]
+            } else if corners[2] == corners[3] {
+                [0, 1, 2]
+            } else {
+                g.vertex_quad(p, [Vec3::Y; 4], corners.map(|v| [v.x, -v.y]));
+                return;
+            };
+            let tri = ids.map(|id| seams::vertex(g, corners[id]));
+            g.indices.extend(tri);
+        } else if field.outline_kind() == super::super::courtyard::ground::OutlineKind::Formal {
+            // Retain the exact historical tessellation and metric UV math for rectangular fields.
+            horizontal_quad(
+                g,
+                Rect {
+                    min: corners[3],
+                    max: corners[1],
+                },
+                0.,
+            );
+        } else if p[0] == p[1] {
+            triangle(g, [p[1], p[2], p[3]], Vec3::Y);
+        } else if p[2] == p[3] {
+            triangle(g, [p[0], p[1], p[2]], Vec3::Y);
+        } else {
+            g.vertex_quad(p, [Vec3::Y; 4], corners.map(|v| [v.x, -v.y]));
+        }
+    });
+    if scene.generator_version >= super::super::courtyard::OPEN_EDGE_VERSION {
+        seams::join(a);
+        if !field.cover.is_paving() {
+            edging::fit(a, (field.cover.surface(), label), scene.seed);
+        }
+    }
+}
+
 pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifest) {
     let size = scene.room_size;
     let mut xs = vec![-size.x * 0.5, size.x * 0.5];
@@ -207,33 +264,7 @@ pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifes
         .as_ref()
         .and_then(|roof| super::super::courtyard::ground::GardenField::sample(scene, roof))
     {
-        let label = field.cover.label("floor");
-        field.tiles(scene, |corners, is_field| {
-            let (surface, label) = if is_field {
-                (field.cover.surface(), label.as_str())
-            } else {
-                (Surface::Floor, "floor")
-            };
-            let g = a.part(surface, label);
-            let p = corners.map(|v| Vec3::new(v.x, 0., v.y));
-            if field.outline_kind() == super::super::courtyard::ground::OutlineKind::Formal {
-                // Retain the exact historical tessellation and metric UV math for rectangular fields.
-                horizontal_quad(
-                    g,
-                    Rect {
-                        min: corners[3],
-                        max: corners[1],
-                    },
-                    0.,
-                );
-            } else if p[0] == p[1] {
-                triangle(g, [p[1], p[2], p[3]], Vec3::Y);
-            } else if p[2] == p[3] {
-                triangle(g, [p[0], p[1], p[2]], Vec3::Y);
-            } else {
-                g.vertex_quad(p, [Vec3::Y; 4], corners.map(|v| [v.x, -v.y]));
-            }
-        });
+        garden_top(a, scene, &field);
     } else {
         let bands = tread_bands(e);
         for x in xs.windows(2) {
@@ -391,7 +422,7 @@ fn adjoining_apron(g: &mut Geometry, scene: &IndoorManifest, margin: f32) {
                 Vec2::new(wall, h.y + margin),
                 Vec2::new(outer, h.y + bay.depth_over(wall, wall)),
             ),
-            -0.10,
+            EXTERIOR_APRON_Y,
         );
     }
     horizontal_quad(
@@ -400,13 +431,13 @@ fn adjoining_apron(g: &mut Geometry, scene: &IndoorManifest, margin: f32) {
             Vec2::new(left.unwrap_or(-h.x - margin), far),
             Vec2::new(right.unwrap_or(h.x + margin), far + margin),
         ),
-        -0.10,
+        EXTERIOR_APRON_Y,
     );
 }
 
 /// A concrete apron with vertical faces only on the room perimeter and outer rim.
 fn exterior_apron(g: &mut Geometry, footprint: &[Vec2], half_size: Vec2) {
-    let top = -0.10;
+    let top = EXTERIOR_APRON_Y;
     let bottom = top - 0.16;
     let at = |p: Vec2, y| Vec3::new(p.x, y, p.y);
     for ring in polygon::outside(footprint, -half_size, half_size) {

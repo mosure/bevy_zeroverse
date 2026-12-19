@@ -16,9 +16,20 @@ pub(crate) struct DiningPlace {
 }
 
 impl IndoorManifest {
-    /// A chair can settle with a personal laptop if the same user can still
-    /// reach the keyboard and see the unchanged screen.
+    /// Keep the same working surface and reach when a chair moves.
+    /// A laptop must also face its original user.
     pub(crate) fn chair_item_in_reach(&self, item: &IndoorObject, chair: &IndoorObject) -> bool {
+        if matches!(item.kind, ObjectKind::Notebook | ObjectKind::Notepad) {
+            return chair.kind == ObjectKind::Chair
+                && item.interaction_target == Some(chair.id)
+                && item.support == chair.interaction_target
+                && item
+                    .support
+                    .and_then(|i| self.objects.get(i))
+                    .is_some_and(|desk| self.has_study_places(desk))
+                && chair.position.xz().distance_squared(item.position.xz())
+                    <= (MAX_DINING_REACH_M + 1e-4).powi(2);
+        }
         if item.kind == ObjectKind::Laptop
             && self.generator_version
                 >= crate::scene::procedural_indoor::program::LOCAL_ACTIVITY_VERSION
@@ -135,7 +146,7 @@ pub(crate) fn booth_places<'a>(
     })
 }
 
-fn facing_edge(outline: &[Vec2], seat: Vec2, front: Vec2) -> Option<(Vec2, Vec2)> {
+pub(super) fn facing_edge(outline: &[Vec2], seat: Vec2, front: Vec2) -> Option<(Vec2, Vec2)> {
     outline
         .iter()
         .zip(outline.iter().cycle().skip(1))

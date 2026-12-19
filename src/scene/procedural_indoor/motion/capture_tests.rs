@@ -1,5 +1,8 @@
 //! Native fixtures use the ordinary dataset sampler and lossless attachments.
-use super::super::{indoor_generation_pending, layout::IndoorManifest};
+use super::super::{
+    indoor_generation_pending,
+    layout::{IndoorLayout, IndoorManifest},
+};
 use crate::{
     app::BevyZeroverseConfig,
     camera::{
@@ -26,6 +29,45 @@ mod office_lights;
 mod screens;
 mod tabletop;
 mod washer;
+
+/// Two synchronized cameras for independent depth and colour checks.
+pub(in crate::scene::procedural_indoor) fn camera_config(
+    seed: u64,
+    layout: IndoorLayout,
+) -> BevyZeroverseConfig {
+    use crate::{
+        render::{depth::DepthFormat, glass::AnnotationGlass},
+        scene::ZeroverseSceneType,
+    };
+    BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_layout: layout,
+        indoor_seed: Some(seed),
+        indoor_density: 0.65,
+        indoor_human_density: 0.,
+        indoor_camera: Some(
+            r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
+                .into(),
+        ),
+        indoor_appearance: Some(r#"{"sensor":{"probability":0}}"#.into()),
+        num_cameras: 2,
+        width: 448.,
+        height: 320.,
+        playback_steps: 1,
+        render_modes: vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic],
+        annotation_glass: AnnotationGlass::Through,
+        z_depth: true,
+        depth_format: DepthFormat::Linear,
+        initialize_scene: false,
+        rotation_augmentation: false,
+        headless: true,
+        editor: false,
+        gizmos: false,
+        keybinds: false,
+        image_copiers: true,
+        ..default()
+    }
+}
 
 // The native headless sampler has one process-wide output channel.
 pub(in crate::scene::procedural_indoor) static SAMPLER: std::sync::Mutex<()> =
@@ -207,6 +249,18 @@ pub(in crate::scene::procedural_indoor) fn labeled_depth_errors(
     triangles: &[[Vec3; 3]],
     label: [f32; 4],
 ) -> Vec<f32> {
+    visible_labeled_depth_errors(view, triangles, label, &[], 5)
+}
+
+/// A visible semantic label can contain several different materials.
+/// Test visibility against their triangles before consulting captured depth.
+pub(in crate::scene::procedural_indoor) fn visible_labeled_depth_errors(
+    view: &crate::sample::View,
+    triangles: &[[Vec3; 3]],
+    label: [f32; 4],
+    occluders: &[[Vec3; 3]],
+    stride: usize,
+) -> Vec<f32> {
     use super::super::envelope::ray_triangle;
     let k = view.calibration.as_ref().unwrap();
     let [w, h] = k.image_size.map(|n| n as usize);
@@ -215,8 +269,9 @@ pub(in crate::scene::procedural_indoor) fn labeled_depth_errors(
     let sem = bytemuck::cast_slice::<u8, [f32; 4]>(&view.semantic);
     let rgb = bytemuck::cast_slice::<u8, [f32; 4]>(&view.color);
     let mut errors = Vec::new();
-    for y in (2..h - 2).step_by(5) {
-        for x in (2..w - 2).step_by(5) {
+    let eye = world.w_axis.truncate();
+    for y in (2..h - 2).step_by(stride) {
+        for x in (2..w - 2).step_by(stride) {
             let i = y * w + x;
             if [i, i - 1, i + 1, i - w, i + w]
                 .iter()
@@ -230,9 +285,15 @@ pub(in crate::scene::procedural_indoor) fn labeled_depth_errors(
                 .normalize();
             if let Some(dist) = triangles
                 .iter()
-                .filter_map(|&t| ray_triangle(world.w_axis.truncate(), dir, t))
+                .filter_map(|&t| ray_triangle(eye, dir, t))
                 .min_by(f32::total_cmp)
             {
+                if occluders
+                    .iter()
+                    .any(|&t| ray_triangle(eye, dir, t).is_some_and(|d| d < dist))
+                {
+                    continue;
+                }
                 assert!(dep[i][0] > 0. && rgb[i].iter().all(|v| v.is_finite()));
                 let read = Vec3::from_array(k.unproject(pixel, dep[i][0]).unwrap()).length();
                 errors.push((read - dist).abs());

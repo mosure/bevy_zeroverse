@@ -1,20 +1,54 @@
-//! Surface-local distribution hardware, admitted before clutter and wiring.
+//! Reserve fixed installations early, then fit service power around the
+//! actual appliances, before any wiring.
 use super::*;
 use crate::scene::procedural_indoor::placement::{rotated_half, SurfacePattern};
 
+mod service;
+
 impl IndoorManifest {
-    pub(super) fn place_power_strip(&mut self, support: &IndoorObject, r: &mut ChaCha8Rng) {
+    pub(super) fn defer_strip(&self, support: &IndoorObject) -> bool {
+        self.generator_version >= 500
+            && (matches!(support.kind, ObjectKind::Cabinet | ObjectKind::MobileCart)
+                || (self.generator_version >= 505
+                    && matches!(support.kind, ObjectKind::Table | ObjectKind::Desk))
+                || self.student_power(support))
+            && !self
+                .objects
+                .iter()
+                .any(|o| o.support == Some(support.id) && o.kind == ObjectKind::Projector)
+    }
+
+    // Students bring a device to some desks and share a supply. Give their
+    // actual laptops and books first choice of space on the small tops.
+    fn student_power(&self, support: &IndoorObject) -> bool {
+        self.generator_version >= 504
+            && self.has_study_places(support)
+            && self
+                .functional_programs()
+                .iter()
+                .any(|p| p.activity == IndoorLayout::Classroom && p.members.contains(&support.id))
+    }
+
+    pub(super) fn consider_strip(&mut self, support: &IndoorObject) {
+        let mut station = stream(support.seed, 5790);
+        if station.random_bool(0.35 + self.density as f64 * 0.55) {
+            self.place_power_strip(support, &mut station);
+        }
+    }
+
+    fn place_power_strip(&mut self, support: &IndoorObject, r: &mut ChaCha8Rng) {
         if self
             .domain()
             .is_some_and(|d| !r.random_bool((0.12 + 0.88 * d.clutter) as f64))
             || !self.permits_table_item(support, ObjectKind::PowerStrip)
+            || !self.permits_table_power(support)
         {
             return;
         }
         // Sample once per product. Failed clearance must not select smaller or
         // more axis-aligned products through repeated shape resampling.
         let size = equipment::power_strip::dimensions(r);
-        let seed = r.random();
+        let seed: u64 = r.random();
         let variant = if self.generator_version >= 198 {
             crate::scene::procedural_indoor::objects::wall::installed_variant(
                 super::super::decor::electrical_standard(self.seed),
@@ -29,12 +63,25 @@ impl IndoorManifest {
         // Reversing a strip preserves edge alignment but changes the inlet end.
         // Without this, aligned products always point along +X or +Z locally.
         let reverse = if r.random_bool(0.5) { PI } else { 0. };
-        for _ in 0..8 {
+        let service_top = self.generator_version >= 505
+            || (self.generator_version >= 500
+                && matches!(support.kind, ObjectKind::Cabinet | ObjectKind::MobileCart));
+        // A loaded cart or desk often has just one free edge. Spend the second
+        // half of the existing budget on one closer fit per side.
+        let first = ((seed >> 32) & 3_u64) as i32;
+        for attempt in 0..8 {
+            let close = service_top && attempt >= 4;
+            let edge = if close {
+                Some((first + attempt) % 4)
+            } else {
+                edge
+            };
             let yaw = edge.map_or_else(
                 || pattern.yaw(r),
                 |side| reverse + if side < 2 { 0. } else { PI * 0.5 },
             );
-            let yaw = yaw + r.random_range(-0.35..0.35);
+            let skew = if close { 0.065 } else { 0.35 };
+            let yaw = yaw + r.random_range(-skew..skew);
             let bounds = (-support.size.xz() * 0.5, support.size.xz() * 0.5);
             let Some(mut proposal) = pattern.propose(bounds, size.xz(), yaw, 0.025, r) else {
                 continue;
@@ -43,7 +90,11 @@ impl IndoorManifest {
                 let half = rotated_half(size.xz(), yaw);
                 let lo = bounds.0 + half + Vec2::splat(0.025);
                 let hi = bounds.1 - half - Vec2::splat(0.025);
-                let t = r.random_range(0.03..0.25);
+                let t = if close {
+                    r.random_range(0.01..0.085)
+                } else {
+                    r.random_range(0.03..0.25)
+                };
                 match side {
                     0 => proposal.center.y = lo.y + (hi.y - lo.y) * t,
                     1 => proposal.center.y = hi.y - (hi.y - lo.y) * t,

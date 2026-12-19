@@ -1,7 +1,8 @@
 //! Surface dressing keeps density decisions separate from physical admission.
+use super::super::clutter::pen_holder::case::{self, Style};
 use super::super::items::{self, composition};
 use super::*;
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::PI;
 
 mod dining;
 #[cfg(test)]
@@ -9,6 +10,7 @@ mod dining_tests;
 mod inventory;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod optical;
+mod work;
 
 struct SurfaceBudget {
     counts: [u8; ObjectKind::COUNT],
@@ -85,13 +87,39 @@ impl SurfaceBudget {
 }
 
 impl IndoorManifest {
+    /// A movable kit can turn up at a regular workstation or in a shared
+    /// lounge. Sample before fitting so the broad, low case reserves its
+    /// actual footprint. A fixed workstation and a loose cluster use
+    /// different draws even when they share a support.
+    pub(super) fn portable_case(
+        &self,
+        support: &IndoorObject,
+        kind: ObjectKind,
+        draw: usize,
+    ) -> Option<(Style, Vec3)> {
+        if kind != ObjectKind::PenHolder || self.generator_version < case::VERSION {
+            return None;
+        }
+        let chance = match support.kind {
+            ObjectKind::Desk => 0.26,
+            ObjectKind::Table | ObjectKind::CoffeeTable | ObjectKind::SideTable => 0.49,
+            _ => return None,
+        };
+        let mut r = stream(support.seed, u64::from_le_bytes(*b"DeskCase") ^ draw as u64);
+        r.random_bool(chance).then(|| {
+            let style = Style::sample(&mut r);
+            (style, style.size(&mut r))
+        })
+    }
+
     pub(super) fn scatter_clutter(&mut self) {
         let surfaces: Vec<_> = self
             .objects
             .iter()
             .filter(|o| {
                 // Each student place receives its own study materials and personal effects.
-                !super::super::objects::tables::is_classroom_table(o)
+                !self.is_lecture_desk(o)
+                    && !super::super::objects::tables::is_classroom_table(o)
                     && matches!(
                         o.kind,
                         ObjectKind::Desk
@@ -113,6 +141,7 @@ impl IndoorManifest {
 
     fn dress_loose_surface(&mut self, support: &IndoorObject) {
         if self.density == 0.
+            || self.display_shelf(support)
             || (items::distribution::is_table(support.kind) && !self.clutter.active(support.seed))
         {
             return;
@@ -130,14 +159,26 @@ impl IndoorManifest {
         }
         let mut rng = stream(support.seed, 5510);
         let outline = std::cell::OnceCell::new();
-        let inventory = inventory::Inventory::sample(support, budget.chairs);
+        let mut inventory = inventory::Inventory::sample(support, budget.chairs);
         let mut service = self.table_service(support);
         if let Some(service) = &mut service {
-            self.dress_meal(support, &composition, &mut budget, service, &outline);
+            self.dress_meal(
+                support,
+                &composition,
+                &mut budget,
+                service,
+                &outline,
+                &mut inventory,
+            );
         } else if items::distribution::is_table(support.kind) {
             budget.drink_limit = inventory.drinks;
         }
-        for _ in 0..composition.max_attempts {
+        let shared = if service.is_none() {
+            work::Shared::plan(self, support, &program, &mut budget, &outline)
+        } else {
+            None
+        };
+        for attempt in 0..composition.max_attempts {
             if budget.full() {
                 break;
             }
@@ -163,8 +204,13 @@ impl IndoorManifest {
             }
             // A saturated cluster can still draw from this surface's other
             // tasks. No extra geometry trials, and no substitutions at meals.
-            let available =
-                |kind| budget.permits(kind) && inventory.permits(kind, budget.count(kind));
+            let available = |kind| {
+                budget.permits(kind)
+                    && inventory.permits(kind, budget.count(kind))
+                    && shared
+                        .as_ref()
+                        .is_none_or(|group| group.permits(&budget, kind))
+            };
             if !available(kind) {
                 if service.is_some() {
                     continue;
@@ -176,6 +222,12 @@ impl IndoorManifest {
                     continue;
                 };
                 (kind, size) = other;
+            }
+            let case = self
+                .portable_case(support, kind, attempt + 1)
+                .filter(|(_, s)| budget.area + s.x * s.z <= budget.limit);
+            if let Some((_, dimensions)) = case {
+                size = dimensions;
             }
             let mut glass = None;
             if is_drink(kind) {
@@ -201,6 +253,11 @@ impl IndoorManifest {
                     )
                 });
             let Some((offset, yaw)) = paired.or_else(|| {
+                if let Some(group) = shared.as_ref().filter(|g| g.for_one_person(kind, &mut rng)) {
+                    return group
+                        .proposal(cluster, kind, size, &program, &mut rng)
+                        .filter(|&(pos, yaw)| composition.fits_at(support, pos, size, yaw));
+                }
                 composition.proposal(cluster, support, size, program.alignment, &mut rng)
             }) else {
                 continue;
@@ -212,6 +269,9 @@ impl IndoorManifest {
                 continue;
             }
             let mut prop = self.candidate(kind, world, size, support.yaw + yaw, &mut rng);
+            if let Some((style, _)) = case {
+                prop.variant = style as u32;
+            }
             if let Some(sku) = glass {
                 sku.apply(&mut prop);
             }
@@ -233,13 +293,8 @@ impl IndoorManifest {
         if !self.clutter.active(surface.seed) {
             return;
         }
-        let inverse = surface.transform().compute_affine().inverse();
-        let seats: Vec<_> = self
-            .objects
-            .iter()
-            .filter(|o| o.kind == ObjectKind::Chair && o.interaction_target == Some(surface.id))
-            .map(|o| inverse.transform_point3(o.position))
-            .collect();
+        let outline = std::cell::OnceCell::new();
+        let seats = work::Place::at_table(self, surface, &outline);
         let program = items::parameters(self, surface);
         let activity =
             (self.domain().map_or(0.5, |d| d.clutter) * self.density * program.occupancy)
@@ -251,24 +306,31 @@ impl IndoorManifest {
             if !rng.random_bool((0.12 + 0.84 * activity) as f64) {
                 continue;
             }
-            let side = seat.x.abs() / surface.size.x > seat.z.abs() / surface.size.z;
-            let yaw = if side {
-                seat.x.signum() * FRAC_PI_2
-            } else if seat.z > 0. {
-                0.
-            } else {
-                PI
-            };
+            let yaw = seat.yaw();
             let orientation = Quat::from_rotation_y(yaw);
-            let inset = rng.random_range(0.22..0.34);
-            let limit = (surface.size.xz() * 0.5 - Vec2::splat(inset)).max(Vec2::ZERO);
-            let center = seat.xz().clamp(-limit, limit);
-            let center = Vec3::new(center.x, 0., center.y)
-                + orientation * Vec3::new(rng.random_range(-0.075..0.075), 0., 0.);
+            let center = seat.at(
+                rng.random_range(-0.075..0.075),
+                rng.random_range(0.22..0.34),
+            );
             let place =
                 |scene: &mut Self, kind, size, local: Vec3, rotation: f32, rng: &mut ChaCha8Rng| {
                     let offset = center + orientation * local;
-                    scene.supported_prop(surface, kind, offset, size, yaw + rotation, rng);
+                    if !seat.reachable(offset.xz()) {
+                        return;
+                    }
+                    let world = surface
+                        .transform()
+                        .transform_point(offset + Vec3::Y * surface.size.y);
+                    let mut obj =
+                        scene.candidate(kind, world, size, surface.yaw + yaw + rotation, rng);
+                    if kind == ObjectKind::Laptop {
+                        obj.interaction_target = Some(seat.seat);
+                    }
+                    scene.admit_supported_prop_with_outline(
+                        surface,
+                        obj,
+                        outline.get().map(Vec::as_slice),
+                    );
                 };
             if !matches!(self.layout, IndoorLayout::Breakroom)
                 && rng.random_bool((0.20 + 0.42 * program.task_weights[0]) as f64)

@@ -16,6 +16,8 @@ enum Kind {
 #[derive(Clone, Copy, serde::Serialize)]
 pub(in crate::scene::procedural_indoor) struct Habit {
     kind: Kind,
+    #[serde(skip)]
+    veins: venation::Atlas,
     pub(crate) crowns: usize,
     pub(crate) fronds: usize,
     /// Height of the leading crown above the soil as a fraction of living height.
@@ -42,6 +44,7 @@ impl Habit {
         let crowns = r.random_range(1..=3);
         Some(Self {
             kind,
+            veins: growth.veins,
             crowns,
             fronds: growth
                 .count(r.random_range(if palm { 10..=15 } else { 12..=17 }))
@@ -126,7 +129,7 @@ impl Habit {
                     Surface::Leaf
                 };
                 let leaves = a.part(surface, "other_prop");
-                frond.add_leaves(leaves, self, space, &mut r);
+                frond.add_leaves(leaves, self, surface, space, &mut r);
             }
         }
     }
@@ -196,7 +199,15 @@ impl Frond {
         }
     }
 
-    fn add_leaves(&self, leaves: &mut Geometry, habit: &Habit, space: Envelope, r: &mut impl Rng) {
+    fn add_leaves(
+        &self,
+        leaves: &mut Geometry,
+        habit: &Habit,
+        surface: Surface,
+        space: Envelope,
+        r: &mut impl Rng,
+    ) {
+        let veins = habit.veins.batch(surface);
         let palm = habit.kind == Kind::Palm;
         let age = self.age;
         let pairs = ((habit.pinna_pairs as f32 * (0.69 + age * 0.31)).round() as usize).max(6);
@@ -247,7 +258,7 @@ impl Frond {
                     twist: r.random_range(-0.29..0.29),
                     distal_side: sign,
                 };
-                blade.write(leaves, habit.kind);
+                blade.write(leaves, habit.kind, veins);
             }
         }
         // The rachis terminates in foliage rather than an exposed stick.
@@ -262,7 +273,7 @@ impl Frond {
             twist: 0.,
             distal_side: 1.,
         }
-        .write(leaves, habit.kind);
+        .write(leaves, habit.kind, veins);
     }
 }
 

@@ -9,7 +9,7 @@ pub(crate) struct Participant {
     activity: Option<SupportedActivity>,
     clip: Clip,
     gaze: Option<Box<gaze::Gaze>>,
-    face_timeline: Option<Box<facial::Timeline>>,
+    pub(super) face_timeline: Option<Box<facial::Timeline>>,
     sample: Box<pose::Frame>,
     skin: binding::Skin,
     matrices: Vec<SkinTransform>,
@@ -43,6 +43,12 @@ impl SkinTransform {
     }
 }
 impl Participant {
+    /// All participating seats and their fitted skin are known at this point.
+    /// Synchronize once, before the first exposure or an arbitrary seek.
+    pub(crate) fn coordinate(scene: &IndoorManifest, participants: &mut BTreeMap<usize, Self>) {
+        facial::exchange::coordinate(scene, participants);
+    }
+
     /// Compact the palette references together with the final mesh before the
     /// first exposure snapshots its bind pose.
     pub(in crate::scene::procedural_indoor) fn prepare_surface(

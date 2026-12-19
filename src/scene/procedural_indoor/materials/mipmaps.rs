@@ -40,106 +40,120 @@ pub(super) fn mip_image(bytes: Vec<u8>, size: u32, kind: MapType) -> Image {
     })
 }
 
+/// Most printed graphics contain broad uniform areas. Avoid four lookups
+/// and a full color transfer per channel there.
+pub(super) fn printed_mip_image(bytes: Vec<u8>, size: u32) -> Image {
+    let mut transfer = mip_transfer::ColorTransfer::new();
+    let linear = srgb8_table();
+    // Requantization is not always the identity, even for a solid pigment.
+    static SOLID: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    let solid =
+        SOLID.get_or_init(|| linear.map(|v| (linear_to_srgb((v + v + v + v) * 0.25) * 255.) as u8));
+    filter_blocks(bytes, size, MapType::Color, |top, bottom| {
+        if top == bottom && top[..4] == top[4..] {
+            return [
+                solid[top[0] as usize],
+                solid[top[1] as usize],
+                solid[top[2] as usize],
+                255,
+            ];
+        }
+        color_block(top, bottom, linear, |v| transfer.encode(v))
+    })
+}
+
 pub(super) fn mip_image_with_transfer(
     bytes: Vec<u8>,
     size: u32,
     kind: MapType,
-    color_transfer: impl FnMut(f32) -> u8,
+    mut color_transfer: impl FnMut(f32) -> u8,
 ) -> Image {
-    filtered_image::<false>(bytes, size, kind, color_transfer)
+    if matches!(kind, MapType::Color) {
+        let linear = srgb8_table();
+        return filter_blocks(bytes, size, kind, |top, bottom| {
+            color_block(top, bottom, linear, &mut color_transfer)
+        });
+    }
+    let normal = matches!(kind, MapType::Normal);
+    // Precompute the original per-component decode, including the f32 division.
+    static NORMAL: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    static DATA: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let channels = if normal {
+        NORMAL.get_or_init(|| std::array::from_fn(|i| i as f32 / 255. * 2. - 1.))
+    } else {
+        DATA.get_or_init(|| std::array::from_fn(|i| i as f32 / 255.))
+    };
+    let unpack = |p: &[u8]| {
+        Vec3::new(
+            channels[p[0] as usize],
+            channels[p[1] as usize],
+            channels[p[2] as usize],
+        )
+    };
+    filter_blocks(bytes, size, kind, |top, bottom| {
+        let sum = unpack(top) + unpack(&top[4..]) + unpack(bottom) + unpack(&bottom[4..]);
+        let v = if normal {
+            sum.normalize_or_zero() * 0.5 + Vec3::splat(0.5)
+        } else {
+            sum * 0.25
+        };
+        [
+            (v.x * 255.) as u8,
+            (v.y * 255.) as u8,
+            (v.z * 255.) as u8,
+            255,
+        ]
+    })
 }
 
-/// Flat pigment areas dominate printed artwork. Precompute the exact byte
-/// produced by filtering four equal texels, including sRGB requantization.
-pub(super) fn printed_mip_image(bytes: Vec<u8>, size: u32) -> Image {
-    let mut transfer = mip_transfer::ColorTransfer::new();
-    filtered_image::<true>(bytes, size, MapType::Color, |v| transfer.encode(v))
+// Keep the original top-left, top-right, bottom-left, bottom-right sum order.
+#[inline]
+fn color_block(
+    top: &[u8; 8],
+    bottom: &[u8; 8],
+    linear: &[f32; 256],
+    mut encode: impl FnMut(f32) -> u8,
+) -> [u8; 4] {
+    let mut channel = |ch: usize| {
+        let sum = linear[top[ch] as usize]
+            + linear[top[ch + 4] as usize]
+            + linear[bottom[ch] as usize]
+            + linear[bottom[ch + 4] as usize];
+        encode(sum * 0.25)
+    };
+    [channel(0), channel(1), channel(2), 255]
 }
 
-fn filtered_image<const PRINT: bool>(
+// Read two complete source rows at a time. The halves never alias, and each
+// 8-byte pair has both RGBA texels. Odd sizes drop the unpaired row/column.
+fn filter_blocks(
     mut bytes: Vec<u8>,
     size: u32,
     kind: MapType,
-    mut color_transfer: impl FnMut(f32) -> u8,
+    mut block: impl FnMut(&[u8; 8], &[u8; 8]) -> [u8; 4],
 ) -> Image {
-    // Input texels are bytes: evaluate exactly the same transfer function once
-    // per possible input instead of millions of powf calls per room. Filtering
-    // and the floating-point accumulation order remain unchanged.
-    let linear = srgb8_table();
-    static SOLID: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
-    let solid = PRINT.then(|| {
-        SOLID.get_or_init(|| linear.map(|v| (linear_to_srgb((v + v + v + v) * 0.25) * 255.) as u8))
-    });
-    // Keep all levels in their final allocation. Reading a completed level and
-    // appending its successor avoids cloning the base and allocating each mip.
     let mut n = size as usize;
-    bytes.reserve(mip_bytes(n));
-    let mut previous = 0;
+    debug_assert_eq!(bytes.len(), n * n * 4);
+    let extra = mip_bytes(n);
+    // A complete chain needs about one third more storage than the base.
+    // An amortized Vec growth would frequently double the allocation instead.
+    bytes.reserve_exact(extra);
+    bytes.resize(bytes.len() + extra, 0);
+    let mut start = 0;
     while n > 1 {
-        let next_n = n / 2;
-        let next_offset = bytes.len();
-        for y in 0..next_n {
-            for x in 0..next_n {
-                if let Some(solid) = solid {
-                    let pixels = bytes.as_chunks::<4>().0;
-                    let i = previous / 4 + y * 2 * n + x * 2;
-                    let p = pixels[i];
-                    if p == pixels[i + 1] && p == pixels[i + n] && p == pixels[i + n + 1] {
-                        bytes.extend([
-                            solid[p[0] as usize],
-                            solid[p[1] as usize],
-                            solid[p[2] as usize],
-                            255,
-                        ]);
-                        continue;
-                    }
-                }
-                let mut sum = Vec3::ZERO;
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let i = previous + ((y * 2 + dy) * n + x * 2 + dx) * 4;
-                    sum += match kind {
-                        MapType::Color => Vec3::new(
-                            linear[bytes[i] as usize],
-                            linear[bytes[i + 1] as usize],
-                            linear[bytes[i + 2] as usize],
-                        ),
-                        MapType::Normal => {
-                            Vec3::new(bytes[i] as f32, bytes[i + 1] as f32, bytes[i + 2] as f32)
-                                / 255.0
-                                * 2.0
-                                - Vec3::ONE
-                        }
-                        MapType::Data => {
-                            Vec3::new(bytes[i] as f32, bytes[i + 1] as f32, bytes[i + 2] as f32)
-                                / 255.0
-                        }
-                    };
-                }
-                if matches!(kind, MapType::Color) {
-                    let value = sum * 0.25;
-                    bytes.extend([
-                        color_transfer(value.x),
-                        color_transfer(value.y),
-                        color_transfer(value.z),
-                        255,
-                    ]);
-                    continue;
-                }
-                let value = match kind {
-                    MapType::Color => unreachable!("color transfer is present"),
-                    MapType::Normal => sum.normalize_or_zero() * 0.5 + Vec3::splat(0.5),
-                    MapType::Data => sum * 0.25,
-                };
-                bytes.extend([
-                    (value.x * 255.0) as u8,
-                    (value.y * 255.0) as u8,
-                    (value.z * 255.0) as u8,
-                    255,
-                ]);
+        let stride = 4 * n;
+        let end = start + n * stride;
+        let (ready, rest) = bytes.split_at_mut(end);
+        let rows = ready[start..].chunks_exact(2 * stride);
+        for (pair, out) in rows.zip(rest.chunks_exact_mut(n / 2 * 4)) {
+            let (top, bottom) = pair.split_at(stride);
+            let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+            for ((a, b), dst) in pairs.zip(out.as_chunks_mut::<4>().0) {
+                *dst = block(a, b);
             }
         }
-        previous = next_offset;
-        n = next_n;
+        start = end;
+        n /= 2;
     }
     mip_chain_image(bytes, size, kind)
 }

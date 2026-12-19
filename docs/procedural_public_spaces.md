@@ -40,16 +40,214 @@ captures. To measure the accepted mix, run
 builds 512 consecutive four-camera rooms and counts furnished open-plan workspaces
 and executive boardrooms from their manifests.
 
-Courtyards can have a single entrance gallery, two galleries along adjacent or opposing walls, three galleries, or a four-sided cloister. Shorter wall-supported eaves leave the remaining edges free of columns. The dataset reports the number of gallery sides (`courtyard_gallery_sides`), the four cover depths in metres (`courtyard_cover_depth_m`), open roof fraction, slab thickness, column count, soffit and fascia materials. The public-program audit also records rooted beds, container species, paving, seats and direct and diffuse metered daylight.
+## Courtyards and terraces
 
-From generator 420 the perimeter can also open onto its surrounding district. The sampler gives 40% of courts an enclosed perimeter, 40% one open side and 20% two open sides. An open side can frame a single outlook, a pair of bays or a longer gallery. Continuous parapets sit 0.72–1.17 m above the paving. Adjacent sides often share a lintel and parapet height. The front entrance still joins the neighboring room. Manifests store the fitted bay spans and elevations on each affected wall in `open_frontage`. Distribution reports include `courtyard_open_sides`, `courtyard_open_bay_width_m` and `courtyard_parapet_height_m`.
+[Courtyard checks](courtyard_quality.md) describes how to measure repeated
+layouts, inspect the fitted openings and verify rendered depth through a window.
 
-Some courts retain continuous paving. Others have a flush lawn, dry grass, gravel, brick or pale stone field. Organic planting can follow an oval or a winding border. Stone and brick terraces more often have straight or chamfered edges. Entrance walks and the approaches to picnic tables stay paved. The distribution report records the installed surface, outline and floor area fraction in `courtyard_ground_field`, `courtyard_ground_outline` and `courtyard_ground_field_fraction`.
+Generator 498 keeps the entrance under cover and samples the rest of the perimeter
+separately. A narrow garden can run across or along the entrance. The short side
+ranges from 8.35 to 16.05 m, the long side reaches 22.6 m and the floor area is
+capped at 271 m². The roof opening can reach zero, one, two or three lot edges
+with probabilities of 45%, 24%, 21% and 10%. These are the sides counted by
+`courtyard_terrace_edges`. A fully roofed perimeter can still have open views
+through a row of bays. The broader `courtyard_open_sides` count includes those
+framed openings.
 
-A courtyard can also have a small established tree in a curb-edged soil well. Its collection determines which spreading, vase-shaped, flat-topped or evergreen crowns can grow there. The complete crown must fit the sky opening and leave the entrance walk clear. The report includes `courtyard_specimen_trees`, `courtyard_tree_habit` and total planted height in `courtyard_tree_height_m`. Neighboring planted patios can host a specimen rooted below deck level, with benches and their approaches fitted around the crown.
+An exposed edge has a continuous 1.02–1.21 m parapet, sometimes perforated
+beneath the coping. Adjacent exposed edges share the same height. A covered
+gallery can have elliptical arches. The tops of the openings line up even
+when the widths vary. Each curve uses the same 16 segments for the wall
+mesh, visibility queries and daylight entering through both faces of the wall.
+Body clearance uses four conservative steps under the curve.
 
-Planting can spread through the court, follow a side border, or gather into two groves. Border planting leaves more continuous paving and more often accompanies outdoor dining. Tables can sit along a covered walk or beside the open garden. Their freestanding benches can occupy one or both long sides. Each table keeps a clear approach at one end. Visitors can sit at separate places on a bench when their knees, shoes and arms clear the table and its frame. Timber trestles, welded steel runners and cast piers carry slats with open drainage joints. Each bench has its own instance ID and points to its table through `interaction_target`.
+Gallery posts share a base detail and joint height. Their shafts can be
+square, round, oval or rectangular with rounded corners. A second profile
+can pick out corners or repeat every two to four bays. Elliptical posts
+follow the gallery around the building. Fixtures mount on the local face
+of a shaft, including on tapered sections.
+
+The manifest stores each open wall's spans, elevations, optional `screen`
+and optional `arch_rise_m` in `open_frontage`. The spring of an arch is at
+`head_m - arch_rise_m`. Older serialized walls have straight heads and solid
+parapets. Rust callers constructing an `OpenFrontage` literal can supply
+`arch_rise_m: None` and `screen: None` for those finishes.
+The distribution report includes `courtyard_cover_depth_m`, `courtyard_gallery_sides`,
+`courtyard_open_bay_width_m`, `courtyard_arched_bays`, `courtyard_arch_rise_m`
+and `courtyard_parapet_height_m`.
+
+An enclosed garden can borrow light through a band of high windows. The
+installer considers one additional clerestory more often when several walls
+would otherwise be blank. A long wall under cover can also carry a relief
+in concrete, ceramic, terracotta, metal or timber. The facets and changes
+of finish follow a continuous design across the panel. A relief needs enough
+solid wall across its entire height, including below a high window. It uses
+the existing `picture` label. The distribution report records
+`courtyard_reliefs` and `courtyard_relief_width_m`.
+
+Continuous paving or timber decking can surround a flush lawn, dry grass, gravel,
+brick or pale stone field. Oval and winding edges are common in plantings.
+Masonry inlays can continue under furniture. Paths and seating approaches across
+soft ground keep their hard surface. A metal, concrete or terracotta strip
+can finish a planted edge where it fits. The trim takes its width out of the
+bed, with no change in the surface elevation or width of the path. All
+finishes meet at matching mesh edges.
+The distribution report records `courtyard_timber_deck`, `courtyard_ground_field`,
+`courtyard_ground_outline` and `courtyard_ground_field_fraction`. The field
+fraction includes the edging.
+
+Above the gallery, a three-point shade sail, upper storeys or a bank of
+slats can shade the opening. A wing needs enough depth to bear on the slab.
+Windows can share a roller fabric with different drops. Timber and metal
+sunshades have three to eight blades on cantilevered supports. The exposure
+meter accounts for overlapping strips of shadow. It approximates the short
+ends at their centre height. Camera rays and rendered shadows use the
+installed geometry. The report includes `courtyard_sail_area_m2`,
+`courtyard_upper_floors` and `courtyard_louver_blades`.
+
+A tree can grow in a curb-edged soil well. Each planting scheme supports
+a mix of spreading, vase-shaped, flat-topped or evergreen crowns. Broadleaf
+trees can have a gently curved trunk and one to four main stems above the
+first fork. Some have arching shoots that trail below the main branches.
+Flowering specimens carry small whorls of coloured bracts on the branch
+tips. Woodland plantings can include copper and amber cultivars alongside
+green trees. Leaves, branches and flowers cast shadows and leave real gaps
+in depth. The complete crown must fit the sky opening and leave the
+entrance walk clear. The report includes `courtyard_specimen_trees`,
+`courtyard_tree_habit` and total height in `courtyard_tree_height_m`.
+Neighboring patios can host a specimen rooted below deck level, with
+benches and their approaches fitted around the crown.
+
+Planting can spread through the court, follow a trellised border or gather into
+groves. Small pots tend to cluster near larger plants, columns or edges.
+Placement uses the actual paving left after the paths and table aprons are laid out.
+
+An uninterrupted stretch of masonry can carry a vertical garden. Its plants
+come from the same nursery as the surrounding beds. An irrigated wall can
+carry vines spilling down from one high trough. A drier site favours planted
+pockets or separate pots. Other installations include stacked trays, a
+tapestry of planted frames and climbers trained on wire supports. The
+mounts clear doors, windows, columns and seating reservations. Leaves and
+flowers carry the plant label. Open spaces between pots and vines reveal
+the wall behind them in colour and depth.
+
+The report counts `courtyard_wall_gardens`, records their mounting envelopes
+in `courtyard_wall_garden_area_m2` and groups them by installation type in
+`courtyard_wall_garden`. The mounting envelope includes the gaps between
+plants. Measure visible foliage from the semantic output for the view.
+
+In the district beyond an open edge, rows of smaller trees can fill
+spaces between buildings without blocking approaches or crossing the sky
+surface. Through a window, a view across a patio can end in a group of
+trees. The planner tests this sightline against neighboring buildings and
+reserves the whole spread of every crown. A distant broadleaf trunk bends
+above the root and forks into one to three stems. Each stem carries its own
+leaf clusters. A change in the shape of one crown leaves the planting
+positions in the rest of the row fixed. The report separates the trees
+on the lot from
+`exterior_windbreak_trees` and `exterior_windbreak_rows`.
+
+The far side of a patio may face a stretch of masonry, timber boards,
+a hedge or open ground. A single district can have up to three stretches
+of the same construction. The planner checks real sightlines through
+windows and across open edges, then fits the entire run outside reserved
+plots, footpaths and tree crowns. Hedges and distant tree crowns share
+one set of filtered foliage maps. The report records
+`exterior_boundary_segments`, `exterior_boundary_style` (0 masonry,
+1 timber, 2 hedge), `exterior_boundary_span_m` and
+`exterior_boundary_height_m` above the surrounding ground.
+
+Patios visible from the room can include a café table, picnic setting or
+parasol. Exterior dining tables, including those under pergolas, use the
+room's table-clutter probability and amount. A setting can hold drinks,
+a book or a small vase. The supports account for gaps between slats and
+the socket of a parasol. These distant props have semantic labels and
+share the static exterior mesh. The distribution report counts them in
+`exterior_patio_tabletop_items`.
+
+Distant cafés use a shared set of chairs with slatted, spindle, canvas
+or cross backs. Some have armrests. The frames stand on timber legs,
+tapered tubes or continuous runners. Tables can be round, oval, square
+or rectangular with rounded corners. The top always contains the disk
+used to place the dishes. A parasol fits through a circular hole, including
+on a square table with a four-legged frame and a socket under the top.
+
+The distribution report records one set of measurements per café table.
+`exterior_patio_table_exponent` describes the outline, where 2 gives an
+ellipse. `exterior_patio_table_aspect` gives the long side divided by
+the short side. `exterior_patio_table_feet` counts a bell base as one
+contact. The report records seat slat count, back opening fraction, fitted
+recline and armrest presence in `exterior_patio_chair_slats`,
+`exterior_patio_chair_back_opening`, `exterior_patio_chair_recline_rad`
+and `exterior_patio_chair_arms`.
+
+Where a bare edge has space, a low planted trough, a slatted screen
+or both can flank the table. Young plants leave gaps between clumps.
+Mature foliage can spread lengthwise along the box while the narrow side
+stays clear of the walkway. The planter fits outside chair and bench bounds
+and leaves a 76 cm approach. A walk can link that approach to a gap in the
+kerb and railing, entering the deck opposite the free end of a picnic table
+or between café chairs. Door approaches have priority within the shared
+budget of five paths. The report counts `exterior_patio_access_walks`
+separately from `exterior_door_access_walks`.
+
+Neighboring shopfronts can face the terrace
+with recessed windows, varying door heights and fabric or metal canopies.
+Recessed joints close the gap between adjacent shops up to the lower
+roof. The surrounding ground reaches the sky shell even across the short
+dimension of an elongated room. At paving cutouts and building returns,
+the surrounding surfaces share edge vertices to prevent pinholes.
+All of these features follow the site seed and architectural openings. Camera
+placement, resolution and the number of exposures do not affect their layout.
+
+On evening visits, neighboring floors can be dark or occupied. Light falls
+on the rear wall of an occupied room, leaving the glass, mullions, blinds and
+furniture in front of it. The materials share one small light map and add
+no light sources or shadow passes. Gallery fixtures light the covered walks
+and their edges. Festoon cables can cross a clear span below the roof
+without passing through the tree crowns.
+
+Seating beyond the gallery can have one or two shielded path lights near
+a parapet or planting. The installer checks the path to the seats, clearance
+from parasols and access around the base. The sloping lens, spotlight and
+reflected light use the same aperture. As daylight increases, the lights
+dim and switch off. An unlit post stays in the geometry and annotations
+without scheduling a light or a shadow map. The report counts installed
+posts in `courtyard_path_lights` and their combined starting flux in
+`courtyard_path_lumens`.
+
+An entrance garden or sculpture court can have no seating. Elsewhere low
+tables and lounge seats, café chairs, parasols and picnic benches can share a
+court. A café can mix loose chairs or order related frames and back heights.
+Wider parasols tend to have heavier poles. The bore or clamping shoe
+fits the pole, and folding frames have stays under the canopy.
+Each dining table keeps an approach clear. Some visitors arrive as a party,
+others independently. Each place has the same requested occupancy probability
+as the human density setting. Final occupancy depends on the available space
+and the visitor's pose. A guest can pull a loose chair back if the chair and
+body both fit and the approach stays clear. Near the table edge, the chair
+can turn and slide sideways in one movement to clear a support. The fit
+checks the guest's knees, the seat and nearby furniture. Visitors can sit at separate
+places on a bench when their knees, shoes and arms clear the table and frame.
+With procedural human motion, a party may settle in for a meal or be
+getting ready to leave. Tablemates share that tendency and each person
+makes a separate draw. People who stay can still gesture, look at a
+companion or lean toward the table. A park bench turns over more often.
+The walking draw for someone already on foot stays the same.
+A walking share of zero or one keeps its usual meaning. A walker still
+needs a clear route.
+
+Timber trestles, steel runners and cast piers carry slats with drainage joints.
+Each bench has its own instance ID and points to its table through
+`interaction_target`. Camera planning tests rays against the fitted shade and
+sculpture meshes so that an opening through a sculpture remains visible.
+The report records `courtyard_cafe_tables`, `courtyard_loose_chairs`,
+`courtyard_parasols`, `courtyard_occupied_chairs`, `courtyard_shared_cafe_tables`
+and `courtyard_sculptures`. A shared café table has at least two seated guests.
+
 Drinks and personal items follow the room’s table-clutter distribution. The audit’s `dining_groups` entry records the stock, dimensions, location, benches and number of supported items for each table.
+
+## Access, exercise and seating
 
 Single and paired swing doors can have a hand plate on the push face and a straight, offset or bowed pull on the opposite face. The plate fits the solid stile beside glazing or louvers and clears the frame stop and any lower kick plate. Its finish can match the pull or contrast with it. Both fittings move with the leaf and carry the `door_hardware` semantic label. The room manifest records the stock in `DoorProgram::push_pull`. `DoorInstallation::push_plates()` returns the installed sizes and transforms in metres, including narrower plates fitted to glazed leaves. [Commercial push-plate dimensions and finishes](https://www.rockwoodmfg.com/en/Products/Pushes-and-Pulls/Stand-Alone-Push-and-Pull-Plates-/Plain/product-detail.aehpdp-70-ag_rockwood_248388)
 
@@ -105,7 +303,7 @@ Cafeteria serving lines vary the gap between the counter and tray return and can
 | Library | Reading rooms can have perimeter bookcases, freestanding stacks or parallel browsing aisles. Fixed and adjustable stacks carry runs of upright books, face-out titles on stands and occasional piles of oversized volumes. Rolling returns carts can park at a clear stack end. Their books move with the cart and retain separate semantic labels. [Shelf display examples](https://www.demco.com/products/library-supplies/shelf-merchandising) |
 | Hallway | A straight passage with rooms on one or both sides, fitted doors, glazed or opaque frontages, optional wall guards and waiting seats. Door approaches and the continuous walking aisle are reserved before furnishing |
 | Stair hall | A double-height foyer with a lower entrance, guarded staircase, wall-backed upper gallery and optional intermediate landing. Flight width, direction, framing, tread finish and balustrade vary with the seed |
-| Courtyard | An open-air garden or dining court with one to four covered galleries. The entrance passes through a supported bay. Borders, groves and garden islands hold individual specimens or staggered groups in soil, gravel or bark. Container gardens, inward-facing benches and optional outdoor dining groups share the remaining bays |
+| Courtyard | Entrance gardens, gallery courts and open terraces. Roofs can carry an upper floor or shade sail. Planting, public art, café tables, picnic and lounge seating vary independently of the number of open edges |
 | Elevator landing | Telescoping door banks, recessed jambs/thresholds, call controls, indicators, bounded illuminated car cavities, handrails, waiting benches and information stands |
 | Cafe | Modular service counter, glazed display case with real shelves/contents, coffee equipment and beverage dispensers, small tables, banquettes and contextual dishware. Some venues fit their dining tables with coordinated linens |
 | Cafeteria | Serving counters, shelf or slide-rail tray returns, beverage taps, optional guarded hot-food wells, larger dining tables, reserved serving queue and through circulation |
@@ -121,8 +319,8 @@ Cafeteria serving lines vary the gap between the counter and tray return and can
 | Rehearsal room | Chamber seating ranges from shallow ranks to curved sections around a rehearsal leader. Player-facing music stands hold printed parts. An optional accompanist has a stage piano and a fitted seat. |
 | Classroom | Board-facing rows, mixed classrooms and small groups. Each trapezoidal activity table can stand alone or join a second table at its long edge. Chairs face their own writing surface. A central aisle and teaching area constrain the installation. |
 | Lecture hall | Curved audience rows, linked-frame folding seats, explicit floor tiers, intermediate stair treads, teaching platform and guards at exposed drops |
-| Showroom | Product plinths, information stands and vitrines; coordinated content collections and shared finish identity |
-| Gallery | Angled exhibition panels with framed artwork, sculptural plinths and vitrines; separate viewing/circulation space and exhibit lighting |
+| Showroom | Product plinths and information stands with optional vitrines and graphic displays, coordinated collections and shared finishes |
+| Gallery | Print, sculpture and mixed exhibitions with [two-sided hanging layouts](interior_art.md), plinths, vitrines, space for viewing and circulation, and exhibit lighting |
 | Public suite | A pair of public uses with independently furnished zones and an open or partitioned connection |
 
 Public suites reserve working width for both uses before the envelope and ceiling are built. A landing generally takes less of the plan than a classroom or cafeteria. A classroom with a separating wall has an operable door. Cafes and exhibition spaces more often share an open floor. The room topology export identifies door portals and the continuous stretches of floor that connect zones across their shared boundary.
@@ -167,11 +365,11 @@ A stair hall exports the ground, upper deck and individual tread tops as metric 
 
 Stair halls and mezzanines fit one edge treatment to a flight. Timber borders, resilient wraps, recessed grip strips and metal profiles with replaceable inserts complement bare treads. A recessed strip can mark just the first and last step of each run, including both sides of an intermediate landing. The tread and its finish meet at the recorded walking height. The manifest records the profile, setbacks and riser facing in `construction.tread_edge`, with the fitted width in `nosing_depth`. The narrow and wide metal profiles use commercial insert dimensions. [Schlüter stair profiles](https://eu.schluter.com/en-DE/profiles-for-stairs-283/e/21145/trep-s-b)
 
-Courtyard garden islands have cast curbs, masonry walls with jointed terracotta coping, or folded metal troughs with a recessed foot. Each group has one to three crowns. The bed shares its woodland, tropical or dry-garden collection with the surrounding container plants. Each crown scales to fit the available soil and headroom while retaining its species proportions. Roots, bark chips and gravel follow the height of the mounded substrate.
+Courtyard garden islands have cast curbs, masonry walls with jointed terracotta coping, or folded metal troughs with a recessed foot. Compact beds have one to three crowns. Long borders can carry two to four, sometimes backed by climbers on a trellis. The bed shares its woodland, tropical or dry-garden collection with the surrounding container plants. Each crown scales to fit the available soil and headroom while retaining its species proportions. Roots, bark chips and gravel follow the height of the mounded substrate.
 
 Use `plant_species_name(bed.variant)` for the principal specimen. The public-program audit’s `garden_beds` entries include the fitted object and its planting details from `objects::audit::program`, with each crown’s root and dimensions in local metres and yaw in radians. The manifest stores the collection alongside the species in the bed variant. A custom bed can also supply a plain species index.
 
-A courtyard archives the bounds of its rectangular sky opening, canopy thickness and finishes. The light meter projects both edges of the opening onto the floor for sun and diffuse sky. Ceiling cameras and luminaires attach to the covered walks. A moving camera’s full mounting rail must stay on the canopy. Sky seen through the opening uses the same finite depth and sky label as the other exterior views.
+A courtyard archives the bounds of its rectangular sky opening, canopy thickness and finishes. The light meter projects both edges of the opening onto the floor for sun and diffuse sky, taking an upper wing or tensioned sail into account. The report gives the slab opening before shading in `courtyard_open_roof_fraction`, along with `courtyard_upper_floors` and `courtyard_sail_area_m2`. Ceiling cameras and luminaires attach to the covered walks. A moving camera’s full mounting rail must stay on the canopy. Sky seen through the opening uses the same finite depth and sky label as the other exterior views.
 
 Fitness rooms fit the dumbbell shelf and its approach first. In a narrow bay the shelf can turn lengthwise or use a shorter commercial size. After fitting a bench, either side of the central aisle can receive a barbell station. Strength-oriented rooms request one more often. Placement reserves 0.72 m past each sleeve and 0.91 m in front of the rack. Each station counts once in workout capacity. The public-program audit records its pose, frame, J-cup and safety heights by pin index, plate stock and paired loads. All components share the station’s instance and `fitness_equipment` pixel class. The camera planner can see through the cage. The bar is racked and static. Bar lengths, sleeve diameters, plate profiles and rack proportions draw on commercial equipment. [Training bar](https://media.eleiko.com/admin/download-product-sheet.aspx?articlecode=3002551&language=en-us&view=true) · [Half rack](https://media.eleiko.com/admin/download-product-sheet.aspx?articlecode=3060249-03&language=en-us) · [Training plates](https://eleiko.com/en-us/equipment/plates/weightlifting/3085440-20-eleiko-iwf-weightlifting-training-plate-20-kg)
 
@@ -209,6 +407,32 @@ Exposed drops have guards in both meshes and collision queries. The current
 ARDY planner excludes unsupported stair traversal; it does not claim to
 synthesize stair-climbing motion. Static people and safe level-floor motion
 remain supported without loading a motion model when motion is disabled.
+
+From generator 497, shared lecture desks and classroom group tables use
+the chairs to place study materials. In rows, the seats share a working
+edge. On trapezoidal tables each student can use a different angled edge.
+A room can favour paper or laptops. Each place can also be left empty
+or carry small belongings. The usual clutter controls
+apply to the whole desk. Power and presentation equipment can remain installed
+when loose items are off. A laptop, notebook or pad names its student chair in
+`interaction_target`. A chair adjustment keeps that item within 0.9 m.
+Open books reserve both facing pages so that the spine runs away from
+the reader. Writing tools can follow a page or lie diagonally, pointing
+either way. Their final placement respects the other students' supplies.
+The sampler places supplies before seating people, so an empty
+chair can have a notebook and an occupied place can be clear. A student
+can attend to their own screen or open page. In both classrooms and
+lecture halls, some students look at the board or a visible presenter.
+The [study target](human_quality.md#portraits-and-clothing-in-generator-497)
+uses the fitted chair and actual writing face, independent of the camera rig.
+
+Pads and open notebooks vary in how much of each page has been used.
+The two leaves of a spread share stock, pen and ruling. They can contain
+different amounts of writing, boxes, highlighted lines and diagrams.
+Figures reserve whole rows so the text can continue below them. A compact
+layout calculation supplies both the initial reading point and the marks
+in the existing filtered 256 × 256 colour map. Generating a pose does
+not require rendering the sheet or reading back pixels.
 
 Dining areas flank the public aisle. The seated area on each side starts beyond
 its service counter, display or queue, and stops at any cross aisle. Separate

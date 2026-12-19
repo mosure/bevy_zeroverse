@@ -298,6 +298,15 @@ pub(super) fn install(e: &mut EnvelopeProgram, scene: &IndoorManifest) {
         let a = e.footprint[wall.edge];
         let b = e.footprint[(wall.edge + 1) % e.footprint.len()];
         let span = a.distance(b);
+        // An exposed parapet has its own through-depth finish and cap.
+        // An additional room-side facing would occupy the same plane.
+        if wall
+            .open_frontage
+            .as_ref()
+            .is_some_and(|f| f.continuous(span, scene.room_size.y))
+        {
+            continue;
+        }
         let height = if series.stock.is_masonry() {
             series.installed_height(
                 e.ceiling_height(scene.room_size, a),

@@ -4,6 +4,40 @@ use crate::{
     render::semantic::SemanticLabel, sample::View, scene::procedural_indoor::envelope::ray_triangle,
 };
 
+pub(crate) fn wall_mesh(
+    o: &crate::scene::procedural_indoor::layout::IndoorObject,
+    version: u32,
+) -> Vec<[Vec3; 3]> {
+    let tf = o.transform();
+    let mut mesh = Assembly::default();
+    super::super::build_at_version(&mut mesh, o, version);
+    mesh.parts
+        .values()
+        .flat_map(|g| {
+            g.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| t.map(|i| tf.transform_point(Vec3::from_array(g.positions[i as usize]))))
+        })
+        .collect()
+}
+
+pub(crate) fn wall_depth(
+    view: &View,
+    o: &crate::scene::procedural_indoor::layout::IndoorObject,
+    mesh: &[[Vec3; 3]],
+) -> (usize, usize, usize) {
+    let tf = o.transform();
+    check_plant_depth(view, mesh, |point| {
+        let p = tf.rotation.inverse() * (point - o.position);
+        (p - Vec3::Y * (o.size.y * 0.5))
+            .abs()
+            .cmple(o.size * 0.5 + Vec3::splat(0.0006))
+            .all()
+    })
+}
+
 pub(crate) fn triangles(tree: Canopy) -> Vec<[Vec3; 3]> {
     let mut mesh = Assembly::default();
     tree.build(&mut mesh);
@@ -27,6 +61,19 @@ pub(crate) fn check_depth(
     tree: Canopy,
     triangles: &[[Vec3; 3]],
 ) -> (usize, usize, usize) {
+    check_plant_depth(view, triangles, |position| {
+        let local = position - tree.root;
+        (tree.clear_stem * tree.height..=tree.height + 0.01).contains(&local.y)
+            && local.xz().length() < tree.radius + 0.01
+    })
+}
+
+// Select rays in world space so the oracle also works for rotated planters.
+pub(crate) fn check_plant_depth(
+    view: &View,
+    triangles: &[[Vec3; 3]],
+    inside: impl Fn(Vec3) -> bool,
+) -> (usize, usize, usize) {
     let label = SemanticLabel::Plant.color().to_linear().to_f32_array();
     let k = view.calibration.as_ref().unwrap();
     let world = Mat4::from_cols_array_2d(&view.world_from_view);
@@ -45,10 +92,7 @@ pub(crate) fn check_depth(
             let pixel = [x as f32 + 0.5, y as f32 + 0.5];
             let depth = depths[i][0];
             let point = Vec3::from_array(k.unproject(pixel, depth).unwrap());
-            let local = world.transform_point3(point) - tree.root;
-            if (tree.clear_stem * tree.height..=tree.height + 0.01).contains(&local.y)
-                && local.xz().length() < tree.radius + 0.01
-            {
+            if inside(world.transform_point3(point)) {
                 assert!(colors[i].iter().all(|v| v.is_finite()));
                 hits.push((world.transform_vector3(point).normalize(), point.length()));
             }

@@ -97,7 +97,7 @@ pub(crate) fn resin_slot(o: &IndoorObject) -> usize {
         o.finish_seed.unwrap_or(o.seed),
         u64::from_le_bytes(*b"CrateDye"),
     );
-    crate::scene::procedural_indoor::materials::basket_resin::sample_slot(&mut r)
+    crate::scene::procedural_indoor::materials::polymer::sample_slot(&mut r)
 }
 
 impl ProduceStand {

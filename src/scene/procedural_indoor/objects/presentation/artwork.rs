@@ -4,6 +4,9 @@ use super::*;
 use crate::scene::procedural_indoor::materials::art::{frame_parameters, FrameProgram};
 mod moulding;
 mod panels;
+pub(crate) mod relief;
+pub(crate) mod stand;
+pub(crate) mod weaving;
 pub use panels::{canvas_set, CanvasPanel, CanvasSet, PanelAxis};
 pub(crate) use panels::{select_installation, INTRODUCED};
 
@@ -110,6 +113,18 @@ fn canvas_edges(
 }
 
 pub(in crate::scene::procedural_indoor::objects) fn build(a: &mut Assembly, o: &IndoorObject) {
+    if weaving::applies(o) {
+        weaving::Weaving::sample(o).build(a, o);
+        return;
+    }
+    if relief::applies(o) {
+        relief::build(a, o);
+        return;
+    }
+    if let Some(stand) = stand::Stand::sample(o) {
+        stand.build(a, o);
+        return;
+    }
     let p = frame_parameters(o);
     let outside = Rect {
         lo: Vec2::new(-0.5 * o.size.x, 0.),

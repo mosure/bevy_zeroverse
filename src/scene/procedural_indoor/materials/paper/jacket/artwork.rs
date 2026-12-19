@@ -1,14 +1,16 @@
 //! A continuous back, spine and front. Ink is laid out in print space.
 use super::*;
 
+mod catalogue;
+
 type Ink = [u8; 3];
 
 fn tint(a: Ink, b: Ink, amount: f32) -> Ink {
     std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * amount).round() as u8)
 }
 
-pub(super) fn print(seed: u64, notebook: bool, version: u32) -> (Vec<u8>, Ink) {
-    let mut r = stream(seed, u64::from_le_bytes(*b"BookInks"));
+// The neutral print run is also the source of the barcode paper and ink.
+fn neutral(r: &mut impl Rng) -> [Ink; 5] {
     let pigments = [
         [37, 80, 87],
         [163, 70, 49],
@@ -29,6 +31,13 @@ pub(super) fn print(seed: u64, notebook: bool, version: u32) -> (Vec<u8>, Ink) {
         (carbon, cream)
     };
     let accent = tint(pigments[j], cream, r.random_range(0.05..0.42));
+    [ground, type_ink, accent, cream, carbon]
+}
+
+pub(super) fn print(seed: u64, notebook: bool, version: u32) -> (Vec<u8>, Ink) {
+    let mut r = stream(seed, u64::from_le_bytes(*b"BookInks"));
+    let [ground, type_ink, accent, cream, carbon] = neutral(&mut r);
+    let [ground, type_ink, accent] = catalogue::inks(seed, version, [ground, type_ink, accent]);
     let second = tint(accent, type_ink, r.random_range(0.30..0.75));
     let mut c = Canvas::new(ground);
     let (first, second_word) = if notebook {
@@ -74,6 +83,7 @@ pub(super) fn print(seed: u64, notebook: bool, version: u32) -> (Vec<u8>, Ink) {
         )
     };
 
+    let [first, second_word] = catalogue::title(seed, version, notebook, [first, second_word]);
     let title_high = r.random_bool(0.57);
     let (art_y, title_y) = if title_high {
         (r.random_range(77..125), r.random_range(12..32))
@@ -89,6 +99,15 @@ pub(super) fn print(seed: u64, notebook: bool, version: u32) -> (Vec<u8>, Ink) {
     let x = FRONT_START + margin;
     let w = 256 - x - r.random_range(3..17);
     c.clipped([x, art_y, w, height], |c| {
+        if catalogue::illustrate(
+            c,
+            seed,
+            version,
+            [x, art_y, w, height],
+            [ground, type_ink, accent],
+        ) {
+            return;
+        }
         let cx = (x + r.random_range(0..w)) as f32;
         let cy = (art_y + r.random_range(0..height)) as f32;
         match r.random_range(0..4) {

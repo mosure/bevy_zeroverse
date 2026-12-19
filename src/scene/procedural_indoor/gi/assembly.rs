@@ -174,11 +174,7 @@ impl GeometryTransport {
                 outer_cos: outer.cos(),
             });
         }
-        for lamp in scene
-            .objects
-            .iter()
-            .filter(|o| o.kind == ObjectKind::FloorLamp)
-        {
+        for lamp in super::super::photometry::point_fixtures(scene) {
             if !super::super::photometry::stationary_source(scene, lamp) {
                 continue;
             }
@@ -378,8 +374,10 @@ impl GeometryTransport {
                     let mut material = if person.uses_knit(surface) {
                         knit.as_ref().expect("static knit proxy exists").clone()
                     } else if cloth {
-                        let key = humans::cloth_finish(person, surface);
-                        let index = finish_indices.get(&key).copied().unwrap_or(key.0 as usize);
+                        let index = humans::cloth_finish(person, surface)
+                            .map_or(Surface::Fabric as usize, |key| {
+                                finish_indices.get(&key).copied().unwrap_or(key.0 as usize)
+                            });
                         let mut material = self.scene.materials[index].clone();
                         material.uv_transform *= Affine2::from_scale(Vec2::splat(2.));
                         material
@@ -395,7 +393,7 @@ impl GeometryTransport {
                     if let Some(appearance) = person.appearance.as_ref().filter(|_| cloth) {
                         material.uv_transform *= appearance.weave_uv_transform(surface);
                     }
-                    if person.plain_underlayer(surface) {
+                    if cloth && person.solid_cloth(surface) {
                         material.base_map = None;
                     }
                     material.albedo = linear(person.material_color(surface));

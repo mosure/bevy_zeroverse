@@ -37,7 +37,12 @@ impl Backrest {
         if version < VERSION || !p.backed {
             return None;
         }
-        let mut r = stream(o.seed, u64::from_le_bytes(*b"BenchBck"));
+        let model = if o.variant == CLUB {
+            o.finish_seed.unwrap_or(o.seed)
+        } else {
+            o.seed
+        };
+        let mut r = stream(model, u64::from_le_bytes(*b"BenchBck"));
         let s = o.size;
         let upholstered = matches!(p.seat, Surface::FabricAlt | Surface::Leather);
         let width_limit = if p.arms {
@@ -199,7 +204,8 @@ impl Backrest {
             );
         }
 
-        let g = a.part(finish, label);
+        let fabric = terrace::fabric(o);
+        let g = a.part(finish, fabric.as_deref().unwrap_or(label));
         if matches!(
             self.style,
             BackrestStyle::Upholstered | BackrestStyle::DividedPads

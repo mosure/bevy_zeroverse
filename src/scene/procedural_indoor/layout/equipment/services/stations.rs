@@ -118,11 +118,13 @@ impl IndoorManifest {
             .filter_map(|wall| return_run(door.center, offset, size.x, wall))
             .choose(&mut rng);
         let prefer_side = side.is_some() && rng.random_bool(0.38);
+        let mut fallback = None;
         let mut fit = |position: Vec3, yaw: f32| {
             o.position = position.with_y(self.floor_height(position.xz()) + height - control_y);
             o.yaw = yaw;
             mounted_clear_against(self, &o, structure)
                 && approach_clear(self, &o, structure, door.center)
+                && prefer_visible(self, &o, &mut fallback)
         };
         for use_return in [prefer_side, !prefer_side] {
             if use_return {
@@ -158,6 +160,7 @@ impl IndoorManifest {
                 }
             }
         }
+        self.objects.extend(fallback);
     }
 }
 

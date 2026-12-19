@@ -38,7 +38,11 @@ fn featured_covers_face_the_aisle_and_rests_bear_the_book_inside_the_reserved_st
             assert!((tf.rotation * Vec3::Y).y > 0.91);
             assert!((tf.rotation * Vec3::Z).dot(title.yaw() * Vec3::NEG_X) > 0.99);
             let mut mesh = Assembly::default();
-            title.build(&mut mesh, INTRODUCED);
+            title.build(
+                &mut mesh,
+                INTRODUCED,
+                jacket::slot(INTRODUCED, title.edition, false),
+            );
             audit::check(&o, &mesh).unwrap();
             let mut foot = f32::INFINITY;
             let mut lower_contact = f32::INFINITY;

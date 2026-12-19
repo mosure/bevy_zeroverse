@@ -1,7 +1,30 @@
 //! Piecewise ceiling support shared by construction, camera clearance and rays.
 use super::*;
-use crate::scene::procedural_indoor::layout::stream;
+use crate::scene::procedural_indoor::layout::{stream, IndoorLayout};
 use rand::Rng;
+
+// Reserve the same clear zone when drawing the roof plane and the service runs.
+// Raising finished soffits afterwards can drive just one end through the roof,
+// twisting a rafter or splitting a four-piece tray into disconnected returns.
+pub(super) fn circulation_headroom(layout: IndoorLayout) -> Option<f32> {
+    matches!(
+        layout,
+        IndoorLayout::ElevatorLanding | IndoorLayout::PublicSuite | IndoorLayout::Hallway
+    )
+    .then_some(3.10)
+}
+
+fn soffit_height(
+    scene: &IndoorManifest,
+    roof: f32,
+    mut depth: std::ops::Range<f32>,
+    r: &mut impl Rng,
+) -> Option<f32> {
+    if let Some(clear) = circulation_headroom(scene.layout) {
+        depth.end = depth.end.min(roof - clear);
+    }
+    (!depth.is_empty()).then(|| roof - r.random_range(depth))
+}
 
 impl EnvelopeProgram {
     pub(super) fn sample_soffits(&mut self, scene: &IndoorManifest) {
@@ -36,7 +59,9 @@ impl EnvelopeProgram {
             let lo = center - half;
             let hi = center + half;
             let roof = self.minimum_roof_height(scene.room_size, lo, hi);
-            let height = roof - r.random_range(0.13..0.36);
+            let Some(height) = soffit_height(scene, roof, 0.13..0.36, &mut r) else {
+                continue;
+            };
             if height < 2.55
                 || !self.feature_clear(scene, lo, hi, 0.2)
                 || !self.soffit_headroom_clear(lo, hi, height)
@@ -107,7 +132,9 @@ impl EnvelopeProgram {
                 continue;
             }
             let roof = self.minimum_roof_height(scene.room_size, lo, hi);
-            let height = roof - r.random_range(0.14..0.42);
+            let Some(height) = soffit_height(scene, roof, 0.14..0.42, &mut r) else {
+                continue;
+            };
             if height < 2.62 || !self.soffit_headroom_clear(lo, hi, height) {
                 continue;
             }
@@ -163,10 +190,7 @@ impl EnvelopeProgram {
 #[cfg(test)]
 #[test]
 fn lowered_ceilings_clear_stairs_without_removing_the_mezzanine() {
-    use crate::scene::procedural_indoor::{
-        layout::IndoorLayout,
-        validation::{validate_geometry, validate_layout},
-    };
+    use crate::scene::procedural_indoor::validation::{validate_geometry, validate_layout};
     let scene =
         IndoorManifest::generate_with_humans(66_242_909, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
     let e = scene.envelope.as_ref().unwrap();
@@ -218,7 +242,6 @@ fn lowered_ceilings_clear_stairs_without_removing_the_mezzanine() {
 #[cfg(test)]
 #[test]
 fn raised_fields_have_four_connected_returns_and_match_the_roof_oracle() {
-    use crate::scene::procedural_indoor::layout::IndoorLayout;
     let mut accepted = 0;
     let (mut offset_fields, mut wide_returns, mut independent_spans) = (0, 0, 0);
     for seed in 0..96 {
@@ -313,6 +336,41 @@ fn lowered_ceiling_checks_overlapping_raised_floor_patches() {
     assert!(!env.soffit_headroom_clear(lo, hi, 2.60));
     assert!(env.soffit_headroom_clear(lo, hi, 2.79));
     assert!(env.soffit_headroom_clear(lo + Vec2::X, hi + Vec2::X, 2.60));
+}
+
+#[cfg(test)]
+#[test]
+fn sloped_circulation_roofs_keep_the_entire_soffit_below_the_slab() {
+    use crate::scene::procedural_indoor::validation;
+    // A forced 3.10 m service run pierced the low end of this roof. One
+    // open-web rafter crossed the kink and twisted by 2.4 mm.
+    let scene = IndoorManifest::generate_with_humans(5_920_317, IndoorLayout::Mixed, 0.65, 4, 0.45)
+        .unwrap();
+    assert_eq!(scene.layout, IndoorLayout::Hallway);
+    validation::validate_layout(&scene).unwrap();
+    validation::validate_geometry(&scene).unwrap();
+    let roof = scene.envelope.as_ref().unwrap();
+    assert_ne!(roof.ceiling_drop, Vec2::ZERO);
+    assert!(!roof.soffits.is_empty());
+    let frame = scene
+        .ceiling_installation
+        .as_ref()
+        .unwrap()
+        .framing
+        .as_ref()
+        .unwrap();
+    assert!(!frame.members.is_empty());
+    for soffit in &roof.soffits {
+        let low = roof.minimum_roof_height(scene.room_size, soffit.min, soffit.max);
+        assert!(soffit.height >= 3.10 && low - soffit.height >= 0.12999);
+    }
+    let mut broken = roof.clone();
+    let p = &mut broken.soffits[0];
+    p.height = roof.minimum_roof_height(scene.room_size, p.min, p.max) + 0.001;
+    assert_eq!(
+        broken.validate(&scene).unwrap_err(),
+        "invalid ceiling support patch"
+    );
 }
 
 #[cfg(test)]

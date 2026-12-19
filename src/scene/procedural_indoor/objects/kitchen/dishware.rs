@@ -38,6 +38,13 @@ pub(super) fn for_object(o: &IndoorObject, p: &props::PropProgram, version: u32)
         let mut dish = parameters_at(o.size, style, count, o.seed, version);
         // Dish sets share a finish while their outlines and rim profiles vary.
         dish.surface = Surface::Ceramic;
+        if version >= 499 && o.variant == SERVED_PLATE {
+            // A dinner plate has a broader well than a saucer. Extend the flat
+            // deck towards the shoulder, leaving the thrown foot, rolled rim
+            // and outer silhouette intact. This plate is always unstacked.
+            let mut shape = stream(o.seed, u64::from_le_bytes(*b"MainWell"));
+            dish.foot += (dish.shoulder - dish.foot) * shape.random_range(0.36..0.71);
+        }
         dish
     } else {
         parameters_at(o.size, p.style, p.count, o.seed, version)

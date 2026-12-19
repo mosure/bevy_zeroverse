@@ -12,7 +12,14 @@ impl WallComposition {
     ) -> Vec<(ObjectKind, Vec2, Vec3)> {
         let aligned = rng.random_bool(self.aligned_fraction as f64);
         let capacity = (((width + gap) / (0.28 + gap)).floor() as usize).clamp(1, 8);
-        let columns = rng.random_range(1..=capacity);
+        // Some hang densely, others allow the same stretch of wall for a
+        // single large work or a pair. A minimum frame size is not a pitch.
+        let columns = if rng.random_bool(0.46) {
+            let space = rng.random_range(0.61..1.56);
+            rng.random_range(1..=((width / space).round() as usize).clamp(1, capacity))
+        } else {
+            rng.random_range(1..=capacity)
+        };
         let stacked = !aligned && rng.random_bool(self.stacked_fraction as f64);
         // No privileged end of the wall. Every salon has at least one stack.
         let stack_at = stacked.then(|| rng.random_range(0..columns));

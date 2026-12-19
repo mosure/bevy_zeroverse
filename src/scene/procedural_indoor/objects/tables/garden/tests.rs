@@ -146,10 +146,21 @@ fn garden_tables_link_separate_benches_and_preserve_clear_entrances() {
         let p = &room.functional_programs()[0];
         assert_eq!(p.realized_capacity(&room.objects), p.accepted_capacity);
         assert!(p.accepted_capacity <= p.requested_capacity);
-        assert_eq!(p.reservations.len(), 3 + tables.len());
+        let cafes = room
+            .objects
+            .iter()
+            .filter(|o| super::super::bistro::applies(o))
+            .count();
+        let low_tables = room.objects.iter().filter(|o| low_table(o)).count();
+        assert_eq!(p.reservations.len(), 3 + tables.len() + cafes + low_tables);
         for human in room.humans.iter().filter(|h| h.waiting_seat().is_some()) {
             let bench = &room.objects[human.chair.unwrap()];
-            assert!(bench.kind == ObjectKind::Bench && bench.variant == VARIANT);
+            assert_eq!(bench.kind, ObjectKind::Bench);
+            if bench.variant != VARIANT {
+                use crate::scene::procedural_indoor::objects::services::bench as stock;
+                assert!(matches!(bench.variant, stock::OUTDOOR | stock::CLUB));
+                continue;
+            }
             let support = human.waiting_seat().unwrap();
             assert!((support.seat_height_m - bench.size.y).abs() < 1e-5);
             assert!(crate::scene::procedural_indoor::humans::placement_clear(

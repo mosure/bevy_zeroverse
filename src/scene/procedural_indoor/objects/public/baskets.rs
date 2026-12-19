@@ -123,9 +123,7 @@ impl BasketStack {
             two_slot_rows: r.random_bool(0.52),
             slat_fraction: r.random_range(0.20..0.39),
             coated_wire: paint.random_bool(0.23),
-            dye_slot: crate::scene::procedural_indoor::materials::basket_resin::sample_slot(
-                &mut paint,
-            ),
+            dye_slot: crate::scene::procedural_indoor::materials::polymer::sample_slot(&mut paint),
             top_handle_angles_rad: angles,
             wheel_radius_m: wheel,
             rail_top_m: if wheel > 0. { 2. * wheel + 0.030 } else { 0. },

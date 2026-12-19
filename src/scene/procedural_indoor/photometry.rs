@@ -3,6 +3,7 @@
 use super::{
     layout::{stream, IndoorManifest, IndoorObject, ObjectKind},
     materials::kelvin_rgb,
+    objects::standing_lamp::path,
 };
 use bevy::prelude::*;
 use rand::Rng;
@@ -139,10 +140,51 @@ fn spot_range(kind: ObjectKind, version: u32) -> Option<f32> {
 }
 
 pub(crate) fn spot_fixtures(scene: &IndoorManifest) -> impl Iterator<Item = (&IndoorObject, f32)> {
+    scene.objects.iter().filter_map(|o| {
+        if path::applies(o) {
+            return Some((o, path::RANGE));
+        }
+        spot_range(o.kind, scene.generator_version).map(|range| (o, range))
+    })
+}
+
+/// Both direct and indirect transport classify the same lamp exactly once.
+pub(crate) fn point_fixtures(scene: &IndoorManifest) -> impl Iterator<Item = &IndoorObject> {
     scene
         .objects
         .iter()
-        .filter_map(|o| spot_range(o.kind, scene.generator_version).map(|range| (o, range)))
+        .filter(|o| o.kind == ObjectKind::FloorLamp && !path::applies(o))
+}
+
+/// The astronomical timer changes electrical power, never the installed
+/// furniture, its placement stream, or its presence in annotation views.
+fn path_light(scene: &IndoorManifest, o: &IndoorObject) -> SourcePower {
+    let mut lot = stream(
+        o.finish_seed.unwrap_or(o.seed),
+        u64::from_le_bytes(*b"WalkFlux"),
+    );
+    let mut r = stream(
+        o.seed ^ lighting_seed(scene).rotate_left(23),
+        u64::from_le_bytes(*b"WalkTone"),
+    );
+    let kelvin = lot.random_range(2250.0..3670.0) + r.random_range(-140.0..140.0);
+    let tint = r.random_range(-0.028..0.028);
+    let lux = scene.domain().map_or(0., |d| {
+        d.photometry.sun_lux.max(d.photometry.diffuse_sky_lux())
+    });
+    let cutoff = lot.random_range(110.0..310.0);
+    let dimmer = (1. - (lux - 24.).max(0.) / cutoff).max(0.) * r.random_range(0.78..1.);
+    let scale = scene
+        .appearance
+        .as_ref()
+        .map_or(1., |a| a.illumination_scale);
+    SourcePower {
+        kelvin,
+        tint,
+        dimmer,
+        lumens: lot.random_range(860.0..2260.0) * dimmer * scale,
+        color: scene.illuminant_model().lamp_srgb(kelvin, tint),
+    }
 }
 
 /// Static probes represent the whole capture sequence. A lamp moved directly
@@ -158,6 +200,9 @@ pub(crate) fn stationary_source(scene: &IndoorManifest, object: &IndoorObject) -
 /// most fixtures coherent with the room; replacement bulbs and tunable LEDs
 /// fill the interval between warm residential and cool work lighting.
 pub fn lamp(scene: &IndoorManifest, object: &IndoorObject) -> SourcePower {
+    if path::applies(object) {
+        return path_light(scene, object);
+    }
     if object.kind == ObjectKind::ExtractionHood && scene.generator_version >= TASK_APERTURES {
         return super::objects::public::service::hood::FilterDeck::installed(object)
             .power(scene, object);

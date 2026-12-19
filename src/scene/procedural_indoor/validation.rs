@@ -308,6 +308,11 @@ fn validate_layout_integrity(
             {
                 scene.layout == IndoorLayout::Courtyard
                     && super::objects::tables::garden::GardenFurniture::paired(object, other)
+            } else if object.kind == super::layout::ObjectKind::Bench
+                && object.variant == super::objects::services::bench::CLUB
+            {
+                scene.layout == IndoorLayout::Courtyard
+                    && super::objects::services::bench::terrace::paired(object, other)
             } else if object.kind == super::layout::ObjectKind::Banquette {
                 other.kind == super::layout::ObjectKind::Table
                     && object.support.is_none()
@@ -349,6 +354,11 @@ fn validate_layout_integrity(
                 super::layout::ObjectKind::Dishware | super::layout::ObjectKind::TableNapkin
             ) {
                 scene.valid_place_setting(object, other)
+            } else if matches!(
+                object.kind,
+                super::layout::ObjectKind::Notebook | super::layout::ObjectKind::Notepad
+            ) {
+                scene.chair_item_in_reach(object, other)
             } else if object.kind == super::layout::ObjectKind::PcTower {
                 other.kind == super::layout::ObjectKind::Monitor
                     && other.support.is_some()
@@ -393,8 +403,13 @@ fn validate_layout_integrity(
                 return fail("screen faces away from intended user");
             }
         }
+        let on_stand = super::objects::presentation::artwork::stand::applies(object);
+        if on_stand && object.support.is_none() {
+            return fail("easel-backed picture lacks furniture support");
+        }
         if !object.neighbor
-            && matches!(
+            && !on_stand
+            && (matches!(
                 object.kind,
                 super::layout::ObjectKind::Display
                     | super::layout::ObjectKind::Whiteboard
@@ -406,7 +421,7 @@ fn validate_layout_integrity(
                     | super::layout::ObjectKind::WallShelf
                     | super::layout::ObjectKind::NoticeBoard
                     | super::layout::ObjectKind::WallSconce
-            )
+            ) || super::plants::bed::wall::stock(object).is_some())
             && !scene.wall_attachment_clear(object)
         {
             return fail(
@@ -443,14 +458,12 @@ fn validate_layout_integrity(
         }
         if object.solid {
             let (lo, hi) = object.bounds();
-            let ceiling = scene.minimum_ceiling_height(lo.xz(), hi.xz());
-            if (object.neighbor && lo.y.abs() > 1e-5)
-                || hi.y > ceiling - object.overhead_clearance()
-            {
+            let top_limit = scene.installation_top_limit(object, lo.xz(), hi.xz());
+            if (object.neighbor && lo.y.abs() > 1e-5) || hi.y > top_limit {
                 placement_rejection.get_or_insert_with(|| {
                     format!(
-                        "seed {}: floor furniture floats, sinks or intersects ceiling fixtures: {:?} {}, base={:.4}m, top={:.4}m, ceiling={ceiling:.4}m, overhead={:.4}m",
-                        scene.seed, object.kind, object.id, lo.y, hi.y, object.overhead_clearance()
+                        "seed {}: floor furniture floats, sinks or intersects ceiling fixtures: {:?} {}, base={:.4}m, top={:.4}m, top limit={top_limit:.4}m",
+                        scene.seed, object.kind, object.id, lo.y, hi.y
                     )
                 });
             }
@@ -479,6 +492,9 @@ fn validate_layout_integrity(
                     return fail("neighbor door approach blocked");
                 }
             }
+        }
+        if super::objects::bags::on_seat(object) && object.support.is_none() {
+            return fail("seated bag lacks its supporting chair");
         }
         if let Some(support) = object.support {
             let Some(parent) = scene.objects.get(support) else {

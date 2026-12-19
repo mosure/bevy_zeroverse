@@ -143,7 +143,7 @@ fn prop_clear_uses_wire_segments_and_preserves_connected_ports() {
     let crossing = object(
         4,
         ObjectKind::Mug,
-        Vec3::new(0.14, 0.75, 0.10),
+        Vec3::new(0.11, 0.75, 0.10),
         Vec3::new(0.025, 0.04, 0.025),
     );
     assert!(
@@ -161,6 +161,10 @@ fn prop_clear_uses_wire_segments_and_preserves_connected_ports() {
         "fixture must exercise vacant space inside the wire's enclosing rectangle"
     );
     assert!(scene.prop_clear(&vacant, support, 0.001));
+    // This spot also clears the wire, but leaves just 72.5 mm between
+    // an open drink and a live socket strip on the same worktop.
+    vacant.position.x = 0.14;
+    assert!(!scene.prop_clear(&vacant, support, 0.001));
 
     // Replaying the same connected system in a rotated support frame must not
     // change its port contacts or clearance result.

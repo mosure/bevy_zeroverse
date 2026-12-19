@@ -6,6 +6,10 @@ use super::{
 };
 use crate::scene::procedural_indoor::architecture::outdoors::midground::Terrace;
 use rand::Rng;
+mod gallery;
+mod joint;
+mod shopfront;
+pub(crate) use gallery::gallery_wing;
 
 struct Stock {
     masonry: Surface,
@@ -14,6 +18,8 @@ struct Stock {
     door_jamb: String,
     window: String,
     door: String,
+    screens: Option<gallery::Screens>,
+    front: Option<shopfront::Front>,
 }
 
 impl Stock {
@@ -25,6 +31,15 @@ impl Stock {
             door_jamb: finish(Surface::Metal, "door", seed),
             window: finish(Surface::Glass, "window", seed),
             door: finish(Surface::Paint, "door", seed),
+            screens: None,
+            front: None,
+        }
+    }
+
+    fn window(&self, a: &mut Assembly, face: &Face, aperture: &Aperture, recess: f32) {
+        aperture.pane(face, a.part(Surface::Glass, &self.window), recess);
+        if let Some(screens) = &self.screens {
+            screens.lower(a, face, aperture, recess);
         }
     }
 }
@@ -56,15 +71,27 @@ fn bays(
                 level as f32 * span.y,
             );
             let door = entrance && level == 0 && col == door_col;
+            let front = stock.front.as_ref().filter(|_| entrance && level == 0);
+            let display = front.and_then(|f| f.display);
             let w = if door {
-                (pitch - 0.22).clamp(0.74, 1.08)
+                front.map_or_else(|| (pitch - 0.22).clamp(0.74, 1.08), |f| f.width)
+            } else if display.is_some() {
+                width.max(pitch * 0.81)
             } else {
                 width
             }
             .min(pitch - 2. * (0.26 + frame));
             let aperture = Aperture {
-                lo: at + Vec2::new(-w * 0.5, if door { 0.071 } else { sill }),
-                hi: at + Vec2::new(w * 0.5, if door { 2.17 } else { lintel }),
+                lo: at + Vec2::new(-w * 0.5, if door { 0.071 } else { display.unwrap_or(sill) }),
+                hi: at
+                    + Vec2::new(
+                        w * 0.5,
+                        if door || display.is_some() {
+                            front.map_or(2.17, |f| f.lintel)
+                        } else {
+                            lintel
+                        },
+                    ),
             };
             let outer = aperture.expanded(frame);
             let limits = Aperture {
@@ -88,12 +115,15 @@ fn bays(
                 recess - 0.014,
                 0.014,
             );
-            let (surface, pigment) = if door {
-                (Surface::Paint, &stock.door)
+            if door {
+                if let Some(front) = front {
+                    front.entrance(a, face, &aperture, recess, stock, span.x);
+                } else {
+                    aperture.pane(face, a.part(Surface::Paint, &stock.door), recess);
+                }
             } else {
-                (Surface::Glass, &stock.window)
-            };
-            aperture.pane(face, a.part(surface, pigment), recess);
+                stock.window(a, face, &aperture, recess);
+            }
         }
     }
 }
@@ -121,9 +151,10 @@ pub(in super::super) fn build(a: &mut Assembly, row: &Terrace, version: u32) {
     let max_levels = ((row.eaves_limit - 0.16) / pitch).floor().clamp(1., 3.) as usize;
     let typical = r.random_range(1..=max_levels);
     let mut left = -row.size.x * 0.5;
+    let mut previous = None;
     for (idx, w) in weights.into_iter().enumerate() {
         let plot = row.size.x * w / total;
-        let width = plot - 0.024;
+        let width = plot - joint::GAP;
         let setback = r.random_range(0.06..0.29);
         let depth = row.size.y - setback;
         let x = left + plot * 0.5;
@@ -137,7 +168,7 @@ pub(in super::super) fn build(a: &mut Assembly, row: &Terrace, version: u32) {
         let fascia = r.random_range(0.07_f32..0.15);
         let front_h = height + fascia;
         let back_h = front_h + r.random_range(0.0_f32..0.72).min(row.eaves_limit - front_h);
-        let stock = Stock::sample(
+        let mut stock = Stock::sample(
             if idx == 0 || r.random_bool(0.65) {
                 row.finish_seed
             } else {
@@ -145,6 +176,30 @@ pub(in super::super) fn build(a: &mut Assembly, row: &Terrace, version: u32) {
             },
             masonry,
         );
+        if version >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION {
+            let end = joint::End {
+                setback,
+                front_h,
+                back_h,
+            };
+            if let Some(neighbor) = previous {
+                let seam = Face {
+                    origin: outer_front + axis * (x - plot * 0.5),
+                    axis,
+                    normal,
+                };
+                end.close(a, &seam, neighbor, row.size.y);
+            }
+            previous = Some(end);
+            stock.front = Some(shopfront::Front::sample(
+                row,
+                idx,
+                pitch,
+                width,
+                row.apron + setback,
+            ));
+            stock.screens = gallery::Screens::sample(row.seed);
+        }
         let face = Face {
             origin: outer_front + axis * x - normal * setback,
             axis,

@@ -129,10 +129,10 @@ pub(crate) fn connection(
     }
     use ObjectKind::*;
     if !(matches!(target.kind, PowerStrip | FloorOutlet | WallOutlet)
-        && matches!(
+        && (matches!(
             source.kind,
             Laptop | Projector | Monitor | PcTower | PowerStrip | Printer
-        ))
+        ) || equipment::wired_appliance(source)))
         || source.kind == PowerStrip && target.kind == PowerStrip
         || source.kind == Laptop && target.kind != PowerStrip
     {

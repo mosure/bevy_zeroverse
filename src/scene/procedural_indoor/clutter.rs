@@ -23,7 +23,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         ObjectKind::Notepad | ObjectKind::Pencil | ObjectKind::Microphone | ObjectKind::Phone => {
             tabletop::build(a, o, version)
         }
-        ObjectKind::PenHolder => pen_holder::build(a, o),
+        ObjectKind::PenHolder => pen_holder::build(a, o, version),
         _ => unreachable!("non-clutter object"),
     }
 }

@@ -31,6 +31,28 @@ fn ear_edges(groom: &Groom, side: f32) -> (f32, f32, f32) {
     (rear, temple, fringe)
 }
 
+/// Fit the leading edge of a loose section to this temple. With a common
+/// forward comb angle the front edge can emerge from the forehead several
+/// millimetres below the roots. Sample the worn scalp once per side, then
+/// bring the free length forward again beside the cheek.
+fn temple_limit(crown: &crown::Crown, groom: &Groom, side: f32, temple: f32, front: f32) -> f32 {
+    let y = groom.centre.y + 0.22 * groom.size.y;
+    let mut lo = temple + 0.22;
+    let mut hi = front;
+    for _ in 0..6 {
+        let mid = (lo + hi) * 0.5;
+        let r = crown.meridian(side * mid, groom).radius(y);
+        let (sn, cs) = (side * mid).sin_cos();
+        let p = Vec3::new(groom.centre.x + sn * r, y, groom.centre.z + cs * r);
+        if groom.hairline_field(p) > 0.006 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
 struct Hem {
     rise: f32,
     roundness: f32,
@@ -163,6 +185,15 @@ pub(super) fn append(
         } else {
             32
         };
+        let sweep_back = if front && !locs && h.portrait_detail().is_some() {
+            let dir = a_lo.signum();
+            let temple = a_lo.abs().min(a_hi.abs());
+            let fringe = a_lo.abs().max(a_hi.abs());
+            let limit = temple_limit(&crown, groom, dir, temple, fringe);
+            Some((dir, temple, (limit - temple) / (fringe - temple)))
+        } else {
+            None
+        };
         let mut guides = Vec::with_capacity(if locs { 0 } else { locks + 1 });
         for i in 0..locks + usize::from(!locs) {
             let u = (i as f32 + if locs { 0.5 } else { 0. }) / locks as f32;
@@ -183,7 +214,15 @@ pub(super) fn append(
             // keep their own azimuth once they pass the temple.
             let lead = side * (if front { 0.47 } else { 0.24 } + 0.11 * groom.program.part_curve)
                 + groom.program.sweep * 0.12;
-            let root_angle = angle + lead;
+            let upper_angle = sweep_back.map_or(angle, |(dir, temple, fraction)| {
+                dir * (temple + fraction * (angle.abs() - temple))
+            });
+            let root_angle = upper_angle
+                + if sweep_back.is_some() {
+                    lead * 0.42
+                } else {
+                    lead
+                };
             let root_outline = crown.meridian(root_angle, groom);
             let top = groom.centre.y
                 + groom.size.y
@@ -276,7 +315,12 @@ pub(super) fn append(
                 let head_radius = root_outline.radius(y).lerp(outline.radius(y), comb) - 0.0045
                     + (0.0075 + shell) * emerge
                     - tuck;
-                let mut direction = root_angle.lerp(angle, comb);
+                let mut direction = root_angle.lerp(upper_angle, comb);
+                if sweep_back.is_some() {
+                    // Reach the original guide below the zygomatic arch.
+                    let height = (y - groom.centre.y) / groom.size.y;
+                    direction = direction.lerp(angle, smooth(0.18, -0.11, height));
+                }
                 if front && !locs {
                     direction = direction.lerp(
                         (a_lo + a_hi) * 0.5,

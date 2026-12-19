@@ -1,6 +1,7 @@
 //! Floor lamp supports, shades and emitter share one metric program.
 use super::super::geometry::{ProfileJoints, RevolvedOutline};
 use super::*;
+pub(crate) mod path;
 mod shade;
 pub use shade::{Fitter, ShadeCut, ShadeSection};
 pub(super) const CUT_SHADE_VERSION: u32 = 242;
@@ -33,6 +34,16 @@ pub struct Pedestal {
 }
 
 impl LampProgram {
+    /// Local centre of the shade at its lower edge, and the radius before
+    /// fitting the precise outline. Wall placement only needs this envelope.
+    pub(crate) fn shade_base(&self, size: Vec3) -> (Vec3, f32) {
+        let x = size.x * self.stem_offset;
+        let z = size.z * self.stem_depth;
+        let r = (size.x.min(size.z) * self.shade_radius_fraction)
+            .min((size.x * 0.5 - x.abs()).min(size.z * 0.5 - z.abs()) / self.shade_taper.max(1.));
+        (Vec3::new(x, size.y - self.shade_height, z), r)
+    }
+
     /// The foot is separate stock. A polygonal shade can sit on a round base
     /// and a round shade on a faceted base, including on the same stem design.
     pub fn pedestal(&self, seed: u64) -> Option<Pedestal> {
@@ -81,6 +92,9 @@ pub fn parameters(o: &IndoorObject) -> LampProgram {
     }
 }
 pub fn emitter(o: &IndoorObject) -> Vec3 {
+    if path::applies(o) {
+        return path::Head::sample(o).beam(o).position;
+    }
     let p = parameters(o);
     o.transform().transform_point(Vec3::new(
         o.size.x * p.stem_offset,
@@ -89,6 +103,9 @@ pub fn emitter(o: &IndoorObject) -> Vec3 {
     ))
 }
 pub(crate) fn emitting_area(o: &IndoorObject) -> f32 {
+    if path::applies(o) {
+        return path::Head::sample(o).area();
+    }
     let p = parameters(o);
     let r = luminaires::bulb_radii(&p.shade, p.bulb_radius);
     // Knud Thomsen ellipsoid approximation (below 1.1% error for these bulbs).
@@ -96,12 +113,14 @@ pub(crate) fn emitting_area(o: &IndoorObject) -> f32 {
     4. * PI * (q.element_sum() / 3.).powf(1. / 1.6075)
 }
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    if path::applies(o) {
+        path::Head::sample(o).build(a, o);
+        return;
+    }
     let p = parameters(o);
     let s = o.size;
-    let x = s.x * p.stem_offset;
-    let z = s.z * p.stem_depth;
-    let r = (s.x.min(s.z) * p.shade_radius_fraction)
-        .min((s.x * 0.5 - x.abs()).min(s.z * 0.5 - z.abs()) / p.shade_taper.max(1.));
+    let (bottom, r) = p.shade_base(s);
+    let (x, z) = (bottom.x, bottom.z);
     let top = s.y - 0.003;
     let bulb = Vec3::new(x, s.y - p.shade_height * 0.62, z);
     let root =

@@ -77,7 +77,7 @@ fn target_positions(indices: &[u32], vertices: &[FlowVertex]) -> Vec<[[f32; 4]; 
         .map(|indices| {
             indices.map(|i| {
                 let v = &vertices[i as usize];
-                [v.target[0], v.target[1], v.target[2], v.valid]
+                [v.target[0], v.target[1], v.target[2], v.valid()]
             })
         })
         .collect()
@@ -406,7 +406,7 @@ mod tests {
             .map(|i| FlowVertex {
                 source: [i as f32, 1., 2.],
                 target: [i as f32 + 0.5, -0., 0.25],
-                valid: if i == 1 { 0. } else { 1. },
+                instance: if i == 1 { 1 << 31 } else { 0 },
             })
             .collect();
         let indices = [5, 4, 1, 0, 3, 2, 4, 2, 1];
@@ -417,7 +417,7 @@ mod tests {
                 let packed = records[source_id][corner];
                 assert_eq!(&packed[..3], &v.target);
                 assert_eq!(packed[1].to_bits(), (-0.0_f32).to_bits());
-                assert_eq!(packed[3], v.valid);
+                assert_eq!(packed[3], f32::from(indices[3 * source_id + corner] != 1));
             }
         }
     }

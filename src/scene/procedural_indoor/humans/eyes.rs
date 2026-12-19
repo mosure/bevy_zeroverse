@@ -147,11 +147,27 @@ pub(super) fn attend_to_hands(h: &mut IndoorHuman) {
         .lerp((0.66 * pitch).clamp(-0.455, 0.10), focus.engagement);
 }
 
+/// Leave room for small eye movements. A pose edit must not pull an iris
+/// under a lid or behind the eye socket.
+pub(super) fn study_direction(aim: super::poses::StudyTarget, target: Vec3) -> Option<(Vec3, f32)> {
+    let pitch = target.y.atan2(target.xz().length());
+    let page = matches!(aim, super::poses::StudyTarget::Page(_));
+    let high = if page { 0. } else { 0.21 };
+    (target.z < -0.20 && (-0.46..=high).contains(&pitch) && target.x.atan2(-target.z).abs() <= 0.38)
+        .then_some((target, if page { -0.25 * pitch } else { 0. }))
+}
+
 /// Head-local target and the upper eyelid follow angle in radians.
 pub(super) fn posed_fixation(h: &IndoorHuman, eye_from_pivot: Vec3, scale: f32) -> (Vec3, f32) {
     let usual = fixation(h.seed, h.pose);
     if let Some(distance) = h.pose_program.as_ref().and_then(|p| p.seated_focus_m) {
         return (usual.normalize() * distance, 0.);
+    }
+    if let Some(aim) = h.pose_program.as_ref().and_then(|p| p.study_target_m) {
+        let pivot = h.joints[4] - Vec3::Y * (0.055 * scale);
+        let target = super::rig::head_rotation(&h.joints, h).inverse() * (aim.point() - pivot)
+            - eye_from_pivot * scale;
+        return study_direction(aim, target).unwrap_or((usual, 0.));
     }
     let Some(focus) = h.pose_program.as_ref().and_then(|p| p.hand_fixation) else {
         return (usual, 0.);

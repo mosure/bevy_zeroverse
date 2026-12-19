@@ -9,6 +9,7 @@ pub(super) struct Inventory {
     phones: usize,
     places: usize,
     pads: usize,
+    bowls: usize,
     pencils: usize,
     separation: f32,
     pub(super) drinks: usize,
@@ -29,10 +30,27 @@ impl Inventory {
             phones: places + usize::from(r.random_bool(0.18)),
             places,
             pads: places + r.random_range(0..=places),
+            bowls: usize::MAX,
             pencils: places * r.random_range(2..=4),
             separation: r.random_range(0.68..1.24),
             drinks: places + r.random_range(0..=places),
         }
+    }
+
+    /// Loose props at a meal are drawn from the usable seats, including
+    /// booth places. A high clutter draw can still fill a table with food
+    /// without also equipping every diner with a pad, phone and spare bowl.
+    pub(super) fn at_meal(&mut self, table: u64, seats: usize, working: bool) {
+        let mut r = stream(table, u64::from_le_bytes(*b"MealKits"));
+        let mut units =
+            |lo: f32, hi: f32| (seats as f32 * r.random_range(lo..hi) + r.random::<f32>()) as usize;
+        self.phones = units(0.08, 0.76);
+        self.pads = if working {
+            units(0.16, 0.84)
+        } else {
+            units(0., 0.32)
+        };
+        self.bowls = units(0.04, 0.43).min(3);
     }
 
     pub(super) fn permits(&self, kind: ObjectKind, count: usize) -> bool {
@@ -45,6 +63,7 @@ impl Inventory {
             Headphones => self.places,
             Speaker => 2,
             Phone => self.phones,
+            Bowl => self.bowls,
             Notebook | Notepad => self.pads,
             Pencil => self.pencils,
             _ => return true,

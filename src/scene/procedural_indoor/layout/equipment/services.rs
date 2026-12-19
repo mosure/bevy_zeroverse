@@ -15,6 +15,21 @@ pub(crate) const INSTALLATION_GAP: f32 = 0.025;
 /// Measured from the finished surface, including loose floor coverings.
 pub(in crate::scene::procedural_indoor::layout) const SUSPENDED_HEADROOM: f32 = 2.12;
 
+/// A return beside the door can have standing room but be hidden by a
+/// cabinet across the aisle. Keep the first accessible site in reserve
+/// while trying the remaining positions on the existing proposal budget.
+fn prefer_visible(
+    scene: &IndoorManifest,
+    control: &IndoorObject,
+    fallback: &mut Option<IndoorObject>,
+) -> bool {
+    if !scene.blocked_front(control) {
+        return true;
+    }
+    fallback.get_or_insert_with(|| control.clone());
+    false
+}
+
 /// Wall services are placed before floor finishes. Limit a later covering
 /// against the same suspended bodies as the final placement check. A wall
 /// plaque has no overhead span, and a festoon's low point is local to a span.
@@ -65,6 +80,19 @@ pub(crate) fn is_wall_service(o: &IndoorObject) -> bool {
     ) || (o.kind == ObjectKind::Speaker && o.support.is_none() && !o.solid)
 }
 
+/// Some installations need space beyond their mesh. Use the same list for
+/// final adjustments to people, their seats and belongings. In particular,
+/// a thermostat reserves floor space but has its own mounting rules.
+pub(crate) fn reserves_access(o: &IndoorObject) -> bool {
+    matches!(
+        o.kind,
+        ObjectKind::Thermostat
+            | ObjectKind::CeilingFan
+            | ObjectKind::ConferenceCamera
+            | ObjectKind::VideoBar
+    ) || is_wall_service(o)
+}
+
 #[cfg(test)]
 pub(crate) fn mounted_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     mounted_clear_against(scene, o, &scene.camera_obstacles())
@@ -96,9 +124,13 @@ pub(crate) fn mounted_clear_against(
     }
     // Match the existing fan/pendant reservation margin in both directions.
     // A late service must not invalidate an already accepted fixture (seed 66).
+    let margin = if o.kind == ObjectKind::StringLights && o.variant == signals::strings::FESTOON {
+        crate::scene::procedural_indoor::objects::tables::bistro::CANOPY_CLEARANCE
+    } else {
+        INSTALLATION_GAP
+    };
     let overlaps = |lo: Vec3, hi: Vec3, a: Vec3, b: Vec3| {
-        lo.cmplt(b + Vec3::splat(INSTALLATION_GAP)).all()
-            && hi.cmpgt(a - Vec3::splat(INSTALLATION_GAP)).all()
+        lo.cmplt(b + margin).all() && hi.cmpgt(a - margin).all()
     };
     let (lo, hi) = clearance_bounds(o);
     let bounds = (lo, hi);
@@ -155,18 +187,34 @@ fn clearance_bounds(o: &IndoorObject) -> (Vec3, Vec3) {
     }
 }
 
-/// The human can turn after installation. Match the device's mounting
-/// clearance even when its physical case is outside the person's bounds.
-pub(crate) fn clears_person(o: &IndoorObject, (lo, hi): (Vec3, Vec3)) -> bool {
+/// Apply the same mounting margin to later props, chairs and changes of pose.
+/// The reserved space can extend beyond a device's physical case.
+pub(crate) fn clears_installation(
+    scene: &IndoorManifest,
+    o: &IndoorObject,
+    (lo, hi): (Vec3, Vec3),
+) -> bool {
     let gap = Vec3::splat(INSTALLATION_GAP);
     let free = |(a, b): (Vec3, Vec3)| !(lo.cmplt(b + gap).all() && hi.cmpgt(a - gap).all());
     match o.kind {
+        ObjectKind::Thermostat => scene.clears_thermostat_access(o, (lo, hi)),
         ObjectKind::CeilingFan | ObjectKind::StringLights => o.obstacle_bounds().all(free),
         ObjectKind::ConferenceCamera | ObjectKind::VideoBar => {
             av_clears_person(o.bounds(), (lo, hi))
         }
         _ => free(clearance_bounds(o)),
     }
+}
+
+pub(crate) fn clears_moved_furniture(
+    scene: &IndoorManifest,
+    installation: &IndoorObject,
+    moved: &IndoorObject,
+    bounds: (Vec3, Vec3),
+) -> bool {
+    clears_installation(scene, installation, bounds)
+        && (installation.kind != ObjectKind::FireExtinguisher
+            || !extinguishers::blocks_approach(extinguishers::approach(scene, installation), moved))
 }
 
 pub(crate) fn av_clears_person((lo, hi): (Vec3, Vec3), (a, b): (Vec3, Vec3)) -> bool {
@@ -210,6 +258,33 @@ impl IndoorManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screened_but_reachable_site_stays_available_if_no_better_mount_fits() {
+        use crate::scene::procedural_indoor::objects::audit::fixture;
+        let mut scene =
+            IndoorManifest::generate_with_humans(35, IndoorLayout::Hallway, 0.55, 0, 0.).unwrap();
+        let mut bank = fixture(ObjectKind::Locker, 1);
+        bank.size = Vec3::new(1., 1.96, 0.4);
+        bank.position = Vec3::Z * 0.91;
+        bank.id = 0;
+        scene.objects = vec![bank];
+        for kind in [ObjectKind::FirePullStation, ObjectKind::FireExtinguisher] {
+            let mut proposed = fixture(kind, 2);
+            proposed.id = 1;
+            proposed.position = Vec3::Y;
+            let mut spare = None;
+            let first = proposed.clone();
+            for x in [0., 0.16, -0.14] {
+                proposed.position.x = x;
+                assert!(!prefer_visible(&scene, &proposed, &mut spare));
+            }
+            proposed.position.x = 1.4;
+            assert!(prefer_visible(&scene, &proposed, &mut spare));
+            assert_eq!(spare, Some(first));
+        }
+    }
+
     #[test]
     fn manual_stations_follow_the_finished_floor_when_the_exit_landing_changes_level() {
         use crate::scene::procedural_indoor::envelope::FloorPatch;

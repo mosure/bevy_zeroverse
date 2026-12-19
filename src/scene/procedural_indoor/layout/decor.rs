@@ -7,6 +7,7 @@ mod electrical;
 pub(super) use electrical::electrical_standard;
 pub use electrical::{electrical_parameters, ElectricalProgram};
 mod entry;
+mod frontage;
 mod thermostat;
 
 pub(super) fn drink(rng: &mut ChaCha8Rng) -> (ObjectKind, Vec3) {
@@ -157,6 +158,7 @@ impl IndoorManifest {
         } else {
             (obj.kind == ObjectKind::LightSwitch && self.entry_wall_attachment_clear(obj))
                 || self.perimeter_attachment_clear(obj)
+                || self.partition_art_backed(obj)
         }
     }
 
@@ -197,15 +199,27 @@ impl IndoorManifest {
                 self.layout,
                 IndoorLayout::Classroom | IndoorLayout::LectureHall
             );
-        let dining = matches!(
-            self.layout,
-            IndoorLayout::Cafe | IndoorLayout::Cafeteria | IndoorLayout::Restaurant
-        );
         let (domain, probability) = match kind {
-            ObjectKind::WallArt => (
-                sampling::Domain::WallArt,
-                if public && !dining { 0.6 } else { 0.2 },
-            ),
+            ObjectKind::WallArt => {
+                // A change of venue name alone shouldn't triple picture
+                // demand. The same collection can dress a foyer or a cafe.
+                let exhibits = self
+                    .objects
+                    .iter()
+                    .filter(|o| {
+                        !o.neighbor
+                            && matches!(
+                                o.kind,
+                                ObjectKind::ArtistEasel
+                                    | ObjectKind::ExhibitionPanel
+                                    | ObjectKind::ExhibitPlinth
+                            )
+                    })
+                    .take(8)
+                    .count() as f64;
+                let chance = 0.04 + 0.32 * self.art_interest() + 0.42 * exhibits / (2. + exhibits);
+                (sampling::Domain::WallArt, chance)
+            }
             ObjectKind::Display => return self.display_demand(),
             ObjectKind::Whiteboard => (
                 sampling::Domain::Whiteboards,
@@ -221,6 +235,31 @@ impl IndoorManifest {
             .count()
     }
 
+    fn mount_height_at(
+        &self,
+        anchor: Vec3,
+        kind: ObjectKind,
+        size: Vec3,
+        rng: &mut ChaCha8Rng,
+    ) -> Option<f32> {
+        let floor = self.floor_height(anchor.xz());
+        let roof = self.ceiling_height(anchor.xz());
+        Some(if kind == ObjectKind::WallArt {
+            let lo = (floor + 1.15).max(floor + 0.25 + size.y * 0.5);
+            let hi = (floor + 2.05).min(roof - 0.25 - size.y * 0.5);
+            if lo >= hi {
+                return None;
+            }
+            rng.random_range(lo..hi) - size.y * 0.5
+        } else {
+            let high = (roof - size.y - 0.30).min(floor + 2.15);
+            if high <= floor + 0.95 {
+                return None;
+            }
+            rng.random_range(floor + 0.95..high)
+        })
+    }
+
     pub(super) fn wall_decoration_kind(&mut self, kind: ObjectKind) {
         let domain = match kind {
             ObjectKind::WallArt => sampling::Domain::WallArt,
@@ -232,11 +271,12 @@ impl IndoorManifest {
         if count == 0 {
             return;
         }
+        let columns = self.columns();
         let mut occupied: Vec<_> = self
             .objects
             .iter()
             .map(IndoorObject::bounds)
-            .chain(self.columns())
+            .chain(columns.iter().copied())
             .collect();
         for ordinal in 0..count {
             let mut local = domain.proposal(self.seed, ordinal);
@@ -253,21 +293,8 @@ impl IndoorManifest {
             let along = rng
                 .random_range(-span * 0.5 + size.x * 0.5 + 0.35..span * 0.5 - size.x * 0.5 - 0.35);
             let anchor = tf.transform_point(Vec3::new(along, 0., 0.));
-            let floor = self.floor_height(anchor.xz());
-            let roof = self.ceiling_height(anchor.xz());
-            let y = if kind == ObjectKind::WallArt {
-                let lo = (floor + 1.15).max(floor + 0.25 + size.y * 0.5);
-                let hi = (floor + 2.05).min(roof - 0.25 - size.y * 0.5);
-                if lo >= hi {
-                    continue;
-                }
-                rng.random_range(lo..hi) - size.y * 0.5
-            } else {
-                let high = (roof - size.y - 0.30).min(floor + 2.15);
-                if high <= floor + 0.95 {
-                    continue;
-                }
-                rng.random_range(floor + 0.95..high)
+            let Some(y) = self.mount_height_at(anchor, kind, size, rng) else {
+                continue;
             };
             let position = tf.transform_point(Vec3::new(along, y, 0.));
             let yaw = tf.rotation.to_euler(EulerRot::YXZ).0;
@@ -275,16 +302,33 @@ impl IndoorManifest {
             object.solid = false;
             object.position +=
                 tf.rotation * Vec3::Z * super::super::objects::wall::mount_offset(&object).unwrap();
-            let (lo, hi) = object.bounds();
-            if !self.attachment_clear(tf, span, &object) {
+            let fits = |o: &IndoorObject, wall, length| {
+                let (lo, hi) = o.bounds();
+                self.attachment_clear(wall, length, o)
+                    && !occupied.iter().copied().any(|(a, b)| {
+                        lo.cmplt(b + Vec3::splat(0.06)).all()
+                            && hi.cmpgt(a - Vec3::splat(0.06)).all()
+                    })
+            };
+            if !fits(&object, tf, span) {
                 continue;
             }
-            if occupied.iter().copied().any(|(a, b)| {
-                lo.cmplt(b + Vec3::splat(0.06)).all() && hi.cmpgt(a - Vec3::splat(0.06)).all()
-            }) {
-                continue;
+            // If only the view was blocked, keep this print or instrument
+            // and try another site. Each ordinal has its own proposal stream.
+            if self.blocked_front(&object) {
+                let mut other = object.clone();
+                other.position.y += self.mount_height_at(anchor, kind, size, rng).unwrap_or(y) - y;
+                if fits(&other, tf, span) && !self.blocked_front(&other) {
+                    object = other;
+                } else if !self.resite_panels(
+                    &wall_runs::installation_walls(self),
+                    &columns,
+                    std::slice::from_mut(&mut object),
+                ) {
+                    continue;
+                }
             }
-            occupied.push((lo, hi));
+            occupied.push(object.bounds());
             self.objects.push(object);
         }
     }

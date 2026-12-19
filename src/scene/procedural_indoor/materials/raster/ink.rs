@@ -1,6 +1,6 @@
-use super::Canvas;
+use super::Raster;
 
-impl Canvas {
+impl<const SIDE: usize> Raster<SIDE> {
     /// Round-ended ink stroke with a one-texel coverage transition. Stepping
     /// the major axis bounds the work by stroke length times brush width.
     pub(in super::super) fn ink_stroke(

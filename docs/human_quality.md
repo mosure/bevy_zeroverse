@@ -13,6 +13,160 @@ The [long-hair review](hair_quality.md) separately qualifies the expanded cut
 programs with current front/rear galleries, construction audits and motion checks.
 The cohort and receipt below retain their own source identity.
 
+To prepare a crowd, Zeroverse evaluates Anny's fitted vertices and bone
+origins directly from the phenotype weights. It skips zero contributions
+and keeps the original accumulation order at every coordinate. The motion
+model also requests the full rest frames. Each path then applies the
+scene pose once. The test
+`fitted_templates_match_full_forward_for_every_vertex_and_bone` compares
+the fitted data with Anny's complete forward pass.
+
+## Portraits and clothing in generator 497
+
+The same person keeps their facial proportions, hair cut and clothing cut
+across cameras and exposures. A separate portrait stream chooses skin chroma,
+brow sweep, iris contrast, scleral tint and lip colour and contour. Combed
+parts vary in width along the scalp. The field that separates their two banks
+also steers the root texture. Loose sections sweep back at each temple
+according to the fitted hairline, then forward beside the cheek. The colour,
+normal and roughness maps for longer fibres are shared across people.
+Clipped and longer cuts can both have ash, muted brown, warm or silver tones.
+
+Tight curls and locs have a separate finish per wearer. The material varies
+the width and strength of the highlights independently of the hair dye.
+For grouped curls, nearby tufts screen the light between fibre turns. This
+shading is baked into the existing room-wide colour, occlusion and roughness
+maps. The normals, texture dimensions and number of maps stay the same.
+The four views in `coiled_groom_renders_from_multiple_directions` compare
+the captured depth and person labels with the projected hair surface.
+
+Beards use a curved pigment chart around the cheek. Each edge where the
+mesh changes from skin to beard supplies both texture coordinates. The
+generator blends in the wearer's cheek colour along that edge before
+filtering the mip chain. The beard stays opaque. Animated and still views
+share the same cut, without a second shell over the cheek.
+
+Tops and trousers can carry a print independently. A solid still uses the
+fabric's weave or knit in the lighting. Pale shirts, light trousers, denim and
+coordinated suits expand the palette. A full tuck can expose a folded
+waistband. Short sleeves follow the upper arm. A pushed-up sleeve can sit
+higher on one side, and some tees and polos reach the wrist. Turned cuffs
+and waistbands replace strips of cloth and share the skin weights at their
+edges. Contrast trim follows the fitted opening across sloping shoulders.
+
+The outer top, underlayer and trousers can each have their own sheen.
+Sewn panels keep the grain and finish of the surrounding fabric even when
+they change colour. Matching suits can share dye, grain and sheen across
+jacket and trousers while the shirt catches light differently. This uses
+the existing fabric maps. The manifest stores optional portrait detail,
+dye and yarn choices, sleeve finish and waistband width. Omitted fields
+keep their earlier interpretation.
+
+The upper and lower teeth fit separate arches. The mouth lining narrows behind
+the last visible teeth. During speech the lips can round and the tongue can
+lift in advance of the next jaw position. A long remark can use a full phrase
+of targets without repeating the first six. Playback uses the source clock
+and supports seeking in either direction.
+
+In fast motion a seated person looking at a tablemate can respond to that
+person's timing. The generator pairs admitted participants once after fitting.
+Two speakers defer some overlapping remarks and can still interrupt each
+other. A silent listener can respond to emphasis with a brow movement or
+smile. The two people keep separate blink tracks and their original hand
+contacts. Different pairs at a busy table can speak at the same time. These
+are visual cues without audio or a transcript.
+
+Shared lecture desks place books and computers before the occupants settle.
+Once the students and their chairs have cleared the desk, each raised hand
+can try to rest on the desk or over the thigh. Shoulder and wrist positions
+limit how far the elbow can turn around a chair arm. If a desk is too
+far away and the armrest blocks a reach to the thigh, a student can lower
+a forearm over the armrest and turn the wrist inward. This hand remains
+free to gesture. Existing desk contacts stay planted. At a linked
+seat without a worktop the solver can also move a wrist over the knee
+to give a turned listener elbow room. In fast motion it samples the
+outermost points on the fitted sleeves, forearms, palms and fingers and
+checks clearance against the clothed torso at every key. The same points
+are reused when trying a more compact gesture. This is a sampled clearance
+test. It cannot rule out every small intersection between keys.
+
+For a hand resting on the lap, the fingers bend progressively from the
+index to the little finger. The thumb relaxes alongside the index. At a
+desk the same spread acts in the plane of the surface, leaving contact
+height fixed. The two hands share a tendency to open but can take different
+shapes. When one hand reaches for a nearby desk edge the opposite hand
+still fits against the dressed thigh. Older poses without `resting_spread`
+retain their original finger shape.
+
+On a lecture chair with its own writing tablet, the free hand no longer
+tries to use a neighbouring student's desk. The surface can sit on either
+side. Its inward turn and cutout leave space for the waist. The student
+can rest a forearm across the pad, turn a palm upward to speak, or keep
+the arm clear of the pad. When the arm uses the tablet, the pose records
+the side, writing height and footprint in the person's local frame.
+Shoulder and hip fitting preserve that reach. Only the opposite hand can
+also settle on the lap.
+
+Seated students can look down at their own pad or open book. The initial
+fixation favours a nearby block of writing or a diagram. The outer box of
+a tall chair can enclose a seated person's eyes. When a seated person's
+sightline reaches a chair, the solver checks the same local seat, back,
+armrest and tablet bounds used for furniture clearance. It reuses those
+bounds across eyes and targets. If a hand, sleeve or other obstacle blocks
+one eye, a second point on the same sheet can still be visible. The student
+can abandon the look without moving the prop. A blank sheet can still
+draw a glance. Changing the appearance seed after generation
+leaves the pose fixed even when the new sheet has different ink. In classrooms
+and lecture halls, other listeners can follow the writing on the board or
+look at a presenter. The room and the person each influence this choice.
+The target must belong to the same teaching area. A raised arm, equipment
+or another student can obstruct the view. The sampler uses the actual
+tilt and hinge of each writing surface before placing any cameras.
+
+The pose stores `study_target_m` as `page`, `board` or `presenter` with
+a point in the seated person's local frame, in metres. The solver shares
+the turn between the neck and eyes, then uses the fitted eye positions
+to compensate for small changes in head position and floor height. During
+playback the eyes compensate for small nods over books and boards, releasing
+on a larger glance. Targets describe the initial pose. Eyes can drift from
+a presenter, and do not track a book or board that subsequently moves.
+
+To repeat the focused checks, run these from the repository root.
+
+```sh
+cargo test --locked -p bevy_zeroverse --lib --features human_motion -- humans:: materials::human::
+cargo test --locked -p bevy_zeroverse --lib --features human_motion -- --ignored --test-threads=1 \
+  fitted_lip_population survey_open_mouth_depth measure_resting_mouth \
+  measure_near_and_far_attention benchmark_paired_portraits measure_exchanges \
+  inspect_study_pages motion_study_pages study_hands_population \
+  inspect_group_readers lecture_page_clearance_survey classroom_table_pose_survey tablet_pose_survey \
+  dressed_student_census lecture_motion_fitted_population teaching_surface_survey \
+  dressed_seated_mixed_room_census measure_seated_sweeps fitted_beard_edge_survey
+```
+
+The lip sweep checks triangle orientation and self-intersection at 30 jaw,
+lip and asymmetric smile settings on each of 128 fitted heads. The mouth
+survey uses projected first surfaces. The paired CPU benchmark measures mesh
+construction and material preparation, excluding optical draws and training.
+For two native views of a student and a page, run the ignored test
+`seated_reader_and_page_keep_both_views` with `ZEROVERSE_READER_PNG` set to
+an output path. For an angled classroom table use
+`angled_reader_and_book_keep_both_views` with `ZEROVERSE_GROUP_PNG`.
+For a reader in a narrow chair use `seated_reader_between_armrests`
+with `ZEROVERSE_ARMREST_PNG`.
+The tests compare the depth and semantic label of the paper in each view.
+For the writing chairs, use `seated_tablets_meet_the_rendered_chair_and_clear_the_wearer`
+with `ZEROVERSE_TABLET_PNG`. The separate `tablet_pose_survey` checks
+the dressed mesh against the installed chair above the cushion at rest
+and at 21 points in the motion of each animated occupant.
+
+For native RGB, depth, semantic and pose replay, see the ignored tests in
+[`fast/tests/capture`](../src/scene/procedural_indoor/humans/activity/fast/tests/capture).
+On a native renderer, set `ZEROVERSE_DIALOGUE_STRIP` to a PNG path and run
+the ignored `tablemates_take_turns_and_rewind_on_the_same_camera_clock` test.
+Each column shows one exposure from both cameras. The test chooses the time
+window from the participants' jaw motion before rendering.
+
 ## Fitted portraits and seated activity
 
 Generator 494 uses a per-person eyelid and lip fit. Blinks close against the

@@ -1,6 +1,6 @@
 //! Rasterization snaps projected vertices to a subpixel grid. At a T-junction
 //! the short edge can round to a different side of the long edge and expose
-//! the outside of the hall. Give adjoining floor finishes identical edge segments.
+//! the sky below the floor. Give adjoining floor finishes identical edge segments.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -49,7 +49,7 @@ impl GridLines {
     }
 }
 
-fn key(v: f32) -> u32 {
+pub(super) fn key(v: f32) -> u32 {
     if v == 0. {
         0
     } else {
@@ -57,7 +57,7 @@ fn key(v: f32) -> u32 {
     }
 }
 
-fn vertex(g: &mut Geometry, p: Vec2) -> u32 {
+pub(super) fn vertex(g: &mut Geometry, p: Vec2) -> u32 {
     let i = g.positions.len() as u32;
     g.positions.push([p.x, 0., p.y]);
     g.normals.push([0., 1., 0.]);
@@ -65,8 +65,8 @@ fn vertex(g: &mut Geometry, p: Vec2) -> u32 {
     i
 }
 
-/// The sports floor is the first assembly in the envelope. Its three batches
-/// must share junctions even where the primary and practice pigments meet.
+/// Call immediately after assembling the top at grade, before walls and
+/// slab sides. Inlaid surfaces can meet across separate material batches.
 pub(super) fn join(a: &mut Assembly) {
     let lines = GridLines::new(a);
     let mut boundary = Vec::new();
@@ -96,5 +96,34 @@ pub(super) fn join(a: &mut Assembly) {
                 }
             }
         }
+    }
+}
+
+/// Every interior edge has the exact same two world-space endpoints on both
+/// sides. Equal total area alone cannot catch raster cracks at T-junctions.
+#[cfg(test)]
+pub(super) fn assert_closed_top(a: &Assembly, size: Vec3) {
+    use std::collections::BTreeMap;
+    let mut edges = BTreeMap::<_, u32>::new();
+    let key = |v: Vec2| v.to_array().map(key);
+    for tri in a.parts.values().flat_map(|g| {
+        g.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(move |tri| tri.map(|i| Vec3::from_array(g.positions[i as usize]).xz()))
+    }) {
+        for i in 0..3 {
+            let mut edge = [key(tri[i]), key(tri[(i + 1) % 3])];
+            edge.sort_unstable();
+            *edges.entry(edge).or_default() += 1;
+        }
+    }
+    for (edge, count) in edges {
+        let [a, b] = edge.map(|v| Vec2::from_array(v.map(f32::from_bits)));
+        let exterior = (0..2).any(|axis| {
+            a[axis] == b[axis] && (a[axis].abs() - size.xz()[axis] * 0.5).abs() < 0.00001
+        });
+        assert_eq!(count, if exterior { 1 } else { 2 }, "floor edge {a} to {b}");
     }
 }

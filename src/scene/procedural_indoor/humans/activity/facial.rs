@@ -5,6 +5,9 @@ use super::*;
 pub(crate) const VERSION: u32 = 436;
 pub(crate) const TAKE_VERSION: u32 = 461;
 const FREE_TAKE_VERSION: u32 = 462;
+const PHRASE_VERSION: u32 = 497;
+pub(super) mod exchange;
+mod phrase;
 mod timeline;
 pub(super) use timeline::Timeline;
 pub(crate) const ATTENTION_VERSION: u32 = 457;
@@ -109,6 +112,8 @@ pub(crate) struct Action {
     pub blink: f32,
     pub jaw: f32,
     pub smile: f32,
+    /// Relax one corner relative to the other without increasing travel.
+    pub smile_skew: f32,
     /// Sustained narrowing from the cheeks, independent of lip shapes.
     pub squint: f32,
     pub rounding: f32,
@@ -128,12 +133,18 @@ struct Accent {
     squint: f32,
     rounding: f32,
     brow: [f32; 2],
-    sounds: Option<[MouthShape; 6]>,
+    delivery: Delivery,
+}
+
+#[derive(Clone, Copy)]
+enum Delivery {
+    Original(Option<[MouthShape; 6]>),
+    Phrase(phrase::Phrase),
 }
 
 /// Jaw aperture, lip rounding, upper-lip lift and tongue-blade lift. These
 /// are visible speech shapes, without an implied transcript or audio track.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MouthShape {
     Open,
     Spread,
@@ -161,6 +172,7 @@ impl MouthShape {
         }
     }
 }
+#[cfg_attr(test, derive(Clone))]
 struct Blink {
     start: f32,
     close: f32,
@@ -175,6 +187,7 @@ pub(super) fn pre_roll(seed: u64) -> f32 {
     stream(seed, u64::from_le_bytes(*b"FaceLead")).random_range(2.5..6.5)
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Track {
     seconds: f32,
     lead: f32,
@@ -183,15 +196,21 @@ pub(crate) struct Track {
 }
 
 impl Track {
-    pub(crate) fn new(program: FacialMotion) -> Self {
-        Self::build(program, 0.)
+    #[cfg(test)]
+    fn new(program: FacialMotion) -> Self {
+        Self::build(program, 0., bevy_zeroverse_capture::GENERATOR_VERSION)
     }
 
+    #[cfg(test)]
     fn ongoing(program: FacialMotion) -> Self {
-        Self::build(program, pre_roll(program.seed))
+        Self::build(
+            program,
+            pre_roll(program.seed),
+            bevy_zeroverse_capture::GENERATOR_VERSION,
+        )
     }
 
-    fn build(program: FacialMotion, lead: f32) -> Self {
+    fn build(program: FacialMotion, lead: f32, version: u32) -> Self {
         // Allow the longest phrase to finish beyond the final exposure.
         let seconds = if lead > 0. {
             lead + program.seconds + 3.
@@ -253,8 +272,14 @@ impl Track {
                     (lift + different).clamp(-0.75, 1.),
                     (lift - different).clamp(-0.75, 1.),
                 ],
-                sounds: (program.articulated && program.speaking)
-                    .then(|| std::array::from_fn(|_| MouthShape::sample(&mut mouth))),
+                delivery: if program.articulated && version >= PHRASE_VERSION {
+                    Delivery::Phrase(phrase::Phrase::sample(&mut mouth, program.speaking))
+                } else {
+                    Delivery::Original(
+                        (program.articulated && program.speaking)
+                            .then(|| std::array::from_fn(|_| MouthShape::sample(&mut mouth))),
+                    )
+                },
             });
             t += duration
                 + if program.speaking {
@@ -285,37 +310,42 @@ impl Track {
             a.blink = b.depth * ease(s / b.close) * (1. - ease((s - b.close - b.hold) / b.open));
         }
         if let Some(i) = self.accents.partition_point(|b| b.start < t).checked_sub(1) {
-            let b = self.accents[i];
+            let b = &self.accents[i];
             let s = t - b.start;
             if s < b.duration {
                 let u = s / b.duration;
                 let envelope = ease(u / 0.19) * ease((1. - u) / 0.26);
                 let syllable = TAU * b.pace * s + 0.58 * (s * 4.1 + b.phase).sin() + b.phase;
-                a.jaw = envelope * b.opening * (0.5 - 0.5 * syllable.cos()).powi(2);
-                // Coarticulation: lip rounding can lead the jaw opening and
-                // change between syllables, even within a single remark.
-                a.rounding = envelope
-                    * b.opening
-                    * b.rounding
-                    * (0.5 + 0.5 * (0.56 * syllable + b.phase).sin());
                 a.smile = envelope * b.smile;
                 // A social smile may move only the mouth. When the eyes
                 // join in, follow the phrase, never each spoken vowel.
                 a.squint = envelope * b.squint * ease((b.smile - 0.09) / 0.72);
                 a.brow = b.brow.map(|v| v * envelope);
-                if let Some(shapes) = &b.sounds {
-                    let beat = (syllable / TAU).rem_euclid(shapes.len() as f32);
-                    let i = beat.floor() as usize % shapes.len();
-                    let next = shapes[(i + 1) % shapes.len()].target();
-                    let shape = shapes[i]
-                        .target()
-                        .lerp(next, ease((beat.fract() - 0.45) / 0.55));
-                    let gain = envelope * b.opening;
-                    a.jaw = gain * shape.x * (0.76 - 0.24 * syllable.cos());
-                    a.rounding = gain * shape.y;
-                    a.upper_lip_lift = gain * shape.z;
-                    a.tongue = gain * shape.w;
-                    a.smile += 0.27 * a.upper_lip_lift * (1. - a.smile);
+                match &b.delivery {
+                    Delivery::Phrase(phrase) => phrase.apply(b, u, envelope, syllable, &mut a),
+                    Delivery::Original(None) => {
+                        a.jaw = envelope * b.opening * (0.5 - 0.5 * syllable.cos()).powi(2);
+                        // Coarticulation: lip rounding can lead the jaw opening and
+                        // change between syllables, even within a single remark.
+                        a.rounding = envelope
+                            * b.opening
+                            * b.rounding
+                            * (0.5 + 0.5 * (0.56 * syllable + b.phase).sin());
+                    }
+                    Delivery::Original(Some(shapes)) => {
+                        let beat = (syllable / TAU).rem_euclid(shapes.len() as f32);
+                        let i = beat.floor() as usize % shapes.len();
+                        let next = shapes[(i + 1) % shapes.len()].target();
+                        let shape = shapes[i]
+                            .target()
+                            .lerp(next, ease((beat.fract() - 0.45) / 0.55));
+                        let gain = envelope * b.opening;
+                        a.jaw = gain * shape.x * (0.76 - 0.24 * syllable.cos());
+                        a.rounding = gain * shape.y;
+                        a.upper_lip_lift = gain * shape.z;
+                        a.tongue = gain * shape.w;
+                        a.smile += 0.27 * a.upper_lip_lift * (1. - a.smile);
+                    }
                 }
             }
         }
@@ -329,6 +359,7 @@ impl Track {
 pub(crate) enum WorkFocus {
     Hands,
     Display,
+    Page,
 }
 
 /// Rest points are in the fitted actor frame after inclination, facial
@@ -428,7 +459,8 @@ impl Rig {
             m[UPPER_LID + side] = upper_parent * rotate(self.eyes[side], -upper * upper_travel);
             m[LOWER_LID + side] = parent * rotate(self.eyes[side], lower * lower_travel);
             let sign = if side == 0 { -1. } else { 1. };
-            let lift = self.head * Vec3::new(sign * 0.0028, 0.004, 0.0005) * self.scale * a.smile;
+            let smile = a.smile * (1. - (sign * a.smile_skew).max(0.));
+            let lift = self.head * Vec3::new(sign * 0.0028, 0.004, 0.0005) * self.scale * smile;
             let gather =
                 self.head * Vec3::new(-sign * 0.0035, 0., -0.0018) * self.scale * a.rounding;
             let corner = parent * Mat4::from_translation(lift + gather);
@@ -449,11 +481,12 @@ impl FacialMotion {
         if !self.valid() {
             return;
         }
-        let track = if rig.ongoing_attention() {
-            Track::ongoing(self)
+        let lead = if rig.ongoing_attention() {
+            pre_roll(self.seed)
         } else {
-            Track::new(self)
+            0.
         };
+        let track = Track::build(self, lead, rig.generator_version);
         if let Some(speaker) = speaker.filter(|_| rig.generator_version >= 458 && self.speaking) {
             speaker.inflect(clip, &track, self.seed);
         }

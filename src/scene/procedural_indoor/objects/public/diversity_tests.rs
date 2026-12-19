@@ -133,7 +133,10 @@ fn elevator_core_controls_stay_in_front_of_the_masonry_face() {
             .positions
             .iter()
             .any(|p| (p[2] - o.size.z * 0.48).abs() < 1e-6)));
-        assert!(a.parts.keys().any(|(_, l)| l == "wall"));
+        assert!(a.parts.contains_key(&(Surface::Paint, "wall".into())));
+        assert!(a.parts.keys().all(|(surface, label)| {
+            super::super::part_label(label) != "wall" || *surface == Surface::Paint
+        }));
         assert!(a.parts.keys().any(|(_, l)| l == "door"));
     }
 }

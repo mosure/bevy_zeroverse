@@ -160,6 +160,7 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
                 Chair => chairs::FAMILIES as u64,
                 Plant => super::super::plants::SPECIES as u64,
                 WallArt => 6,
+                Vase => 7,
                 _ => 4,
             }) as u32,
         seed,
@@ -196,6 +197,11 @@ pub fn fixture(kind: ObjectKind, seed: u64) -> IndoorObject {
     }
     if kind == DrinkingGlass {
         super::super::clutter::beverages::glassware::Stock::catalog(seed).apply(&mut o);
+    }
+    if kind == WaterBottle {
+        // Personal bottles sample their own finish. The generic fixture's
+        // shared lot would show every clear bottle in a single tint.
+        o.finish_seed = None;
     }
     if kind == Lectern {
         let level = super::super::items::distribution::ClutterSettings::default().sample(seed);
@@ -509,6 +515,8 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             let mut program = serde_json::json!(p);
             let seal = Closure::sample(o, &p);
             program["mould"] = serde_json::json!(beverages::bottle::Mould::sample(o, &p, &seal));
+            program["body_finish"] =
+                serde_json::json!(super::super::materials::flask::Stock::sample(o, &p));
             program["closure"] = serde_json::json!(seal);
             program["liquid_height_m"] =
                 serde_json::json!((p.style <= 2 && !p.empty).then_some(o.size.y * p.fill_fraction));
@@ -594,7 +602,14 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             return spec;
         }
         StationaryBike | Treadmill => return serde_json::json!(public::cardio::parameters(o)),
-        ExerciseMat => return serde_json::json!(public::mats::PracticeMat::for_object(o)),
+        ExerciseMat => {
+            let mut spec = serde_json::json!(public::mats::PracticeMat::for_object(o));
+            spec["print"] = serde_json::json!(public::mats::Print::for_mat(
+                o,
+                bevy_zeroverse_capture::GENERATOR_VERSION
+            ));
+            return spec;
+        }
         ExerciseMatRack => return serde_json::json!(public::mats::MatRack::for_object(o)),
         YogaBlock => return serde_json::json!(public::mats::props::Block::for_object(o)),
         YogaBolster => return serde_json::json!(public::mats::props::Bolster::for_object(o)),
@@ -717,6 +732,9 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             let mut record = serde_json::json!(stack);
             let inventory = stack.inventory(o, bevy_zeroverse_capture::GENERATOR_VERSION);
             record["featured_books"] = serde_json::json!(inventory.featured_books);
+            record["featured_jacket_slots"] = serde_json::json!(inventory
+                .featured_jacket_slots(bevy_zeroverse_capture::GENERATOR_VERSION)
+                .collect::<Vec<_>>());
             record["shelf_faces"] = serde_json::json!(inventory.shelf_faces);
             record["flat_folios"] = serde_json::json!(inventory.flat_folios);
             record
@@ -728,6 +746,11 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             ) =>
         {
             serde_json::json!(well)
+        }
+        PlantingBed
+            if let Some(garden) = super::super::plants::bed::wall::WallGarden::sample(o) =>
+        {
+            serde_json::json!({"wall_garden":garden})
         }
         PlantingBed => serde_json::json!(super::super::plants::bed::Garden::sample(o)),
         Plant => {
@@ -753,6 +776,10 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
                 }
                 2 => data["snake_plant"] = serde_json::json!(Sword::sample(o.seed, &growth)),
                 10 => data["bamboo"] = serde_json::json!(Bamboo::sample(o.seed, &growth)),
+                14 => {
+                    data["paddle_fan"] =
+                        serde_json::json!(super::super::plants::PaddleFan::sample(o.seed, &growth))
+                }
                 _ => {}
             }
             if o.variant % super::super::plants::SPECIES == 15 {
@@ -820,7 +847,18 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         }
         PcTower => desktop::tower::metadata(o),
         Thermostat => serde_json::json!(wall::thermostat::parameters(o)),
+        Books
+            if storage::bookcase::shelf_set::installed(
+                o,
+                super::super::layout::GENERATOR_VERSION,
+            ) =>
+        {
+            return serde_json::json!(storage::bookcase::shelf_set::ShelfSet::sample(o));
+        }
         Books | Notebook => serde_json::json!(literature::parameters(o)),
+        FloorLamp if standing_lamp::path::applies(o) => {
+            serde_json::json!({"path_light":standing_lamp::path::Head::sample(o)})
+        }
         FloorLamp => {
             let p = standing_lamp::parameters(o);
             let mut product = serde_json::json!(p);
@@ -843,9 +881,15 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
             return serde_json::json!(super::super::clutter::napkin::Napkin::for_object(o))
         }
         Vase | Bowl => {
-            let stock = vessels::parameters(o);
+            let flowers = vessels::Arrangement::sample(o, super::super::layout::GENERATOR_VERSION);
+            let vessel = flowers.as_ref().map_or(o, |f| &f.vessel);
+            let stock = vessels::parameters(vessel);
             let mut program = serde_json::json!(stock);
-            program["section"] = serde_json::json!(vessels::Section::sample(o, &stock));
+            program["section"] = serde_json::json!(vessels::Section::sample(vessel, &stock));
+            if let Some(plan) = flowers {
+                program["cut_stems"] = serde_json::json!(format!("{:?}", plan.kind));
+                program["vessel_size_m"] = serde_json::json!(plan.vessel.size);
+            }
             return program;
         }
         CoffeeMaker | Kettle => serde_json::json!(hospitality::parameters(o)),
@@ -914,8 +958,17 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         Projector | ProjectionScreen | WallShelf | NoticeBoard | WallSconce => {
             serde_json::json!(equipment::parameters(o))
         }
+        WallArt if presentation::artwork::weaving::applies(o) => {
+            serde_json::json!(presentation::artwork::weaving::Weaving::sample(o))
+        }
+        WallArt if presentation::artwork::relief::applies(o) => {
+            presentation::artwork::relief::description(o)
+        }
         WallArt => {
             let mut program = serde_json::json!(super::super::materials::art::frame_parameters(o));
+            if let Some(stand) = presentation::artwork::stand::Stand::sample(o) {
+                program["easel_back"] = serde_json::json!(stand);
+            }
             if let Some(set) = presentation::artwork::canvas_set(o) {
                 program["canvas_set"] = serde_json::json!(set);
             }
@@ -926,6 +979,12 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
         FloorOutlet if let Some(p) = floor::service::parameters(o) => return serde_json::json!(p),
         Rug | FloorOutlet => serde_json::json!(floor::parameters(o)),
         PenHolder => {
+            if let Some(case) = super::super::clutter::pen_holder::case::Case::sample(
+                o,
+                super::super::layout::GENERATOR_VERSION,
+            ) {
+                return serde_json::json!(case);
+            }
             let p = super::super::clutter::pen_holder::parameters(o);
             let mut program = serde_json::json!(p);
             program["contents"] =

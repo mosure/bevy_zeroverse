@@ -21,6 +21,25 @@ pub(super) fn finish(material: &mut StandardMaterial, style: HairStyle, radius_m
         bevy::math::Affine2::from_scale(Vec2::new(1.14 + 0.23 * tight, 0.87 + 0.22 * radius));
 }
 
+/// Tight bundles hide much of the reflecting fibre area. Allow both
+/// matte and more defined curls without tying shine to pigment or skin.
+/// An offset in tile space keeps the three shared maps registered.
+pub(super) fn fibre_finish(material: &mut StandardMaterial, seed: u64, style: HairStyle) {
+    use rand::Rng;
+    let mut rng =
+        crate::scene::procedural_indoor::layout::stream(seed, u64::from_le_bytes(*b"CoilSilk"));
+    let sheen = rng.random_range(0.0_f32..1.);
+    let (low, span) = match style {
+        HairStyle::Afro => (0.107, 0.083),
+        HairStyle::Locs => (0.152, 0.101),
+        _ => (0.125, 0.108),
+    };
+    material.reflectance = low + span * sheen;
+    material.perceptual_roughness = (material.perceptual_roughness + 0.06 - 0.074 * sheen).min(1.);
+    material.anisotropy_strength *= 0.64 + 0.52 * sheen;
+    material.uv_transform.translation = Vec2::new(rng.random(), rng.random());
+}
+
 pub(super) fn sample(
     groom: &Groom,
     style: HairStyle,
@@ -142,6 +161,63 @@ mod tests {
             }
         }
         println!("minimum fibre-chart area per unit scalp at five cut landmarks {min_area:.3}");
+    }
+
+    #[test]
+    fn curled_and_locked_fibres_vary_by_wearer_without_recolouring_or_moving_the_cut() {
+        use super::super::finish_material;
+        for style in [HairStyle::Afro, HairStyle::TightCurls, HairStyle::Locs] {
+            let mut bins = [0; 4];
+            let mut phases = [0; 4];
+            let mut count = 0;
+            for seed in 0..128 {
+                let mut h = sample_person(
+                    seed,
+                    0,
+                    Vec3::ZERO,
+                    0.,
+                    HumanPoseKind::StandingRelaxed,
+                    None,
+                    false,
+                );
+                h.set_hairstyle(style);
+                if h.coiled_fibre_style() != Some(style) {
+                    continue;
+                }
+                let response = |h: &crate::scene::procedural_indoor::humans::IndoorHuman| {
+                    let mut m = StandardMaterial::default();
+                    finish_material(&mut m, h);
+                    assert_eq!(m.base_color, Color::WHITE);
+                    assert_eq!(m.alpha_mode, AlphaMode::Opaque);
+                    (m.reflectance, m.perceptual_roughness, m.uv_transform)
+                };
+                let (spec, rough, uv) = response(&h);
+                assert_eq!(response(&h), (spec, rough, uv));
+                assert!((0.10..0.26).contains(&spec));
+                assert!((0.74..=1.).contains(&rough));
+                bins[((spec - 0.10) * 25.).floor() as usize] += 1;
+                phases[(uv.translation.x * 4.) as usize] += 1;
+                h.appearance
+                    .as_mut()
+                    .unwrap()
+                    .face
+                    .portrait
+                    .as_mut()
+                    .unwrap()
+                    .detail = None;
+                let (prior, _, legacy) = response(&h);
+                assert_eq!(prior, 0.28);
+                assert_eq!(uv.matrix2, legacy.matrix2);
+                assert_eq!(legacy.translation, Vec2::ZERO);
+                count += 1;
+            }
+            println!("{style:?} {count} sheen bins {bins:?} phases {phases:?}");
+            assert!(
+                count > 80
+                    && bins.iter().filter(|&&n| n > 0).count() >= 3
+                    && phases.iter().all(|&n| n > 0)
+            );
+        }
     }
 
     #[test]

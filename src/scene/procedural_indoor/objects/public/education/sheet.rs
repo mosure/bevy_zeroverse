@@ -50,6 +50,17 @@ impl VentStock {
     }
 
     pub(super) fn build(self, g: &mut Geometry, size: Vec3, rows: usize) {
+        if g.positions.capacity() == 0 {
+            // Two indexed skins and twelve return quads. Each punched slot
+            // adds four stations on each skin and eight reveal quads. A
+            // folded hood replaces the upper reveal with five faces.
+            let slots = self.centers(size.y, rows).count();
+            let reveals = slots * if self.hooded { 12 } else { 8 };
+            g.reserve_mesh(
+                64 + 32 * slots + 4 * reveals,
+                108 + 108 * slots + 6 * reveals,
+            );
+        }
         let w = size.x * 0.5;
         let h = size.y * 0.5;
         let z = size.z * 0.5;

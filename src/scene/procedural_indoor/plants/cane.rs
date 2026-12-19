@@ -9,6 +9,7 @@ struct Crown {
     reach: f32,
     half_extent: Vec2,
     habit: CaneHabit,
+    veins: venation::Atlas,
 }
 
 /// Half-width, Bézier control height and twist at mature blade scale.
@@ -70,6 +71,7 @@ pub(super) fn build(
             Transform::from_translation(foot).with_rotation(Quat::from_rotation_arc(Vec3::Y, axis)),
         );
         let crown = Crown {
+            veins: g.veins,
             root,
             tip,
             reach: spread * 1.12,
@@ -154,6 +156,6 @@ impl Crown {
         } else {
             Surface::Leaf
         };
-        leaf::append(a, surface, pos, uv);
+        self.veins.blade(a, surface, pos, uv);
     }
 }

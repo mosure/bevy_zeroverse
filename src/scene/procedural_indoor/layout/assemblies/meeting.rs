@@ -2,6 +2,8 @@
 use super::perimeter::SeatPath;
 use super::*;
 
+mod bays;
+
 impl IndoorManifest {
     pub(in super::super) fn meeting_group(
         &mut self,
@@ -35,7 +37,15 @@ impl IndoorManifest {
         let yaw_bias = angle.clamp(-0.26, 0.26);
         let family = [0, 1, 2, 3, 4, 5, 6, 7, 9][rng.random_range(0..9)];
         let checkpoint = self.objects.len();
-        for attempt in 0..12 {
+        let alternate = self.generator_version >= 505
+            && self.envelope.as_ref().is_some_and(|e| {
+                e.step_installation.is_some()
+                    && e.floor_patches
+                        .first()
+                        .is_some_and(|p| p.overlaps(zone.min, zone.max))
+            });
+        let central = if alternate { 4 } else { 12 };
+        for attempt in 0..central {
             let yaw = major_yaw + yaw_bias + rng.random_range(-0.075..0.075);
             let offset = Vec2::new(rng.random_range(-0.18..0.18), rng.random_range(-0.18..0.18));
             let origin = center + offset;
@@ -96,6 +106,11 @@ impl IndoorManifest {
             }
             self.assembly_diagnostics.rejected_seating += 1;
             self.objects.truncate(checkpoint);
+        }
+        // Keep the same twelve attempts. Shrinking a board about its
+        // centre cannot clear a change of level through that centre.
+        if alternate && self.meeting_bay(zone, zone_index, central) {
+            return;
         }
         self.assembly_diagnostics.rejected_meetings += 1;
     }

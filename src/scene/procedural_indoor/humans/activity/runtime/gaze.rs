@@ -13,7 +13,7 @@ struct Site {
     point: Vec3,
     uv: Vec2,
 }
-/// Actor-local work point. A fitted screen can hold attention while the
+/// Actor-local work point. A desk target can hold attention while the
 /// wrists move. A hand target is reliable only with stationary wrists.
 struct WorkPoint {
     kind: facial::WorkFocus,
@@ -120,7 +120,7 @@ impl Gaze {
                 ongoing
                     && match kind {
                         facial::WorkFocus::Hands => fixed_wrists && take.is_none(),
-                        facial::WorkFocus::Display => take.is_some(),
+                        facial::WorkFocus::Display | facial::WorkFocus::Page => take.is_some(),
                     }
             })
             .map(|kind| WorkPoint {
@@ -204,8 +204,8 @@ impl Gaze {
             let range = target.length().clamp(0.30, (distance + 0.1).max(1.2));
             match work.kind {
                 facial::WorkFocus::Hands => (rest + delta.clamp_length_max(0.22), range),
-                facial::WorkFocus::Display => {
-                    // Follow the original panel through a small nod. Release
+                facial::WorkFocus::Display | facial::WorkFocus::Page => {
+                    // Follow the original target through a small nod. Release
                     // fixation smoothly for a deliberate look down or away.
                     let gain = 0.9 * (1. - eyes::smoothstep(0.095, 0.29, delta.length()));
                     (rest + delta * gain, distance + (range - distance) * gain)

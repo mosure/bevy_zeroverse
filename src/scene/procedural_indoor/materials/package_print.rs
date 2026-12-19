@@ -14,6 +14,10 @@ use rand::Rng;
 use std::collections::{BTreeMap, BTreeSet};
 
 const FIRST: usize = 496;
+const BACKED_LABELS: u32 = 506;
+// Glass needs a two-sided film. Solid supermarket packaging keeps back
+// face culling even when it carries exactly the same artwork.
+const FILM: usize = 2510;
 pub(crate) const LOTS: usize = 6;
 pub(crate) fn retail_finish(lot: usize) -> usize {
     FIRST + lot % LOTS
@@ -52,6 +56,13 @@ impl Print {
             slot: FIRST + r.random_range(0..LOTS),
         }
     }
+    pub fn at_version(mut self, version: u32) -> Self {
+        if self.bottle && version >= BACKED_LABELS {
+            self.slot = FILM + self.slot - FIRST;
+        }
+        self
+    }
+
     pub fn surface(self) -> Surface {
         if self.bottle {
             Surface::Plastic
@@ -80,6 +91,7 @@ pub(crate) fn cap(o: &IndoorObject) -> &'static str {
 pub(super) fn supports(s: Surface, i: usize) -> bool {
     ((FIRST..FIRST + LOTS).contains(&i)
         && matches!(s, Surface::Metal | Surface::Plastic | Surface::Paper))
+        || (s == Surface::Plastic && (FILM..FILM + LOTS).contains(&i))
         || chilled_print(s, i)
         || (s == Surface::Paper && i == tickets::FINISH)
         || (s == Surface::Plastic && i == drinks::FINISH)
@@ -121,7 +133,7 @@ pub(super) fn install(
                 beverages::parameters(o).style < 2
             };
             if printed {
-                let p = Print::for_object(o);
+                let p = Print::for_object(o).at_version(scene.generator_version);
                 keys.insert((p.surface(), p.slot));
             }
         }
@@ -168,13 +180,28 @@ pub(super) fn install(
         }
         keys
     };
-    for (s, i) in keys {
+    for (s, slot) in keys {
+        // A single opaque film replaces the wall on the labelled band.
+        // Its inside is visible through the shoulder, even in through-glass
+        // annotations. Reuse the same dye lot and its uploaded texture.
+        let film = s == Surface::Plastic && (FILM..FILM + LOTS).contains(&slot);
+        let i = if film { FIRST + slot - FILM } else { slot };
+        let stock = if film {
+            variants
+                .get(&(s, i))
+                .and_then(|h| materials.get(h))
+                .cloned()
+        } else {
+            None
+        };
         let mut r = stream(
             scene.material_seed(),
             u64::from_le_bytes(*b"PackCoat") ^ (s as u64).rotate_left(20) ^ i as u64,
         );
         let chilled = chilled_print(s, i);
-        let mat = if (FIRST..FIRST + LOTS).contains(&i)
+        let mut mat = if let Some(m) = stock {
+            m
+        } else if (FIRST..FIRST + LOTS).contains(&i)
             || chilled
             || matches!(i, tickets::FINISH | drinks::FINISH)
         {
@@ -260,7 +287,11 @@ pub(super) fn install(
                 ..default()
             }
         };
-        variants.insert((s, i), materials.add(mat));
+        if film {
+            mat.cull_mode = None;
+            mat.double_sided = true;
+        }
+        variants.insert((s, slot), materials.add(mat));
     }
 }
 

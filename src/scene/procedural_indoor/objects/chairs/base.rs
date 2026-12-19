@@ -63,33 +63,22 @@ pub(super) fn build(
                 Transform::IDENTITY,
             );
         } else {
-            let phase = stream(o.seed, 6433).random_range(0.0..TAU);
-            let mut wheels = stream(o.seed, u64::from_le_bytes(*b"CastorAx"));
-            let casters = p
-                .casters
-                .then(|| super::casters::CasterSet::sample(&mut wheels));
-            let wheel_mesh = casters.as_ref().and_then(|set| {
+            let (star, mut wheels) = floor::Star::fit(o, p, fitted);
+            let wheel_mesh = star.casters.as_ref().and_then(|set| {
                 p.caster_stock(o, version)
                     .map(|stock| set.mesh(stock, frame))
             });
-            let feet = fitted.and_then(|stock| {
-                underframe::Levelers::fit(stock.support, radius, o.size.x.min(o.size.z))
-            });
-            let (reach, mount_y) = if let Some(feet) = &feet {
-                (feet.reach, feet.mount)
-            } else if let Some(c) = &casters {
-                (
-                    radius.min(o.size.x.min(o.size.z) * 0.5 - c.sweep_radius() - 0.001),
-                    c.mount_height(),
-                )
+            let feet = fitted.and_then(|stock| underframe::Levelers::fit(stock.support));
+            let mount_y = if let Some(feet) = &feet {
+                feet.mount
+            } else if let Some(c) = &star.casters {
+                c.mount_height()
             } else {
-                (radius, 0.072)
+                0.072
             };
-            for i in 0..p.spoke_count {
-                let angle = phase + i as f32 * TAU / p.spoke_count as f32;
-                let radial = Vec3::new(angle.sin(), 0., angle.cos());
+            for radial in star.directions() {
                 let start = swivel.map_or(Vec3::Y * 0.165, |s| s.spoke_root(radial));
-                let end = radial * reach + Vec3::Y * mount_y;
+                let end = radial * star.reach + Vec3::Y * mount_y;
                 match (
                     p.base_style,
                     swivel.and_then(|s| s.cast_spoke.map(|blade| (blade, s.hub_radius()))),
@@ -119,7 +108,7 @@ pub(super) fn build(
                         );
                     }
                 }
-                if let Some(set) = &casters {
+                if let Some(set) = &star.casters {
                     set.build(a, end, &mut wheels, wheel_mesh.as_ref());
                 } else if let Some(feet) = &feet {
                     feet.build(a, frame, end);

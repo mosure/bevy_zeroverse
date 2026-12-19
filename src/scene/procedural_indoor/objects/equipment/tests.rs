@@ -110,6 +110,55 @@ fn equipment_connections_and_emitters_use_geometry_coordinates() {
 }
 
 #[test]
+fn service_leads_enter_the_appliance_mesh_before_their_end_cap() {
+    use super::super::{audit::fixture, build_object, hospitality::coffee};
+    use crate::scene::procedural_indoor::envelope::ray_triangle;
+    use ObjectKind::*;
+
+    for kind in [CoffeeMaker, CoffeeGrinder, HotFoodWell, DrinkDispenser] {
+        let mut powered = 0;
+        for seed in 0..48 {
+            let mut o = fixture(kind, seed);
+            if kind == CoffeeMaker {
+                o.size = coffee::dimensions(seed);
+            }
+            o.yaw = seed as f32 * 0.39;
+            o.position = Vec3::new(-1.77, 0.96, 4.2);
+            assert!(power_port(&o, true).is_none());
+            assert!(power_port_normal(&o, true).is_none());
+            let Some(port) = source_power_port(&o) else {
+                assert_eq!(kind, DrinkDispenser);
+                assert!(source_power_normal(&o).is_none());
+                continue;
+            };
+            powered += 1;
+            let local = o.transform().compute_affine().inverse();
+            let out = local
+                .transform_vector3(source_power_normal(&o).unwrap())
+                .normalize();
+            // The first exterior hit must be just outside the cable end.
+            // A distance to the nearest triangle alone misses floating leads.
+            let origin = local.transform_point3(port) + out * 0.028;
+            let mut hit = f32::INFINITY;
+            for part in build_object(&o).parts.values() {
+                for triangle in part.indices.as_chunks::<3>().0 {
+                    let points = triangle.map(|j| Vec3::from_array(part.positions[j as usize]));
+                    if let Some(d) = ray_triangle(origin, -out, points) {
+                        hit = hit.min(d);
+                    }
+                }
+            }
+            let inset = 0.028 - hit;
+            assert!(
+                (0.0003..0.006).contains(&inset),
+                "{kind:?} seed {seed}, inset {inset}"
+            );
+        }
+        assert!(powered > 0);
+    }
+}
+
+#[test]
 fn projector_optics_and_cable_ports_meet_actual_meshes() {
     for seed in 0..96 {
         let o = object(ObjectKind::Projector, Vec3::new(0.23, 0.09, 0.21), seed);

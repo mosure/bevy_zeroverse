@@ -3,8 +3,82 @@ use crate::scene::procedural_indoor::{envelope::ray_triangle, layout::stream};
 
 fn build(wall: &Partition, version: u32) -> Assembly {
     let mut a = Assembly::default();
-    wall.build_with_finishes(3.2, &mut a, None, version);
+    wall.build_with_finishes(3.2, &mut a, None, version, None);
     a
+}
+
+#[test]
+fn spandrel_laminates_only_reassign_the_opaque_lower_panel() {
+    use crate::scene::procedural_indoor::materials::{finish_slot, registered_finish};
+    for axis in 0..2 {
+        let mut wall = Partition::sample_frontage(
+            &mut stream(4187, 5),
+            axis,
+            -1.7,
+            (-3.7, 4.1),
+            0.143,
+            0.97,
+            0.56,
+        );
+        let finish = |w: &Partition, seed, version| {
+            Partition::spandrel_finish(version, seed, std::slice::from_ref(w), 3.2)
+        };
+        let mut lots = std::collections::BTreeSet::new();
+        let mut applied = 0;
+        for seed in 0..64 {
+            assert!(finish(&wall, seed, 497).is_none());
+            if let Some(label) = finish(&wall, seed, 498) {
+                assert!(label.starts_with("wall#finish"));
+                let slot = finish_slot(Surface::Plastic, &label).unwrap();
+                assert!(registered_finish(Surface::Plastic, slot));
+                lots.insert(slot);
+                applied += 1;
+            }
+        }
+        assert!((17..50).contains(&applied) && lots.len() >= 5);
+        let label = (0..64).find_map(|seed| finish(&wall, seed, 498)).unwrap();
+        let before = build(&wall, 498);
+        let mut after = Assembly::default();
+        wall.build_with_finishes(3.2, &mut after, None, 498, Some(&label));
+        let low = &after.parts[&(Surface::Plastic, label)];
+        let high = &after.parts[&(Surface::Paint, "wall".into())];
+        let at_door = |p: &[f32; 3]| {
+            let along = if axis == 0 { p[2] } else { p[0] };
+            (along - wall.door_center).abs() <= wall.door_width * 0.5 + 1e-5
+        };
+        assert!(low
+            .positions
+            .iter()
+            .all(|p| !at_door(p) && p[1] < wall.sill));
+        // A doorway and the neighbouring glass have independent headers.
+        assert!(high.positions.iter().all(|p| if at_door(p) {
+            p[1] >= wall.door_height - 1e-5
+        } else {
+            p[1] > wall.sill + wall.glazing_height(3.2)
+        }));
+        let triangles = |a: &Assembly| {
+            let mut ts = Vec::new();
+            for part in a.parts.values() {
+                for tri in part.indices.as_chunks::<3>().0 {
+                    ts.push(tri.map(|i| part.positions[i as usize].map(f32::to_bits)));
+                }
+            }
+            ts.sort_unstable();
+            ts
+        };
+        assert_eq!(triangles(&before), triangles(&after));
+        for (key, g) in &before.parts {
+            if key.0 != Surface::Paint {
+                assert_eq!(g.positions, after.parts[key].positions);
+                assert_eq!(g.indices, after.parts[key].indices);
+            }
+        }
+        for (sill, fraction) in [(0.94, 0.), (0.94, 0.001), (0.12, 0.74)] {
+            wall.sill = sill;
+            wall.glazing_fraction = fraction;
+            assert!((0..64).all(|seed| finish(&wall, seed, 498).is_none()));
+        }
+    }
 }
 
 #[test]

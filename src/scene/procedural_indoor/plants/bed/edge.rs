@@ -74,10 +74,20 @@ impl Edging {
                 )
             }
         };
+        let border = Collection::is_border(o.variant);
+        let height = if border {
+            height + r.random_range(0.06..0.19)
+        } else {
+            height
+        };
         Self {
             height_m: height.min(o.size.y * 0.38),
             width_m: width.min(radius.min_element() * 0.24),
-            exponent: r.random_range(2.0..8.4),
+            exponent: if border {
+                r.random_range(4.5..10.)
+            } else {
+                r.random_range(2.0..8.4)
+            },
             section,
         }
     }

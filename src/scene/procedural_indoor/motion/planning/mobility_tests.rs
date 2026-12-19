@@ -60,6 +60,7 @@ fn rest_vertices(a: &Assembly) -> Vec<[u32; 8]> {
 mod desk_fan;
 mod practice_props;
 mod projection_screen;
+mod seat_load;
 mod tabletop;
 mod teaching_board;
 

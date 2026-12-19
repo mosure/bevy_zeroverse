@@ -7,6 +7,52 @@ mod tests;
 
 pub const INTRODUCED: u32 = 251;
 
+/// A visible writing region in the initial pose of a fitted board. The pose
+/// origin lies on the writing surface and local +Z points into the class.
+pub(in crate::scene::procedural_indoor) struct WritingFace {
+    pub pose: Transform,
+    pub half_extent: Vec2,
+}
+
+pub(in crate::scene::procedural_indoor) fn writing_faces(
+    o: &IndoorObject,
+    version: u32,
+) -> Vec<WritingFace> {
+    let p = parameters_at(o, version);
+    let Some(board) = &p.writing_board else {
+        return Vec::new();
+    };
+    let (size, pose) = board_section(o, &p);
+    let world = o.transform();
+    board
+        .leaves
+        .iter()
+        .map(|leaf| {
+            let placed = board.leaf_frame(leaf, size.z, pose);
+            let (half_extent, z) = board.writing_area(leaf, size);
+            WritingFace {
+                pose: world
+                    .mul_transform(placed)
+                    .mul_transform(Transform::from_xyz(0., 0., z)),
+                half_extent,
+            }
+        })
+        .collect()
+}
+
+impl Installation {
+    fn leaf_frame(&self, leaf: &Leaf, depth: f32, pose: Transform) -> Transform {
+        pose.mul_transform(self.swing(leaf.hinge, depth))
+            .mul_transform(Transform::from_xyz(leaf.flat_x_m, 0., 0.))
+    }
+    fn writing_area(&self, leaf: &Leaf, size: Vec3) -> (Vec2, f32) {
+        (
+            Vec2::new(leaf.width_m, size.y) * 0.5 - Vec2::splat(self.border_m),
+            size.z * 0.5 - self.recess_m,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Arrangement {

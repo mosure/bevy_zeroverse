@@ -2,15 +2,23 @@ use super::*;
 mod adjoining;
 mod ceiling_mesh;
 mod column_finish;
+mod coping;
 mod floors;
 mod lining_mesh;
+#[cfg(test)]
+mod mural_tests;
 #[cfg(test)]
 mod normal_tests;
 mod wall_section;
 use crate::scene::procedural_indoor::{
-    architecture, geometry::Geometry, layout::AdjoiningFloor, materials::Surface, objects::Assembly,
+    architecture,
+    geometry::Geometry,
+    layout::AdjoiningFloor,
+    materials::{art::mural::Mural, Surface},
+    objects::Assembly,
 };
 pub(crate) const SHARED_WALL_THICKNESS_M: f32 = 0.18;
+pub(crate) const EXTERIOR_APRON_Y: f32 = -0.10;
 
 /// Flat, metric UVs. Triangle winding and stored normals always agree, including
 /// negative floor levels, angled reveals and the underside of a sloping ceiling.
@@ -187,6 +195,18 @@ pub(super) fn wall(
     trim: Option<&architecture::trim::TrimProgram>,
     surface: Surface,
 ) {
+    finish_wall(a, scene, edge, holes, trim, surface, None);
+}
+
+fn finish_wall(
+    a: &mut Assembly,
+    scene: &IndoorManifest,
+    edge: usize,
+    holes: &[architecture::facade::WindowOpening],
+    trim: Option<&architecture::trim::TrimProgram>,
+    surface: Surface,
+    mural: Option<Mural>,
+) {
     let e = scene.envelope.as_ref().unwrap();
     let size = scene.room_size;
     let p = e.footprint[edge];
@@ -201,9 +221,6 @@ pub(super) fn wall(
         .find(|w| w.edge == edge)
         .and_then(|w| w.lining.as_ref());
     let finish_line = lining.map_or(0., |s| s.installed_height(hp, hq));
-    if let Some(s) = lining {
-        lining_mesh::build(a, tf, s, length, finish_line, holes);
-    }
     let section = wall_section::WallSection::new(
         &e.footprint,
         edge,
@@ -216,7 +233,36 @@ pub(super) fn wall(
             }
         },
     );
-    section.build(holes, finish_line, |p, n, front| {
+    if let Some(guard) = e
+        .open_frontage(edge)
+        .filter(|f| f.continuous(length, size.y))
+    {
+        coping::build(a, scene, guard, surface, &section, holes);
+        return;
+    }
+    if let Some(s) = lining {
+        lining_mesh::build(a, tf, s, length, finish_line, holes);
+    }
+    let arch_rise = e.open_frontage(edge).and_then(|f| f.arch_rise_m);
+    let picture = mural.map(|m| (m, format!("wall#finish{}", m.slot)));
+    section.build_with_heads(holes, finish_line, arch_rise, |p, n, front| {
+        if let (true, Some((m, label))) = (front, &picture) {
+            // Replace only the existing inside finish. Span every triangle
+            // and every cut with one physical chart, keeping exact normals,
+            // silhouettes, depth, trim, reveals and the exterior paint.
+            let g = a.part(Surface::Art, label);
+            let first = g.positions.len();
+            wall_face(g, p, n);
+            let across = tf.rotation * Vec3::X;
+            for (point, uv) in g.positions[first..].iter().zip(&mut g.uvs[first..]) {
+                let pos = Vec3::from_array(*point) - tf.translation;
+                *uv = [
+                    0.5 + pos.dot(across) / m.width,
+                    (m.top - pos.y) / (m.top - m.bottom),
+                ];
+            }
+            return;
+        }
         wall_face(
             a.part(if front { surface } else { Surface::Paint }, "wall"),
             p,
@@ -405,6 +451,12 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
         .is_some_and(|c| c.exposed_slab);
     if let Some(roof) = &e.courtyard {
         roof.build(&mut a, size);
+        if let Some(cover) = courtyard::Overhead::for_scene(scene) {
+            cover.build(&mut a);
+        }
+        for (table, shade) in super::super::objects::tables::bistro::installations(scene) {
+            shade.install(&mut a, table);
+        }
     } else if let Some(grid) = architecture::ceiling::CeilingGrid::for_scene(scene) {
         architecture::ceiling::build_room_grid(&mut a, scene, grid, &yield_if_due).await;
     } else {
@@ -426,6 +478,7 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
         );
     }
     let feature_edges = super::super::materials::wall::feature_edges(scene);
+    let mural = Mural::sample(scene);
     let courtyard_finish = e.courtyard.map(|_| {
         use rand::Rng;
         let mut finish = super::super::layout::stream(scene.material_seed(), 0x5941524457414C4C);
@@ -447,7 +500,7 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
                 .as_ref()
                 .map_or(&[][..], |f| f.openings.as_slice())
         };
-        wall(
+        finish_wall(
             &mut a,
             scene,
             entry.edge,
@@ -460,6 +513,7 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
             } else {
                 Surface::Paint
             },
+            mural.filter(|m| m.edge == entry.edge),
         );
         cornice(&mut a, scene, entry.edge, holes);
         if let Some(f) = &entry.facade {

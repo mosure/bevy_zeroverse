@@ -727,6 +727,7 @@ fn capture_matching_coworkers(
         || matches!(
             kind,
             CoworkerPortrait::Clipper
+                | CoworkerPortrait::Groom
                 | CoworkerPortrait::Plaits
                 | CoworkerPortrait::Bun
                 | CoworkerPortrait::Locs

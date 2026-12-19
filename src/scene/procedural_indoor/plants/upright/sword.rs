@@ -42,6 +42,7 @@ impl Sword {
             Surface::Leaf
         };
         let mesh = a.part(finish, "other_prop");
+        let veins = growth.veins.batch(finish);
         for i in 0..self.crowns {
             let angle = growth.shoot_phase
                 + TAU * i as f32 / self.crowns as f32
@@ -120,7 +121,7 @@ impl Sword {
                 }
                 blade[22] = root + Vec3::Y * rise + dir * reach;
                 uv[22] = [0.5, 1.];
-                leaf::append_strip::<_, 84>(mesh, blade, uv);
+                veins.strip::<_, 84>(mesh, blade, uv);
             }
         }
     }

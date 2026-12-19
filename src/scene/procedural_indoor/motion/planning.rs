@@ -812,7 +812,7 @@ fn prepare_fitted(
         }) {
             continue;
         }
-        if !independent_cargo && owner.and_then(|id| cargo.cart_for[id]).is_some() {
+        if !independent_cargo && owner.and_then(|id| cargo.carrier_for[id]).is_some() {
             continue;
         }
         let mut index = 0;
@@ -845,7 +845,7 @@ fn prepare_fitted(
     // seeded relative priority. A parked cart then behaves like any other shelf.
     order.sort_by_key(|&(priority, owner, index, _)| {
         (
-            owner.and_then(|id| cargo.cart_for[id]).is_some(),
+            owner.and_then(|id| cargo.carrier_for[id]).is_some(),
             priority,
             owner,
             index,
@@ -853,12 +853,15 @@ fn prepare_fitted(
     });
     let policy = &scene.indoor_motion.as_ref().unwrap().policy;
     for (_, owner, index, count) in order {
-        if owner.and_then(|id| cargo.cart_for[id]).is_some_and(|cart| {
-            geometry.objects[cart]
-                .joints
-                .iter()
-                .any(|j| j.kind == MotionKind::Cart && j.accepted)
-        }) {
+        if owner
+            .and_then(|id| cargo.carrier_for[id])
+            .is_some_and(|carrier| {
+                geometry.objects[carrier]
+                    .joints
+                    .iter()
+                    .any(|j| matches!(j.kind, MotionKind::Cart | MotionKind::Chair) && j.accepted)
+            })
+        {
             continue;
         }
         let tf = owner.map_or(Transform::IDENTITY, |i| scene.objects[i].transform());
@@ -894,7 +897,10 @@ fn prepare_fitted(
                 h.chair == Some(id) && rider.is_none_or(|r| scene.humans[r.index].id != h.id)
             }) || (grounded
                 && j.kind != MotionKind::Cart
-                && scene.objects.iter().any(|o| o.support == Some(id)))
+                && scene
+                    .objects
+                    .iter()
+                    .any(|o| o.support == Some(id) && !children.contains(&o.id)))
         });
         let mut reason = if accepted >= limit {
             Some("mechanism_limit")

@@ -61,7 +61,7 @@ fn all_plant_supports_get_varied_supported_canopies_and_replay_exactly() {
             assert_eq!(plant.support, Some(support.id));
             assert!(!plant.solid);
             assert!((plant.position.y - support.position.y - support.size.y).abs() < 1e-5);
-            assert!(scene.plant_surface_clear(plant, &support));
+            assert!(scene.ornament_clear(plant, &support));
             audit::check(plant, &objects::build_object(plant)).unwrap();
             let local = support
                 .transform()

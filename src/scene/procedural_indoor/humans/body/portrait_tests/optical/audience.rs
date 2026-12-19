@@ -194,3 +194,186 @@ fn upper_garments_are_visible_on_the_same_students_in_both_views() {
         "only {overlap} students visible in both views"
     );
 }
+
+#[test]
+#[ignore = "paired native lecture hall render and independent page depth"]
+fn seated_reader_and_page_keep_both_views() {
+    reader_at(
+        IndoorLayout::LectureHall,
+        9,
+        Some(103),
+        "ZEROVERSE_READER_PNG",
+    );
+}
+
+#[test]
+#[ignore = "paired native classroom render and independent open leaf depth"]
+fn angled_reader_and_book_keep_both_views() {
+    reader_at(
+        IndoorLayout::Classroom,
+        130,
+        Some(46),
+        "ZEROVERSE_GROUP_PNG",
+    );
+}
+
+#[test]
+#[ignore = "native classroom reader with two armrests and a reading surface"]
+fn seated_reader_between_armrests() {
+    reader_at(IndoorLayout::Classroom, 141, None, "ZEROVERSE_ARMREST_PNG");
+}
+
+fn reader_at(layout: IndoorLayout, seed: u64, id: Option<usize>, export_var: &str) {
+    use crate::scene::procedural_indoor::motion::capture_tests::object_depth_errors;
+    let _guard = SAMPLER.lock().unwrap();
+    let config = study_config(layout, seed);
+    let modes = config.render_modes.clone();
+    let (mut app, room) = load(config);
+    let h = seats(&room)
+        .find(|h| {
+            if let Some(id) = id {
+                return h.id == id;
+            }
+            h.pose_program
+                .as_ref()
+                .is_some_and(|p| p.page_target_m().is_some())
+                && h.chair.is_some_and(|i| {
+                    let seat = &room.objects[i];
+                    crate::scene::procedural_indoor::objects::chairs::parameters_at(
+                        seat,
+                        room.generator_version,
+                    )
+                    .arm_pad(seat, room.generator_version)
+                    .is_some()
+                })
+        })
+        .expect("seated reader");
+    let pose = h.pose_program.as_ref().unwrap();
+    let target = h.transform().transform_point(pose.page_target_m().unwrap());
+    let item = room
+        .objects
+        .iter()
+        .find(|o| {
+            o.interaction_target == h.chair
+                && matches!(
+                    o.kind,
+                    crate::scene::procedural_indoor::objects::ObjectKind::Notebook
+                        | crate::scene::procedural_indoor::objects::ObjectKind::Notepad
+                )
+        })
+        .unwrap();
+    let face = h
+        .transform()
+        .transform_point(h.joints[4] + Vec3::NEG_Z * 0.07);
+    let centre = face.lerp(target, 0.54);
+    let shots = [Vec3::new(-0.64, 0.25, -0.81), Vec3::new(0.72, 0.26, -0.36)].map(|offset| {
+        let at = centre + h.transform().rotation * offset;
+        (at, centre)
+    });
+    aim(&mut app, &shots, 54.);
+    let sample = capture(&mut app, vec![], modes);
+    save_color_gallery(&sample, 2, &[0], export_var);
+    for view in &sample.views {
+        let errors = object_depth_errors(&room, item, view, &SemanticLabel::Paper);
+        let person = SemanticLabel::Person.color().to_linear().to_f32_array();
+        let covered = bytemuck::cast_slice::<u8, [f32; 4]>(&view.semantic)
+            .iter()
+            .filter(|p| **p == person)
+            .count();
+        println!(
+            "Student {} in room {seed}, {} paper samples, median {} m, {covered} person pixels",
+            h.id,
+            errors.len(),
+            errors.get(errors.len() / 2).unwrap_or(&f32::INFINITY)
+        );
+        assert!(errors.len() >= 10 && errors[errors.len() / 2] < 0.001);
+        assert!(covered > 15000);
+    }
+}
+
+fn study_config(layout: IndoorLayout, seed: u64) -> BevyZeroverseConfig {
+    let modes = vec![
+        RenderMode::Color,
+        RenderMode::Semantic,
+        RenderMode::Depth,
+        RenderMode::CoVisibility,
+    ];
+    BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_seed: Some(seed),
+        indoor_layout: layout,
+        indoor_density: 0.65,
+        indoor_human_density: 0.75,
+        indoor_camera: Some(
+            r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
+                .into(),
+        ),
+        num_cameras: 2,
+        width: 640.,
+        height: 512.,
+        rotation_augmentation: false,
+        initialize_scene: false,
+        editor: false,
+        headless: true,
+        gizmos: false,
+        keybinds: false,
+        image_copiers: true,
+        playback_steps: 1,
+        depth_format: DepthFormat::Linear,
+        render_modes: modes,
+        ..default()
+    }
+}
+
+#[test]
+#[ignore = "native right- and left-handed writing tablet RGB and depth"]
+fn seated_tablets_meet_the_rendered_chair_and_clear_the_wearer() {
+    use crate::scene::procedural_indoor::{
+        motion::capture_tests::object_depth_errors, objects::chairs::TeachingSeat,
+    };
+    let _guard = SAMPLER.lock().unwrap();
+    let config = study_config(IndoorLayout::LectureHall, 2);
+    let modes = config.render_modes.clone();
+    let (mut app, room) = load(config);
+    let desks = [false, true].map(|left| {
+        seats(&room)
+            .find_map(|h| {
+                let seat = &room.objects[h.chair?];
+                if seat.variant != 10 {
+                    return None;
+                }
+                let tablet = TeachingSeat::sample(seat).tablet?;
+                (tablet.left_handed == left).then_some((h, seat))
+            })
+            .unwrap()
+    });
+    let shots = desks.map(|(h, seat)| {
+        let tf = h.transform();
+        let hand = if TeachingSeat::sample(seat).tablet.unwrap().left_handed {
+            -1.
+        } else {
+            1.
+        };
+        let centre = tf.transform_point(Vec3::new(hand * 0.09, h.joints[0].y + 0.29, -0.13));
+        let at = centre + tf.rotation * Vec3::new(hand * 0.54, 0.25, -0.69);
+        (at, centre)
+    });
+    aim(&mut app, &shots, 54.);
+    let sample = capture(&mut app, vec![], modes);
+    save_color_gallery(&sample, 2, &[0], "ZEROVERSE_TABLET_PNG");
+    assert_eq!(sample.views.len(), 2);
+    for ((person, seat), view) in desks.into_iter().zip(&sample.views) {
+        let errors = object_depth_errors(&room, seat, view, &SemanticLabel::Chair);
+        let median = errors
+            .get(errors.len() / 2)
+            .copied()
+            .unwrap_or(f32::INFINITY);
+        let label = SemanticLabel::Person.color().to_linear().to_f32_array();
+        let count = bytemuck::cast_slice::<u8, [f32; 4]>(&view.semantic)
+            .iter()
+            .filter(|s| **s == label)
+            .count();
+        println!("Writing tablet at chair {}, actor {}, {} samples, median error {median} m and {count} person pixels",seat.id,person.id,errors.len());
+        assert!(count > 12000 && errors.len() >= 30 && median < 0.001);
+    }
+}

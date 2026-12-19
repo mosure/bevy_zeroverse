@@ -228,3 +228,38 @@ fn glaze_patches_weld_into_one_shell_and_share_the_body_texture_maps() {
     }
     assert!(colours.iter().all(|&n| n >= 8));
 }
+
+#[test]
+fn dinner_plates_have_broad_supported_wells_without_changing_the_outer_fit() {
+    use crate::scene::procedural_indoor::items::sizing;
+    let mut sizes = [0; 3];
+    let mut wells = (f32::INFINITY, 0_f32);
+    for seed in 0..256 {
+        let mut o = audit::fixture(ObjectKind::Dishware, seed);
+        o.variant = SERVED_PLATE;
+        o.size = sizing::dinner_plate(&mut stream(seed, 418));
+        let d = object_parameters(&o, bevy_zeroverse_capture::GENERATOR_VERSION);
+        let old = object_parameters(&o, 498);
+        assert_eq!(
+            (d.radius, d.aspect, d.height),
+            (old.radius, old.aspect, old.height)
+        );
+        assert!(old.foot < d.foot && d.foot < d.shoulder);
+        assert_eq!(
+            old.plate.as_ref().unwrap().foot_radius_m,
+            d.plate.as_ref().unwrap().foot_radius_m
+        );
+        let mut shell = Assembly::default();
+        build(&mut shell, Transform::IDENTITY, &d, o.seed);
+        for axis in [Vec2::X, -Vec2::Y] {
+            let at = axis * d.serving_floor_radius() * 0.99 * d.aspect;
+            let (low, high) = vertical_hits(&shell, at).unwrap();
+            assert!((d.interior_floor() - high).abs() < 1e-6 && high > low);
+        }
+        wells = (wells.0.min(d.foot), wells.1.max(d.foot));
+        let diameter = d.radius * 2.;
+        sizes[usize::from(diameter > 0.155) + usize::from(diameter >= 0.245)] += 1;
+    }
+    assert!(wells.0 < 0.60 && wells.1 > 0.78, "{wells:?}");
+    assert!(sizes.iter().all(|&n| n > 12), "{sizes:?}");
+}

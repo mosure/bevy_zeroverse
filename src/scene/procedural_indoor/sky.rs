@@ -20,6 +20,10 @@ mod tests;
 
 const BASE_SIZE: usize = 64;
 pub(super) const DETAILED_SIZE: usize = 128;
+// A courtyard can expose a contiguous sky spanning the whole sensor.
+// Preserve fine cloud edges there, without charging window-only rooms.
+const OPEN_SKY_SIZE: usize = 192;
+const FILTERED_VERSION: u32 = 498;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SkyDistribution {
@@ -84,9 +88,11 @@ struct Quadrature {
 fn quadrature(size: usize) -> &'static Quadrature {
     static BASE: OnceLock<Quadrature> = OnceLock::new();
     static DETAILED: OnceLock<Quadrature> = OnceLock::new();
+    static OPEN: OnceLock<Quadrature> = OnceLock::new();
     let cache = match size {
         BASE_SIZE => &BASE,
         DETAILED_SIZE => &DETAILED,
+        OPEN_SKY_SIZE => &OPEN,
         _ => unreachable!("unsupported sky map size {size}"),
     };
     cache.get_or_init(|| {
@@ -132,27 +138,60 @@ pub(super) fn bake(scene: &IndoorManifest) -> Option<SkyMap> {
     let sun = architecture::sun_direction(scene);
     let noise = OpenSimplex::new(distribution.cloud_seed);
     let daylight = (scene.generator_version >= clouds::FIRST_VERSION).then(|| {
-        let weather = clouds::Weather::sample(distribution, scene.generator_version);
+        let weather = clouds::Weather::for_scene(distribution, scene);
         clouds::Daylight::new(distribution, weather, sun, &noise)
     });
     let size = daylight.as_ref().map_or(BASE_SIZE, |d| d.size);
-    Some(bake_field(size, p.sky_radiance, |d| match &daylight {
-        Some(daylight) => daylight.relative(d, &noise),
-        None => distribution.legacy_relative(d, sun, &noise),
-    }))
+    Some(bake_field(
+        size,
+        p.sky_radiance,
+        scene.generator_version >= FILTERED_VERSION,
+        |d| match &daylight {
+            Some(daylight) => daylight.relative(d, &noise),
+            None => distribution.legacy_relative(d, sun, &noise),
+        },
+    ))
 }
 
-fn bake_field(size: usize, mean: Vec3, relative: impl Fn(Vec3) -> Vec3) -> SkyMap {
+/// Approximate each texel's average linear radiance. A narrow cloud rim
+/// sampled only at the centre of a texel can leave a conspicuous square
+/// on the sky. The separable [1,14,1] / 16 kernel attenuates those peaks
+/// without another evaluation of the weather, or extra texture fetches.
+fn filter_texels(values: &mut [Vec3], size: usize) {
+    for stride in [1, size] {
+        for i in 0..size {
+            let start = if stride == 1 { i * size } else { i };
+            let mut previous = values[start];
+            for j in 0..size {
+                let k = start + j * stride;
+                let current = values[k];
+                // The boundary is the horizon, not a wrapping texture.
+                let next = if j + 1 < size {
+                    values[k + stride]
+                } else {
+                    current
+                };
+                values[k] = current + ((previous - current) + (next - current)) * 0.0625;
+                previous = current;
+            }
+        }
+    }
+}
+
+fn bake_field(size: usize, mean: Vec3, filtered: bool, relative: impl Fn(Vec3) -> Vec3) -> SkyMap {
     let quadrature = quadrature(size);
     let nodes = &quadrature.nodes;
+    let mut values: Vec<_> = nodes.iter().map(|&(d, _)| relative(d)).collect();
+    if filtered {
+        filter_texels(&mut values, size);
+    }
+    // Meter the field after filtering. GI, reflections and the visible
+    // sky then all receive the same calibrated, quantized field.
     let mut integral = Vec3::ZERO;
     let mut peak = Vec3::ZERO;
-    let mut values = Vec::with_capacity(nodes.len());
-    for &(direction, weight) in nodes {
-        let v = relative(direction);
+    for (&v, &(_, weight)) in values.iter().zip(nodes) {
         integral += v * weight;
         peak = peak.max(v);
-        values.push(v);
     }
     let emission = mean * (peak * quadrature.weight / integral);
     // The transport field must use the exact decoded bytes seen by the GPU.

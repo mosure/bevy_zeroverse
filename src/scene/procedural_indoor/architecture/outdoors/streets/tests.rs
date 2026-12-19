@@ -2,6 +2,78 @@ use super::*;
 use crate::scene::procedural_indoor::layout::IndoorLayout;
 
 #[test]
+fn patio_paths_end_at_the_dining_approach_without_displacing_a_door_path() {
+    let mut decks = 0;
+    let mut doors = 0;
+    let mut joined = 0;
+    let mut longest = 0_f32;
+    for seed in 0..256 {
+        let room =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+        let d = District::sample(seed);
+        let ExteriorPlan {
+            sites,
+            windows,
+            rows,
+            ..
+        } = ExteriorPlan::new(&room, &d);
+        let sides = strips(&room, d.paving_width);
+        let mut entries: Vec<_> = sites
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.kind == 0)
+            .filter_map(|(i, p)| {
+                buildings::main_entrance(p, &Building::in_scene(&room, p)).map(|t| (i, t))
+            })
+            .collect();
+        let before = access::plan(&sides, &sites, &rows, &entries);
+        let n = entries.len();
+        let mut stats = Vec::new();
+        ground::measure(&room, &windows, &d, &sites, &mut entries, &mut stats);
+        decks += entries.len() - n;
+        entries.sort_by_key(|&(i, _)| i);
+        let paths = access::plan(&sides, &sites, &rows, &entries);
+        assert_eq!(before.len(), paths.iter().filter(|w| !w.to_patio).count());
+        for (w, t) in before.iter().zip(&paths) {
+            assert_eq!((w.start, w.end), (t.start, t.end));
+            doors += 1;
+        }
+        let mut a = Assembly::default();
+        access::pave(&mut a, &paths, "floor");
+        super::super::qualification::check(&a);
+        for (i, w) in paths.iter().enumerate().filter(|(_, w)| w.to_patio) {
+            let &(source, landing) = entries
+                .iter()
+                .find(|&&(j, _)| sites[j].seed == w.seed)
+                .unwrap();
+            assert_eq!(sites[source].kind, 2);
+            let at = (w.start[0] + w.start[1]) * 0.5;
+            assert!((at - landing.threshold - landing.outward * 0.003).length() < 1e-5);
+            assert!((w.start[0].distance(w.start[1]) - 0.76).abs() < 1e-5);
+            assert!(paths[..i]
+                .iter()
+                .all(|other| !w.span.overlaps(other.span, 0.09)));
+            for (j, site) in sites.iter().enumerate() {
+                let p = crate::scene::procedural_indoor::footprint::Footprint::oriented(
+                    site.center,
+                    site.size,
+                    site.yaw,
+                );
+                assert!(j == source || !w.span.overlaps(p, 0.24));
+            }
+            for v in w.end {
+                let strip = &sides[w.side];
+                assert!((v - strip.lip()).dot(strip.outward).abs() < 1e-5);
+            }
+            joined += 1;
+            longest = longest.max(w.length());
+        }
+    }
+    eprintln!("walks to {joined}/{decks} dining decks, longest {longest:.1}m, {doors} door paths unchanged");
+    assert!(joined > 12 && joined < decks && doors > 64 && longest > 3.);
+}
+
+#[test]
 fn approaches_land_on_thresholds_and_clear_the_real_kerb_and_railing() {
     let room =
         IndoorManifest::generate_with_humans(44214, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
@@ -33,6 +105,7 @@ fn approaches_land_on_thresholds_and_clear_the_real_kerb_and_railing() {
     build(
         &mut assembly,
         &room,
+        &[],
         std::slice::from_ref(&site),
         &[],
         &[(0, entry)],
@@ -80,11 +153,7 @@ fn walks_use_emitted_exterior_doors_across_a_population() {
             .filter(|(_, p)| p.kind == 0)
             .filter_map(|(i, p)| {
                 let mut a = Assembly::default();
-                let b = Building::sample(
-                    p,
-                    super::super::super::background::radius(&room),
-                    room.generator_version,
-                );
+                let b = Building::in_scene(&room, p);
                 let planned = buildings::main_entrance(p, &b);
                 let emitted = buildings::build(&mut a, p, &b, None);
                 assert_eq!(planned.is_some(), emitted.is_some());

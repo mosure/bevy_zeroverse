@@ -149,6 +149,7 @@ pub(in crate::scene::procedural_indoor::objects::chairs) fn build(
         return archived(a, p, width, height, tf);
     }
     let kind = p.back_construction;
+    let bars = slats::Stock::from_back(p, width, height, version);
     let split = kind == 6;
     let slats = kind == 9;
     let mut half_span = if split {
@@ -177,7 +178,13 @@ pub(in crate::scene::procedural_indoor::objects::chairs) fn build(
     let local_y = |v: Vec3| (inverse * (v - tf.translation)).y;
     let aft = tf.rotation * Vec3::Z;
     panels(p, width, height, |panel| {
-        let (g, grid) = panel.draw(a, p, tf);
+        let (g, grid) = if let Some(stock) = bars {
+            let g = a.part(p.back_surface, "chair");
+            let grid = stock.draw(g, panel.y, panel.height, panel.profile, tf);
+            (&*g, grid)
+        } else {
+            panel.draw(a, p, tf)
+        };
         if slats {
             // Carry all vertical slats on the same two rails. The centre of
             // each slat's rear skin is the rearmost point at this station.

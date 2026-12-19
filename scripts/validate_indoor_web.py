@@ -21,9 +21,15 @@ from playwright.async_api import async_playwright
 
 
 PROBE = """(() => {
-  window.indoorWebProbe = {submissions: 0, adapters: [], devices: [], errors: []};
+  window.indoorWebProbe = {submissions: 0, canvasAcquires: 0, adapters: [], devices: [], errors: []};
   if (!navigator.gpu) return;
   const probe = window.indoorWebProbe;
+  const acquire = GPUCanvasContext.prototype.getCurrentTexture;
+  GPUCanvasContext.prototype.getCurrentTexture = function(...args) {
+    const texture = acquire.apply(this, args);
+    probe.canvasAcquires++;
+    return texture;
+  };
   const requestAdapter = GPU.prototype.requestAdapter;
   GPU.prototype.requestAdapter = async function(options) {
     const adapter = await requestAdapter.call(this, options);
@@ -38,7 +44,9 @@ PROBE = """(() => {
     const device = await requestDevice.call(this, options);
     probe.devices.push({features: [...device.features], required: options});
     device.addEventListener('uncapturederror', event => probe.errors.push(event.error.message));
-    device.lost.then(info => { if (info.reason !== 'destroyed') probe.errors.push('device lost: '+info.message); });
+    // Chromium can report a failed canvas allocation as "destroyed".
+    // The probe is read while the page is live, before intentional teardown.
+    device.lost.then(info => probe.errors.push('device lost: '+info.reason+' '+info.message));
     return device;
   };
   const submit = GPUQueue.prototype.submit;
@@ -115,11 +123,14 @@ async def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     launch_args = ["--enable-unsafe-webgpu", "--ignore-gpu-blocklist"]
     if args.software:
-        launch_args += ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+        # Use the same software Vulkan backend for canvas presentation and
+        # WebGPU. ANGLE alone can lose the device on the first swap texture.
+        launch_args += ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+                        "--use-vulkan=swiftshader", "--enable-features=Vulkan"]
     else:
         launch_args += ["--enable-features=Vulkan,ForceEnableWebGpuInterop", "--use-angle=vulkan"]
-        if args.headless:
-            launch_args.append("--disable-vulkan-surface")
+    if args.headless:
+        launch_args.append("--disable-vulkan-surface")
     results = []
     profiles, seeds, modes = (([None], [None], [None]) if args.url_only else
                               (args.profiles, args.seeds, args.modes))
@@ -157,18 +168,37 @@ async def run(args):
                         await page.goto(url, timeout=args.timeout * 1000)
                         await page.bring_to_front()
                         await page.wait_for_function(
-                            "window.indoorWebProbe?.submissions >= 90", timeout=args.timeout * 1000)
-                        result["startup_submissions"] = await page.evaluate("window.indoorWebProbe.submissions")
-                        await page.wait_for_timeout(1000 + args.observe_seconds * 1000)
+                            "window.indoorWebProbe?.submissions >= 90 || window.indoorWebProbe?.errors.length",
+                            timeout=args.timeout * 1000)
                         result["webgpu"] = await page.evaluate("window.indoorWebProbe")
-                        if result["webgpu"]["submissions"] <= result["startup_submissions"]:
-                            raise AssertionError("GPU submissions stopped after startup")
+                        if result["webgpu"]["errors"] or browser_failures(messages):
+                            raise AssertionError("browser/GPU error during startup")
                         if not args.url_only:
                             result["scene"] = await wait_for_scene(messages, seed, args)
+                        start_probe = await page.evaluate("window.indoorWebProbe")
+                        result["startup_submissions"] = start_probe["submissions"]
+                        result["startup_canvas_acquires"] = start_probe["canvasAcquires"]
+                        if args.software:
+                            # Preparing assets can submit well before any scene is
+                            # visible. Software draws may take longer than a second.
+                            await page.wait_for_function(
+                                """start => {
+                                    const gpu = window.indoorWebProbe;
+                                    return gpu.errors.length || (gpu.submissions >= start.submissions + 12 &&
+                                        gpu.canvasAcquires >= start.canvasAcquires + 3);
+                                }""", arg=start_probe, timeout=args.timeout * 1000)
+                        await page.wait_for_timeout(1000 + args.observe_seconds * 1000)
+                        result["webgpu"] = await page.evaluate("window.indoorWebProbe")
+                        if result["webgpu"]["errors"] or browser_failures(messages):
+                            raise AssertionError("browser/GPU error while waiting for the canvas")
+                        if result["webgpu"]["submissions"] <= result["startup_submissions"]:
+                            raise AssertionError("GPU submissions stopped after startup")
                         result["user_agent"] = await page.evaluate("navigator.userAgent")
                         path = args.output / f"{name}.png"
-                        await page.locator("#bevy").screenshot(path=str(path), timeout=30000)
+                        shot_timeout = args.timeout * 1000 if args.software else 30000
+                        await page.locator("#bevy").screenshot(path=str(path), timeout=shot_timeout)
                         result["image"] = image_metrics(path)
+                        result["webgpu"] = await page.evaluate("window.indoorWebProbe")
                         failures = browser_failures(messages)
                         if result["webgpu"]["errors"] or failures:
                             raise AssertionError("browser/GPU validation error; inspect console")
@@ -184,11 +214,12 @@ async def run(args):
                                 result["regenerated_scene"] = await wait_for_scene(messages, seed + 1, args)
                                 before = await page.evaluate("window.indoorWebProbe.submissions")
                             await page.wait_for_function(
-                                "limit => window.indoorWebProbe.submissions >= limit", arg=before + 60,
+                                "limit => window.indoorWebProbe.submissions >= limit || window.indoorWebProbe.errors.length",
+                                arg=before + 60,
                                 timeout=args.timeout * 1000)
                             await page.wait_for_timeout(500)
                             regenerated = args.output / f"{name}_regenerated.png"
-                            await page.locator("#bevy").screenshot(path=str(regenerated), timeout=30000)
+                            await page.locator("#bevy").screenshot(path=str(regenerated), timeout=shot_timeout)
                             result["regenerated_image"] = image_metrics(regenerated)
                             if max(result["regenerated_image"]["channel_std_srgb"]) < 0.03 or result["regenerated_image"]["unique_thumbnail_colors"] < 64:
                                 raise AssertionError("regenerated canvas is blank or incomplete")

@@ -1,4 +1,4 @@
-//! Allocation-only changes replay the original mip reducer and image metadata.
+//! Block filtering must replay the scalar reducer and image metadata.
 use super::*;
 
 fn original_image(base: Vec<u8>, size: u32, kind: MapType) -> Image {
@@ -88,7 +88,7 @@ fn original_chain_image(bytes: Vec<u8>, size: u32, kind: MapType) -> Image {
 
 #[test]
 fn contiguous_mips_preserve_all_bytes_and_image_metadata() {
-    for size in [1_u32, 2, 8, 64, 256, 512] {
+    for size in [1_u32, 2, 3, 5, 8, 15, 64, 96, 129, 255, 256, 512] {
         for seed in [0_u64, 202, 1_013_005] {
             let mut base = Vec::with_capacity((size * size * 4) as usize);
             for y in 0..size {
@@ -107,8 +107,29 @@ fn contiguous_mips_preserve_all_bytes_and_image_metadata() {
                 assert_eq!(a.data_order, b.data_order);
                 assert_eq!(a.sampler, b.sampler);
                 assert_eq!(a.copy_on_resize, b.copy_on_resize);
+                if matches!(kind, MapType::Color) {
+                    let print = mipmaps::printed_mip_image(base.clone(), size);
+                    assert_eq!(a.data, print.data, "print size {size} seed {seed}");
+                }
             }
         }
+    }
+}
+
+#[test]
+fn packed_data_and_opposing_normals_preserve_quantization() {
+    // Complementary normals can sum to (almost) zero. A different decode
+    // or addition order can change the normalized direction completely.
+    let mut base = Vec::new();
+    for v in 0..=255_u8 {
+        let p = [v, v.rotate_left(3), 255 - v, 255];
+        let q = [255 - v, 255 - p[1], v, 0];
+        base.extend([p, q, q, p].into_iter().flatten());
+    }
+    for kind in [MapType::Normal, MapType::Data] {
+        let expected = original_image(base.clone(), 32, kind);
+        let actual = mip_image(base.clone(), 32, kind);
+        assert_eq!(expected.data, actual.data);
     }
 }
 
@@ -191,7 +212,7 @@ fn printed_mips_match_scalar_filter_for_uniform_pigments_and_mixed_edges() {
         }
     }
     for input in [pixels, paper::pixels(42)] {
-        let expected = mip_image(input.clone(), 256, MapType::Color);
+        let expected = original_image(input.clone(), 256, MapType::Color);
         let actual = mipmaps::printed_mip_image(input, 256);
         assert_eq!(expected.data, actual.data);
         assert_eq!(expected.texture_descriptor, actual.texture_descriptor);

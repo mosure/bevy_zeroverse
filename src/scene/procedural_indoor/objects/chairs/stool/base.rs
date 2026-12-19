@@ -7,6 +7,7 @@ pub(super) fn build(
     version: u32,
     seed: u64,
     bearing: Option<&CushionSurface>,
+    step: Option<step::Step>,
 ) {
     let underside = p.seat_height_m - p.padding_m;
     let foot_radius = radius * p.foot_spread;
@@ -97,13 +98,18 @@ pub(super) fn build(
                     Transform::IDENTITY,
                 );
             }
-            let rr = radius * 0.76;
+            let rr = step.map_or(radius * 0.76, |s| s.depth);
+            let spoke = if step.is_some() {
+                p.footrest_height_m - 0.004
+            } else {
+                p.footrest_height_m
+            };
             ring(a, p.frame, rr, p.footrest_height_m);
             for i in 0..3 {
                 let angle = p.phase + i as f32 * TAU / 3.;
                 a.part(p.frame, "chair").rod(
-                    Vec3::Y * p.footrest_height_m,
-                    Vec3::new(angle.cos() * rr, p.footrest_height_m, angle.sin() * rr),
+                    Vec3::Y * spoke,
+                    Vec3::new(angle.cos() * rr, spoke, angle.sin() * rr),
                     0.010,
                 );
             }

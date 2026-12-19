@@ -117,7 +117,7 @@ pub(crate) fn stage(scene: &mut IndoorManifest, cfg: &HumanMotionConfig) -> bool
         .filter_map(|id| {
             let i = scene.humans.iter().position(|h| h.id == *id)?;
             let h = &scene.humans[i];
-            (!super::wants_walk(scene.seed, h, cfg)
+            (!super::wants_walk(scene, h, cfg)
                 && !h.neighbor
                 && h.workstation.is_none()
                 && h.exercise_support().is_none())

@@ -172,6 +172,10 @@ impl Index {
 }
 
 struct Tree {
+    // The build already needs these conservative per-collider bounds.
+    // Keep them in the original slice order, including for the roof tree.
+    bounds: Vec<Bounds>,
+    first: usize,
     nodes: Vec<Node>,
     order: Vec<usize>,
 }
@@ -188,7 +192,12 @@ impl Tree {
                 *id += first;
             }
         }
-        Self { nodes, order }
+        Self {
+            bounds,
+            first,
+            nodes,
+            order,
+        }
     }
     fn build(order: &mut [usize], start: usize, bounds: &[Bounds], nodes: &mut Vec<Node>) {
         let mut lo = Vec3A::splat(f32::INFINITY);
@@ -264,6 +273,12 @@ impl Tree {
                 continue;
             }
             for &id in &self.order[n.start..n.start + n.count] {
+                // A leaf spans up to four distinct objects. Skip the exact
+                // shape test only when even this padded box misses. Keep
+                // ties at the best distance for the original ID tiebreak.
+                if !self.bounds[id - self.first].intersects(ray, best.map_or(limit, |v| v.1)) {
+                    continue;
+                }
                 let c = &colliders[id];
                 if skip_people && c.label == "person" {
                     continue;
@@ -374,6 +389,55 @@ mod tests {
                     hits.iter()
                         .any(|&(id, d)| d < limit && colliders[id].label != "person")
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn thin_objects_in_one_leaf_keep_grazing_hits_and_occlusion_limits() {
+        let panel = |center, half, label| Collider {
+            center,
+            half,
+            label,
+            inverse: Quat::IDENTITY,
+            shape: ColliderShape::Box,
+        };
+        let sheet = Vec3::new(1.8, 0.6, 0.0001);
+        let colliders = [
+            panel(2. * Vec3::Z, sheet, "picture"),
+            panel(2. * Vec3::Z, sheet, "wall"),
+            panel(Vec3::Z, Vec3::splat(0.25), "person"),
+            panel(4. * Vec3::X, Vec3::splat(0.5), "post"),
+        ];
+        let index = Index::new(&colliders);
+        assert_eq!(index.objects.nodes.len(), 1);
+        for ray in [Vec3::Z, Vec3::new(-1e-8, f32::EPSILON, 1.)] {
+            for x in [0., sheet.x, sheet.x.next_up(), 3.] {
+                let origin = x * Vec3::X;
+                let hit = colliders[0].hit(origin, ray);
+                let t = hit.unwrap_or(2.);
+                for limit in [t.next_down(), t, t.next_up(), f32::INFINITY] {
+                    let expected = hit.filter(|&d| d < limit).map(|d| (0, d));
+                    assert_eq!(
+                        index.closest(&colliders, origin, ray, limit, true),
+                        expected
+                    );
+                    assert_eq!(
+                        index.occluded(&colliders, origin, ray, limit),
+                        expected.is_some()
+                    );
+                    let label = if x == 0. {
+                        "person"
+                    } else if expected.is_some() {
+                        "picture"
+                    } else {
+                        "background"
+                    };
+                    assert_eq!(
+                        index.first_label(&colliders, origin, ray, (limit, "background")),
+                        label
+                    );
+                }
             }
         }
     }

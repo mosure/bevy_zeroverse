@@ -248,3 +248,81 @@ fn sofas_span_real_products_in_narrow_and_wide_lounges() {
         assert!(ends[1] > limit.min(3.45) * 0.95 && deep > 0);
     }
 }
+
+#[test]
+fn lounge_arms_and_cushions_fit_the_same_space_as_the_occupant() {
+    use super::super::chairs::{occupied_pan, OCCUPIED_LOUNGE};
+    let mut styles = [0; 6];
+    for seed in 0..128 {
+        let mut chair = object(seed);
+        chair.kind = ObjectKind::Chair;
+        chair.variant = 8;
+        let mut rng = stream(seed, 649);
+        chair.size = Vec3::new(
+            rng.random_range(0.77..1.02),
+            rng.random_range(0.78..1.08),
+            rng.random_range(0.77..1.02),
+        );
+        let p = parameters(&chair);
+        let pan = occupied_pan(&chair, OCCUPIED_LOUNGE).unwrap();
+        assert!(occupied_pan(&chair, OCCUPIED_LOUNGE - 1).is_none());
+        let mut places = 0;
+        upholstery::seats(&chair, &p, &module_widths(&chair), |center, size| {
+            assert!((pan.front - (0.5 * size.z - center.z)).abs() < 1e-5);
+            assert_eq!(pan.depth, size.z);
+            places += 1;
+        });
+        assert_eq!(places, 1);
+        let mut assembly = Assembly::default();
+        structure::arms(&mut assembly, &chair, &p, chair.size.z);
+        styles[p.arm_style as usize] += 1;
+        if p.arm_style == 5 {
+            assert!(p.armchair_pad(&chair).is_none() && assembly.parts.is_empty());
+            continue;
+        }
+        let (lo, hi) = p.armchair_pad(&chair).unwrap();
+        let mut highest = 0.0_f32;
+        for part in assembly.parts.values() {
+            for &[x, y, z] in &part.positions {
+                if y <= p.seat_height {
+                    continue;
+                }
+                let v = Vec3::new(x.abs(), y, z);
+                assert!(
+                    (lo - v).max(v - hi).max_element() < 1e-5,
+                    "{seed} {v} {lo} {hi}"
+                );
+                highest = highest.max(y);
+            }
+        }
+        assert!(
+            highest > lo.y && hi.y - highest < 0.025,
+            "{seed} {highest} {hi}"
+        );
+    }
+    assert!(styles.iter().all(|n| *n > 0));
+}
+
+#[test]
+fn lounge_arms_at_a_workstation_keep_their_original_aisle_clearance() {
+    let mut cuts = std::collections::BTreeSet::new();
+    for seed in 0..1024 {
+        let mut chair = object(seed);
+        chair.kind = ObjectKind::Chair;
+        chair.variant = 8;
+        let t = seed as f32 / 1024.;
+        chair.yaw = std::f32::consts::TAU * t;
+        chair.size = Vec3::new(0.98 - 0.20 * t, 0.99, 0.77 + 0.25 * t);
+        let rear = |o: &IndoorObject| o.transform().transform_point(Vec3::Z * o.size.z * 0.5);
+        let fixed = rear(&chair);
+        let (a, b) = chair.bounds();
+        fit_work_chair(&mut chair);
+        assert!(fixed.distance(rear(&chair)) < 1e-5);
+        let (c, d) = chair.bounds();
+        assert!((a - c).max(d - b).max_element() < 1e-5);
+        assert!((0.628..0.762).contains(&chair.size.z));
+        assert!((0.30..0.39).contains(&armchair_pan(&chair).front));
+        cuts.insert((chair.size.z * 1000.).round() as i32);
+    }
+    assert!(cuts.len() > 100, "{} millimetre sizes", cuts.len());
+}

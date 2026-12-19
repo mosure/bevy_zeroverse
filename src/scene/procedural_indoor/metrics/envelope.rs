@@ -5,8 +5,11 @@ use super::{CoverageReport, IndoorLayout, IndoorManifest};
 use crate::scene::procedural_indoor::{
     architecture::doors::{PullForm, VisionShape},
     envelope::{lining::HeaderBond, polygon},
+    layout::ObjectKind,
     metrics_sort::NumericCollector,
-    plants::bed::tree_well::TreeWell,
+    objects::{presentation::artwork::relief, standing_lamp::path, tables::bistro},
+    photometry,
+    plants::bed::{tree_well::TreeWell, wall, Collection},
 };
 use bevy::math::Vec3Swizzles;
 use std::io::{self, Write};
@@ -20,6 +23,38 @@ pub(super) fn record(
     let Some(e) = &scene.envelope else {
         return Ok(());
     };
+    let mut hanging = 0;
+    for o in scene.objects.iter().filter(|o| !o.neighbor) {
+        if let Some(stock) = wall::stock(o) {
+            hanging += 1;
+            let style = wall::Style::choose(o.seed, stock);
+            let mut sample = |name: &str| -> io::Result<()> {
+                *report
+                    .categories
+                    .entry(name.into())
+                    .or_default()
+                    .entry(format!("{style:?}"))
+                    .or_default() += 1;
+                numeric.push(&format!("{name}_area_m2"), f64::from(o.size.x * o.size.y))
+            };
+            sample("wall_garden")?;
+            if e.courtyard.is_some() {
+                sample("courtyard_wall_garden")?;
+            }
+            let site = if scene.partition_art_backed(o) {
+                "Partition"
+            } else {
+                "Perimeter"
+            };
+            *report
+                .categories
+                .entry("wall_garden_mount".into())
+                .or_default()
+                .entry(site.into())
+                .or_default() += 1;
+        }
+    }
+    numeric.push("wall_gardens", f64::from(hanging))?;
     if let Some(roof) = e.courtyard {
         numeric.push(
             "courtyard_open_roof_fraction",
@@ -27,16 +62,63 @@ pub(super) fn record(
         )?;
         numeric.push("courtyard_arcade_slab_m", f64::from(roof.slab_m))?;
         numeric.push("courtyard_column_count", e.pillars.len() as f64)?;
+        use crate::scene::procedural_indoor::envelope::courtyard::Overhead;
+        let (area, floors, slats) = match Overhead::for_scene(scene) {
+            None => (0., 0, 0),
+            Some(Overhead::Sail(s)) => (s.plan_area(), 0, 0),
+            Some(Overhead::Wing(w)) => (0., w.levels, 0),
+            Some(Overhead::Louvers(l)) => (0., 0, l.blade_count()),
+        };
+        numeric.push("courtyard_sail_area_m2", f64::from(area))?;
+        numeric.push("courtyard_upper_floors", floors as f64)?;
+        numeric.push("courtyard_louver_blades", slats as f64)?;
         let frontages = e.walls.iter().filter_map(|w| w.open_frontage.as_ref());
         numeric.push("courtyard_open_sides", frontages.clone().count() as f64)?;
+        numeric.push(
+            "courtyard_arched_bays",
+            frontages
+                .clone()
+                .filter(|f| f.arch_rise_m.is_some())
+                .map(|f| f.bays_m.len())
+                .sum::<usize>() as f64,
+        )?;
         for f in frontages {
+            if let Some(rise) = f.arch_rise_m {
+                numeric.push("courtyard_arch_rise_m", f64::from(rise))?;
+            }
             numeric.push("courtyard_parapet_height_m", f64::from(f.sill_m))?;
             for (lo, hi) in f.bounds() {
                 numeric.push("courtyard_open_bay_width_m", f64::from(hi.x - lo.x))?;
             }
         }
         let mut specimens = 0;
+        let mut planted_edges = 0;
+        let mut cafe = 0;
+        let mut parasols = 0;
+        let mut chairs = 0;
+        let mut sculptures = 0;
+        let mut path_lights = 0;
+        let mut reliefs = 0;
+        let mut path_lumens = 0.;
         for o in scene.objects.iter().filter(|o| !o.neighbor) {
+            if o.kind == ObjectKind::PlantingBed && Collection::is_border(o.variant) {
+                planted_edges += 1;
+                numeric.push("courtyard_border_length_m", f64::from(o.size.x))?;
+            }
+            if bistro::applies(o) {
+                cafe += 1;
+                parasols += i32::from(o.variant == bistro::SHADED);
+            }
+            chairs += i32::from(o.kind == ObjectKind::Chair);
+            if relief::applies(o) {
+                reliefs += 1;
+                numeric.push("courtyard_relief_width_m", f64::from(o.size.x))?;
+            }
+            sculptures += i32::from(o.kind == ObjectKind::Sculpture);
+            if path::applies(o) {
+                path_lights += 1;
+                path_lumens += f64::from(photometry::lamp(scene, o).lumens);
+            }
             if let Some((_, habit)) = TreeWell::stock(o, scene.generator_version) {
                 specimens += 1;
                 *report
@@ -48,7 +130,44 @@ pub(super) fn record(
                 numeric.push("courtyard_tree_height_m", f64::from(o.size.y))?;
             }
         }
+        numeric.push("courtyard_wall_gardens", f64::from(hanging))?;
         numeric.push("courtyard_specimen_trees", f64::from(specimens))?;
+        numeric.push("courtyard_planted_borders", f64::from(planted_edges))?;
+        numeric.push("courtyard_cafe_tables", f64::from(cafe))?;
+        numeric.push("courtyard_parasols", f64::from(parasols))?;
+        numeric.push("courtyard_loose_chairs", f64::from(chairs))?;
+        numeric.push("courtyard_sculptures", f64::from(sculptures))?;
+        numeric.push("courtyard_reliefs", f64::from(reliefs))?;
+        numeric.push("courtyard_path_lights", f64::from(path_lights))?;
+        numeric.push("courtyard_path_lumens", path_lumens)?;
+        numeric.push(
+            "courtyard_timber_deck",
+            f64::from(u8::from(scene.floor_style == 0)),
+        )?;
+        let mut diners = std::collections::BTreeMap::new();
+        if chairs > 0 {
+            let mut seated = 0;
+            for chair in scene
+                .humans
+                .iter()
+                .filter_map(|h| scene.objects.get(h.chair?))
+                .filter(|o| o.kind == ObjectKind::Chair && !o.neighbor)
+            {
+                seated += 1;
+                if let Some(table) = chair
+                    .interaction_target
+                    .and_then(|id| scene.objects.get(id))
+                    .filter(|t| bistro::applies(t) && !t.neighbor)
+                {
+                    *diners.entry(table.id).or_insert(0) += 1;
+                }
+            }
+            numeric.push("courtyard_occupied_chairs", seated as f64)?;
+        }
+        numeric.push(
+            "courtyard_shared_cafe_tables",
+            diners.values().filter(|&&n| n >= 2).count() as f64,
+        )?;
         let mut field_area = 0.;
         if let Some(field) =
             crate::scene::procedural_indoor::envelope::courtyard::ground::GardenField::sample(
@@ -82,6 +201,13 @@ pub(super) fn record(
         numeric.push(
             "courtyard_gallery_sides",
             roof.galleries(scene.room_size)
+                .into_iter()
+                .filter(|&v| v)
+                .count() as f64,
+        )?;
+        numeric.push(
+            "courtyard_terrace_edges",
+            roof.open_edges(scene.room_size)
                 .into_iter()
                 .filter(|&v| v)
                 .count() as f64,

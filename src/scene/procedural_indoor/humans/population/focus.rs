@@ -3,6 +3,9 @@
 //! Nothing in this pass changes an occupant's support, bounds or body pose.
 use super::*;
 
+mod student;
+mod teaching;
+
 const VERSION: u32 = 492;
 
 // The two eyes already have a common, off-axis fixation point. Solve for the
@@ -59,6 +62,11 @@ impl Focus {
     }
 
     pub(super) fn toward(&self, target: Vec3) -> Option<Look> {
+        self.solve(target)
+            .filter(|look| (0.30..=5.0).contains(&look.distance_m))
+    }
+
+    fn solve(&self, target: Vec3) -> Option<Look> {
         // A turn moves the eye sockets about the neck. A single correction
         // is enough to account for the lateral shift at a close table.
         let solve = |at: Vec3| neck(self.aim, self.base.inverse() * (target - at));
@@ -67,13 +75,56 @@ impl Focus {
         let eyes = self.pivot + turning * (Vec3::new(0., 0.038, -0.086) * self.scale);
         let (yaw, pitch) = solve(eyes)?;
         let distance_m = target.distance(eyes);
-        (0.30..=5.0).contains(&distance_m).then_some(Look {
+        Some(Look {
             yaw,
             pitch,
             distance_m,
             eyes,
         })
     }
+}
+
+fn face(h: &IndoorHuman) -> (Vec3, Vec3) {
+    let front = h.transform().rotation * rig::cranial_rotation(&h.joints, 0.) * Vec3::NEG_Z;
+    let head = sight::head(h) + (front * 0.072 - Vec3::Y * 0.017) * (h.stature / 1.75);
+    (head, front)
+}
+
+/// Recover the listener's recorded, sight-tested focus in a furnished room.
+/// Only a face at the end of that fixation can supply conversation timing.
+/// Do not run another visibility query or reselect the closest occupied seat.
+pub(in super::super) fn focused_tablemate(
+    scene: &IndoorManifest,
+    h: &IndoorHuman,
+) -> Option<usize> {
+    if h.neighbor
+        || !matches!(
+            h.pose,
+            HumanPoseKind::SeatedListening | HumanPoseKind::SeatedTalking
+        )
+    {
+        return None;
+    }
+    let pose = h.pose_program.as_ref()?;
+    let distance = pose.seated_focus_m?;
+    let table = h.meeting_table(scene)?.id;
+    let focus = Focus::new(h)?;
+    let rotation = focus.base * Quat::from_euler(EulerRot::YXZ, h.head_yaw, pose.head_pitch, 0.);
+    let eyes = focus.pivot
+        + rotation
+            * Quat::from_rotation_z(focus.roll)
+            * (Vec3::new(0., 0.038, -0.086) * focus.scale);
+    let target = eyes + rotation * focus.aim * distance;
+    // Eye, cheek or mouth (up to 73 mm), plus a little room for the
+    // single neck correction in Focus::toward. Ambiguity means no cue.
+    let mut peers = scene.humans.iter().filter(|p| {
+        p.id != h.id
+            && !p.neighbor
+            && p.meeting_table(scene).is_some_and(|t| t.id == table)
+            && face(p).0.distance_squared(target) < 0.095_f32.powi(2)
+    });
+    let id = peers.next()?.id;
+    peers.next().is_none().then_some(id)
 }
 
 pub(super) fn conversation(
@@ -102,9 +153,7 @@ pub(super) fn conversation(
         {
             continue;
         }
-        let front =
-            peer.transform().rotation * rig::cranial_rotation(&peer.joints, 0.) * Vec3::NEG_Z;
-        let head = sight::head(peer) + (front * 0.072 - Vec3::Y * 0.017) * (peer.stature / 1.75);
+        let (head, front) = face(peer);
         let delta = head - focus.eye;
         let d = delta.length();
         if !(0.73..4.83).contains(&d) || (focus.base * Vec3::NEG_Z).dot(delta) < 0.57 * d {
@@ -151,22 +200,36 @@ pub(super) fn attend(scene: &mut IndoorManifest) {
     if scene.generator_version < VERSION {
         return;
     }
+    let lessons = teaching::Lesson::rooms(scene);
     let mut sight = sight::Sightlines::default();
     for i in 0..scene.humans.len() {
         let h = &scene.humans[i];
         if !h.pose.seated() || h.neighbor || h.portrait().is_none() {
             continue;
         }
-        let turn = match h.pose {
-            HumanPoseKind::SeatedWorking => super::screens::choice(scene, h, &mut sight),
-            _ => conversation(scene, h, &mut sight).map(|(_, angles)| angles),
-        };
-        if let Some(look) = turn {
+        // Keep reading and work contacts first. A visible classmate or
+        // laptop also takes precedence over a distant presentation.
+        let study = student::choice(scene, h, &mut sight)
+            .map(|(look, target)| (look, Some(poses::StudyTarget::Page(target))));
+        let turn = study
+            .or_else(|| {
+                match h.pose {
+                    HumanPoseKind::SeatedWorking => super::screens::choice(scene, h, &mut sight),
+                    _ => conversation(scene, h, &mut sight).map(|(_, angles)| angles),
+                }
+                .map(|look| (look, None))
+            })
+            .or_else(|| {
+                teaching::choose(&lessons, scene, h, &mut sight)
+                    .map(|(look, target)| (look, Some(target)))
+            });
+        if let Some((look, target)) = turn {
             let h = &mut scene.humans[i];
             h.head_yaw = look.yaw;
             let pose = h.pose_program.as_mut().unwrap();
             pose.head_pitch = look.pitch;
-            pose.seated_focus_m = Some(look.distance_m);
+            pose.study_target_m = target;
+            pose.seated_focus_m = target.is_none().then_some(look.distance_m);
         }
     }
 }
@@ -207,8 +270,10 @@ mod tests {
             (h.head_yaw, h.pose_program.as_ref().unwrap().head_pitch)
         );
         assert_ne!(h.id, peer);
+        assert_eq!(focused_tablemate(&room, &h), Some(peer));
         room.humans.reverse();
         assert_eq!(pick(&room, &h), Some((peer, angles)));
+        assert_eq!(focused_tablemate(&room, &h), Some(peer));
 
         let mut alone = h.clone();
         alone.chair = None;

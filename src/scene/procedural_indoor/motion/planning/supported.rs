@@ -1,5 +1,8 @@
 use super::super::super::humans::{
-    activity::{Clip, SeatedHandMotion, SupportedAction},
+    activity::{
+        ArmSweep, Clip, SeatedHandMotion, SupportedAction, ARM_CLEARANCE_VERSION,
+        SEATED_REACH_VERSION,
+    },
     exercise::ExerciseSupport,
 };
 use super::*;
@@ -56,6 +59,7 @@ pub(super) fn admit(
         // Respect the authored hand contacts even if only the head can move.
         let mut allowed = None;
         let mut head_regions = None;
+        let mut arm_sweep = None;
         // A blocked cardio user can keep the fitted pedal/stride without upper-body
         // movement. At shared tables try a fixed-elbow gesture before reducing
         // to wrist motion, even for a sitter who hasn't turned toward a peer.
@@ -64,10 +68,12 @@ pub(super) fn admit(
         let shared = elbow_gestures
             && scene.generator_version >= super::super::super::humans::activity::facial::VERSION;
         let mut compact_stroke = shared;
+        let mut shorter_turn = shared && scene.generator_version >= SEATED_REACH_VERSION;
         let mut restore_amplitude = None;
         let attempts = 5
             + usize::from(a.take_rig(body).is_some() && !shared)
             + 3 * usize::from(shared)
+            + usize::from(shorter_turn)
             + 2 * usize::from(elbow_gestures)
             + usize::from(a.table_attention.is_some())
             + usize::from(a.table_attention.is_some_and(|p| p.torso_share > 0.));
@@ -145,6 +151,18 @@ pub(super) fn admit(
             if !has_motion {
                 break;
             }
+            // The room index cannot detect contact with the moving actor's
+            // own clothes. Use the same shortening rules as a blocked reach.
+            let room_clear = blocked == [false; 2];
+            if room_clear && scene.generator_version >= ARM_CLEARANCE_VERSION {
+                if let SupportedAction::Seated { hands } = a.action {
+                    if hands != [SeatedHandMotion::Still; 2] {
+                        blocked = arm_sweep
+                            .get_or_insert_with(|| ArmSweep::fit(body, scene.generator_version))
+                            .blocked(&clip, hands);
+                    }
+                }
+            }
             if blocked == [false; 2] {
                 allowed = Some((full, clip));
                 break;
@@ -178,13 +196,19 @@ pub(super) fn admit(
                 // The face itself is obstructed. Keep a clear arm gesture.
                 continue;
             }
-            if compact_stroke
-                && !head_blocked
-                && (0..2).any(|i| blocked[i] && hands[i] == SeatedHandMotion::Arm)
-            {
+            let arm_blocked = (0..2).any(|i| blocked[i] && hands[i] == SeatedHandMotion::Arm);
+            if compact_stroke && !head_blocked && arm_blocked {
                 compact_stroke = false;
                 restore_amplitude = Some(a.amplitude);
                 a.amplitude *= 0.60;
+                continue;
+            }
+            // A compact stroke can miss the desk but roll the other palm
+            // into the shirt. Try one shorter turn before pinning a wrist.
+            // Rebuild and recheck the entire take against all obstacles.
+            if shorter_turn && room_clear && arm_blocked && restore_amplitude.is_some() {
+                shorter_turn = false;
+                a.amplitude *= 2. / 3.;
                 continue;
             }
             if let Some(full_amplitude) = restore_amplitude.take() {
@@ -194,7 +218,14 @@ pub(super) fn admit(
                 if blocked[i] {
                     let next = hands[i].smaller(elbow_gestures);
                     if next == SeatedHandMotion::Forearm && body.tucked_forearms()[i] {
-                        SeatedHandMotion::Still
+                        // A bent arm touching the shirt must stay planted.
+                        // With the dressed sweep, a free wrist can still
+                        // turn if the palm and digits clear all obstacles.
+                        if scene.generator_version >= ARM_CLEARANCE_VERSION {
+                            SeatedHandMotion::Wrist
+                        } else {
+                            SeatedHandMotion::Still
+                        }
                     } else {
                         next
                     }

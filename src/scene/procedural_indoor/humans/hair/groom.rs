@@ -14,6 +14,7 @@ pub(super) struct Groom {
     pub(super) curl: f32,
     style: HairStyle,
     crest: Option<Crest>,
+    roots: Option<Roots>,
     pub(super) volume: f32,
     pub(super) program: HairProgram,
     pub(super) parting: Option<super::cut::Part>,
@@ -27,6 +28,34 @@ pub(super) struct Groom {
     forehead: Option<f32>,
     clusters: noise::OpenSimplex,
 }
+// A combed part is a gap between small groups of roots. Its maximum
+// width belongs to the cut. Keep the part continuous and vary its exposed
+// width and centreline on the scalp, independently of the viewing angle.
+struct Roots {
+    phase: f32,
+    frequency: f32,
+    pinch: f32,
+}
+impl Roots {
+    fn sample(h: &IndoorHuman) -> Self {
+        use rand::Rng;
+        let mut rng = super::super::stream(h.seed, u64::from_le_bytes(*b"CombRoot"));
+        Self {
+            phase: rng.random_range(0.0..TAU),
+            frequency: rng.random_range(21.0..36.0),
+            pinch: rng.random_range(0.21..0.56),
+        }
+    }
+
+    fn shape(&self, bank: &mut Vec2, z: f32, taper: f32) {
+        let (across, along) = (z * self.frequency + self.phase).sin_cos();
+        let inset = (0.5 + 0.5 * along) * self.pinch;
+        // Keep even the finest clipped part open until the cut's own taper.
+        bank.x += taper * 0.00060 * across;
+        bank.y -= inset * (bank.y - 0.00045 * taper).max(0.);
+    }
+}
+
 // The silhouette of a swept front comes from hair that runs back along
 // the scalp. A fixed 14 mm rise gives long cuts a steep ledge and makes
 // the sideburns swell like the crown. Resolve the main run once per head,
@@ -70,6 +99,33 @@ impl Crest {
     }
 }
 
+impl HairProgram {
+    pub(in super::super) fn has_parting(&self, style: HairStyle) -> bool {
+        self.parting(style, 0.).is_some()
+    }
+
+    pub(super) fn parting(&self, style: HairStyle, part: f32) -> Option<super::cut::Part> {
+        self.scalp_cut.and_then(|cut| {
+            if let Some(c) = self.tie.and_then(|t| t.combing).filter(|_| style.tied()) {
+                let twin = style == HairStyle::TwinBraids;
+                return (c.part_end > 0.).then_some(super::cut::Part {
+                    width: cut.part_width_m,
+                    crown: c.part_end,
+                    start_x: part * if twin { 0.12 } else { 0.67 },
+                    curve: self.part_curve * if twin { 0.22 } else { 0.82 },
+                });
+            }
+            let width = cut.part_width(style);
+            (width > 0.).then_some(super::cut::Part {
+                width,
+                crown: cut.part_end,
+                start_x: part * 0.76,
+                curve: self.part_curve,
+            })
+        })
+    }
+}
+
 impl Groom {
     pub fn new(h: &IndoorHuman, lo: Vec3, hi: Vec3) -> Self {
         let style = HairStyle::from_id(h.hairstyle).expect("validated groom");
@@ -78,29 +134,13 @@ impl Groom {
             .as_ref()
             .map_or_else(HairProgram::default, |a| a.hair_program.clone());
         let part = h.appearance.as_ref().map_or(0.2, |a| a.hair_part);
-        let parting = program.scalp_cut.and_then(|cut| {
-            if let Some(c) = program.tie.and_then(|t| t.combing).filter(|_| style.tied()) {
-                let twin = style == HairStyle::TwinBraids;
-                return (c.part_end > 0.).then_some(super::cut::Part {
-                    width: cut.part_width_m,
-                    crown: c.part_end,
-                    start_x: part * if twin { 0.12 } else { 0.67 },
-                    curve: program.part_curve * if twin { 0.22 } else { 0.82 },
-                });
-            }
-            let width = cut.part_width(style);
-            (width > 0.).then_some(super::cut::Part {
-                width,
-                crown: cut.part_end,
-                start_x: part * 0.76,
-                curve: program.part_curve,
-            })
-        });
+        let parting = program.parting(style, part);
         let centre = (lo + hi) * 0.5;
         let size = hi - lo;
         Self {
             seed: h.seed,
             crest: Crest::fit(h, style, &program),
+            roots: parting.and(h.portrait_detail()).map(|_| Roots::sample(h)),
             loose_fibres: super::curtain::Fibres::for_cut(style, centre, size, part, &program),
             gathered: program.tie.and_then(|t| {
                 super::tied::CombedCrown::new(style, t, program.tie_height, program.sweep)
@@ -139,6 +179,9 @@ impl Groom {
             super::temple::TempleLine::fit(rest, self.centre, self.size, cut, self.style)
         });
     }
+    pub(super) fn has_part_roots(&self) -> bool {
+        self.roots.is_some()
+    }
     pub(super) fn root_contact(&self) -> Option<f32> {
         // The crest already rolls down to the skin. Only submerge the fine
         // root edge here. Other styles keep the sampled attachment length.
@@ -173,19 +216,10 @@ impl Groom {
             bank.x += 0.00075 * active * bend;
             bank.y *= 0.83 + 0.17 * pinch;
         }
+        if let Some(roots) = self.roots.as_ref().filter(|_| active > 0.) {
+            roots.shape(&mut bank, local.z, active);
+        }
         (bank, active)
-    }
-
-    pub(super) fn part_coordinates(&self, p: Vec3) -> Vec2 {
-        self.parting.map_or(Vec2::ZERO, |cut| {
-            let local = (p - self.centre) / (self.size * 0.5);
-            let (mut bank, _) = self.bank(cut, local);
-            if let Some(c) = self.coverage.filter(|_| bank.y > 0.) {
-                let d = c.distance(super::ScalpCoverage::project(local));
-                bank.y *= super::cut::smooth(d / c.feather);
-            }
-            bank
-        })
     }
     pub fn hairline_field(&self, p: Vec3) -> f32 {
         let local = (p - self.centre) / (self.size * 0.5);
@@ -243,17 +277,30 @@ impl Groom {
 
     /// Offset in metres, signed hairline distance, and fibre-aligned metric UVs.
     pub fn sample(&self, p: Vec3) -> (f32, f32, Vec2) {
+        let (height, field, uv, _) = self.sample_scalp(p);
+        (height, field, uv)
+    }
+
+    // Clip and displace from one evaluation of the curved part. On
+    // thinning crowns reuse the density query for the vanishing banks.
+    pub(super) fn sample_scalp(&self, p: Vec3) -> (f32, f32, Vec2, Vec2) {
         let local = (p - self.centre) / (self.size * 0.5);
         let front = (-local.z).clamp(0.0, 1.0);
         let side = local.x.abs().clamp(0.0, 1.0);
         let field = p.y - self.hairline_height(local, front, side);
-        let (height, field, uv) = self.sample_cut(p, local, front, field);
+        let (mut bank, active) = self
+            .parting
+            .map_or((Vec2::ZERO, 0.), |part| self.bank(part, local));
+        let (height, field, uv) = self.sample_cut(p, local, front, field, bank, active);
         if self.coverage.is_none() && self.clipper.is_none() {
-            return (height, field, uv);
+            return (height, field, uv, bank);
         }
         let chart = super::ScalpCoverage::project(local);
         let (density, field) = self.coverage.map_or((1., field), |c| {
             let d = c.distance(chart);
+            if bank.y > 0. {
+                bank.y *= super::cut::smooth(d / c.feather);
+            }
             (c.density(d), field.min(self.coverage_edge(c, d)))
         });
         let length = density * self.clipper.map_or(1., |t| t.guard(chart));
@@ -261,10 +308,19 @@ impl Groom {
             0.00055 + (height - 0.00055) * length,
             field,
             super::ScalpCoverage::uv(chart),
+            bank,
         )
     }
 
-    fn sample_cut(&self, p: Vec3, local: Vec3, front: f32, field: f32) -> (f32, f32, Vec2) {
+    fn sample_cut(
+        &self,
+        p: Vec3,
+        local: Vec3,
+        front: f32,
+        field: f32,
+        bank: Vec2,
+        active: f32,
+    ) -> (f32, f32, Vec2) {
         if let Some(gather) = &self.gathered {
             let (uv, sections) = gather.sample(local, self.size.x * 0.5, self.parting);
             let crown = local.y.clamp(0., 1.);
@@ -284,8 +340,6 @@ impl Groom {
                 |cut| cut.rise(local, field, 0.5, (sections * 330.).min(1.)),
             );
             if let Some(part) = self.parting {
-                let bank = part.coordinates(local, self.size.x * 0.5);
-                let active = 2. * bank.y / part.width;
                 let roots = super::cut::smooth((bank.x.abs() - bank.y) / (0.007 + part.width));
                 taper *= 1. - active * (1. - roots);
             }
@@ -437,7 +491,6 @@ impl Groom {
         let mut height =
             0.0012 + taper * (bulk + curl_mass * cluster + relief + combed - part).max(0.0005);
         if let Some(cut) = self.parting {
-            let (bank, active) = self.bank(cut, local);
             let distance = (bank.x.abs() - bank.y).max(0.);
             let root = super::cut::smooth(distance / (0.007 + cut.width));
             height = 0.0012 + (height - 0.0012) * (1. - active * (1. - root));

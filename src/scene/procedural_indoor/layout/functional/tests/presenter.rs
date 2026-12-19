@@ -135,3 +135,26 @@ fn presenters_can_use_the_reading_side_with_varied_collision_checked_poses() {
         positions.len()
     );
 }
+
+#[test]
+fn wide_teaching_board_keeps_a_complete_presenter_station_on_stage() {
+    let room =
+        IndoorManifest::generate_with_humans(5_250_235, IndoorLayout::Mixed, 0.9, 0, 1.).unwrap();
+    validate_layout(&room).unwrap();
+    let hall = room
+        .functional_programs()
+        .iter()
+        .find(|p| p.activity == IndoorLayout::LectureHall)
+        .unwrap();
+    let desk = hall
+        .members
+        .iter()
+        .map(|&id| &room.objects[id])
+        .find(|o| lectern::installed(o))
+        .unwrap();
+    let (lo, hi) = access::bounds(desk);
+    assert!(room.placement_clear(desk, 0.035));
+    assert!(room.floor_support_clear(lo, hi));
+    assert!(desk.position.y > 0.1);
+    assert!(hall.reservations.iter().all(|r| !r.overlaps(lo, hi)));
+}

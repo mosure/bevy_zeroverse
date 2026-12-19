@@ -3,11 +3,16 @@
 //! generated here independently, without its assets, shaders or runtime dependency.
 pub(super) mod bed;
 mod broadleaf;
+mod cactus;
+mod fitted;
+mod strelitzia;
+pub(super) use strelitzia::PaddleFan;
 mod cane;
 pub(crate) use cane::CaneHabit;
 pub(super) mod landscape;
 mod leaf;
-pub(super) use leaf::append_patch as append_leaf_patch;
+mod venation;
+pub(super) use super::geometry::patch::append_patch as append_leaf_patch;
 use leaf::{blade, incline};
 mod habits;
 mod palm;
@@ -64,6 +69,8 @@ pub fn species_name(variant: u32) -> &'static str {
 /// Independent morphology controls; species constrains growth habit, not a mesh.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(super) struct Growth {
+    #[serde(skip)]
+    veins: venation::Atlas,
     pub pot_fraction: f32,
     pub pot_radius: f32,
     pub pot_taper: f32,
@@ -96,6 +103,7 @@ impl Growth {
         let mut crown = stream(seed, 6440);
         let maturity: f32 = age.random_range(0.25..1.);
         let mut growth = Self {
+            veins: venation::Atlas::default(),
             maturity,
             pot_fraction: rng.random_range(0.22..0.48),
             pot_radius: rng.random_range(0.38..0.88),
@@ -229,7 +237,10 @@ enum Roots {
 
 fn build_plant(a: &mut Assembly, o: &IndoorObject, version: u32, roots: Roots) {
     let h = o.size.y;
-    let growth = Growth::sample(o.seed);
+    let growth = Growth {
+        veins: venation::Atlas::for_plant(o.seed, version),
+        ..Growth::sample(o.seed)
+    };
     // The foliage envelope includes maximum leaf-width modulation and droop.
     let spread = o.size.x.min(o.size.z) * 0.40;
     let (soil, soil_radius, rim, outer) = if matches!(roots, Roots::Bed) {
@@ -308,6 +319,20 @@ fn build_plant(a: &mut Assembly, o: &IndoorObject, version: u32, roots: Roots) {
         spread,
         radius: o.size.x.min(o.size.z) * 0.48,
     };
+    if version >= fitted::VERSION {
+        match o.variant % SPECIES {
+            3 => return split_leaf::fitted(a, o, &growth, space),
+            14 => return PaddleFan::sample(o.seed, &growth).build(a, o.seed, &growth, space),
+            15 => {
+                return FanPalm::sample(o.seed, &growth, version).fitted(a, o.seed, &growth, space)
+            }
+            _ => {}
+        }
+    }
+    if version >= cactus::VERSION && matches!(o.variant % SPECIES, 8 | 9) {
+        cactus::build(a, o, &growth, space);
+        return;
+    }
     if version >= CANOPY_VERSION {
         match o.variant % SPECIES {
             2 => return upright::Sword::sample(o.seed, &growth).build(a, o.seed, &growth, space),

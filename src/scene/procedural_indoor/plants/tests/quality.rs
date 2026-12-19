@@ -4,6 +4,8 @@ use super::*;
 use crate::scene::procedural_indoor::objects::{audit, build_object};
 use serde_json::json;
 
+mod tropical;
+
 fn is_foliage(surface: Surface) -> bool {
     matches!(
         surface,

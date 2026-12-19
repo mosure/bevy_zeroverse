@@ -10,6 +10,16 @@ pub(crate) fn loose(kind: ObjectKind, r: &mut impl Rng) -> Option<Vec3> {
             r.random_range(0.19..0.29),
             r.random_range(0.30..0.40),
         ),
+        DocumentTray => Vec3::new(
+            r.random_range(0.23..0.28),
+            r.random_range(0.07..0.16),
+            r.random_range(0.30..0.36),
+        ),
+        DeskOrganizer => Vec3::new(
+            r.random_range(0.13..0.23),
+            r.random_range(0.10..0.19),
+            r.random_range(0.09..0.16),
+        ),
         TissueBox => {
             // Bare casing dimensions. The installed draw adds its own height
             // before support admission without changing these proportions.
@@ -284,8 +294,19 @@ pub(crate) fn loose(kind: ObjectKind, r: &mut impl Rng) -> Option<Vec3> {
     })
 }
 
-/// Envelopes of the actual dish builder, not interchangeable width/height
-/// jitter: small cups, tall glasses, shallow bowls and dinner/side plates.
+/// A plate in active service is more likely a main course than a saucer.
+/// Keep both tails and use the same two draws as the general plate stock.
+pub(crate) fn dinner_plate(r: &mut impl Rng) -> Vec3 {
+    let diameter = 0.105 + 0.205 * r.random::<f32>().sqrt();
+    Vec3::new(
+        diameter / 0.86,
+        r.random_range(0.035..0.10),
+        diameter / 0.86,
+    )
+}
+
+/// Envelopes of the actual dish builder for small cups, tall glasses,
+/// shallow bowls and dinner or side plates.
 pub(crate) fn dish(style: u8, r: &mut impl Rng) -> Vec3 {
     let (diameter, height, diameter_fraction) = match style {
         0 => (

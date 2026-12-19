@@ -11,7 +11,7 @@ fn seeded_iris_has_a_dark_pupil_rim_and_stroma_with_bounded_light_adaptation() {
         let pupil = optics.adapted_pupil(200.);
         assert_eq!(pupil, optics.pupil_fraction);
         assert!(optics.adapted_pupil(5.) > pupil && optics.adapted_pupil(1200.) < pupil);
-        let chart = PigmentChart::new(seed, face.iris, pupil, true);
+        let chart = PigmentChart::new(seed, face.iris, pupil, face.portrait);
         let pupil = chart.color(Vec2::ZERO);
         let rim = chart.color(Vec2::X * 0.986);
         let iris = chart.color(Vec2::X * 0.72);
@@ -30,7 +30,7 @@ fn seeded_iris_has_a_dark_pupil_rim_and_stroma_with_bounded_light_adaptation() {
 #[test]
 fn eye_map_is_opaque_reproducible_and_clamps_to_sclera_at_every_mip() {
     let face = FaceProgram::sample(73);
-    let chart = PigmentChart::new(73, face.iris, 0.50, true);
+    let chart = PigmentChart::new(73, face.iris, 0.50, face.portrait);
     let image = chart.image();
     let data = image.data.as_ref().unwrap();
     assert_eq!(*data, chart.image().data.unwrap());
@@ -118,4 +118,45 @@ fn ocular_pigment_follows_room_light_and_is_independent_of_camera_exposure_bias(
     assert!(pupil_pixels(&dark) > 2 * pupil_pixels(&daylight));
     meter(&mut scene, 900., -1.5);
     assert_eq!(daylight, render(&scene));
+}
+
+#[test]
+fn limbus_softens_the_scleral_edge_without_washing_out_the_pupil() {
+    let mut peak = [0.0; 2];
+    let mut n = 0;
+    for seed in 0..96 {
+        let p = FaceProgram::sample(seed);
+        let new = p.portrait.unwrap();
+        let old = PortraitFit {
+            detail: None,
+            ..new
+        };
+        for (i, fit) in [old, new].into_iter().enumerate() {
+            let eye = PigmentChart::new(seed, p.iris, 0.38, Some(fit));
+            let centre = eye.color(Vec2::ZERO);
+            assert_eq!(centre, eye.color(Vec2::X * 0.30));
+            for j in 0..12 {
+                let d = Vec2::from_angle(j as f32 * std::f32::consts::TAU / 12.);
+                let mut previous = eye.color(d * 0.94);
+                let mut step = 0.0_f32;
+                for k in 1..=10 {
+                    let color = eye.color(d * (0.94 + 0.02 * k as f32));
+                    step = step.max(color.distance(previous));
+                    previous = color;
+                }
+                peak[i] += step;
+                assert!(previous.distance(centre) > 0.73);
+                assert!(eye.color(d * 0.87).distance(centre) > 0.04);
+                assert_eq!(eye.color(d * 1.62), eye.color(d * 2.2));
+                if i == 0 {
+                    n += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "Iris rim, {n} directions, average peak sRGB step at 0.02 radii: {:?}",
+        peak.map(|s| s / n as f32)
+    );
+    assert!(peak[1] < 0.57 * peak[0]);
 }

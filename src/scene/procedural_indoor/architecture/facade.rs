@@ -11,6 +11,8 @@ mod sampling;
 pub(crate) use sampling::WindowFrontage;
 mod sash;
 pub use sash::{PaneInstallation, SashHinge, SashStock};
+mod sill;
+pub(crate) use sill::{overlaps_sill, sill_limit};
 #[cfg(test)]
 mod tests;
 pub mod treatments;

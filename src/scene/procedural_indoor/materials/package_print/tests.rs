@@ -6,6 +6,69 @@ use crate::scene::procedural_indoor::{
 use sha2::{Digest, Sha256};
 
 #[test]
+fn a_label_seen_through_the_neck_blocks_the_drink_behind_it() {
+    // In 5021512 an elevated view through a bottle's clear upper wall
+    // read the depth of a can up to 10 cm behind the opaque label.
+    let o = (0..64)
+        .map(|seed| audit::fixture(ObjectKind::WaterBottle, seed))
+        .find(|o| beverages::parameters(o).style < 2)
+        .unwrap();
+    let old = Print::for_object(&o);
+    let film = old.at_version(BACKED_LABELS);
+    let retail = (Surface::Plastic, old.slot);
+    let bottle = (Surface::Plastic, film.slot);
+    let mut scene =
+        IndoorManifest::generate_with_humans(13, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+    scene.objects.clear();
+    let mut stock = None;
+    for version in [BACKED_LABELS - 1, BACKED_LABELS] {
+        scene.generator_version = version;
+        let backed = version >= BACKED_LABELS;
+        let key = if backed { bottle } else { retail };
+        let assembly = super::super::super::objects::build_object_at_version(&o, None, version);
+        let id = Print::for_object(&o).at_version(version).label();
+        assert!(assembly.parts.contains_key(&(Surface::Plastic, id)));
+        // The standalone material viewer can supply a part list without a
+        // corresponding room object. The keyed finish must work there too.
+        for slots in [Some(vec![key]), Some(vec![key, retail]), None] {
+            let selection = slots.map(|keys| MaterialSelection {
+                finishes: keys.into_iter().collect(),
+                surfaces: Default::default(),
+                direct_surfaces: Default::default(),
+            });
+            if selection.is_none() {
+                scene.objects.push(o.clone());
+            }
+            let mut images = Assets::default();
+            let mut mats = Assets::default();
+            let mut variants = BTreeMap::new();
+            install(
+                &scene,
+                &mut images,
+                &mut mats,
+                selection.as_ref(),
+                &mut variants,
+            );
+            scene.objects.clear();
+            let label = mats.get(&variants[&key]).unwrap();
+            assert_eq!(label.cull_mode.is_none(), backed);
+            assert_eq!(label.double_sided, backed);
+            let map = images
+                .get(label.base_color_texture.as_ref().unwrap())
+                .unwrap();
+            let digest = Sha256::digest(map.data.as_ref().unwrap());
+            assert_eq!(digest, *stock.get_or_insert(digest));
+            assert_eq!(images.len(), 1);
+            if let Some(handle) = variants.get(&retail) {
+                let m = mats.get(handle).unwrap();
+                assert!(!m.double_sided && m.cull_mode.is_some());
+                assert_eq!(m.base_color_texture, label.base_color_texture);
+            }
+        }
+    }
+}
+
+#[test]
 fn installed_packaging_matches_consumed_parts_and_replays_filtered_ink_per_lot() {
     let mut scene =
         IndoorManifest::generate_with_humans(13, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();

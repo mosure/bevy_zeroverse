@@ -128,7 +128,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
         | ObjectKind::CeilingMicrophoneArray => return conferencing::build(a, o, version),
         ObjectKind::VideoBar => return video_bar::build(a, o),
         ObjectKind::SecurityCamera | ObjectKind::WirelessAccessPoint => {
-            return ceiling_device::build(a, o, version)
+            return ceiling_device::build(a, o, version);
         }
         ObjectKind::PowerStrip => return power_strip::build(a, o),
         ObjectKind::Cable => return wires::build(a, o),
@@ -145,6 +145,17 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     }
 }
 
+/// Service appliances with a modeled mains inlet. The gravity-fed dispenser
+/// has the same category as the electrically cooled models but no connector.
+pub(crate) fn wired_appliance(o: &IndoorObject) -> bool {
+    use ObjectKind::*;
+    match o.kind {
+        CoffeeMaker | CoffeeGrinder | HotFoodWell => true,
+        DrinkDispenser => super::public::dispenser::power_port(o).is_some(),
+        _ => false,
+    }
+}
+
 /// Exact world-space attachment points shared by route generation and audits.
 /// Power-strip target ports distinguish USB-C PD from the mains receptacle.
 pub(crate) fn power_port(o: &IndoorObject, low_voltage: bool) -> Option<Vec3> {
@@ -155,7 +166,7 @@ pub(crate) fn power_port(o: &IndoorObject, low_voltage: bool) -> Option<Vec3> {
         ObjectKind::DrinkDispenser if !low_voltage => super::public::dispenser::power_port(o)?,
         ObjectKind::Printer if !low_voltage => super::utilities::printer::power_port(o),
         ObjectKind::CoffeeGrinder if !low_voltage => super::public::espresso::power_port(o),
-        ObjectKind::CoffeeMaker if !low_voltage => Vec3::new(0., s.y * 0.10, -s.z * 0.5 - 0.001),
+        ObjectKind::CoffeeMaker if !low_voltage => super::hospitality::coffee::power_port(o),
         ObjectKind::PcTower if !low_voltage => {
             super::desktop::ports::tower_local(o, super::desktop::ports::TowerJack::Mains)
         }
@@ -180,8 +191,15 @@ pub(crate) fn power_port_normal(o: &IndoorObject, low_voltage: bool) -> Option<V
             Vec3::NEG_Z
         }
         ObjectKind::Projector => projector::body_parameters(o).port_normal(),
-        ObjectKind::Printer | ObjectKind::HotFoodWell if !low_voltage => Vec3::NEG_Z,
-        ObjectKind::CoffeeMaker | ObjectKind::CoffeeGrinder | ObjectKind::PcTower => Vec3::NEG_Z,
+        ObjectKind::Printer
+        | ObjectKind::HotFoodWell
+        | ObjectKind::CoffeeMaker
+        | ObjectKind::CoffeeGrinder
+            if !low_voltage =>
+        {
+            Vec3::NEG_Z
+        }
+        ObjectKind::PcTower => Vec3::NEG_Z,
         ObjectKind::WallOutlet if !low_voltage => Vec3::Z,
         ObjectKind::FloorOutlet if !low_voltage && super::floor::is_open(o) => Vec3::Y,
         ObjectKind::PowerStrip if low_voltage => Vec3::Z,

@@ -20,7 +20,14 @@ pub(super) fn settle(
     let build = h.build - 1.;
     let twist = pose.torso_twist.abs();
     let allowance = stream(h.seed, u64::from_le_bytes(*b"BackFold")).random_range(0.004..0.014);
-    let hip_radius = 0.116 * s.sqrt() + 0.048 * build + 0.054 * (build - 0.05).max(0.);
+    let dressed = scene.generator_version
+        >= crate::scene::procedural_indoor::objects::chairs::OCCUPIED_LOUNGE
+        && h.chair
+            .is_some_and(|i| matches!(scene.objects[i].variant, 0..=5 | 9));
+    // Include the waistband and the lower shirt. At this height the back
+    // of a dressed pelvis can be farther behind the joint than the ribs.
+    let rear = if dressed { 0.136 } else { 0.116 };
+    let hip_radius = rear * s.sqrt() + 0.048 * build + 0.054 * (build - 0.05).max(0.);
     let hip = (hip_radius + allowance - space.lumbar - pan.forward_m).max(0.);
     let tail = match HairStyle::from_id(h.hairstyle) {
         Some(
@@ -32,35 +39,77 @@ pub(super) fn settle(
         Some(HairStyle::Locs | HairStyle::TwinBraids | HairStyle::Braid | HairStyle::Ponytail) => {
             0.061
         }
+        // Shorter ends and elevated tails only reach taller shells.
+        Some(HairStyle::Bob | HairStyle::AsymmetricBob | HairStyle::HighPonytail) if dressed => {
+            0.09 * ((space.rise - 0.395) / 0.115).clamp(0., 1.)
+        }
         _ => 0.,
     };
     let height = ((space.rise - 0.255) / 0.12).clamp(0., 1.);
     // On a narrow back the projecting corner meets the wearer's flank
     // well before the centre of the backrest meets their spine.
     let overhang = (0.5 * h.shoulder_width - space.sides.1.x).max(0.);
-    let radius = 0.142 * s + 0.055 * build + (0.151 + overhang) * twist + allowance + tail * height;
-    let upper = (radius - space.shoulder - pan.forward_m + 0.30 * pose.lean.y).max(0.) * height;
+    let radius = (if dressed { 0.153 } else { 0.142 }) * s
+        + 0.055 * build
+        + (0.151 + overhang) * twist
+        + allowance
+        + tail * height;
+    // A curved shell has more room in the middle than at the
+    // shoulder blades. Estimate the free depth at their lateral reach.
+    let corners = if dressed {
+        let half_width = (space.sides.1.x - space.sides.0.x) * 0.5;
+        let side = 0.32 * h.shoulder_width + pose.weight_shift.abs();
+        let cup = (space.lumbar - space.sides.0.z).clamp(0., 0.036);
+        cup * (side / half_width).min(1.).powi(2)
+    } else {
+        0.
+    };
+    let upper =
+        (radius + corners - space.shoulder - pan.forward_m + 0.30 * pose.lean.y).max(0.) * height;
     let need = upper.max(hip);
     // Leave room for the outside of a dressed hip and the armrest post
     // when a broad occupant would otherwise lean into a narrow pad.
     let lateral = pad.map_or(pose.weight_shift, |(lo, _)| {
-        let free = (lo.x - 0.203 * s * h.build.sqrt() - 0.010).max(0.);
+        let hips = if dressed {
+            0.216 * s.sqrt() * h.build.powf(0.70)
+        } else {
+            0.203 * s * h.build.sqrt()
+        };
+        let free = (lo.x - hips - 0.010).max(0.);
         pose.weight_shift.clamp(-free, free)
     });
     if need < 0.003 && (pose.weight_shift - lateral).abs() < 0.002 {
         return None;
     }
-    let available = poses::PanPosture::MAX_SLIDE - pan.forward_m;
+    let travel = poses::PanPosture::travel(pan.front_m);
+    let available = travel - pan.forward_m;
     let advance = need.min(available);
     let mut next = h.clone();
-    let mut attempt = |forward: f32, upper: f32| {
+    let mut attempt = |forward: f32, upper: f32, preserve_reach: bool| {
         let mut p = pose.clone();
         p.weight_shift = lateral;
-        p.pan_posture.as_mut().unwrap().forward_m =
-            (pan.forward_m + forward).min(poses::PanPosture::MAX_SLIDE);
-        let hinge = ((upper - forward).max(0.) / (0.30 * s)).min(0.185);
+        p.pan_posture.as_mut().unwrap().forward_m = (pan.forward_m + forward).min(travel);
+        let hinge = ((upper - forward).max(0.) / (0.30 * s)).min(if dressed && tail > 0. {
+            0.24
+        } else {
+            0.185
+        });
         p.lean.y -= hinge.min((p.lean.y + 0.265).max(0.));
         next.joints = p.solve(h.stature, h.build, h.shoulder_width, true);
+        if preserve_reach {
+            // A free hand that was just above a desk can swing through it
+            // when the wearer leans. Bend the elbow to keep the earlier
+            // wrist target. Planted palms still use the surface solve below.
+            let untwist = p.torso_rotation().inverse();
+            for arm in 0..2 {
+                if !h.worktop_contact.as_ref().is_some_and(|c| c.palms[arm]) {
+                    let shoulder = 5 + arm * 4;
+                    let reach = h.joints[shoulder + 2] - next.joints[shoulder];
+                    p.aim_wrist(arm, untwist * reach, h.stature);
+                }
+            }
+            next.joints = p.solve(h.stature, h.build, h.shoulder_width, true);
+        }
         let drawn = p.seated_ankle_setback_m.is_some();
         next.pose_program = Some(p);
         if let Some(mut contact) = h.worktop_contact.clone() {
@@ -82,7 +131,26 @@ pub(super) fn settle(
     };
     // Where a stretcher leaves little knee room try hinging instead,
     // then partial relief with a smaller change to the original pose.
-    if attempt(advance, upper) {
+    if attempt(advance, upper, false) {
+        return Some(next);
+    }
+    // A long lock can brush a high shell even when the sitter can
+    // only lean a little. Scale this hinge to the height of the contact,
+    // without shifting knees under the desk or releasing either palm.
+    let tip = (upper / space.rise.max(0.38)).min(0.12);
+    let bend = 0.30 * s * tip;
+    // Before moving the seat beneath the occupant, make sure the
+    // translation does not retain a sideways lean into an upright.
+    if dressed
+        && (lateral - pose.weight_shift).abs() > 0.003
+        && (attempt(advance, upper, true)
+            || attempt(advance * 0.45, upper * 0.45, true)
+            || (bend > 0.006 && attempt(0., bend, true))
+            || attempt(0., 0., true))
+    {
+        return Some(next);
+    }
+    if dressed && tail > 0. && upper > advance + 0.014 && bend > 0.006 && attempt(0., bend, true) {
         return Some(next);
     }
     if advance > 0.008 && support.is_some() {
@@ -90,8 +158,19 @@ pub(super) fn settle(
             return Some(pulled);
         }
     }
-    if (advance > 0.008 && upper > 0.008 && attempt(0., upper))
-        || (need > 0.012 && attempt(advance * 0.45, upper * 0.45))
+    if (advance > 0.008 && upper > 0.008 && attempt(0., upper, false))
+        || (scene.generator_version
+            >= crate::scene::procedural_indoor::objects::chairs::OCCUPIED_LOUNGE
+            && support.is_some()
+            && (upper > 0.012 || (dressed && hip > 0.007))
+            && h.worktop_contact
+                .as_ref()
+                .is_none_or(|c| c.palms != [true, true])
+            && ((dressed && advance > 0.006 && attempt(advance, upper, true))
+                || (upper > 0.012 && attempt(0., upper, true))
+                || (advance > 0.015 && attempt(advance * 0.55, upper, true))))
+        || (dressed && bend > 0.009 && attempt(0., bend * 0.48, true))
+        || (need > 0.012 && attempt(advance * 0.45, upper * 0.45, false))
     {
         Some(next)
     } else {
@@ -133,7 +212,13 @@ fn pull_chair(
     advance: f32,
 ) -> Option<IndoorHuman> {
     let id = h.chair?;
-    let remaining = poses::PanPosture::MAX_SLIDE - h.pose_program.as_ref()?.pan_posture?.forward_m;
+    // A closed case constrains the ankle in chair space. Translating
+    // an existing solution cannot keep its planted feet in the same place.
+    let pan = h.pose_program.as_ref()?.pan_posture?;
+    if poses::PanPosture::travel(pan.front_m) > poses::PanPosture::MAX_SLIDE {
+        return None;
+    }
+    let remaining = poses::PanPosture::MAX_SLIDE - pan.forward_m;
     if !(advance > 0. && advance <= remaining) {
         return None;
     }
@@ -147,7 +232,13 @@ fn pull_chair(
         return None;
     }
     seat.position += away * advance;
+    let (lo, hi) = seat.bounds();
     if scene.objects.iter().any(|o| {
+        if equipment::services::reserves_access(o)
+            && !equipment::services::clears_moved_furniture(scene, o, &seat, (lo, hi))
+        {
+            return true;
+        }
         if o.support == Some(id) {
             return true;
         }
@@ -172,7 +263,6 @@ fn pull_chair(
     if !equipment::cables_clear_proposed_prop(scene, &seat) {
         return None;
     }
-    let (lo, hi) = seat.bounds();
     if scene.humans.iter().any(|o| {
         if o.id == h.id {
             return false;
@@ -187,6 +277,18 @@ fn pull_chair(
     let pose = next.pose_program.as_mut()?;
     let pan = pose.pan_posture.as_mut()?;
     pan.forward_m = (pan.forward_m + advance).min(poses::PanPosture::MAX_SLIDE);
+    // The feet stay planted while the chair moves underneath them. The
+    // per-foot limits used to fit around the spokes are in chair space too.
+    // Leaving them behind pulls the feet backwards when clearance rebuilds
+    // the pose with wider shoulders, underestimating the toe envelope.
+    if let Some(reach) = &mut pan.min_ankle_reach_m {
+        for limit in reach {
+            *limit += advance;
+        }
+        if !pan.valid() {
+            return None;
+        }
+    }
     let drawn = pose.seated_ankle_setback_m.is_some();
     for v in &mut next.joints {
         v.z -= advance;
@@ -207,6 +309,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pulling_a_chair_back_preserves_the_planted_feet_in_clearance_and_replay() {
+        use crate::scene::procedural_indoor::humans::build_human;
+
+        let room =
+            IndoorManifest::generate_with_humans(233, IndoorLayout::Mixed, 0., 0, 1.).unwrap();
+        let person = room.wearer(10_256_967_066_400_131_502);
+        let pose = person.pose_program.as_ref().unwrap();
+        let pan = pose.pan_posture.unwrap();
+        assert!(pan.forward_m > 0.06 && pan.min_ankle_reach_m.is_some());
+        let replay = pose.solve(person.stature, person.build, person.shoulder_width, true);
+        for i in [15, 16, 19, 20] {
+            assert!(replay[i].distance(person.joints[i]) < 1e-5, "joint {i}");
+        }
+        let (lo, hi) = build_human(person).bounds();
+        assert!(lo.cmpge(person.bounds_min - Vec3::splat(0.001)).all());
+        assert!(hi.cmple(person.bounds_max + Vec3::splat(0.001)).all());
+    }
+
+    #[test]
     fn settling_the_sleeves_cannot_push_a_seat_into_a_power_lead() {
         for (seed, density, people) in [(393, 0.7, 0.25), (412, 0.65, 1.), (962, 1., 1.)] {
             let scene =
@@ -220,6 +341,53 @@ mod tests {
             }
             assert!(checked > 0);
         }
+    }
+
+    #[test]
+    fn a_late_seat_adjustment_leaves_wall_equipment_reachable() {
+        for seed in [1651890, 1662067, 1662886] {
+            let room =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45)
+                    .unwrap();
+            crate::scene::procedural_indoor::validation::validate_layout(&room).unwrap();
+            assert!(room.humans.iter().any(|h| h.chair.is_some()));
+            if seed == 1651890 {
+                // A changed set of laptop users can already occupy the
+                // service zone when mounting is attempted. Replay the
+                // earlier installation separately below.
+                continue;
+            }
+            let device = room
+                .objects
+                .iter()
+                .find(|o| o.kind == ObjectKind::FireExtinguisher)
+                .unwrap();
+            assert!(equipment::services::mounted_clear(&room, device), "{seed}");
+        }
+
+        let mut scene = crate::scene::procedural_indoor::humans::fixtures::fitted_seat(
+            1651890,
+            14_295_595_024_270_314_739,
+        );
+        let h = &scene.humans[0];
+        let id = h.chair.unwrap();
+        let mut seat = scene.objects[id].clone();
+        let device = scene.objects.last().unwrap();
+        assert_eq!(device.kind, ObjectKind::FireExtinguisher);
+        assert!(equipment::services::mounted_clear(&scene, device));
+        let step = 0.069;
+        seat.position += seat.transform().rotation * Vec3::Z * step;
+        assert!(!equipment::services::clears_moved_furniture(
+            &scene,
+            device,
+            &seat,
+            seat.bounds()
+        ));
+        let columns = PlacementStructure::new();
+        let fit = SeatFit::new(id, seat.interaction_target.unwrap());
+        assert!(pull_chair(&scene, h, &columns, Some(&fit), step).is_none());
+        scene.objects.pop();
+        assert!(pull_chair(&scene, h, &columns, Some(&fit), step).is_some());
     }
 
     #[test]

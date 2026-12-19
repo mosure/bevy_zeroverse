@@ -9,24 +9,11 @@ pub(super) fn feather(line: &[[Vec2; 2]], taper: ClipperTaper) -> Vec<u8> {
     let width = 3.12 - 2.4 * taper.edge_fraction;
     let mut mask = vec![255; SIZE * SIZE];
     for segment in line {
-        let [a, b] = segment.map(|point| point * (SIZE as f32) - 0.5);
-        let v = b - a;
-        let inv = v.length_squared().max(1e-12).recip();
-        let lo = (a.min(b) - width).ceil().max(Vec2::ZERO).as_uvec2();
-        let hi = (a.max(b) + width)
-            .floor()
-            .min(Vec2::splat((SIZE - 1) as f32))
-            .as_uvec2();
-        for y in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                let p = Vec2::new(x as f32, y as f32) - a;
-                let delta = p - v * (p.dot(v) * inv).clamp(0., 1.);
-                let t = (delta.length() / width).min(1.);
-                let w = 0.11 + 0.89 * t * t * (3. - 2. * t);
-                let texel = &mut mask[y as usize * SIZE + x as usize];
-                *texel = (*texel).min((255. * w).round() as u8);
-            }
-        }
+        super::super::contour::visit::<SIZE>(*segment, width, |i, _, distance| {
+            let t = distance / width;
+            let w = 0.11 + 0.89 * t * t * (3. - 2. * t);
+            mask[i] = mask[i].min((255. * w).round() as u8);
+        });
     }
     mask
 }
@@ -98,8 +85,10 @@ mod tests {
             }
             let mut staged = Assets::<Image>::default();
             let mut standalone = Assets::<Image>::default();
-            let fitted = install(&scene, &mut staged, Some(&lines));
-            let replay = install(&scene, &mut standalone, None);
+            let fitted = install(&scene, &mut staged, &lines);
+            let cached =
+                crate::scene::procedural_indoor::humans::body::palette_grooms(&scene.humans);
+            let replay = install(&scene, &mut standalone, &cached.clippers);
             for h in &scene.humans {
                 let Some(line) = lines.get(&h.id) else {
                     continue;

@@ -404,7 +404,7 @@ fn export_inner(
         joint_histograms: BTreeMap::new(),
         joint_histogram_policy: "16x16 row-major histograms: zones_vs_main_chairs uses X zone count [1,9), Y chairs [0,64); wood_roughness_vs_repeat uses X roughness [0,1), Y repeat metres [0,2). Clamped endpoints. sun_log10_vs_electric_log10 uses X log10 solar lux [-1,5], Y log10 electric target lux [0,3]; room_area_vs_clutter uses X room area [0,300] m2, Y clutter prior [0,1]. Inspect correlations as well as marginals.",
         occupancy_signature_estimate: 0.0,
-        occupancy_signature_policy: "HyperLogLog 4096 registers, about 1.63 percent relative standard error. Hashes 12x12 normalized object-category occupancy and 10cm partition geometry; ignores random seeds, textures and colours. Diagnostic only; not a proof of perceptual uniqueness or training utility.",
+        occupancy_signature_policy: "Counts up to 512 distinct 64-bit fingerprints exactly, then uses 4096 HyperLogLog registers with about 1.63 percent relative standard error. Each fingerprint covers a 12x12 grid of object categories and 10 cm partition geometry. It ignores random seeds, textures and colours. This diagnostic measures spatial variety only.",
         placement_heatmaps: BTreeMap::new(),
         stratified_seeds: BTreeMap::new(),
     };
@@ -447,8 +447,7 @@ fn export_inner(
                     numeric.push("sky_haze", f64::from(sky.haze))?;
                     numeric.push("sky_cloud_frequency", f64::from(sky.cloud_frequency))?;
                     if scene.generator_version >= super::sky::clouds::FIRST_VERSION {
-                        let weather =
-                            super::sky::clouds::Weather::sample(sky, scene.generator_version);
+                        let weather = super::sky::clouds::Weather::for_scene(sky, &scene);
                         numeric.push("sky_map_side_texels", weather.size as f64)?;
                         numeric.push(
                             "sky_high_cirrus_present",
@@ -1148,9 +1147,14 @@ fn export_inner(
                 let plane = scene.support_plane(o);
                 if let (Some(SupportPlane::LowerShelf), Some(id)) = (plane, o.support) {
                     *shelf_loads.entry(id).or_default() += 1;
+                    let category = if scene.objects[id].kind == ObjectKind::Locker {
+                        "locker_shelf_item"
+                    } else {
+                        "table_lower_shelf_item"
+                    };
                     *report
                         .categories
-                        .entry("table_lower_shelf_item".into())
+                        .entry(category.into())
                         .or_default()
                         .entry(format!("{:?}", o.kind))
                         .or_default() += 1;
@@ -1161,6 +1165,16 @@ fn export_inner(
         regularity::record_tabletops(&scene, &support_planes, &mut numeric)?;
         for object in &scene.objects {
             content::record_object(&scene, object, &mut report.categories, &mut numeric)?;
+            if scene.generator_version
+                >= super::objects::public::education::changing::STORAGE_VERSION
+                && !object.neighbor
+                && object.kind == ObjectKind::Locker
+            {
+                numeric.push(
+                    "locker_shelf_items",
+                    shelf_loads.get(&object.id).copied().unwrap_or_default() as f64,
+                )?;
+            }
             if !object.neighbor && object.kind.is_surface() {
                 let p = super::items::parameters(&scene, object);
                 *report
@@ -1381,7 +1395,9 @@ fn export_inner(
                     numeric.push(name, value as f64)?;
                 }
             }
-            if let Some(meal) = super::objects::kitchen::serving_for_object(object) {
+            if let Some(meal) =
+                super::objects::kitchen::serving_for_object(object, scene.generator_version)
+            {
                 *report
                     .categories
                     .entry("dining_serving".into())
@@ -1430,7 +1446,26 @@ fn export_inner(
                 }
             } else if object.kind.has_table_outline() {
                 let p = super::objects::tables::parameters(object);
-                if p.top_surface == super::materials::Surface::Wood {
+                let linen = super::objects::tables::dining_linen(object);
+                if let Some(cloth) = linen {
+                    let reverse =
+                        cloth.table_slot(object, scene.generator_version) != cloth.weave.slot();
+                    for (key, label) in [
+                        ("table_linen_weave", format!("{:?}", cloth.weave)),
+                        (
+                            "table_linen_dye",
+                            if reverse { "reverse" } else { "house" }.to_owned(),
+                        ),
+                    ] {
+                        *report
+                            .categories
+                            .entry(key.into())
+                            .or_default()
+                            .entry(label)
+                            .or_default() += 1;
+                    }
+                    numeric.push("table_linen_max_drop_m", cloth.max_drop_m.into())?;
+                } else if p.top_surface == super::materials::Surface::Wood {
                     let wood = super::objects::tables::TimberProgram::sample(
                         super::objects::tables::product_seed(object),
                     );
@@ -1505,7 +1540,10 @@ fn export_inner(
                     })
                     .or_default() += 1;
                 for (key, value) in [
-                    ("table_top_thickness_m", p.top_thickness),
+                    (
+                        "table_top_thickness_m",
+                        linen.map_or(p.top_thickness, |cloth| cloth.core_thickness(&p)),
+                    ),
                     ("table_outline_exponent", p.outline_exponent),
                     ("table_taper", p.taper),
                     ("table_capsule_blend", p.capsule_blend),
@@ -1588,7 +1626,10 @@ fn export_inner(
                     .categories
                     .entry("table_top_surface".into())
                     .or_default()
-                    .entry(format!("{:?}", p.top_surface))
+                    .entry(format!(
+                        "{:?}",
+                        linen.map_or(p.top_surface, |_| super::materials::Surface::Fabric)
+                    ))
                     .or_default() += 1;
             }
             let (category, family) = match object.kind {
@@ -1706,12 +1747,14 @@ fn export_inner(
                         object,
                         scene.generator_version,
                     );
+                    let support = p.support_at(object, scene.generator_version);
                     for (key, value) in [
                         ("stool_seat_height_m", p.seat_height_m),
                         (
                             "stool_seat_to_rail_drop_m",
-                            p.seat_height_m - p.support(object).rail_top_m,
+                            p.seat_height_m - support.rail_top_m,
                         ),
+                        ("stool_footrest_depth_m", support.rail_depth_m),
                         ("stool_seat_aspect", p.seat_aspect),
                         ("stool_seat_roundness", p.seat_roundness),
                         ("stool_padding_m", p.padding_m),
@@ -1969,6 +2012,18 @@ fn export_inner(
                     "human_hand_fixation_selected",
                     f64::from(u8::from(p.hand_fixation.is_some())),
                 )?;
+                if human.pose.seated() {
+                    numeric.push(
+                        "human_page_fixation_selected",
+                        f64::from(u8::from(p.page_target_m().is_some())),
+                    )?;
+                    numeric.push(
+                        "human_lesson_fixation_selected",
+                        f64::from(u8::from(
+                            p.study_target_m.is_some() && p.page_target_m().is_none(),
+                        )),
+                    )?;
+                }
                 if let Some(f) = p.hand_fixation {
                     numeric.push("human_hand_fixation_engagement", f.engagement.into())?;
                     numeric.push(
@@ -2454,6 +2509,10 @@ fn export_inner(
                 if let Some(width) = a.garment.neck_binding_width_m {
                     numeric.push("human_neck_rib_rest_m", width.into())?;
                 }
+                if let Some(s) = a.garment.sleeves {
+                    numeric.push("human_sleeve_stagger_rest_m", s.stagger_m.into())?;
+                    numeric.push("human_sleeve_turnup_rest_m", s.turnup_m.into())?;
+                }
                 if let Some(c) = &a.footwear.construction {
                     numeric.push("human_shoe_toe_spring_rest_m", f64::from(c.toe_spring))?;
                     numeric.push("human_shoe_medial_bias", f64::from(c.toe_bias))?;
@@ -2869,6 +2928,91 @@ fn joint_histogram(report: &mut CoverageReport, name: &str, x: f32, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dining_metrics_count_the_visible_cloth_and_its_dye_lot() {
+        let directory = tempfile::tempdir().unwrap();
+        let report = export_metrics_with_humans(
+            55100,
+            6,
+            1,
+            0.65,
+            IndoorLayout::Restaurant,
+            256,
+            256,
+            directory.path(),
+            0.,
+        )
+        .unwrap();
+        let count = report.categories["table_top_surface"]["Fabric"];
+        assert!(count >= 2);
+        for key in ["table_linen_weave", "table_linen_dye"] {
+            assert_eq!(report.categories[key].values().sum::<usize>(), count);
+        }
+        let drop = &report.numeric["table_linen_max_drop_m"];
+        assert_eq!(drop.count, count);
+        assert!((0.064..0.191).contains(&drop.mean));
+    }
+
+    #[test]
+    fn locker_and_table_decks_have_separate_counts_and_the_same_contact_convention() {
+        let directory = tempfile::tempdir().unwrap();
+        let report = export_metrics_with_humans(
+            910,
+            6,
+            1,
+            0.65,
+            IndoorLayout::LockerRoom,
+            256,
+            256,
+            directory.path(),
+            0.45,
+        )
+        .unwrap();
+        let csv = fs::read_to_string(directory.path().join("objects.csv")).unwrap();
+        let mut banks = BTreeMap::new();
+        let mut tables = 0;
+        for row in csv.lines().skip(1) {
+            let f: Vec<_> = row.split(',').collect();
+            if f[3] == "Locker" && f[4] == "false" {
+                banks.insert((f[0], f[2]), 0_usize);
+            }
+            if f[16] == "lower_shelf" {
+                if let Some(count) = banks.get_mut(&(f[0], f[5])) {
+                    *count += 1;
+                } else {
+                    tables += 1;
+                }
+            }
+        }
+        let total = banks.values().sum::<usize>();
+        assert!(total > 0 && banks.values().any(|&n| n == 0));
+        let n = &report.numeric["locker_shelf_items"];
+        assert_eq!(n.count, banks.len());
+        assert!((n.mean * n.count as f64 - total as f64).abs() < 1e-6);
+        let count = |key: &str| {
+            report
+                .categories
+                .get(key)
+                .map_or(0, |c| c.values().sum::<usize>())
+        };
+        assert_eq!(count("locker_shelf_item"), total);
+        assert_eq!(count("table_lower_shelf_item"), tables);
+        let stowed = report.categories["locker_shelf_item"]["Bag"];
+        assert!(stowed > 0);
+        assert_eq!(
+            report.categories["bag_placement_source"]["locker_shelf"],
+            stowed
+        );
+        assert_eq!(
+            report.categories["bag_initial_placement"]["in_locker"],
+            stowed
+        );
+        assert_eq!(count("bag_initial_placement"), count("bag_style"));
+        assert_eq!(count("bag_placement_source"), count("bag_style"));
+        assert_eq!(count("bag_reinforced_base"), count("bag_panel"));
+        assert_eq!(count("bag_end"), 2 * count("bag_panel"));
+    }
 
     #[test]
     fn avatar_metrics_count_people_and_only_worn_features() {

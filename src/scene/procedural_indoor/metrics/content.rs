@@ -5,7 +5,7 @@ use super::super::{
     layout::{IndoorManifest, IndoorObject, ObjectKind},
     materials::{self, program::MaterialRecipe, Surface},
     metrics_sort::NumericCollector,
-    objects::{equipment, seating},
+    objects::{equipment, seating, storage::bookcase::shelf_set},
 };
 use bevy::math::{Vec2, Vec3Swizzles};
 use std::{collections::BTreeMap, io};
@@ -282,10 +282,19 @@ pub(super) fn record_scene(
             )?;
         }
     }
-    numeric.push(
-        "feature_wall_edges",
-        materials::wall::feature_edges(scene).len() as f64,
-    )?;
+    let mut edges = materials::wall::feature_edges(scene);
+    if let Some(work) = materials::art::mural::Mural::sample(scene) {
+        edges.retain(|&edge| edge != work.edge);
+        let ink = materials::variants::content_seed(scene.material_seed(), Surface::Art, work.slot);
+        category(
+            categories,
+            "wall_mural_subject",
+            materials::art::parameters_at(ink, scene.generator_version).subject,
+        );
+        numeric.push("wall_mural_width_m", work.width as f64)?;
+        numeric.push("wall_mural_height_m", (work.top - work.bottom) as f64)?;
+    }
+    numeric.push("feature_wall_edges", edges.len() as f64)?;
     numeric.push("functional_programs", groups.programs.len() as f64)?;
     for p in &groups.programs {
         service_furniture::record_dining_tables(scene, p, numeric)?;
@@ -1444,7 +1453,11 @@ pub(super) fn record_object(
     }
     record_equipment(scene, o, categories, numeric)?;
     service_equipment::record(o, scene.generator_version, categories, numeric)?;
-    service_furniture::record(o, scene.generator_version, categories, numeric)?;
+    let parent_kind = o
+        .support
+        .and_then(|id| scene.objects.get(id))
+        .map(|parent| parent.kind);
+    service_furniture::record(o, parent_kind, scene.generator_version, categories, numeric)?;
     use super::super::objects::accessories::organizers;
     if scene.generator_version >= organizers::INTRODUCED
         && matches!(o.kind, ObjectKind::DocumentTray | ObjectKind::DeskOrganizer)
@@ -1716,6 +1729,20 @@ pub(super) fn record_object(
         }
     }
     match o.kind {
+        ObjectKind::Books if shelf_set::installed(o, scene.generator_version) => {
+            let set = shelf_set::ShelfSet::sample(o);
+            category(
+                categories,
+                "shelf_stock",
+                if set.files { "files" } else { "books" },
+            );
+            category(categories, "shelf_frame", format!("{:?}", set.frame));
+            numeric.push("shelf_copies", set.copies.len() as f64)?;
+            for copy in &set.copies {
+                numeric.push("shelf_copy_height_m", f64::from(copy.size.y))?;
+                numeric.push("shelf_copy_lean_rad", f64::from(copy.lean))?;
+            }
+        }
         ObjectKind::Books | ObjectKind::Notebook => {
             use super::super::objects::literature::{
                 parameters_at, spread::Spread, SPREAD_BINDING,
@@ -1776,27 +1803,37 @@ pub(super) fn record_object(
         }
         ObjectKind::PenHolder => {
             use super::super::clutter::pen_holder;
-            let p = pen_holder::parameters(o);
-            let pens = pen_holder::contents(o, &p);
-            category(categories, "pen_cup_finish", format!("{:?}", p.finish));
-            numeric.push("pen_cup_requested_tools", p.requested_pens as f64)?;
-            numeric.push("pen_cup_fitted_tools", pens.len() as f64)?;
-            numeric.push(
-                "pen_cup_wall_m",
-                f64::from(p.body_span_m.min_element() * 0.5 * p.wall_fraction),
-            )?;
-            for pen in &pens {
-                category(categories, "held_writing_mechanism", pen.tool.mechanism);
-                category(
-                    categories,
-                    "held_writing_upper_end",
-                    format!("{:?}", pen.upper_end),
-                );
+            if let Some(case) = pen_holder::case::Case::sample(o, scene.generator_version) {
+                category(categories, "pen_case_style", format!("{:?}", case.style));
+                category(categories, "pen_case_finish", format!("{:?}", case.stock));
+                numeric.push("pen_case_visible_tools", case.tools.len() as f64)?;
+                for tool in &case.tools {
+                    category(categories, "held_writing_mechanism", tool.pen.mechanism);
+                    numeric.push("held_writing_length_m", f64::from(tool.pen.length))?;
+                }
+            } else {
+                let p = pen_holder::parameters(o);
+                let pens = pen_holder::contents(o, &p);
+                category(categories, "pen_cup_finish", format!("{:?}", p.finish));
+                numeric.push("pen_cup_requested_tools", p.requested_pens as f64)?;
+                numeric.push("pen_cup_fitted_tools", pens.len() as f64)?;
                 numeric.push(
-                    "held_writing_inclination_deg",
-                    f64::from(pen.inclination_rad().to_degrees()),
+                    "pen_cup_wall_m",
+                    f64::from(p.body_span_m.min_element() * 0.5 * p.wall_fraction),
                 )?;
-                numeric.push("held_writing_length_m", f64::from(pen.tool.length))?;
+                for pen in &pens {
+                    category(categories, "held_writing_mechanism", pen.tool.mechanism);
+                    category(
+                        categories,
+                        "held_writing_upper_end",
+                        format!("{:?}", pen.upper_end),
+                    );
+                    numeric.push(
+                        "held_writing_inclination_deg",
+                        f64::from(pen.inclination_rad().to_degrees()),
+                    )?;
+                    numeric.push("held_writing_length_m", f64::from(pen.tool.length))?;
+                }
             }
         }
         ObjectKind::Pencil => {
@@ -2031,7 +2068,18 @@ pub(super) fn record_object(
             if scene.generator_version >= super::super::objects::vessels::FITTED =>
         {
             use super::super::objects::vessels;
-            let section = vessels::Section::sample(o, &vessels::parameters(o));
+            let cut = vessels::Arrangement::sample(o, scene.generator_version);
+            let vessel = cut.as_ref().map_or(o, |plan| &plan.vessel);
+            let section = vessels::Section::sample(vessel, &vessels::parameters(vessel));
+            if o.kind == ObjectKind::Vase && scene.generator_version >= vessels::CUT_STEMS {
+                category(
+                    categories,
+                    "vase_contents",
+                    cut.as_ref()
+                        .map_or_else(|| "Empty".to_owned(), |plan| format!("{:?}", plan.kind)),
+                );
+                numeric.push("vase_body_height_m", f64::from(vessel.size.y))?;
+            }
             let kind = if o.kind == ObjectKind::Bowl {
                 "bowl"
             } else {
@@ -2344,8 +2392,56 @@ pub(super) fn record_object(
         numeric.push("cable_route_points", path.len() as f64)?;
     }
     if o.kind == ObjectKind::WallArt {
-        let p = materials::art::parameters(finish_seed(scene, o));
+        let site = if o.support.is_some() {
+            "Furniture"
+        } else if o.neighbor {
+            "Adjacent"
+        } else if scene.partition_art_backed(o) {
+            "Partition"
+        } else {
+            "Perimeter"
+        };
+        category(categories, "art_location", site);
+        for (key, value) in [
+            ("art_width_m", o.size.x),
+            ("art_height_m", o.size.y),
+            ("art_aspect", o.size.x / o.size.y),
+            ("art_lower_edge_m", o.position.y),
+            ("art_center_height_m", o.position.y + o.size.y * 0.5),
+        ] {
+            numeric.push(key, f64::from(value))?;
+        }
+    }
+    use super::super::objects::presentation::artwork::{relief, weaving};
+    if weaving::applies(o) {
+        category(categories, "art_medium", "Woven");
+    } else if relief::applies(o) {
+        let medium = if o.variant == relief::ROUNDELS {
+            "Roundels"
+        } else {
+            "Relief"
+        };
+        category(categories, "art_medium", medium);
+        numeric.push("art_relief_depth_m", f64::from(o.size.z))?;
+    } else if o.kind == ObjectKind::WallArt {
+        let p = materials::art::parameters_at(finish_seed(scene, o), scene.generator_version);
+        category(
+            categories,
+            "art_medium",
+            if p.canvas { "Canvas" } else { "Paper" },
+        );
         let frame = materials::art::frame_parameters(o);
+        let aperture = frame.print_size(o);
+        category(
+            categories,
+            "art_mount",
+            if super::super::objects::presentation::artwork::stand::applies(o) {
+                "Standing"
+            } else {
+                "Hanging"
+            },
+        );
+        numeric.push("art_print_aspect", f64::from(aperture.x / aperture.y))?;
         let set = super::super::objects::presentation::artwork::canvas_set(o);
         numeric.push(
             "art_panel_count",
@@ -2356,6 +2452,7 @@ pub(super) fn record_object(
             numeric.push("art_panel_gap_m", f64::from(set.gap_m))?;
         }
         category(categories, "art_subject", p.subject);
+        category(categories, "art_broken_color", p.broken_color());
         category(categories, "art_frame", frame.style);
         if let Some(section) = frame.moulding {
             category(
@@ -2376,11 +2473,6 @@ pub(super) fn record_object(
             category(categories, "art_printed_returns", frame.image_wrap);
         }
         for (key, value) in [
-            ("art_width_m", o.size.x),
-            ("art_height_m", o.size.y),
-            ("art_aspect", o.size.x / o.size.y),
-            ("art_lower_edge_m", o.position.y),
-            ("art_center_height_m", o.position.y + o.size.y * 0.5),
             ("art_horizon", p.horizon),
             ("art_relief", p.relief),
             ("art_viewpoint", p.viewpoint),
@@ -2976,6 +3068,7 @@ mod tests {
             let p = divider::parameters(&o);
             service_furniture::record(
                 &o,
+                None,
                 super::super::super::layout::GENERATOR_VERSION,
                 &mut categories,
                 &mut numeric,
@@ -2997,6 +3090,7 @@ mod tests {
         let desk_program = divider::desktop::parameters(&desktop);
         service_furniture::record(
             &desktop,
+            Some(ObjectKind::Table),
             divider::desktop::INTRODUCED,
             &mut categories,
             &mut numeric,
@@ -3415,6 +3509,10 @@ mod tests {
         assert_eq!(values["whiteboard_occupancy"].mean, board.occupancy as f64);
         assert_eq!(values["screen_time_minutes"].mean, screen.minutes as f64);
         assert_eq!(categories["art_subject"][&art.subject.to_string()], 1);
+        assert_eq!(
+            categories["art_broken_color"][&art.broken_color().to_string()],
+            1
+        );
         assert_eq!(
             categories["whiteboard_content"][&board.layout.to_string()],
             1

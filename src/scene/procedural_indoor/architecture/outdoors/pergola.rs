@@ -3,6 +3,7 @@
 use super::*;
 use crate::scene::procedural_indoor::geometry::Geometry;
 mod canopy;
+mod deck;
 #[cfg(test)]
 mod tests;
 
@@ -180,8 +181,7 @@ fn block(g: &mut Geometry, tf: &Transform, p: Vec3, size: Vec3, rotation: Quat, 
     );
 }
 
-pub(super) fn build(a: &mut Assembly, p: &Parcel) {
-    let plan = Program::sample(p);
+pub(super) fn build(a: &mut Assembly, p: &Parcel, plan: &Program) {
     let tf =
         Transform::from_xyz(p.center.x, 0., p.center.y).with_rotation(Quat::from_rotation_y(p.yaw));
     let stock = |s| super::super::super::materials::exterior::label(s, "other_structure", p.seed);

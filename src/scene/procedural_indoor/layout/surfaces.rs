@@ -2,6 +2,7 @@
 //! All proposals still pass the same true-outline and peer-overlap checks.
 use super::super::objects::computers::displays::stock as monitor_stock;
 use super::*;
+pub(super) mod accents;
 mod desk_fans;
 mod workstations;
 pub(super) use workstations::OfficeFitout;

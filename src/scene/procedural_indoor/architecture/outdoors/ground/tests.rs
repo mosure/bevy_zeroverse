@@ -6,6 +6,111 @@ fn scene(seed: u64) -> IndoorManifest {
     IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap()
 }
 
+#[test]
+fn patio_and_courtyard_grade_reaches_the_sky_along_both_lot_axes() {
+    for layout in [IndoorLayout::Mixed, IndoorLayout::Courtyard] {
+        let mut aspects = [false; 2];
+        for seed in 0..32 {
+            let s = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.).unwrap();
+            let d = District::sample(seed);
+            let mut a = Assembly::default();
+            grade(&mut a, &s, &window_openings(&s), &d);
+            aspects[usize::from(s.room_size.x > s.room_size.z)] = true;
+            let radius = crate::scene::procedural_indoor::architecture::background::radius(&s);
+            for i in 0..80 {
+                let dir = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 80.);
+                let p = dir * (radius - 0.01);
+                assert!(
+                    hits(&a, p).iter().any(|&(y, _)| (y - GRADE).abs() < 0.0001),
+                    "seed {seed}, grade stops before {p}"
+                );
+            }
+        }
+        assert_eq!(aspects, [true, true]);
+    }
+}
+
+#[test]
+fn terrace_ground_shares_every_internal_mesh_edge_including_paving_returns() {
+    use crate::scene::procedural_indoor::geometry::Geometry;
+    let mut paved = 0;
+    let mut stepped = 0;
+    let mut triangles = [0; 2];
+    // An apron corner in 3568 and a missing return to the building
+    // step in 415 both exposed sky beneath the paving.
+    for seed in [3568, 415].into_iter().chain(0..192) {
+        let s = scene(seed);
+        let mut plots = Vec::new();
+        surrounds(&s, &window_openings(&s), &District::sample(seed), |r, c| {
+            plots.push((r, c))
+        });
+        let mut skin = Geometry::default();
+        skin::append(&mut skin, &plots);
+        stepped += usize::from(plots.len() > 4);
+        let mut area = 0.;
+        let mut perimeter = 0.;
+        for &(rect, c) in &plots {
+            area += rect.size().element_product();
+            perimeter += 2. * rect.size().element_sum();
+            if c.is_some() {
+                paved += 1;
+                triangles[0] += 28;
+            } else {
+                triangles[0] += 12;
+            }
+            for &(other, _) in &plots {
+                for k in 0..2 {
+                    if rect.lo[k] == other.hi[k] {
+                        let overlap = rect.hi.min(other.hi) - rect.lo.max(other.lo);
+                        perimeter -= 2. * overlap[1 - k].max(0.);
+                    }
+                }
+            }
+        }
+        let mut edges = std::collections::BTreeSet::new();
+        let mut projected = 0.;
+        for &[a, b, c] in skin.indices.as_chunks::<3>().0 {
+            triangles[1] += 1;
+            let [a, b, c] = [a, b, c].map(|i| Vec3::from_array(skin.positions[i as usize]));
+            let up = (b - a).cross(c - a).y;
+            assert!(up >= 0.);
+            projected += up * 0.5;
+            for (a, b) in [(a, b), (b, c), (c, a)] {
+                let [u, v] = [a, b].map(|p| p.to_array().map(f32::to_bits));
+                assert!(edges.remove(&(v, u)) || edges.insert((u, v)));
+            }
+        }
+        // The only unmatched edges must trace the actual site and house
+        // perimeters. A T junction leaves extra length even at equal area.
+        let mut boundary = 0.;
+        for (u, v) in edges {
+            let [a, b] = [u, v].map(|v| Vec3::from_array(v.map(f32::from_bits)));
+            assert_eq!(a.y, b.y);
+            let horizon = crate::scene::procedural_indoor::architecture::background::radius(&s);
+            let far = a.xz().midpoint(b.xz()).abs().max_element() >= horizon;
+            assert_eq!(
+                a.y,
+                if far {
+                    GRADE
+                } else {
+                    crate::scene::procedural_indoor::envelope::construction::EXTERIOR_APRON_Y
+                }
+            );
+            boundary += a.distance(b);
+        }
+        assert!(
+            (boundary - perimeter).abs() < 0.001,
+            "seed {seed}: {boundary} vs {perimeter}"
+        );
+        assert!(
+            (area - projected).abs() < 0.003,
+            "seed {seed}: {area} vs {projected}"
+        );
+    }
+    eprintln!("grade mesh: {paved} aprons, {stepped} stepped sites, triangles {triangles:?}");
+    assert!(paved > 100 && stepped > 0 && triangles[1] < triangles[0]);
+}
+
 // A downward geometry ray restricted to ground finishes. Return all front-facing
 // surfaces, including visible bedding and hidden material below a paving slab.
 fn hits(a: &Assembly, point: Vec2) -> Vec<(f32, Surface)> {
@@ -296,9 +401,13 @@ fn site_grade_has_a_continuous_metric_chart_and_distinct_legacy_finish() {
         }
     }
     assert!(caps >= 16);
+    scene.generator_version = OPEN_EDGE_VERSION - 1;
+    let mut blocks = Assembly::default();
+    grade(&mut blocks, &scene, &[], &district);
+    assert!(check(&a) < check(&blocks));
     scene.generator_version = VERSION - 1;
     let mut legacy = Assembly::default();
     grade(&mut legacy, &scene, &[], &district);
     assert!(!legacy.parts.contains_key(&key));
-    assert_eq!(check(&legacy), check(&a));
+    assert_eq!(check(&legacy), check(&blocks));
 }

@@ -12,9 +12,13 @@ mod back_mount;
 mod laminate;
 pub use back_mount::{BackMount, BackMountStyle};
 mod base;
+mod bearing;
+pub(crate) use bearing::SeatBearing;
 mod casters;
 pub(crate) use casters::CasterStock;
 mod fit;
+mod floor;
+pub(crate) use floor::heel_limits;
 mod formed;
 mod profile;
 pub(crate) use profile::BackSpace;
@@ -60,6 +64,15 @@ fn seat_material(o: &IndoorObject, detail: &mut rand_chacha::ChaCha8Rng) -> Surf
     }
 }
 
+/// A loose cushion is viable under a gallery. Prefer the unpadded
+/// timber or moulded seat stock when the chair is out in the weather.
+pub(crate) fn bare_seat(o: &IndoorObject) -> bool {
+    matches!(
+        seat_material(o, &mut stream(o.seed, 6430)),
+        Surface::Wood | Surface::Plastic
+    )
+}
+
 /// The formed shell is centred. Upholstery sits a little forward of the
 /// support frame. Derive the bearing and the lip before building the chair.
 #[derive(Clone, Copy)]
@@ -74,6 +87,33 @@ pub(in crate::scene::procedural_indoor) fn upright_pan(chair: &IndoorObject) -> 
         && FormedSeat::applies(chair, seat_material(chair, &mut stream(chair.seed, 6430)));
     let front = depth * 0.5 + if formed { 0. } else { seat::PAD_FORWARD };
     PanSize { depth, front }
+}
+
+pub(crate) const OCCUPIED_LOUNGE: u32 = 513;
+
+/// The same bearing is used for placement, animation and validation.
+/// A foot rail, a folding tablet and a recliner have their own supports.
+pub(in crate::scene::procedural_indoor) fn occupied_pan(
+    chair: &IndoorObject,
+    version: u32,
+) -> Option<PanSize> {
+    if version < super::super::humans::poses::PAN_VERSION || chair.kind != ObjectKind::Chair {
+        return None;
+    }
+    match chair.variant {
+        0..=5 | 9 => Some(upright_pan(chair)),
+        ENSEMBLE_CHAIR if version >= OCCUPIED_LOUNGE => {
+            let depth = TeachingSeat::fit(chair, version).seat_depth;
+            Some(PanSize {
+                depth,
+                front: depth * 0.5,
+            })
+        }
+        8 if version >= OCCUPIED_LOUNGE && !super::seating::is_recliner(chair) => {
+            Some(super::seating::armchair_pan(chair))
+        }
+        _ => None,
+    }
 }
 
 fn pan_depth(chair: &IndoorObject, fraction: f32) -> f32 {
@@ -265,12 +305,12 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> ChairProgram {
     let mut p = ChairProgram {
         seat_height_m,
         back_construction,
-        armrests: fit.armrests,
+        armrests: fit.arms(o, version),
         curvature: fit.curvature,
         taper: fit.taper,
         shell_thickness: fit.shell_thickness,
         recline: fit.recline,
-        arm_height: fit.arm_height + (seat_height_m - UPRIGHT_SEAT_HEIGHT),
+        arm_height: fit.arm_level(version) + (seat_height_m - UPRIGHT_SEAT_HEIGHT),
         spindle_pitch: fit.spindle_pitch,
         headrest: fit.headrest,
         lumbar: fit.lumbar,
@@ -392,6 +432,9 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> ChairProgram {
         && matches!(o.variant, 0..=5 | 9)
     {
         p.fit_shell(o);
+        if version >= OCCUPIED_LOUNGE {
+            p.fit_rails(o);
+        }
     }
     p
 }
@@ -449,10 +492,10 @@ pub(crate) fn clearance_boxes_at(o: &IndoorObject, version: u32) -> Vec<(Vec3, V
     .depth;
     let front = depth - p.recline.sin().abs() * o.size.y - 0.09;
     boxes.push((Vec3::new(-half.x, 0.48 + lift, front), full.1));
-    if p.armrests {
+    if p.arms(o, version) {
         boxes.push((
             Vec3::new(-half.x, 0.42 + lift, -p.arm_pad_length * 0.5 - 0.013),
-            Vec3::new(half.x, p.arm_height + lift + 0.014, 0.18),
+            Vec3::new(half.x, p.arm_level(version) + lift + 0.014, 0.18),
         ));
     }
     boxes
@@ -483,7 +526,15 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let pan_bottom = seat - padding - 0.023;
     let mount = if let Some(shell) = &program.formed_seat {
         shell.build(a, &program, width, depth);
-        None
+        // A bent tube running diagonally into a thin, raised seat can
+        // pass through the sitter's thigh and float below the seat.
+        // Pick up the side rail that carries the formed shell instead.
+        (version >= OCCUPIED_LOUNGE).then(|| seat::Pan {
+            half_span: formed::SIDE_STATION * width,
+            bottom: formed::carrier_underside(program.base_style) + seat
+                - UPRIGHT_SEAT_HEIGHT
+                - 0.010,
+        })
     } else {
         seat::build(
             a,

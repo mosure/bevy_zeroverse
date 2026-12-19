@@ -2,6 +2,107 @@
 use super::*;
 use std::{hint::black_box, time::Instant};
 
+/// Coarse features a model could infer from a partial view. Ignore exact sizes,
+/// transforms, colours and counts so a little jitter cannot pass as a new plan.
+#[test]
+#[ignore = "two 512-room populations with every unordered pair compared"]
+fn audit_courtyard_repetition() {
+    use crate::scene::procedural_indoor::envelope::courtyard::ground::GardenField;
+    for start in [0, 3000] {
+        let mut plans = Vec::with_capacity(512);
+        for seed in start..start + 512 {
+            let density = if start == 0 {
+                0.65
+            } else {
+                [0., 0.06, 0.36, 0.65, 0.98, 1.][seed as usize % 6]
+            };
+            let s = IndoorManifest::generate_with_humans(
+                seed,
+                IndoorLayout::Courtyard,
+                density,
+                0,
+                0.45,
+            )
+            .unwrap();
+            let roof = s.envelope.as_ref().unwrap().courtyard.unwrap();
+            let edges = roof
+                .walk_depths(s.room_size)
+                .iter()
+                .filter(|&&d| d.abs() < 0.001)
+                .count();
+            let inset = GardenField::sample(&s, &roof).map(|f| f.cover);
+            let shell = (edges, s.floor_style == 0, inset);
+            let has = |k| s.objects.iter().any(|o| !o.neighbor && o.kind == k);
+            let fixtures = [
+                has(ObjectKind::Chair),
+                has(ObjectKind::Bench),
+                has(ObjectKind::Table) || has(ObjectKind::CoffeeTable),
+                has(ObjectKind::Sculpture),
+            ];
+            let size = s.room_size.xz();
+            plans.push((shell, fixtures, roof.min / size, roof.max / size));
+        }
+        let mut pairs = 0;
+        let mut matches = [0; 3];
+        let mut changed = 0.;
+        for (i, &(shell, fixtures, lo, hi)) in plans.iter().enumerate() {
+            for &(other, contents, min, max) in &plans[..i] {
+                pairs += 1;
+                matches[0] += usize::from(shell == other);
+                matches[1] += usize::from(fixtures == contents);
+                matches[2] += usize::from(shell == other && fixtures == contents);
+                // Continuous check independent of those categories. Compare
+                // the two roof cutouts in common unit-lot coordinates.
+                let area = |v: Vec2| f64::from(v.x) * f64::from(v.y);
+                let shared = (hi.min(max) - lo.max(min)).max(Vec2::ZERO);
+                changed += area(hi - lo) + area(max - min) - 2. * area(shared);
+            }
+        }
+        let rates = matches.map(|n| n as f64 / pairs as f64);
+        let mean_change = changed / pairs as f64;
+        eprintln!("Courtyards from seed {start}, {pairs} pairs, same shell / furnishings / both {rates:?}, mean change in roof opening {mean_change:.4}");
+        assert!(rates[0] < 0.08 && rates[1] < 0.30 && rates[2] < 0.02);
+        assert!(mean_change > 0.22);
+    }
+}
+
+#[test]
+fn courtyard_small_pots_are_accents_within_a_larger_group() {
+    let mut total = 0;
+    let mut accents = 0;
+    let mut large = 0;
+    let mut isolated = 0;
+    for seed in 0..256 {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.65, 0, 0.)
+                .unwrap();
+        let pots = scene.functional_programs()[0]
+            .members
+            .iter()
+            .map(|&id| &scene.objects[id])
+            .filter(|o| o.kind == ObjectKind::Plant && o.support.is_none())
+            .collect::<Vec<_>>();
+        for pot in &pots {
+            let nearby = pots.iter().any(|other| {
+                let radii = (pot.size.x.min(pot.size.z) + other.size.x.min(other.size.z)) * 0.5;
+                pot.id != other.id
+                    && other.size.y >= 0.4699
+                    && pot.position.distance(other.position) <= radii + 0.356
+            });
+            if pot.size.y < 0.45 {
+                assert!(pot.size.y >= 0.2799);
+                assert!(nearby, "seed {seed}, isolated pot {}", pot.id);
+                accents += 1;
+            }
+            total += 1;
+            large += usize::from(pot.size.y > 1.8);
+            isolated += usize::from(!nearby);
+        }
+    }
+    eprintln!("courtyard freestanding pots: {total}, {large} large, {accents} small accents, {isolated} separate");
+    assert!(total > 500 && accents > 10 && large > 60 && isolated > 125);
+}
+
 #[test]
 #[ignore = "alternating paired CPU timing on identical prepared envelopes"]
 fn benchmark_courtyard_furnishing() {

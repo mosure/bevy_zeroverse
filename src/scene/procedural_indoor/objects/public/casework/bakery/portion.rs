@@ -5,6 +5,17 @@ use crate::scene::procedural_indoor::{
 };
 
 impl Portion {
+    pub(in crate::scene::procedural_indoor::objects) fn place(
+        self,
+        a: &mut Assembly,
+        recipe: Bake,
+        floor: f32,
+    ) {
+        let pose = Transform::from_xyz(self.center_m.x, floor, self.center_m.y)
+            .with_rotation(Quat::from_rotation_y(self.yaw_rad));
+        self.build(a, recipe, pose);
+    }
+
     pub(super) fn build(self, a: &mut Assembly, recipe: Bake, pose: Transform) {
         let mut r = stream(self.seed, u64::from_le_bytes(*b"BakeDome"));
         let (rad, h) = (self.radius_m, self.height_m);

@@ -4,6 +4,8 @@ use super::*;
 use crate::scene::procedural_indoor::{geometry::housing_outline, materials::garment_stock};
 use BagStyle::*;
 
+mod ends;
+pub(crate) use ends::{EndCut, END_VERSION};
 mod shell;
 #[cfg(test)]
 mod tests;
@@ -173,11 +175,11 @@ impl Cut {
         }
     }
 
-    pub(super) fn build(&self, a: &mut Assembly, o: &IndoorObject, p: &BagProgram) {
+    pub(super) fn build(&self, a: &mut Assembly, o: &IndoorObject, p: &BagProgram, version: u32) {
         let label = o.kind.class_name();
         let body = format!("{label}#finish{}", self.dye);
         let binding = format!("{label}#finish{}", self.binding);
-        let shell = Shell::new(self, p);
+        let shell = Shell::new(self, p, &EndCut::sample(o, p, version));
         shell.body(a.part(p.finish, &body));
         let g = a.part(self.trim, &binding);
         shell.insert(g);

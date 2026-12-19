@@ -748,7 +748,13 @@ fn seated_gestures_do_not_deepen_forearm_or_face_contact_with_the_dressed_chest(
             false,
         );
         let body = crate::scene::procedural_indoor::humans::body::build_gesturing(&h);
-        let ribs = contact::RibCage::fitted(&body);
+        // This actor turns away from the lap hand. A sparse subset of
+        // vertices can miss the inside cuff cutting across the shirt.
+        let ribs = if seed == 422 {
+            contact::RibCage::dressed_arms(&body)
+        } else {
+            contact::RibCage::fitted(&body)
+        };
         let mut a = SupportedActivity::sample(&h, 1.).unwrap();
         let mut phrases = (0..64)
             .find_map(|i| SeatedPhrases::sample(&h, &a, 0.32, 1., &mut stream(seed, i)))
@@ -779,6 +785,12 @@ fn seated_gestures_do_not_deepen_forearm_or_face_contact_with_the_dressed_chest(
             let mut first_failure = true;
             for (i, f) in clip.0.iter().enumerate().step_by(5) {
                 let depth = ribs.depth(&body, f);
+                if seed == 422 {
+                    assert!(
+                        depth[1] <= 0.003,
+                        "turned torso {kind:?} {hands:?} key {i} {depth:?}"
+                    );
+                }
                 for j in 0..2 {
                     peak[j] = peak[j].max(depth[j]);
                     added[j] = added[j].max(depth[j] - base[j]);

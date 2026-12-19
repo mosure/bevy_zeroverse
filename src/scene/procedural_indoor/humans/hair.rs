@@ -14,6 +14,7 @@ mod strands;
 mod temple;
 mod tied;
 use super::{super::geometry::Geometry, IndoorHuman};
+pub(super) use back::RaisedPanels;
 use bevy::prelude::*;
 pub use clipper::ClipperTaper;
 pub use coverage::{ScalpCoverage, ScalpThinning};
@@ -27,6 +28,40 @@ pub use program::{
 };
 pub use temple::TempleCut;
 
+/// A taper has its own equal-area pigment chart. Recover the two banks
+/// in that chart using the same centre line as the geometry. The small
+/// individual clumps still vary along the line in the mesh.
+pub(crate) struct CombedPart(cut::Part, f32);
+
+impl CombedPart {
+    pub(crate) fn for_taper(h: &IndoorHuman) -> Option<Self> {
+        if !h.has_parted_crown() || h.worn_clipper().is_none() {
+            return None;
+        }
+        let a = h.appearance.as_ref()?;
+        let part = a
+            .hair_program
+            .parting(HairStyle::from_id(h.hairstyle)?, a.hair_part)?;
+        Some(Self(part, 0.118 + 0.084 * a.hair_program.sweep.abs()))
+    }
+
+    /// Sweep the two groups outwards. Fade the darkened roots and comb
+    /// direction together before reaching the back of the head.
+    pub(crate) fn pigment(&self, point: Vec2) -> (f32, f32) {
+        // Invert ScalpCoverage::project on the unit sphere.
+        let y = 1. - point.length_squared();
+        if y <= 0.05 {
+            return (0., 1.);
+        }
+        let flat = point * (1. + y).sqrt();
+        let bank = self.0.coordinates(Vec3::new(flat.x, y, flat.y), 1.);
+        let amount = 2. * bank.y / self.0.width;
+        let offset = self.1 * (0.12 - point.y).max(0.) * bank.x / (bank.x.abs() + 0.18);
+        let root = cut::smooth(1. - bank.x.abs() / 0.23);
+        (offset * amount, 1. - 0.38 * root * amount)
+    }
+}
+
 pub(super) fn finish_material(material: &mut StandardMaterial, h: &IndoorHuman) {
     material.reflectance = 0.28;
     if let Some(style) = h.coiled_fibre_style() {
@@ -35,6 +70,9 @@ pub(super) fn finish_material(material: &mut StandardMaterial, h: &IndoorHuman) 
             .as_ref()
             .map_or(0.012, |a| a.hair_program.curl_radius_m);
         coils::finish(material, style, radius);
+        if h.portrait_detail().is_some() {
+            coils::fibre_finish(material, h.seed, style);
+        }
         if let Some(groups) = h.worn_curl_groups() {
             let frequency = (0.008 / groups.turn_radius_m).sqrt();
             material.uv_transform *= bevy::math::Affine2::from_scale(Vec2::splat(frequency));
@@ -80,6 +118,14 @@ pub(super) fn finish_material(material: &mut StandardMaterial, h: &IndoorHuman) 
 /// at fitting. Do not apply a second hairline to a taper, buzz or bald head.
 fn map_roots(skin: &mut Geometry, groom: &groom::Groom, head: Mat4) {
     let from_actor = head.inverse();
+    let root = super::complexion::ROOT_V;
+    // A combed part shows the undercoat between two banks of hair.
+    // Keep individual fibres visible on the inner side of the root strip.
+    let floor = if groom.has_part_roots() {
+        root - 0.78 / super::complexion::FACE_CHART_SIZE as f32
+    } else {
+        0.006
+    };
     for (&position, uv) in skin.positions.iter().zip(&mut skin.uvs) {
         // Body, nail, nostril and eyelid UVs are in separate charts.
         let [u, v] = *uv;
@@ -89,11 +135,14 @@ fn map_roots(skin: &mut Geometry, groom: &groom::Groom, head: Mat4) {
         }
         let p = from_actor.transform_point3(position.into());
         let distance = -groom.hairline_field(p);
-        let root = super::complexion::ROOT_V;
         let brow = (BASE - v) / 3.45;
-        let mapped = if distance < 0. {
-            // Return to neutral skin under an open part.
-            (root + 2.5 * distance).max(0.006)
+        let mapped = if groom.clipper.is_some() {
+            // Keep the whole exposed temple and forehead on the neutral
+            // side of the strip. Only shade skin inside a parted crown.
+            let clear = v.max(0.115);
+            clear + (floor - clear) * cut::smooth((-distance - 0.002) / 0.011)
+        } else if distance < 0. {
+            (root + 2.5 * distance).max(floor)
         } else {
             root + (BASE - root) * distance / (distance + brow).max(0.020)
         };
@@ -141,7 +190,8 @@ pub(crate) type ClipperLines = std::collections::BTreeMap<usize, ClipperLine>;
 #[derive(Clone, Default)]
 pub(crate) struct GroomBinding {
     pub clipper_line: Option<ClipperLine>,
-    /// Quantized upper-back support in the original anatomy, including split seams.
+    pub beard_line: Option<super::grooming::BeardLine>,
+    /// Quantized torso support in the original anatomy, including split seams.
     pub torso_weights: Vec<u8>,
     /// Generated rear locks, excluding the scalp, fringe and front panels.
     pub rear_locks: std::ops::Range<usize>,
@@ -164,6 +214,7 @@ pub(super) fn append(
     labels: &[String],
     rotation: Quat,
     frame: HairFrame<'_>,
+    panels: Option<RaisedPanels>,
     mesh: &mut super::HumanAssembly,
 ) -> GroomBinding {
     let Some((lo, hi)) = frame.groom_bounds else {
@@ -180,7 +231,7 @@ pub(super) fn append(
     };
     let mut groom = groom::Groom::new(h, lo, hi);
     groom.fit_head(rest, frame.eye_level);
-    if h.has_forehead_roots() {
+    if h.has_root_chart() {
         if let Some(skin) = mesh.parts.get_mut(&super::HumanSurface::Skin) {
             map_roots(skin, &groom, frame.head);
         }
@@ -267,6 +318,8 @@ pub(super) fn append(
         strands::fringe(h, &groom, &triangles, g);
     }
     let falling = style.falls();
+    let front = rear_end..fringe_start;
+    let draped = falling && groom.program.collar_drape && !front.is_empty();
     let mut weights = if falling {
         Vec::with_capacity(g.positions.len())
     } else {
@@ -275,10 +328,12 @@ pub(super) fn append(
     if falling {
         weights.resize(start, 0); // The scalp and all root attachment faces follow the head.
     }
-    let seated = h
-        .pose_program
-        .as_ref()
-        .is_some_and(|p| p.pan_posture.is_some());
+    let seated = h.pose_program.as_ref().is_some_and(|p| {
+        p.pan_posture.is_some()
+            || (p.chair_seat_height_m.is_some()
+                && p.stool_support.is_none()
+                && h.portrait_detail().is_some())
+    });
     for (i, raw) in g.positions[start..].iter_mut().enumerate() {
         let p = Vec3::from(*raw);
         let below = (frame.head_origin.y - p.y) * scale;
@@ -288,7 +343,12 @@ pub(super) fn append(
         } else {
             torso_weight(h.hairstyle, below, h.stature)
         };
-        if falling && posterior {
+        if draped && front.contains(&(start + i)) {
+            // A strand in front of the shoulder rests on the collar
+            // before it reaches the breast. Preserve its combed root.
+            let depth = below / (h.stature / 1.75);
+            weight = weight.max(cut::smooth((depth - 0.022) / 0.144));
+        } else if falling && posterior {
             // At the nape a lock transitions to the upper back. Compute this
             // from its original anatomy, once, before head rotation or grounding.
             let short = matches!(style, HairStyle::Bob | HairStyle::AsymmetricBob);
@@ -315,6 +375,7 @@ pub(super) fn append(
             .to_array();
     }
     let binding = GroomBinding {
+        beard_line: None,
         clipper_line: (!perimeter.is_empty()).then(|| perimeter.into()),
         torso_weights: weights,
         rear_locks: start..rear_end,
@@ -323,18 +384,42 @@ pub(super) fn append(
         #[cfg(test)]
         fringe_vertices: fringe_start..g.positions.len(),
     };
-    if falling
-        && binding.torso_weights[binding.rear_locks.clone()]
-            .iter()
-            .any(|&w| w > 0)
-    {
-        back::Back::fit(&frame, garment, faces, dominant, labels).route(
-            &mut g.positions[binding.rear_locks.clone()],
-            &binding.torso_weights[binding.rear_locks.clone()],
-            &frame,
-            seated,
-        );
+    if falling {
+        // Keep forehead locks separate. Tied styles and short lengths
+        // clear of the shoulders don't need a chest field.
+        let supported =
+            |range: std::ops::Range<usize>| binding.torso_weights[range].iter().any(|&w| w > 0);
+        let rear = binding.rear_locks.clone();
+        let on_back = supported(rear.clone());
+        let on_chest = draped && supported(front.clone());
+        if on_back || on_chest {
+            let mut chest = on_chest.then(|| back::Drape::empty(&frame));
+            let back = back::Drape::fit(&frame, garment, faces, dominant, labels, chest.as_mut());
+            if on_back {
+                back.route::<false>(
+                    &mut mesh.part(super::HumanSurface::Hair).positions[rear.clone()],
+                    &binding.torso_weights[rear],
+                    &frame,
+                    seated,
+                );
+            }
+            if let Some(mut field) = chest {
+                if let Some(panels) = panels {
+                    panels.project(&mut field, mesh, &frame);
+                }
+                field.route::<true>(
+                    &mut mesh.part(super::HumanSurface::Hair).positions[front.clone()],
+                    &binding.torso_weights[front.clone()],
+                    &frame,
+                    seated,
+                );
+                if h.pose.seated() {
+                    back::clear_lap(mesh, front, &frame);
+                }
+            }
+        }
     }
+    let g = mesh.part(super::HumanSurface::Hair);
     strands::recompute_normals(g, start, first_index);
     let plaited = matches!(style, HairStyle::Braid | HairStyle::TwinBraids)
         && groom.program.tie.is_some_and(|t| t.braid.is_some());

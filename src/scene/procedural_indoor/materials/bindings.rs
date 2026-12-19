@@ -38,14 +38,20 @@ impl MaterialSelection {
         self.finishes.insert((surface, slot));
         if let Some(stock) = garment_stock::parent(surface, slot)
             .or_else(|| sport::stock_parent(surface, slot))
-            .or_else(|| basket_resin::parent(surface, slot))
+            .or_else(|| mat_stock::ink::parent(surface, slot))
+            .or_else(|| polymer::parent(surface, slot))
         {
             self.finishes.insert((surface, stock));
         }
     }
 
     pub(super) fn omits_parent_maps(&self, scene: &IndoorManifest, surface: Surface) -> bool {
-        if scene.program.is_none()
+        // Only a stock map set (or the custom artwork atlas) would have
+        // applied a unit roughness multiplier. Scalar parents such as glass,
+        // ink and drinks retain their own optical properties even when all
+        // visible parts have independent finishes.
+        if (!surface.has_procedural_maps() && surface != Surface::Art)
+            || scene.program.is_none()
             || !self.surfaces.contains(&surface)
             || self.direct_surfaces.contains(&surface)
         {
@@ -59,8 +65,14 @@ impl MaterialSelection {
             // The entry for the shared undyed stock determines its required maps.
             if garment_stock::parent(surface, slot).is_some()
                 || sport::stock_parent(surface, slot).is_some()
-                || basket_resin::parent(surface, slot).is_some()
+                || polymer::parent(surface, slot).is_some()
             {
+                continue;
+            }
+            // Each picture supplies its own full colour, normal and ORM
+            // maps, including slot zero. Unresolved slots still fall back.
+            if surface == Surface::Art && slot < variants::CONTENT_COUNT {
+                replacements = true;
                 continue;
             }
             // These stock programs supply their own complete optical response.
@@ -78,7 +90,6 @@ impl MaterialSelection {
                 || roast::supports(surface, slot)
                 || baking::supports(surface, slot)
                 || glass::carboy::supports(surface, slot)
-                || glass::tableware::supports(surface, slot)
                 || glass::mirror::supports(surface, slot)
                 || coated_stock::supports(surface, slot)
                 || drum_stock::supports(surface, slot)
@@ -89,7 +100,6 @@ impl MaterialSelection {
                         (surface, slot),
                         (Surface::Ceramic, broth::SLOT) | (Surface::Paper, broth::HERB_SLOT)
                     ))
-                || (surface == Surface::Ink && slot == produce_skin::SLOT)
                 || coffee_beans::supports(surface, slot)
                 || cork::supports(surface, slot)
                 || potting::supports(surface, slot)
@@ -97,7 +107,6 @@ impl MaterialSelection {
                 || structural_steel::supports(surface, slot)
                 || appliance_panel::supports(surface, slot)
                 || point_of_sale::supports(surface, slot)
-                || printer_lcd::supports(surface, slot)
                 || paper::floor_guide::supports(surface, slot)
                 || paper::extinguisher::supports(surface, slot)
                 || paper::menus::supports(surface, slot)
@@ -109,6 +118,7 @@ impl MaterialSelection {
                 || tissue_stock::supports(surface, slot)
                 || masonry::supports(surface, slot)
                 || cup_board::supports(surface, slot)
+                || flask::supports(surface, slot)
                 || package_print::supports(surface, slot)
                 || bin_film::supports(surface, slot)
                 || input_housing::supports(surface, slot)
@@ -259,7 +269,7 @@ impl IndoorMaterials {
         images: &mut impl super::super::preparation::AssetStore<Image>,
         materials: &mut impl super::super::preparation::AssetStore<StandardMaterial>,
         selection: Option<&MaterialSelection>,
-        clipper_lines: Option<&super::super::humans::hair::ClipperLines>,
+        groom_lines: Option<&super::super::humans::grooming::GroomLines>,
         gpu: bool,
     ) -> Self {
         let definitions = definitions(scene);
@@ -292,7 +302,7 @@ impl IndoorMaterials {
             definitions,
             prepared,
             selection,
-            clipper_lines,
+            groom_lines,
             gpu,
             false,
         ))
@@ -313,7 +323,7 @@ impl IndoorMaterials {
         images: &mut impl super::super::preparation::AssetStore<Image>,
         materials: &mut impl super::super::preparation::AssetStore<StandardMaterial>,
         selection: Option<&MaterialSelection>,
-        clipper_lines: Option<&super::super::humans::hair::ClipperLines>,
+        groom_lines: Option<&super::super::humans::grooming::GroomLines>,
         gpu: bool,
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
@@ -324,7 +334,7 @@ impl IndoorMaterials {
                 images,
                 materials,
                 selection,
-                clipper_lines,
+                groom_lines,
                 gpu,
             )
         }
@@ -371,7 +381,7 @@ impl IndoorMaterials {
                 definitions,
                 maps,
                 selection,
-                clipper_lines,
+                groom_lines,
                 gpu,
                 true,
             )
@@ -388,7 +398,7 @@ impl IndoorMaterials {
         definitions: [Definition; 36],
         prepared: Vec<Option<gpu::Maps>>,
         selection: Option<&MaterialSelection>,
-        clipper_lines: Option<&super::super::humans::hair::ClipperLines>,
+        groom_lines: Option<&super::super::humans::grooming::GroomLines>,
         gpu: bool,
         cooperative: bool,
     ) -> Self {
@@ -470,8 +480,13 @@ impl IndoorMaterials {
                 Surface::Whiteboard if selection.is_none_or(|s| s.surfaces.contains(&surface)) => {
                     boards::apply(scene.material_seed(), &mut mat, images);
                 }
-                Surface::Art if selection.is_none_or(|s| s.surfaces.contains(&surface)) => {
-                    art::apply(scene.material_seed(), &mut mat, images);
+                Surface::Art if selection.is_none_or(|s| s.needs_maps(scene, surface)) => {
+                    art::apply(
+                        scene.material_seed(),
+                        scene.generator_version,
+                        &mut mat,
+                        images,
+                    );
                 }
                 Surface::Television if selection.is_none_or(|s| s.surfaces.contains(&surface)) => {
                     screens::apply_tv(scene.material_seed(), &mut mat, images);
@@ -597,7 +612,7 @@ impl IndoorMaterials {
             cooperative,
         )
         .await;
-        basket_resin::install(scene, materials, selection, &mut variants);
+        polymer::install(scene, materials, selection, &mut variants);
         garment_stock::install(scene, materials, selection, &mut variants);
         drinkware::install(scene, &handles, materials, selection, &mut variants);
         paper::packing::install(scene, &handles, materials, selection, &mut variants);
@@ -617,6 +632,7 @@ impl IndoorMaterials {
         variants.extend(exterior::build(
             scene,
             &handles,
+            images,
             materials,
             selection.map(|s| &s.finishes),
         ));
@@ -646,10 +662,12 @@ impl IndoorMaterials {
         glass::door::install(scene, quality, materials, selection, &mut variants);
         variants.extend(supplies::build(scene, &handles, materials, selection));
         coated_stock::install(scene, materials, selection, &mut variants);
+        flask::install(scene, images, materials, selection, &mut variants);
         package_print::install(scene, images, materials, selection, &mut variants);
         cup_board::install(scene, images, materials, selection, &mut variants);
         coffee_beans::install(scene, images, materials, selection, &mut variants);
         cork::install(scene, images, materials, selection, &mut variants);
+        mat_stock::ink::install(scene, materials, selection, &mut variants);
         potting::install(scene, images, materials, selection, &mut variants);
         appliance_panel::install(scene, images, materials, selection, &mut variants);
         point_of_sale::install(scene, images, materials, selection, &mut variants);
@@ -673,12 +691,12 @@ impl IndoorMaterials {
             .get(&handles[Surface::Fabric as usize])
             .unwrap()
             .clone();
-        let needs_groups = scene.humans.iter().any(|h| h.worn_curl_groups().is_some());
+        let groups = human::coiled::worn_turns(&scene.humans);
         let legacy_coils = scene
             .humans
             .iter()
             .any(|h| h.coiled_fibre_style().is_some() && h.worn_curl_groups().is_none());
-        let needs_coils = needs_groups || legacy_coils;
+        let needs_coils = groups.is_some() || legacy_coils;
         let needs_straight = selection.is_none()
             || scene.humans.iter().any(|h| {
                 h.hairstyle != super::super::humans::hair::HairStyle::Bald as u8
@@ -689,7 +707,15 @@ impl IndoorMaterials {
             human::maps(
                 scene.material_seed(),
                 cloth_template,
-                needs_straight,
+                if !needs_straight {
+                    human::HairDetail::Absent
+                } else if !scene.humans.is_empty()
+                    && scene.humans.iter().all(|h| h.portrait_detail().is_some())
+                {
+                    human::HairDetail::Combed
+                } else {
+                    human::HairDetail::Original
+                },
                 if scene.humans.iter().all(|h| h.portrait().is_some()) {
                     human::SkinDetail::Portrait
                 } else {
@@ -703,10 +729,10 @@ impl IndoorMaterials {
             // contract without paying for skin and hair atlases in empty rooms.
             std::array::from_fn(|_| handles[Surface::Fabric as usize].clone())
         };
-        let [coiled_hair, curl_groups] = human::coiled_templates(
+        let [coiled_hair, curl_groups] = human::coiled::templates(
             scene.material_seed(),
             legacy_coils,
-            needs_groups,
+            groups,
             &straight_hair,
             images,
             materials,
@@ -763,7 +789,7 @@ impl IndoorMaterials {
             environment,
             cloth,
             skin,
-            portraits: human::PortraitMaps::install(scene, images, clipper_lines),
+            portraits: human::PortraitMaps::install(scene, images, groom_lines),
             hair,
             coiled_hair,
             curl_groups,
@@ -907,8 +933,9 @@ pub fn registered_finish(surface: Surface, slot: usize) -> bool {
         || potting::supports(surface, slot)
         || masonry::supports(surface, slot)
         || cup_board::supports(surface, slot)
+        || flask::supports(surface, slot)
         || package_print::supports(surface, slot)
-        || basket_resin::parent(surface, slot).is_some()
+        || polymer::parent(surface, slot).is_some()
         || bin_film::supports(surface, slot)
         || matches!(
             (surface, slot),

@@ -5,6 +5,7 @@ use super::*;
 /// A millimetre gap avoids coplanar faces while retaining a plausible mounting.
 pub(crate) fn mount_offset(o: &IndoorObject) -> Option<f32> {
     let fraction = match o.kind {
+        ObjectKind::WallArt if presentation::artwork::stand::applies(o) => return None,
         ObjectKind::Display
         | ObjectKind::VideoBar
         | ObjectKind::Whiteboard
@@ -19,6 +20,7 @@ pub(crate) fn mount_offset(o: &IndoorObject) -> Option<f32> {
         | ObjectKind::FireExtinguisher
         | ObjectKind::FirePullStation
         | ObjectKind::Thermostat => 0.5,
+        ObjectKind::PlantingBed if super::super::plants::bed::wall::stock(o).is_some() => 0.5,
         ObjectKind::ExitSign
             if equipment::signals::exit::mount(o) == equipment::signals::exit::ExitMount::Wall =>
         {

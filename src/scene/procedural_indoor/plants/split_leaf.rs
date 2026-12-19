@@ -122,6 +122,58 @@ pub(in crate::scene::procedural_indoor) fn canopy_stats(seed: u64, growth: &Grow
     stats
 }
 
+/// A climbing leader carries displaced tiers of leaves. A new shoot stands
+/// upright over the leader while older blades open and finally hang down.
+/// Keep the original age, fenestration and material draws for each leaf.
+pub(super) fn fitted(a: &mut Assembly, o: &IndoorObject, growth: &Growth, space: Canopy) {
+    let mut r = stream(o.seed, u64::from_le_bytes(*b"AroidFan"));
+    let height = space.clearance();
+    let width = space.radius * growth.crown_spread;
+    let lean = radial(growth.shoot_phase) * (r.random_range(0.08..0.27) * width);
+    let top = lean + Vec3::Y * (space.rim + height * r.random_range(0.32..0.42));
+    let leader = [space.base, space.base.lerp(top, 0.5) - lean * 0.25, top];
+    let radius = width.min(height) * r.random_range(0.024..0.043);
+    let stem = a.part(Surface::Succulent, "other_prop");
+    stem.tapered_tube(&leader, radius, radius * 0.58, 8);
+    let lift = r.random_range(-0.16..0.23);
+    let count = growth.count(11);
+    for (i, leaf) in leaves(o.seed, growth).enumerate() {
+        let growth_stage = growth.node(i, count - 1);
+        let youth = (1. - leaf.age).lerp(growth_stage, 0.67);
+        let angle = growth.broad_leaf_angle(i, 2.37, 0.47, 0.65);
+        let dir = radial(angle);
+        let node = along(&leader, 0.08 + 0.92 * growth_stage);
+        let spread = (leaf.petiole_reach + 0.175) * width;
+        let pitch = (leaf.pitch * 0.79 + 0.66 * youth + lift).clamp(-0.59, 1.2);
+        let (sin, cos) = pitch.sin_cos();
+        let length =
+            (width * (leaf.reach + 0.33 + 0.09 * youth)).min(height * (0.48 + 0.20 * leaf.age));
+        let low = height * (0.25 + (leaf.elevation - 0.39) * 0.23);
+        let high = height * r.random_range(0.91..0.98)
+            - (length * sin).clamp(height * 0.19, height * 0.29);
+        let level = (space.rim + low.lerp(high, youth)).max(node.y + height * 0.13);
+        let joint = (node * 0.52).with_y(level) + dir * spread;
+        let elbow = node.lerp(joint, 0.50) - dir * (spread * 0.16);
+        let thickness = radius * (0.37 + 0.16 * leaf.age);
+        a.part(Surface::Succulent, "other_prop").tapered_tube(
+            &[node, elbow, joint],
+            thickness,
+            thickness * 0.62,
+            6,
+        );
+        let delta = (radial(angle + leaf.azimuth * 0.34) * cos + Vec3::Y * sin) * length;
+        let breadth = length * (leaf.breadth * 1.42 * growth.leaf_aspect).clamp(0.29, 0.46);
+        let surface = if leaf.light {
+            Surface::LeafLight
+        } else {
+            Surface::Leaf
+        };
+        space.blade(a.part(surface, "other_prop"), joint, |g| {
+            lamina::append(g, Vec3::ZERO, delta, breadth, growth, &leaf);
+        });
+    }
+}
+
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, growth: &Growth, base: Vec3, spread: f32) {
     let height = o.size.y - base.y;
     let count = growth.count(11);

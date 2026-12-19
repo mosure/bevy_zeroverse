@@ -3,7 +3,6 @@ use super::*;
 use crate::scene::procedural_indoor::{materials::sport, program::court::LINE};
 pub(super) mod hall;
 mod practice;
-mod seams;
 
 pub(super) fn top(
     a: &mut Assembly,

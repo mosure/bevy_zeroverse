@@ -5,6 +5,8 @@ pub(crate) mod contents;
 mod filing;
 mod rack;
 mod runs;
+mod series;
+pub(crate) mod shelf_set;
 mod stock;
 pub use rack::{RackBracing, RackFrame};
 pub(crate) const RACK_VERSION: u32 = 257;
@@ -96,6 +98,18 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> BookcaseProgram {
 }
 
 impl BookcaseProgram {
+    /// The top boards on an open rack stop inside the posts on both axes.
+    /// Broad, rigid bases can bridge the narrow joins between adjacent bays.
+    pub(crate) fn top_bounds(&self, size: Vec3) -> (Vec2, Vec2) {
+        let Some(rack) = &self.rack else {
+            // The full-height back and partitions finish flush with the top.
+            return (-size.xz() * 0.5, size.xz() * 0.5);
+        };
+        let half = size.x * 0.5 - rack.post_width_m + rack.bearing_m;
+        let (rear, front) = self.deck_limits(size.z);
+        (Vec2::new(-half, rear), Vec2::new(half, front))
+    }
+
     /// Front and rear edges of the load-bearing deck, in object coordinates.
     pub(crate) fn deck_limits(&self, depth: f32) -> (f32, f32) {
         let front = depth * 0.5;

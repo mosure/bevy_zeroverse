@@ -4,13 +4,31 @@ use super::*;
 
 const CLEARANCE: f32 = 0.00115;
 
+pub(super) struct Shell {
+    pub profile: Vec<(f32, f32)>,
+    inverse_sq: f32,
+}
+
+impl Shell {
+    /// The inside wall is the final descending run, right up to the floor.
+    /// Even at its narrowest station a stem bundle must clear every facet.
+    pub fn bore_radius(&self) -> f32 {
+        let (rim, _) = self
+            .profile
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.1.total_cmp(&b.1))
+            .unwrap();
+        self.profile[rim..self.profile.len() - 1]
+            .iter()
+            .map(|v| v.0)
+            .fold(f32::INFINITY, f32::min)
+            / self.inverse_sq.sqrt()
+    }
+}
+
 impl Section {
-    pub(super) fn shell(
-        &self,
-        height: f32,
-        p: &VesselProgram,
-        ring: &RevolvedOutline,
-    ) -> Vec<(f32, f32)> {
+    pub(super) fn shell(&self, height: f32, p: &VesselProgram, ring: &RevolvedOutline) -> Shell {
         let outer = self.outside(height);
         let mut profile = Vec::with_capacity(2 * outer.len() + 6);
         let foot = outer[0].0;
@@ -68,6 +86,9 @@ impl Section {
             profile.push((radius - offset[i], y));
         }
         profile.push((0., self.floor_m));
-        profile
+        Shell {
+            profile,
+            inverse_sq,
+        }
     }
 }

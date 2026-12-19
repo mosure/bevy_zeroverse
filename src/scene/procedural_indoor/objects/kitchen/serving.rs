@@ -2,6 +2,8 @@
 //! frame. Inventory, appliances and stacked dishes use the bare dish builder.
 use super::{dishware::DishProgram, *};
 mod bakery;
+mod citrus;
+mod lunch;
 pub(super) mod soup;
 pub(crate) use bakery::biscuit;
 
@@ -13,10 +15,35 @@ pub(crate) enum Serving {
     Fruit,
     Soup,
     Biscuit,
+    Sandwich,
+    Flatbread,
+    Bagel,
 }
 
-pub(crate) fn sample(o: &IndoorObject) -> Option<Serving> {
+pub(crate) fn sample(o: &IndoorObject, version: u32) -> Option<Serving> {
+    dishware::served_style(o)?;
+    for_dish(o, &dishware::object_parameters(o, version), version)
+}
+
+fn flat_radius(d: &DishProgram) -> f32 {
+    // Use the inscribed circle of the actual faceted, possibly oval foot.
+    // It is a conservative support surface at every yaw, including 10-gons.
+    d.serving_floor_radius() * d.aspect.min_element() * (PI / d.segments as f32).cos()
+}
+
+pub(super) fn for_dish(o: &IndoorObject, d: &DishProgram, version: u32) -> Option<Serving> {
     let style = dishware::served_style(o)?;
+    // A pastry saucer shouldn't produce a miniature sandwich. Test the
+    // usable well rather than the rim or the conservative object envelope.
+    if version >= 499 && style == 0 && flat_radius(d) >= 0.046 {
+        let mut menu = stream(o.seed, u64::from_le_bytes(*b"LunchLot"));
+        match menu.random_range(0..100) {
+            0..=24 if flat_radius(d) >= 0.052 => return Some(Serving::Sandwich),
+            25..=45 if flat_radius(d) >= 0.052 => return Some(Serving::Flatbread),
+            46..=60 => return Some(Serving::Bagel),
+            _ => {}
+        }
+    }
     let mut r = stream(o.seed, 0x4d45_414c_504c_4154);
     Some(if r.random_bool(0.37) {
         Serving::Empty
@@ -44,14 +71,15 @@ pub(super) fn build(
     version: u32,
 ) {
     let mut r = stream(o.seed, 0x5345_5256_464f_4f44);
-    // Use the inscribed circle of the actual faceted, possibly oval foot.
-    // It is a conservative support surface at every yaw, including 10-gons.
-    let flat = d.serving_floor_radius() * d.aspect.min_element() * (PI / d.segments as f32).cos();
+    let flat = flat_radius(d);
     let floor = d.interior_floor();
     match meal {
         Serving::Empty => {}
         Serving::Toast => bakery::toast(a, flat, floor, o.size.y, &mut r, version),
         Serving::Biscuit => bakery::biscuit(a, flat, floor, o.size.y, &mut r, version),
+        Serving::Bagel => bakery::bagel(a, flat, floor, o.size.y, &mut r),
+        Serving::Sandwich => lunch::sandwich(a, flat, floor, o.size.y, &mut r, version),
+        Serving::Flatbread => lunch::flatbread(a, flat, floor, o.size.y, &mut r, version),
         Serving::Fruit => {
             let count = r.random_range(3..=7);
             let stock_radius = (flat * r.random_range(0.18..0.25)).min(0.0145);
@@ -61,10 +89,32 @@ pub(super) fn build(
             } else {
                 "food#finish101"
             };
-            for _ in 0..count {
-                let radius = stock_radius * r.random_range(0.76..1.06);
+            // A few loose grapes look lost on a dinner plate. Cut a larger
+            // fruit to share the space, with room left for a smaller bunch.
+            let slices = if version >= 499 && flat >= 0.036 && r.random_bool(0.79) {
+                if flat > 0.063 && r.random_bool(0.58) {
+                    2
+                } else {
+                    1
+                }
+            } else {
+                0
+            };
+            for i in 0..count {
+                let radius = if i < slices {
+                    let fraction = if slices == 2 { 0.35..0.44 } else { 0.49..0.69 };
+                    (flat * r.random_range(fraction)).clamp(0.023, 0.044)
+                } else {
+                    stock_radius * r.random_range(0.76..1.06)
+                };
                 let center = if fruit.is_empty() {
-                    flat * Vec2::new(r.random_range(-0.32..0.32), r.random_range(-0.32..0.32))
+                    if slices > 0 {
+                        Vec2::from_angle(r.random_range(-PI..PI))
+                            * (flat - radius)
+                            * r.random_range(0.61..0.94)
+                    } else {
+                        flat * Vec2::new(r.random_range(-0.32..0.32), r.random_range(-0.32..0.32))
+                    }
                 } else {
                     // Grow an irregular touching cluster from its existing
                     // neighbors. Bound work and keep all fruit on the foot.
@@ -85,6 +135,13 @@ pub(super) fn build(
                     center
                 };
                 fruit.push((center, radius));
+                if i < slices {
+                    let thickness = r
+                        .random_range(0.005_f32..0.014)
+                        .min((o.size.y - floor) * 0.94);
+                    citrus::slice(a, center, floor, radius, thickness, &mut r);
+                    continue;
+                }
                 let height = (radius * r.random_range(0.77..1.12)).min((o.size.y - floor) * 0.47);
                 a.part(Surface::Ceramic, stock).small_ellipsoid(
                     Vec3::new(radius, height, radius * r.random_range(0.75..1.)),

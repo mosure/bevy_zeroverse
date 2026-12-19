@@ -26,6 +26,7 @@ impl ReflectionEmitters {
         }
         for o in scene.objects.iter().filter(|o| {
             o.kind == ObjectKind::DeskLamp
+                || objects::standing_lamp::path::applies(o)
                 || (o.kind == ObjectKind::WallSconce
                     && scene.generator_version >= objects::equipment::sconce::FITTED)
                 || (scene.generator_version >= photometry::TASK_APERTURES
@@ -49,7 +50,12 @@ impl ReflectionEmitters {
                 if power.lumens == 0. {
                     continue;
                 }
-                let (aperture, area) = if o.kind == ObjectKind::CeilingPendant {
+                let (aperture, area) = if objects::standing_lamp::path::applies(o) {
+                    let head = objects::standing_lamp::path::Head::sample(o);
+                    let mut aperture = super::super::geometry::Geometry::default();
+                    head.lens(&mut aperture);
+                    (aperture, head.area())
+                } else if o.kind == ObjectKind::CeilingPendant {
                     let lens = objects::equipment::pendant::parameters(o).lens;
                     let mut aperture = super::super::geometry::Geometry::default();
                     lens.write_aperture(&mut aperture);

@@ -22,6 +22,8 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const LOCAL_ACTIVITY_VERSION: u32 = 430;
+/// Supply places belong to actual seats. Study fixations require that association.
+pub(crate) const STUDY_PLACES_VERSION: u32 = 497;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Zone {

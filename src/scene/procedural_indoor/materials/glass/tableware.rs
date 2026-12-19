@@ -75,17 +75,32 @@ pub(crate) fn install(
     selection: Option<&MaterialSelection>,
     variants: &mut BTreeMap<(Surface, usize), Handle<StandardMaterial>>,
 ) {
-    if selection.is_none()
-        && !scene
-            .objects
-            .iter()
-            .any(|o| o.kind == ObjectKind::DrinkingGlass)
-    {
-        return;
+    let mut active = [false; 4];
+    if let Some(s) = selection {
+        for (i, used) in active.iter_mut().enumerate() {
+            *used = s.finishes.contains(&(Surface::ContainerGlass, FIRST + i));
+        }
+    } else {
+        use crate::scene::procedural_indoor::{clutter::beverages, materials::flask::Stock};
+        for o in &scene.objects {
+            if o.kind == ObjectKind::DrinkingGlass {
+                active.fill(true);
+                break;
+            }
+            if o.kind == ObjectKind::WaterBottle
+                && scene.generator_version >= beverages::bottle::WALL_CONTACT
+            {
+                let p = beverages::parameters(o);
+                if let Stock::Clear(tint) = Stock::sample(o, &p) {
+                    active[tint as usize] = true;
+                    active[3] |= !p.empty;
+                }
+            }
+        }
     }
-    for finish in 0..4 {
+    for (finish, used) in active.into_iter().enumerate() {
         let key = (Surface::ContainerGlass, FIRST + finish);
-        if selection.is_none_or(|s| s.finishes.contains(&key)) {
+        if used {
             variants.insert(
                 key,
                 materials.add(material(scene.material_seed(), finish, quality)),

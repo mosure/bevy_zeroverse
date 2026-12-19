@@ -168,16 +168,12 @@ impl IndoorManifest {
                     // A ray grazing the wall may miss the clear aperture entirely.
                     let shift = (frame.rotation.inverse() * sun).xy().abs()
                         * (envelope.wall_thickness() / incidence.max(1e-6));
+                    if let Some(screen) = frontage.screen_layout() {
+                        let (lo, hi, clear) = screen.admission(shift, incidence);
+                        admit(lo, hi, clear);
+                    }
                     for (lo, hi) in frontage.bounds() {
-                        let size = hi - lo;
-                        admit(
-                            lo,
-                            hi,
-                            Vec2::new(
-                                size.element_product(),
-                                (size - shift).max(Vec2::ZERO).element_product() * incidence,
-                            ),
-                        );
+                        admit(lo, hi, frontage.bay_admission(lo, hi, shift, incidence));
                     }
                 }
                 apertures += wall_area;
@@ -186,7 +182,9 @@ impl IndoorManifest {
         // A vertical opening receives half an isotropic sky hemisphere. These
         // utilization factors estimate distribution from the pane into the room.
         let court_lux = envelope.courtyard.map_or(Vec2::ZERO, |roof| {
-            roof.daylight_factors(self.room_size, sun) * Vec2::new(diffuse_lux, photometry.sun_lux)
+            let cover = super::super::envelope::courtyard::Overhead::for_scene(self);
+            roof.daylight_factors(self.room_size, sun, cover.as_ref())
+                * Vec2::new(diffuse_lux, photometry.sun_lux)
         });
         meter.diffuse_daylight_lux = diffuse_lux * (0.5 * 0.56) * apertures.x / floor + court_lux.x;
         meter.direct_daylight_lux = photometry.sun_lux * 0.38 * apertures.y / floor + court_lux.y;
@@ -210,9 +208,18 @@ impl IndoorManifest {
                 .photometry
                 .ceiling_circuits = Some(circuits);
         }
-        let flux: f32 = (0..architecture::primary_fixture_count(self, &positions))
+        let mut flux: f32 = (0..architecture::primary_fixture_count(self, &positions))
             .map(|i| architecture::fixture_photometry_at(self, i, &positions).1)
             .sum();
+        if envelope.courtyard.is_some() {
+            for lamp in self
+                .objects
+                .iter()
+                .filter(|o| super::super::objects::standing_lamp::path::applies(o))
+            {
+                flux += super::super::photometry::lamp(self, lamp).lumens;
+            }
+        }
         meter.electric_lux = flux * 0.70 / architecture::fixture_floor_area(self);
         let photometry = &mut self
             .program

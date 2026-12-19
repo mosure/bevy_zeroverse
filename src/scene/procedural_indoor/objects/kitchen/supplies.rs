@@ -41,7 +41,7 @@ pub fn towel_parameters(o: &IndoorObject) -> TowelProgram {
 }
 pub(super) fn towel(a: &mut Assembly, o: &IndoorObject, version: u32) {
     if version >= towels::VERSION {
-        towels::Towel::for_object(o).build(a, o.size);
+        towels::Towel::for_object(o).build(a, o, version);
         return;
     }
     let p = towel_parameters(o);

@@ -126,6 +126,10 @@ fn missing_pan_data_retains_the_flat_foot_solve_and_invalid_fits_do_not_replay()
             ..fit
         },
         PanPosture {
+            min_ankle_reach_m: Some([f32::NAN, 0.2]),
+            ..fit
+        },
+        PanPosture {
             heel_pitch_rad: f32::NAN,
             ..fit
         },
@@ -138,3 +142,87 @@ fn missing_pan_data_retains_the_flat_foot_solve_and_invalid_fits_do_not_replay()
 }
 
 mod sections;
+
+#[test]
+fn lounge_occupants_can_reach_the_lip_without_stretching_their_legs() {
+    let mut cleared = 0;
+    let mut adjustments = std::collections::BTreeSet::new();
+    for seed in 0..128 {
+        let mut chair = audit::fixture(ObjectKind::Chair, seed);
+        chair.variant = 8;
+        chair.size = Vec3::new(0.85, 0.90, 0.77 + 0.25 * (seed % 11) as f32 / 10.);
+        let height = chairs::installed_seat_height(&chair, GENERATOR_VERSION).unwrap();
+        let bearing = chairs::occupied_pan(&chair, GENERATOR_VERSION).unwrap();
+        let mut h = sample_person(
+            seed,
+            1,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::SeatedListening,
+            Some(0),
+            false,
+        );
+        let pose = h.pose_program.as_mut().unwrap();
+        pose.chair_seat_height_m = Some(height);
+        h.joints = pose.solve(h.stature, h.build, h.shoulder_width, true);
+        let posture = PanPosture::fit(&h, height, bearing);
+        assert!(posture.valid());
+        adjustments.insert((1000. * posture.forward_m).round() as u32);
+        let pose = h.pose_program.as_mut().unwrap();
+        pose.pan_posture = Some(posture);
+        let fitted = pose.solve(h.stature, h.build, h.shoulder_width, true);
+        for hip in [13, 17] {
+            let knee = hip + 1;
+            assert!(-fitted[knee + 1].z > bearing.front + 0.065, "{seed} heel");
+            if -fitted[knee].z > bearing.front + 0.040 {
+                cleared += 1;
+            }
+            for k in hip..hip + 3 {
+                let length = |j: &[Vec3]| j[k + 1].distance(j[k]);
+                assert!((length(&fitted) - length(&h.joints)).abs() < 1e-5);
+            }
+            assert!((fitted[hip + 3].y - h.joints[hip + 3].y).abs() < 1e-5);
+        }
+    }
+    assert!(
+        cleared > 228 && adjustments.len() > 48,
+        "cleared {cleared}/256 on {} distinct perches",
+        adjustments.len()
+    );
+}
+
+#[test]
+fn open_stars_allow_asymmetric_heel_placement_and_still_replay() {
+    let mut independent = 0;
+    let mut tucked = 0;
+    let mut adjusted = 0;
+    for seed in 0..384 {
+        let mut chair = audit::fixture(ObjectKind::Chair, seed);
+        chair.variant = [0, 1, 5, 9][seed as usize % 4];
+        chair.size = Vec3::new(0.63, 0.94, 0.64);
+        let pan = chairs::upright_pan(&chair);
+        let limits = chairs::heel_limits(&chair, GENERATOR_VERSION, 0.127, 0.087);
+        let p = PanPosture {
+            front_m: pan.front,
+            forward_m: 0.,
+            heel_pitch_rad: 0.,
+            min_ankle_reach_m: Some(limits),
+        };
+        let q: PanPosture = serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
+        assert_eq!(p, q);
+        assert!(q.valid());
+        independent += usize::from((limits[0] - limits[1]).abs() > 0.045);
+        for (foot, r) in limits.into_iter().enumerate() {
+            let target = -0.285;
+            let depth = q.ankle_z(foot, target, 1., 1.);
+            assert!(depth <= target && -depth >= r);
+            assert_eq!(q.ankle_z(foot, -0.52, 1., 1.), -0.52);
+            tucked += usize::from(depth == target);
+            adjusted += usize::from(depth < target - 0.02);
+        }
+    }
+    assert!(
+        independent > 90 && tucked > 90 && adjusted > 90,
+        "{independent} independent, {tucked} tucked, {adjusted} advanced"
+    );
+}

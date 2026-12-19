@@ -23,6 +23,33 @@ fn zero_detail_removes_relief_in_authored_programs_and_installation_seams() {
     }
 }
 #[test]
+fn accents_include_saturated_and_tonal_choices_for_neutral_rooms() {
+    use bevy::math::Vec3;
+    let mut tonal = 0;
+    let mut strong = 0;
+    let mut mild = 0;
+    for seed in 0..512 {
+        let p = PaletteProgram::sample(seed);
+        if p.pigment_strength >= 0.09 {
+            continue;
+        }
+        let wall = PaletteProgram::rgb(p.hue, p.pigment_strength, p.wall_lightness);
+        let feature = p.feature_wall(seed);
+        let delta = Vec3::from(feature) - Vec3::from(wall);
+        let tint = Vec3::from(feature);
+        let spread = tint.max_element() - tint.min_element();
+        tonal += usize::from(delta.abs().max_element() < 0.14);
+        strong += usize::from(spread > 0.24);
+        mild += usize::from(spread < 0.10);
+        assert!(spread <= 0.68);
+    }
+    assert!(
+        tonal > 12 && mild > 32 && strong > 92,
+        "tonal {tonal}, mild {mild}, vivid {strong}"
+    );
+}
+
+#[test]
 fn interior_palettes_replay_with_bounded_correlated_pigments() {
     let mut dark = 0;
     let mut neutral = 0;

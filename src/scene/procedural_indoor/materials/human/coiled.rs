@@ -72,21 +72,44 @@ impl Fibres {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in super::super) enum Turns {
+    Original,
+    Layered,
+}
+
+/// One colour, normal and packed map for the entire room. Keep the
+/// archived atlas when a room includes an earlier cut with those UVs.
+pub(in super::super) fn worn_turns(
+    people: &[crate::scene::procedural_indoor::humans::IndoorHuman],
+) -> Option<Turns> {
+    let mut selected = None;
+    for h in people {
+        if h.worn_curl_groups().is_some() {
+            if h.portrait_detail().is_none() {
+                return Some(Turns::Original);
+            }
+            selected = Some(Turns::Layered);
+        }
+    }
+    selected
+}
+
 pub(in super::super) fn templates(
     seed: u64,
     original: bool,
-    defined: bool,
+    defined: Option<Turns>,
     straight: &Handle<StandardMaterial>,
     images: &mut impl AssetStore<Image>,
     materials: &mut impl AssetStore<StandardMaterial>,
 ) -> [Handle<StandardMaterial>; 2] {
-    let groups = if defined {
-        material(seed, true, images, materials)
+    let groups = if defined.is_some() {
+        material(seed, defined, images, materials)
     } else {
         straight.clone()
     };
     let legacy = if original {
-        material(seed, false, images, materials)
+        material(seed, None, images, materials)
     } else {
         groups.clone()
     };
@@ -95,11 +118,12 @@ pub(in super::super) fn templates(
 
 fn material(
     seed: u64,
-    defined_turns: bool,
+    detail: Option<Turns>,
     images: &mut impl AssetStore<Image>,
     materials: &mut impl AssetStore<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
     let f = Fibres::new(seed);
+    let defined_turns = detail.is_some();
     let turns = defined_turns.then(|| turns::heights(seed));
     let mut samples = Vec::with_capacity(SIZE * SIZE);
     for y in 0..SIZE {
@@ -124,14 +148,32 @@ fn material(
             let dx = value((x + 1) % SIZE, y) - value((x + SIZE - 1) % SIZE, y);
             let dy = value(x, (y + 1) % SIZE) - value(x, (y + SIZE - 1) % SIZE);
             let contrast = if defined_turns { 0.57 } else { 0.39 };
-            let tone = byte(0.87 + contrast * (bundle - 0.5) + 0.24 * (pigment - 0.5));
+            // Use the same periodic height field as the normal map.
+            // Nearby turns screen some incident light in the valleys.
+            // Keep exposed crests bright and retain the effect through
+            // the mip chain without a second texture lookup.
+            let recess = if detail == Some(Turns::Layered) {
+                let across = value((x + 3) % SIZE, y) + value((x + SIZE - 3) % SIZE, y);
+                let along = value(x, (y + 3) % SIZE) + value(x, (y + SIZE - 3) % SIZE);
+                let rim = (0.25 * (across + along) - bundle).max(0.);
+                // Fine crossing fibres break up bright, continuous arcs.
+                // Sample the same tile at a diagonal. Integer coefficients
+                // give exact repeats on both axes and require no extra map.
+                let crossing = value((x + y + 31) % SIZE, (SIZE + x - y + 11) % SIZE);
+                let exposed = bundle + 0.48 * (crossing - 0.28);
+                (0.46 - 0.78 * exposed + 1.25 * rim).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let shade = 0.87 + contrast * (bundle - 0.5) + 0.24 * (pigment - 0.5);
+            let tone = byte(shade * (1. - 0.38 * recess));
             maps[0].extend([tone, tone, tone, 255]);
             maps[1].extend(filter::encode(
                 Vec3::new(-dx * slope, -dy * slope, 1.).normalize(),
             ));
             maps[2].extend([
-                byte(0.88 + 0.12 * bundle),
-                byte(0.80 + 0.16 * (1. - bundle) + 0.03 * pigment),
+                byte(0.88 + 0.12 * bundle - 0.17 * recess),
+                byte(0.80 + 0.16 * (1. - bundle) + 0.03 * pigment + 0.048 * recess),
                 0,
                 255,
             ]);
@@ -174,7 +216,12 @@ mod tests {
                 let mut images = Assets::<Image>::default();
                 let mut materials = Assets::<StandardMaterial>::default();
                 let start = std::time::Instant::now();
-                let handle = material(seed, i == 1, &mut images, &mut materials);
+                let handle = material(
+                    seed,
+                    Some([Turns::Original, Turns::Layered][i]),
+                    &mut images,
+                    &mut materials,
+                );
                 if seed > 0 {
                     times[i].push(start.elapsed().as_secs_f64() * 1000.);
                 }
@@ -189,7 +236,7 @@ mod tests {
         for t in &mut times {
             t.sort_by(f64::total_cmp);
         }
-        println!("shared curly fibre atlas ms (16 seeds), original {:.3}, defined turns {:.3}; mipmapped bytes {bytes:?}",(times[0][7]+times[0][8])*0.5,(times[1][7]+times[1][8])*0.5);
+        println!("shared curly fibre atlas ms (16 seeds), original turns {:.3}, layered turns {:.3}; mipmapped bytes {bytes:?}",(times[0][7]+times[0][8])*0.5,(times[1][7]+times[1][8])*0.5);
     }
 
     #[test]
@@ -201,7 +248,7 @@ mod tests {
             let [old, new] = templates(
                 81,
                 original,
-                defined,
+                defined.then_some(Turns::Layered),
                 &straight,
                 &mut images,
                 &mut materials,
@@ -261,6 +308,85 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_atlas_keeps_archived_cut_appearance_in_a_mixed_room() {
+        use crate::scene::procedural_indoor::{
+            humans::hair::HairStyle,
+            layout::{IndoorLayout, IndoorManifest},
+        };
+        let mut scene =
+            IndoorManifest::generate_with_humans(549, IndoorLayout::Coworking, 0.52, 0, 1.)
+                .unwrap();
+        let mut current = scene.humans.pop().unwrap();
+        current.set_hairstyle(HairStyle::Afro);
+        assert_eq!(
+            worn_turns(std::slice::from_ref(&current)),
+            Some(Turns::Layered)
+        );
+        let mut archived = current.clone();
+        archived
+            .appearance
+            .as_mut()
+            .unwrap()
+            .face
+            .portrait
+            .as_mut()
+            .unwrap()
+            .detail = None;
+        let mut people = [archived, current];
+        assert_eq!(worn_turns(&people), Some(Turns::Original));
+        people.reverse();
+        assert_eq!(worn_turns(&people), Some(Turns::Original));
+        for person in &mut people {
+            person.set_hairstyle(HairStyle::Buzz);
+        }
+        assert_eq!(worn_turns(&people), None);
+    }
+
+    #[test]
+    fn recesses_follow_fibre_height_without_changing_the_normal_or_allocating_more_maps() {
+        let mut counts = [0; 3];
+        for seed in 0..8 {
+            let mut images = Assets::<Image>::default();
+            let mut materials = Assets::<StandardMaterial>::default();
+            let [prior, layered] = [Turns::Original, Turns::Layered]
+                .map(|kind| material(seed, Some(kind), &mut images, &mut materials));
+            assert_eq!(images.len(), 6);
+            let [old, new] = [&prior, &layered].map(|key| materials.get(key).unwrap());
+            assert_eq!(old.uv_transform, new.uv_transform);
+            assert_eq!(new.occlusion_texture, new.metallic_roughness_texture);
+            let bytes = |h: &Option<Handle<Image>>| {
+                images
+                    .get(h.as_ref().unwrap())
+                    .unwrap()
+                    .data
+                    .as_deref()
+                    .unwrap()
+            };
+            assert_eq!(
+                bytes(&old.normal_map_texture),
+                bytes(&new.normal_map_texture)
+            );
+            let base = SIZE * SIZE * 4;
+            let [a, b, c, d] = [
+                &old.base_color_texture,
+                &new.base_color_texture,
+                &old.occlusion_texture,
+                &new.occlusion_texture,
+            ]
+            .map(bytes);
+            assert_eq!(a.len(), b.len());
+            for i in (0..base).step_by(4) {
+                assert!(a[i] >= b[i] && c[i] >= d[i] && c[i + 1] <= d[i + 1]);
+                counts[0] += 1;
+                counts[1] += usize::from(a[i] == b[i]);
+                counts[2] += usize::from(a[i] - b[i] > 14 && c[i] - d[i] > 5);
+            }
+        }
+        println!("Shared fibre samples [all, exposed, screened] {counts:?}");
+        assert!(counts[1] > counts[0] / 40 && counts[2] > counts[0] / 5);
+    }
+
+    #[test]
     fn fibres_wrap_and_mips_remain_dielectric_and_normalized() {
         let mut stock = std::collections::BTreeSet::new();
         for seed in 10..18 {
@@ -283,7 +409,7 @@ mod tests {
         assert_eq!(stock.len(), 8);
         let mut images = Assets::<Image>::default();
         let mut materials = Assets::<StandardMaterial>::default();
-        let handle = material(81, false, &mut images, &mut materials);
+        let handle = material(81, None, &mut images, &mut materials);
         let m = materials.get(&handle).unwrap();
         for handle in [
             &m.base_color_texture,

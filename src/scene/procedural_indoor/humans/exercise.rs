@@ -352,6 +352,25 @@ pub(super) fn populate(scene: &mut IndoorManifest, density: f32) {
             );
             fit_person(&mut h, support, family, &mut r);
             if contacts_fit(&h, o, &support) && placement_clear(scene, &h) {
+                if scene.generator_version >= footwear::MAT_KNITS_VERSION
+                    && matches!(support, ExerciseSupport::Mat { .. })
+                {
+                    if let Some(appearance) = &mut h.appearance {
+                        let shoe = &mut appearance.footwear;
+                        shoe.for_mat(scene.seed, h.seed);
+                        if shoe.is_grip_sock() {
+                            if let Some(wear) = appearance.garment.legwear.as_mut() {
+                                wear.socks = Some(super::garments::Socks {
+                                    shin_fraction: 0.08 + 4. * shoe.collar_raise,
+                                    dye: shoe
+                                        .construction
+                                        .as_ref()
+                                        .map_or(shoe.upper_color, |c| c.fastening_color),
+                                });
+                            }
+                        }
+                    }
+                }
                 scene.humans.push(h);
                 break;
             }

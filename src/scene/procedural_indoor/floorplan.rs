@@ -90,6 +90,15 @@ pub fn obstacles(scene: &IndoorManifest) -> Vec<(Vec3, Vec3)> {
 
 pub fn build(scene: &IndoorManifest, a: &mut Assembly) {
     if let Some(program) = &scene.program {
+        // One optional lot of solid laminate for all the half-height panels
+        // below interior glass. It reuses the molded finish maps. The glass,
+        // plaster above the window and freestanding solid walls are untouched.
+        let spandrel = super::program::Partition::spandrel_finish(
+            scene.generator_version,
+            scene.material_seed(),
+            &program.partitions,
+            scene.room_size.y,
+        );
         let wall_guard = (scene.layout == super::layout::IndoorLayout::Hallway)
             .then(|| super::program::hallway::WallGuard::sample(scene.seed))
             .flatten();
@@ -100,6 +109,7 @@ pub fn build(scene: &IndoorManifest, a: &mut Assembly) {
                 a,
                 program.finishes.as_ref(),
                 scene.generator_version,
+                spandrel.as_deref(),
             );
             if let Some(guard) = &wall_guard {
                 if let Some(inward) =

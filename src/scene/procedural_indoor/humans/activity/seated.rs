@@ -4,7 +4,9 @@ use super::*;
 use rand::seq::IndexedRandom;
 mod attention;
 mod forearm;
+mod sweep;
 pub use attention::TableAttention;
+pub(crate) use sweep::ArmSweep;
 
 /// A gesture can extend a lowered arm into the thigh. Raise the whole arm at
 /// the shoulder, retaining the gesture's elbow bend and wrist articulation.

@@ -3,6 +3,20 @@ use super::*;
 use crate::scene::procedural_indoor::geometry::Geometry;
 use crate::scene::procedural_indoor::materials::baking::Finish;
 
+pub(super) fn bagel(a: &mut Assembly, flat: f32, floor: f32, ceiling: f32, r: &mut impl Rng) {
+    use crate::scene::procedural_indoor::objects::public::casework::bakery::{Bake, Portion};
+    let radius = r.random_range(0.043..flat.min(0.060));
+    let offset = Vec2::from_angle(r.random_range(-PI..PI)) * (flat - radius) * r.random::<f32>();
+    let piece = Portion {
+        center_m: offset,
+        yaw_rad: r.random_range(-PI..PI),
+        radius_m: radius,
+        height_m: (radius * r.random_range(0.52..0.86)).min(ceiling - floor),
+        seed: r.random(),
+    };
+    piece.place(a, Bake::Bagel, floor);
+}
+
 pub(super) fn toast(
     a: &mut Assembly,
     flat: f32,

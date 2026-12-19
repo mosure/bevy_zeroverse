@@ -548,7 +548,7 @@ fn material_recipe_cpu_profile() {
             let handles = human::maps(
                 scene.material_seed(),
                 StandardMaterial::default(),
-                true,
+                human::HairDetail::Combed,
                 human::SkinDetail::Portrait,
                 &mut images,
                 &mut materials,

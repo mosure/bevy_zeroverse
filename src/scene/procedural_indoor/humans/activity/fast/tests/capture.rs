@@ -55,6 +55,7 @@ fn walking_restart_rewinds_rgb_depth_flow_and_projected_pose() {
     optical(Subject::WalkingRestart);
 }
 
+mod dialogue;
 mod hand;
 mod oral_pixels;
 mod seated;

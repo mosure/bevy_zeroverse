@@ -4,6 +4,7 @@ use crate::scene::procedural_indoor::objects::{public::music, services, PERSONAL
 
 pub(super) fn record(
     o: &IndoorObject,
+    parent_kind: Option<ObjectKind>,
     version: u32,
     categories: &mut Categories,
     numeric: &mut NumericCollector,
@@ -191,11 +192,26 @@ pub(super) fn record(
             use crate::scene::procedural_indoor::objects::bags;
             let p = bags::parameters(o);
             category(categories, "bag_style", format!("{:?}", p.style));
+            category(
+                categories,
+                "bag_placement_source",
+                if parent_kind == Some(Locker) {
+                    "locker_shelf"
+                } else if bags::seat_belonging(o) {
+                    "seat_belonging"
+                } else {
+                    "furnishing"
+                },
+            );
             let beside = version >= bags::OPEN_TOTE_VERSION && o.variant & bags::BESIDE_SEAT != 0;
             category(
                 categories,
                 "bag_initial_placement",
-                if o.support.is_some() {
+                if parent_kind == Some(Locker) {
+                    "in_locker"
+                } else if bags::on_seat(o) {
+                    "on_chair"
+                } else if o.support.is_some() {
                     "on_furniture"
                 } else if beside {
                     "beside_seat"
@@ -210,6 +226,13 @@ pub(super) fn record(
             if version >= PERSONAL_ITEMS_VERSION && cut.is_none() {
                 let plan = bags::Cut::sample(o, &p);
                 category(categories, "bag_panel", format!("{:?}", plan.panel));
+                if version >= bags::END_VERSION {
+                    let cut = bags::EndCut::sample(o, &p, version);
+                    for end in cut.ends {
+                        category(categories, "bag_end", format!("{end:?}"));
+                    }
+                    category(categories, "bag_reinforced_base", cut.boot);
+                }
                 numeric.push("bag_body_height_m", f64::from(plan.height_m))?;
                 numeric.push("bag_handle_rise_m", f64::from(plan.rise_m))?;
             }
@@ -300,14 +323,8 @@ pub(super) fn record(
                 }
                 if p.front != 3 {
                     for (i, b) in p.bays.iter().enumerate() {
-                        for (row, span) in b.levels.windows(2).enumerate() {
-                            let lo = span[0] + if row > 0 { p.panel_m * 0.5 } else { 0. };
-                            let hi = span[1]
-                                - if row + 1 < b.angles.len() {
-                                    p.panel_m * 0.5
-                                } else {
-                                    0.
-                                };
+                        for row in 0..b.open.len() {
+                            let (lo, hi) = b.opening(row, p.panel_m);
                             category(
                                 categories,
                                 "locker_hinge_side",

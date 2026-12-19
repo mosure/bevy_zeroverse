@@ -207,7 +207,7 @@ pub(in super::super) fn build(a: &mut Assembly, o: &IndoorObject) {
             0.002,
         );
     }
-    let gland = power_port(o);
+    let gland = gland_face(o);
     a.part(Surface::Rubber, "appliance").cylinder(
         0.009,
         0.010,

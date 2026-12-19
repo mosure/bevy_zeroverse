@@ -15,8 +15,13 @@ mod rhythm;
 mod stations;
 mod surface;
 mod temporal_face;
+mod terrace;
 mod transitions;
 mod walking;
+
+pub(crate) fn walking_fixture(h: &IndoorHuman, mesh: &HumanAssembly) -> Clip {
+    walking::walk_version(h, h.seed, bevy_zeroverse_capture::GENERATOR_VERSION).clip(180, h, mesh)
+}
 
 fn policy() -> HumanMotionConfig {
     HumanMotionConfig {

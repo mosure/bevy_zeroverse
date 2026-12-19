@@ -141,7 +141,13 @@ impl Horizon {
         bearings
     }
 
-    pub(super) fn assign(&self, sites: &mut [Parcel], seed: u64, building_fraction: f32) {
+    pub(super) fn assign(
+        &self,
+        sites: &mut [Parcel],
+        seed: u64,
+        building_fraction: f32,
+        fixed: usize,
+    ) {
         let mut buildings = building_mask(sites);
         let count = buildings.count_ones() as usize;
         if count == 0 || count == sites.len() || self.total_weight <= 0. {
@@ -165,7 +171,14 @@ impl Horizon {
             }
             let mut best = None;
             let mut best_utility = utility + 0.012;
-            for (i, _) in sites.iter().enumerate().filter(|(_, p)| p.kind == 0) {
+            // Wide building sites carry fitted street frontages. Only
+            // exchange the uses of the smaller, interchangeable parcels.
+            for (i, _) in sites
+                .iter()
+                .enumerate()
+                .skip(fixed)
+                .filter(|(_, p)| p.kind == 0)
+            {
                 for (j, _) in sites.iter().enumerate().filter(|(_, p)| p.kind != 0) {
                     let trial = buildings ^ (1 << i) ^ (1 << j);
                     let (next, score) = self.score(trial);
@@ -318,9 +331,9 @@ mod tests {
         for seed in 0..64 {
             let mut sites = source.clone();
             let horizon = Horizon::new(&source, &windows);
-            horizon.assign(&mut sites, seed, 0.56);
+            horizon.assign(&mut sites, seed, 0.56, 0);
             let mut replay = source.clone();
-            horizon.assign(&mut replay, seed, 0.56);
+            horizon.assign(&mut replay, seed, 0.56, 0);
             let kinds = |p: &[Parcel]| p.iter().map(|p| p.kind).collect::<Vec<_>>();
             assert_eq!(kinds(&sites), kinds(&replay));
             let mut inventory = kinds(&sites);

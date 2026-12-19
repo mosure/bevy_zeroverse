@@ -8,7 +8,18 @@ pub(crate) fn slot(object_seed: u64) -> usize {
 
 pub(super) fn pixels(seed: u64) -> Vec<u8> {
     let stock = parameters(seed);
+    let pen = notes::Pen::new(&stock, seed, 1.5);
     let mut canvas = Canvas::new(stock.paper);
+    for_each_leaf(&stock, seed, |p, leaf_seed, x0| {
+        draw_page(&mut canvas, p, &pen, leaf_seed, x0, 128)
+    });
+    canvas.0
+}
+pub(super) fn for_each_leaf(
+    stock: &PaperProgram,
+    seed: u64,
+    mut visit: impl FnMut(&PaperProgram, u64, i32),
+) {
     let mut leaves = stream(seed, 0x5041474550414952);
     for x0 in [0, 128] {
         let leaf_seed = leaves.random();
@@ -24,9 +35,8 @@ pub(super) fn pixels(seed: u64) -> Vec<u8> {
                 (p.writing * r.random_range(0.35..1.45)).min(1.)
             };
         }
-        draw_page(&mut canvas, &p, leaf_seed, x0, 128);
+        visit(&p, leaf_seed, x0);
     }
-    canvas.0
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ pub mod area;
 pub(crate) mod entry;
 
 pub(super) const DETAIL_CLEARANCE_M: f32 = 0.025;
+const FOOT_MARGIN: Vec3 = Vec3::new(0.03, 0.005, 0.03);
 
 fn outlet_yaw(furniture_yaw: f32, r: &mut impl Rng) -> f32 {
     if r.random_bool(0.28) {
@@ -37,7 +38,7 @@ pub(crate) fn detail_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     if !scene.floor_support_clear(lo, hi) {
         return false;
     }
-    let pad = Vec3::new(0.03, 0.005, 0.03);
+    let pad = FOOT_MARGIN;
     if scene
         .objects
         .iter()
@@ -49,37 +50,47 @@ pub(crate) fn detail_clear(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     {
         return false;
     }
+    scene.humans.iter().all(|h| {
+        clear_of_person(o, (lo, hi), h.bounds(), || {
+            let tf = h.transform();
+            super::super::humans::collision_capsules(h)
+                .into_iter()
+                .map(move |(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r))
+        })
+    })
+}
+
+/// Use the same gap when installing the cover and when a person turns
+/// after installation. The broad phase includes the arms, so defer building
+/// the world-space capsules and check their actual height above the floor.
+pub(in super::super) fn clear_of_person<I: Iterator<Item = (Vec3, Vec3, f32)>>(
+    o: &IndoorObject,
+    (lo, hi): (Vec3, Vec3),
+    (a, b): (Vec3, Vec3),
+    capsules: impl FnOnce() -> I,
+) -> bool {
     let outlet = o.kind == ObjectKind::FloorOutlet;
-    let broad = if outlet { pad.with_y(0.01) } else { pad };
-    let inverse = std::cell::OnceCell::new();
-    !scene.humans.iter().any(|h| {
-        let (a, b) = h.bounds();
-        if !lo.cmplt(b + broad).all() || !hi.cmpgt(a - broad).all() {
-            return false;
-        }
-        // A gesturing person's whole-body AABB projects raised arms onto the
-        // floor. Keep it as a cheap broad phase, then test the same conservative
-        // body/clothing capsules used by placement and wire clearance.
-        let transform = h.transform();
-        super::super::humans::collision_capsules(h)
-            .into_iter()
-            .any(|(a, b, r)| {
-                let padding = pad + Vec3::splat(r);
-                let a = transform.transform_point(a);
-                let b = transform.transform_point(b);
-                // Inflating a rotated outlet in its local axes can extend
-                // beyond the padded world box at a corner (café 452069).
-                // Keep the floor gap and also use the human admission test.
-                segment_hits_box(a, b, lo - padding, hi + padding)
-                    || outlet && {
-                        let inv = inverse.get_or_init(|| o.transform().compute_affine().inverse());
-                        super::super::humans::local_box_hit(
-                            inv.transform_point3(a),
-                            inv.transform_point3(b),
-                            r,
-                            o.size,
-                        )
-                    }
+    let broad = if outlet {
+        FOOT_MARGIN.with_y(0.01)
+    } else {
+        FOOT_MARGIN
+    };
+    if !lo.cmplt(b + broad).all() || !hi.cmpgt(a - broad).all() {
+        return true;
+    }
+    // On a rotated outlet either padded box can extend past the other.
+    // Check both the room-space foot clearance and the cover in its own axes.
+    let inv = outlet.then(|| o.transform().compute_affine().inverse());
+    !capsules().any(|(a, b, r)| {
+        let padding = FOOT_MARGIN + Vec3::splat(r);
+        segment_hits_box(a, b, lo - padding, hi + padding)
+            || inv.is_some_and(|inv| {
+                super::super::humans::local_box_hit(
+                    inv.transform_point3(a),
+                    inv.transform_point3(b),
+                    r,
+                    o.size,
+                )
             })
     })
 }
@@ -231,6 +242,23 @@ impl IndoorManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_turn_keeps_both_feet_clear_of_the_installed_cover() {
+        for seed in [372806, 1655002, 1655874, 1659287, 1662953] {
+            let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45)
+                .unwrap();
+            let mut outlets = s
+                .objects
+                .iter()
+                .filter(|o| o.kind == ObjectKind::FloorOutlet)
+                .peekable();
+            assert!(!s.humans.is_empty() && outlets.peek().is_some(), "{seed}");
+            assert!(outlets.all(|o| detail_clear(&s, o)), "{seed}");
+            crate::scene::procedural_indoor::validation::validate_layout(&s).unwrap();
+        }
+    }
+
     #[test]
     fn later_furniture_cannot_cover_an_accepted_floor_detail() {
         let mut scene =

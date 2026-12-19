@@ -124,7 +124,7 @@ fn cached_human_fields_replay_every_atlas_mip_and_pbr_template() {
         let after = maps(
             seed,
             cloth_template(seed),
-            true,
+            HairDetail::Original,
             SkinDetail::Legacy,
             &mut after_images,
             &mut after_materials,
@@ -163,7 +163,7 @@ fn coiled_only_selection_allocates_just_the_skin_atlas_from_the_general_maps() {
     let [cloth, skin, unused] = maps(
         7,
         cloth_template(7),
-        false,
+        HairDetail::Absent,
         SkinDetail::Portrait,
         &mut images,
         &mut materials,
@@ -183,7 +183,7 @@ fn cached_human_fields_cpu_benchmark() {
     black_box(maps(
         0,
         cloth_template(0),
-        true,
+        HairDetail::Original,
         SkinDetail::Legacy,
         &mut images,
         &mut materials,
@@ -215,7 +215,7 @@ fn cached_human_fields_cpu_benchmark() {
             black_box(maps(
                 black_box(seed),
                 cloth_template(seed),
-                true,
+                HairDetail::Original,
                 SkinDetail::Legacy,
                 &mut images,
                 &mut materials,
@@ -260,7 +260,7 @@ fn portrait_relief_is_fine_periodic_and_keeps_the_same_hair_maps() {
         let [_, skin, hair] = maps(
             seed,
             cloth_template(seed),
-            true,
+            HairDetail::Original,
             detail,
             &mut images,
             &mut materials,
@@ -315,4 +315,153 @@ fn portrait_relief_is_fine_periodic_and_keeps_the_same_hair_maps() {
         eprintln!("skin slopes, base mip: {slopes:?}");
         assert!((0.015..0.028).contains(&slopes[1]) && slopes[1] < slopes[0] * 0.75);
     }
+}
+
+#[test]
+fn combed_fibres_retain_direction_after_filtering_without_another_map() {
+    fn sample(seed: u64, detail: HairDetail) -> [Vec<u8>; 3] {
+        let (mut images, mut materials) = (Assets::default(), Assets::default());
+        let [_, _, hair] = maps(
+            seed,
+            cloth_template(seed),
+            detail,
+            SkinDetail::Portrait,
+            &mut images,
+            &mut materials,
+        );
+        assert_eq!(images.len(), 6);
+        let h = materials.get(&hair).unwrap();
+        [
+            &h.base_color_texture,
+            &h.normal_map_texture,
+            &h.metallic_roughness_texture,
+        ]
+        .map(|t| {
+            let img = images.get(t.as_ref().unwrap()).unwrap();
+            assert_eq!(img.texture_descriptor.mip_level_count, 9);
+            let bytes = img.data.clone().unwrap();
+            assert!(bytes.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+            bytes
+        })
+    }
+    // Compare colour gradients in the two directions after successively
+    // larger minification footprints. Include both edges of the repeat.
+    let mut gradients = [[[0.; 2]; 4]; 2];
+    for seed in [1, 22, 717, 1600, 6675, 0xffff] {
+        for (i, mode) in [HairDetail::Original, HairDetail::Combed]
+            .into_iter()
+            .enumerate()
+        {
+            let maps = sample(seed, mode);
+            if i == 1 && seed == 1 {
+                assert_eq!(maps, sample(seed, mode));
+            }
+            let mut offset = 0;
+            for (level, mip) in gradients[i].iter_mut().enumerate() {
+                let size = 256 >> level;
+                let color =
+                    |x: usize, y: usize| maps[0][offset + 4 * ((y % size) * size + x % size)];
+                let weight = 1. / (6 * size * size) as f32;
+                for y in 0..size {
+                    for x in 0..size {
+                        let c = color(x, y);
+                        mip[0] += weight * f32::from(c.abs_diff(color(x + 1, y)));
+                        mip[1] += weight * f32::from(c.abs_diff(color(x, y + 1)));
+                    }
+                }
+                offset += 4 * size * size;
+            }
+        }
+    }
+    println!("Mean hair colour step across / along fibres, full res to 1:8 {gradients:?}");
+    for (old, new) in gradients[0].iter().zip(gradients[1]) {
+        assert!(new[0] > old[0] && new[0] > 1.7 * new[1]);
+        assert!(new[0] < 32.0);
+    }
+}
+
+/// Compare the same people, apparel, rig and room with optional portrait
+/// detail and waistband folds disabled. Measure uncached CPU work
+/// separately from the portrait charts. Does not time optical rendering.
+#[test]
+#[ignore = "paired timing and allocation check for seeded human portraits"]
+fn benchmark_paired_portraits() {
+    use crate::scene::procedural_indoor::{humans::body, layout::IndoorLayout};
+    use std::time::Instant;
+    let mut scene =
+        IndoorManifest::generate_with_humans(543, IndoorLayout::Coworking, 0.52, 0, 1.).unwrap();
+    for seed in 544..=549 {
+        let people =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Coworking, 0.52, 0, 1.)
+                .unwrap()
+                .humans;
+        for mut h in people {
+            h.id = scene.humans.len();
+            scene.humans.push(h);
+        }
+        if scene.humans.len() >= 24 {
+            break;
+        }
+    }
+    scene.humans.truncate(24);
+    let n = scene.humans.len();
+    assert!(n >= 8);
+    let mut control = scene.clone();
+    let mut bands = 0;
+    let mut turned = 0;
+    for p in &mut control.humans {
+        let a = p.appearance.as_mut().unwrap();
+        a.face.portrait.as_mut().unwrap().detail = None;
+        turned += usize::from(a.garment.sleeves.take().is_some_and(|s| s.turnup_m > 0.));
+        if let Some(w) = &mut a.garment.legwear {
+            bands += usize::from(w.waistband_m.take().is_some());
+        }
+    }
+    let mut elapsed = [[vec![], vec![]], [vec![], vec![]]];
+    let mut sizes = [[0usize; 3]; 2];
+    for trial in 0..10 {
+        for arm in [trial % 2, 1 - trial % 2] {
+            let scene = [&control, &scene][arm];
+            let start = Instant::now();
+            let mut faces = 0;
+            let mut lines =
+                crate::scene::procedural_indoor::humans::grooming::GroomLines::default();
+            for actor in &scene.humans {
+                let mesh = body::build_expressive(actor);
+                lines.record(actor.id, &mesh.groom_binding);
+                faces += mesh
+                    .parts
+                    .values()
+                    .map(|g| g.indices.len() / 3)
+                    .sum::<usize>();
+            }
+            let assembly = start.elapsed();
+            let start = Instant::now();
+            let mut assets = Assets::<Image>::default();
+            let _maps = PortraitMaps::install(scene, &mut assets, Some(&lines));
+            let materials = start.elapsed();
+            let bytes = assets
+                .iter()
+                .map(|(_, v)| v.data.as_ref().map_or(0, Vec::len))
+                .sum();
+            sizes[arm] = [faces, assets.len(), bytes];
+            if trial > 0 {
+                for (runs, d) in elapsed[arm].iter_mut().zip([assembly, materials]) {
+                    runs.push(d.as_secs_f64() * 1000. / n as f64);
+                }
+            }
+        }
+    }
+    let medians = elapsed.map(|pair| {
+        pair.map(|mut values| {
+            values.sort_by(f64::total_cmp);
+            values[4]
+        })
+    });
+    eprintln!("Paired {n} expressive actors, {bands} waistbands, {turned} pairs of turned sleeves, median of nine batches [mesh, charts] ms/person {medians:?}, [triangles, maps, bytes] {sizes:?}");
+    assert_eq!(sizes[0][1..], sizes[1][1..]);
+    // The extra edge loops only belong to exposed bands. Changing
+    // the location of a shirt hem can also change the number of seams.
+    assert!(sizes[0][0].abs_diff(sizes[1][0]) < n * 100 + 700 * (bands + turned));
+    assert!(sizes[1][0] < sizes[0][0] * 101 / 100);
 }

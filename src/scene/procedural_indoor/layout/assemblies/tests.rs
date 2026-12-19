@@ -369,3 +369,28 @@ fn conference_swivel_survives_tucking_with_clear_occupied_and_empty_seats() {
         "chairs share one facing offset"
     );
 }
+
+#[test]
+fn a_meeting_fits_beside_the_steps_even_when_the_centre_is_unusable() {
+    let scene =
+        IndoorManifest::generate_with_humans(5_052_237, IndoorLayout::Conference, 1., 0, 0.1)
+            .unwrap();
+    assert!(scene.envelope.as_ref().unwrap().step_installation.is_some());
+    assert!(scene.assembly_diagnostics.proposed_workstations < 100);
+    let group = scene
+        .assembly_diagnostics
+        .accepted
+        .iter()
+        .find(|g| g.role == AssemblyRole::Meeting)
+        .expect("a table shared by two or more people");
+    assert!(group.seats.len() >= 2);
+    let table = &scene.objects[group.surface];
+    assert_eq!(table.kind, ObjectKind::Table);
+    for &id in &group.seats {
+        let chair = &scene.objects[id];
+        assert_eq!(chair.interaction_target, Some(table.id));
+        assert!((table.position.y - chair.position.y).abs() < 0.002);
+    }
+    validation::validate_layout(&scene).unwrap();
+    validation::validate_geometry(&scene).unwrap();
+}

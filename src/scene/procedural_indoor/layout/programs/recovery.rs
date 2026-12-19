@@ -41,6 +41,54 @@ impl IndoorManifest {
             self.add_lounge_side_pieces();
             self.add_work_area_side_pieces();
             self.add_activity_side_storage();
+            if self.layout.is_kitchen() && self.main_furniture_count() < self.minimum_main_objects()
+            {
+                self.park_service_cart();
+            }
+        }
+    }
+
+    // An island can reserve both ends of every counter. Look for parking
+    // along a different wall, keeping the full working aisle and the sink's
+    // floor level. Try the same cart at each site before accepting it.
+    fn park_service_cart(&mut self) {
+        let Some(sink) = self
+            .objects
+            .iter()
+            .find(|o| !o.neighbor && o.kind == ObjectKind::KitchenSink)
+        else {
+            return;
+        };
+        let floor = sink.position.y;
+        let mut r = stream(sink.seed, u64::from_le_bytes(*b"CartPark"));
+        let mut walls = wall_runs::installation_walls(self);
+        walls.shuffle(&mut r);
+        let size = Vec3::new(
+            r.random_range(0.40..0.54),
+            r.random_range(0.71..0.88),
+            r.random_range(0.31..0.42),
+        );
+        let mut cart = self.candidate(ObjectKind::MobileCart, Vec3::ZERO, size, 0., &mut r);
+        let structure = PlacementStructure::new();
+        for (wall, span) in walls {
+            let half = (span - size.x) * 0.5 - 0.35;
+            if half <= 0. {
+                continue;
+            }
+            cart.yaw = wall.rotation.to_euler(EulerRot::YXZ).0 + r.random_range(-0.075..0.075);
+            let depth = size.z * 0.5 + r.random_range(0.35..0.47);
+            let mut sites = std::array::from_fn::<_, 9, _>(|i| i);
+            sites.shuffle(&mut r);
+            for i in sites {
+                let x = half * ((i as f32 + r.random::<f32>()) * (2. / 9.) - 1.);
+                cart.position = wall.transform_point(Vec3::new(x, 0., depth)).with_y(floor);
+                if (self.floor_height(cart.position.xz()) - floor).abs() < 0.001
+                    && self.placement_clear_with_structure(&cart, 0.06, false, &structure)
+                {
+                    self.objects.push(cart);
+                    return;
+                }
+            }
         }
     }
 
