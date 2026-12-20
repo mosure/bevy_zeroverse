@@ -7,6 +7,11 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+mod attributes;
+mod capacity;
+
+use attributes::{IndexSpan, Vertices};
+
 #[derive(Resource, Default)]
 pub(super) struct GeometryCache {
     flow_enabled: bool,
@@ -14,30 +19,6 @@ pub(super) struct GeometryCache {
     skinned_entities: Vec<Entity>,
     keys: Vec<(Entity, AssetId<Mesh>, usize, RenderLayers)>,
     vertex_spans: Vec<Range<usize>>,
-}
-
-/// One span per live mesh instance, rather than a temporary copy of its indices.
-struct IndexSpan<'a> {
-    source: Option<&'a Indices>,
-    vertices: Range<u32>,
-}
-
-impl IndexSpan<'_> {
-    fn len(&self) -> usize {
-        self.source.map_or(self.vertices.len(), Indices::len)
-    }
-
-    fn append_to(self, indices: &mut Vec<u32>) {
-        if let Some(source) = self.source {
-            indices.extend(
-                source
-                    .iter()
-                    .map(|index| self.vertices.start + index as u32),
-            );
-        } else {
-            indices.extend(self.vertices);
-        }
-    }
 }
 
 /// Match bits, including signed zero, before reusing the inverse-transpose.
@@ -73,6 +54,7 @@ pub(super) fn extract_geometry(
     mut mesh_events: Extract<MessageReader<AssetEvent<Mesh>>>,
     mut cache: ResMut<GeometryCache>,
     mut geometry: ResMut<ExtractedGeometry>,
+    device: Option<Res<RenderDevice>>,
 ) {
     let events: Vec<_> = mesh_events.read().copied().collect();
     if cameras.iter().all(|c| c.empty_flow) {
@@ -180,13 +162,42 @@ pub(super) fn extract_geometry(
     if skin_changed || topology_changed {
         geometry.generation = geometry.generation.wrapping_add(1);
     }
-    if (skin_changed || topology_changed) && !partial {
+    let rebuild = (skin_changed || topology_changed) && !partial;
+    let counts = if rebuild {
         geometry.deformation = None;
         geometry.vertices.clear();
         geometry.indices.clear();
         geometry.batches.clear();
         geometry.topology.clear();
         cache.vertex_spans.clear();
+        capacity::Counts::for_meshes(keys.iter().filter_map(|(_, mesh, ..)| meshes.get(*mesh)))
+    } else {
+        // An angular-only frame can be followed by a raster camera without
+        // any topology change. Validate against its limits as well.
+        Ok(capacity::Counts {
+            vertices: geometry.vertices.len(),
+            indices: geometry.indices.len(),
+            instances: objects.len(),
+        })
+    };
+    if let Err(message) = counts.and_then(|counts| {
+        if let Some(device) = device.filter(|_| cameras.iter().any(GroundTruthCamera::needs_raster))
+        {
+            counts.check_raster(&device.limits())?;
+        }
+        if rebuild {
+            counts.reserve(&mut geometry)?;
+        }
+        Ok(())
+    }) {
+        for camera in &cameras {
+            camera.fail(message.clone());
+            camera.status.valid.store(false, Ordering::Release);
+        }
+        geometry.failure = Some(message);
+        return;
+    }
+    if rebuild {
         let mut batch_spans = BTreeMap::<(usize, RenderLayers), Vec<IndexSpan>>::new();
         for (instance, ((entity, mesh_handle, _, _, _, _, _, _, skin, _), (_, _, cull, layers))) in
             objects.iter().zip(&keys).enumerate()
@@ -197,57 +208,13 @@ pub(super) fn extract_geometry(
                 ));
                 break;
             };
-            if mesh.morph_targets().is_some() {
-                geometry.failure = Some(format!(
-                    "ground truth requires baked geometry; morph deformation on {entity:?} is unsupported"
-                ));
-                break;
-            }
-            if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
-                geometry.failure = Some(format!(
-                    "ground truth mesh {entity:?} is not a triangle list"
-                ));
-                break;
-            }
-            let (
-                Some(VertexAttributeValues::Float32x3(positions)),
-                Some(VertexAttributeValues::Float32x3(normals)),
-            ) = (
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION),
-                mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
-            )
-            else {
-                geometry.failure = Some(format!(
-                    "ground truth mesh {entity:?} lacks Float32 positions/normals"
-                ));
-                break;
+            let Vertices { positions, normals } = match Vertices::read(mesh, *entity) {
+                Ok(data) => data,
+                Err(error) => {
+                    geometry.failure = Some(error);
+                    break;
+                }
             };
-            if positions.len() != normals.len()
-                || positions.len() > u32::MAX as usize - geometry.vertices.len()
-            {
-                geometry.failure = Some(
-                    "ground truth mesh has inconsistent or excessive vertex attributes".into(),
-                );
-                break;
-            }
-            if positions.iter().any(|p| !Vec3::from_array(*p).is_finite())
-                || normals.iter().any(|n| {
-                    !Vec3::from_array(*n).is_finite()
-                        || Vec3::from_array(*n).length_squared() < 1e-12
-                })
-                || mesh.indices().is_some_and(|indices| {
-                    indices.len() % 3 != 0 || indices.iter().any(|index| index >= positions.len())
-                })
-                || (mesh.indices().is_none() && positions.len() % 3 != 0)
-            {
-                geometry.failure =
-                    Some(format!("ground truth mesh {entity:?} has invalid geometry: positions={}, normals={}, bad_position={:?}, bad_normal={:?}, indices={:?}",
-                        positions.len(), normals.len(),
-                        positions.iter().position(|p| !Vec3::from_array(*p).is_finite()),
-                        normals.iter().position(|n| !Vec3::from_array(*n).is_finite() || Vec3::from_array(*n).length_squared() < 1e-12),
-                        mesh.indices().map(|i| i.len())));
-                break;
-            }
             let baked;
             let (positions, normals) = if let Some(skin) = skin {
                 match skin::bake(mesh, skin, &inverse_bindposes, &joints) {
@@ -257,7 +224,7 @@ pub(super) fn extract_geometry(
                         break;
                     }
                 }
-                (&baked.0, &baked.1)
+                (baked.0.as_slice(), baked.1.as_slice())
             } else {
                 (positions, normals)
             };
@@ -299,11 +266,9 @@ pub(super) fn extract_geometry(
                     vertices: offset..offset + positions.len() as u32,
                 });
         }
-        // Reserve once, then write each index directly in the existing sorted
+        // Write each index directly in the existing sorted
         // batch order and entity order within each batch. Spans remain bounded
         // by the visible instances and are dropped before extraction finishes.
-        let index_count = batch_spans.values().flatten().map(IndexSpan::len).sum();
-        geometry.indices.reserve(index_count);
         for ((cull, layers), spans) in batch_spans {
             let start = geometry.indices.len() as u32;
             for span in spans {

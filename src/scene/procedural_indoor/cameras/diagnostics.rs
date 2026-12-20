@@ -12,7 +12,9 @@ pub struct CameraSamplingDiagnostics {
     /// Fisheye assignments and explicitly fixed FOVs are never redrawn.
     #[serde(default)]
     pub recovery_intrinsic_draws: usize,
-    /// Derived-path/calibration trials in mixed-rig recovery (at most 16384).
+    /// Full path trials. A single moving camera has 1,024. Mixed-rig recovery
+    /// has 16,384. A final moving-group search shares up to 36,864 more
+    /// across all cameras and retries. This excludes preliminary point probes.
     #[serde(default)]
     pub recovery_path_proposals: usize,
     pub reference_proposals: usize,

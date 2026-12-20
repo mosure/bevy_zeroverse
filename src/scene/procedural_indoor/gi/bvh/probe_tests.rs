@@ -141,7 +141,7 @@ fn exact_node_capacity_matches_independent_recursive_leaf_counts() {
 fn preallocated_parallel_probe_tree_matches_original_order_and_float_bits() {
     for pattern in 0..4 {
         for count in [
-            0, 1, 8, 9, 15, 16, 17, 31, 32, 33, 127, 255, 256, 257, 4097, 65_536, 131_079,
+            0, 1, 8, 9, 15, 16, 17, 31, 32, 33, 127, 255, 256, 257, 4097, 65_536, 131_079, 262_151,
         ] {
             let original = fixture(count, pattern);
             let mut reference = original.clone();

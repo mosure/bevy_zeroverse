@@ -15,6 +15,7 @@ mod hot_service;
 mod line;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod optical;
+mod pair;
 mod station;
 mod waiter;
 pub(super) use line::{guest_access, Front, COUNTER_APRON_M};

@@ -1,6 +1,5 @@
 //! UI state and validation are independent of widgets, rendering and the browser.
 use super::super::BevyZeroverseConfig;
-use crate::scene::procedural_indoor::cameras::CameraSettings;
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -112,13 +111,11 @@ pub(super) fn optics_mut(draft: &mut Value) -> &mut Value {
 pub fn validate(draft: &Value) -> Result<BevyZeroverseConfig, String> {
     let config: BevyZeroverseConfig =
         serde_json::from_value(draft.clone()).map_err(|e| e.to_string())?;
-    CameraSettings::parse(config.indoor_camera.as_deref().unwrap_or("{}"))?;
-    config.effective_indoor_appearance()?;
-    config.effective_indoor_motion()?;
-    config.effective_human_motion()?;
-    crate::scene::procedural_indoor::items::distribution::ClutterSettings::parse(
-        config.indoor_clutter.as_deref().unwrap_or("{}"),
-    )?;
+    config.validate_render_config()?;
+    // The draft may contain inactive settings for a later scene switch.
+    if config.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor {
+        config.validate_indoor_controls()?;
+    }
     if !config.width.is_finite()
         || !config.height.is_finite()
         || !(16.0..=8192.0).contains(&config.width)
@@ -127,19 +124,7 @@ pub fn validate(draft: &Value) -> Result<BevyZeroverseConfig, String> {
     {
         return Err("Resolution must be 16–8192 pixels; camera count must be 0–16".into());
     }
-    if !(0.0..=1.).contains(&config.indoor_density)
-        || !(0.0..=1.).contains(&config.indoor_human_density)
-    {
-        return Err("Density must be between 0 and 1".into());
-    }
-    config.validate_ovoxel()?;
-    crate::render::ssaa::validate_factor(config.ssaa_factor)?;
-    if config.playback_steps == 0
-        || !(0.0..=1.0).contains(&config.playback_step)
-        || !config.playback_speed.is_finite()
-        || config.playback_speed < 0.
-        || !config.yaw_speed.is_finite()
-    {
+    if !(0.0..=1.0).contains(&config.playback_step) || config.playback_speed < 0. {
         return Err(
             "Capture needs at least one timestep, a normalized step and finite playback settings"
                 .into(),

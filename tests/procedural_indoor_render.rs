@@ -1,4 +1,5 @@
 //! Run explicitly on a machine with a native graphics adapter.
+#![recursion_limit = "256"]
 use bevy::prelude::*;
 use bevy_zeroverse::{
     app::BevyZeroverseConfig,
@@ -459,6 +460,73 @@ fn render_fenced_indoor_capture_preserves_flow_and_shared_visibility() {
         "three capture epochs, {hits} settling-fence hits, and {} directed same-time overlap pairs",
         overlap.len()
     );
+    // Reuse the same five-attachment bank, varying the requested subset
+    // independently of the original camera config. Padding is staging-only.
+    use bevy_zeroverse::io::image_copy::ImageCopier;
+    let mut copiers = app.world_mut().query::<&ImageCopier>();
+    for (modes, planes) in [
+        (vec![RenderMode::Depth, RenderMode::Position], 1),
+        (vec![RenderMode::Normal, RenderMode::Semantic], 2),
+        (vec![RenderMode::CoVisibility], 1),
+        (vec![RenderMode::OpticalFlow, RenderMode::MotionVectors], 1),
+        (vec![RenderMode::Position, RenderMode::CoVisibility], 2),
+        (
+            app.world()
+                .resource::<BevyZeroverseConfig>()
+                .render_modes
+                .clone(),
+            5,
+        ),
+    ] {
+        let mut state = SamplerState::from_config(app.world().resource::<BevyZeroverseConfig>());
+        state.regenerate_scene = false;
+        state.render_modes.clone_from(&modes);
+        let before = app.world().resource::<CaptureProgress>().copied_bytes;
+        let selected = capture_with_state(&mut app, state, true);
+        let copied = app.world().resource::<CaptureProgress>().copied_bytes - before;
+        assert_eq!(copied, 9 * planes * 321 * 239 * 16, "{modes:?}");
+        assert_eq!(selected.views.len(), 9);
+        for copier in copiers.iter(app.world()) {
+            assert_eq!(copier.attachment_count(), 5);
+            assert_eq!(copier.allocated_readback_bytes(), planes * 336 * 239 * 16);
+        }
+        for (actual, reference) in selected.views.iter().zip(&sample.views) {
+            for (mode, got, expected) in [
+                (RenderMode::Depth, &actual.depth, &reference.depth),
+                (RenderMode::Position, &actual.position, &reference.position),
+                (RenderMode::Normal, &actual.normal, &reference.normal),
+                (RenderMode::Semantic, &actual.semantic, &reference.semantic),
+                (
+                    RenderMode::CoVisibility,
+                    &actual.co_visibility,
+                    &reference.co_visibility,
+                ),
+                (
+                    RenderMode::OpticalFlow,
+                    &actual.optical_flow,
+                    &reference.optical_flow,
+                ),
+                (
+                    RenderMode::MotionVectors,
+                    &actual.motion_vectors,
+                    &reference.motion_vectors,
+                ),
+            ] {
+                if modes.contains(&mode) {
+                    assert!(
+                        got == expected,
+                        "changed {mode:?} while requesting {modes:?}"
+                    );
+                } else {
+                    assert!(
+                        got.is_empty(),
+                        "unexpected {mode:?} while requesting {modes:?}"
+                    );
+                }
+            }
+            assert_eq!(actual.color.is_empty(), !modes.contains(&RenderMode::Color));
+        }
+    }
 }
 
 #[test]
@@ -843,7 +911,7 @@ fn nonrectangular_envelope_voxels_exclude_context_and_keep_floor_levels() {
         None,
         Some(BevyZeroverseConfig {
             scene_type: ZeroverseSceneType::ProceduralIndoor,
-            indoor_seed: Some(229),
+            indoor_seed: Some(37),
             indoor_human_density: 0.0,
             headless: true,
             editor: false,
@@ -940,5 +1008,5 @@ fn nonrectangular_envelope_voxels_exclude_context_and_keep_floor_levels() {
         cpu.semantics == gpu.semantics,
         "CPU/GPU envelope semantic mismatch"
     );
-    println!("seed 229: {} CPU/GPU matching occupied cells; courtyard excluded; depressed floor and mezzanine retained",cpu.coords.len());
+    println!("seed 37: {} CPU/GPU matching occupied cells; courtyard excluded; depressed floor and mezzanine retained",cpu.coords.len());
 }

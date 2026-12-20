@@ -2,7 +2,7 @@
 //! Bounded room probes sample actual static geometry. Secondary bounces remain
 //! approximate; moving people are not re-traced into the static cubemaps.
 use super::*;
-use crate::scene::procedural_indoor::gi::{BakeScene, ReflectionEmitters};
+use crate::scene::procedural_indoor::gi::{BakeScene, ReflectionBlocker, ReflectionEmitters};
 use std::f32::consts::{PI, TAU};
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) mod cooperative;
@@ -24,14 +24,13 @@ pub(super) fn build(scene: &IndoorManifest, transport: &BakeScene) -> [Image; 2]
 }
 
 pub(super) fn insert_many(
-    scene: &IndoorManifest,
-    transport: &BakeScene,
+    trace: &ProbeTrace<'_>,
     origins: &[Vec3],
     images: &mut impl super::super::preparation::AssetStore<Image>,
     requests: &mut super::gpu::Requests,
     gpu: bool,
 ) -> Vec<[Handle<Image>; 2]> {
-    let sources = trace_many(scene, transport, origins);
+    let sources = trace_many(trace, origins);
     if gpu {
         sources
             .into_iter()
@@ -55,15 +54,15 @@ pub(super) fn insert_many(
     }
 }
 
-fn trace_many(scene: &IndoorManifest, transport: &BakeScene, origins: &[Vec3]) -> Vec<Vec<Vec3>> {
+fn trace_many(trace: &ProbeTrace<'_>, origins: &[Vec3]) -> Vec<Vec<Vec3>> {
     // At most four room probes. Share immutable light/fixture inputs and queue
     // all faces together so a dense face does not leave other workers idle.
     assert!(origins.len() <= 4);
-    let trace = ProbeTrace::new(scene, transport, Vec3::ZERO);
     let face = |origin, face| {
         let mut pixels = Vec::with_capacity((SIZE * SIZE) as usize);
+        let mut blockers = trace.blockers.clone();
         for y in 0..SIZE {
-            trace.row_at(origin, face, y, &mut pixels);
+            trace.row(origin, face, y, &mut blockers, &mut pixels);
         }
         pixels
     };
@@ -95,11 +94,11 @@ pub(super) fn build_at(scene: &IndoorManifest, transport: &BakeScene, origin: Ve
 
 #[cfg(test)]
 pub(super) fn trace_at(scene: &IndoorManifest, transport: &BakeScene, origin: Vec3) -> Vec<Vec3> {
-    let trace = ProbeTrace::new(scene, transport, origin);
+    let trace = ProbeTrace::new(scene, transport);
     let trace_face = |face| {
         let mut pixels = Vec::with_capacity((SIZE * SIZE) as usize);
         for y in 0..SIZE {
-            trace.row(face, y, &mut pixels);
+            trace.row(origin, face, y, &mut [], &mut pixels);
         }
         pixels
     };
@@ -115,37 +114,37 @@ pub(super) fn trace_at(scene: &IndoorManifest, transport: &BakeScene, origin: Ve
     faces.into_iter().flatten().collect()
 }
 
-struct ProbeTrace<'a> {
-    transport: &'a BakeScene,
-    #[cfg(any(test, target_arch = "wasm32"))]
-    origin: Vec3,
+/// Freeze shadow traversal before a concurrent volume bake can add an
+/// acceleration structure. Each face then owns only its own blocker hints.
+pub(crate) struct ProbeTrace<'a> {
+    pub(super) transport: &'a BakeScene,
+    blockers: Vec<ReflectionBlocker>,
     ambient: f32,
     emitters: ReflectionEmitters,
 }
 
 impl<'a> ProbeTrace<'a> {
-    fn new(scene: &IndoorManifest, transport: &'a BakeScene, origin: Vec3) -> Self {
-        #[cfg(not(any(test, target_arch = "wasm32")))]
-        let _ = origin;
+    pub(crate) fn new(scene: &IndoorManifest, transport: &'a BakeScene) -> Self {
         let ambient = scene
             .domain()
             .map_or(45., |d| d.photometry.environment_intensity);
         let emitters = ReflectionEmitters::new(scene);
         Self {
             transport,
-            #[cfg(any(test, target_arch = "wasm32"))]
-            origin,
+            blockers: transport.reflection_blockers(),
             ambient,
             emitters,
         }
     }
 
-    #[cfg(any(test, target_arch = "wasm32"))]
-    fn row(&self, face: u32, y: u32, pixels: &mut Vec<Vec3>) {
-        self.row_at(self.origin, face, y, pixels);
-    }
-
-    fn row_at(&self, origin: Vec3, face: u32, y: u32, pixels: &mut Vec<Vec3>) {
+    fn row(
+        &self,
+        origin: Vec3,
+        face: u32,
+        y: u32,
+        blockers: &mut [ReflectionBlocker],
+        pixels: &mut Vec<Vec3>,
+    ) {
         const { assert!(SIZE.is_multiple_of(4)) };
         let start = ((face * SIZE + y) * SIZE) as usize;
         for rays in reflection_rays()[start..start + SIZE as usize]
@@ -157,6 +156,7 @@ impl<'a> ProbeTrace<'a> {
                 rays,
                 self.ambient,
                 &self.emitters,
+                blockers,
             ));
         }
     }
@@ -400,9 +400,9 @@ mod tests {
             Vec3::new(0.5, 1.3, 0.8),
             Vec3::new(-1., 1.8, -0.5),
         ];
-        let batched = trace_many(&scene, &transport, &origins);
+        let batched = trace_many(&ProbeTrace::new(&scene, &transport), &origins);
         let emitters = ReflectionEmitters::new(&scene);
-        let ambient = ProbeTrace::new(&scene, &transport, origins[0]).ambient;
+        let ambient = ProbeTrace::new(&scene, &transport).ambient;
         for (origin, actual) in origins.into_iter().zip(batched) {
             for (sample, color) in actual.iter().enumerate() {
                 let i = sample as u32;

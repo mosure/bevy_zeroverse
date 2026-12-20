@@ -77,6 +77,12 @@ impl GroupPlan {
     }
 }
 
+pub(super) struct Realization {
+    pub groups: Vec<GroupPlan>,
+    pub planning_seconds: f64,
+    pub meshes_seconds: f64,
+}
+
 /// Resolve tangents before sharing fitted corners. Native runs this in the
 /// existing mesh job alongside the transport trees and material work.
 pub(super) async fn realize(
@@ -84,12 +90,12 @@ pub(super) async fn realize(
     geometry: SceneGeometry,
     meshes: &mut StagedAssets<Mesh>,
     participants: &mut std::collections::BTreeMap<usize, humans::activity::runtime::Participant>,
-) -> (Vec<GroupPlan>, f64, f64) {
+) -> Result<Realization, String> {
     let started = bevy::platform::time::Instant::now();
     let (groups, jobs) = plan(manifest, geometry, meshes).await;
     let planning_seconds = started.elapsed().as_secs_f64();
     let started = bevy::platform::time::Instant::now();
-    meshes.realize_geometry(jobs).await;
+    meshes.realize_geometry(jobs).await?;
     let mut reuse = humans::vertices::VertexReuse::default();
     for group in &groups {
         if group.human.is_none() && !indices::NARROW {
@@ -112,7 +118,11 @@ pub(super) async fn realize(
             indices::pack(mesh);
         }
     }
-    (groups, planning_seconds, started.elapsed().as_secs_f64())
+    Ok(Realization {
+        groups,
+        planning_seconds,
+        meshes_seconds: started.elapsed().as_secs_f64(),
+    })
 }
 
 async fn plan(
@@ -556,7 +566,8 @@ mod tests {
             Some(&selection),
             Some(&geometry.groom_lines(&manifest)),
             false,
-        ));
+        ))
+        .unwrap();
         let (plans, jobs) = bevy::tasks::block_on(plan(&manifest, geometry, &meshes));
         assert!(
             meshes.entries.is_empty(),
@@ -583,7 +594,7 @@ mod tests {
             .map(|(_, geometry)| geometry.into_mesh())
             .collect();
         let ordered_handles: Vec<_> = jobs.iter().map(|(handle, _)| handle.clone()).collect();
-        bevy::tasks::block_on(meshes.realize_geometry(jobs));
+        bevy::tasks::block_on(meshes.realize_geometry(jobs)).unwrap();
         assert_eq!(meshes.entries.len(), expected.len());
         for (handle, expected) in ordered_handles.iter().zip(&expected) {
             let actual = meshes.get(handle).unwrap();

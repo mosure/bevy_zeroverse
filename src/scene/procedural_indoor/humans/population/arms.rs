@@ -503,6 +503,17 @@ fn relieve(
                     continue;
                 }
                 update_bounds(&mut trial);
+                // A second sleeve adjustment can swivel an elbow away from
+                // the writing tablet accepted on the first pass. Keep that
+                // support valid or leave the original pose in place.
+                if trial
+                    .pose_program
+                    .as_ref()
+                    .and_then(|p| p.tablet_arm)
+                    .is_some_and(|support| !support.matches_seat(scene, &trial))
+                {
+                    continue;
+                }
                 // Shared rows have separate cushion bays, arm dividers
                 // and through aisles. A swivel must still fit its own bay.
                 if waiting.is_none_or(|w| super::waiting::valid(scene, seat, &trial, w))
@@ -826,6 +837,31 @@ pub(in crate::scene::procedural_indoor) fn settle_task_poses(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitting_a_sleeve_keeps_the_elbow_at_the_writing_tablet() {
+        use crate::scene::procedural_indoor::validation::{validate_geometry, validate_layout};
+        for (density, people) in [(0.65, 0.55), (0.95, 0.85)] {
+            let scene = IndoorManifest::generate_with_humans(
+                107_591,
+                IndoorLayout::Mixed,
+                density,
+                0,
+                people,
+            )
+            .unwrap();
+            let mut supports = 0;
+            for h in &scene.humans {
+                if let Some(arm) = h.pose_program.as_ref().and_then(|p| p.tablet_arm) {
+                    assert!(arm.matches_seat(&scene, h), "person {}", h.id);
+                    supports += 1;
+                }
+            }
+            assert!(supports > 0);
+            validate_layout(&scene).unwrap();
+            validate_geometry(&scene).unwrap();
+        }
+    }
 
     #[test]
     fn a_reposed_passenger_still_fits_their_own_bay() {

@@ -258,6 +258,36 @@ fn check_playback(scene: &IndoorManifest, source: LightSource, curve: DimmerCurv
         assert_eq!(assets.len(), 3);
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 3);
     }
+    // The preview must change the luminous aperture together with both
+    // lights, and disabling it must restore the exact recorded switch.
+    let mut kiosk = crate::app::KioskPlayback::default();
+    kiosk.fade_light_switches = true;
+    app.insert_resource(kiosk);
+    for t in [0.2, 0.7, 0.2] {
+        app.world_mut().resource_mut::<Playback>().progress = t;
+        app.update();
+        let expected = if curve.starts_off {
+            0.5
+        } else {
+            curve.multiplier_at(t)
+        };
+        let assets = app.world().resource::<Assets<StandardMaterial>>();
+        for gain in [
+            assets.get(&aperture).unwrap().emissive.red / emission.red,
+            app.world().get::<PointLight>(point).unwrap().intensity / 800.,
+            app.world().get::<SpotLight>(spot).unwrap().intensity / 240.,
+        ] {
+            assert!((gain - expected).abs() < 1e-5, "{gain} at {t}");
+        }
+    }
+    app.world_mut()
+        .resource_mut::<crate::app::KioskPlayback>()
+        .fade_light_switches = false;
+    app.update();
+    assert_eq!(
+        app.world().get::<PointLight>(point).unwrap().intensity,
+        800. * curve.multiplier_at(0.2)
+    );
 }
 
 #[test]

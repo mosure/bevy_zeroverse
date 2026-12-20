@@ -397,4 +397,62 @@ fn animated_viewer_settings_capture_fixed_steps_and_reject_midflight_changes() {
         "total native headless polling sleeps: {}",
         app.world().resource::<CaptureProgress>().backoff_sleeps
     );
+    resized_attachment_fails_before_readback(&mut app, &config);
+}
+
+fn resized_attachment_fails_before_readback(app: &mut App, config: &BevyZeroverseConfig) {
+    // A custom consumer can resize its texture behind a stable handle.
+    // Fewer rows still fit the old buffer and would leave stale pixels.
+    let (width, height) = (config.width as u32, config.height as u32);
+    let format = TextureFormat::Rgba32Float;
+    let mut image = Image::new_target_texture(width, height, format, None);
+    image.texture_descriptor.usage |= wgpu::TextureUsages::COPY_SRC;
+    let size = image.texture_descriptor.size;
+    let handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    let device = app.world().resource::<RenderDevice>();
+    let copier = ImageCopier::try_for_targets(vec![handle.clone()], size, format, device).unwrap();
+    app.world_mut()
+        .resource_mut::<Assets<Image>>()
+        .get_mut(&handle)
+        .unwrap()
+        .resize(Extent3d {
+            height: height - 1,
+            ..size
+        });
+    let camera = app
+        .world_mut()
+        .query_filtered::<Entity, With<ZeroverseCamera>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .entity_mut(camera)
+        .remove::<GroundTruthCamera>()
+        .insert(copier.clone());
+    app.world_mut().resource_mut::<CaptureFailure>().0 = None;
+    let mut sampler = SamplerState::from_config(config);
+    sampler.regenerate_scene = false;
+    sampler.render_modes = vec![RenderMode::Color];
+    app.insert_resource(sampler);
+    let start = Instant::now();
+    while app.world().resource::<SamplerState>().enabled {
+        bevy_zeroverse::headless::try_update_capture(app).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+    let failure = app.world().resource::<CaptureFailure>();
+    assert!(
+        failure
+            .0
+            .as_deref()
+            .is_some_and(|error| error.contains("capture source changed")),
+        "{failure:?}"
+    );
+    assert_ne!(copier.requested_id(), 0);
+    assert_eq!(copier.submitted_id(), 0);
+    assert_eq!(copier.allocated_readback_bytes(), 0);
+    assert!(channels::sample_receiver()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .try_recv()
+        .is_err());
 }

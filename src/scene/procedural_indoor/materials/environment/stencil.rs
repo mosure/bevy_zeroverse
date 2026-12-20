@@ -1,6 +1,7 @@
 //! Fixed-size reflection filtering: cache scene-independent addresses and weights,
 //! then interpolate the room's HDR radiance with the original arithmetic/order.
-//! One bounded process-wide cache is shared by native and Web preparation.
+//! CPU preparation caches the stencil. GPU upload builds a face at a time
+//! and keeps only the device copy once the workspace is ready.
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -81,10 +82,14 @@ struct Stencil {
 impl Stencil {
     fn production() -> &'static Self {
         static STENCIL: std::sync::OnceLock<Stencil> = std::sync::OnceLock::new();
-        STENCIL.get_or_init(Self::new)
+        STENCIL.get_or_init(|| Self {
+            faces: (0..6).map(Face::new).collect(),
+        })
     }
+}
 
-    fn new() -> Self {
+impl Face {
+    fn new(face: u32) -> Self {
         let kernel = ConvolutionKernel::production();
         let levels = SIZE.ilog2() + 1;
         let prepare = |face, size, samples: &[kernel::Quadrature], specular| {
@@ -124,16 +129,10 @@ impl Stencil {
             }
         };
         Self {
-            faces: (0..6)
-                .map(|face| Face {
-                    specular: (1..levels)
-                        .map(|level| {
-                            prepare(face, SIZE >> level, &kernel.specular[level as usize], true)
-                        })
-                        .collect(),
-                    diffuse: prepare(face, 16, &kernel.diffuse, false),
-                })
+            specular: (1..levels)
+                .map(|level| prepare(face, SIZE >> level, &kernel.specular[level as usize], true))
                 .collect(),
+            diffuse: prepare(face, 16, &kernel.diffuse, false),
         }
     }
 }
@@ -142,20 +141,25 @@ impl Stencil {
 /// 16 bits across the complete 64px cubemap mip chain (32766 texels).
 pub(super) fn gpu_program() -> super::gpu::Program {
     use super::gpu::{Copy, Pixel, Program, Tap as GpuTap};
-    let stencil = Stencil::production();
-    let mut result = Program {
-        taps: Vec::new(),
-        pixels: Vec::new(),
-        copies: Vec::new(),
-        bytes: 0,
-    };
     let mut offsets = Vec::new();
     let mut offset = 0;
     for level in 0..=SIZE.ilog2() {
         offsets.push(offset);
         offset += 6 * (SIZE >> level).pow(2);
     }
-    for (face, kernels) in stencil.faces.iter().enumerate() {
+    // The top specular mip is copied directly. All other texels, including
+    // the diffuse cube, take exactly SAMPLES taps. Reserve before filling so
+    // growing the table never doubles the peak upload footprint on WebGPU.
+    let pixels = offset + 6 * 16 * 16;
+    let filtered = pixels - 6 * SIZE * SIZE;
+    let mut result = Program {
+        taps: Vec::with_capacity((filtered * SAMPLES) as usize),
+        pixels: Vec::with_capacity(pixels as usize),
+        copies: Vec::with_capacity(6 * (1 + offsets.len())),
+        bytes: 0,
+    };
+    for face in 0..6 {
+        let kernels = Face::new(face);
         for target in 0..2 {
             let levels = if target == 0 { 1 } else { SIZE.ilog2() + 1 };
             for mip in 0..levels {
@@ -164,7 +168,7 @@ pub(super) fn gpu_program() -> super::gpu::Program {
                 let destination = result.bytes;
                 result.copies.push(Copy {
                     target,
-                    face: face as u32,
+                    face,
                     mip,
                     size,
                     offset: destination,
@@ -195,7 +199,7 @@ pub(super) fn gpu_program() -> super::gpu::Program {
                         };
                         let Some(level) = level else {
                             result.pixels.push(Pixel {
-                                taps: face as u32 * SIZE * SIZE + y * SIZE + x,
+                                taps: face * SIZE * SIZE + y * SIZE + x,
                                 ..pixel
                             });
                             continue;

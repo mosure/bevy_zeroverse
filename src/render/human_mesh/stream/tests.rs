@@ -36,7 +36,11 @@ fn read(world: &World, buffer: &wgpu::Buffer, offset: u64, expected: &[u8]) {
         });
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
-    assert_eq!(&*staging.slice(..).get_mapped_range().unwrap(), expected);
+    let bytes = staging.slice(..).get_mapped_range().unwrap();
+    assert_eq!(bytes.len(), expected.len());
+    if let Some(at) = bytes.iter().zip(expected).position(|(a, b)| a != b) {
+        panic!("byte {at}: read {}, expected {}", bytes[at], expected[at]);
+    }
 }
 
 fn check(world: &World, id: AssetId<Mesh>, mesh: &Mesh) {
@@ -57,9 +61,7 @@ fn check(world: &World, id: AssetId<Mesh>, mesh: &Mesh) {
     );
 }
 
-#[test]
-#[ignore = "requires a wgpu adapter; runs on software Vulkan"]
-fn second_pose_writes_only_its_own_slice_and_replacement_reallocates() {
+fn gpu_world() -> World {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -70,6 +72,68 @@ fn second_pose_writes_only_its_own_slice_and_replacement_reallocates() {
     world.insert_resource(RenderAdapter::new(adapter));
     world.insert_resource(RenderDevice::from(device));
     world.insert_resource(RenderQueue::new(queue));
+    world
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter; runs on software Vulkan"]
+fn browser_pose_batch_preserves_bytes_order_and_gaps() {
+    let world = gpu_world();
+    let device = world.resource::<RenderDevice>();
+    let queue = world.resource::<RenderQueue>();
+    // Different sizes, a four-byte aligned offset, and reverse slab order.
+    let updates = [590_001, 550_002, 3].map(|count| {
+        let mesh = Mesh::new(PrimitiveTopology::TriangleList, default()).with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[count as f32, -0., 7.]; count],
+        );
+        (AssetId::default(), mesh)
+    });
+    let mut expected = vec![0xc3u8; 4];
+    let mut regions: Vec<_> = updates
+        .iter()
+        .rev()
+        .map(|(_, mesh)| {
+            let start = expected.len();
+            let bytes = mesh.create_packed_vertex_buffer_data();
+            expected.extend_from_slice(&bytes);
+            expected.extend_from_slice(&[0xc3; 12]);
+            (
+                start as u64,
+                wgpu::BufferSize::new(bytes.len() as u64).unwrap(),
+            )
+        })
+        .collect();
+    regions.reverse();
+    assert!(regions.iter().map(|(_, size)| size.get()).sum::<u64>() > batch::DIRECT_LIMIT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: expected.len() as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, &vec![0xc3; expected.len()]);
+    let targets: Vec<_> = regions
+        .into_iter()
+        .map(|(offset, size)| Destination {
+            buffer: &buffer,
+            offset,
+            size,
+        })
+        .collect();
+    batch::upload(device, queue, &targets, &updates).unwrap();
+    read(&world, &buffer, 0, &expected);
+    // A single small mesh takes the direct path and leaves its neighbours alone.
+    let pose = triangle(7., [0, 1, 2]);
+    expected[4..40].copy_from_slice(&pose.create_packed_vertex_buffer_data());
+    batch::upload(device, queue, &targets[2..], &[(updates[2].0, pose)]).unwrap();
+    read(&world, &buffer, 0, &expected);
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter; runs on software Vulkan"]
+fn second_pose_writes_only_its_own_slice_and_replacement_reallocates() {
+    let mut world = gpu_world();
     world.init_resource::<MeshAllocatorSettings>();
     world.init_resource::<MeshAllocator>();
     world.init_resource::<MeshVertexBufferLayouts>();
@@ -82,7 +146,7 @@ fn second_pose_writes_only_its_own_slice_and_replacement_reallocates() {
     let actor = handles.add(triangle(0., [0, 1, 2]));
     let id = actor.id();
     world.resource_mut::<Poses>().live.insert(id);
-    world.resource_mut::<ChangedSurfaces>().0.insert(id);
+    world.resource_mut::<ChangedSurfaces>().ids.insert(id);
     let mesh = handles.get(id).unwrap();
     let layout =
         mesh.get_mesh_vertex_buffer_layout(&mut world.resource_mut::<MeshVertexBufferLayouts>());

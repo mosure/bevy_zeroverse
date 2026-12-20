@@ -3,6 +3,34 @@ use crate::scene::procedural_indoor::{cameras::CameraSettings, layout::IndoorLay
 use bevy::ecs::system::RunSystemOnce;
 
 #[test]
+fn fade_light_switches_is_a_live_kiosk_view_preference() {
+    let path = "@fade_light_switches";
+    for kiosk in [true, false] {
+        let config = if kiosk {
+            BevyZeroverseConfig::kiosk_preset()
+        } else {
+            BevyZeroverseConfig::default()
+        };
+        let mut state = EditorState::new(&config);
+        state.view.page = Page::View;
+        assert_eq!(
+            fields::items(&state)
+                .iter()
+                .any(|item| matches!(item, fields::Item::Field(f) if f.path == path)),
+            kiosk
+        );
+        assert_eq!(value(&state, path), json!(kiosk));
+        if kiosk {
+            let applied = state.applied.clone();
+            assert!(!edit(&mut state, path, json!(false)).unwrap());
+            assert_eq!(value(&state, path), json!(false));
+            assert_eq!(state.applied, applied);
+            assert!(share::query(&config, &state.view).contains("view.fade_light_switches=false"));
+        }
+    }
+}
+
+#[test]
 fn playback_pause_scrub_share_and_resume_keep_the_selected_curve_and_position() {
     let config = BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::CornellCube,
@@ -442,6 +470,8 @@ fn ultra_wide_controls_are_drafts_and_roundtrip_as_typed_camera_policy() {
 fn camera_shorthand_is_expanded_and_every_catalog_choice_is_valid() {
     let config = BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
+        // The co-visibility catalog entry needs an actual capture rig.
+        num_cameras: 2,
         indoor_camera: Some(r#"{"baseline":0.8}"#.into()),
         indoor_gpu_materials: false,
         indoor_appearance: Some(r#"{"exposure_ev100_offset":1.25}"#.into()),
@@ -485,6 +515,20 @@ fn camera_shorthand_is_expanded_and_every_catalog_choice_is_valid() {
     assert_eq!(
         choices.len(),
         <IndoorLayout as clap::ValueEnum>::value_variants().len()
+    );
+}
+#[test]
+fn co_visibility_requires_a_capture_camera_in_live_edits_and_at_startup() {
+    let config = BevyZeroverseConfig {
+        render_mode: crate::render::RenderMode::CoVisibility,
+        num_cameras: 0,
+        ..default()
+    };
+    let error = config.validate_render_config().unwrap_err();
+    assert!(error.contains("co-visibility"));
+    assert_eq!(
+        model::validate(&EditorState::new(&config).draft).unwrap_err(),
+        error
     );
 }
 #[test]
@@ -541,6 +585,69 @@ fn edits_do_not_generate_and_apply_and_next_have_distinct_seed_semantics() {
         2
     );
 }
+#[test]
+fn rapid_next_advances_in_flight_requests_and_wraps_without_changing_the_active_label() {
+    let mut app = App::new();
+    let config = BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_seed: Some(u64::MAX - 1),
+        ..default()
+    };
+    let mut state = EditorState::new(&config);
+    state.active_seed = config.indoor_seed;
+    app.insert_resource(config)
+        .add_message::<RegenerateSceneEvent>();
+    for seed in [u64::MAX, 0, 1] {
+        apply(app.world_mut(), &mut state, true).unwrap();
+        assert_eq!(state.applied["indoor_seed"], seed);
+        assert_eq!(state.active_seed, Some(u64::MAX - 1));
+        assert_eq!(
+            app.world().resource::<BevyZeroverseConfig>().indoor_seed,
+            Some(seed)
+        );
+    }
+    // Apply stays on the requested seed and a typed seed remains explicit.
+    apply(app.world_mut(), &mut state, false).unwrap();
+    assert_eq!(state.applied["indoor_seed"], 1);
+    edit(&mut state, "/indoor_seed", json!(55)).unwrap();
+    apply(app.world_mut(), &mut state, false).unwrap();
+    apply(app.world_mut(), &mut state, true).unwrap();
+    assert_eq!(state.config().unwrap().indoor_seed, Some(56));
+}
+
+#[test]
+fn seed_only_requests_keep_the_panel_alive_and_identify_the_held_image() {
+    let mut app = studio_app(Page::Cameras);
+    app.add_message::<RegenerateSceneEvent>()
+        .init_resource::<KioskPlayback>();
+    let world = app.world_mut();
+    world.resource_mut::<EditorState>().view.viewport_only = false;
+    let revision = world.resource::<EditorState>().revision;
+    world.resource_mut::<Actions>().0.push(Action::Loaded(795));
+    for seed in 796..=798 {
+        world.resource_mut::<Actions>().0.push(Action::Next);
+        update(world);
+        let state = world.resource::<EditorState>();
+        assert_eq!(state.applied["indoor_seed"], seed);
+        assert_eq!(state.revision, revision);
+        assert!(state.error.is_none(), "{:?}", state.error);
+    }
+    let mut clock = world.resource_mut::<KioskPlayback>();
+    clock.warming = true;
+    clock.studio_seed = Some(795);
+    world.resource_mut::<Actions>().0.push(Action::Loaded(798));
+    update(world);
+    update_status(world);
+    let has =
+        |world: &mut World, value: &str| world.query::<&Text>().iter(world).any(|t| t.0 == value);
+    assert!(has(world, "SHOWING SEED  795"));
+    assert!(has(world, "Rendering camera views  ·  Seed 798"));
+    world.resource_mut::<KioskPlayback>().warming = false;
+    update_status(world);
+    assert!(has(world, "ACTIVE SEED  798"));
+    assert_eq!(world.resource::<EditorState>().revision, revision);
+}
+
 #[test]
 fn live_controls_do_not_apply_pending_geometry() {
     let mut app = App::new();

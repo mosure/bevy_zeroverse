@@ -148,6 +148,7 @@ pub(super) fn read(
         },
         size,
     );
+    crate::io::host_visibility::after_copy(device.wgpu_device(), &mut encoder, [&*buffer]);
     for job in &tickets {
         *job.0.lock().unwrap() = Stage::Submitted;
     }

@@ -123,8 +123,8 @@ pub(super) async fn build(
     used: Option<&std::collections::BTreeSet<(Surface, usize)>>,
     gpu: bool,
     requests: &mut gpu::Requests,
-    cooperative: bool,
-) -> BTreeMap<(Surface, usize), Handle<StandardMaterial>> {
+    schedule: gpu::MapSchedule,
+) -> Result<BTreeMap<(Surface, usize), Handle<StandardMaterial>>, String> {
     let seed = scene.material_seed();
     // Native jobs own their pixels and use the existing worker budget. Wasm
     // retains one cooperative atlas at a time. Unused slots are never queued.
@@ -156,7 +156,7 @@ pub(super) async fn build(
     let mut content = content::queue(seed, scene.generator_version, &formats, wants);
     let dyes = (scene.generator_version >= 498 && scene.program.is_some())
         .then(|| dyes::Dyes::sample(seed));
-    let structures = structures(scene, images, used, gpu, requests, cooperative).await;
+    let structures = structures(scene, images, used, gpu, requests, schedule).await?;
     let mut result = BTreeMap::new();
     for surface in SURFACES {
         for index in 0..count(surface) {
@@ -241,12 +241,12 @@ pub(super) async fn build(
             }
             response::conformal_coat(&mut mat);
             result.insert((surface, index), materials.add(mat));
-            if cooperative {
+            if schedule != gpu::MapSchedule::Inline {
                 super::super::preparation::cooperate().await;
             }
         }
     }
-    result
+    Ok(result)
 }
 
 type Structure = (program::MaterialRecipe, [Handle<Image>; 3]);
@@ -277,12 +277,12 @@ async fn structures(
     used: Option<&std::collections::BTreeSet<(Surface, usize)>>,
     gpu: bool,
     requests: &mut gpu::Requests,
-    cooperative: bool,
-) -> BTreeMap<(Surface, usize), Structure> {
+    schedule: gpu::MapSchedule,
+) -> Result<BTreeMap<(Surface, usize), Structure>, String> {
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = cooperative;
+    let _ = schedule;
     let Some(p) = &scene.program else {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     };
     let jobs: Vec<_> = SURFACES
         .into_iter()
@@ -314,18 +314,18 @@ async fn structures(
     let ready = {
         let mut ready = Vec::with_capacity(jobs.len());
         for (surface, group, recipe) in jobs {
-            let maps = gpu::Maps::scheduled(&recipe, scene.floor_style, gpu, cooperative).await;
+            let maps = gpu::Maps::scheduled(&recipe, scene.floor_style, gpu, schedule).await?;
             ready.push(((surface, group), recipe, maps));
-            if cooperative {
+            if schedule != gpu::MapSchedule::Inline {
                 super::super::preparation::cooperate().await;
             }
         }
         ready
     };
-    ready
+    Ok(ready
         .into_iter()
         .map(|(key, r, maps)| (key, (r, maps.insert(images, requests))))
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]

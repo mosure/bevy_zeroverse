@@ -6,8 +6,8 @@ pub(crate) mod body;
 mod clearance;
 pub mod complexion;
 pub mod expression;
-pub(super) use clearance::drawn_feet_clear_chair;
 pub(crate) use clearance::supported_prop_clear;
+pub(super) use clearance::{drawn_feet_clear_chair, near_furniture};
 pub mod contact;
 pub mod exercise;
 pub mod eyes;
@@ -1703,7 +1703,7 @@ fn placement_clear_for_pose(
             continue;
         }
         let (ol, oh) = object.bounds();
-        if !lo.cmplt(oh + Vec3::splat(0.01)).all() || !hi.cmpgt(ol - Vec3::splat(0.01)).all() {
+        if !near_furniture((lo, hi), (ol, oh)) {
             continue;
         }
         // Shelf and seat belongings reserve space for the dressed occupant.

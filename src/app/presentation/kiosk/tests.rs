@@ -66,59 +66,6 @@ fn submitted_views_and_the_last_small_batch_keep_their_command_order() {
 }
 
 #[test]
-fn automated_handoff_skips_an_incomplete_room_even_if_a_late_receipt_arrives() {
-    let mut world = World::new();
-    let a = world.spawn_empty().id();
-    let b = world.spawn_empty().id();
-    let mut config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
-    let mut gate = Handoff::default();
-    let now = Duration::from_secs(63);
-    assert_eq!(gate.decide(None, None, now, &config), Decision::Show);
-    assert_eq!(gate.decide(Some(a), None, now, &config), Decision::Hold);
-    assert_eq!(
-        gate.decide(Some(a), None, now + MAX_HOLD, &config),
-        Decision::Hold
-    );
-    let now = now + MAX_HOLD;
-    assert_eq!(gate.decide(Some(a), Some(a), now, &config), Decision::Show);
-    // The same seed can be reissued. A late callback is for the old entity.
-    assert_eq!(gate.decide(Some(b), Some(a), now, &config), Decision::Hold);
-    let deadline = now + MAX_HOLD;
-    assert_eq!(
-        gate.decide(Some(b), None, deadline - Duration::from_millis(1), &config),
-        Decision::Hold
-    );
-    assert_eq!(
-        gate.decide(Some(b), None, deadline, &config),
-        Decision::Replace
-    );
-    assert_eq!(
-        gate.decide(Some(b), Some(b), deadline, &config),
-        Decision::Replace
-    );
-    assert_eq!(gate.displayed, Some(a));
-    let c = world.spawn_empty().id();
-    assert_eq!(
-        gate.decide(Some(c), Some(b), deadline, &config),
-        Decision::Hold
-    );
-    assert_eq!(
-        gate.decide(Some(c), Some(c), deadline, &config),
-        Decision::Show
-    );
-    // Manual mode keeps the user-selected seed.
-    config.regenerate_ms = 0;
-    assert_eq!(
-        gate.decide(Some(b), None, deadline, &config),
-        Decision::Hold
-    );
-    assert_eq!(
-        gate.decide(Some(b), None, deadline + MAX_HOLD, &config),
-        Decision::Show
-    );
-}
-
-#[test]
 fn kiosk_and_explicit_texture_consumers_share_one_readiness_plugin() {
     let mut app = App::new();
     install(&mut app);
@@ -234,7 +181,7 @@ fn occlusion_pauses_deadlines_and_restore_preserves_the_callers_window_policy() 
 }
 
 #[test]
-fn opening_the_controls_while_waiting_immediately_restores_only_our_camera() {
+fn opening_the_controls_restores_the_ui_while_rgb_stays_gated() {
     let mut app = App::new();
     let args = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
     app.insert_resource(EditorState::new(&args))
@@ -260,6 +207,15 @@ fn opening_the_controls_while_waiting_immediately_restores_only_our_camera() {
         .viewport_only = false;
     tick(&mut app, 1);
     assert!(app.world().get::<Camera>(grid).unwrap().is_active);
+    let clock = app.world().resource::<KioskPlayback>();
+    assert!(clock.paused() && clock.warming && clock.full_grid);
+    assert!(!clock.display_only && clock.studio_seed.is_none());
+    // UI interaction doesn't restart the deadline or accept the old capture.
+    tick(&mut app, 45);
+    assert!(app.world().resource::<KioskPlayback>().skip_unready);
+    assert!(app.world().get::<Camera>(grid).unwrap().is_active);
+    app.insert_resource(RenderMode::Semantic);
+    tick(&mut app, 1);
     assert!(!app.world().resource::<KioskPlayback>().paused());
     app.world_mut().get_mut::<Camera>(grid).unwrap().is_active = false;
     tick(&mut app, 1);

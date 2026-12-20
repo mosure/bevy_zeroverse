@@ -14,7 +14,7 @@ pub struct DepthOfFieldSettings {
     pub f_number: [f32; 2],
     pub focus_curve: SamplingCurve,
     pub aperture_curve: SamplingCurve,
-    /// Override the lens/mount-dependent sensor format, for example [24,24].
+    /// Override the lens/mount-dependent sensor format, for example `[24,24]`.
     pub sensor_short_edge_mm: Option<[f32; 2]>,
 }
 

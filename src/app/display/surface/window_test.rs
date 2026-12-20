@@ -1,6 +1,8 @@
 //! Exercise the same owned SDR swapchain as a Metal kiosk on a software
 //! adapter. Run alone on a private X server. No native EDR panel required.
 use super::*;
+mod controls;
+mod sun;
 use crate::{app::presentation, scene::capture_ready::SceneCaptureState};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use std::time::Duration;

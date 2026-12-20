@@ -1,4 +1,5 @@
 //! Process-wide bounded pool shared by rooms and their nested asset jobs.
+use crate::sample::failure::CaptureError;
 use std::sync::{Mutex, OnceLock};
 static POOL: OnceLock<bevy::tasks::TaskPool> = OnceLock::new();
 static THREADS: Mutex<(Option<usize>, bool)> = Mutex::new((None, false));
@@ -34,8 +35,53 @@ pub(crate) fn pool() -> &'static bevy::tasks::TaskPool {
     })
 }
 
+/// Only the owned room future is discarded on unwind. No ECS world, render
+/// state or borrowed asset store can be left partially updated. A panic is
+/// an operational error, never a sampled rejection that capture can retire.
+pub(super) async fn prepare<T>(
+    seed: u64,
+    task: impl std::future::Future<Output = Result<T, CaptureError>>,
+) -> Result<T, CaptureError> {
+    use bevy::tasks::futures_lite::FutureExt;
+    std::panic::AssertUnwindSafe(task)
+        .catch_unwind()
+        .await
+        .map_err(|payload| failure(seed, "preparation", payload))?
+}
+
+pub(in crate::scene::procedural_indoor) fn failure(
+    seed: u64,
+    stage: &str,
+    payload: Box<dyn std::any::Any + Send>,
+) -> CaptureError {
+    let detail = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("unknown panic payload");
+    CaptureError::Failed(format!(
+        "indoor {stage} worker panicked for seed {seed}: {detail}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn worker_unwind_after_yield_is_fatal_for_capture_and_releases_the_job() {
+        use super::*;
+        use bevy::tasks::{block_on, futures_lite::future::yield_now};
+        let job = pool().spawn(prepare::<()>(71, async {
+            yield_now().await;
+            panic!("injected worker fault");
+        }));
+        let error = block_on(job).unwrap_err();
+        assert!(matches!(error, CaptureError::Failed(detail)
+            if detail.contains("seed 71") && detail.contains("injected worker fault")));
+        let next = pool().spawn(prepare(72, async { Ok(72) }));
+        assert_eq!(block_on(next), Ok(72));
+    }
+
     #[test]
     fn budget_rejects_unbounded_or_empty_pools() {
         assert!(super::configure_preparation_threads(0).is_err());

@@ -610,6 +610,9 @@ impl IndoorManifest {
                         );
                     }
                 }
+                if zone.activity == IndoorLayout::Cafe {
+                    self.recover_shared_table(index, first, &mut r);
+                }
             }
             self.assembly_diagnostics.programs[index].members =
                 (first..self.objects.len()).collect();

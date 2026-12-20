@@ -49,7 +49,7 @@ impl Default for TrajectorySampler {
     }
 }
 
-fn bezier_position(p: &[Vec3; 4], t: f32) -> Vec3 {
+pub(crate) fn bezier_position(p: &[Vec3; 4], t: f32) -> Vec3 {
     let middle = p[1].lerp(p[2], t);
     let a = p[0].lerp(p[1], t).lerp(middle, t);
     let b = middle.lerp(p[2].lerp(p[3], t), t);

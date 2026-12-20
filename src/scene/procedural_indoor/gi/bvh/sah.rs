@@ -90,7 +90,7 @@ pub(super) fn build_mapped<T>(
     // Tests also use this path with complete triangles for the frozen oracle.
     let ordered = primitives
         .iter()
-        .map(|p| map(p.original, &triangles[p.original]))
+        .map(|p| map(p.original as usize, &triangles[p.original as usize]))
         .collect();
     (ordered, nodes)
 }
@@ -328,7 +328,7 @@ mod tests {
                 Primitive {
                     bounds: Bounds { lo, hi },
                     centroid: triangle.a + (triangle.ab + triangle.ac) / 3.,
-                    original,
+                    original: original as u32,
                 }
             })
             .collect();
@@ -413,13 +413,16 @@ mod tests {
                 Primitive {
                     bounds: Bounds { lo, hi },
                     centroid: triangle.a + (triangle.ab + triangle.ac) / 3.0,
-                    original,
+                    original: original as u32,
                 }
             })
             .collect();
         let mut nodes = Vec::with_capacity(triangles.len() / 2);
         subdivide(&mut primitives, 0, 0, parallel, &mut nodes);
-        let ordered: Vec<_> = primitives.iter().map(|p| triangles[p.original]).collect();
+        let ordered: Vec<_> = primitives
+            .iter()
+            .map(|p| triangles[p.original as usize])
+            .collect();
         triangles.copy_from_slice(&ordered);
         (triangles, nodes)
     }

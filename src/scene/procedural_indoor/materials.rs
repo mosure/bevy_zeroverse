@@ -33,6 +33,7 @@ pub(crate) mod drum_stock;
 pub(crate) mod emitters;
 pub(crate) mod entry_mat;
 mod environment;
+pub(crate) use environment::ProbeTrace;
 pub(crate) mod exterior;
 mod field;
 mod filter;

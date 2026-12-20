@@ -72,7 +72,7 @@ impl IntrinsicsSettings {
 
     /// Quantile of the proposal distribution (before visibility/clearance rejection).
     /// Inverse-CDF sampling in log focal space is bounded, continuous and allocation-free.
-    /// `q` must be in [0,1]. Degenerate bounds or zero spread give a fixed lens.
+    /// `q` must be in `[0,1]`. Degenerate bounds or zero spread give a fixed lens.
     pub fn quantile(&self, q: f32) -> f32 {
         assert!((0.0..=1.0).contains(&q), "lens quantile must be in [0,1]");
         let lo = self.fov_y_min_degrees;
@@ -130,11 +130,20 @@ impl IntrinsicsSettings {
 
     /// Rare coverage recovery stays inside the explicitly requested lens range.
     pub(super) fn recovery(&self, preferred: f32) -> f32 {
-        if self.ultra_wide_probability.is_none() && self.spread == 0. {
-            self.quantile(0.5)
-        } else {
-            preferred.clamp(self.fov_y_min_degrees, self.fov_y_max_degrees)
+        let (mut lo, mut hi) = (self.fov_y_min_degrees, self.fov_y_max_degrees);
+        match self.ultra_wide_probability {
+            None if self.spread == 0. => return self.quantile(0.5),
+            Some(p) if lo < ULTRA_WIDE_START_DEGREES && hi > ULTRA_WIDE_START_DEGREES => {
+                // A disabled band is unreachable even during recovery.
+                if p == 0. {
+                    hi = ULTRA_WIDE_START_DEGREES;
+                } else if p == 1. {
+                    lo = ULTRA_WIDE_START_DEGREES;
+                }
+            }
+            _ => {}
         }
+        preferred.clamp(lo, hi)
     }
 }
 
@@ -157,6 +166,27 @@ pub(crate) fn near_clearance(fov_y: f32, aspect: f32, offset_bound: Vec2) -> f32
 mod tests {
     use super::*;
     use crate::scene::procedural_indoor::layout::stream;
+
+    #[test]
+    fn recovery_respects_fixed_and_disabled_lens_bands() {
+        let fixed = IntrinsicsSettings {
+            spread: 0.,
+            ..default()
+        };
+        assert_eq!(fixed.recovery(140.), fixed.quantile(0.5));
+        let archived = |p| IntrinsicsSettings {
+            ultra_wide_probability: Some(p),
+            ..default()
+        };
+        assert_eq!(archived(0.).recovery(140.), ULTRA_WIDE_START_DEGREES);
+        assert_eq!(archived(1.).recovery(80.), ULTRA_WIDE_START_DEGREES);
+        assert_eq!(archived(0.5).recovery(140.), 140.);
+        let single_band = IntrinsicsSettings {
+            fov_y_min_degrees: 120.,
+            ..archived(0.)
+        };
+        assert_eq!(single_band.recovery(90.), 120.);
+    }
 
     #[test]
     fn smooth_pdf_quantiles_bias_and_spread_match_samples() {

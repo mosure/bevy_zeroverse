@@ -88,12 +88,11 @@ impl Clearance<'_> {
         self.tree.hits_context(
             sweep,
             b,
-            None,
-            &[],
-            None,
-            Some(self.floor),
-            None,
-            self.carried.as_slice(),
+            Contacts {
+                floor: Some(self.floor),
+                carried: self.carried.as_slice(),
+                ..default()
+            },
         )
     }
 
@@ -195,7 +194,7 @@ impl Clearance<'_> {
     }
 }
 
-pub(super) fn admit(
+pub(super) async fn admit(
     scene: &mut IndoorManifest,
     g: &mut SceneGeometry,
     tree: &mut Tree,
@@ -218,6 +217,7 @@ pub(super) fn admit(
     let mut walkers: Vec<Walker> = Vec::new();
     let mut accepted = 0;
     for next in 0..fast.actors.len() {
+        cooperate().await;
         let (past, pending) = fast.actors.split_at_mut(next);
         let take = &mut pending[0];
         let Some(i) = scene.humans.iter().position(|h| h.id == take.actor_id) else {

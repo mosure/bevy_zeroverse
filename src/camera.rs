@@ -18,6 +18,7 @@ use bevy::{
 
 mod capture_targets;
 pub mod gizmo;
+pub(crate) mod target_limits;
 pub use gizmo::draw_camera_gizmo;
 pub mod lens;
 pub use bevy_zeroverse_capture::formats;
@@ -143,9 +144,9 @@ pub(crate) fn gate_interactive_views(
     args: Res<BevyZeroverseConfig>,
     mode: Res<RenderMode>,
     kiosk: Option<Res<crate::app::KioskPlayback>>,
+    indoor: Option<Res<crate::scene::procedural_indoor::IndoorGenerationStatus>>,
     sampler: Option<Res<crate::sample::SamplerState>>,
-    capture: Option<Res<crate::scene::capture_ready::SceneCaptureState>>,
-    selection: Option<Res<crate::scene::capture_ready::SceneCaptureViews>>,
+    capture: crate::scene::capture_ready::EditorCapture,
     mut cameras: Query<(&mut Camera, Option<&CaptureCameraIndex>), With<ZeroverseCamera>>,
 ) {
     if args.headless || !args.editor {
@@ -153,15 +154,20 @@ pub(crate) fn gate_interactive_views(
     }
     let active =
         interactive_views_needed(&args, &mode, sampler.as_ref().is_some_and(|s| s.enabled));
-    let needs_draw =
-        *mode == RenderMode::Color && capture.is_some_and(|state| state.wants_editor_draw());
-    let skip_optics = kiosk.is_some_and(|k| k.hidden || k.display_only || k.skip_unready)
-        && !sampler.is_some_and(|s| s.enabled);
+    let selection = capture.pending_views();
+    // The optical handoff cannot complete until the room's volume exists.
+    // Allow uploads and bakes, but avoid specializing a transient unlit rig.
+    let skip_optics = kiosk.is_some_and(|k| {
+        k.hidden
+            || k.display_only
+            || k.skip_unready
+            || (k.warming && indoor.is_some_and(|status| status.lighting_pending))
+    }) && !sampler.is_some_and(|s| s.enabled);
     for (mut camera, index) in &mut cameras {
         let active = !skip_optics
             && (active
-                || (needs_draw
-                    && index.is_some_and(|i| selection.as_ref().is_some_and(|s| s.includes(i.0)))));
+                || (*mode == RenderMode::Color
+                    && index.is_some_and(|i| selection.is_some_and(|s| s.includes(i.0)))));
         if camera.is_active != active {
             camera.is_active = active;
         }
@@ -293,26 +299,43 @@ fn insert_cameras(
     render_mode: Res<RenderMode>,
     render_device: Option<Res<RenderDevice>>,
     mut capture_targets: ResMut<capture_targets::CaptureTargets>,
+    #[cfg(feature = "viewer")] tiles: Query<&crate::app::CameraGridSource>,
     mut factors: Local<bevy::platform::collections::HashMap<UVec2, u32>>,
     live_entities: Query<()>,
 ) {
     capture_targets.retain(&args);
+    // F1 can reveal the controls after the successor has already begun
+    // drawing. Protect the tiles even while the window is viewport-only.
+    #[cfg(feature = "viewer")]
+    if args.kiosk && !args.image_copiers && !args.headless && !zeroverse_cameras.is_empty() {
+        capture_targets.protect_preview(tiles.iter().map(|tile| tile.0));
+    }
     let Some(render_device) = render_device.as_ref() else {
         return;
     };
-    let limit = render_device.limits().max_texture_dimension_2d;
+    let limits = render_device.limits();
+    let limit = limits.max_texture_dimension_2d;
     // Per installation batch only. Automatic blind-detail sampling may
     // inspect the whole rig; an interleaved format bank needs it once per
     // distinct extent, even when identical sizes are not adjacent.
     factors.clear();
     for (entity, mut zeroverse_camera, capture_index, sensor) in zeroverse_cameras.iter_mut() {
-        let resolution = zeroverse_camera.resolution
-            .unwrap_or(default_zeroverse_camera.resolution.expect("DefaultZeroverseCamera resolution must be set if ZeroverseCamera resolution is not set"));
+        let Some(resolution) = zeroverse_camera
+            .resolution
+            .or(default_zeroverse_camera.resolution)
+        else {
+            commands.insert_resource(crate::sample::CaptureFailure(Some(
+                "camera requires a resolution or a DefaultZeroverseCamera resolution".into(),
+            )));
+            commands.entity(entity).insert(InvalidCaptureTarget);
+            continue;
+        };
 
         let factor = *factors.entry(resolution).or_insert_with(|| {
             crate::render::ssaa::capture_factor(resolution, &args, indoor.as_deref(), limit)
         });
-        if let Err(message) = crate::render::ssaa::render_size(resolution, factor, limit) {
+        if let Err(message) = target_limits::check(resolution, factor, args.image_copiers, &limits)
+        {
             error!("{message}");
             commands.insert_resource(crate::sample::CaptureFailure(Some(message)));
             commands.entity(entity).insert(InvalidCaptureTarget);

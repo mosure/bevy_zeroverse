@@ -248,11 +248,12 @@ pub(super) fn pull_back_chair(
         {
             continue;
         }
-        let (lo, hi) = moved.bounds();
-        if scene.humans.iter().any(|h| {
-            let (a, b) = h.bounds();
-            a.cmplt(hi).all() && b.cmpgt(lo).all()
-        }) {
+        let bounds = moved.bounds();
+        if scene
+            .humans
+            .iter()
+            .any(|h| clearance::chair_blocks(h, &moved, bounds))
+        {
             continue;
         }
         scene.objects[id] = moved;

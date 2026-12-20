@@ -16,7 +16,7 @@ pub(super) struct Rider {
 
 /// Admit moving skin in the person's fitted frame. Every influenced vertex
 /// stays inside its group's clip envelope for all interpolated timesteps.
-pub(super) fn admit(
+pub(super) async fn admit(
     scene: &mut IndoorManifest,
     g: &mut SceneGeometry,
     tree: &mut Tree,
@@ -25,6 +25,7 @@ pub(super) fn admit(
 ) -> Vec<Rider> {
     let mut riders = Vec::new();
     for mut a in std::mem::take(&mut scene.supported_activities) {
+        cooperate().await;
         let Some(i) = scene.humans.iter().position(|h| h.id == a.actor_id) else {
             continue;
         };
@@ -89,12 +90,11 @@ pub(super) fn admit(
                 tree.hits_context(
                     shape,
                     bb,
-                    None,
-                    &[],
-                    None,
-                    Some(h.position.y),
-                    None,
-                    excluded,
+                    Contacts {
+                        floor: Some(h.position.y),
+                        carried: excluded,
+                        ..default()
+                    },
                 )
             };
             let mut blocked = [false; 2];
@@ -265,12 +265,11 @@ pub(super) fn admit(
                     || tree.hits_context(
                         shape,
                         b,
-                        None,
-                        &[],
-                        None,
-                        Some(o.position.y),
-                        None,
-                        &[o.id],
+                        Contacts {
+                            floor: Some(o.position.y),
+                            carried: &[o.id],
+                            ..default()
+                        },
                     )
             }) {
                 continue;

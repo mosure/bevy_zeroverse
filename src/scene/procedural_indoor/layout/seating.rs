@@ -351,13 +351,10 @@ impl IndoorManifest {
                         .iter()
                         .filter(|h| Some(h.id) != occupant.map(|i| self.humans[i].id))
                         .all(|h| {
-                            let (lo, hi) = h.bounds();
+                            let person = h.bounds();
                             let affected = std::iter::once(&self.objects[id])
                                 .chain(screens.iter().map(|s| &self.objects[s.id]))
-                                .any(|o| {
-                                    let (a, b) = o.bounds();
-                                    lo.cmplt(b).all() && hi.cmpgt(a).all()
-                                });
+                                .any(|o| humans::near_furniture(person, o.bounds()));
                             !affected || clear_person(self, h)
                         });
                 let moved_person = occupant.and_then(|i| {
@@ -430,6 +427,23 @@ impl IndoorManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tucking_an_empty_chair_keeps_the_adjacent_standing_person_clear() {
+        use crate::scene::procedural_indoor::validation::{validate_geometry, validate_layout};
+        for (seed, density, people) in [(22_513, 0.95, 0.85), (236_538, 0.65, 0.55)] {
+            let room =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, density, 0, people)
+                    .unwrap();
+            assert!(room.humans.iter().any(|p| !p.neighbor && p.chair.is_none()));
+            assert!(room
+                .humans
+                .iter()
+                .all(|p| humans::placement_clear(&room, p)));
+            validate_layout(&room).unwrap();
+            validate_geometry(&room).unwrap();
+        }
+    }
 
     #[test]
     fn chair_in_worktop_frame_matches_all_eight_corners() {

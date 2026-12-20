@@ -18,10 +18,13 @@ use bevy::{
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod replay;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod layers;
+
 /// Fixed-size copies stay below libc's ERMS threshold. The opaque destination
 /// prevents LLVM coalescing the loop back into one large memcpy. Safe slices
 /// preserve all alignment/tail cases; no CPU features, unsafe stores or env vars.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_arch = "x86_64")]
 pub(super) fn copy_upload(destination: wgpu::WriteOnly<'_, [u8]>, source: &[u8]) {
     assert_eq!(destination.len(), source.len());
     let (dst, mut dst_tail) = destination.into_chunks::<256>();
@@ -32,8 +35,8 @@ pub(super) fn copy_upload(destination: wgpu::WriteOnly<'_, [u8]>, source: &[u8])
     dst_tail.copy_from_slice(src_tail);
 }
 
-#[cfg(target_arch = "wasm32")]
-fn copy_upload(mut destination: wgpu::WriteOnly<'_, [u8]>, source: &[u8]) {
+#[cfg(not(target_arch = "x86_64"))]
+pub(super) fn copy_upload(mut destination: wgpu::WriteOnly<'_, [u8]>, source: &[u8]) {
     destination.copy_from_slice(source);
 }
 
@@ -48,10 +51,13 @@ pub(super) fn install(app: &mut App) {
     if !supported {
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    layers::install(app);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(
             Render,
             upload_images
+                .after(super::material_aliases::RememberSamplers)
                 .in_set(RenderSystems::PrepareAssets)
                 .before(prepare_assets::<GpuImage>),
         );
@@ -124,29 +130,164 @@ fn plan(image: &Image) -> Option<(Vec<CopyRegion>, u64)> {
     (source == data.len() && destination > 0).then_some((regions, destination))
 }
 
-fn pack(mut destination: wgpu::WriteOnly<'_, [u8]>, source: &[u8], regions: &[CopyRegion]) {
-    for region in regions {
-        // A mip whose rows already meet the GPU pitch is one continuous copy.
-        // Keep copy_upload's bounded stores for the mapped destination.
-        if region.row_bytes == region.row_pitch {
-            let length = region.row_bytes as usize * region.size.height as usize;
-            let start = region.destination as usize;
-            copy_upload(
-                destination.slice(start..start + length),
-                &source[region.source..region.source + length],
-            );
-            continue;
+impl CopyRegion {
+    /// A single source may have its own array layers. When we combine
+    /// single-layer images the staging order is mip, then image, then row.
+    fn offset(&self, count: u32, index: u32) -> u64 {
+        self.destination * u64::from(count)
+            + u64::from(self.row_pitch) * u64::from(self.size.height) * u64::from(index)
+    }
+}
+
+#[cfg(test)]
+fn pack(destination: wgpu::WriteOnly<'_, [u8]>, source: &[u8], regions: &[CopyRegion]) {
+    pack_batch(destination, std::iter::once(source), regions);
+}
+
+fn pack_batch<'a>(
+    mut destination: wgpu::WriteOnly<'_, [u8]>,
+    sources: impl ExactSizeIterator<Item = &'a [u8]>,
+    regions: &[CopyRegion],
+) {
+    let count = sources.len() as u32;
+    for (index, data) in sources.enumerate() {
+        for region in regions {
+            let at = region.offset(count, index as u32) as usize;
+            let bytes = region.row_pitch as usize * region.size.height as usize;
+            pack_region(destination.slice(at..at + bytes), data, region);
         }
-        for row in 0..region.size.height as usize {
-            let src = region.source + row * region.row_bytes as usize;
-            let dst = region.destination as usize + row * region.row_pitch as usize;
-            copy_upload(
-                destination.slice(dst..dst + region.row_bytes as usize),
-                &source[src..src + region.row_bytes as usize],
+    }
+}
+
+fn pack_region(mut destination: wgpu::WriteOnly<'_, [u8]>, source: &[u8], region: &CopyRegion) {
+    // A mip whose rows already meet the GPU pitch is one continuous copy.
+    // Keep copy_upload's bounded stores for the mapped destination.
+    if region.row_bytes == region.row_pitch {
+        let length = region.row_bytes as usize * region.size.height as usize;
+        copy_upload(
+            destination.slice(..length),
+            &source[region.source..region.source + length],
+        );
+        return;
+    }
+    for row in 0..region.size.height as usize {
+        let src = region.source + row * region.row_bytes as usize;
+        let dst = row * region.row_pitch as usize;
+        copy_upload(
+            destination.slice(dst..dst + region.row_bytes as usize),
+            &source[src..src + region.row_bytes as usize],
+        );
+        destination
+            .slice(dst + region.row_bytes as usize..dst + region.row_pitch as usize)
+            .fill(0);
+    }
+}
+
+/// All eligible images from this extraction share a single ordered submission.
+struct Uploads<'a> {
+    device: &'a RenderDevice,
+    queue: &'a RenderQueue,
+    default_sampler: &'a Sampler,
+    encoder: Option<wgpu::CommandEncoder>,
+}
+
+impl Uploads<'_> {
+    fn copy<'a>(
+        &mut self,
+        texture: &Texture,
+        regions: &[CopyRegion],
+        stride: u64,
+        sources: impl ExactSizeIterator<Item = &'a [u8]>,
+    ) {
+        let count = sources.len() as u32;
+        let size = stride * u64::from(count);
+        let staging = self.device.create_buffer(&BufferDescriptor {
+            label: Some("zeroverse_image_upload"),
+            size,
+            usage: BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            mapped_at_creation: cfg!(target_arch = "wasm32"),
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // mapped_at_creation would zero the entire BAR mapping with libc
+            // memset before our copy, recreating the same stall. Queue staging
+            // needs no implicit zero-fill; pack writes every row and padding.
+            let mut mapped = self
+                .queue
+                .write_buffer_with(&staging, 0, std::num::NonZeroU64::new(size).unwrap())
+                .expect("nonempty aligned image upload");
+            pack_batch(mapped.slice(..), sources, regions);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut mapped = staging
+                .slice(..)
+                .get_mapped_range_mut()
+                .expect("mapped initial upload");
+            pack_batch(mapped.slice(..), sources, regions);
+            drop(mapped);
+            staging.unmap();
+        }
+        let encoder = self.encoder.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&CommandEncoderDescriptor {
+                    label: Some("zeroverse_image_uploads"),
+                })
+        });
+        for region in regions {
+            encoder.copy_buffer_to_texture(
+                TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: TexelCopyBufferLayout {
+                        offset: region.offset(count, 0),
+                        bytes_per_row: Some(region.row_pitch),
+                        rows_per_image: Some(region.size.height),
+                    },
+                },
+                TexelCopyTextureInfo {
+                    texture,
+                    mip_level: region.mip,
+                    origin: Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: region.layer,
+                    },
+                    aspect: TextureAspect::All,
+                },
+                Extent3d {
+                    depth_or_array_layers: count,
+                    ..region.size
+                },
             );
-            destination
-                .slice(dst + region.row_bytes as usize..dst + region.row_pitch as usize)
-                .fill(0);
+        }
+    }
+
+    fn image(&self, texture: Texture, image: &Image, layer: Option<u32>) -> GpuImage {
+        let mut desc = image.texture_descriptor.clone();
+        let view = if let Some(layer) = layer {
+            // Keep the actual layer count. If this image is later replaced
+            // Bevy must allocate independently instead of rewriting layer 0.
+            desc.size.depth_or_array_layers = texture.depth_or_array_layers();
+            Some(TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..default()
+            })
+        } else {
+            image.texture_view_descriptor.clone()
+        };
+        let sampler = match &image.sampler {
+            ImageSampler::Default => self.default_sampler.clone(),
+            ImageSampler::Descriptor(desc) => self.device.create_sampler(&desc.as_wgpu()),
+        };
+        GpuImage {
+            texture_view: texture.create_view(&view.clone().unwrap_or_default()),
+            texture,
+            sampler,
+            texture_descriptor: desc,
+            texture_view_descriptor: view,
+            had_data: image.data.is_some(),
         }
     }
 }
@@ -157,6 +298,7 @@ fn upload_images(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     sampler: Res<DefaultImageSampler>,
+    #[cfg(not(target_arch = "wasm32"))] candidates: Option<Res<layers::Candidates>>,
     budget: Res<RenderAssetBytesPerFrameLimiter>,
 ) {
     // Explicit caller budgets remain Bevy's responsibility, including deferred
@@ -164,7 +306,16 @@ fn upload_images(
     if budget.max_bytes.is_some() {
         return;
     }
-    let mut encoder = None;
+    let mut uploads = Uploads {
+        device: &device,
+        queue: &queue,
+        default_sampler: &sampler,
+        encoder: None,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(candidates) = candidates {
+        candidates.upload(&mut extracted, &mut assets, &mut uploads);
+    }
     let extracted = &mut *extracted;
     let removed = &extracted.removed;
     extracted.extracted.retain(|(id, image)| {
@@ -185,86 +336,22 @@ fn upload_images(
         if size > device.limits().max_buffer_size {
             return true;
         }
-        let staging = device.create_buffer(&BufferDescriptor {
-            label: Some("zeroverse_image_upload"),
-            size,
-            usage: BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-            mapped_at_creation: cfg!(target_arch = "wasm32"),
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            // mapped_at_creation would zero the entire BAR mapping with libc
-            // memset before our copy, recreating the same stall. Queue staging
-            // needs no implicit zero-fill; pack writes every row and padding.
-            let mut mapped = queue
-                .write_buffer_with(&staging, 0, std::num::NonZeroU64::new(size).unwrap())
-                .expect("nonempty aligned image upload");
-            pack(mapped.slice(..), image.data.as_ref().unwrap(), &regions);
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut mapped = staging
-                .slice(..)
-                .get_mapped_range_mut()
-                .expect("mapped initial upload");
-            pack(mapped.slice(..), image.data.as_ref().unwrap(), &regions);
-            drop(mapped);
-            staging.unmap();
-        }
         let mut desc = image.texture_descriptor.clone();
         desc.usage |= TextureUsages::COPY_DST;
         let texture = device.create_texture(&desc);
-        let encoder = encoder.get_or_insert_with(|| {
-            device.create_command_encoder(&CommandEncoderDescriptor {
-                label: Some("zeroverse_image_uploads"),
-            })
-        });
-        for region in regions {
-            encoder.copy_buffer_to_texture(
-                TexelCopyBufferInfo {
-                    buffer: &staging,
-                    layout: TexelCopyBufferLayout {
-                        offset: region.destination,
-                        bytes_per_row: Some(region.row_pitch),
-                        rows_per_image: Some(region.size.height),
-                    },
-                },
-                TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: region.mip,
-                    origin: Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: region.layer,
-                    },
-                    aspect: TextureAspect::All,
-                },
-                region.size,
-            );
-        }
-        let texture_view =
-            texture.create_view(&image.texture_view_descriptor.clone().unwrap_or_default());
-        let sampler = match &image.sampler {
-            ImageSampler::Default => (**sampler).clone(),
-            ImageSampler::Descriptor(desc) => device.create_sampler(&desc.as_wgpu()),
-        };
-        assets.insert(
-            *id,
-            GpuImage {
-                texture,
-                texture_view,
-                sampler,
-                texture_descriptor: image.texture_descriptor.clone(),
-                texture_view_descriptor: image.texture_view_descriptor.clone(),
-                had_data: true,
-            },
+        uploads.copy(
+            &texture,
+            &regions,
+            size,
+            std::iter::once(image.data.as_deref().unwrap()),
         );
+        assets.insert(*id, uploads.image(texture, image, None));
         false
     });
-    if let Some(encoder) = encoder {
+    if let Some(encoder) = uploads.encoder {
         // Submit before Bevy encodes any material draws. WGPU retains staging
         // allocations through completion; no map wait, device poll or unsafe HAL.
-        queue.submit([encoder.finish()]);
+        uploads.queue.submit([encoder.finish()]);
     }
 }
 

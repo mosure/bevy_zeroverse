@@ -4,6 +4,28 @@ use bevy::{camera::Viewport, ui_widgets::ScrollArea};
 #[derive(Component)]
 pub(super) struct CapacityEvidence;
 
+/// Give controls and progress priority over the secondary labels when
+/// resizing the window. Keep the same widgets, focus and scroll position.
+#[derive(Component)]
+pub(super) struct MinimumWidth(f32);
+
+pub(super) fn fit_labels(
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut labels: Query<(&MinimumWidth, &mut Node)>,
+) {
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    for (minimum, node) in &mut labels {
+        node.map_unchanged(|n| &mut n.display)
+            .set_if_neq(if window.width() < minimum.0 {
+                Display::None
+            } else {
+                Display::Flex
+            });
+    }
+}
+
 pub(super) fn synchronize_evidence(world: &mut World, state: &EditorState) {
     if state.view.page != Page::Advanced {
         return;
@@ -121,8 +143,10 @@ pub(super) fn build(world: &mut World, state: &EditorState) {
         Action::Collapse,
         false,
     );
-    widgets::text(world, top, "ZERO / VERSE", 19., INK);
-    widgets::text(world, top, "SCENE STUDIO", 10., ACCENT);
+    let brand = widgets::text(world, top, "ZERO / VERSE", 19., INK);
+    let title = widgets::text(world, top, "SCENE STUDIO", 10., ACCENT);
+    world.entity_mut(brand).insert(MinimumWidth(520.));
+    world.entity_mut(title).insert(MinimumWidth(620.));
     world.spawn((
         Node {
             flex_grow: 1.,
@@ -130,11 +154,13 @@ pub(super) fn build(world: &mut World, state: &EditorState) {
         },
         ChildOf(top),
     ));
-    widgets::button(world, top, "|<", Action::Rewind, false);
+    let rewind = widgets::button(world, top, "|<", Action::Rewind, false);
+    world.entity_mut(rewind).insert(MinimumWidth(365.));
     widgets::button(world, top, "Play / pause", Action::Play, false);
     widgets::button(world, top, "Next  [R]", Action::Next, true);
     let bottom = bar(world, root, false);
     let status = widgets::text(world, bottom, "Preparing scene…", 12., MUTED);
+    world.get_mut::<Node>(status).unwrap().flex_shrink = 1.;
     world.spawn((
         Node {
             flex_grow: 1.,
@@ -149,6 +175,7 @@ pub(super) fn build(world: &mut World, state: &EditorState) {
         11.,
         MUTED,
     );
+    world.entity_mut(hint).insert(MinimumWidth(940.));
     let mut summary = status;
     let mut seed = status;
     let mut error = status;
@@ -290,6 +317,31 @@ fn set_text(world: &mut World, e: Entity, s: String) {
         }
     }
 }
+fn preparation_status(progress: crate::scene::procedural_indoor::StudioProgress) -> String {
+    use crate::scene::procedural_indoor::StudioStage;
+    let label = match progress.stage {
+        StudioStage::HumanReference => "Loading human assets",
+        StudioStage::Preparation if progress.cpu_material_fallback => {
+            "Preparing with CPU materials"
+        }
+        StudioStage::Preparation => "Preparing room",
+        StudioStage::Uploads => "Staging assets",
+        StudioStage::MaterialBake => "Baking materials",
+        StudioStage::Lighting => "Baking lighting",
+        StudioStage::Ready => "Ready for next transition",
+    };
+    let mut message = format!("{label}  ·  Seed {}", progress.seed);
+    if progress.stage == StudioStage::Uploads {
+        if let Some(count) = progress.remaining_assets.filter(|&n| n > 0) {
+            message.push_str(&format!("  ·  {count} left"));
+        }
+    }
+    if progress.stage != StudioStage::Ready {
+        message.push_str(&format!("  ·  {} s", progress.elapsed_ms / 1000));
+    }
+    message
+}
+
 pub(super) fn status(world: &mut World, state: &EditorState) {
     let shell = world.resource::<Shell>();
     let (status, summary, seed, error, hint) = (
@@ -325,12 +377,25 @@ pub(super) fn status(world: &mut World, state: &EditorState) {
         format!("{prefix}{hint_text}   ·   F1: viewport only   ·   F11: fullscreen"),
     );
     let pending = world.get_resource::<crate::scene::procedural_indoor::IndoorGenerationStatus>();
+    let handoff = world.get_resource::<KioskPlayback>().filter(|p| p.warming);
+    let displayed = handoff.and_then(|p| p.studio_seed);
+    let warming = handoff.is_some();
     let message = if let Some(seed) = pending.and_then(|p| p.skipped_seed) {
         format!("Skipped seed {seed} · preparing another room")
     } else if let Some(crate::sample::CaptureFailure(Some(e))) =
         world.get_resource::<crate::sample::CaptureFailure>()
     {
         format!("Generation failed: {e}")
+    } else if let (Some(clock), Some(seed)) = (handoff, state.active_seed) {
+        if clock.skip_unready {
+            format!("Skipped seed {seed} · preparing another room")
+        } else if pending.is_some_and(|p| p.lighting_pending) {
+            format!("Refining indirect lighting  ·  Seed {seed}")
+        } else {
+            format!("Rendering camera views  ·  Seed {seed}")
+        }
+    } else if let Some(progress) = crate::scene::procedural_indoor::StudioProgress::current(world) {
+        preparation_status(progress)
     } else if pending.is_some_and(|p| p.pending) {
         "Preparing scene geometry…".into()
     } else if pending.is_some_and(|p| p.lighting_pending) {
@@ -361,10 +426,12 @@ pub(super) fn status(world: &mut World, state: &EditorState) {
     set_text(
         world,
         seed,
-        state
-            .active_seed
-            .map(|s| format!("ACTIVE SEED  {s}"))
-            .unwrap_or_else(|| "SCENE CONTROLS".into()),
+        match (displayed, state.active_seed) {
+            (Some(s), _) => format!("SHOWING SEED  {s}"),
+            (_, Some(s)) if warming => format!("LOADING SEED  {s}"),
+            (_, Some(s)) => format!("ACTIVE SEED  {s}"),
+            _ => "SCENE CONTROLS".into(),
+        },
     );
     set_text(
         world,
@@ -383,12 +450,13 @@ pub(super) fn status(world: &mut World, state: &EditorState) {
         .or_else(|| state.error.clone())
         .unwrap_or_default();
     set_text(world, error, message.clone());
-    if let Some(mut n) = world.get_mut::<Node>(error) {
-        n.display = if message.is_empty() {
-            Display::None
-        } else {
-            Display::Flex
-        };
+    if let Some(n) = world.get_mut::<Node>(error) {
+        n.map_unchanged(|node| &mut node.display)
+            .set_if_neq(if message.is_empty() {
+                Display::None
+            } else {
+                Display::Flex
+            });
     }
 }
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -434,12 +502,23 @@ pub(super) fn viewport(
             zoom: enabled,
         };
     }
+    let width = px((window.width() - insets.left).max(1.));
+    let height = px((window.height() - insets.top - insets.bottom).max(1.));
     for mut node in &mut grids {
+        // Node changes invalidate layout even with the controls hidden.
+        if node.position_type == PositionType::Absolute
+            && node.left == px(insets.left)
+            && node.top == px(insets.top)
+            && node.width == width
+            && node.height == height
+        {
+            continue;
+        }
         node.position_type = PositionType::Absolute;
         node.left = px(insets.left);
         node.top = px(insets.top);
-        node.width = px((window.width() - insets.left).max(1.));
-        node.height = px((window.height() - insets.top - insets.bottom).max(1.));
+        node.width = width;
+        node.height = height;
     }
 }
 

@@ -76,7 +76,21 @@ impl Plugin for EditorPlugin {
                 shell::viewport
                     .after(crate::render::lighting::SelectPreviewLighting)
                     .after(EditorCameraSetup)
+                    .after(camera_grid::GridSetup)
                     .before(crate::render::anti_alias::ConfigurePreviewAa),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    shell::fit_labels.before(bevy::ui::UiSystems::Layout),
+                    // The grid decides whether to hold or publish this frame
+                    // in PostUpdate. A label derived in Update can name the
+                    // previous room on the first picture of the successor.
+                    update_status
+                        .after(camera_grid::GridSetup)
+                        .before(bevy::ui::UiSystems::Content)
+                        .run_if(|state: Res<EditorState>| !state.view.viewport_only),
+                ),
             )
             .add_systems(PostUpdate, widgets::show_active_aa)
             .add_systems(
@@ -148,7 +162,10 @@ fn scene_loaded(
         events.clear();
         if config.scene_type == ZeroverseSceneType::ProceduralIndoor {
             if let Some(m) = manifest {
-                actions.0.push(Action::Loaded(m.seed));
+                // A click can already be queued when the previous request
+                // finishes. Apply that completion before this frame's edits
+                // so it cannot overwrite the seed chosen by Next.
+                actions.0.insert(0, Action::Loaded(m.seed));
             }
         }
     }
@@ -223,6 +240,7 @@ pub fn value(state: &EditorState, path: &str) -> Value {
             .map_or(45., |c| c.fov.to_degrees())),
         "@flow_interval" => json!(state.view.flow_interval),
         "@flow_scale" => json!(state.view.flow_scale),
+        "@fade_light_switches" => json!(state.view.fade_light_switches),
         _ if path.starts_with("/indoor_camera/lenses/")
             && state.draft["indoor_camera"]["lenses"].is_null() =>
         {
@@ -465,6 +483,9 @@ fn edit(state: &mut EditorState, path: &str, mut v: Value) -> Result<bool, Strin
         "@flow_scale" => {
             state.view.flow_scale = v.as_f64().ok_or("Expected scale")? as f32;
         }
+        "@fade_light_switches" => {
+            state.view.fade_light_switches = v.as_bool().ok_or("Expected a toggle")?;
+        }
         _ => {
             if path.starts_with("/indoor_camera/lenses/")
                 && state.draft["indoor_camera"]["lenses"].is_null()
@@ -559,8 +580,12 @@ fn apply(world: &mut World, state: &mut EditorState, next: bool) -> Result<(), S
     }
     let seed = if config.scene_type == ZeroverseSceneType::ProceduralIndoor {
         let seed = if next {
-            state
-                .active_seed
+            // The visible seed may trail the last explicit request while
+            // the worker prepares a room. Repeated Next presses advance the
+            // requested sequence without resubmitting the same build.
+            state.applied["indoor_seed"]
+                .as_u64()
+                .or(state.active_seed)
                 .or(config.indoor_seed)
                 .map(|s| s.wrapping_add(1))
                 .unwrap_or_else(rand::random)
@@ -575,6 +600,9 @@ fn apply(world: &mut World, state: &mut EditorState, next: bool) -> Result<(), S
     } else {
         None
     };
+    if let Some(device) = world.get_resource::<bevy::render::renderer::RenderDevice>() {
+        config.validate_camera_targets(seed.unwrap_or_default(), None, &device.limits())?;
+    }
     config.viewer_state = Some(serde_json::to_string(&state.view).unwrap());
     world.insert_resource(crate::camera::DefaultZeroverseCamera {
         resolution: UVec2::new(config.width as u32, config.height as u32).into(),
@@ -771,13 +799,12 @@ pub(super) fn update(world: &mut World) {
                     state.view.collapsed = !state.view.collapsed;
                     rebuild = true;
                 }
-                Action::Apply => {
-                    apply(world, &mut state, false)?;
-                    rebuild = true;
-                }
-                Action::Next => {
-                    apply(world, &mut state, true)?;
-                    rebuild = true;
+                Action::Apply | Action::Next => {
+                    // Rebuilding all Feathers widgets on a seed-only change
+                    // loses focus and briefly shows the default slider values.
+                    let pending = state.pending();
+                    apply(world, &mut state, matches!(action, Action::Next))?;
+                    rebuild |= pending;
                 }
                 Action::Reset => {
                     state.draft = state.applied.clone();
@@ -844,10 +871,11 @@ pub(super) fn update(world: &mut World) {
         state.error = state.config().err();
     }
     shell::show_chrome(world, &state);
-    if !state.view.viewport_only {
-        shell::status(world, &state);
-    }
     world.insert_resource(state);
+}
+
+fn update_status(world: &mut World) {
+    world.resource_scope(|world, state: Mut<EditorState>| shell::status(world, &state));
 }
 
 fn toggle_playback(world: &mut World, state: &mut EditorState) -> Result<(), String> {

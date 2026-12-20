@@ -11,6 +11,8 @@ use bevy::{
 };
 use std::any::TypeId;
 
+pub(super) mod cascades;
+
 /// Studio owns the compositing and schematic cameras. Both draw through Core2d.
 #[derive(Component)]
 pub(super) struct Studio2dCamera;

@@ -69,6 +69,11 @@ pub(crate) fn point_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     p.distance(a + (b - a) * ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0., 1.))
 }
 
+#[inline]
+fn crosses_rightward_ray(p: Vec2, a: Vec2, b: Vec2) -> bool {
+    (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
+}
+
 pub fn contains(poly: &[Vec2], p: Vec2, margin: f32) -> bool {
     let mut inside = false;
     // On an axis-aligned wall the projected point has exactly the wall's
@@ -88,7 +93,7 @@ pub fn contains(poly: &[Vec2], p: Vec2, margin: f32) -> bool {
                 return true;
             }
         }
-        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) {
+        if crosses_rightward_ray(p, a, b) {
             inside = !inside;
         }
     }
@@ -122,36 +127,69 @@ pub fn segment_inside(poly: &[Vec2], a: Vec2, b: Vec2, margin: f32) -> bool {
 
 /// The preceding chord has already qualified `a` at this same margin.
 pub(super) fn segment_from_inside(poly: &[Vec2], a: Vec2, b: Vec2, margin: f32) -> bool {
-    !margin.is_nan() && contains(poly, b, margin) && segment_boundary_clear(poly, a, b, margin)
+    if margin > 0. {
+        // Test the endpoint and its swept chord in the same edge walk.
+        segment_boundary_clear::<true>(poly, a, b, margin)
+    } else {
+        // At zero margin the endpoint may be on the boundary, where contains
+        // accepts a point independently of the winding count.
+        !margin.is_nan()
+            && contains(poly, b, margin)
+            && segment_boundary_clear::<false>(poly, a, b, margin)
+    }
 }
 
-// Endpoint membership has already been tested. Still check the full boundary:
-// two interior endpoints can straddle a notch or graze a sloping wall.
-fn segment_boundary_clear(poly: &[Vec2], a: Vec2, b: Vec2, margin: f32) -> bool {
-    // point_segment reconstructs a + (b-a)*t for clamped t. Include its
-    // rounded endpoint as well as b, so even a grazing chord uses the oracle.
+/// point_segment reconstructs a + (b-a)*t for clamped t. Include its rounded
+/// endpoint as well as b when bounding the projection on either axis.
+#[inline]
+fn projection_bounds(a: Vec2, b: Vec2) -> (Vec2, Vec2) {
     let end = a + (b - a);
-    let lo = a.min(b).min(end);
-    let hi = a.max(b).max(end);
+    (a.min(b).min(end), a.max(b).max(end))
+}
+
+fn segment_boundary_clear<const CHECK_END: bool>(
+    poly: &[Vec2],
+    a: Vec2,
+    b: Vec2,
+    margin: f32,
+) -> bool {
+    let (lo, hi) = projection_bounds(a, b);
     let band = (margin.max(0.) + 1e-6).next_up();
-    edges(poly).all(|(c, d)| {
+    let mut inside = !CHECK_END;
+    for (c, d) in edges(poly) {
+        if CHECK_END && crosses_rightward_ray(b, c, d) {
+            inside = !inside;
+        }
+        // Preserve the exact crossing test even on short, nearly parallel
+        // edges. Disjoint padded projections can skip all four distances.
         if intersects(a, b, c, d) {
             return false;
         }
-        if (c.x == d.x && (lo.x - c.x > band || c.x - hi.x > band))
-            || (c.y == d.y && (lo.y - c.y > band || c.y - hi.y > band))
+        let (lower, upper) = projection_bounds(c, d);
+        if lo.x - upper.x > band
+            || lower.x - hi.x > band
+            || lo.y - upper.y > band
+            || lower.y - hi.y > band
         {
-            return true;
+            continue;
         }
-        [
-            point_segment(a, c, d),
-            point_segment(b, c, d),
-            point_segment(c, a, b),
-            point_segment(d, a, b),
-        ]
-        .into_iter()
-        .all(|x| x + 1e-6 >= margin)
-    })
+        // Keep both comparisons. Adding epsilon and subtracting it round
+        // differently at a grazing contact.
+        let endpoint = point_segment(b, c, d);
+        if (CHECK_END && endpoint < margin - 1e-6)
+            || ![
+                endpoint,
+                point_segment(a, c, d),
+                point_segment(c, a, b),
+                point_segment(d, a, b),
+            ]
+            .into_iter()
+            .all(|x| x + 1e-6 >= margin)
+        {
+            return false;
+        }
+    }
+    inside
 }
 
 pub fn box_inside(poly: &[Vec2], lo: Vec2, hi: Vec2, margin: f32) -> bool {
@@ -169,7 +207,7 @@ pub(in crate::scene::procedural_indoor) fn box_from_inside_corner(
     let corners = [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
     !margin.is_nan()
         && corners[1..].iter().all(|&p| contains(poly, p, margin))
-        && edges(&corners).all(|(a, b)| segment_boundary_clear(poly, a, b, margin))
+        && edges(&corners).all(|(a, b)| segment_boundary_clear::<false>(poly, a, b, margin))
 }
 
 /// Triangulate a simple polygon into CCW triangles, preserving thin pieces.
@@ -441,7 +479,7 @@ mod clearance_tests {
     }
 
     #[test]
-    fn axis_aligned_clearance_matches_scalar_for_tangencies_and_concave_rooms() {
+    fn clearance_matches_scalar_for_tangencies_and_concave_rooms() {
         let outline = [
             Vec2::ZERO,
             Vec2::new(7., 0.),
@@ -452,8 +490,13 @@ mod clearance_tests {
             Vec2::new(0., 7.),
         ];
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(614449169);
-        for offset in [Vec2::ZERO, Vec2::splat(1000.)] {
-            let poly = outline.map(|p| p + offset);
+        for (offset, angle) in [
+            (Vec2::ZERO, 0.),
+            (Vec2::splat(1000.), 0.),
+            (Vec2::ZERO, 0.334),
+            (Vec2::new(11., -1.7), -0.137),
+        ] {
+            let poly = outline.map(|p| Vec2::from_angle(angle).rotate(p) + offset);
             let check = |a: Vec2, b: Vec2, margin: f32| {
                 assert_eq!(
                     contains(&poly, a, margin),

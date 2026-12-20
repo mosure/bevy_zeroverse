@@ -1,9 +1,6 @@
 use std::{
     env,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
@@ -19,20 +16,44 @@ use bevy::prelude::*;
 mod preflight;
 
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
-static APP_THREAD: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+mod runner;
+pub use runner::{
+    renderer_stopped, request_exit, run_app_on_current_thread, setup_and_run_app, shutdown_app,
+    start_background_app, BackgroundRenderer, ForegroundRenderer,
+};
 
-fn signaled_runner(mut app: App) -> AppExit {
+fn signaled_runner(app: App, runner: runner::Runner) -> AppExit {
+    // Locals drop in reverse declaration order, including on early return
+    // and unwind. Retire both worlds and the final frame before the device
+    // and instance, then let Runner publish STOPPED. Otherwise an arbitrary
+    // ECS resource (e.g. a recycled copier) can own the last driver reference.
+    let _graphics;
+    let mut app = app;
     app.finish();
+    _graphics = app.get_sub_app(bevy::render::RenderApp).map(|render| {
+        use bevy::render::renderer::{RenderDevice, RenderInstance};
+        let world = render.world();
+        (
+            world.get_resource::<RenderDevice>().cloned(),
+            world.get_resource::<RenderInstance>().cloned(),
+        )
+    });
     app.cleanup();
 
-    // prime update schedule at initialization
+    // Only advertise readiness after the schedules have actually run.
     for _ in 0..4 {
+        if EXIT_REQUESTED.load(Ordering::Acquire) {
+            return AppExit::Success;
+        }
         app.update();
+        if let Some(exit) = app.should_exit() {
+            return exit;
+        }
     }
-
-    if let Some(exit) = app.should_exit() {
-        return exit;
+    if EXIT_REQUESTED.load(Ordering::Acquire) {
+        return AppExit::Success;
     }
+    runner.ready();
 
     #[cfg(not(target_arch = "wasm32"))]
     let mut preflight = preflight::Preflight::default();
@@ -75,15 +96,37 @@ fn signaled_runner(mut app: App) -> AppExit {
                         continue;
                     }
                 };
+                if request.indoor_seed.is_some()
+                    && config.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor
+                {
+                    channels::report_capture_failure(
+                        "an indexed indoor capture requires the procedural_indoor scene".into(),
+                    );
+                    continue;
+                }
                 if let Some(extents) = &request.camera_extents {
-                    let config = app.world().resource::<BevyZeroverseConfig>();
                     let expected = config.num_cameras;
-                    if config.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor
-                        || request.indoor_seed.is_none()
+                    if request.indoor_seed.is_none()
                         || extents.len() != expected
                         || extents.iter().any(|e| e.validate().is_err())
                     {
                         channels::report_capture_failure("camera_extents requires an indexed room and a valid extent for every camera".into());
+                        continue;
+                    }
+                }
+                // Reject an impossible indexed bank before replacing any
+                // in-flight preflight, setting the sequence or allocating images.
+                if let (Some(seed), Some(device)) = (
+                    request.indoor_seed,
+                    app.world()
+                        .get_resource::<bevy::render::renderer::RenderDevice>(),
+                ) {
+                    if let Err(message) = config.validate_camera_targets(
+                        seed,
+                        request.camera_extents.as_deref(),
+                        &device.limits(),
+                    ) {
+                        channels::report_capture_failure(message);
                         continue;
                     }
                 }
@@ -111,17 +154,15 @@ fn signaled_runner(mut app: App) -> AppExit {
                     app.world_mut()
                         .resource_mut::<crate::sample::failure::SceneCaptureError>()
                         .0 = None;
-                    let config = app.world().resource::<BevyZeroverseConfig>();
-                    assert_eq!(
-                        config.scene_type,
-                        crate::scene::ZeroverseSceneType::ProceduralIndoor,
-                        "an indexed indoor capture requires the procedural_indoor scene"
-                    );
                     crate::scene::procedural_indoor::reset_indoor_sequence(app.world_mut(), seed);
                     app.world_mut()
                         .write_message(crate::scene::RegenerateSceneEvent);
-                    // Apply regeneration while the sampler is disabled, before scheduling modalities.
+                    // Apply regeneration while the sampler is disabled. A device
+                    // failure can already be reported on this update.
                     app.update();
+                    if let Some(exit) = app.should_exit() {
+                        return exit;
+                    }
                 }
                 state.regenerate_scene = request.indoor_seed.is_none();
                 app.insert_resource(state);
@@ -226,91 +267,65 @@ pub fn try_update_capture(app: &mut App) -> anyhow::Result<bool> {
     Ok(updated)
 }
 
+/// Group direct point and spot shadow work in the built-in native indoor
+/// capture pipeline. Embedders that install their own Core3d passes on
+/// auxiliary views can remove this resource to keep per-view scheduling.
+#[derive(Resource, Default)]
+pub struct BatchLocalShadows;
+
 pub fn create_app(
     app: Option<App>,
     override_args: Option<BevyZeroverseConfig>,
     set_runner: bool,
 ) -> App {
-    let mut app = viewer_app(app, override_args.clone());
+    install_capture(viewer_app(app, override_args), set_runner)
+}
 
+/// Build an app for manual updates or a managed foreground runner using
+/// explicit settings. Invalid settings do not initialize a renderer.
+pub fn try_create_app(
+    app: Option<App>,
+    config: BevyZeroverseConfig,
+    set_runner: bool,
+) -> Result<App, String> {
+    if set_runner {
+        config.validate_readback_config()?;
+    }
+    let app = crate::app::try_viewer_app(app, config)?;
+    Ok(install_capture(app, set_runner))
+}
+
+fn install_capture(mut app: App, set_runner: bool) -> App {
+    let args = app.world().resource::<BevyZeroverseConfig>();
+    let render_modes = args.render_modes.clone();
+    if cfg!(not(target_arch = "wasm32"))
+        && args.headless
+        && !args.editor
+        && args.image_copiers
+        && args.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor
+    {
+        app.init_resource::<BatchLocalShadows>();
+    }
     configure_sampler(
         &mut app,
         SamplerState {
             enabled: false,
-            render_modes: override_args.clone().unwrap_or_default().render_modes,
+            render_modes,
             ..Default::default()
         },
     );
 
     if set_runner {
-        app.set_runner(signaled_runner);
+        app.set_runner(|app| match runner::Runner::foreground(None) {
+            Ok(runner) => signaled_runner(app, runner),
+            Err(failure) => {
+                bevy::log::error!("could not start the capture renderer: {failure}");
+                AppExit::error()
+            }
+        });
     }
 
     app
-}
-
-pub fn setup_and_run_app(new_thread: bool, override_args: Option<BevyZeroverseConfig>) {
-    EXIT_REQUESTED.store(false, Ordering::Release);
-    let ready = Arc::new(AtomicBool::new(false));
-
-    let startup = {
-        let ready = Arc::clone(&ready);
-
-        move || {
-            let mut app = create_app(None, override_args, true);
-            ready.store(true, Ordering::Release);
-            app.run();
-        }
-    };
-
-    if new_thread {
-        let mut app_thread = APP_THREAD.lock().unwrap();
-        assert!(
-            app_thread.is_none(),
-            "a background renderer is already registered"
-        );
-        *app_thread = Some(thread::spawn(startup));
-        drop(app_thread);
-
-        while !ready.load(Ordering::Acquire) {
-            thread::yield_now();
-        }
-    } else {
-        startup();
-    }
-}
-
-pub fn run_app_on_current_thread(
-    override_args: Option<BevyZeroverseConfig>,
-    ready: Option<Arc<AtomicBool>>,
-) {
-    EXIT_REQUESTED.store(false, Ordering::Release);
-    let mut app = create_app(None, override_args, true);
-    if let Some(ready) = ready {
-        ready.store(true, Ordering::Release);
-    }
-    app.run();
-}
-
-pub fn request_exit() {
-    EXIT_REQUESTED.store(true, Ordering::Release);
-}
-
-/// Stop and join the process-owned background renderer after its consumers finish.
-/// A main-thread runner receives the exit request without a background join.
-pub fn shutdown_app() -> thread::Result<()> {
-    request_exit();
-    let worker = APP_THREAD.lock().unwrap().take();
-    match worker {
-        Some(worker) if worker.thread().id() == thread::current().id() => {
-            *APP_THREAD.lock().unwrap() = Some(worker);
-            Err(Box::new(
-                "the renderer must be joined by its consumer thread",
-            ))
-        }
-        Some(worker) => worker.join(),
-        None => Ok(()),
-    }
 }
 
 pub fn setup_globals(asset_root: Option<String>) {

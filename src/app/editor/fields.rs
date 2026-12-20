@@ -184,6 +184,17 @@ pub(super) fn items_for(state: &EditorState, page: Page) -> Vec<Item> {
         }
     }
     if page == Page::View && d["room_schematic"] != true {
+        if indoor && rgb && d["kiosk"] == true {
+            append_to_section(
+                &mut v,
+                "view.rgb",
+                toggle(
+                    "@fade_light_switches",
+                    "Fade light switches",
+                    "Ease sudden changes in room lighting during kiosk playback. Captures keep their recorded timing.",
+                ),
+            );
+        }
         v.extend([
             section(
                 "view.co-visibility",

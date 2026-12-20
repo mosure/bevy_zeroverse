@@ -13,6 +13,8 @@ mod fullscreen;
 mod screenshot;
 mod surface;
 mod transfer;
+#[cfg(all(feature = "viewer", target_os = "linux"))]
+mod x11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -58,7 +60,7 @@ impl DisplayStatus {
 
     // A single missed drawable backs off only the next update. If the grid
     // gets disabled during a handoff we must still be able to restart it.
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    #[cfg(feature = "viewer")]
     pub(super) fn take_miss(&self) -> Option<DrawableMiss> {
         match self.0.missed.swap(0, Ordering::Relaxed) {
             x if x == DrawableMiss::Occluded as u8 => Some(DrawableMiss::Occluded),
@@ -135,6 +137,8 @@ pub(super) struct DisplayPlugin;
 impl Plugin for DisplayPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DisplayStatus>();
+        #[cfg(all(feature = "viewer", target_os = "linux"))]
+        app.add_systems(First, x11::retain_on_resize);
         fullscreen::install(app);
         #[cfg(feature = "viewer")]
         app.add_systems(
@@ -182,7 +186,7 @@ mod tests {
     use crate::render::color::RgbTonemapping;
     use clap::{Parser, ValueEnum};
 
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    #[cfg(feature = "viewer")]
     #[test]
     fn drawable_backoff_survives_extraction_once_and_clears_on_surface_change() {
         let status = DisplayStatus::default();

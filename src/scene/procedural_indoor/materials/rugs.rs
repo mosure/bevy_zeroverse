@@ -115,11 +115,11 @@ pub(super) async fn build(
     materials: &mut impl AssetStore<StandardMaterial>,
     gpu: bool,
     requests: &mut gpu::Requests,
-    cooperative: bool,
-) -> BTreeMap<usize, [Handle<StandardMaterial>; 2]> {
+    schedule: gpu::MapSchedule,
+) -> Result<BTreeMap<usize, [Handle<StandardMaterial>; 2]>, String> {
     let mut result = BTreeMap::new();
     let Some(program) = &scene.program else {
-        return result;
+        return Ok(result);
     };
     let slots: BTreeSet<_> = scene
         .objects
@@ -133,8 +133,8 @@ pub(super) async fn build(
             slot,
             scene.generator_version,
         );
-        let [color, normal, data] = gpu::Maps::scheduled(&r, scene.floor_style, gpu, cooperative)
-            .await
+        let [color, normal, data] = gpu::Maps::scheduled(&r, scene.floor_style, gpu, schedule)
+            .await?
             .insert(images, requests);
         let mut mat = StandardMaterial {
             base_color: Color::WHITE,
@@ -153,11 +153,11 @@ pub(super) async fn build(
         let tone = 0.65 + hash(29, 13, r.seed) * 0.30;
         binding.base_color = Color::srgb(color[0] * tone, color[1] * tone, color[2] * tone);
         result.insert(slot, [materials.add(mat), materials.add(binding)]);
-        if cooperative {
+        if schedule != gpu::MapSchedule::Inline {
             super::super::preparation::cooperate().await;
         }
     }
-    result
+    Ok(result)
 }
 
 #[cfg(test)]

@@ -5,6 +5,50 @@ use crate::scene::procedural_indoor::objects::storage;
 use std::f32::consts::PI;
 
 impl IndoorManifest {
+    /// Islands and easels can reserve the last freestanding sites. Let
+    /// heaters take priority, then fit shallow storage before placing wall
+    /// fixtures so an outlet cannot end up hidden behind a cabinet.
+    pub(in crate::scene::procedural_indoor::layout) fn complete_perimeter_storage(&mut self) {
+        if !(self.layout.is_kitchen() || self.layout == IndoorLayout::Studio)
+            || self.generator_version < storage::WALL_VERSION
+        {
+            return;
+        }
+        let mut missing = self
+            .minimum_main_objects()
+            .saturating_sub(self.main_furniture_count());
+        if missing == 0 || self.missing_kitchen_program() {
+            return;
+        }
+        let mut rng = stream(self.seed, u64::from_le_bytes(*b"WallFill"));
+        let rejected = self.rejected_placements;
+        let count = self.objects.len();
+        // Start with regular wall cases. Narrower cabinets can clear an
+        // easel or heater on a short run.
+        for attempt in 0..12 {
+            let compact = attempt >= 4;
+            let size = Vec3::new(
+                rng.random_range(if compact { 0.46..0.64 } else { 0.65..0.96 }),
+                rng.random_range(0.66..0.93),
+                rng.random_range(if compact { 0.28..0.34 } else { 0.33..0.40 }),
+            );
+            let mut unit = self.candidate(ObjectKind::Cabinet, Vec3::ZERO, size, 0., &mut rng);
+            unit.variant |= storage::WALL_UNIT;
+            let before = self.objects.len();
+            self.fit_perimeter_storage(unit);
+            if self.objects.len() == before {
+                continue;
+            }
+            missing -= 1;
+            if missing == 0 {
+                break;
+            }
+        }
+        if self.objects.len() == count {
+            self.rejected_placements = rejected;
+        }
+    }
+
     fn additional_storage(&self) -> Option<ObjectKind> {
         if self.generator_version < storage::WALL_VERSION {
             return None;
@@ -164,6 +208,36 @@ mod tests {
     use crate::scene::procedural_indoor::{
         architecture::facade, layout::programs::access, validation,
     };
+
+    #[test]
+    fn crowded_rooms_keep_working_space_and_meet_the_furniture_minimum() {
+        for seed in [21_163, 42_363, 67_456, 75_457] {
+            let mut room =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.95, 0, 0.85)
+                    .unwrap();
+            assert!(
+                room.main_furniture_count() >= room.minimum_main_objects(),
+                "{seed}"
+            );
+            if seed == 75_457 {
+                let island = room
+                    .objects
+                    .iter()
+                    .find(|o| crate::scene::procedural_indoor::objects::kitchen::is_island(o))
+                    .unwrap();
+                assert!(room.placement_clear(island, 0.90));
+                assert!(room
+                    .objects
+                    .iter()
+                    .any(|o| !o.neighbor && o.kind == ObjectKind::MobileCart));
+            }
+            validation::validate_layout(&room).unwrap();
+            validation::validate_geometry(&room).unwrap();
+            let before = room.clone();
+            room.complete_perimeter_storage();
+            assert_eq!(room, before);
+        }
+    }
 
     #[test]
     fn admitted_wall_storage_faces_a_clear_aisle_and_preserves_windows() {

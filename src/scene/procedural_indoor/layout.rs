@@ -1024,6 +1024,7 @@ impl IndoorManifest {
         // toggling people cannot renumber or resample an unrelated fixture.
         // Pin the reconstruction room before its fixtures and occupants use it.
         self.add_baseboard_heaters();
+        self.complete_perimeter_storage();
         self.select_primary_room();
         self.furnish_entry_coat_rack();
         self.furnish_ceiling_fans();

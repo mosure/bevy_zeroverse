@@ -20,15 +20,17 @@ fn source_side(lens: &LensCamera, tile: Option<Vec2>, configured_ssaa: u32) -> u
     let Some(tile) = tile.filter(|s| s.is_finite() && s.min_element() >= 1.) else {
         return lens.native_side;
     };
+    let output = Vec2::from_array(lens.calibration.image_size.map(|v| v as f32));
+    // Match camera_grid.wgsl. The tile includes the bars around a fitted
+    // image. Neither their pixels nor their aspect ratio sample the lens.
+    let fit = (tile / output).min_element();
+    let visible = (output * fit).ceil().as_uvec2();
     let factor = if configured_ssaa == 0 && lens.native_factor > 2 {
         lens.native_factor
     } else {
-        crate::render::ssaa::effective_factor(tile.ceil().as_uvec2(), configured_ssaa)
+        crate::render::ssaa::effective_factor(visible, configured_ssaa)
     };
-    let output = Vec2::from_array(lens.calibration.image_size.map(|v| v as f32));
-    // The greater axis preserves density even if the UI stretches the image.
-    let scale =
-        ((tile / output).max_element() * factor as f32 / lens.native_factor as f32).clamp(0., 1.);
+    let scale = (fit * factor as f32 / lens.native_factor as f32).min(1.);
     // Round upwards, never below the displayed sample density. Quantization
     // also avoids texture churn for single-pixel changes in panel layout.
     ((lens.native_side as f32 * scale).ceil() as u32)
@@ -43,6 +45,7 @@ fn resize(
     config: Res<crate::app::BevyZeroverseConfig>,
     sampler: Option<Res<crate::sample::SamplerState>>,
     grids: Query<(&crate::app::CameraGridSource, &ComputedNode)>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     copiers: Query<(), With<crate::io::image_copy::ImageCopier>>,
     mut lenses: Query<(Entity, &mut LensCamera)>,
     mut faces: Query<(&LensFace, &RenderTarget, &mut Projection)>,
@@ -55,14 +58,34 @@ fn resize(
         && !config.image_copiers
         && copiers.is_empty()
         && !sampler.is_some_and(|s| s.enabled);
-    for (entity, mut lens) in &mut lenses {
-        let tile = interactive
-            .then(|| {
-                grids
-                    .iter()
-                    .find_map(|(source, node)| (source.0 == entity).then_some(node.size()))
+    // During handoff the grid still refers to the last complete room.
+    // Size its successor before the first extraction, avoiding an allocation
+    // and a second set of post-processing targets just after presentation.
+    let kiosk_tile = if interactive && config.kiosk && config.num_cameras == 1 {
+        grids
+            .single()
+            .ok()
+            .map(|(_, node)| node.size())
+            .filter(|size| size.min_element() >= 1.)
+            .or_else(|| {
+                windows
+                    .single()
+                    .ok()
+                    .map(|window| window.physical_size().as_vec2())
             })
-            .flatten();
+    } else {
+        None
+    };
+    for (entity, mut lens) in &mut lenses {
+        let tile = kiosk_tile.or_else(|| {
+            interactive
+                .then(|| {
+                    grids
+                        .iter()
+                        .find_map(|(source, node)| (source.0 == entity).then_some(node.size()))
+                })
+                .flatten()
+        });
         let side = source_side(&lens, tile, config.ssaa_factor);
         let Some(front) = images.get(&lens.faces[0]) else {
             continue;
@@ -108,6 +131,27 @@ fn resize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letterbox_pixels_never_count_as_lens_samples() {
+        let mut lens = LensCamera::test_camera();
+        lens.native_factor = 2;
+        lens.native_side = 1867;
+        lens.calibration.image_size = [768; 2];
+        for tile in [
+            Vec2::new(800., 530.),
+            Vec2::new(530., 800.),
+            Vec2::new(2000., 530.),
+            Vec2::splat(530.),
+        ] {
+            assert_eq!(source_side(&lens, Some(tile), 0), 1296);
+            assert_eq!(source_side(&lens, Some(tile), 2), 1296);
+        }
+        lens.calibration.image_size = [720, 1280];
+        for tile in [Vec2::new(1920., 640.), Vec2::new(360., 1440.)] {
+            assert_eq!(source_side(&lens, Some(tile), 0), 944);
+        }
+    }
 
     #[test]
     fn grid_resize_is_stable_and_restores_full_sources_for_capture() {
@@ -239,6 +283,24 @@ mod tests {
         app.update();
         assert_eq!(side(&app), 1480);
         app.world_mut().get_mut::<ComputedNode>(node).unwrap().size = Vec2::new(450., 253.);
+        app.update();
+        assert_eq!(side(&app), 1056);
+        // The old tile survives while a new single-camera kiosk room warms.
+        let mut settings = app
+            .world_mut()
+            .resource_mut::<crate::app::BevyZeroverseConfig>();
+        settings.kiosk = true;
+        settings.num_cameras = 1;
+        app.world_mut()
+            .get_mut::<crate::app::CameraGridSource>(node)
+            .unwrap()
+            .0 = Entity::PLACEHOLDER;
+        app.update();
+        assert_eq!(side(&app), 1056);
+        app.world_mut().despawn(node);
+        let mut window = Window::default();
+        window.resolution.set_physical_resolution(900, 253);
+        app.world_mut().spawn((window, bevy::window::PrimaryWindow));
         app.update();
         assert_eq!(side(&app), 1056);
         // A sampler attached by Update must get full density on that very

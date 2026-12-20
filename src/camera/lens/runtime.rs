@@ -166,64 +166,25 @@ fn setup(
         } else {
             ssaa.map_or(1, |s| s.factor)
         };
-        let calibration =
-            match sensor.calibration(size.to_array(), camera.principal_point_offset.to_array()) {
-                Ok(c) => c,
-                Err(error) => {
-                    commands.insert_resource(crate::sample::CaptureFailure(Some(error)));
-                    commands
-                        .entity(entity)
-                        .insert(super::super::InvalidCaptureTarget);
-                    continue;
-                }
-            };
-        // Bound the complete angular-to-source projection on the actual sensor.
-        // The old global angular bound omitted perspective magnification and
-        // greatly oversampled directions that never reached a full-frame sensor.
-        let density = super::raster::density(&calibration, sensor.lens);
-        let requested =
-            (2. * calibration.k[0][0].max(calibration.k[1][1]) * density * factor as f32).ceil();
         let limit = device
             .as_ref()
             .map_or(2048, |d| d.limits().max_texture_dimension_2d);
-        // Validate before the float-to-integer cast/addition: custom calibrated
-        // sensors must fail cleanly rather than saturate and overflow here.
-        if !requested.is_finite() || requested < 1. || requested > limit.saturating_sub(4) as f32 {
-            let message = format!(
-                "fisheye face requires {requested} core pixels plus guard bands; device limit {limit}; reduce resolution, SSAA or lens magnification"
-            );
-            error!("{message}");
-            commands.insert_resource(crate::sample::CaptureFailure(Some(message)));
-            commands
-                .entity(entity)
-                .insert(super::super::InvalidCaptureTarget);
-            continue;
-        }
-        let core = requested as u32;
-        let face_count = if sensor.lens.max_angle <= std::f32::consts::FRAC_PI_4 {
-            1
-        } else {
-            5
+        let FaceLayout {
+            calibration,
+            core,
+            side,
+            face_count,
+        } = match FaceLayout::new(sensor, size, camera.principal_point_offset, factor, limit) {
+            Ok(layout) => layout,
+            Err(message) => {
+                error!("{message}");
+                commands.insert_resource(crate::sample::CaptureFailure(Some(message)));
+                commands
+                    .entity(entity)
+                    .insert(super::super::InvalidCaptureTarget);
+                continue;
+            }
         };
-        // Screen-space effects need context beyond a face edge, not just the
-        // two texels required by bilinear lookup. A bounded 3% guard keeps the
-        // overlap useful at all supported resolutions without a fixed large
-        // overscan cost for tiny captures. Single-face lenses need no seam band.
-        let guard = if face_count == 1 {
-            2
-        } else {
-            core.div_ceil(32).clamp(4, 32)
-        };
-        let side = core + 2 * guard;
-        if side > limit {
-            commands.insert_resource(crate::sample::CaptureFailure(Some(format!(
-                "fisheye face with overlap needs {side} pixels; device limit {limit}"
-            ))));
-            commands
-                .entity(entity)
-                .insert(super::super::InvalidCaptureTarget);
-            continue;
-        }
         let source = output.clone();
         let face_scale = core as f32 / side as f32;
         let regions = super::raster::sensor_regions(side, face_scale, &calibration);

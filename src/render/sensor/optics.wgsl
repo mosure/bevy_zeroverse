@@ -44,7 +44,9 @@ fn source_cell(center: vec2<f32>, step_px: f32, size: vec2<f32>) -> f32 {
         + highlight(center+d,size) + highlight(center-d,size);
     let mean = near.x / max(near.y,1e-6);
     let surround = select(mean,outer.x / max(outer.y,1e-6),outer.y>0.);
-    return max(mean-surround,0.) * (near.y/6.);
+    // Apply coverage before the nonnegative clamp. The direct path must
+    // round the product here, just like a store into the RGBA32F grid.
+    return max((mean-surround) * (near.y/6.),0.);
 }
 fn cell_highlights(cell: vec2<f32>, step_px: f32, size: vec2<f32>) -> vec4<f32> {
     let corner = (cell+0.5)*step_px;
@@ -118,7 +120,12 @@ fn flare_sample(px: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
     let center = p.ghost.xy * size;
     let src = center + (center-px) / p.ghost.z;
     let radius = max(2.,(14.+p.sensor.z)*(min(size.x,size.y)/512.));
-    return vec3(src/radius-0.5,select(0.,radius,all(src >= vec2(-radius)) && all(src < size+radius)));
+    // The first valid source is -radius. Bound the division before shifting
+    // to cell centers so the two entry points cannot contract just one of
+    // the shifts into the reciprocal multiply and disagree on the weights.
+    let cells = max(src/radius,vec2(-1.));
+    let inside = all(src >= vec2(-radius)) && all(src < size+radius);
+    return vec3(cells-0.5,select(0.,radius,inside));
 }
 fn interpolate_light(q:vec2<f32>, values:vec4<f32>) -> f32 {
     let t = smoothstep(vec2(0.),vec2(1.),fract(q));

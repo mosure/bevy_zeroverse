@@ -10,6 +10,8 @@ pub(crate) use assembly::GeometryTransport;
 mod bvh;
 #[cfg(not(target_arch = "wasm32"))]
 mod cpu;
+#[cfg(not(target_arch = "wasm32"))]
+mod packet;
 mod probe_domain;
 mod probe_filter;
 mod relocation;
@@ -242,7 +244,7 @@ impl GiPrefetch {
                     Some(&geometry.groom_lines(&scene)),
                     false,
                 )
-                .await;
+                .await?;
                 BakeScene::from_geometry(&scene, &set, &materials, &images, &[], &geometry)
             };
             Ok(transport.bake(input.settings, input.seed))
@@ -534,6 +536,16 @@ impl From<objects::equipment::signals::strings::BulbLight> for LocalLight {
     }
 }
 
+/// Per-light traversal choice and last blocker, private to a probe face.
+/// Snapshot the choice before starting a concurrent CPU volume bake so a
+/// lazily constructed bake index cannot change shadows partway through a map.
+#[derive(Clone, Copy)]
+pub(crate) enum ReflectionBlocker {
+    Median(usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    Compact(usize),
+}
+
 /// Owns only immutable CPU data; safe to send to a preparation worker.
 pub struct BakeScene {
     triangles: Vec<Triangle>,
@@ -543,8 +555,8 @@ pub struct BakeScene {
     // one lazily constructed SAH tree, instead of separately rebuilding it.
     #[cfg(not(target_arch = "wasm32"))]
     transport_tree: std::sync::OnceLock<TransportTree>,
-    // Busy CPU-only bakes can query the original triangles through a
-    // compact index, without materializing another copy of all geometry.
+    // The CPU index caches four-lane intersections only within its byte
+    // budget. Material and surface attributes stay on the source triangles.
     #[cfg(not(target_arch = "wasm32"))]
     cpu_index: std::sync::OnceLock<Option<cpu::Index>>,
     materials: Vec<DiffuseMaterial>,
@@ -602,15 +614,64 @@ impl BakeScene {
     }
 
     fn occluded(&self, origin: Vec3, direction: Vec3, max: f32) -> bool {
+        self.occluded_with(origin, direction, max, None)
+    }
+
+    pub(crate) fn reflection_blockers(&self) -> Vec<ReflectionBlocker> {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(tree) = self.transport_tree.get() {
-            return tree.occluded(origin, direction, max);
+        if self.transport_tree.get().is_some() {
+            return vec![ReflectionBlocker::Compact(usize::MAX); self.lights.len() + 1];
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(Some(index)) = self.cpu_index.get() {
-            return index.trace::<true>(self, origin, direction, max).is_some();
+        vec![ReflectionBlocker::Median(usize::MAX); self.lights.len() + 1]
+    }
+
+    fn occluded_with(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max: f32,
+        blocker: Option<&mut ReflectionBlocker>,
+    ) -> bool {
+        let recent = match blocker {
+            Some(ReflectionBlocker::Median(recent)) => recent,
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(ReflectionBlocker::Compact(recent)) => {
+                let tree = self.transport_tree.get().expect("prebuilt reflection tree");
+                return tree.occluded(origin, direction, max, Some(recent));
+            }
+            None => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(tree) = self.transport_tree.get() {
+                    return tree.occluded(origin, direction, max, None);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(Some(index)) = self.cpu_index.get() {
+                    return index.trace::<true>(self, origin, direction, max).is_some();
+                }
+                return self.hit(origin, direction, max, true).is_some();
+            }
+        };
+        // Neighboring texels often see the same blocker. This is a hint for
+        // binary visibility only. Retest the full ray segment, including the
+        // slab predicate, before skipping traversal. With finite reciprocals
+        // the triangle box is nested in every ancestor box. Axis-parallel
+        // and grazing misses always fall back to the original tree.
+        if let Some(t) = self
+            .triangles
+            .get(*recent)
+            .filter(|t| t.hit(origin, direction, max).is_some())
+        {
+            let inverse = direction.recip();
+            let (lo, hi) = t.bounds();
+            if inverse.is_finite() && intersects_bounds(lo, hi, origin, inverse, max) {
+                return true;
+            }
         }
-        self.hit(origin, direction, max, true).is_some()
+        let Some((index, _, _)) = self.hit(origin, direction, max, true) else {
+            return false;
+        };
+        *recent = index;
+        true
     }
 
     fn bounce_hit(&self, origin: Vec3, direction: Vec3, max: f32) -> Option<(usize, f32, Vec2)> {
@@ -627,11 +688,12 @@ impl BakeScene {
         directions: &[Vec3; 4],
         ambient: f32,
         emitters: &ReflectionEmitters,
+        blockers: &mut [ReflectionBlocker],
     ) -> [Vec3; 4] {
         let hits =
             reflection_rays::closest(&self.triangles, &self.nodes, origin, directions, 1000.);
         std::array::from_fn(|i| {
-            self.visible_reflection_hit(origin, directions[i], ambient, emitters, hits[i])
+            self.visible_reflection_hit(origin, directions[i], ambient, emitters, hits[i], blockers)
         })
     }
 
@@ -644,7 +706,7 @@ impl BakeScene {
         emitters: &ReflectionEmitters,
     ) -> Vec3 {
         let surface = self.hit(origin, direction, 1000., false);
-        self.visible_reflection_hit(origin, direction, ambient, emitters, surface)
+        self.visible_reflection_hit(origin, direction, ambient, emitters, surface, &mut [])
     }
 
     fn visible_reflection_hit(
@@ -654,11 +716,12 @@ impl BakeScene {
         ambient: f32,
         emitters: &ReflectionEmitters,
         surface: Option<(usize, f32, Vec2)>,
+        blockers: &mut [ReflectionBlocker],
     ) -> Vec3 {
         let limit = surface.map_or(1000., |(_, distance, _)| distance);
         emitters
             .radiance(origin, direction, limit)
-            .unwrap_or_else(|| self.shade_reflection(origin, direction, ambient, surface))
+            .unwrap_or_else(|| self.shade_reflection(origin, direction, ambient, surface, blockers))
     }
 
     #[cfg(test)]
@@ -672,7 +735,7 @@ impl BakeScene {
         let distance = surface.map_or(1000., |(_, distance, _)| distance);
         (
             distance,
-            self.shade_reflection(origin, direction, ambient, surface),
+            self.shade_reflection(origin, direction, ambient, surface, &mut []),
         )
     }
 
@@ -682,6 +745,7 @@ impl BakeScene {
         direction: Vec3,
         ambient: f32,
         surface: Option<(usize, f32, Vec2)>,
+        blockers: &mut [ReflectionBlocker],
     ) -> Vec3 {
         let Some((index, distance, bary)) = surface else {
             return if direction.y > 0. {
@@ -702,7 +766,8 @@ impl BakeScene {
             + triangle.uv[1] * bary.x
             + triangle.uv[2] * bary.y;
         let (albedo, emission) = mat.response(uv);
-        emission + albedo * (self.direct(position, normal) / PI + Vec3::splat(ambient))
+        emission
+            + albedo * (self.direct_with(position, normal, blockers) / PI + Vec3::splat(ambient))
     }
 
     pub(crate) fn reflection_origin(&self, scene: &IndoorManifest) -> Vec3 {
@@ -884,13 +949,24 @@ impl BakeScene {
     }
 
     fn direct(&self, position: Vec3, normal: Vec3) -> Vec3 {
+        self.direct_with(position, normal, &mut [])
+    }
+
+    fn direct_with(
+        &self,
+        position: Vec3,
+        normal: Vec3,
+        blockers: &mut [ReflectionBlocker],
+    ) -> Vec3 {
         let mut light = Vec3::ZERO;
         let origin = position + normal * 0.003;
         let sun_cosine = normal.dot(self.sun_direction).max(0.0);
-        if sun_cosine > 0.0 && !self.occluded(origin, self.sun_direction, 1000.0) {
+        if sun_cosine > 0.0
+            && !self.occluded_with(origin, self.sun_direction, 1000.0, blockers.first_mut())
+        {
             light += self.sun * sun_cosine;
         }
-        for source in &self.lights {
+        for (i, source) in self.lights.iter().enumerate() {
             let delta = source.position - position;
             let d2 = delta.length_squared();
             let d = d2.sqrt();
@@ -907,7 +983,14 @@ impl BakeScene {
             } else {
                 1.0
             };
-            if spot <= 0.0 || self.occluded(origin, direction, (d - 0.01).max(0.0)) {
+            if spot <= 0.0
+                || self.occluded_with(
+                    origin,
+                    direction,
+                    (d - 0.01).max(0.0),
+                    blockers.get_mut(i + 1),
+                )
+            {
                 continue;
             }
             let attenuation =
@@ -1457,6 +1540,18 @@ mod tests {
                 .iter()
                 .map(|&(p, d, max)| transport.hit(p, d, max, true).is_some())
                 .collect();
+            let mut recent = transport.reflection_blockers()[0];
+            assert!(matches!(recent, ReflectionBlocker::Median(_)));
+            for (&(p, d, max), &blocked) in queries.iter().zip(&median) {
+                for _ in 0..2 {
+                    assert_eq!(
+                        transport.occluded_with(p, d, max, Some(&mut recent)),
+                        blocked
+                    );
+                }
+                let short = max.min(0.0001);
+                assert!(!transport.occluded_with(p, d, short, Some(&mut recent)));
+            }
             let closest: Vec<_> = queries
                 .iter()
                 .map(|&(p, d, max)| transport.hit(p, d, max, false))
@@ -1486,7 +1581,21 @@ mod tests {
             let tree_address = std::ptr::from_ref(transport.gpu_transport());
             transport.gpu_transport();
             assert_eq!(tree_address, std::ptr::from_ref(transport.gpu_transport()));
+            let mut compact = transport.reflection_blockers()[0];
+            assert!(matches!(compact, ReflectionBlocker::Compact(_)));
             for (i, &(p, d, max)) in queries.iter().enumerate() {
+                // Previously issued face work keeps using the median tree.
+                assert_eq!(
+                    transport.occluded_with(p, d, max, Some(&mut recent)),
+                    median[i]
+                );
+                for _ in 0..2 {
+                    assert_eq!(
+                        transport.occluded_with(p, d, max, Some(&mut compact)),
+                        median[i]
+                    );
+                }
+                assert!(!transport.occluded_with(p, d, 0.0001, Some(&mut compact)));
                 let brute_force = transport
                     .triangles
                     .iter()

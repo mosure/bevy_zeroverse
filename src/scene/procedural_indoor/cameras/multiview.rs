@@ -248,7 +248,7 @@ pub(super) fn accepts_metric_edge(
 
 /// Each reference-edge constraint must hold at every checkpoint. A failed
 /// checkpoint decides this candidate before later views need to be ray cast.
-fn qualifying_peer_views(
+pub(super) fn qualifying_peer_views(
     coverage: &Coverage,
     reference: &IndoorCamera,
     reference_views: &[VisibilityView],
@@ -389,7 +389,7 @@ impl IndoorManifest {
                 .flatten(),
             ..default()
         };
-        if (0..count).any(|i| self.camera_settings.ceiling_mounted(self.seed, i))
+        let placement = if (0..count).any(|i| self.camera_settings.ceiling_mounted(self.seed, i))
             || (count > 1
                 && self.camera_settings.overlap_mixture.is_none()
                 && self
@@ -399,9 +399,16 @@ impl IndoorManifest {
                     .is_some_and(|p| p.mixed_rig_baseline().is_some())
                 && (0..count).any(|i| self.camera_settings.lens_for(self.seed, i).is_some()))
         {
-            super::ceiling::sample(self, count, peers)?;
+            super::ceiling::sample(self, count, peers)
         } else {
-            self.sample_camera_set(count, true, self.seed, peers)?;
+            self.sample_camera_set(count, true, self.seed, peers)
+        };
+        // Preserve the ordinary seeded result, including the fallback from
+        // peer-aware placement. Only an exhausted search can use this budget.
+        if let Err(error) = placement {
+            if peers || !self.recover_moving_group(count) {
+                return Err(error);
+            }
         }
         if self.camera_settings.principal_point_jitter != Vec2::ZERO {
             let coverage = Coverage::new(self);
@@ -426,7 +433,16 @@ impl IndoorManifest {
         let coverage = Coverage::new(self);
         self.cameras.clear();
         let Some(policy) = self.camera_settings.multiview.clone().filter(|_| count > 1) else {
-            return self.sample_independent_cameras(count, &mut rng, &coverage);
+            let placement = self.sample_independent_cameras(count, &mut rng, &coverage);
+            // A joint search can retry its reference. Only a standalone
+            // camera gets this final search after the ordinary proposals.
+            if count == 1 && placement.is_err() {
+                if let Some(camera) = self.recover_single_path(&mut rng, &coverage) {
+                    self.cameras.push(camera);
+                    return Ok(());
+                }
+            }
+            return placement;
         };
         if policy.graph == OverlapGraph::Connected {
             return match connected::sample(self, count, &policy, &mut rng, &coverage) {
@@ -867,31 +883,31 @@ impl IndoorManifest {
         // for the requested count, including rigs with varied look targets.
         // The manifest seed, viewpoint prior, motion roles, geometry and all
         // requested constraints stay fixed. Ordinary successful rigs are untouched.
-        // If no peer fit beside the anchor, spending the second search on
-        // an extra camera repeats the same origins with less free space.
-        // Give isolated triples and crowded quads an independent stream,
-        // preserving every slot's person, optics and motion requirements.
-        let isolated_peer = count == 3
-            && most_placed <= 1
-            && self.camera_settings.handheld.is_none()
-            && self
-                .camera_diagnostics
-                .person_framing_camera
-                .is_some_and(|slot| slot > 0)
-            && policy.trajectory_variation > 0.
-            && policy.target_variation > 0.;
-        let occupied_small = self.generator_version >= 494
-            && !self.humans.is_empty()
-            && (count == 4 || isolated_peer);
-        if allow_overcomplete && targets.is_empty() && ((5..12).contains(&count) || occupied_small)
-        {
-            let retry = if occupied_small && most_placed >= 2 {
+        let occupied_quad = count == 4 && self.generator_version >= 494 && !self.humans.is_empty();
+        if allow_overcomplete && targets.is_empty() && ((5..12).contains(&count) || occupied_quad) {
+            let retry = if occupied_quad && most_placed >= 2 {
                 rng.random()
             } else {
                 self.seed.wrapping_add(2)
             };
             return self.sample_camera_set(count, false, retry, false);
         }
+        // For occupied triples the designated person slot is placed first.
+        // If it cannot fit beside the anchor, adding a fourth camera to the
+        // same proposal sequence repeats the failed edge. Otherwise preserve
+        // the original overcomplete search before trying independent anchors.
+        let person_triple = allow_overcomplete
+            && count == 3
+            && targets.is_empty()
+            && self.generator_version >= 494
+            && !self.humans.is_empty()
+            && self.camera_settings.handheld.is_none()
+            && self
+                .camera_diagnostics
+                .person_framing_camera
+                .is_some_and(|i| i > 0)
+            && policy.trajectory_variation > 0.
+            && policy.target_variation > 0.;
         // Greedy packing is not monotonic in camera count. One bounded
         // overcomplete search can expose a feasible set missed by the requested
         // count's proposal sequence. Every retained subset rechecks the same
@@ -900,6 +916,7 @@ impl IndoorManifest {
         if allow_overcomplete
             && targets.is_empty()
             && (2..12).contains(&count)
+            && (!person_triple || most_placed > 1)
             && self
                 .sample_camera_set(count + 1, false, proposal_seed, false)
                 .is_ok()
@@ -956,6 +973,21 @@ impl IndoorManifest {
                     return Ok(());
                 }
             }
+        }
+        if person_triple {
+            // Preserve the established +2 retry for isolated peers. Two
+            // neighboring streams bound the last search for a different
+            // person/reference baseline. Only proposal draws change. The
+            // scene seed still selects the occupant slot, lens and motion.
+            let mut result = self.sample_camera_set(count, false, self.seed.wrapping_add(2), false);
+            for offset in [1, 3] {
+                if result.is_ok() {
+                    break;
+                }
+                result =
+                    self.sample_camera_set(count, false, self.seed.wrapping_add(offset), false);
+            }
+            return result;
         }
         self.cameras.clear();
         Err(format!(

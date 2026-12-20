@@ -1,9 +1,9 @@
 //! Bounded A* at lens height; every edge sweeps the actual camera clearance.
+use super::super::layout::{segment_hits_box, CAMERA_CLEARANCE};
 use super::*;
-use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap},
-};
+mod grid;
+use grid::Band;
+pub(super) use grid::Search as Grid;
 
 /// Reflect a desired endpoint into the actual proposal domain instead of
 /// discarding a free origin simply because a long draw crossed its boundary.
@@ -56,107 +56,82 @@ pub(super) fn route(
     let point = |(x, z): (i32, i32)| Vec3::new(x as f32 * step, start.y, z as f32 * step);
     let cell = |p: Vec3| ((p.x / step).round() as i32, (p.z / step).round() as i32);
     let (a, b) = (cell(start), cell(end));
-    let pad = Vec3::splat(super::super::layout::CAMERA_CLEARANCE);
+    let pad = Vec3::splat(CAMERA_CLEARANCE);
+    let obstacles = |a: Vec3, b: Vec3| {
+        clearance
+            .near(scene, a, b, CAMERA_CLEARANCE)
+            .iter()
+            .map(move |&(lo, hi)| (lo - pad, hi + pad))
+    };
     let primary = scene
         .camera_settings
         .primary_room
         .then(|| scene.primary_region());
-    let obstacles: Vec<_> = clearance
-        .bounds(scene)
-        .iter()
-        .copied()
-        .map(|(lo, hi)| (lo - pad, hi + pad))
-        // Every grid edge has lens height; the two end connectors and rounded
-        // corners also stay within the start/end height interval.
-        .filter(|(lo, hi)| lo.y <= start.y.max(end.y) + 1e-5 && hi.y >= start.y.min(end.y) - 1e-5)
-        .collect();
-    let clear = |a: Vec3, b: Vec3| {
+    let inside = |a: Vec3, b: Vec3| {
         (a.x.abs().max(b.x.abs()) < scene.room_size.x * 0.5 - 0.5)
             && (a.z.abs().max(b.z.abs()) < scene.room_size.z * 0.5 - 0.5)
-            && !obstacles
-                .iter()
-                .any(|&(lo, hi)| super::super::layout::segment_hits_box(a, b, lo, hi))
+            && primary.as_ref().is_none_or(|region| {
+                region.contains_projection(a.xz(), CAMERA_CLEARANCE)
+                    && region.contains_projection(b.xz(), CAMERA_CLEARANCE)
+            })
+    };
+    let clear = |a: Vec3, b: Vec3| {
+        inside(a, b)
+            && !obstacles(a, b).any(|(lo, hi)| segment_hits_box(a, b, lo, hi))
             && scene
                 .envelope
                 .as_ref()
-                .is_none_or(|e| e.segment_clear(scene.room_size, a, b, pad.x))
-            && primary.as_ref().is_none_or(|region| {
-                region.contains_projection(a.xz(), pad.x)
-                    && region.contains_projection(b.xz(), pad.x)
-            })
+                .is_none_or(|e| e.segment_clear(scene.room_size, a, b, CAMERA_CLEARANCE))
     };
     if !clear(start, point(a)) || !clear(point(b), end) {
         return None;
     }
-    let heuristic = |p: (i32, i32)| (p.0 - b.0).abs().max((p.1 - b.1).abs()) * 10;
-    let mut queue = BinaryHeap::from([Reverse((heuristic(a), 0, a))]);
-    let mut cost = HashMap::from([(a, 0)]);
-    let mut parents = HashMap::new();
-    while let Some(Reverse((_, g, c))) = queue.pop() {
-        if c == b {
-            let mut path = vec![end, point(b)];
-            let mut c = b;
-            while c != a {
-                c = parents[&c];
-                path.push(point(c));
+    let cells = clearance
+        .navigation
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .path(a, b, start.y, |from, to| {
+            let (p, q) = (point(from), point(to));
+            if !inside(p, q) {
+                return Band::blocked();
             }
-            path.push(start);
-            path.reverse();
-            let mut simplified = vec![start];
-            let mut i = 0;
-            while i + 1 < path.len() {
-                let j = (i + 1..path.len())
-                    .rev()
-                    .find(|&j| clear(path[i], path[j]))?;
-                if path[j].distance(*simplified.last().unwrap()) > 0.001 {
-                    simplified.push(path[j]);
-                }
-                i = j;
-            }
-            // Round only corners whose entire swept arc is clear. Unsafe corner
-            // cuts retain the original valid vertex instead of clipping furniture.
-            let mut rounded = vec![start];
-            for triple in simplified.windows(3) {
-                let corner = triple[1];
-                let trim =
-                    (corner.distance(triple[0]).min(corner.distance(triple[2])) * 0.22).min(0.4);
-                let before = corner + (triple[0] - corner).normalize_or_zero() * trim;
-                let after = corner + (triple[2] - corner).normalize_or_zero() * trim;
-                let arc: Vec<_> = (0..=8)
-                    .map(|i| {
-                        let t = i as f32 / 8.0;
-                        before.lerp(corner, t).lerp(corner.lerp(after, t), t)
-                    })
-                    .collect();
-                if arc.windows(2).all(|p| clear(p[0], p[1])) {
-                    rounded.extend(arc);
-                } else {
-                    rounded.push(corner);
-                }
-            }
-            rounded.push(end);
-            return Some(rounded);
+            Band::level(scene, p, q, obstacles(p, q))
+        })?;
+    let mut path = Vec::with_capacity(cells.len() + 2);
+    path.push(start);
+    path.extend(cells.into_iter().map(point));
+    path.push(end);
+    let mut simplified = vec![start];
+    let mut i = 0;
+    while i + 1 < path.len() {
+        let j = (i + 1..path.len())
+            .rev()
+            .find(|&j| clear(path[i], path[j]))?;
+        if path[j].distance(*simplified.last().unwrap()) > 0.001 {
+            simplified.push(path[j]);
         }
-        if cost.len() > 4096 {
-            return None;
-        }
-        if cost[&c] != g {
-            continue;
-        }
-        for dx in -1..=1 {
-            for dz in -1..=1 {
-                if dx == 0 && dz == 0 {
-                    continue;
-                }
-                let n = (c.0 + dx, c.1 + dz);
-                let next = g + if dx == 0 || dz == 0 { 10 } else { 14 };
-                if cost.get(&n).is_none_or(|v| next < *v) && clear(point(c), point(n)) {
-                    cost.insert(n, next);
-                    parents.insert(n, c);
-                    queue.push(Reverse((next + heuristic(n), next, n)));
-                }
-            }
+        i = j;
+    }
+    // Round only corners whose entire swept arc is clear. Unsafe corner
+    // cuts retain the original valid vertex instead of clipping furniture.
+    let mut rounded = vec![start];
+    for triple in simplified.windows(3) {
+        let corner = triple[1];
+        let trim = (corner.distance(triple[0]).min(corner.distance(triple[2])) * 0.22).min(0.4);
+        let before = corner + (triple[0] - corner).normalize_or_zero() * trim;
+        let after = corner + (triple[2] - corner).normalize_or_zero() * trim;
+        let arc: Vec<_> = (0..=8)
+            .map(|i| {
+                let t = i as f32 / 8.0;
+                before.lerp(corner, t).lerp(corner.lerp(after, t), t)
+            })
+            .collect();
+        if arc.windows(2).all(|p| clear(p[0], p[1])) {
+            rounded.extend(arc);
+        } else {
+            rounded.push(corner);
         }
     }
-    None
+    rounded.push(end);
+    Some(rounded)
 }

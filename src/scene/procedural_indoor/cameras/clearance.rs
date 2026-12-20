@@ -6,6 +6,9 @@ use crate::scene::procedural_indoor::layout::{segment_hits_box, IndoorObject, CA
 use bevy::prelude::*;
 use std::sync::OnceLock;
 
+mod tiles;
+use tiles::Tiles;
+
 type Bounds = (Vec3, Vec3);
 
 /// The real near-clipping surface sets the minimum clearance around the eye.
@@ -24,6 +27,28 @@ fn camera_radius(scene: &IndoorManifest, camera: &IndoorCamera) -> f32 {
 }
 
 const CURVE_STEPS: usize = 64;
+
+/// A cubic stays inside the convex hull of its controls. Check that hull
+/// against the room limits, then use the swept curve for interior obstacles.
+/// The sampler can discard impossible bends before tracing any sight lines.
+pub(super) fn control_bounds(
+    scene: &IndoorManifest,
+    camera: &IndoorCamera,
+    points: &[Vec3],
+) -> Option<(f32, f32)> {
+    let clearance = camera_radius(scene, camera);
+    let ceiling = scene.room_size.y - fixture_drop(scene) - 0.04 - clearance;
+    (clearance.is_finite()
+        && points.iter().all(|p| {
+            p.is_finite()
+                && p.x.abs() <= scene.room_size.x * 0.5 - 0.50_f32.max(clearance)
+                && p.z.abs() <= scene.room_size.z * 0.5 - 0.50_f32.max(clearance)
+                && p.y >= 0.70_f32.max(clearance)
+                && p.y <= ceiling
+                && (!scene.camera_settings.primary_room || scene.in_primary_room(*p, clearance))
+        }))
+    .then_some((clearance, ceiling))
+}
 
 fn cubic_chord_error(p: &[Vec3; 4]) -> f32 {
     // The linear approximation error on a subinterval is at most max|P''| h²/8.
@@ -140,6 +165,27 @@ fn fixture_drop(scene: &IndoorManifest) -> f32 {
 pub(in crate::scene::procedural_indoor) struct Clearance {
     obstacles: OnceLock<Vec<Bounds>>,
     motion: OnceLock<Vec<Bounds>>,
+    fixed_tiles: OnceLock<Option<Tiles>>,
+    moving_tiles: OnceLock<Option<Tiles>>,
+    pub(super) navigation: std::sync::Mutex<super::navigation::Grid>,
+}
+
+fn nearby<'a>(
+    cache: &'a OnceLock<Option<Tiles>>,
+    bounds: &'a [Bounds],
+    size: Vec3,
+    a: Vec3,
+    b: Vec3,
+    pad: f32,
+) -> &'a [Bounds] {
+    if bounds.len() < 32 || !a.is_finite() || !b.is_finite() {
+        return bounds;
+    }
+    cache
+        .get_or_init(|| Tiles::build(size, bounds))
+        .as_ref()
+        .and_then(|tiles| tiles.near(a, b, pad))
+        .unwrap_or(bounds)
 }
 
 impl Clearance {
@@ -158,6 +204,28 @@ impl Clearance {
         }
         self.motion
             .get_or_init(|| scene.motion_reservations().collect())
+    }
+
+    pub(super) fn near(&self, scene: &IndoorManifest, a: Vec3, b: Vec3, pad: f32) -> &[Bounds] {
+        nearby(
+            &self.fixed_tiles,
+            self.bounds(scene),
+            scene.room_size,
+            a,
+            b,
+            pad,
+        )
+    }
+
+    fn moving_near(&self, scene: &IndoorManifest, a: Vec3, b: Vec3) -> &[Bounds] {
+        nearby(
+            &self.moving_tiles,
+            self.moving_bounds(scene),
+            scene.room_size,
+            a,
+            b,
+            CAMERA_CLEARANCE,
+        )
     }
 
     pub(in crate::scene::procedural_indoor) fn point_clear(
@@ -181,9 +249,9 @@ impl Clearance {
         }
         let pad = Vec3::splat(CAMERA_CLEARANCE);
         !self
-            .bounds(scene)
+            .near(scene, p, p, CAMERA_CLEARANCE)
             .iter()
-            .chain(self.moving_bounds(scene))
+            .chain(self.moving_near(scene, p, p))
             .any(|&(lo, hi)| p.cmpge(lo - pad).all() && p.cmple(hi + pad).all())
     }
 
@@ -201,9 +269,9 @@ impl Clearance {
                 .as_ref()
                 .is_none_or(|e| e.segment_clear(scene.room_size, start, end, CAMERA_CLEARANCE))
             && !self
-                .bounds(scene)
+                .near(scene, start, end, CAMERA_CLEARANCE)
                 .iter()
-                .chain(self.moving_bounds(scene))
+                .chain(self.moving_near(scene, start, end))
                 .any(|&(lo, hi)| segment_hits_box(start, end, lo - pad, hi + pad))
     }
 
@@ -220,7 +288,7 @@ impl Clearance {
         let end = position.lerp(target, 1.0 / distance);
         let pad = Vec3::splat(0.01);
         !self
-            .bounds(scene)
+            .near(scene, position, end, pad.x)
             .iter()
             .any(|&(lo, hi)| segment_hits_box(position, end, lo - pad, hi + pad))
     }
@@ -232,10 +300,6 @@ impl Clearance {
     ) -> bool {
         if camera.ceiling_mount.is_some() {
             return super::ceiling::mount_clear(scene, camera);
-        }
-        let clearance = camera_radius(scene, camera);
-        if !clearance.is_finite() {
-            return false;
         }
         let mut runtime = camera.runtime_trajectory();
         let endpoints = [camera.start, camera.end];
@@ -250,18 +314,9 @@ impl Clearance {
             } else {
                 (&endpoints, 0.0)
             };
-        let ceiling = scene.room_size.y - fixture_drop(scene) - 0.04 - clearance;
-        // A Bezier stays inside the convex hull of its control points.
-        if control.iter().any(|p| {
-            !p.is_finite()
-                || p.x.abs() > scene.room_size.x * 0.5 - 0.50_f32.max(clearance)
-                || p.z.abs() > scene.room_size.z * 0.5 - 0.50_f32.max(clearance)
-                || p.y < 0.70_f32.max(clearance)
-                || p.y > ceiling
-                || (scene.camera_settings.primary_room && !scene.in_primary_room(*p, clearance))
-        }) {
+        let Some((clearance, ceiling)) = control_bounds(scene, camera, control) else {
             return false;
-        }
+        };
         let obstacles = self.bounds(scene);
         let moving = self.moving_bounds(scene);
         let pad = Vec3::splat(clearance + error);

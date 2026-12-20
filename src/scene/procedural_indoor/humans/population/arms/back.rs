@@ -267,8 +267,7 @@ fn pull_chair(
         if o.id == h.id {
             return false;
         }
-        let (a, b) = o.bounds();
-        a.cmplt(hi).all() && b.cmpgt(lo).all()
+        clearance::chair_blocks(o, &seat, (lo, hi))
     }) {
         return None;
     }

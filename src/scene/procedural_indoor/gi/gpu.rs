@@ -1,6 +1,7 @@
 //! One-shot native GPU diffuse transport. No readback is required for rendering.
 #[cfg(test)]
 mod bake_tests;
+mod dispatch;
 mod probes;
 mod triangles;
 use super::*;
@@ -16,6 +17,7 @@ use bevy::{
         Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
     },
 };
+use dispatch::Page;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -82,7 +84,7 @@ struct Params {
 }
 
 struct Input {
-    params: Params,
+    pages: Vec<Page>,
     triangles: Vec<[u32; 4]>,
     nodes: Arc<Vec<TransportNode>>,
     materials: Vec<GpuMaterial>,
@@ -94,7 +96,12 @@ struct Input {
 #[derive(Resource, Clone)]
 pub struct GpuBakeRequest {
     pub image: Handle<Image>,
-    input: Arc<Input>,
+    // All speculative slots, the CPU job and both ECS worlds share the
+    // one-shot payload. Only the winning dispatch consumes it. Keep the
+    // reservation stable even after releasing its CPU storage.
+    input: Arc<Mutex<Option<Input>>>,
+    upload_bytes: u64,
+    probes: u32,
     pub readiness: GiGpuReadiness,
 }
 
@@ -127,7 +134,7 @@ impl Input {
             self.nodes.as_slice()
         };
         [
-            bytemuck::bytes_of(&self.params),
+            bytemuck::cast_slice(&self.pages),
             storage_bytes(&self.triangles),
             bytemuck::cast_slice(nodes),
             storage_bytes(&self.materials),
@@ -139,13 +146,23 @@ impl Input {
 }
 
 impl GpuBakeRequest {
+    fn new(image: Handle<Image>, input: Input) -> Self {
+        Self {
+            image,
+            upload_bytes: input.buffers().iter().map(|b| b.len() as u64).sum(),
+            probes: input.pages[0].params.resolution[3],
+            input: Arc::new(Mutex::new(Some(input))),
+            readiness: default(),
+        }
+    }
+
     pub(crate) fn gpu_buffer_bytes(&self) -> u64 {
-        self.input.buffers().iter().map(|b| b.len() as u64).sum()
+        self.upload_bytes
     }
 
     fn moment_bytes(&self) -> u64 {
         // One float4 (RGB and variance) per cardinal lobe, released after resolve.
-        (u64::from(self.input.params.resolution[3]) * 6 * 16).max(16)
+        (u64::from(self.probes) * 6 * 16).max(16)
     }
 
     pub(crate) fn resident_buffer_bytes(&self) -> u64 {
@@ -153,25 +170,24 @@ impl GpuBakeRequest {
     }
 
     pub(crate) fn probe_texture_bytes(&self) -> u64 {
-        u64::from(self.input.params.resolution[3]) * 48
+        u64::from(self.probes) * 48
     }
 }
 
 #[cfg(test)]
 pub(crate) fn test_request(image: Handle<Image>) -> GpuBakeRequest {
-    GpuBakeRequest {
+    GpuBakeRequest::new(
         image,
-        input: Arc::new(Input {
-            params: bytemuck::Zeroable::zeroed(),
+        Input {
+            pages: Page::plan(bytemuck::Zeroable::zeroed(), 0),
             triangles: Vec::new(),
             nodes: Arc::default(),
             materials: Vec::new(),
             texels: Vec::new(),
             lights: Vec::new(),
             origins: probes::ProbeDispatch::new(&[], &[], &[]),
-        }),
-        readiness: default(),
-    }
+        },
+    )
 }
 
 /// Choose the full CPU integrator before packing a transport scene which exceeds
@@ -288,20 +304,23 @@ pub(in crate::scene::procedural_indoor) fn try_prepare(
     image.texture_descriptor.usage |= TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC;
     let image = images.add(image);
     let input = Input {
-        params: Params {
-            resolution: [resolution.x, resolution.y, resolution.z, count as u32],
-            table_offsets,
-            budget: [
-                settings.rays_per_probe,
-                settings.diffuse_bounces,
-                seed as u32,
-                scene.lights.len() as u32,
-            ],
-            sun_direction: scene.sun_direction.extend(0.0).to_array(),
-            sun: scene.sun.extend(0.0).to_array(),
-            sky: scene.sky.extend(scene.sky_field.size as f32).to_array(),
-            rotation: scene.world_rotation.to_array(),
-        },
+        pages: Page::plan(
+            Params {
+                resolution: [resolution.x, resolution.y, resolution.z, count as u32],
+                table_offsets,
+                budget: [
+                    settings.rays_per_probe,
+                    settings.diffuse_bounces,
+                    seed as u32,
+                    scene.lights.len() as u32,
+                ],
+                sun_direction: scene.sun_direction.extend(0.0).to_array(),
+                sun: scene.sun.extend(0.0).to_array(),
+                sky: scene.sky.extend(scene.sky_field.size as f32).to_array(),
+                rotation: scene.world_rotation.to_array(),
+            },
+            origins.sources,
+        ),
         triangles,
         nodes,
         materials,
@@ -309,20 +328,16 @@ pub(in crate::scene::procedural_indoor) fn try_prepare(
         lights,
         origins,
     };
-    let request = GpuBakeRequest {
-        image,
-        input: Arc::new(input),
-        readiness: default(),
-    };
+    let relocated_probes = input.origins.relocated;
+    let traced = input.origins.sources;
+    let request = GpuBakeRequest::new(image, input);
     let stats = BakeStatistics {
         backend: "gpu_bvh_compute".into(),
         triangles: scene.triangles.len(),
         probes: count,
-        relocated_probes: request.input.origins.relocated,
+        relocated_probes,
         primary_rays: count as u64 * u64::from(settings.rays_per_probe),
-        traced_primary_rays: Some(
-            u64::from(request.input.origins.sources) * u64::from(settings.rays_per_probe),
-        ),
+        traced_primary_rays: Some(u64::from(traced) * u64::from(settings.rays_per_probe)),
         diffuse_bounces: settings.diffuse_bounces,
         texture_bytes: count * 48,
         preparation_ms: scene.preparation_ms
@@ -381,14 +396,15 @@ fn extract(
     } else {
         commands.remove_resource::<GpuBakeRequest>();
     }
-    let requests: Vec<_> = future.gpu_requests().collect();
     if !next
         .0
         .iter()
         .map(|r| (&r.key, r.request.image.id()))
-        .eq(requests.iter().map(|r| (&r.key, r.request.image.id())))
+        .eq(future
+            .gpu_requests()
+            .map(|r| (&r.key, r.request.image.id())))
     {
-        next.0 = requests.into_iter().cloned().collect();
+        next.0 = future.gpu_requests().cloned().collect();
     }
 }
 
@@ -411,8 +427,8 @@ impl FromWorld for Pipeline {
             visibility: ShaderStages::COMPUTE,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
+                has_dynamic_offset: true,
+                min_binding_size: std::num::NonZeroU64::new(Page::SIZE),
             },
             count: None,
         }];
@@ -564,19 +580,32 @@ fn upload_request(
     let Some(image) = images.get(&request.image) else {
         return;
     };
-    let bytes = request.input.buffers();
+    let input = request.input.lock().unwrap();
+    let Some(input) = input.as_ref() else { return };
+    let bytes = input.buffers();
     let limits = device.limits();
+    // Bind a single parameter page at a time. Only the allocation is
+    // subject to max_buffer_size when the full table exceeds a uniform.
+    if !Page::STRIDE.is_multiple_of(limits.min_uniform_buffer_offset_alignment)
+        || Page::SIZE > limits.max_uniform_buffer_binding_size
+    {
+        *request.readiness.0.failure.lock().unwrap() =
+            Some("adapter cannot bind indoor GI parameter pages".into());
+        return;
+    }
     let mut sizes = bytes
         .iter()
         .enumerate()
         .map(|(i, data)| (i, data.len() as u64))
         .chain(std::iter::once((8, request.moment_bytes())));
     if let Some((binding, length, limit)) = sizes.find_map(|(binding, length)| {
-        let limit = limits.max_buffer_size.min(if binding == 0 {
-            limits.max_uniform_buffer_binding_size
+        let limit = if binding == 0 {
+            limits.max_buffer_size
         } else {
-            limits.max_storage_buffer_binding_size
-        });
+            limits
+                .max_buffer_size
+                .min(limits.max_storage_buffer_binding_size)
+        };
         (length > limit).then_some((binding, length, limit))
     }) {
         *request.readiness.0.failure.lock().unwrap() = Some(format!(
@@ -619,7 +648,15 @@ fn upload_request(
         .enumerate()
         .map(|(i, b)| BindGroupEntry {
             binding: i as u32,
-            resource: b.as_entire_binding(),
+            resource: if i == 0 {
+                BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: b,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(Page::SIZE),
+                })
+            } else {
+                b.as_entire_binding()
+            },
         })
         .collect();
     entries.push(BindGroupEntry {
@@ -710,23 +747,30 @@ fn encode_request(
     let Some(bind_group) = &prepared.bind_group else {
         return;
     };
+    // Until both the bind group and pipelines are present, cancellation
+    // or a slot change must still allow a fresh upload. From here on the
+    // command stream owns every GPU resource needed to finish the bake.
+    let Some(input) = request.input.lock().unwrap().take() else {
+        return;
+    };
     let diagnostics = context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(context.command_encoder(), diagnostic_label);
-    let sources = request.input.origins.sources;
-    for (pipeline, groups, label) in [
-        (pipelines[0], sources, "indoor_gi_bake_once"),
-        (pipelines[1], sources.div_ceil(8), "indoor_gi_resolve_once"),
-    ] {
+    {
         let mut pass = context
             .command_encoder()
             .begin_compute_pass(&ComputePassDescriptor {
-                label: Some(label),
+                label: Some("indoor_gi_bake"),
                 timestamp_writes: None,
             });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.dispatch_workgroups(groups, 1, 1);
+        pass.set_pipeline(pipelines[0]);
+        for (index, page) in input.pages.iter().enumerate() {
+            pass.set_bind_group(0, bind_group, &[index as u32 * Page::STRIDE]);
+            pass.dispatch_workgroups(page.sources, 1, 1);
+        }
+        pass.set_pipeline(pipelines[1]);
+        pass.set_bind_group(0, bind_group, &[0]);
+        pass.dispatch_workgroups(input.origins.sources.div_ceil(8), 1, 1);
     }
     span.end(context.command_encoder());
     request.readiness.0.encoded.store(true, Ordering::Release);
@@ -812,15 +856,17 @@ mod tests {
     #[test]
     fn empty_shader_arrays_bind_a_complete_element_and_preserve_logical_counts() {
         let request = test_request(Handle::default());
-        let lengths = request.input.buffers().map(<[u8]>::len);
-        assert_eq!(lengths, [size_of::<Params>(), 16, 32, 64, 16, 64, 16]);
+        let input = request.input.lock().unwrap();
+        let input = input.as_ref().unwrap();
+        let lengths = input.buffers().map(<[u8]>::len);
+        assert_eq!(lengths, [size_of::<Page>(), 16, 32, 64, 16, 64, 16]);
         assert_eq!(
             request.gpu_buffer_bytes(),
             lengths.iter().sum::<usize>() as u64
         );
-        assert_eq!(request.input.params.budget[3], 0);
-        assert!(request.input.nodes.is_empty());
-        let bindings = request.input.buffers();
+        assert_eq!(input.pages[0].params.budget[3], 0);
+        assert!(input.nodes.is_empty());
+        let bindings = input.buffers();
         let root = bytemuck::pod_read_unaligned::<TransportNode>(bindings[2]);
         assert_eq!(root.tag, TransportNode::LEAF);
         assert!(bindings[5].iter().all(|&b| b == 0));
@@ -853,15 +899,14 @@ mod tests {
             prepare(&transport, BakeSettings::default(), scene.seed, &mut images);
         let (reference, _) =
             super::super::bvh::build_transport_scalar_reference(&transport.triangles);
-        assert!(Arc::ptr_eq(
-            &request.input.nodes,
-            &transport.gpu_transport().nodes
-        ));
+        let input = request.input.lock().unwrap();
+        let input = input.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&input.nodes, &transport.gpu_transport().nodes));
         triangles::tests::assert_surfaces(
-            &request.input.triangles,
-            request.input.params.table_offsets,
+            &input.triangles,
+            input.pages[0].params.table_offsets,
             &reference,
-            &request.input.materials,
+            &input.materials,
         );
         assert!(images.get(&request.image).unwrap().data.is_none());
         // Check every packed trace origin against the two floor polygons and
@@ -895,8 +940,8 @@ mod tests {
                     && !super::super::probe_classification::legacy_inside_solid(&transport, p)
             })
             .collect();
-        let packed = &request.input.origins.records[count as usize..];
-        assert_eq!(request.input.origins.sources as usize, sources.len());
+        let packed = &input.origins.records[count as usize..];
+        assert_eq!(input.origins.sources as usize, sources.len());
         assert_eq!(&packed.as_flattened()[..sources.len()], sources);
         assert_eq!(stats.triangles, transport.triangles.len());
         assert_eq!(stats.probes, count as usize);

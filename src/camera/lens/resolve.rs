@@ -419,8 +419,7 @@ fn check_sources(
 }
 
 fn resolve(world: &World, mut context: RenderContext) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if crate::sample::render_settling::defer_camera_render(world) {
+    if crate::sample::camera_activity::defer_camera_render(world) {
         return;
     }
     let state = world.resource::<State>();
@@ -428,9 +427,9 @@ fn resolve(world: &World, mut context: RenderContext) {
         return;
     };
     let cache = world.resource::<PipelineCache>();
-    if let CachedPipelineState::Err(error) = cache.get_render_pipeline_state(*id) {
-        crate::io::channels::report_capture_failure(format!("fisheye resolve pipeline: {error}"));
-    }
+    // CapturePipelineReadiness owns shader errors for this renderer. A
+    // transient missing import is normal during startup. Sending directly
+    // to the process-wide channel could fail an unrelated capture.
     let Some(pipeline) = cache.get_render_pipeline(*id) else {
         return;
     };
@@ -496,7 +495,6 @@ fn resolve(world: &World, mut context: RenderContext) {
             pass.set_bind_group(0, &binding.group, &[]);
             pass.draw(0..3, 0..1);
         }
-        #[cfg(not(target_arch = "wasm32"))]
         crate::sample::camera_activity::record_resolve(world, true);
         if let Some(frame) = world.get_resource::<crate::scene::capture_ready::render::Frame>() {
             frame.lens(job.lens.output.id());

@@ -8,16 +8,32 @@ use bevy::{camera::CameraUpdateSystems, prelude::*};
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct CaptureCameraGate;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod auxiliary;
-#[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+#[cfg(feature = "viewer")]
 pub(crate) use auxiliary::install_kiosk;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use auxiliary::record_resolve;
-#[cfg(not(target_arch = "wasm32"))]
 pub use auxiliary::CaptureRenderWork;
 #[cfg(not(target_arch = "wasm32"))]
 mod submitted;
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CaptureRenderReadiness;
+
+/// Preparation and pipeline specialization continue. Suppress the physical
+/// cameras and their dependent resolves together until the room can draw.
+pub(crate) fn defer_camera_render(world: &World) -> bool {
+    #[cfg(all(target_arch = "wasm32", not(feature = "viewer")))]
+    let _ = world;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(defer) = super::render_settling::defer_capture_draw(world) {
+        return defer;
+    }
+    #[cfg(feature = "viewer")]
+    if let Some(frame) = world.get_resource::<crate::scene::capture_ready::render::Frame>() {
+        return frame.defer_presentation();
+    }
+    false
+}
 
 /// Read the shared submission stamp at extraction time, not the earlier main
 /// schedule. A new request or an interactive camera must keep rendering.
@@ -36,10 +52,8 @@ pub(crate) fn render_active(
 
 pub(super) fn configure(app: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        submitted::install(app);
-        auxiliary::install(app);
-    }
+    submitted::install(app);
+    auxiliary::install(app);
     app.add_systems(
         PostUpdate,
         gate::<true>

@@ -1,6 +1,7 @@
 //! The scene solver poses a fitted template itself. Asking Anny for an
 //! identity pose would also skin every vertex, only to discard that result.
 use burn_human::{data::reference::TensorData, model::kinematics, AnnyBody};
+use itertools::Itertools;
 
 pub(super) struct Template {
     pub vertices: Vec<f64>,
@@ -9,20 +10,35 @@ pub(super) struct Template {
     pub frames: Option<Vec<f64>>,
 }
 
-/// Apply the selected shape in reference order. A coefficient covers one
-/// contiguous slab of XYZ offsets. Walking it once skips zero-weight slabs
-/// entirely and keeps the additions for every component in the original order.
+/// Apply four active shapes per pass over the template. Each coordinate
+/// stays in a register while its offsets are added in reference order.
 fn shape(base: &TensorData<f64>, deltas: &TensorData<f64>, weights: &[f64]) -> TensorData<f64> {
     let n = base.data.len();
     assert_eq!(base.shape, [n / 3, 3]);
     assert_eq!(deltas.shape, [weights.len(), n / 3, 3]);
     assert_eq!(deltas.data.len(), weights.len() * n);
     let mut data = base.data.clone();
-    for (&w, row) in weights.iter().zip(deltas.data.chunks_exact(n)) {
-        if w != 0.0 {
-            for (value, &offset) in data.iter_mut().zip(row) {
-                *value += w * offset;
+    let mut groups = weights
+        .iter()
+        .copied()
+        .zip(deltas.data.chunks_exact(n))
+        .filter(|(w, _)| *w != 0.)
+        .tuples::<(_, _, _, _)>();
+    for (a, b, c, d) in groups.by_ref() {
+        let rows = [a, b, c, d];
+        // Establish all four slice bounds before the vectorizable loop.
+        for (_, row) in rows {
+            assert_eq!(row.len(), n);
+        }
+        for (i, value) in data.iter_mut().enumerate() {
+            for (weight, row) in rows {
+                *value += weight * row[i];
             }
+        }
+    }
+    for (weight, row) in groups.into_buffer() {
+        for (value, &offset) in data.iter_mut().zip(row) {
+            *value += weight * offset;
         }
     }
     TensorData {
@@ -69,6 +85,34 @@ pub(super) fn fit(body: &AnnyBody, phenotype: &[f64], frames: bool) -> Template 
 mod tests {
     use super::*;
     use burn_human::AnnyInput;
+
+    #[test]
+    fn inactive_rows_and_partial_groups_preserve_reference_order() {
+        let base = TensorData {
+            shape: vec![3, 3],
+            data: vec![0.1, 0.0, -0.0, -0.5, 1., 2., 3., 4., 5.],
+        };
+        let weights = [1., 0., 2., -4., 0.25, -0., 1., 2., 3., 4., -8., 1., 5.];
+        let n = base.data.len();
+        for len in 0..=weights.len() {
+            let deltas = TensorData {
+                shape: vec![len, 3, 3],
+                data: (0..len * n).map(|i| (i as f64 - 41.) / 13.).collect(),
+            };
+            let mut reference = base.data.clone();
+            for (&w, row) in weights.iter().zip(deltas.data.chunks_exact(n)) {
+                if w != 0. {
+                    for (v, d) in reference.iter_mut().zip(row) {
+                        *v += w * d;
+                    }
+                }
+            }
+            let fitted = shape(&base, &deltas, &weights[..len]);
+            for (a, b) in reference.iter().zip(&fitted.data) {
+                assert_eq!(a.to_bits(), b.to_bits(), "{len} rows");
+            }
+        }
+    }
 
     #[test]
     fn fitted_templates_match_full_forward_for_every_vertex_and_bone() {

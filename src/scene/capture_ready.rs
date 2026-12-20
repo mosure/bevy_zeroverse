@@ -43,6 +43,22 @@ impl SceneCaptureViews {
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct EditorCapture<'w> {
+    state: Option<Res<'w, SceneCaptureState>>,
+    selection: Option<Res<'w, SceneCaptureViews>>,
+}
+
+impl EditorCapture<'_> {
+    pub(crate) fn pending_views(&self) -> Option<&SceneCaptureViews> {
+        self.selection.as_deref().filter(|_| {
+            self.state.as_ref().is_some_and(|state| {
+                state.stage == SceneCaptureStage::WaitingForCameras || state.needs_residency()
+            })
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ReadyCameraTexture {
     pub index: usize,
@@ -75,6 +91,32 @@ pub enum SceneCaptureStage {
     Ready,
 }
 
+/// Render-graph observations for one optical ticket. Asset and pipeline
+/// waits can coincide. These counts do not authorize reading the textures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct SceneDrawStats {
+    pub attempts: u32,
+    pub frames_missing_assets: u32,
+    pub frames_waiting_pipelines: u32,
+    pub peak_missing_assets: u64,
+    pub peak_waiting_pipelines: usize,
+}
+
+impl SceneDrawStats {
+    fn record(&mut self, missing: u64, waiting: usize) {
+        self.attempts = self.attempts.saturating_add(1);
+        self.frames_missing_assets = self
+            .frames_missing_assets
+            .saturating_add(u32::from(missing != 0));
+        self.frames_waiting_pipelines = self
+            .frames_waiting_pipelines
+            .saturating_add(u32::from(waiting != 0));
+        self.peak_missing_assets = self.peak_missing_assets.max(missing);
+        self.peak_waiting_pipelines = self.peak_waiting_pipelines.max(waiting);
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct SceneCaptureState {
     root: Option<Entity>,
@@ -85,9 +127,6 @@ pub struct SceneCaptureState {
     stage: SceneCaptureStage,
 }
 impl SceneCaptureState {
-    pub(crate) fn wants_editor_draw(&self) -> bool {
-        self.stage == SceneCaptureStage::WaitingForCameras || self.needs_residency()
-    }
     pub(crate) fn needs_residency(&self) -> bool {
         self.intent
             .as_ref()
@@ -96,15 +135,28 @@ impl SceneCaptureState {
     pub fn ready(&self) -> Option<&SceneReadyForCapture> {
         self.ready.as_ref()
     }
+    /// Sample the current selection without advancing the renderer. Replacing
+    /// a root, even with the same seed, starts a new set of observations.
+    pub fn draw_stats(&self, root: Entity) -> Option<SceneDrawStats> {
+        self.intent
+            .as_ref()
+            .filter(|i| i.receipt.root == root)
+            .map(|i| *i.stats.lock().unwrap())
+    }
     /// Studio draws the grid on the same queue as the optical rig. A read
     /// submitted after the last resolve is ordered even before its callback
     /// reaches the CPU. Public capture consumers still require COMPLETE.
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    #[cfg(feature = "viewer")]
     pub(crate) fn submitted_grid(&self) -> Option<(Entity, usize)> {
         self.intent
             .as_ref()
             .filter(|i| matches!(i.completion.load(Ordering::Acquire), SUBMITTED | COMPLETE))
             .map(|i| (i.receipt.root, i.receipt.views.len()))
+    }
+    #[cfg(feature = "viewer")]
+    pub(crate) fn failed_grid(&self, root: Entity) -> bool {
+        self.root == Some(root)
+            && self.stage == SceneCaptureStage::Preparing(CaptureBlocker::Failed)
     }
     pub fn stage(&self) -> SceneCaptureStage {
         self.stage
@@ -126,7 +178,7 @@ impl Plugin for SceneCaptureReadyPlugin {
     }
 }
 
-// The native kiosk and an embedding application's explicit public plugin
+// The kiosk and an embedding application's explicit public plugin
 // can coexist. Both observe the same ticket and install the render hook once.
 fn install(app: &mut App) {
     if !app.is_plugin_added::<ReadySystems>() {
@@ -134,7 +186,7 @@ fn install(app: &mut App) {
     }
 }
 
-#[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+#[cfg(feature = "viewer")]
 pub(crate) fn install_kiosk(app: &mut App) {
     install(app);
     crate::sample::camera_activity::install_kiosk(app);
@@ -169,8 +221,10 @@ const COMPLETE: u8 = 2;
 
 struct Intent {
     receipt: SceneReadyForCapture,
+    requested: SceneCaptureViews,
     paths: Vec<Optics>,
     completion: Arc<AtomicU8>,
+    stats: std::sync::Mutex<SceneDrawStats>,
 }
 #[derive(PartialEq, Eq)]
 struct Optics {
@@ -234,6 +288,7 @@ fn update(
     mode: Res<RenderMode>,
     prep: Res<CaptureReadiness>,
     requested: Res<SceneCaptureViews>,
+    kiosk: Option<Res<crate::app::KioskPlayback>>,
     cameras: Cameras,
     mut state: ResMut<SceneCaptureState>,
     mut events: MessageWriter<SceneReadyForCapture>,
@@ -285,11 +340,19 @@ fn update(
         state.clear(SceneCaptureStage::CameraOutOfRange(*i));
         return;
     }
-    let count = requested.0.as_ref().map_or(total, Vec::len);
+    // Qualify every texture sampled by a visible grid together. The public
+    // receipt below still contains exactly the requested logical cameras.
+    let grid = kiosk.is_some_and(|k| k.full_grid);
+    let includes = |index| grid || requested.includes(index);
+    let count = if grid {
+        total
+    } else {
+        requested.0.as_ref().map_or(total, Vec::len)
+    };
     let selected = || {
         cameras
             .iter()
-            .filter(|(_, owner, i, ..)| owner.parent() == root && requested.includes(i.0))
+            .filter(|(_, owner, i, ..)| owner.parent() == root && includes(i.0))
     };
     if count == 0 || selected().count() != count {
         state.clear(SceneCaptureStage::WaitingForCameras);
@@ -297,6 +360,7 @@ fn update(
     }
     let matches = state.intent.as_ref().is_some_and(|intent| {
         intent.receipt.seed == scene.seed
+            && intent.requested == *requested
             && intent.receipt.views.len() == count
             && intent
                 .receipt
@@ -309,7 +373,7 @@ fn update(
                         .is_ok_and(|(_, owner, i, l, t, f, s)| {
                             owner.parent() == root
                                 && i.0 == v.index
-                                && requested.includes(v.index)
+                                && includes(v.index)
                                 && optics(l, t, f, s)
                                     .is_some_and(|(p, out)| p == *path && out == &v.image)
                         })
@@ -346,6 +410,7 @@ fn update(
         state.next_ticket = state.next_ticket.wrapping_add(1);
         let (views, paths) = views.into_iter().unzip();
         state.intent = Some(Arc::new(Intent {
+            requested: requested.clone(),
             receipt: SceneReadyForCapture {
                 root,
                 seed: scene.seed,
@@ -354,11 +419,12 @@ fn update(
             },
             paths,
             completion: Arc::default(),
+            stats: default(),
         }));
         state.stage = SceneCaptureStage::WaitingForDraw;
     }
     if state.ready.is_none() {
-        let Some(receipt) = state
+        let Some(mut receipt) = state
             .intent
             .as_ref()
             .filter(|i| i.completion.load(Ordering::Acquire) == COMPLETE)
@@ -366,6 +432,7 @@ fn update(
         else {
             return;
         };
+        receipt.views.retain(|v| requested.includes(v.index));
         events.write(receipt.clone());
         state.ready = Some(receipt);
         state.stage = SceneCaptureStage::Ready;

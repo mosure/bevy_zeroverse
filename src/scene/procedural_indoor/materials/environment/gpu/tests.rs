@@ -2,10 +2,11 @@ use super::*;
 
 #[test]
 fn reflection_program_is_bounded_and_covers_every_cube_face_and_mip() {
-    let p = program();
+    let p = super::super::stencil::gpu_program();
     assert_eq!(std::mem::size_of::<Tap>(), 48);
     assert_eq!(std::mem::size_of::<Pixel>(), 16);
-    assert!(p.taps.len() * 48 < 32 * 1024 * 1024);
+    assert_eq!(p.taps.len(), 622_464);
+    assert!(p.taps.capacity() * 48 + p.pixels.capacity() * 16 < 32 * 1024 * 1024);
     assert_eq!(p.copies.len(), 6 * (1 + 7));
     let mut covered = std::collections::BTreeSet::new();
     for pixel in &p.pixels {
@@ -101,7 +102,7 @@ fn gpu_reflection_maps_match_cpu_quadrature() {
         });
         let read = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: program().bytes,
+            size: workspace.output.size(),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -115,7 +116,7 @@ fn gpu_reflection_maps_match_cpu_quadrature() {
             [&textures[0], &textures[1]],
         );
         // Copy the textures back, rather than merely checking intermediate scratch.
-        for c in &program().copies {
+        for c in &workspace.copies {
             encoder.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     texture: &textures[c.target],
@@ -153,7 +154,7 @@ fn gpu_reflection_maps_match_cpu_quadrature() {
         let mut offsets = [0usize; 2];
         let mut error_sum = 0.;
         let mut count = 0;
-        for c in &program().copies {
+        for c in &workspace.copies {
             let cpu = expected[c.target].data.as_ref().unwrap();
             for y in 0..c.size {
                 for x in 0..c.size * 4 {

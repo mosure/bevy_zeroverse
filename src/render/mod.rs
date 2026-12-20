@@ -15,7 +15,11 @@ mod annotation_material;
 pub mod anti_alias;
 #[cfg(any(
     target_arch = "wasm32",
-    all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 ))]
 mod cluster_cache;
 pub mod co_visibility;
@@ -37,13 +41,21 @@ pub mod sensor;
 pub mod ssaa;
 #[cfg(any(
     target_arch = "wasm32",
-    all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 ))]
 mod upload;
 #[cfg(any(
     target_arch = "wasm32",
     test,
-    all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 ))]
 mod webgpu_mesh;
 
@@ -197,7 +209,11 @@ impl Plugin for RenderPlugin {
         {
             settings.gpu_clustering = None;
         }
-        #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+        #[cfg(all(
+            target_os = "linux",
+            target_env = "gnu",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         {
             upload::install(app);
             if app
@@ -210,7 +226,11 @@ impl Plugin for RenderPlugin {
         }
         #[cfg(any(
             target_arch = "wasm32",
-            all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")
+            all(
+                target_os = "linux",
+                target_env = "gnu",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
         ))]
         cluster_cache::install(app);
     }
@@ -316,10 +336,11 @@ pub(crate) fn apply_render_modes(
 
             insert_render_mode_flag(&mut commands, entity);
         }
-    }
-
-    for entity in new_meshes.iter() {
-        insert_render_mode_flag(&mut commands, entity);
+    } else {
+        // Added meshes are already included in a full mode change.
+        for entity in new_meshes.iter() {
+            insert_render_mode_flag(&mut commands, entity);
+        }
     }
 }
 

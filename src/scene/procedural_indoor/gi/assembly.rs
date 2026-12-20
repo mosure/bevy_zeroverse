@@ -1,6 +1,7 @@
 //! Geometry-only transport preparation, followed by ordered material binding.
 //! The BVH partitions use geometry alone. Symbolic indices let that CPU work
 //! overlap map synthesis without copying assemblies or changing triangle order.
+use super::super::{geometry::Geometry, preparation::SceneGeometry};
 use super::*;
 use crate::scene::procedural_indoor::humans::{self, HumanSurface};
 use crate::scene::procedural_indoor::photometry::source_color;
@@ -11,6 +12,21 @@ enum MaterialKey {
     Surface(Surface),
     Finish(Surface, usize),
     Human(usize, HumanSurface),
+}
+
+/// Borrow the selected parts until emission. Keeping just these references
+/// lets us reserve the triangle array once, after excluding moving surfaces.
+/// This matters especially in Wasm where growing linear memory is permanent.
+struct Part<'a> {
+    geometry: &'a Geometry,
+    transform: Transform,
+    material: usize,
+}
+
+impl Part<'_> {
+    fn emit(self, scene: &mut BakeScene) {
+        scene.add_geometry(self.geometry, self.transform, self.material);
+    }
 }
 
 /// No radiance query can use this intermediate: material indices are symbolic
@@ -49,7 +65,7 @@ impl GeometryTransport {
     pub(crate) fn build(
         scene: &IndoorManifest,
         moving_humans: &[usize],
-        geometry: &super::super::preparation::SceneGeometry,
+        geometry: &SceneGeometry,
         gpu_transport: bool,
     ) -> Self {
         Self::emit(scene, moving_humans, geometry).finish(gpu_transport)
@@ -59,28 +75,54 @@ impl GeometryTransport {
     pub(crate) async fn build_interactive(
         manifest: &IndoorManifest,
         moving_humans: &[usize],
-        geometry: &super::super::preparation::SceneGeometry,
-    ) -> Self {
-        let mut input = Self::emit(manifest, moving_humans, geometry);
+        geometry: &SceneGeometry,
+    ) -> Result<Self, String> {
+        use super::super::preparation::cooperate;
         let started = Instant::now();
-        if let Some(nodes) = super::bvh::web::build(&mut input.0.scene.triangles).await {
+        let (mut result, parts) = Self::plan(manifest, moving_humans, geometry);
+        for part in parts {
+            part.emit(&mut result.scene);
+            cooperate().await;
+        }
+        let mut input = result.finish_emission(started);
+        let started = Instant::now();
+        if let Some(nodes) = super::bvh::web::build(&mut input.0.scene.triangles).await? {
             let mut result = input.0;
             result.scene.nodes = nodes;
             result.timings.probe_tree_seconds = started.elapsed().as_secs_f64();
             result.timings.probe_nodes = result.scene.nodes.len();
             result.scene.preparation_ms += result.timings.probe_tree_seconds * 1000.;
-            result
+            Ok(result)
         } else {
-            input.finish(false)
+            Ok(input.finish(false))
         }
     }
 
     pub(crate) fn emit(
         scene: &IndoorManifest,
         moving_humans: &[usize],
-        geometry: &super::super::preparation::SceneGeometry,
+        geometry: &SceneGeometry,
     ) -> GeometryInput {
         let started = Instant::now();
+        let (mut result, parts) = Self::plan(scene, moving_humans, geometry);
+        for part in parts {
+            part.emit(&mut result.scene);
+        }
+        result.finish_emission(started)
+    }
+
+    fn finish_emission(mut self, started: Instant) -> GeometryInput {
+        self.timings.emission_seconds = started.elapsed().as_secs_f64();
+        self.timings.triangles = self.scene.triangles.len();
+        self.scene.preparation_ms = self.timings.emission_seconds * 1000.;
+        GeometryInput(self)
+    }
+
+    fn plan<'a>(
+        scene: &IndoorManifest,
+        moving_humans: &[usize],
+        geometry: &'a SceneGeometry,
+    ) -> (Self, Vec<Part<'a>>) {
         let (bounds_min, bounds_max) = super::probe_bounds(scene);
         let mut result = Self {
             scene: BakeScene {
@@ -115,7 +157,9 @@ impl GeometryTransport {
             .enumerate()
             .map(|(i, key)| (key, i))
             .collect();
-        result.add_assembly(
+        let mut parts = Vec::new();
+        result.plan_assembly(
+            &mut parts,
             &geometry.architecture,
             Transform::IDENTITY,
             &mut symbols,
@@ -133,7 +177,13 @@ impl GeometryTransport {
                 .supported_activities
                 .iter()
                 .any(|a| a.support_id == object.id);
-            result.add_assembly(assembly, object.transform(), &mut symbols, pedaling);
+            result.plan_assembly(
+                &mut parts,
+                assembly,
+                object.transform(),
+                &mut symbols,
+                pedaling,
+            );
         }
         for (person_index, (person, assembly)) in scene
             .humans
@@ -149,9 +199,11 @@ impl GeometryTransport {
                 }
                 let index = result.keys.len();
                 result.keys.push(MaterialKey::Human(person_index, surface));
-                result
-                    .scene
-                    .add_geometry(geometry, person.transform(), index);
+                parts.push(Part {
+                    geometry,
+                    transform: person.transform(),
+                    material: index,
+                });
             }
         }
         let fixture_positions = architecture::fixture_positions(scene);
@@ -223,15 +275,18 @@ impl GeometryTransport {
             objects::equipment::signals::strings::practical_lights(scene)
                 .map(|(_, _, l)| LocalLight::from(l)),
         );
-        result.timings.emission_seconds = started.elapsed().as_secs_f64();
-        result.timings.triangles = result.scene.triangles.len();
-        result.scene.preparation_ms = result.timings.emission_seconds * 1000.;
-        GeometryInput(result)
+        let capacity = parts
+            .iter()
+            .map(|part| part.geometry.indices.len() / 3)
+            .sum();
+        result.scene.triangles = Vec::with_capacity(capacity);
+        (result, parts)
     }
 
-    fn add_assembly(
+    fn plan_assembly<'a>(
         &mut self,
-        assembly: &Assembly,
+        parts: &mut Vec<Part<'a>>,
+        assembly: &'a Assembly,
         transform: Transform,
         symbols: &mut BTreeMap<MaterialKey, usize>,
         pedaling: bool,
@@ -267,7 +322,11 @@ impl GeometryTransport {
                 self.keys.push(key);
                 index
             });
-            self.scene.add_geometry(geometry, transform, index);
+            parts.push(Part {
+                geometry,
+                transform,
+                material: index,
+            });
         }
     }
 

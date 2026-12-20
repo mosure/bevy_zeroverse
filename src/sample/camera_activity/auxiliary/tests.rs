@@ -53,7 +53,16 @@ fn kiosk_can_present_the_grid_without_local_shadows_but_keeps_every_mixed_view()
     restore(&mut world);
     assert!(world.get::<RootNonCameraView>(shadow).is_some());
 
-    world.spawn(camera());
+    let owner = world.spawn(camera()).id();
+    world.resource_mut::<SortedCameras>().0.insert(
+        0,
+        SortedCamera {
+            entity: owner,
+            order: 0,
+            target: None,
+            output_mode: default(),
+        },
+    );
     suspend(&mut world);
     assert!(world.get::<RootNonCameraView>(shadow).is_some());
     restore(&mut world);
@@ -61,6 +70,19 @@ fn kiosk_can_present_the_grid_without_local_shadows_but_keeps_every_mixed_view()
     assert_eq!(counts.skipped.load(Ordering::Relaxed), 1);
     assert_eq!(counts.camera_frames.load(Ordering::Relaxed), 2);
     assert_eq!(counts.camera_views.load(Ordering::Relaxed), 3);
+
+    suspend_views(&mut world, true);
+    let scheduled = &world.resource::<SortedCameras>().0;
+    assert_eq!(scheduled.len(), 1);
+    assert_eq!((scheduled[0].entity, scheduled[0].order), (grid, 8));
+    assert!(world.get::<RootNonCameraView>(shadow).is_none());
+    restore(&mut world);
+    let restored = &world.resource::<SortedCameras>().0;
+    assert_eq!((restored[0].entity, restored[1].entity), (owner, grid));
+    assert!(world.get::<RootNonCameraView>(shadow).is_some());
+    let counts = &world.resource::<Counts>().0;
+    assert_eq!(counts.camera_frames.load(Ordering::Relaxed), 3);
+    assert_eq!(counts.camera_views.load(Ordering::Relaxed), 4);
 }
 
 #[test]

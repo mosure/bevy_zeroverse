@@ -14,10 +14,15 @@ fn grid_preserves_filtered_coverage_and_compresses_only_automatic_hdr_highlights
     // Use the same bindings without the unrelated UI view group.
     let source = include_str!("../camera_grid.wgsl").replace("@group(1)", "@group(0)")
         + r#"
-        struct Vertex { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
+        @group(0) @binding(2) var<uniform> tile_size: vec2<f32>;
+        struct Vertex {
+            @builtin(position) clip: vec4<f32>,
+            @location(0) uv: vec2<f32>,
+            @location(4) @interpolate(flat) size: vec2<f32>,
+        }
         @vertex fn fullscreen(@builtin(vertex_index) i: u32) -> Vertex {
             let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-            return Vertex(vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, 0.0, 1.0), uv);
+            return Vertex(vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, 0.0, 1.0), uv, tile_size);
         }
     "#;
     let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -46,11 +51,11 @@ fn grid_preserves_filtered_coverage_and_compresses_only_automatic_hdr_highlights
         multiview_mask: None,
         cache: None,
     });
-    let desc = |width, usage| gpu::TextureDescriptor {
+    let desc = |width, height, usage| gpu::TextureDescriptor {
         label: None,
         size: gpu::Extent3d {
             width,
-            height: 1,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -68,11 +73,16 @@ fn grid_preserves_filtered_coverage_and_compresses_only_automatic_hdr_highlights
     });
     let source = device.create_texture_with_data(
         &queue,
-        &desc(8, gpu::TextureUsages::TEXTURE_BINDING),
+        &desc(8, 1, gpu::TextureUsages::TEXTURE_BINDING),
         gpu::util::TextureDataOrder::default(),
         bytemuck::cast_slice(&pixels),
     );
-    let draw = |width, rgb: u32, headroom: f32| {
+    let render = |width, height, rgb: u32, headroom: f32| {
+        let tile = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&[width as f32, height as f32]),
+            usage: gpu::BufferUsages::UNIFORM,
+        });
         let params = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(&[rgb, headroom.to_bits()]),
@@ -92,15 +102,20 @@ fn grid_preserves_filtered_coverage_and_compresses_only_automatic_hdr_highlights
                     binding: 1,
                     resource: params.as_entire_binding(),
                 },
+                gpu::BindGroupEntry {
+                    binding: 2,
+                    resource: tile.as_entire_binding(),
+                },
             ],
         });
         let out = device.create_texture(&desc(
             width,
+            height,
             gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
         ));
         let read = device.create_buffer(&gpu::BufferDescriptor {
             label: None,
-            size: 256,
+            size: 256 * u64::from(height),
             usage: gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -138,11 +153,26 @@ fn grid_preserves_filtered_coverage_and_compresses_only_automatic_hdr_highlights
         device.poll(gpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
         let bytes = read.slice(..).get_mapped_range().unwrap();
-        bytemuck::cast_slice::<_, [u16; 4]>(&bytes)[..width as usize]
+        bytes
+            .as_chunks::<256>()
+            .0
             .iter()
+            .flat_map(|row| bytemuck::cast_slice::<_, [u16; 4]>(&row[..width as usize * 8]))
             .map(|rgba| rgba.map(|v| half::f16::from_bits(v).to_f32()))
             .collect::<Vec<_>>()
     };
+    // Verify both forms of aspect mismatch with the actual shader.
+    // Annotation texels remain at the same positions as their RGB pixels.
+    for rgb in [0, 1] {
+        let original = render(8, 1, rgb, 0.);
+        let wide = render(16, 1, rgb, 0.);
+        assert_eq!(&wide[4..12], &original);
+        assert!(wide[..4].iter().chain(&wide[12..]).all(|p| *p == [0.; 4]));
+        let tall = render(8, 3, rgb, 0.);
+        assert_eq!(&tall[8..16], &original);
+        assert!(tall[..8].iter().chain(&tall[16..]).all(|p| *p == [0.; 4]));
+    }
+    let draw = |width, rgb, headroom| render(width, (width / 8u32).max(1), rgb, headroom);
     assert_eq!(draw(8, 0, 1.)[0], [32., 16., 8., 0.]);
     assert_eq!(draw(8, 1, 0.)[7][0], 64.);
     let enlarged = draw(16, 1, 0.);

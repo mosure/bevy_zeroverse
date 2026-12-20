@@ -25,7 +25,7 @@ pub struct CameraGroupGeometry {
     pub min_relative_motion: Option<f32>,
 }
 
-fn horizontal_spread(points: impl Iterator<Item = Vec3>) -> f32 {
+pub(super) fn horizontal_spread(points: impl Iterator<Item = Vec3>) -> f32 {
     // Subtract the first camera before accumulating to keep the covariance stable
     // under scene translation, including cameras very close to each other.
     let mut points = points.map(|p| p.xz());

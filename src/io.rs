@@ -1,10 +1,15 @@
 // TODO: bevy/multi_threaded support - see: https://github.com/bevyengine/bevy/pull/13006/files
 
+pub(crate) mod host_visibility;
+
 pub mod channels {
+    mod transaction;
     use std::sync::{
         mpsc::{self, Receiver, Sender},
         Arc, Mutex,
     };
+    pub(crate) use transaction::reset_stopped_renderer;
+    pub use transaction::{request_sample, RequestError};
 
     use once_cell::sync::OnceCell;
 
@@ -88,24 +93,23 @@ pub mod channels {
             .take()
     }
 
+    static INITIALIZE: std::sync::Once = std::sync::Once::new();
+
     pub fn channels_initialized() -> bool {
-        APP_FRAME_RECEIVER.get().is_some()
+        INITIALIZE.is_completed()
     }
 
     pub fn init_channels() {
-        if channels_initialized() {
-            return;
-        }
-
-        let (app_sender, app_receiver) = mpsc::channel();
-        let receiver = Arc::new(Mutex::new(app_receiver));
-        let _ = APP_FRAME_RECEIVER.set(receiver);
-        let _ = APP_FRAME_SENDER.set(app_sender);
-
-        let (sample_sender, sample_receiver) = mpsc::channel();
-        let sample_receiver = Arc::new(Mutex::new(sample_receiver));
-        let _ = SAMPLE_RECEIVER.set(sample_receiver);
-        let _ = SAMPLE_SENDER.set(sample_sender);
+        // Publish the matching pairs together, even when independent clients
+        // initialize the process-owned renderer concurrently.
+        INITIALIZE.call_once(|| {
+            let (app_sender, app_receiver) = mpsc::channel();
+            let (sample_sender, sample_receiver) = mpsc::channel();
+            let _ = APP_FRAME_SENDER.set(app_sender);
+            let _ = SAMPLE_SENDER.set(sample_sender);
+            let _ = SAMPLE_RECEIVER.set(Arc::new(Mutex::new(sample_receiver)));
+            let _ = APP_FRAME_RECEIVER.set(Arc::new(Mutex::new(app_receiver)));
+        });
     }
 
     pub fn app_frame_sender() -> &'static Sender<AppFrameRequest> {
@@ -166,7 +170,7 @@ mod readback_tests {
 pub mod image_copy {
     #[cfg(not(target_arch = "wasm32"))]
     mod gpu;
-    #[cfg(not(target_arch = "wasm32"))]
+    mod layout;
     mod staging;
     use bevy::render::diagnostic::RecordDiagnostics;
     use bevy::{
@@ -185,9 +189,10 @@ pub mod image_copy {
     };
     #[cfg(not(target_arch = "wasm32"))]
     pub use gpu::{GpuCaptureTarget, GpuCapturedImages};
+    use staging::Destination;
     use std::sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
     };
     use wgpu::{PollType, TexelCopyBufferInfo, TexelCopyBufferLayout};
 
@@ -210,6 +215,9 @@ pub mod image_copy {
         // Encoded copies alone do not prove map_async callbacks are registered.
         #[cfg(not(target_arch = "wasm32"))]
         mapping: AtomicU64,
+        // Written before publishing requested. An empty selection means the
+        // public full-bank copy. Encoding takes it once for this epoch.
+        cpu_sources: Mutex<Vec<usize>>,
         completed: Mutex<Option<CapturedImages>>,
         #[cfg(not(target_arch = "wasm32"))]
         gpu_target: Mutex<Option<GpuCaptureTarget>>,
@@ -228,30 +236,42 @@ pub mod image_copy {
         sources: Arc<[Handle<Image>]>,
         // GPU consumers never need host-visible storage. Allocate it on the
         // first CPU copy, and share that allocation across recycled epochs.
-        buffers: Arc<OnceLock<Arc<[Buffer]>>>,
-        shared_bytes: Option<usize>,
+        buffers: Arc<staging::HostStorage>,
         state: Arc<CaptureState>,
-        #[cfg(not(target_arch = "wasm32"))]
-        format: TextureFormat,
-        row_bytes: usize,
-        padded_row_bytes: usize,
-        rows: usize,
+        layout: layout::Layout,
     }
 
     impl ImageCopier {
-        #[cfg(test)]
-        pub(crate) fn test_idle() -> Self {
+        /// Check the final RGBA attachment before reserving any room images.
+        pub(crate) fn validate_rgba_plane(
+            size: UVec2,
+            limits: &wgpu::Limits,
+        ) -> Result<(), String> {
+            layout::Layout::new(
+                Extent3d {
+                    width: size.x,
+                    height: size.y,
+                    depth_or_array_layers: 1,
+                },
+                TextureFormat::Rgba32Float,
+                1,
+                limits,
+            )
+            .map(|_| ())
+        }
+
+        fn empty() -> Self {
             Self {
                 sources: Arc::default(),
                 buffers: Arc::default(),
-                shared_bytes: None,
                 state: Arc::default(),
-                #[cfg(not(target_arch = "wasm32"))]
-                format: TextureFormat::Rgba32Float,
-                row_bytes: 0,
-                padded_row_bytes: 0,
-                rows: 0,
+                layout: layout::Layout::EMPTY,
             }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn test_idle() -> Self {
+            Self::empty()
         }
 
         #[cfg(test)]
@@ -270,78 +290,63 @@ pub mod image_copy {
         ) -> Self {
             Self::for_targets(vec![src], size, format, device)
         }
+        /// Retains configuration errors for the ordinary capture failure path.
+        /// Use [`Self::try_for_targets`] for immediate feedback.
         pub fn for_targets(
             sources: Vec<Handle<Image>>,
             size: Extent3d,
             format: TextureFormat,
-            _device: &RenderDevice,
+            device: &RenderDevice,
         ) -> Self {
-            let block = format.block_dimensions();
-            let row_bytes = size.width as usize / block.0 as usize
-                * format
-                    .block_copy_size(None)
-                    .expect("copyable capture format") as usize;
-            let padded_row_bytes = RenderDevice::align_copy_bytes_per_row(row_bytes);
-            let rows = size.height as usize / block.1 as usize;
-            #[cfg(not(target_arch = "wasm32"))]
-            let shared_bytes = staging::combined_buffer_size(
-                padded_row_bytes * rows,
-                sources.len(),
-                _device.limits().max_buffer_size,
-            );
-            #[cfg(target_arch = "wasm32")]
-            let shared_bytes: Option<usize> = None;
-            Self {
+            Self::try_for_targets(sources, size, format, device).unwrap_or_else(|error| {
+                let copier = Self::empty();
+                *copier.state.failure.lock().unwrap() = Some(error);
+                copier
+            })
+        }
+
+        /// Validate the full attachment bank without allocating readback buffers.
+        pub fn try_for_targets(
+            sources: Vec<Handle<Image>>,
+            size: Extent3d,
+            format: TextureFormat,
+            device: &RenderDevice,
+        ) -> Result<Self, String> {
+            let limits = device.limits();
+            let layout = layout::Layout::new(size, format, sources.len(), &limits)?;
+            Ok(Self {
                 sources: sources.into(),
                 buffers: Arc::default(),
-                shared_bytes,
                 state: Arc::default(),
-                #[cfg(not(target_arch = "wasm32"))]
-                format,
-                row_bytes,
-                padded_row_bytes,
-                rows,
-            }
+                layout,
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        pub(crate) fn source_handles(&self) -> &[Handle<Image>] {
+            &self.sources
         }
         #[cfg(not(target_arch = "wasm32"))]
         pub(crate) fn source_ids(&self) -> Vec<AssetId<Image>> {
             self.sources.iter().map(Handle::id).collect()
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        fn combined_staging(&self) -> bool {
-            self.sources.len() > 1 && self.shared_bytes.is_some()
-        }
-        fn cpu_buffers(&self, device: &RenderDevice) -> &[Buffer] {
-            self.buffers.get_or_init(|| {
-                let count = if self.shared_bytes.is_some() {
-                    1
-                } else {
-                    self.sources.len()
-                };
-                (0..count)
-                    .map(|_| {
-                        device.create_buffer(&BufferDescriptor {
-                            label: Some("zeroverse_async_readback"),
-                            size: self
-                                .shared_bytes
-                                .unwrap_or(self.padded_row_bytes * self.rows)
-                                as u64,
-                            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-                            mapped_at_creation: false,
-                        })
-                    })
-                    .collect()
-            })
-        }
         /// Host-visible readback storage actually allocated by this view.
         /// GPU-only capture leaves this at zero; CPU captures reuse the storage.
         pub fn allocated_readback_bytes(&self) -> u64 {
-            self.buffers.get().map_or(0, |buffers| {
-                buffers.iter().map(|buffer| buffer.size()).sum()
-            })
+            self.buffers.allocated_bytes()
         }
+        /// Request all source attachments in their original order. A bound GPU
+        /// target has its own selection and never allocates host storage.
         pub fn request(&self, id: u64) {
-            assert_ne!(id, 0, "zero is reserved for idle readback");
+            self.request_selected(id, &[]);
+        }
+        /// Select a sorted subset for the CPU sampler. The completed packet
+        /// contains only those planes, densely packed in the same order.
+        pub(crate) fn request_selected(&self, id: u64, indices: &[usize]) {
+            if id == 0 {
+                *self.state.failure.lock().unwrap() =
+                    Some("zero is reserved for idle readback".into());
+                return;
+            }
             if id == self.requested_id() {
                 return;
             }
@@ -349,6 +354,20 @@ pub mod image_copy {
                 *self.state.failure.lock().unwrap() =
                     Some("capture requested before consuming the preceding packet".into());
                 return;
+            }
+            if !indices.is_empty() {
+                if indices.last().is_some_and(|&i| i >= self.sources.len())
+                    || indices.windows(2).any(|w| w[0] >= w[1])
+                {
+                    *self.state.failure.lock().unwrap() =
+                        Some("CPU copy source indices must be increasing and in range".into());
+                    return;
+                }
+                self.state
+                    .cpu_sources
+                    .lock()
+                    .unwrap()
+                    .extend_from_slice(indices);
             }
             self.state.requested.store(id, Ordering::Release);
         }
@@ -401,8 +420,10 @@ pub mod image_copy {
         pub fn attachment_count(&self) -> usize {
             self.sources.len()
         }
+        /// Maximum padded storage for this source bank. Use
+        /// [`Self::allocated_readback_bytes`] for the actual selected subset.
         pub fn staging_bytes(&self) -> usize {
-            self.sources.len() * self.padded_row_bytes * self.rows
+            self.sources.len() * self.layout.padded_row_bytes * self.layout.rows
         }
 
         /// Reuse storage only after the prior packet has been consumed. A fresh
@@ -451,17 +472,7 @@ pub mod image_copy {
 
         #[test]
         fn only_consumed_successful_packets_can_reuse_staging() {
-            let copier = ImageCopier {
-                sources: Arc::default(),
-                buffers: Arc::default(),
-                shared_bytes: None,
-                state: Arc::default(),
-                #[cfg(not(target_arch = "wasm32"))]
-                format: TextureFormat::Rgba32Float,
-                row_bytes: 0,
-                padded_row_bytes: 0,
-                rows: 0,
-            };
+            let copier = ImageCopier::test_idle();
             copier.request(17);
             assert!(copier.recycled().is_none(), "in-flight packet");
             *copier.state.completed.lock().unwrap() = Some(CapturedImages {
@@ -499,6 +510,7 @@ pub mod image_copy {
     struct MapJob {
         copier: ImageCopier,
         request_id: u64,
+        destination: Destination,
     }
     #[derive(Resource, Default)]
     struct PendingMaps(Mutex<Vec<MapJob>>);
@@ -509,116 +521,27 @@ pub mod image_copy {
         #[cfg(not(target_arch = "wasm32"))] queue: Res<bevy::render::renderer::RenderQueue>,
     ) {
         for job in pending.0.lock().unwrap().drain(..) {
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(target) = job.copier.state.gpu_target.lock().unwrap().clone() {
-                // This system is after render_system: consumer work on this same
-                // queue observes the complete copy without a GPU completion wait.
-                // Retain the allocator lease even if the consumer drops its tensor.
-                let lease = target.lease.clone();
-                queue.on_submitted_work_done(move || drop(lease));
-                *job.copier.state.gpu_completed.lock().unwrap() = Some(GpuCapturedImages {
-                    request_id: job.request_id,
-                    target,
-                });
-                continue;
-            }
-            let buffers = job
-                .copier
-                .buffers
-                .get()
-                .expect("encoded CPU copies allocated staging");
-            #[cfg(not(target_arch = "wasm32"))]
-            if job.copier.combined_staging() {
-                let buffer = buffers[0].clone();
-                let callback_buffer = buffer.clone();
-                let state = job.copier.state.clone();
-                let id = job.request_id;
-                let (row, padded, rows, count) = (
-                    job.copier.row_bytes,
-                    job.copier.padded_row_bytes,
-                    job.copier.rows,
-                    job.copier.sources.len(),
-                );
-                buffer.slice(..).map_async(MapMode::Read, move |result| {
-                    if let Err(error) = result {
-                        *state.failure.lock().unwrap() =
-                            Some(format!("capture {id} GPU map failed: {error}"));
-                        return;
-                    }
-                    let view = match callback_buffer.slice(..).get_mapped_range() {
-                        Ok(view) => view,
-                        Err(error) => {
-                            *state.failure.lock().unwrap() =
-                                Some(format!("capture {id} mapped range failed: {error}"));
-                            callback_buffer.unmap();
-                            return;
-                        }
-                    };
-                    let planes = staging::packed_planes(&view, row, padded, rows, count);
-                    drop(view);
-                    callback_buffer.unmap();
-                    *state.completed.lock().unwrap() = Some(CapturedImages {
-                        request_id: id,
-                        planes,
+            match job.destination {
+                #[cfg(not(target_arch = "wasm32"))]
+                Destination::Gpu(target) => {
+                    // Queue order makes the copy visible to the consumer. Hold
+                    // its allocator lease until the copy has actually finished.
+                    let lease = target.lease.clone();
+                    queue.on_submitted_work_done(move || drop(lease));
+                    *job.copier.state.gpu_completed.lock().unwrap() = Some(GpuCapturedImages {
+                        request_id: job.request_id,
+                        target,
                     });
-                });
-                // All planes share this mapping, registered after submission.
-                job.copier.state.mapping.store(id, Ordering::Release);
-                continue;
-            }
-            let count = buffers.len();
-            let planes = Arc::new(Mutex::new((
-                0usize,
-                (0..count).map(|_| Vec::new()).collect::<Vec<_>>(),
-            )));
-            for (index, buffer) in buffers.iter().enumerate() {
-                let buffer = buffer.clone();
-                let callback_buffer = buffer.clone();
-                let state = job.copier.state.clone();
-                let planes = planes.clone();
-                let (row, padded, rows) = (
-                    job.copier.row_bytes,
-                    job.copier.padded_row_bytes,
-                    job.copier.rows,
-                );
-                let id = job.request_id;
-                buffer.slice(..).map_async(MapMode::Read, move |result| {
-                    if let Err(error) = result {
-                        *state.failure.lock().unwrap() =
-                            Some(format!("capture {id} GPU map failed: {error}"));
-                        return;
-                    }
-                    let view = match callback_buffer.slice(..).get_mapped_range() {
-                        Ok(view) => view,
-                        Err(error) => {
-                            *state.failure.lock().unwrap() =
-                                Some(format!("capture {id} mapped range failed: {error}"));
-                            callback_buffer.unmap();
-                            return;
-                        }
+                }
+                Destination::Host { buffers, indices } => {
+                    let count = if indices.is_empty() {
+                        job.copier.sources.len()
+                    } else {
+                        indices.len()
                     };
-                    let data = super::packed_readback_rows(&view, row, padded, rows);
-                    drop(view);
-                    callback_buffer.unmap();
-                    let mut completed = planes.lock().unwrap();
-                    completed.1[index] = data;
-                    completed.0 += 1;
-                    if completed.0 == count {
-                        *state.completed.lock().unwrap() = Some(CapturedImages {
-                            request_id: id,
-                            planes: std::mem::take(&mut completed.1),
-                        });
-                    }
-                });
+                    staging::map(buffers, count, &job.copier, job.request_id);
+                }
             }
-            // map_submitted runs after render_system submitted the copy encoder.
-            // Publish only after *all* attachment callbacks have been registered;
-            // native runner polling then needs no extraction/render schedule.
-            #[cfg(not(target_arch = "wasm32"))]
-            job.copier
-                .state
-                .mapping
-                .store(job.request_id, Ordering::Release);
         }
         if let Err(error) = device.poll(PollType::Poll) {
             for extracted in &copiers.0 {
@@ -813,6 +736,37 @@ pub mod image_copy {
                 return;
             }
         }
+        // Check every requested view before submitting any of them. A
+        // same-handle replacement can have a different shape or format.
+        for extracted in &copiers.0 {
+            let copier = &extracted.copier;
+            let id = copier.requested_id();
+            if id == 0 || id == copier.submitted_id() {
+                continue;
+            }
+            if copier.failure().is_some() {
+                return;
+            }
+            for (index, source) in copier.sources.iter().enumerate() {
+                let Some(image) = images.get(source) else {
+                    continue;
+                };
+                let desc = &image.texture_descriptor;
+                if let Err(error) = copier.layout.check_source(
+                    desc.size,
+                    desc.format,
+                    desc.usage,
+                    desc.sample_count,
+                ) {
+                    *copier.state.failure.lock().unwrap() =
+                        Some(format!("attachment {index}: {error}"));
+                    return;
+                }
+            }
+        }
+        let mut jobs = pending.0.lock().unwrap();
+        #[cfg(not(target_arch = "wasm32"))]
+        let first_job = jobs.len();
         for extracted in &copiers.0 {
             let copier = &extracted.copier;
             let id = copier.requested_id();
@@ -842,57 +796,18 @@ pub mod image_copy {
                 copy_span =
                     Some(diagnostics.time_span(context.command_encoder(), "dataset_readback_copy"));
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let gpu_target = copier.state.gpu_target.lock().unwrap().clone();
-            #[cfg(not(target_arch = "wasm32"))]
-            let buffers = gpu_target
-                .is_none()
-                .then(|| copier.cpu_buffers(world.resource::<RenderDevice>()));
-            #[cfg(target_arch = "wasm32")]
-            let buffers = copier.cpu_buffers(world.resource::<RenderDevice>());
-            for (index, source) in copier.sources.iter().enumerate() {
-                #[cfg(not(target_arch = "wasm32"))]
-                let target_index = if let Some(target) = &gpu_target {
-                    if target.source_indices.is_empty() {
-                        index
-                    } else {
-                        let Some(selected) = target.source_indices.iter().position(|i| *i == index)
-                        else {
-                            continue;
-                        };
-                        selected
-                    }
-                } else {
-                    index
-                };
-                #[cfg(not(target_arch = "wasm32"))]
-                let (buffer, offset): (&wgpu::Buffer, u64) = if let Some(target) = &gpu_target {
-                    (
-                        &target.buffer,
-                        target.offset
-                            + (target_index * copier.padded_row_bytes * copier.rows) as u64,
-                    )
-                } else {
-                    let buffers = buffers.expect("CPU capture storage");
-                    if copier.combined_staging() {
-                        (
-                            &buffers[0],
-                            (index * copier.padded_row_bytes * copier.rows) as u64,
-                        )
-                    } else {
-                        (&buffers[index], 0)
-                    }
-                };
-                #[cfg(target_arch = "wasm32")]
-                let (buffer, offset) = (&*buffers[index], 0);
-                let image = images.get(source).unwrap();
+            let destination = Destination::new(copier, world.resource::<RenderDevice>());
+            let stride = (copier.layout.padded_row_bytes * copier.layout.rows) as u64;
+            for (slot, index) in destination.sources(copier.sources.len()).enumerate() {
+                let (buffer, offset) = destination.placement(slot, stride);
+                let image = images.get(&copier.sources[index]).unwrap();
                 context.command_encoder().copy_texture_to_buffer(
                     image.texture.as_image_copy(),
                     TexelCopyBufferInfo {
                         buffer,
                         layout: TexelCopyBufferLayout {
                             offset,
-                            bytes_per_row: Some(copier.padded_row_bytes as u32),
+                            bytes_per_row: Some(copier.layout.padded_row_bytes as u32),
                             rows_per_image: None,
                         },
                     },
@@ -900,12 +815,24 @@ pub mod image_copy {
                 );
             }
             copier.state.submitted.store(id, Ordering::Release);
-            pending.0.lock().unwrap().push(MapJob {
+            jobs.push(MapJob {
                 copier: copier.clone(),
                 request_id: id,
+                destination,
             });
         }
         if let Some(span) = copy_span {
+            // Publish all host transfers in one barrier, including the
+            // separate-plane fallback on devices with smaller buffers.
+            #[cfg(not(target_arch = "wasm32"))]
+            super::host_visibility::after_copy(
+                world.resource::<RenderDevice>().wgpu_device(),
+                context.command_encoder(),
+                jobs[first_job..]
+                    .iter()
+                    .flat_map(|job| job.destination.host_buffers())
+                    .map(|buffer| &**buffer),
+            );
             span.end(context.command_encoder());
         }
     }
@@ -1081,6 +1008,7 @@ pub mod prepass_copy {
     fn copy_prepass(
         view: ViewQuery<(&PrepassCopiers, &ViewPrepassTextures)>,
         mut context: RenderContext,
+        device: Res<RenderDevice>,
     ) {
         let (prepass_copiers, prepass_texture) = view.into_inner();
         for prepass_copier in prepass_copiers.iter() {
@@ -1126,6 +1054,11 @@ pub mod prepass_copy {
                     },
                 },
                 size,
+            );
+            super::host_visibility::after_copy(
+                device.wgpu_device(),
+                context.command_encoder(),
+                [&*prepass_copier.buffer],
             );
         }
     }

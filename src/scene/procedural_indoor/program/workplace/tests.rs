@@ -25,7 +25,7 @@ fn two_bays(first: IndoorLayout, second: IndoorLayout) -> IndoorProgram {
 
 #[test]
 fn clipped_bays_retain_a_real_doorway_on_both_sides_of_the_partition() {
-    for seed in [1653979, 1656066] {
+    for seed in [151_138, 165_896, 1_653_979, 1_656_066] {
         let s =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
         let topology = s.room_topology();

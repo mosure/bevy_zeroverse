@@ -25,6 +25,9 @@ use std::collections::{HashMap, HashSet};
 mod gpu_tests;
 mod samplers;
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct RememberSamplers;
+
 #[derive(Resource, Default)]
 struct Sources(HashSet<AssetId<Image>>);
 
@@ -60,6 +63,7 @@ pub(super) fn install(app: &mut App) {
     render.add_systems(
         Render,
         samplers::remember
+            .in_set(RememberSamplers)
             .in_set(RenderSystems::PrepareAssets)
             .before(prepare_assets::<GpuImage>),
     );

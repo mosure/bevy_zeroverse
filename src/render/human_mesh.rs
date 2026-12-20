@@ -15,19 +15,33 @@ use bevy::{
 };
 
 #[derive(Resource, Default)]
-struct ChangedSurfaces(HashSet<AssetId<Mesh>>);
+struct ChangedSurfaces {
+    ids: HashSet<AssetId<Mesh>>,
+    streaming: bool,
+    limited: bool,
+}
 
-#[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+#[cfg(feature = "viewer")]
 mod stream;
 
 pub(super) fn install(app: &mut App) {
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
-    let kiosk = app.world().contains_resource::<crate::app::KioskPlayback>();
+    #[cfg(feature = "viewer")]
+    let streaming = app.world().contains_resource::<crate::app::KioskPlayback>()
+        && (!cfg!(target_arch = "wasm32")
+            || app
+                .world()
+                .get_resource::<bevy::render::renderer::RenderAdapterInfo>()
+                .is_some_and(|adapter| adapter.backend == wgpu::Backend::BrowserWebGpu));
+    #[cfg(not(feature = "viewer"))]
+    let streaming = false;
     let Some(render) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
     render
-        .init_resource::<ChangedSurfaces>()
+        .insert_resource(ChangedSurfaces {
+            streaming,
+            ..default()
+        })
         .add_systems(ExtractSchedule, extract)
         .add_systems(
             Render,
@@ -35,10 +49,10 @@ pub(super) fn install(app: &mut App) {
                 .in_set(RenderSystems::PrepareAssets)
                 .after(allocate_and_free_meshes)
                 .before(prepare_assets::<RenderMesh>)
-                .run_if(|changed: Res<ChangedSurfaces>| !changed.0.is_empty()),
+                .run_if(|changed: Res<ChangedSurfaces>| changed.limited && !changed.ids.is_empty()),
         );
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
-    if kiosk {
+    #[cfg(feature = "viewer")]
+    if streaming {
         stream::install(render);
     }
 }
@@ -49,9 +63,12 @@ fn extract(
     surfaces: Extract<Query<&Mesh3d, (With<IndoorHumanSurface>, Changed<Mesh3d>)>>,
     mut changed: ResMut<ChangedSurfaces>,
 ) {
-    changed.0.clear();
-    if budget.max_bytes.is_some() {
-        changed.0.extend(surfaces.iter().map(|mesh| mesh.id()));
+    changed.ids.clear();
+    // Browser WebGPU streams poses without enabling Bevy's generic
+    // per-frame upload budget. Leave draw metadata to Bevy in that case.
+    changed.limited = budget.max_bytes.is_some();
+    if changed.limited || changed.streaming {
+        changed.ids.extend(surfaces.iter().map(|mesh| mesh.id()));
     }
 }
 
@@ -70,7 +87,9 @@ fn prepare(
     let mut retries = Vec::new();
     let extracted = &mut *extracted;
     for (id, mesh) in extracted.extracted.extract_if(.., |(id, _)| {
-        extracted.modified.contains(id) && changed.0.contains(id) && !extracted.removed.contains(id)
+        extracted.modified.contains(id)
+            && changed.ids.contains(id)
+            && !extracted.removed.contains(id)
     }) {
         match RenderMesh::prepare_asset(mesh, id, &mut params, resident.get(id)) {
             Ok(draw) => {

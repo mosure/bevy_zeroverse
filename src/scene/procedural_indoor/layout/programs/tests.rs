@@ -2,6 +2,35 @@ use super::*;
 use crate::scene::procedural_indoor::validation::{validate_geometry, validate_layout};
 
 #[test]
+fn crowded_library_aisles_retain_a_reading_desk_and_seat() {
+    for seed in [79_622, 88_950, 251_360, 351_290, 391_386, 425_610] {
+        for (density, people) in [(0., 0.), (0.65, 0.55), (0.95, 0.85), (1., 1.)] {
+            let generate = || {
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, density, 0, people)
+                    .unwrap()
+            };
+            let mut scene = generate();
+            assert_eq!(scene.layout, IndoorLayout::Library);
+            validate_layout(&scene).unwrap();
+            validate_geometry(&scene).unwrap();
+            assert!(scene
+                .objects
+                .iter()
+                .any(|o| !o.neighbor && o.kind == ObjectKind::LibraryStack));
+            assert!(scene.objects.iter().any(|o| {
+                !o.neighbor
+                    && o.kind == ObjectKind::Chair
+                    && o.interaction_target
+                        .is_some_and(|i| scene.objects[i].kind == ObjectKind::Desk)
+            }));
+            assert!(scene.assembly_diagnostics.proposed_workstations < 2_000);
+            scene.complete_underfilled_activity_groups();
+            assert_eq!(scene, generate());
+        }
+    }
+}
+
+#[test]
 fn a_tight_island_keeps_its_aisle_when_the_cart_parks_on_a_return_wall() {
     let mut s =
         IndoorManifest::generate_with_humans(320987, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();

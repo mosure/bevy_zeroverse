@@ -4,7 +4,9 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(PreUpdate, synchronize);
+    // InputSystems clears the previous edges and writes the new ones. Reading
+    // before it on one frame and after it on the next can lose a whole press.
+    app.add_systems(PreUpdate, synchronize.after(bevy::input::InputSystems));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -53,4 +55,47 @@ fn synchronize(mut config: ResMut<BevyZeroverseConfig>, mut applied: Local<Optio
         config.fullscreen = desired;
     }
     *applied = Some(desired);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn a_short_f11_tap_applies_in_the_input_frame_exactly_once() {
+    use bevy::input::{keyboard::KeyboardInput, ButtonState, InputPlugin};
+
+    let mut app = App::new();
+    app.add_plugins(InputPlugin)
+        .insert_resource(BevyZeroverseConfig {
+            keybinds: true,
+            fullscreen: false,
+            ..default()
+        });
+    install(&mut app);
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), PrimaryWindow))
+        .id();
+    app.update();
+    for enabled in [true, false, true, false] {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: KeyCode::F11,
+                logical_key: bevy::input::keyboard::Key::F11,
+                state,
+                text: None,
+                repeat: false,
+                window,
+            });
+        }
+        for _ in 0..2 {
+            app.update();
+            assert_eq!(
+                app.world().resource::<BevyZeroverseConfig>().fullscreen,
+                enabled
+            );
+            assert_eq!(
+                app.world().get::<Window>(window).unwrap().mode,
+                native_mode(enabled)
+            );
+        }
+    }
 }

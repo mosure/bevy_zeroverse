@@ -1,5 +1,33 @@
 use super::*;
-use crate::camera::{update_camera_trajectory, Playback};
+use crate::{
+    app::KioskPlayback,
+    camera::{update_camera_trajectory, Playback},
+};
+
+/// A hard switch on a whole circuit can look like a dropped lighting pass
+/// when the kiosk retraces a short clip. Ease just those edges, symmetrically
+/// in either direction. The stored curve and capture clock stay untouched.
+fn preview_gain(curve: DimmerCurve, t: f32) -> f32 {
+    let [start, end] = curve.interval;
+    if start != end || curve.restore_interval.is_some_and(|[a, b]| a != b) {
+        return curve.multiplier_at(t);
+    }
+    // A full fade takes about one second at the fastest part of the tour.
+    // Overlap the two responses for short pulses. Shrinking the fade to fit
+    // the pulse makes a whole circuit blink again at low frame rates.
+    let back = curve.restore_interval.map(|[back, _]| back);
+    let radius = 0.1_f32.min(start).min(1. - back.unwrap_or(start));
+    if radius <= 0. {
+        return curve.multiplier_at(t);
+    }
+    let edge = |at: f32| {
+        let x = ((t - at) / (2. * radius) + 0.5).clamp(0., 1.);
+        x * x * (3. - 2. * x)
+    };
+    let weight = edge(start) - back.map_or(0., edge);
+    let initial = curve.initial_multiplier();
+    initial + (curve.end_multiplier - initial) * weight
+}
 
 /// One component per active room. The material handle is private to the animated
 /// screen or aperture and remains valid while an annotation replaces its mesh material.
@@ -34,14 +62,44 @@ impl DimmedLight {
             last: curve.initial_multiplier(),
         }
     }
-    fn change(&mut self, t: f32) -> Option<f32> {
-        let factor = self.curve.multiplier_at(t);
+    fn gain(&self, t: f32, fade_switches: bool) -> f32 {
+        if fade_switches {
+            preview_gain(self.curve, t)
+        } else {
+            self.curve.multiplier_at(t)
+        }
+    }
+    fn change(&mut self, t: f32, fade_switches: bool) -> Option<f32> {
+        let factor = self.gain(t, fade_switches);
         if factor == self.last {
             return None;
         }
         self.last = factor;
         Some(self.rest * factor)
     }
+}
+
+#[test]
+fn short_switches_keep_their_integrated_power_and_have_no_single_frame_flash() {
+    // The shortest generated pulse, near the fastest part of a ping-pong.
+    let pulse = DimmerCurve {
+        interval: [0.4, 0.4],
+        starts_off: true,
+        end_multiplier: 1.,
+        restore_interval: Some([0.475, 0.475]),
+    };
+    let at = |t| preview_gain(pulse, t);
+    assert_eq!((at(0.), at(1.)), (0., 0.));
+    let mut integral = 0.;
+    for i in 0..1000 {
+        let t = i as f32 / 1000.;
+        let v = at(t);
+        assert!((0.0..=1.0).contains(&v));
+        assert!((v - at(t + 0.04)).abs() <= 0.3);
+        assert!((v - at(0.875 - t)).abs() < 1e-5);
+        integral += v / 1000.;
+    }
+    assert!((integral - 0.075).abs() < 1e-5);
 }
 
 impl LightSource {
@@ -115,10 +173,12 @@ pub(crate) fn install(app: &mut App) {
 }
 fn materials(
     playback: Res<Playback>,
+    kiosk: Option<Res<KioskPlayback>>,
     mut assets: ResMut<Assets<StandardMaterial>>,
     mut rooms: Query<&mut AppearancePlayback>,
 ) {
     let time = playback.trajectory_progress();
+    let fade = kiosk.is_some_and(|k| k.fade_light_switches);
     for mut room in &mut rooms {
         for screen in &mut room.screens {
             let page = screen.change.page_index_at(time);
@@ -132,7 +192,7 @@ fn materials(
             screen.showing = page;
         }
         for aperture in &mut room.apertures {
-            let gain = aperture.source.curve.multiplier_at(time);
+            let gain = aperture.source.gain(time, fade);
             if gain == aperture.source.last {
                 continue;
             }
@@ -146,6 +206,7 @@ fn materials(
 }
 fn lights(
     playback: Res<Playback>,
+    kiosk: Option<Res<KioskPlayback>>,
     mut lights: Query<(
         &mut DimmedLight,
         &mut Visibility,
@@ -154,9 +215,10 @@ fn lights(
     )>,
 ) {
     let t = playback.trajectory_progress();
+    let fade = kiosk.is_some_and(|k| k.fade_light_switches);
     for (mut dimmer, mut visibility, point, spot) in &mut lights {
         let was_off = dimmer.last == 0.;
-        if let Some(power) = dimmer.change(t) {
+        if let Some(power) = dimmer.change(t, fade) {
             if was_off != (power == 0.) {
                 *visibility = light_visibility(power);
             }

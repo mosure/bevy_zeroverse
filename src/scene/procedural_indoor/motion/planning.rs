@@ -1,36 +1,29 @@
 //! Admission against static triangle surfaces and conservative continuous swept
 //! bounds. Reservations cover *all* progress values, so reversal and arbitrary
 //! capture jumps do not weaken clearance or require runtime collision work.
-use super::super::{layout::IndoorManifest, preparation::SceneGeometry};
+use super::super::{
+    layout::IndoorManifest,
+    preparation::{cooperate, SceneGeometry},
+};
 use super::*;
+use bevy::math::Vec3A;
+use std::num::NonZeroUsize;
 mod arc;
+mod collision;
 mod hinge;
 mod hull;
 mod people;
 mod planar;
 mod rotor;
 mod supported;
+mod triangles;
+use collision::Contacts;
 use hull::TriangleHull;
+use triangles::Triangles;
 
 const ROTATION_STEP_RADIANS: f32 = 0.04;
 const EMPTY_BOUNDS: Bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
 
-struct Triangle {
-    p: [Vec3; 3],
-    bounds: Bounds,
-    centroid_sum: Vec3,
-    part: usize,
-}
-impl Triangle {
-    fn new(p: [Vec3; 3], part: usize) -> Self {
-        Self {
-            p,
-            bounds: (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2])),
-            centroid_sum: p[0] + p[1] + p[2],
-            part,
-        }
-    }
-}
 struct CollisionPart {
     owner: Option<usize>,
     joint: Option<usize>,
@@ -39,9 +32,11 @@ struct CollisionPart {
     exercise_guard: bool,
 }
 struct Node {
-    bounds: Bounds,
+    lo: Vec3A,
+    hi: Vec3A,
     range: std::ops::Range<usize>,
-    children: Option<[usize; 2]>,
+    // Children are appended as a pair. Only the root can have index zero.
+    first_child: Option<NonZeroUsize>,
 }
 
 #[derive(Clone, Copy)]
@@ -80,7 +75,7 @@ impl Sweep {
     }
 }
 struct Tree {
-    triangles: Vec<Triangle>,
+    triangles: Triangles,
     parts: Vec<CollisionPart>,
     nodes: Vec<Node>,
 }
@@ -166,15 +161,16 @@ impl Tree {
         // touching vertex data, before allocating the full triangle array.
         // Local mechanism queries retain only nearby triangles and must
         // never reserve space for a whole building.
-        let mut triangles = Vec::new();
-        if region.is_none() {
-            let count = std::iter::once(&g.architecture)
+        let count = if region.is_none() {
+            std::iter::once(&g.architecture)
                 .chain(g.objects.iter().take(scene.objects.len()))
                 .flat_map(|a| a.parts.values())
                 .map(|part| part.indices.len() / 3)
-                .sum();
-            triangles.reserve_exact(count);
-        }
+                .sum()
+        } else {
+            0
+        };
+        let mut triangles = Triangles::with_capacity(count);
         let mut parts = vec![];
         let mut world_vertices = Vec::new();
         for (owner, tf, a) in assemblies {
@@ -196,7 +192,7 @@ impl Tree {
                     for tri in faces {
                         let p = tri.map(|i| Vec3::from_array(g.positions[i as usize]));
                         if overlaps((p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2])), bb) {
-                            triangles.push(Triangle::new(p.map(|v| tf.transform_point(v)), part));
+                            triangles.push(p.map(|v| tf.transform_point(v)), part);
                         }
                     }
                 } else {
@@ -214,11 +210,9 @@ impl Tree {
                         );
                         &world_vertices
                     };
-                    triangles.extend(
-                        faces
-                            .iter()
-                            .map(|tri| Triangle::new(tri.map(|i| vertices[i as usize]), part)),
-                    );
+                    for tri in faces {
+                        triangles.push(tri.map(|i| vertices[i as usize]), part);
+                    }
                 }
                 if triangles.len() > first {
                     parts.push(CollisionPart {
@@ -242,21 +236,19 @@ impl Tree {
             parts,
             nodes: vec![],
         };
-        if !result.triangles.is_empty() {
+        if result.triangles.len() != 0 {
             result.add_node(0..result.triangles.len());
         }
         result
     }
     fn add_node(&mut self, range: std::ops::Range<usize>) -> usize {
-        let bb = self.triangles[range.clone()]
-            .iter()
-            .map(|t| t.bounds)
-            .fold(EMPTY_BOUNDS, union);
+        let bb = self.triangles.bounds(range.clone());
         let id = self.nodes.len();
         self.nodes.push(Node {
-            bounds: bb,
+            lo: bb.0.into(),
+            hi: bb.1.into(),
             range,
-            children: None,
+            first_child: None,
         });
         id
     }
@@ -265,119 +257,29 @@ impl Tree {
     // part on its first visit and reuse the children for all later actors.
     fn children(&mut self, id: usize) -> Option<[usize; 2]> {
         let node = &self.nodes[id];
-        if node.children.is_some() || node.range.len() <= 12 {
-            return node.children;
+        if let Some(first) = node.first_child {
+            return Some([first.get(), first.get() + 1]);
+        }
+        if node.range.len() <= 12 {
+            return None;
         }
         let range = node.range.clone();
-        let bb = node.bounds;
-        let d = bb.1 - bb.0;
-        let axis = if d.x > d.y && d.x > d.z {
-            0
+        let d = node.hi - node.lo;
+        // Pick the axis once per split so every comparison in the median
+        // selection can load a fixed component of the existing compact key.
+        let mid = if d.x > d.y && d.x > d.z {
+            self.triangles.partition::<0>(range.clone())
         } else if d.y > d.z {
-            1
+            self.triangles.partition::<1>(range.clone())
         } else {
-            2
+            self.triangles.partition::<2>(range.clone())
         };
-        let mid = range.start + range.len() / 2;
-        self.triangles[range.clone()].select_nth_unstable_by(mid - range.start, |a, b| {
-            a.centroid_sum[axis].total_cmp(&b.centroid_sum[axis])
-        });
         let children = [
             self.add_node(range.start..mid),
             self.add_node(mid..range.end),
         ];
-        self.nodes[id].children = Some(children);
+        self.nodes[id].first_child = NonZeroUsize::new(children[0]);
         Some(children)
-    }
-    #[cfg(test)]
-    fn hits(
-        &mut self,
-        sweep: Sweep,
-        owner: Option<usize>,
-        ids: &[usize],
-        attachment: Option<&str>,
-        floor: Option<f32>,
-    ) -> bool {
-        self.hits_context(
-            sweep,
-            sweep.world(),
-            owner,
-            ids,
-            attachment,
-            floor,
-            None,
-            &[],
-        )
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn hits_context(
-        &mut self,
-        sweep: Sweep,
-        world_bounds: Bounds,
-        owner: Option<usize>,
-        ids: &[usize],
-        attachment: Option<&str>,
-        floor: Option<f32>,
-        support: Option<RestingContact>,
-        carried: &[usize],
-    ) -> bool {
-        if self.nodes.is_empty() {
-            return false;
-        }
-        // The BVH stores triangle bounds in world space. Keep grazing triangles
-        // in the narrow phase, including roundoff under the inverse transform.
-        let triangle_query = (world_bounds.0 - 0.0001, world_bounds.1 + 0.0001);
-        let local_from_world = sweep.frame.compute_affine().inverse();
-        // Median-split BVH depth is bounded by the number of bits in usize.
-        // Keep the traversal stack local: fallback searches visit this hot path
-        // thousands of times and must not allocate once per swept block.
-        let mut stack = [0usize; usize::BITS as usize];
-        let mut pending = 1;
-        while pending > 0 {
-            pending -= 1;
-            let id = stack[pending];
-            if !overlaps(world_bounds, self.nodes[id].bounds) {
-                continue;
-            }
-            if let Some(children) = self.children(id) {
-                stack[pending..pending + 2].copy_from_slice(&children);
-                pending += 2;
-                continue;
-            }
-            for t in &self.triangles[self.nodes[id].range.clone()] {
-                if !overlaps(triangle_query, t.bounds) {
-                    continue;
-                }
-                let part = &self.parts[t.part];
-                if (!part.exercise_guard && part.owner.is_some_and(|o| carried.contains(&o)))
-                    || support.is_some_and(|contact| {
-                        // Slats have exposed edges under an object. A horizontal
-                        // slide can touch their bevels without crossing them.
-                        // Tray lips, posts and the tabletop still obstruct it.
-                        part.owner == Some(contact.support)
-                            && t.p.iter().all(|p| {
-                                (p.y - contact.height).abs() < 0.0002
-                                    || (contact.slides_on_lower_plane && p.y <= contact.height)
-                            })
-                    })
-                    || (part.owner == owner && part.joint.is_some_and(|j| ids.contains(&j)))
-                    || (floor.is_some_and(|height| {
-                        part.floor && t.p.iter().all(|p| (p.y - height).abs() < 0.002)
-                    }))
-                    || (owner == part.owner
-                        && part.joint.is_none()
-                        && attachment.is_some()
-                        && part.attachment.as_deref() == attachment)
-                {
-                    continue;
-                }
-                let p = t.p.map(|p| local_from_world.transform_point3(p));
-                if sweep.intersects(p) {
-                    return true;
-                }
-            }
-        }
-        false
     }
 }
 /// Separating axis theorem, including triangle edges and normal. A triangle's
@@ -681,15 +583,20 @@ fn support_clear(
     scene.prop_clear(&proxy, support, 0.001)
 }
 
+#[cfg(test)]
 pub(crate) fn prepare(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) {
-    prepare_fitted(scene, geometry, true);
+    bevy::tasks::block_on(prepare_fitted(scene, geometry, true));
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_world(scene: &mut IndoorManifest, geometry: &mut SceneGeometry) {
-    prepare_fitted(scene, geometry, false);
+    bevy::tasks::block_on(prepare_fitted(scene, geometry, false));
 }
 
-fn prepare_fitted(
+/// Keep candidate and reservation order identical on both platforms. A dense
+/// room can span many browser frames. All in-progress fits belong to the
+/// preparation task and are discarded together if Studio changes the request.
+pub(crate) async fn prepare_fitted(
     scene: &mut IndoorManifest,
     geometry: &mut SceneGeometry,
     honor_existing_rig: bool,
@@ -714,19 +621,20 @@ fn prepare_fitted(
     } else {
         (Vec::new(), Vec::new())
     };
+    cooperate().await;
     let mut activity_tree = activities.then(|| Tree::new(scene, geometry));
-    let (riders, walkers) = activity_tree
-        .as_mut()
-        .map_or_else(Default::default, |tree| {
-            // Rechecking a fitted room can reject a previously admitted actor.
-            // Only the clips admitted in this pass belong to the geometry.
-            for body in &mut geometry.humans {
-                body.fast_clip = None;
-            }
-            let riders = supported::admit(scene, geometry, tree, &camera_bounds, &mut people);
-            let walkers = people::admit(scene, geometry, tree, &camera_bounds, &mut people);
-            (riders, walkers)
-        });
+    let (riders, walkers) = if let Some(tree) = &mut activity_tree {
+        // Rechecking a fitted room can reject a previously admitted actor.
+        // Only the clips admitted in this pass belong to the geometry.
+        for body in &mut geometry.humans {
+            body.fast_clip = None;
+        }
+        let riders = supported::admit(scene, geometry, tree, &camera_bounds, &mut people).await;
+        let walkers = people::admit(scene, geometry, tree, &camera_bounds, &mut people).await;
+        (riders, walkers)
+    } else {
+        Default::default()
+    };
     let Some(report) = &scene.indoor_motion else {
         return;
     };
@@ -853,6 +761,7 @@ fn prepare_fitted(
     });
     let policy = &scene.indoor_motion.as_ref().unwrap().policy;
     for (_, owner, index, count) in order {
+        cooperate().await;
         if owner
             .and_then(|id| cargo.carrier_for[id])
             .is_some_and(|carrier| {
@@ -937,6 +846,7 @@ fn prepare_fitted(
             let choices =
                 proposals::candidates(&a.joints[index..index + count], scene.generator_version);
             for (adjustment, name) in choices {
+                cooperate().await;
                 if rider.is_some_and(|r| !r.can_swivel)
                     && adjustment.rotation != 0.
                     && a.joints[index].angle != 0.
@@ -972,6 +882,16 @@ fn prepare_fitted(
                     ));
                 }
                 let swept: Vec<_> = shapes.iter().map(|s| s.world()).collect();
+                // The rider excludes their chair in place of its cargo.
+                let contact = Contacts {
+                    owner,
+                    ids: &ids,
+                    attachment: joint.attachment.as_deref(),
+                    floor: (joint.kind == MotionKind::Chair || joint.contact == Contact::Floor)
+                        .then_some(tf.translation.y),
+                    support: resting,
+                    carried: children,
+                };
                 reason = if swept.is_empty() {
                     Some("no_travel")
                 } else if ids.iter().any(|&id| {
@@ -1002,25 +922,16 @@ fn prepare_fitted(
                     })
                 }) {
                     Some("other_motion")
-                } else if shapes.iter().zip(&swept).enumerate().any(
-                    |(n, (&shape, &world_bounds))| {
-                        tree.hits_context(
-                            shape,
-                            world_bounds,
-                            owner,
-                            &ids,
-                            joint.attachment.as_deref(),
-                            (joint.kind == MotionKind::Chair || joint.contact == Contact::Floor)
-                                .then_some(tf.translation.y),
-                            resting,
-                            if n >= seat_shapes {
-                                owner.as_slice()
-                            } else {
-                                children
-                            },
-                        )
-                    },
-                ) {
+                } else if tree.hits_group(&shapes[..seat_shapes], &swept[..seat_shapes], contact)
+                    || tree.hits_group(
+                        &shapes[seat_shapes..],
+                        &swept[seat_shapes..],
+                        Contacts {
+                            carried: owner.as_slice(),
+                            ..contact
+                        },
+                    )
+                {
                     Some("static_geometry")
                 } else if (joint.kind == MotionKind::Chair || joint.contact == Contact::Floor)
                     && swept

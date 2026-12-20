@@ -8,11 +8,13 @@ pub(crate) async fn build_async(scene: &IndoorManifest, transport: &BakeScene) -
 }
 
 pub(crate) async fn trace_async(scene: &IndoorManifest, transport: &BakeScene) -> Vec<Vec3> {
-    let trace = ProbeTrace::new(scene, transport, transport.reflection_origin(scene));
+    let trace = ProbeTrace::new(scene, transport);
+    let origin = transport.reflection_origin(scene);
     let mut pixels = Vec::with_capacity((6 * SIZE * SIZE) as usize);
     for face in 0..6 {
+        let mut blockers = trace.blockers.clone();
         for y in 0..SIZE {
-            trace.row(face, y, &mut pixels);
+            trace.row(origin, face, y, &mut blockers, &mut pixels);
             cooperate().await;
         }
     }

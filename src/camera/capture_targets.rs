@@ -1,6 +1,6 @@
 //! Reuse compatible attachments by capture index across sequential rooms.
 //! Readbacks require a retired copier. An automated viewer can retain its last
-//! displayed image while a replacement camera acquires the same texture.
+//! displayed image even when Studio opens during a fullscreen handoff.
 use super::*;
 use std::collections::HashMap;
 
@@ -174,7 +174,12 @@ struct Entry {
 }
 
 #[derive(Resource, Default)]
-pub(super) struct CaptureTargets(HashMap<usize, Entry>);
+pub(super) struct CaptureTargets {
+    bank: HashMap<usize, Entry>,
+    // Automated RGB previews alternate between two banks. The grid can
+    // still sample the last complete room while its successor is drawing.
+    displayed: HashMap<usize, Entry>,
+}
 impl CaptureTargets {
     fn reusable(args: &BevyZeroverseConfig, index: usize) -> bool {
         index < args.num_cameras
@@ -185,7 +190,20 @@ impl CaptureTargets {
                     && args.scene_type == crate::scene::ZeroverseSceneType::ProceduralIndoor))
     }
     pub fn retain(&mut self, args: &BevyZeroverseConfig) {
-        self.0.retain(|index, _| Self::reusable(args, *index));
+        self.bank.retain(|index, _| Self::reusable(args, *index));
+        self.displayed.retain(|index, _| {
+            args.kiosk && !args.image_copiers && args.camera_grid && Self::reusable(args, *index)
+        });
+    }
+
+    #[cfg(feature = "viewer")]
+    pub fn protect_preview(&mut self, mut sources: impl Iterator<Item = Entity>) {
+        // Use the actual tile owners. A superseded or failed candidate
+        // never reached the grid, so its bank is still safe to recycle.
+        // Seeds can repeat on Apply and are not attachment identities.
+        if sources.any(|source| self.bank.values().any(|entry| entry.owner == source)) {
+            std::mem::swap(&mut self.bank, &mut self.displayed);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -215,19 +233,19 @@ impl CaptureTargets {
             };
             // Keep the O(1) stable-slot path. If the aspect bank permutes, swap
             // retired slots so neither compatible allocation is discarded.
-            let donor = if self.0.get(&index).is_some_and(compatible) {
+            let donor = if self.bank.get(&index).is_some_and(compatible) {
                 index
             } else {
-                self.0
+                self.bank
                     .iter()
                     .find(|(_, entry)| compatible(entry))
                     .map(|(k, _)| *k)?
             };
-            let targets = self.0.get(&donor)?.targets.recycled()?;
+            let targets = self.bank.get(&donor)?.targets.recycled()?;
             if donor != index {
-                self.0.remove(&donor);
-                if let Some(displaced) = self.0.remove(&index) {
-                    self.0.insert(donor, displaced);
+                self.bank.remove(&donor);
+                if let Some(displaced) = self.bank.remove(&index) {
+                    self.bank.insert(donor, displaced);
                 }
             }
             Some(targets)
@@ -236,7 +254,7 @@ impl CaptureTargets {
         let raster = (ssaa_factor > 1 || sensor).then_some(ssaa_factor);
         targets.set_raster(raster, resolution, images);
         if let Some(index) = slot {
-            self.0.insert(
+            self.bank.insert(
                 index,
                 Entry {
                     key,
@@ -298,7 +316,7 @@ pub(super) fn specialize(
     >,
 ) {
     for (entity, index, camera, ssaa, sensor, mut target) in &mut cameras {
-        let Some(entry) = pool.0.get_mut(&index.0) else {
+        let Some(entry) = pool.bank.get_mut(&index.0) else {
             continue;
         };
         let RenderTarget::Image(target) = &mut *target else {
@@ -450,14 +468,17 @@ mod tests {
                 camera.insert(profile);
             }
             let owner = camera.id();
-            app.world_mut().resource_mut::<CaptureTargets>().0.insert(
-                0,
-                Entry {
-                    key,
-                    owner,
-                    targets,
-                },
-            );
+            app.world_mut()
+                .resource_mut::<CaptureTargets>()
+                .bank
+                .insert(
+                    0,
+                    Entry {
+                        key,
+                        owner,
+                        targets,
+                    },
+                );
             app.update();
             let entity = app.world().entity(owner);
             let images = app.world().resource::<Assets<Image>>();
@@ -489,7 +510,7 @@ mod tests {
             }
             app.world_mut().despawn(owner);
             let pool = app.world().resource::<CaptureTargets>();
-            targets = pool.0[&0].targets.recycled().unwrap();
+            targets = pool.bank[&0].targets.recycled().unwrap();
             assert_eq!(targets.ssaa.is_none(), path == Raster::AngularBox);
         }
     }
@@ -522,6 +543,62 @@ mod tests {
         assert!(next.copier.is_none());
         args.regenerate_ms = 0;
         assert!(!CaptureTargets::reusable(&args, 0));
+    }
+
+    #[cfg(feature = "viewer")]
+    #[test]
+    fn only_a_displayed_preview_rotates_the_two_banks() {
+        let mut args = BevyZeroverseConfig {
+            headless: false,
+            image_copiers: false,
+            camera_grid: true,
+            kiosk: true,
+            regenerate_ms: 1000,
+            num_cameras: 2,
+            scene_type: ZeroverseSceneType::ProceduralIndoor,
+            ..default()
+        };
+        let mut pool = CaptureTargets::default();
+        let mut world = World::default();
+        let mut images = Assets::<Image>::default();
+        let old = [(); 2].map(|_| world.spawn_empty().id());
+        let pending = [(); 2].map(|_| world.spawn_empty().id());
+        let mut entry = |owner| Entry {
+            owner,
+            key: Key::new(&args, UVec2::splat(64)),
+            targets: Targets {
+                color: images.add(Image::default()),
+                ssaa: None,
+                copier: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                geometry: None,
+            },
+        };
+        for (i, owner) in old.into_iter().enumerate() {
+            pool.bank.insert(i, entry(owner));
+        }
+        pool.protect_preview(old.into_iter());
+        assert!(pool.bank.is_empty());
+        for (i, owner) in pending.into_iter().enumerate() {
+            pool.bank.insert(i, entry(owner));
+            assert_ne!(
+                pool.bank[&i].targets.color,
+                pool.displayed[&i].targets.color
+            );
+        }
+        // Another Next before the pending room draws cannot expose the old bank.
+        pool.protect_preview(old.into_iter());
+        assert_eq!(pool.displayed[&1].owner, old[1]);
+        assert_eq!(pool.bank[&0].owner, pending[0]);
+        pool.protect_preview(pending.into_iter().rev());
+        assert_eq!(pool.displayed[&0].owner, pending[0]);
+        assert_eq!(pool.bank[&1].owner, old[1]);
+        args.num_cameras = 1;
+        pool.retain(&args);
+        assert_eq!((pool.bank.len(), pool.displayed.len()), (1, 1));
+        args.regenerate_ms = 0;
+        pool.retain(&args);
+        assert!(pool.bank.is_empty() && pool.displayed.is_empty());
     }
 
     #[test]

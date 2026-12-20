@@ -88,10 +88,6 @@ pub(super) struct Program {
     pub copies: Vec<Copy>,
     pub bytes: u64,
 }
-pub(super) fn program() -> &'static Program {
-    static PROGRAM: std::sync::OnceLock<Program> = std::sync::OnceLock::new();
-    PROGRAM.get_or_init(super::stencil::gpu_program)
-}
 pub(super) fn layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     (0..4)
         .map(|binding| wgpu::BindGroupLayoutEntry {
@@ -112,10 +108,14 @@ pub(super) struct Workspace {
     taps: wgpu::Buffer,
     pixels: wgpu::Buffer,
     output: wgpu::Buffer,
+    workgroups: u32,
+    copies: Vec<Copy>,
 }
 impl Workspace {
     pub fn new(device: &wgpu::Device) -> Self {
-        let program = program();
+        // Scratch owns one workspace per render device. The staging vectors
+        // can be released as soon as the immutable GPU buffers are initialized.
+        let program = super::stencil::gpu_program();
         let input = |label, contents| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -124,6 +124,8 @@ impl Workspace {
             })
         };
         Self {
+            workgroups: (program.pixels.len() as u32).div_ceil(64),
+            copies: program.copies,
             taps: input("IBL quadrature", bytemuck::cast_slice(&program.taps)),
             pixels: input("IBL destinations", bytemuck::cast_slice(&program.pixels)),
             output: device.create_buffer(&wgpu::BufferDescriptor {
@@ -169,9 +171,9 @@ impl Workspace {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bindings, &[]);
-            pass.dispatch_workgroups((program().pixels.len() as u32).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(self.workgroups, 1, 1);
         }
-        for c in &program().copies {
+        for c in &self.copies {
             encoder.copy_buffer_to_texture(
                 wgpu::TexelCopyBufferInfo {
                     buffer: &self.output,

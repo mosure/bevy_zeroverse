@@ -245,33 +245,35 @@ impl Workspace {
         pipelines: [&wgpu::ComputePipeline; 4],
         binding: &wgpu::BindGroup,
         size: u32,
-        textures: [Option<&wgpu::Texture>; 3],
+        textures: [Option<(&wgpu::Texture, u32)>; 3],
     ) {
         let chain = self.chain(size);
-        // Between workgroups, dependent writes are visible at pass boundaries.
-        for pipeline in &pipelines[..2] {
+        {
+            // Dispatches have independent usage scopes within one compute pass.
+            // Each step reads the preceding writes to our shared workspace.
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("indoor material base/normal stage"),
+                label: Some("indoor material and GGX mips"),
                 timestamp_writes: None,
             });
             pass.set_bind_group(0, binding, &[0]);
-            pass.set_pipeline(pipeline);
-            pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), 1);
-        }
-        for (level, mip) in mip_passes(&chain.levels) {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("indoor material GGX mip stage"),
-                timestamp_writes: None,
-            });
-            let tail = mip.size == TAIL_SIZE;
-            pass.set_pipeline(if tail { pipelines[3] } else { pipelines[2] });
-            pass.set_bind_group(0, binding, &[level as u32 * chain.uniform_stride]);
-            pass.dispatch_workgroups(mip.size.div_ceil(8), mip.size.div_ceil(8), 1);
+            for pipeline in &pipelines[..2] {
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), 1);
+            }
+            for (level, mip) in mip_passes(&chain.levels) {
+                pass.set_pipeline(if mip.size == TAIL_SIZE {
+                    pipelines[3]
+                } else {
+                    pipelines[2]
+                });
+                pass.set_bind_group(0, binding, &[level as u32 * chain.uniform_stride]);
+                pass.dispatch_workgroups(mip.size.div_ceil(8), mip.size.div_ceil(8), 1);
+            }
         }
         for (map, texture) in textures.into_iter().enumerate() {
             // Normal moments still contribute to GGX mips even when the final
             // material omits a normal map. Skip only its allocation and copies.
-            let Some(texture) = texture else {
+            let Some((texture, layer)) = texture else {
                 continue;
             };
             for (mip, l) in chain.levels.iter().enumerate() {
@@ -287,7 +289,10 @@ impl Workspace {
                     wgpu::TexelCopyTextureInfo {
                         texture,
                         mip_level: mip as u32,
-                        origin: wgpu::Origin3d::ZERO,
+                        origin: wgpu::Origin3d {
+                            z: layer,
+                            ..Default::default()
+                        },
                         aspect: wgpu::TextureAspect::All,
                     },
                     wgpu::Extent3d {

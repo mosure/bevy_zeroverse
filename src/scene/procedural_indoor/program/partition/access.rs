@@ -49,15 +49,25 @@ impl Partition {
             return;
         }
         let along = 1 - axis;
-        // Reserve the same space at a T junction as the recursive split.
-        let lo = (self.start + 0.26).max(a.min[along].max(b.min[along]) + 0.65);
-        let hi = (self.end - 0.26).min(a.max[along].min(b.max[along]) - 0.65);
-        let min = if self.access == PartitionAccess::OpenPassage {
+        let min_width = if self.access == PartitionAccess::OpenPassage {
             1.8
         } else {
             0.9
         };
-        for width in [self.door_width, min] {
+        // Start with the recursive split's T-junction setbacks. If a recess
+        // leaves one side outside the building, a conventional door can
+        // still fit between the recess and the return wall. Fit its full
+        // width and both landings before any hardware or glazing is sampled.
+        let disconnected = || {
+            !polygon::contains(outline, center - offset, 0.)
+                || !polygon::contains(outline, center + offset, 0.)
+        };
+        for (width, setback) in [(self.door_width, 0.65), (min_width, 0.65), (0.9, 0.35)] {
+            if setback < 0.65 && !disconnected() {
+                break;
+            }
+            let lo = (self.start + 0.26).max(a.min[along].max(b.min[along]) + setback);
+            let hi = (self.end - 0.26).min(a.max[along].min(b.max[along]) - setback);
             if hi - lo < width {
                 continue;
             }
@@ -70,6 +80,9 @@ impl Partition {
             {
                 self.door_center = at;
                 self.door_width = width;
+                if width < 1.8 {
+                    self.access = PartitionAccess::Doorway;
+                }
                 return;
             }
         }

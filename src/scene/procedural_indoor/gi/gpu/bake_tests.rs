@@ -29,18 +29,33 @@ fn bake_with_index_width(
         17,
         app.world_mut().resource_mut::<Assets<Image>>().as_mut(),
     );
-    assert_eq!(stats.probes, 8);
+    assert_eq!(
+        stats.primary_rays,
+        stats.probes as u64 * u64::from(rays_per_probe)
+    );
     assert_eq!(stats.transport_bytes as u64, request.gpu_buffer_bytes());
     if let Some(bits) = rank_bits {
-        let input = Arc::get_mut(&mut request.input).unwrap();
-        (input.triangles, input.params.table_offsets) =
+        let mut input = request.input.lock().unwrap().take().unwrap();
+        let (encoded, offsets) =
             triangles::encode(scene.gpu_transport(), scene, &input.materials, bits);
+        input.triangles = encoded;
+        for p in &mut input.pages {
+            p.params.table_offsets = offsets;
+        }
         assert_eq!(
-            input.params.table_offsets[1] != input.params.table_offsets[2],
+            offsets[1] != offsets[2],
             scene.triangles.len() > (1usize << bits)
         );
+        request = GpuBakeRequest::new(request.image, input);
     }
-    assert_eq!(request.input.params.budget[3] as usize, scene.lights.len());
+    assert_eq!(
+        request.input.lock().unwrap().as_ref().unwrap().pages[0]
+            .params
+            .budget[3] as usize,
+        scene.lights.len()
+    );
+    let promoted = request.clone();
+    let reserved_bytes = promoted.resident_buffer_bytes();
     let ready = request.readiness.clone();
     let image = request.image.clone();
     let extent = app
@@ -58,6 +73,11 @@ fn bake_with_index_width(
         assert!(Instant::now() < deadline, "GI bake timed out");
     }
 
+    assert!(
+        promoted.input.lock().unwrap().is_none(),
+        "retained a completed CPU transport"
+    );
+    assert_eq!(promoted.resident_buffer_bytes(), reserved_bytes);
     let bytes = Arc::new(OnceLock::new());
     let output = Arc::clone(&bytes);
     let entity = app
@@ -125,15 +145,26 @@ fn gpu_bakes_sky_unlit_and_locally_lit_geometry() {
     app.cleanup();
 
     let mut scene = super::super::tests::empty();
-    // One probe is exactly at (0,0,0), inside the empty BVH root bounds.
-    scene.bounds_max = Vec3::splat(3.);
-    let sky = bake_lobes(&mut app, &scene, 512);
-    // 2x2x2 probes. The texture packs the six lobes as +X/-X, +Y/-Y, +Z/-Z.
-    for (i, rgb) in sky.iter().enumerate() {
-        let face = i / 16 * 2 + i / 4 % 2;
-        let expected = [0.5, 0.5, 1., 0., 0.5, 0.5][face];
-        assert!((*rgb - Vec3::splat(expected)).abs().max_element() < 0.015);
+    // Cross the dynamic-uniform binding limit, the source tile boundary
+    // and a partly filled last workgroup. A missing tile fails the alpha
+    // check, while missing or repeated ray blocks change lobe energy.
+    for (side, rays) in [(2_usize, 512), (2, 65_536), (21, 255)] {
+        // In the 2x2x2 cases one probe lies at the empty BVH root.
+        let edge = if side == 2 { 4. } else { side as f32 * 4. };
+        scene.bounds_max = scene.bounds_min + Vec3::splat(edge);
+        let sky = bake_lobes(&mut app, &scene, rays);
+        assert_eq!(sky.len(), 6 * side.pow(3));
+        // The texture packs the six lobes as +X/-X, +Y/-Y, +Z/-Z.
+        for (i, rgb) in sky.iter().enumerate() {
+            let face = i / (2 * side.pow(3)) * 2 + i / side.pow(2) % 2;
+            let expected = [0.5, 0.5, 1., 0., 0.5, 0.5][face];
+            assert!(
+                (*rgb - Vec3::splat(expected)).abs().max_element() < 0.015,
+                "side {side}, rays {rays}, texel {i}: {rgb:?} vs {expected}"
+            );
+        }
     }
+    scene.bounds_max = Vec3::splat(3.);
 
     let mut room = IndoorManifest::generate_with_humans(
         73161,

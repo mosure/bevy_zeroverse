@@ -104,6 +104,17 @@ impl Requests {
     }
 }
 
+/// Only staged rooms own a rollback boundary for a failed module worker.
+/// Standalone builders remain infallible, including on the web.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum MapSchedule {
+    Inline,
+    #[cfg(target_arch = "wasm32")]
+    Cooperative,
+    #[cfg(target_arch = "wasm32")]
+    Worker,
+}
+
 pub(super) enum Maps {
     Cpu(Box<[Image; 3]>),
     Gpu(Box<Plan>),
@@ -152,20 +163,21 @@ impl Maps {
         r: &MaterialRecipe,
         floor: u32,
         gpu: bool,
-        cooperative: bool,
-    ) -> Self {
+        schedule: MapSchedule,
+    ) -> Result<Self, String> {
         #[cfg(target_arch = "wasm32")]
-        if cooperative {
+        if schedule == MapSchedule::Worker {
             if let Some(plan) = Self::gpu_plan(r, floor, gpu) {
-                return plan;
+                return Ok(plan);
             }
-            return Self::Cpu(Box::new(
-                super::browser_maps::prepare(r.surface, floor, r.seed, r.roughness, Some(r)).await,
-            ));
+            return Ok(Self::Cpu(Box::new(
+                super::browser_maps::prepare(r.surface, floor, r.seed, r.roughness, Some(r))
+                    .await?,
+            )));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = cooperative;
-        Self::prepare(r, floor, gpu)
+        let _ = schedule;
+        Ok(Self::prepare(r, floor, gpu))
     }
     pub(super) fn insert(
         self,

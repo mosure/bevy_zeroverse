@@ -25,13 +25,19 @@ impl UiMaterial for GridImage {
     }
 }
 
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub(super) struct GridSetup;
+
 pub(super) fn install(app: &mut App) {
     load_internal_asset!(app, SHADER, "camera_grid.wgsl", Shader::from_wgsl);
     app.add_plugins(UiMaterialPlugin::<GridImage>::default());
     app.add_systems(
         PostUpdate,
         (
-            setup_camera_grid,
+            setup_camera_grid
+                .in_set(GridSetup)
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                .before(bevy::ui::UiSystems::Layout),
             update_images.after(crate::render::anti_alias::ConfigurePreviewAa),
         )
             .chain(),
@@ -41,6 +47,7 @@ pub(super) fn install(app: &mut App) {
 #[allow(clippy::type_complexity)]
 pub(super) fn update_images(
     mode: Res<RenderMode>,
+    playback: Option<Res<KioskPlayback>>,
     args: Option<Res<BevyZeroverseConfig>>,
     status: Option<Res<display::DisplayStatus>>,
     cameras: Query<(
@@ -59,6 +66,9 @@ pub(super) fn update_images(
         &MaterialNode<GridImage>,
     )>,
 ) {
+    if playback.is_some_and(|p| p.warming) {
+        return;
+    }
     let filter_rgb = u32::from(*mode == RenderMode::Color);
     let headroom = status
         .as_deref()
@@ -91,7 +101,7 @@ pub(super) fn update_images(
                     && preview
                     && !sensor
                     && s.factor > 1
-                    && tile.size().cmpgt(s.output_size.as_vec2() + 0.5).any()
+                    && tile.size().cmpgt(s.output_size.as_vec2() + 0.5).all()
             })
             .map_or(handle, |s| &s.source);
         if materials.get(material.id()).is_some_and(|m| {
@@ -120,19 +130,35 @@ struct GridCamera {
 fn setup_camera_grid(
     mut commands: Commands,
     args: Res<BevyZeroverseConfig>,
+    playback: Option<Res<KioskPlayback>>,
     mut materials: ResMut<Assets<GridImage>>,
-    camera_grids: Query<(Entity, &Children), With<CameraGrid>>,
+    mut camera_grids: Query<(Entity, &Children, &mut Visibility), With<CameraGrid>>,
     mut sources: Query<&mut CameraGridSource>,
     acquiring: Query<(), (With<ZeroverseCamera>, Without<RenderTarget>)>,
     zeroverse_cameras: Query<GridCamera, With<ZeroverseCamera>>,
     mut scene_loaded: MessageReader<SceneLoadedEvent>,
     mut previous_camera_grid: Local<Option<(bool, usize)>>,
 ) {
+    if let Some(playback) = playback {
+        // Only hide the grid until the first qualified optical picture.
+        // The last displayed bank survives a fullscreen to Studio switch.
+        let visible = if playback.warming && playback.studio_seed.is_none() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        for (_, _, mut visibility) in &mut camera_grids {
+            visibility.set_if_neq(visible);
+        }
+        if playback.warming {
+            return;
+        }
+    }
     if zeroverse_cameras.is_empty() {
         if args.camera_grid && !args.room_schematic && !acquiring.is_empty() {
             return; // Previous tiles own the last rendered frame until replacement targets exist.
         }
-        for (grid, _) in &camera_grids {
+        for (grid, ..) in &camera_grids {
             commands.entity(grid).despawn();
         }
         *previous_camera_grid = None;
@@ -166,7 +192,7 @@ fn setup_camera_grid(
         )
     });
     if state.0 {
-        if let Ok((_, tiles)) = camera_grids.single() {
+        if let Ok((_, tiles, _)) = camera_grids.single() {
             if tiles.len() == cameras.len() && tiles.iter().all(|tile| sources.contains(tile)) {
                 for (tile, camera) in tiles.iter().zip(&cameras) {
                     sources.get_mut(tile).unwrap().0 = camera.entity;
@@ -175,7 +201,7 @@ fn setup_camera_grid(
             }
         }
     }
-    for (grid, _) in &camera_grids {
+    for (grid, ..) in &camera_grids {
         commands.entity(grid).despawn();
     }
     if state.0 {
@@ -293,6 +319,10 @@ mod tests {
         };
         app.update();
         assert_eq!(display(&app), output);
+        // A wide letterboxed tile can still be smaller than the capture.
+        app.world_mut().get_mut::<ComputedNode>(tile).unwrap().size = Vec2::new(320., 112.);
+        app.update();
+        assert_eq!(display(&app), output);
         app.world_mut().get_mut::<ComputedNode>(tile).unwrap().size = Vec2::splat(192.);
         app.update();
         assert_eq!(display(&app), raster);
@@ -364,7 +394,39 @@ mod tests {
         app.world_mut()
             .entity_mut(successor)
             .insert(RenderTarget::Image(next.clone().into()));
+        app.init_resource::<KioskPlayback>();
+        let mut clock = app.world_mut().resource_mut::<KioskPlayback>();
+        clock.warming = true;
+        for retained in [true, false] {
+            app.world_mut().resource_mut::<KioskPlayback>().studio_seed = retained.then_some(795);
+            app.update();
+            let world = app.world_mut();
+            assert_eq!(world.get::<CameraGridSource>(tile).unwrap().0, camera);
+            assert_eq!(world.get::<ImageNode>(tile).unwrap().image, first);
+            assert_eq!(
+                world
+                    .resource::<Assets<GridImage>>()
+                    .get(&material)
+                    .unwrap()
+                    .image,
+                first
+            );
+            let visibility = world
+                .query_filtered::<&Visibility, With<CameraGrid>>()
+                .single(world)
+                .unwrap();
+            assert_eq!(*visibility == Visibility::Hidden, !retained);
+        }
+        app.world_mut().resource_mut::<KioskPlayback>().warming = false;
         app.update();
+        let world = app.world_mut();
+        assert_eq!(
+            *world
+                .query_filtered::<&Visibility, With<CameraGrid>>()
+                .single(world)
+                .unwrap(),
+            Visibility::Inherited
+        );
         let world = app.world();
         assert_eq!(world.get::<CameraGridSource>(tile).unwrap().0, successor);
         assert_eq!(world.get::<ImageNode>(tile).unwrap().image, next);

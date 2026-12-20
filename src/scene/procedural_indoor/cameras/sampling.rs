@@ -7,9 +7,9 @@ use bevy::prelude::*;
 use rand::Rng;
 mod fallback;
 mod kitchen;
+mod path;
 #[cfg(test)]
 mod tests;
-
 const PERSON_FALLBACK_PROPOSALS: usize = 1536;
 
 /// Draw once over logical slots that can frame an eligible occupant. A mount
@@ -221,6 +221,17 @@ fn frame_person(eye: Vec3, subject: Vec3, surroundings: Vec3, frame_scale: f32) 
 }
 
 impl IndoorManifest {
+    fn eye_height_limit(&self, position: Vec2) -> f32 {
+        self.ceiling_height(position)
+            - self
+                .program
+                .as_ref()
+                .map_or(0.48, |program| program.light_drop)
+            - 0.04
+            - CAMERA_CLEARANCE
+            - 0.04
+    }
+
     pub(super) fn sample_independent_cameras(
         &mut self,
         count: usize,
@@ -471,14 +482,8 @@ impl IndoorManifest {
                         }
                     }
                 }
-                let upper = (self.ceiling_height(p.xz())
-                    - self
-                        .program
-                        .as_ref()
-                        .map_or(0.48, |program| program.light_drop)
-                    - 0.04
-                    - CAMERA_CLEARANCE
-                    - 0.04)
+                let upper = self
+                    .eye_height_limit(p.xz())
                     .min(if attempts < 2048 || stairs.is_some() {
                         floor + MAX_EYE_HEIGHT_M
                     } else {

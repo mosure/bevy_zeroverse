@@ -261,44 +261,63 @@ pub(super) fn worktop_capsules(
     table_capsules
 }
 
-/// Test a supported rectangular prop against people already placed in its room.
+/// Use the same broad phase during furniture adjustments and final validation.
+/// A rotated object can be inside the padded capsule test even when its world
+/// bounds miss the person's bounds by a few millimetres.
+pub(in super::super) fn near_furniture(
+    (lo, hi): (Vec3, Vec3),
+    (object_lo, object_hi): (Vec3, Vec3),
+) -> bool {
+    let pad = Vec3::splat(0.01);
+    lo.cmplt(object_hi + pad).all() && hi.cmpgt(object_lo - pad).all()
+}
+
+/// The same capsule test as final placement for a simple, oriented box.
 /// A worker's actual reach differs from the broader walking skeleton.
+fn box_hits_body(h: &IndoorHuman, prop: &IndoorObject) -> bool {
+    let tf = h.transform();
+    let capsules = if at_workstation(h, prop) {
+        worktop_capsules(h, tf, None)
+    } else {
+        collision_capsules(h)
+            .into_iter()
+            .map(|(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r))
+            .collect()
+    };
+    let inverse = prop.transform().compute_affine().inverse();
+    capsules.into_iter().any(|(a, b, r)| {
+        local_box_hit(
+            inverse.transform_point3(a),
+            inverse.transform_point3(b),
+            r,
+            prop.size,
+        )
+    })
+}
+
+/// A moving chair must respect the existing space around other occupants.
+/// Also test the narrow band where the padded capsule check can still hit.
+pub(super) fn chair_blocks(
+    person: &IndoorHuman,
+    chair: &IndoorObject,
+    (lo, hi): (Vec3, Vec3),
+) -> bool {
+    let (a, b) = person.bounds();
+    (a.cmplt(hi).all() && b.cmpgt(lo).all())
+        || (person.neighbor == chair.neighbor
+            && near_furniture((a, b), (lo, hi))
+            && box_hits_body(person, chair))
+}
+
+/// Test a rectangular prop against people already placed in its room.
 pub(crate) fn supported_prop_clear(scene: &IndoorManifest, prop: &IndoorObject) -> bool {
     if scene.humans.is_empty() {
         return true;
     }
-    let (lo, hi) = prop.bounds();
-    let pad = Vec3::splat(0.01);
+    let bounds = prop.bounds();
     scene
         .humans
         .iter()
         .filter(|h| h.neighbor == prop.neighbor)
-        .all(|h| {
-            let (a, b) = h.bounds();
-            if !a.cmplt(hi + pad).all() || !b.cmpgt(lo - pad).all() {
-                return true;
-            }
-            let tf = h.transform();
-            let capsules = if at_workstation(h, prop) {
-                worktop_capsules(h, tf, None)
-            } else {
-                collision_capsules(h)
-                    .into_iter()
-                    .map(|(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r))
-                    .collect()
-            };
-            let inverse = prop.transform().compute_affine().inverse();
-            let size = prop.size;
-            let min = Vec3::new(-size.x * 0.5, 0., -size.z * 0.5);
-            let max = Vec3::new(size.x * 0.5, size.y, size.z * 0.5);
-            !capsules.into_iter().any(|(a, b, r)| {
-                box_hit(
-                    inverse.transform_point3(a),
-                    inverse.transform_point3(b),
-                    r,
-                    min,
-                    max,
-                )
-            })
-        })
+        .all(|h| !near_furniture(h.bounds(), bounds) || !box_hits_body(h, prop))
 }

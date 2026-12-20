@@ -1,5 +1,4 @@
-//! Repair an empty office reconstruction room after ordinary furnishing.
-//! Furniture in another partition must not hide a completely rejected work area.
+//! Complete a missing work area after ordinary furnishing.
 use super::*;
 use rand::seq::SliceRandom;
 
@@ -9,12 +8,18 @@ impl IndoorManifest {
             return;
         }
         let (lo, hi) = self.primary_room_bounds();
-        if self.objects.iter().any(|o| {
+        let furnished = self.objects.iter().any(|o| {
             !o.neighbor
                 && o.solid
                 && o.position.xz().cmpge(lo).all()
                 && o.position.xz().cmple(hi).all()
-        }) {
+        });
+        // A collection of shelves can fill the room without a single reading
+        // place. Keep the existing empty-room repair even when a surface in
+        // another partition satisfies the room-wide activity requirement.
+        if furnished
+            && (self.layout != IndoorLayout::Library || !self.primary_activity_surface_missing())
+        {
             return;
         }
         let Some(zone) = self
@@ -43,7 +48,15 @@ impl IndoorManifest {
         let rejected = self.rejected_placements;
         let diagnostics = self.assembly_diagnostics.clone();
         let mut rng = stream(self.seed, 0x5052_494d_574f_524b);
-        let mut cells: [_; 36] = std::array::from_fn(|i| i);
+        // Aisles between installed units leave narrower gaps for the whole
+        // desk and seat. Keep the original grid and stream for empty rooms.
+        let (side, width, depth) = if furnished {
+            // A single-reader desk fits between the stacks.
+            (16usize, 0.86..1.06, 0.48..0.60)
+        } else {
+            (6, 0.96..1.32, 0.54..0.70)
+        };
+        let mut cells: Vec<_> = (0..side * side).collect();
         cells.shuffle(&mut rng);
         // Normal proposals share the zone's orientation. A step or doorway can
         // block every such desk/chair pair. Try all four facing directions over
@@ -52,18 +65,18 @@ impl IndoorManifest {
         for turn in 0..4 {
             for &cell in &cells {
                 let fraction = Vec2::new(
-                    (cell % 6) as f32 + rng.random_range(0.2..0.8),
-                    (cell / 6) as f32 + rng.random_range(0.2..0.8),
-                ) / 6.;
+                    (cell % side) as f32 + rng.random_range(0.2..0.8),
+                    (cell / side) as f32 + rng.random_range(0.2..0.8),
+                ) / side as f32;
                 let point = lo + inset + (hi - lo - inset * 2.) * fraction;
                 let size = Vec3::new(
-                    rng.random_range(0.96..1.32),
+                    rng.random_range(width.clone()),
                     if lounge {
                         rng.random_range(0.38..0.48)
                     } else {
                         rng.random_range(0.71..0.79)
                     },
-                    rng.random_range(0.54..0.70),
+                    rng.random_range(depth.clone()),
                 );
                 let before = self.objects.len();
                 let accepted = self.assembly_diagnostics.accepted.len();

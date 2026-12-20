@@ -221,6 +221,8 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
 mod performance;
 
 #[cfg(test)]
+mod camera_recovery;
+#[cfg(test)]
 mod tests {
     use super::*;
 
