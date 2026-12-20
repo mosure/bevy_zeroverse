@@ -1,8 +1,21 @@
 use super::*;
 use crate::scene::procedural_indoor::{
-    cameras::CameraSettings,
+    cameras::{diagnostics::CameraSamplingDiagnostics, CameraSettings},
     layout::{stream, IndoorLayout},
 };
+
+impl IndoorManifest {
+    /// Exercise the last search independently of whether ordinary placement succeeded.
+    pub(in crate::scene::procedural_indoor) fn force_group_recovery(&mut self) {
+        let count = self.cameras.len();
+        self.cameras.clear();
+        self.camera_diagnostics = CameraSamplingDiagnostics {
+            person_framing_camera: self.camera_diagnostics.person_framing_camera,
+            ..default()
+        };
+        assert!(self.recover_moving_group(count), "seed {}", self.seed);
+    }
+}
 
 #[test]
 fn empty_person_roles_fixed_and_handheld_views_are_never_substituted() {

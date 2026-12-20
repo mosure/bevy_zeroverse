@@ -161,12 +161,33 @@ fn check_group(seed: u64, count: usize, person: Option<usize>, max_passes: usize
         ..BevyZeroverseConfig::kiosk_preset()
     };
     let (room, mut replay, rig) = fitted(seed, &config);
+    assert_eq!(rig.count, count);
+    let budget = max_passes * 12_288;
+    let proposals = room.camera_diagnostics.recovery_path_proposals;
+    assert!(proposals <= 16_384 + budget, "seed {seed}: {proposals}");
+    check_views(&room, &rig, person);
+    rig.solve(&mut replay).unwrap();
+    assert_eq!(room.camera_diagnostics, replay.camera_diagnostics);
+    assert_eq!(room.cameras, replay.cameras);
+
+    // A borderline view can pass ordinary placement on one target and
+    // require recovery on another. Always test the fallback on the fitted
+    // room, without counting any earlier mixed-lens search against it.
+    replay.force_group_recovery();
+    let proposals = replay.camera_diagnostics.recovery_path_proposals;
+    assert!(
+        (1..=budget).contains(&proposals),
+        "seed {seed}: {proposals}"
+    );
+    check_views(&replay, &rig, person);
+}
+
+fn check_views(room: &IndoorManifest, rig: &rig::RigRequest, person: Option<usize>) {
+    let seed = room.seed;
     assert_eq!(room.camera_settings, rig.settings);
-    assert_eq!(room.cameras.len(), count);
+    assert_eq!(room.cameras.len(), rig.count);
     assert_eq!(room.camera_diagnostics.person_framing_camera, person);
-    assert!((1..=16_384 + max_passes * 12_288)
-        .contains(&room.camera_diagnostics.recovery_path_proposals));
-    let coverage = Coverage::new(&room);
+    let coverage = Coverage::new(room);
     for (slot, camera) in room.cameras.iter().enumerate() {
         assert_eq!(camera.fisheye, rig.settings.lens_for(seed, slot));
         assert_eq!(camera.output_extent, rig.settings.slot_extent(slot));
@@ -176,8 +197,5 @@ fn check_group(seed: u64, count: usize, person: Option<usize>, max_passes: usize
     }
     assert!(room.accepts_camera_geometry());
     assert!(room.accepts_camera_visibility());
-    validate(&room).unwrap();
-    rig.solve(&mut replay).unwrap();
-    assert_eq!(room.camera_diagnostics, replay.camera_diagnostics);
-    assert_eq!(room.cameras, replay.cameras);
+    validate(room).unwrap();
 }
