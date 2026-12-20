@@ -78,7 +78,7 @@ class IndoorExportTests(unittest.TestCase):
             seeds = []
             for worker_id in range(3):
                 worker = SimpleNamespace(id=worker_id, num_workers=3)
-                with patch('bevy_zeroverse_dataloader.get_worker_info', return_value=worker):
+                with patch('torch.utils.data.get_worker_info', return_value=worker):
                     seeds.extend(json.loads(bytes(item['indoor_manifest'].tolist()))['seed'] for item in dataset)
             self.assertEqual(sorted(seeds), list(range(5)))
 

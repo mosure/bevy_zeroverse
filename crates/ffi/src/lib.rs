@@ -1,14 +1,5 @@
-use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::RecvTimeoutError,
-    },
-    time::Duration,
-};
-
 use bevy::prelude::*;
 use pyo3::{
-    exceptions::{PyRuntimeError, PyTimeoutError},
     prelude::*,
     types::{PyBytes, PyList},
 };
@@ -16,16 +7,15 @@ use pyo3::{
 use ::bevy_zeroverse::{
     app::{BevyZeroverseConfig, OvoxelMode},
     camera::{Playback, PlaybackMode},
-    headless::{setup_and_run_app, setup_globals},
-    io::channels,
     render::RenderMode,
     sample as core_sample,
     sample::OvoxelSample,
     scene::ZeroverseSceneType,
 };
 
-static INITIALIZED: AtomicBool = AtomicBool::new(false);
-static INDOOR_INITIALIZED: AtomicBool = AtomicBool::new(false);
+mod dense;
+mod engine;
+pub use engine::{initialize, next, shutdown};
 
 #[pyclass]
 #[derive(Clone, Debug, Default)]
@@ -128,12 +118,28 @@ impl View {
         PyBytes::new(py, &self.position)
     }
 
-    fn __str__(&self) -> PyResult<String> {
-        Ok(format!("{self:?}"))
-    }
-
-    fn __repr__(&self) -> PyResult<String> {
-        Ok(format!("{self:?}"))
+    fn __repr__(&self) -> String {
+        // Never format millions of individual channel bytes on notebook display.
+        let planes = [
+            ("color", &self.color),
+            ("depth", &self.depth),
+            ("normal", &self.normal),
+            ("semantic", &self.semantic),
+            ("optical_flow", &self.optical_flow),
+            ("motion_vectors", &self.motion_vectors),
+            ("co_visibility", &self.co_visibility),
+            ("position", &self.position),
+        ];
+        let present: Vec<_> = planes
+            .iter()
+            .filter(|(_, data)| !data.is_empty())
+            .map(|(name, _)| *name)
+            .collect();
+        let bytes = planes.iter().map(|(_, data)| data.len()).sum::<usize>();
+        format!(
+            "View(time={}, planes={present:?}, bytes={bytes})",
+            self.time
+        )
     }
 }
 
@@ -175,12 +181,13 @@ impl From<OvoxelSample> for Ovoxel {
 
 #[pymethods]
 impl Ovoxel {
-    fn __str__(&self) -> PyResult<String> {
-        Ok(format!("{self:?}"))
-    }
-
-    fn __repr__(&self) -> PyResult<String> {
-        Ok(format!("{self:?}"))
+    fn __repr__(&self) -> String {
+        format!(
+            "Ovoxel(resolution={}, cells={}, labels={})",
+            self.resolution,
+            self.coords.len(),
+            self.semantic_labels.len()
+        )
     }
 }
 
@@ -336,6 +343,17 @@ impl From<core_sample::Sample> for Sample {
 
 #[pymethods]
 impl Sample {
+    /// Internal live-loader handoff. Transfer uniform planes to packed, writable
+    /// CPU storage before moving the remaining metadata and auxiliary planes.
+    fn _take_dense_rasters<'py>(
+        &mut self,
+        py: Python<'py>,
+        width: u32,
+        height: u32,
+    ) -> PyResult<Option<Bound<'py, pyo3::types::PyDict>>> {
+        dense::take(py, &mut self.views, [width, height])
+    }
+
     #[getter]
     fn views<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let views_list: Vec<_> = self
@@ -356,111 +374,23 @@ impl Sample {
         PyList::new(py, py_views)
     }
 
-    fn __str__(&self) -> PyResult<String> {
-        Ok(format!("{self:?}"))
+    fn __repr__(&self) -> String {
+        format!(
+            "Sample(views={}, view_dim={}, color_encoding={:?}, objects={}, humans={}, ovoxel={})",
+            self.views.len(),
+            self.view_dim,
+            self.color_encoding,
+            self.object_obbs.len(),
+            self.human_instance_ids.len(),
+            self.ovoxel.is_some()
+        )
     }
-
-    fn __repr__(&self) -> PyResult<String> {
-        Ok(format!("{self:?}"))
-    }
-}
-
-#[pyfunction]
-#[pyo3(signature = (override_args=None, asset_root=None))]
-pub fn initialize(
-    py: Python<'_>,
-    override_args: Option<BevyZeroverseConfig>,
-    asset_root: Option<String>,
-) -> PyResult<()> {
-    if let Some(config) = &override_args {
-        config.validate_ovoxel().map_err(PyRuntimeError::new_err)?;
-    }
-    if INITIALIZED
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err(PyRuntimeError::new_err(
-            "one Bevy engine is supported per process; create a fresh process for a different dataset configuration",
-        ));
-    }
-
-    INDOOR_INITIALIZED.store(
-        override_args
-            .as_ref()
-            .is_some_and(|args| args.scene_type == ZeroverseSceneType::ProceduralIndoor),
-        Ordering::Release,
-    );
-
-    setup_globals(asset_root);
-
-    py.detach(move || {
-        setup_and_run_app(true, override_args);
-    });
-    Ok(())
-}
-
-#[pyfunction]
-#[pyo3(signature = (indoor_seed=None, rgb_artifact_eligible_cameras_by_timestep=None, camera_extents=None))]
-pub fn next(
-    py: Python<'_>,
-    indoor_seed: Option<u64>,
-    rgb_artifact_eligible_cameras_by_timestep: Option<Vec<Vec<usize>>>,
-    camera_extents: Option<Vec<(u32, u32)>>,
-) -> PyResult<Sample> {
-    if indoor_seed.is_some() && !INDOOR_INITIALIZED.load(Ordering::Acquire) {
-        return Err(PyRuntimeError::new_err(
-            "indoor_seed requests require a procedural_indoor configuration",
-        ));
-    }
-    py.detach(|| {
-        let sample_receiver = channels::sample_receiver().ok_or_else(|| {
-            PyRuntimeError::new_err("bevy_zeroverse_ffi not initialized; call initialize() first")
-        })?;
-        let sample_receiver = sample_receiver
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("sample receiver lock poisoned"))?;
-
-        channels::app_frame_sender()
-            .send(channels::AppFrameRequest {
-                indoor_seed,
-                clip_key: None,
-                planned_camera_extents: Vec::new(),
-                camera_extents: camera_extents.map(|bank| {
-                    bank.into_iter()
-                        .map(
-                            |(width, height)| bevy_zeroverse::camera::formats::CameraExtent {
-                                width,
-                                height,
-                            },
-                        )
-                        .collect()
-                }),
-                rgb_artifact_eligible_cameras_by_timestep,
-                ..Default::default()
-            })
-            .map_err(|_| PyRuntimeError::new_err("failed to request next frame from app"))?;
-        let started = std::time::Instant::now();
-        loop {
-            if let Some(error) = channels::take_capture_failure() {
-                return Err(PyRuntimeError::new_err(error));
-            }
-            match sample_receiver.recv_timeout(Duration::from_millis(100)) {
-                Ok(sample) => return Ok(Sample::from(sample)),
-                Err(RecvTimeoutError::Timeout) if started.elapsed() < Duration::from_secs(300) => {}
-                Err(RecvTimeoutError::Timeout) => {
-                    return Err(PyTimeoutError::new_err("receive operation timed out"));
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(PyRuntimeError::new_err("channel disconnected"));
-                }
-            }
-        }
-    })
 }
 
 #[pymodule]
 pub fn bevy_zeroverse_ffi(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    pyo3_log::init();
+    // Let the renderer initialize Bevy logging. A process-global Python logger
+    // would also call into the interpreter from render threads during teardown.
     m.add(
         "CAMERA_CALIBRATION_METADATA_V2",
         bevy_zeroverse::calibration::TENSOR_METADATA_V2,
@@ -468,6 +398,10 @@ pub fn bevy_zeroverse_ffi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "CAMERA_CALIBRATION_METADATA",
         bevy_zeroverse::calibration::TENSOR_METADATA,
+    )?;
+    m.add(
+        "FLOW_METADATA",
+        bevy_zeroverse::render::optical_flow::annotation_metadata().to_string(),
     )?;
 
     m.add_class::<BevyZeroverseConfig>()?;
@@ -490,6 +424,7 @@ pub fn bevy_zeroverse_ffi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<View>()?;
 
     m.add_function(wrap_pyfunction!(initialize, m)?)?;
-    m.add_function(wrap_pyfunction!(next, m)?)?;
+    m.add_function(wrap_pyfunction!(engine::next_with_prefetch, m)?)?;
+    m.add_function(wrap_pyfunction!(shutdown, m)?)?;
     Ok(())
 }

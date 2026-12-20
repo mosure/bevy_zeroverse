@@ -3,9 +3,8 @@ from itertools import chain
 
 import numpy as np
 import torch
-from PIL import Image
 from torchvision.io import decode_jpeg
-from . import co_visibility, flow
+from . import co_visibility, flow, position
 
 PLANES = ("color", "depth", "normal", "semantic", "position", *flow.NAMES, "co_visibility")
 
@@ -15,7 +14,7 @@ def mixed_dimensions(sizes):
 
 
 
-MASKS = {"co_visibility_valid", *(name + suffix for name in flow.NAMES
+MASKS = {"position_valid", "co_visibility_valid", *(name + suffix for name in flow.NAMES
                                   for suffix in ("_valid", "_visible"))}
 IMAGE_FIELDS = set(PLANES) | MASKS
 
@@ -78,6 +77,8 @@ def encode_chunk_room(batch, sample, room, count, codec, encode_color):
                                          torch.zeros_like(mask)], dim=-1).float()
                 elif name == "depth":
                     encoded = plane.expand(*plane.shape[:-1], 4)
+                elif name == "position":
+                    encoded = position.to_rgba(view).detach().cpu()
                 else:
                     encoded = torch.cat([plane, torch.ones_like(plane[..., :1])], dim=-1)
                 batch[f"native_{room}_{t*cameras+i}_{name}"] = encoded.contiguous()
@@ -100,6 +101,7 @@ def validate(frames, sizes, cov_metadata=None, flow_metadata=None):
             w, h = sizes[t, i].tolist()
             if planes.keys() != required or any(tuple(p.shape[:2]) != (h, w) for p in planes.values()):
                 raise ValueError("native plane set or extent differs from calibration")
+            position.validate(planes)
             if "co_visibility" in planes:
                 mask, validity = planes["co_visibility"], planes["co_visibility_valid"]
                 if (mask.dtype != torch.uint16 or validity.dtype != torch.uint8 or
@@ -147,6 +149,8 @@ def read_chunk(tensors, jpeg_device=None, keep_device=False):
                             data = data.cpu()
                     if name in flow.NAMES:
                         planes.update(flow.from_rgba(name, data))
+                    elif name == "position":
+                        planes.update(position.from_rgba(data))
                     elif name == "co_visibility":
                         planes.update({k: torch.from_numpy(v) for k, v in co_visibility.from_rgba(data).items()})
                     else:
@@ -160,32 +164,5 @@ def read_chunk(tensors, jpeg_device=None, keep_device=False):
 
 
 def read_folder(directory, metadata):
-    sizes = metadata["image_size"]
-    steps, cameras = sizes.shape[:2]
-    frames = [[{} for _ in range(cameras)] for _ in range(steps)]
-    for name in PLANES:
-        suffix = next((ext for ext in (("npz", "jpg") if name == "color" else ("npz",)) if (directory / f"{name}_000_00.{ext}").exists()), None)
-        if suffix is None:
-            continue
-        for t, frame in enumerate(frames):
-            for i, planes in enumerate(frame):
-                path = directory / f"{name}_{t:03}_{i:02}.{suffix}"
-                if suffix == "jpg":
-                    with Image.open(path) as image:
-                        planes[name] = torch.from_numpy(np.array(image.convert("RGB"), copy=True)).float().div_(255.)
-                else:
-                    with np.load(path) as archive:
-                        data = torch.from_numpy(archive[name].copy())
-                        if name in flow.NAMES:
-                            planes.update(flow.from_rgba(name, data))
-                        elif name == "co_visibility":
-                            planes[name] = data
-                            planes["co_visibility_valid"] = torch.from_numpy(archive["co_visibility_valid"].copy())
-                        else:
-                            planes[name] = data[..., None] if data.ndim == 2 else data
-    for name in ("flow_metadata", "co_visibility_metadata"):
-        path = directory / (name + ".json")
-        if path.exists():
-            metadata[name] = torch.tensor(list(path.read_bytes()), dtype=torch.uint8)
-    validate(frames, sizes, metadata.get("co_visibility_metadata"), metadata.get("flow_metadata"))
-    metadata["native_views"] = frames
+    from .folders import read_planes
+    read_planes(directory, metadata, native=True)

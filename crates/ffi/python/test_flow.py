@@ -60,6 +60,10 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(archive['optical_flow'].shape, (5, 7, 4))
 
     def test_reject_colored_flow_and_invalid_masks(self):
+        for plane in ([0., 0., 0., 1.], [1., 0., 0., 0.], [0., -1., 0., 0.],
+                      [float('inf'), 0., 1., 1.], [0., 0., 1., 0.25]):
+            with self.subTest(plane=plane), self.assertRaises(ValueError):
+                flow.from_rgba('motion_vectors', torch.tensor([[plane]]))
         with self.assertRaises(ValueError):
             flow.from_rgba('optical_flow', np.full((2, 2, 4), .5, np.float32))
         item = sample()

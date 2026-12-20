@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=42", "wheel"]
+requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,21 +9,28 @@ description = "A torch data loader module for the bevy_zeroverse project"
 authors = [
     { name = "mosure", email = "mitchell@mosure.me" }
 ]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 classifiers = [
-    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
 
 dependencies = [
+    "filelock",
+    "av>=12",
+    "lz4",
     "numpy",
-    "torch",
+    "pillow",
     "safetensors",
+    "torch",
+    "torchvision",
+    "tqdm",
+    "zstandard",
 ]
 
 [project.optional-dependencies]
-dev = []
+dev = ["pytest", "psutil", "matplotlib"]
 
 [project.scripts]
-run_tests = "test:main"
+run_tests = "bevy_zeroverse_dataloader.qualification:main"
