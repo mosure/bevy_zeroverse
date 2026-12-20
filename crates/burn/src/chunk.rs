@@ -832,13 +832,15 @@ pub fn save_chunk_with_codec(
             ));
         }
     }
-    let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
-    {
+    let mut file = {
         use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
-    let mut file = builder.tempfile_in(output_dir)?;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o666))
+            .tempfile_in(output_dir)?
+    };
+    #[cfg(not(unix))]
+    let mut file = tempfile::NamedTempFile::new_in(output_dir)?;
     match compression {
         Compression::None => safetensors::serialize_to_file(views, None, file.path())?,
         _ => {
