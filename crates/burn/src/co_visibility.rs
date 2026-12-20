@@ -165,17 +165,12 @@ pub(crate) fn save_view(
     Ok(())
 }
 pub(crate) fn load_view(
-    dir: &Path,
-    time: usize,
+    path: &Path,
     source: usize,
     size: [usize; 2],
     count: usize,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Vec<u8>> {
     use ndarray::Array3;
-    let path = dir.join(format!("co_visibility_{time:03}_{source:02}.npz"));
-    if !path.exists() {
-        return Ok(None);
-    }
     let mut npz = ndarray_npy::NpzReader::new(File::open(path)?)?;
     let masks: Array3<u16> = npz.by_name("co_visibility")?;
     let valid: Array3<u8> = npz.by_name("co_visibility_valid")?;
@@ -183,10 +178,10 @@ pub(crate) fn load_view(
         masks.shape() == [size[0], size[1], 1] && masks.shape() == valid.shape(),
         "invalid co-visibility NPZ shape"
     );
-    Ok(Some(join(
+    join(
         masks.as_slice().context("non-contiguous co-visibility")?,
         valid.as_slice().context("non-contiguous validity")?,
         count,
         source,
-    )?))
+    )
 }

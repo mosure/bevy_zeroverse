@@ -1,29 +1,25 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc,
-    },
-    thread,
-    time::{Duration, Instant},
+    sync::Arc,
 };
 
-use anyhow::{Context as ContextExt, Result, anyhow};
+use anyhow::{Context, Result};
 use bevy_zeroverse::scene::procedural_indoor::layout::IndoorLayout;
 use bevy_zeroverse::{app::BevyZeroverseConfig, render::RenderMode, scene::ZeroverseSceneType};
 
 use crate::{
-    chunk::{ColorCodec, decode_rgba_bytes, discover_chunks, load_chunk, save_chunk_with_codec},
+    chunk::{ColorCodec, discover_chunks, load_chunk},
     compression::Compression,
-    dataset::{LiveDataset, LiveDatasetConfig},
-    fs::save_sample_to_fs_with_codec,
     progress::ProgressTracker,
 };
 
 pub mod admission;
-use admission::{CaptureControl, CaptureRequest, Permit, PublicationReceipt};
+mod capture;
+mod runtime;
+mod validation;
+mod writer;
+use admission::{CaptureControl, CaptureRequest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteMode {
@@ -244,6 +240,11 @@ impl GenConfig {
 
 /// Validate the capture contract before starting a GPU process or writing data.
 pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
+    anyhow::ensure!(
+        config.sample_offset < usize::MAX
+            && config.sample_offset.checked_add(config.samples).is_some(),
+        "sample range exceeds the addressable index space"
+    );
     if let Some(requests) = &config.capture_requests {
         anyhow::ensure!(
             config.scene_type == ZeroverseSceneType::ProceduralIndoor
@@ -265,12 +266,6 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
                 .map_err(anyhow::Error::msg)?;
         }
     }
-    bevy_zeroverse::camera::gizmo::scale::validate(config.rgb_gizmos.camera_scale)
-        .map_err(anyhow::Error::msg)?;
-    bevy_zeroverse::camera::gizmo::scale::validate(config.schematic_camera_gizmo_scale)
-        .map_err(anyhow::Error::msg)?;
-    bevy_zeroverse::render::ssaa::validate_factor(config.ssaa_factor)
-        .map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         !config.export_schematic || config.scene_type == ZeroverseSceneType::ProceduralIndoor,
         "schematic export requires procedural-indoor"
@@ -279,52 +274,37 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
         (1..=4).contains(&config.indoor_prefetch_depth),
         "indoor_prefetch_depth must be in 1..=4"
     );
-    bevy_zeroverse::render::co_visibility::validate_config(&config.render_modes, config.cameras)
-        .map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         !config.export_ovoxel || config.ov_mode != bevy_zeroverse::app::OvoxelMode::Disabled,
         "export_ovoxel requires an enabled ov_mode"
     );
     let scene = config.scene_config();
-    scene.temporal_clip_duration().map_err(anyhow::Error::msg)?;
-    scene.validate_ovoxel().map_err(anyhow::Error::msg)?;
+    scene
+        .validate_readback_config()
+        .map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         !(config.dynamic_scene || config.indoor_motion.is_some())
             || config.scene_type == ZeroverseSceneType::ProceduralIndoor,
         "dynamic scenes and furnishing motion require procedural_indoor"
     );
-    scene
-        .effective_indoor_motion()
-        .map_err(anyhow::Error::msg)?;
-    if let Some(json) = &config.indoor_camera {
-        let settings =
-            bevy_zeroverse::scene::procedural_indoor::cameras::CameraSettings::parse(json)
-                .map_err(anyhow::Error::msg)?;
-        if let Some(policy) = settings.formats {
+    if config.scene_type != ZeroverseSceneType::ProceduralIndoor {
+        if let Some(json) = &config.indoor_camera {
+            let settings =
+                bevy_zeroverse::scene::procedural_indoor::cameras::CameraSettings::parse(json)
+                    .map_err(anyhow::Error::msg)?;
             anyhow::ensure!(
-                config.scene_type == ZeroverseSceneType::ProceduralIndoor,
+                settings.formats.is_none(),
                 "native camera formats require procedural_indoor"
             );
-            policy
-                .max_plane_bytes(config.cameras)
-                .map_err(anyhow::Error::msg)?;
         }
-    }
-    if let Some(json) = &config.indoor_clutter {
         anyhow::ensure!(
-            config.scene_type == ZeroverseSceneType::ProceduralIndoor,
+            config.indoor_clutter.is_none(),
             "indoor_clutter requires procedural_indoor"
         );
-        bevy_zeroverse::scene::procedural_indoor::items::distribution::ClutterSettings::parse(json)
-            .map_err(anyhow::Error::msg)?;
-    }
-    if let Some(json) = &config.indoor_appearance {
         anyhow::ensure!(
-            config.scene_type == ZeroverseSceneType::ProceduralIndoor,
+            config.indoor_appearance.is_none(),
             "indoor_appearance requires procedural_indoor"
         );
-        bevy_zeroverse::scene::procedural_indoor::appearance::AppearanceSettings::parse(json)
-            .map_err(anyhow::Error::msg)?;
     }
     if let Some(sensor) = &config.rgb_sensor {
         sensor.validate()?;
@@ -358,34 +338,13 @@ pub fn validate_gen_config(config: &GenConfig) -> Result<()> {
         config.workers > 0 && config.chunk_size > 0,
         "workers and chunk_size must be positive"
     );
-    anyhow::ensure!(
-        config.width > 0 && config.height > 0 && config.cameras > 0 && config.playback_steps > 0,
-        "image dimensions, cameras, and playback_steps must be positive"
-    );
-    anyhow::ensure!(
-        config.timeout_secs > 0
-            && (config.temporal_clip.is_some()
-                || (config.playback_step.is_finite() && config.playback_step >= 0.0)),
-        "timeout must be positive and playback_step finite and nonnegative"
-    );
+    // Legacy zeroverse_config_from_gen normalizes zero cameras to one.
+    anyhow::ensure!(config.cameras > 0, "cameras must be positive");
+    anyhow::ensure!(config.timeout_secs > 0, "timeout must be positive");
     if config.scene_type == ZeroverseSceneType::ProceduralIndoor {
         anyhow::ensure!(
             config.workers == 1,
             "procedural_indoor requires one capture worker per app to preserve seed/index ordering; use CLI --per-process=true for parallel generation"
-        );
-        anyhow::ensure!(
-            config.cameras <= bevy_zeroverse::scene::procedural_indoor::cameras::MAX_INDOOR_CAMERAS
-                && config.indoor_density.is_finite()
-                && (0.0..=1.0).contains(&config.indoor_density)
-                && config.indoor_human_density.is_finite()
-                && (0.0..=1.0).contains(&config.indoor_human_density)
-                && (64..=16384).contains(&config.indoor_gi_rays),
-            "indoor cameras must be 1..=256 and furniture/human densities finite in [0, 1], GI rays in 64..=16384"
-        );
-        anyhow::ensure!(
-            config.temporal_clip.is_some()
-                || config.playback_step * config.playback_steps.saturating_sub(1) as f32 <= 1.0,
-            "indoor trajectory progress must stay in [0, 1]: playback_step * (playback_steps - 1) <= 1"
         );
     }
     Ok(())
@@ -429,11 +388,7 @@ pub fn resume_offsets(
             Ok((sample_offset, sample_offset))
         }
         WriteMode::Chunk => {
-            let mut chunks = discover_chunks(output)?;
-            if chunks.is_empty() {
-                return Ok((0, 0));
-            }
-            chunks.sort();
+            let chunks = discover_chunks(output)?;
             let mut sample_offset = 0usize;
             for (index, path) in chunks.iter().enumerate() {
                 let stored_index = path
@@ -501,173 +456,13 @@ pub fn zeroverse_config_from_gen(
     }
 }
 
-fn sample_has_signal(
-    sample: &crate::dataset::ZeroverseSample,
-    render_modes: &[RenderMode],
-    width: u32,
-    height: u32,
-) -> bool {
-    if !render_modes.is_empty()
-        && render_modes
-            .iter()
-            .all(|m| m.is_flow() || *m == RenderMode::CoVisibility)
-    {
-        return true;
-    }
-    sample.views.iter().any(|view| {
-        let [width, height] = view.image_size([width, height]);
-        render_modes.iter().any(|mode| {
-            let bytes: &[u8] = match mode {
-                RenderMode::Color => view.color.as_slice(),
-                RenderMode::Depth => view.depth.as_slice(),
-                RenderMode::Normal => view.normal.as_slice(),
-                RenderMode::Semantic => view.semantic.as_slice(),
-                RenderMode::OpticalFlow => view.optical_flow.as_slice(),
-                RenderMode::Position => view.position.as_slice(),
-                RenderMode::MotionVectors => view.motion_vectors.as_slice(),
-                RenderMode::CoVisibility => view.co_visibility.as_slice(),
-            };
-            if bytes.is_empty() {
-                return false;
-            }
-            decode_rgba_bytes(bytes, width, height)
-                .map(|rgba| rgba.iter().any(|v| v.is_finite() && *v != 0.0))
-                .unwrap_or(false)
-        })
-    })
-}
-
-fn sample_has_required_modes(
-    sample: &crate::dataset::ZeroverseSample,
-    render_modes: &[RenderMode],
-    width: u32,
-    height: u32,
-) -> bool {
-    if sample.views.is_empty() || sample.view_dim == 0 {
-        return false;
-    }
-    let modes = if render_modes.is_empty() {
-        &[RenderMode::Color][..]
-    } else {
-        render_modes
-    };
-
-    let has_color = modes.iter().any(|m| matches!(m, RenderMode::Color));
-    let has_position = modes.iter().any(|m| matches!(m, RenderMode::Position));
-
-    for (index, view) in sample.views.iter().enumerate() {
-        let [width, height] = view.image_size([width, height]);
-        for mode in modes {
-            let buf: &[u8] = match mode {
-                RenderMode::Color => view.color.as_slice(),
-                RenderMode::Depth => view.depth.as_slice(),
-                RenderMode::Normal => view.normal.as_slice(),
-                RenderMode::Semantic => view.semantic.as_slice(),
-                RenderMode::OpticalFlow => view.optical_flow.as_slice(),
-                RenderMode::Position => view.position.as_slice(),
-                RenderMode::MotionVectors => view.motion_vectors.as_slice(),
-                RenderMode::CoVisibility => view.co_visibility.as_slice(),
-            };
-            if mode.is_flow() {
-                if crate::flow::validate(buf, width as usize * height as usize).is_err() {
-                    return false;
-                }
-                // The numeric flow validator already checks the exact layout,
-                // every float and mask. Do not decode/scan it a second time.
-                continue;
-            }
-            if *mode == RenderMode::CoVisibility {
-                if bevy_zeroverse::render::co_visibility::validate_plane(
-                    buf,
-                    width as usize * height as usize,
-                    sample.view_dim as usize,
-                    index % sample.view_dim as usize,
-                )
-                .is_err()
-                {
-                    return false;
-                }
-                continue;
-            }
-            if buf.is_empty()
-                || buf.iter().all(|b| *b == 0)
-                || decode_rgba_bytes(buf, width, height)
-                    .map(|pixels| pixels.iter().any(|v| !v.is_finite()))
-                    .unwrap_or(true)
-            {
-                return false;
-            }
-        }
-        if has_color && has_position && view.color == view.position {
-            return false;
-        }
-    }
-
-    true
-}
-
-fn join_worker_handles(handles: Vec<thread::JoinHandle<Result<()>>>) -> Result<()> {
-    let mut first_err: Option<anyhow::Error> = None;
-    for handle in handles {
-        match handle.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
-            }
-            Err(err) => {
-                if first_err.is_none() {
-                    first_err = Some(anyhow!("worker thread panicked: {err:?}"));
-                }
-            }
-        }
-    }
-
-    if let Some(err) = first_err {
-        Err(err)
-    } else {
-        Ok(())
-    }
-}
-
-struct WriteJob {
-    data: WriteData,
-    permits: Vec<Permit>,
-}
-enum WriteData {
-    // A rare rejection waits for earlier exports before its terminal receipt.
-    Fence,
-    Chunk(Vec<bevy_zeroverse::sample::Sample>, usize),
-    Fs(Box<bevy_zeroverse::sample::Sample>, usize),
-}
-
-fn complete_rejection_after_exports(
-    writer: &mpsc::SyncSender<WriteJob>,
-    permit: Permit,
-    rejection: bevy_zeroverse::sample::failure::SceneRejection,
-    capture_elapsed: Duration,
-) -> Result<bool> {
-    if writer
-        .send(WriteJob {
-            data: WriteData::Fence,
-            permits: vec![],
-        })
-        .is_err()
-    {
-        let message = "CPU dataset writer stopped before rejection receipt";
-        permit.failed(message.into(), capture_elapsed);
-        anyhow::bail!(message);
-    }
-    permit.rejected(rejection, capture_elapsed)
-}
-
 #[cfg(test)]
 mod recovery_tests;
 
 /// Run headless generation with persistent workers in the current process.
 pub fn run_chunk_generation(config: GenConfig) -> Result<()> {
-    run_generation(config, None)
+    validate_archive_requests(&config)?;
+    runtime::generate(config, None)
 }
 
 /// Generate with interruptible room-level admission and terminal publication
@@ -710,7 +505,7 @@ pub fn run_chunk_generation_controlled(
         let _ = control.acquire(request)?;
         return Ok(());
     }
-    run_generation(config, Some(control))
+    runtime::generate(config, Some(control))
 }
 
 fn validate_archive_requests(config: &GenConfig) -> Result<()> {
@@ -730,348 +525,6 @@ fn validate_archive_requests(config: &GenConfig) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn run_generation(config: GenConfig, control: Option<Arc<CaptureControl>>) -> Result<()> {
-    validate_archive_requests(&config)?;
-    let zeroverse_config = config.scene_config();
-    let GenConfig {
-        output,
-        workers,
-        chunk_size,
-        samples,
-        sample_offset,
-        capture_requests,
-        chunk_offset,
-        playback_step: _,
-        playback_mode: _,
-        playback_steps,
-        temporal_clip,
-        asset_root,
-        compression,
-        color_codec,
-        render_modes,
-        timeout_secs,
-        width,
-        height,
-        seed,
-        ssaa_factor: _,
-        indoor_layout: _,
-        indoor_density: _,
-        indoor_human_density: _,
-        indoor_prefetch,
-        indoor_prefetch_depth,
-        dynamic_scene: _,
-        indoor_motion: _,
-        human_motion: _,
-        indoor_camera: _,
-        indoor_appearance: _,
-        indoor_clutter: _,
-        rgb_gizmos: _,
-        hdr: _,
-        tonemapping: _,
-        rgb_sensor,
-        indoor_gi_rays: _,
-        indoor_quality: _,
-        annotation_glass: _,
-        rotation_augmentation: _,
-        cameras,
-        enable_ui: _enable_ui,
-        write_mode,
-        scene_type,
-        export_schematic,
-        schematic_camera_gizmo_scale,
-        export_ovoxel,
-        ov_mode: _,
-        ov_resolution: _,
-        ov_max_output_voxels: _,
-        main_thread_app,
-        progress,
-    } = config;
-
-    let schematic_options = bevy_zeroverse::annotation::schematic::RenderOptions {
-        camera_gizmo_scale: schematic_camera_gizmo_scale,
-        ..Default::default()
-    };
-
-    let asset_root = asset_root
-        .or_else(|| std::env::current_dir().ok())
-        .map(|root| {
-            if root.file_name().map(|n| n == "assets").unwrap_or(false) {
-                root.parent().map(|p| p.to_path_buf()).unwrap_or(root)
-            } else {
-                root
-            }
-        });
-
-    let app_ready = if main_thread_app {
-        Some(Arc::new(AtomicBool::new(false)))
-    } else {
-        None
-    };
-
-    let dataset = Arc::new(LiveDataset::new(LiveDatasetConfig {
-        asset_root: asset_root.clone(),
-        num_samples: samples,
-        timeout: Duration::from_secs(timeout_secs),
-        zeroverse_config: zeroverse_config.clone(),
-        app_on_main_thread: main_thread_app,
-        app_ready: app_ready.clone(),
-    }));
-
-    let target_samples = if samples == 0 {
-        usize::MAX
-    } else {
-        sample_offset.saturating_add(samples)
-    };
-    let chunk_size = chunk_size.max(1);
-    let workers = workers.max(1);
-    let output_dir = Arc::new(output);
-
-    let sample_counter = Arc::new(AtomicUsize::new(sample_offset));
-    let chunk_counter = Arc::new(AtomicUsize::new(chunk_offset));
-    let samples_done = Arc::new(AtomicUsize::new(0));
-    let finished = Arc::new(AtomicBool::new(false));
-
-    let mut handles = Vec::with_capacity(workers);
-
-    let render_modes_for_signal = if render_modes.is_empty() {
-        vec![RenderMode::Color]
-    } else {
-        render_modes.clone()
-    };
-
-    const MAX_SAMPLE_RETRIES: usize = 32;
-
-    for _worker_id in 0..workers {
-        let control = control.clone();
-        let rgb_sensor = rgb_sensor.clone();
-        let capture_requests = capture_requests.clone();
-        let dataset = Arc::clone(&dataset);
-        let output_dir = Arc::clone(&output_dir);
-        let sample_counter = Arc::clone(&sample_counter);
-        let chunk_counter = Arc::clone(&chunk_counter);
-        let samples_done = Arc::clone(&samples_done);
-        let progress = progress.clone();
-        let scene_type = scene_type.clone();
-        let render_modes_for_signal = render_modes_for_signal.clone();
-        handles.push(thread::spawn(move || -> Result<()> {
-            // A rendezvous channel permits one encoding batch and one capture
-            // batch; backpressure bounds memory while rendering overlaps CPU export.
-            thread::scope(|scope| {
-            let (write_tx, write_rx) = mpsc::sync_channel::<WriteJob>(0);
-            let writer = scope.spawn(|| -> Result<()> {
-                let mut guard = admission::WriterGuard(control.clone());
-                for job in write_rx {
-                    if matches!(job.data, WriteData::Fence) { continue; }
-                    let publication = match &job.data {
-                        WriteData::Chunk(_, index) => PublicationReceipt { index: *index, path: output_dir.join(format!("{index:06}.{}", compression.extension())) },
-                        WriteData::Fs(_, index) => PublicationReceipt { index: *index, path: output_dir.join(format!("{index:06}")) },
-                        WriteData::Fence => unreachable!(),
-                    };
-                    for permit in &job.permits { permit.exporting(); }
-                    let started = Instant::now();
-                    let result = (|| -> Result<usize> {
-                    let saved = match job.data {
-                        WriteData::Fence => unreachable!(),
-                        WriteData::Chunk(mut batch, index) => {
-                            if let Some(sensor) = &rgb_sensor {
-                                for sample in &mut batch { sensor.apply(sample, [width, height])?; }
-                            }
-                            if export_schematic { for (i,sample) in batch.iter().enumerate() {sample.write_schematics(output_dir.join(format!("schematics/chunk_{index:06}/{i:04}")),schematic_options)?;} }
-                            save_chunk_with_codec(&batch, &*output_dir, index, compression, width, height, export_ovoxel, color_codec)
-                                .with_context(|| format!("failed to save chunk {index}"))?;
-                            batch.len()
-                        }
-                        WriteData::Fs(mut sample, index) => {
-                            if let Some(sensor) = &rgb_sensor { sensor.apply(&mut sample, [width, height])?; }
-                            if export_schematic {sample.write_schematics(output_dir.join(format!("schematics/sample_{index:06}")),schematic_options)?;}
-                            save_sample_to_fs_with_codec(&sample, &*output_dir, index, width, height, export_ovoxel, color_codec)
-                                .with_context(|| format!("failed to save sample {index} to fs output"))?;
-                            1
-                        }
-                    };
-                    Ok(saved)
-                    })();
-                    let error = result.as_ref().err().map(|e| format!("{e:#}"));
-                    if let (Some(control), Some(error)) = (&control, &error) { control.fail(error.clone()); }
-                    for permit in job.permits { permit.finish(started.elapsed(), error.as_deref(), Some(publication.clone())); }
-                    let saved = result?;
-                    samples_done.fetch_add(saved, Ordering::SeqCst);
-                    if let Some(progress) = progress.as_ref() { progress.record_chunks(1); }
-                }
-                guard.0 = None;
-                Ok(())
-            });
-            let capture_result = (|| -> Result<()> {
-            let mut local = Vec::with_capacity(chunk_size);
-            let mut permits = Vec::new();
-            'rooms: loop {
-                let idx = sample_counter.fetch_add(1, Ordering::SeqCst);
-                if idx >= target_samples {
-                    break;
-                }
-
-                let explicit = capture_requests.as_ref().map(|requests| &requests[idx]);
-                let expected_seed = explicit.map(|r| r.seed).or_else(|| seed.map(|s| s.wrapping_add(idx as u64)));
-                let mut permit = if let Some(control) = &control {
-                    match control.acquire(explicit.cloned().unwrap_or_else(|| CaptureRequest::new(idx, expected_seed.unwrap())))? {
-                        Some(permit) => Some(permit),
-                        None => break,
-                    }
-                } else { None };
-                // Admission holds no renderer transaction lock and has no capture
-                // deadline. Only the accepted request starts the watchdog.
-                let capture_started = Instant::now();
-                let mut attempts = 0usize;
-                let (sample, telemetry) = loop {
-                    let lookahead = if indoor_prefetch && scene_type == ZeroverseSceneType::ProceduralIndoor {
-                        indoor_prefetch_depth.min(4).min(target_samples - idx - 1)
-                    } else { 0 };
-                    // Prepare consecutive successors only when they are present in the caller's ledger.
-                    let lookahead = capture_requests.as_ref().map_or(lookahead, |requests|
-                        requests[idx+1..].iter().take(lookahead).enumerate().take_while(|(i, next)| next.seed == expected_seed.unwrap().wrapping_add(*i as u64+1)).count());
-                    let future = capture_requests.as_deref().map_or(&[][..], |requests| &requests[idx+1..idx+1+lookahead]);
-                    let clip_key = temporal_clip.map(|_| ClipKey {
-                        dataset_seed: seed.unwrap_or_default(),
-                        sequence: idx as u64,
-                    });
-                    let result = dataset.capture_next(
-                        explicit, clip_key, (lookahead, future),
-                        if control.is_some() { bevy_zeroverse::io::channels::IdleWork::CpuOnly } else { bevy_zeroverse::io::channels::IdleWork::Preflight },
-                        control.as_ref().is_some_and(|c| c.recovers_rejections()),
-                    );
-                    let (sample, telemetry) = match result {
-                        Ok(result) => result,
-                        Err(error) => {
-                            if let Some(bevy_zeroverse::sample::failure::CaptureError::Rejected { rejection, retired: true }) = error.downcast_ref::<bevy_zeroverse::sample::failure::CaptureError>() {
-                                anyhow::ensure!(expected_seed == Some(rejection.seed), "rejected capture seed differs from admitted seed");
-                                if let Some(permit) = permit.take() {
-                                    // Join the previous archive's completion order without
-                                    // serializing the normal successful capture/export path.
-                                    if complete_rejection_after_exports(&write_tx, permit, rejection.clone(), capture_started.elapsed())? {
-                                        continue 'rooms;
-                                    }
-                                    break 'rooms;
-                                }
-                            }
-                            if let Some(permit) = permit.take() { permit.failed(format!("{error:#}"), capture_started.elapsed()); }
-                            return Err(error).with_context(|| format!("capture failed for sample {idx}; generation stopped without skipping it"));
-                        }
-                    };
-                    let has_signal =
-                        sample_has_signal(&sample, &render_modes_for_signal, width, height);
-                    let has_required = has_signal
-                        && sample_has_required_modes(&sample, &render_modes_for_signal, width, height);
-                    if has_required {
-                        if scene_type == ZeroverseSceneType::ProceduralIndoor {
-                            let manifest = sample.indoor.as_ref().context("indoor capture missing manifest")?;
-                            anyhow::ensure!(sample.human_instance_ids == manifest.humans.iter().map(|human| human.id as i64).collect::<Vec<_>>() && sample.human_pose_steps.len() == playback_steps as usize && sample.human_pose_steps.iter().all(|step| step.len() == manifest.humans.len()), "sample {idx} human IDs/counts do not match its manifest and trajectory steps");
-                            if let Some(expected) = expected_seed {
-                                anyhow::ensure!(manifest.seed == expected, "sample {idx} has unexpected seed {}; refusing reordered or skipped capture", manifest.seed);
-                            }
-                            anyhow::ensure!(sample.view_dim as usize == cameras && sample.views.len() == cameras * playback_steps as usize,
-                                "sample {idx} has wrong camera/timestep dimensions");
-                            if [RenderMode::Depth, RenderMode::Normal, RenderMode::Position].iter().all(|mode| render_modes_for_signal.contains(mode)) {
-                                for view in &sample.views {
-                                    let [width,height]=view.image_size([width,height]);
-                                    bevy_zeroverse::scene::procedural_indoor::validation::validate_annotations_with_precision(view, sample.aabb, width, height, sample.annotation_precision)
-                                        .map_err(|error| anyhow!("sample {idx} failed geometric annotation alignment: {error}"))?;
-                                }
-                            }
-                        }
-                        break (sample, telemetry);
-                    }
-                    anyhow::ensure!(scene_type != ZeroverseSceneType::ProceduralIndoor,
-                        "sample {idx} has missing or invalid render modes; refusing to silently advance its seed");
-                    attempts += 1;
-                    anyhow::ensure!(attempts < MAX_SAMPLE_RETRIES,
-                        "failed to capture required render modes for sample {idx} after {MAX_SAMPLE_RETRIES} attempts");
-                };
-
-                if let Some(permit) = &mut permit { permit.captured(capture_started.elapsed(), telemetry, &sample); }
-                if let Some(progress) = progress.as_ref() {
-                    progress.record_samples(1);
-                }
-
-                match write_mode {
-                    WriteMode::Chunk => {
-                        local.push(sample);
-                        permits.extend(permit);
-                        if local.len() >= chunk_size {
-                            let chunk_idx = chunk_counter.fetch_add(1, Ordering::SeqCst);
-                            write_tx.send(WriteJob { data: WriteData::Chunk(std::mem::replace(&mut local, Vec::with_capacity(chunk_size)), chunk_idx), permits: std::mem::take(&mut permits) })
-                                .map_err(|_| anyhow!("CPU dataset writer stopped before chunk {chunk_idx}"))?;
-                        }
-                    }
-                    WriteMode::Fs => {
-                        let output_idx = if control.as_ref().is_some_and(|c| c.recovers_rejections()) {
-                            chunk_counter.fetch_add(1, Ordering::SeqCst)
-                        } else {
-                            chunk_counter.fetch_add(1, Ordering::SeqCst);
-                            idx
-                        };
-                        write_tx.send(WriteJob { data: WriteData::Fs(Box::new(sample), output_idx), permits: permit.into_iter().collect() })
-                            .map_err(|_| anyhow!("CPU dataset writer stopped before sample {idx}"))?;
-                    }
-                }
-            }
-
-            if write_mode == WriteMode::Chunk && !local.is_empty() {
-                let chunk_idx = chunk_counter.fetch_add(1, Ordering::SeqCst);
-                write_tx.send(WriteJob { data: WriteData::Chunk(local, chunk_idx), permits })
-                    .map_err(|_| anyhow!("CPU dataset writer stopped before final chunk {chunk_idx}"))?;
-            }
-
-            Ok(())
-            })();
-            drop(write_tx);
-            // Drain/join even after capture errors; preserve the concrete I/O
-            // error instead of reporting only its downstream channel failure.
-            writer.join().map_err(|_| anyhow!("CPU dataset writer panicked"))??;
-            capture_result
-            })
-        }));
-    }
-
-    if main_thread_app {
-        let (result_tx, result_rx) = mpsc::channel();
-        let startup_ready = app_ready.clone().expect("main-thread readiness");
-        let monitor = thread::spawn(move || {
-            let result = join_worker_handles(handles);
-            let _ = result_tx.send(result);
-            // Startup resets the process exit flag. Wait until that reset has
-            // occurred so cancellation before readiness cannot lose shutdown.
-            while !startup_ready.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(5));
-            }
-            bevy_zeroverse::headless::request_exit();
-        });
-
-        let asset_root_str = asset_root.as_ref().map(|root| root.display().to_string());
-        bevy_zeroverse::headless::setup_globals(asset_root_str);
-        bevy_zeroverse::headless::run_app_on_current_thread(
-            Some(zeroverse_config.clone()),
-            app_ready,
-        );
-
-        let result = result_rx
-            .recv()
-            .map_err(|err| anyhow!("worker monitor dropped: {err}"))?;
-        let _ = monitor.join();
-        if control.is_some() {
-            crate::dataset::shutdown_live_renderer()?;
-        }
-        finished.store(true, Ordering::Release);
-        return result;
-    }
-
-    let result = join_worker_handles(handles);
-    if control.is_some() {
-        crate::dataset::shutdown_live_renderer()?;
-    }
-    finished.store(true, Ordering::Release);
-    result
 }
 
 #[cfg(test)]
@@ -1114,116 +567,5 @@ mod flow_tests {
         assert_eq!(config.color_codec, ColorCodec::Raw);
         assert_eq!(config.chunk_size, 4);
         assert!(config.human_motion.is_none());
-    }
-
-    #[test]
-    fn terminal_or_background_only_flow_is_a_complete_sample() {
-        let sample = crate::dataset::ZeroverseSample {
-            view_dim: 1,
-            views: vec![bevy_zeroverse::sample::View {
-                optical_flow: vec![0; 2 * 3 * 16],
-                motion_vectors: vec![0; 2 * 3 * 16],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let modes = [RenderMode::OpticalFlow, RenderMode::MotionVectors];
-        assert!(sample_has_required_modes(&sample, &modes, 2, 3));
-        assert!(sample_has_signal(&sample, &modes, 2, 3));
-    }
-
-    #[test]
-    fn every_requested_geometry_plane_rejects_nonfinite_or_truncated_values() {
-        use bevy_zeroverse::sample::{Sample, View};
-        let plane = |value: f32| bytemuck::cast_slice(&[value; 16]).to_vec();
-        let sample = Sample {
-            view_dim: 1,
-            views: vec![View {
-                color: plane(0.2),
-                depth: plane(1.0),
-                normal: plane(0.5),
-                semantic: plane(0.3),
-                position: plane(0.4),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let modes = [
-            RenderMode::Color,
-            RenderMode::Depth,
-            RenderMode::Normal,
-            RenderMode::Semantic,
-            RenderMode::Position,
-        ];
-        assert!(sample_has_required_modes(&sample, &modes, 2, 2));
-        for mode in &modes {
-            for corrupt_length in [false, true] {
-                let mut invalid = sample.clone();
-                let view = &mut invalid.views[0];
-                let bytes = match mode {
-                    RenderMode::Color => &mut view.color,
-                    RenderMode::Depth => &mut view.depth,
-                    RenderMode::Normal => &mut view.normal,
-                    RenderMode::Semantic => &mut view.semantic,
-                    RenderMode::Position => &mut view.position,
-                    _ => unreachable!(),
-                };
-                if corrupt_length {
-                    bytes.pop();
-                } else {
-                    bytes[60..].copy_from_slice(&f32::NAN.to_ne_bytes());
-                }
-                assert!(
-                    !sample_has_required_modes(&invalid, &modes, 2, 2),
-                    "{mode:?}, truncated={corrupt_length}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn specialized_numeric_validation_remains_strict() {
-        use bevy_zeroverse::sample::{Sample, View};
-        for (mode, valid, invalid) in [
-            (
-                RenderMode::OpticalFlow,
-                [0., 0., 1., 1.],
-                [0., f32::NAN, 1., 1.],
-            ),
-            (
-                RenderMode::MotionVectors,
-                [0., 0., 1., 1.],
-                [0., 0., 0., 1.],
-            ),
-            (RenderMode::CoVisibility, [0., 0., 1., 0.], [1., 1., 1., 0.]),
-        ] {
-            let sample_with = |values: [f32; 4]| {
-                let bytes = bytemuck::cast_slice(&values).to_vec();
-                let mut view = View::default();
-                match mode {
-                    RenderMode::OpticalFlow => view.optical_flow = bytes,
-                    RenderMode::MotionVectors => view.motion_vectors = bytes,
-                    RenderMode::CoVisibility => view.co_visibility = bytes,
-                    _ => unreachable!(),
-                }
-                Sample {
-                    view_dim: 1,
-                    views: vec![view],
-                    ..Default::default()
-                }
-            };
-            assert!(sample_has_required_modes(
-                &sample_with(valid),
-                std::slice::from_ref(&mode),
-                1,
-                1
-            ));
-            assert!(!sample_has_required_modes(
-                &sample_with(invalid),
-                std::slice::from_ref(&mode),
-                1,
-                1
-            ));
-        }
     }
 }

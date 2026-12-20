@@ -237,7 +237,8 @@ impl Renderer {
             }
         };
         let mut app =
-            bevy_zeroverse::headless::create_app(Some(initial_app), Some(config.clone()), false);
+            bevy_zeroverse::headless::try_create_app(Some(initial_app), config.clone(), false)
+                .map_err(anyhow::Error::msg)?;
         app.finish();
         let world = app.sub_app(RenderApp).world();
         let adapter = world.resource::<RenderAdapter>();
@@ -338,6 +339,9 @@ impl Renderer {
             .map(|(c, _)| c)
             .peekable();
         while let Some(copier) = copiers.next() {
+            if let Some(message) = copier.failure() {
+                anyhow::bail!("capture target unavailable: {message}");
+            }
             let mut shape = copier.gpu_shape();
             ensure!(
                 shape[0] == self.spec.plan.rendered.len(),
@@ -362,6 +366,22 @@ impl Renderer {
                 copier.bind_gpu_target(target).map_err(anyhow::Error::msg)?;
                 continue;
             }
+            // A host readback can split planes, while this tensor must
+            // occupy a single contiguous allocation on the render device.
+            let bytes = shape.into_iter().try_fold(4_u64, |n, dimension| {
+                n.checked_mul(dimension as u64)
+                    .context("GPU tensor size overflow")
+            })?;
+            let limit = self
+                .app
+                .world()
+                .resource::<RenderDevice>()
+                .limits()
+                .max_buffer_size;
+            ensure!(
+                bytes <= limit,
+                "GPU capture tensor needs {bytes} bytes, exceeding device buffer limit {limit}"
+            );
             let tensor =
                 Tensor::<4>::empty(shape, self.device.as_ref().expect("WGPU capture device"));
             // All allocations are resolved on this producer stream. Flush
@@ -455,6 +475,11 @@ impl Renderer {
         procedural_indoor::reset_indoor_sequence(self.app.world_mut(), seed);
         self.app.world_mut().write_message(RegenerateSceneEvent);
         self.app.update();
+        // A reset is also a render frame. Never bind WGPU, CUDA or IPC
+        // targets after the renderer has signaled a terminal error.
+        if let Some(exit) = self.app.should_exit() {
+            anyhow::bail!("GPU renderer exited during scene reset: {exit:?}");
+        }
         let sequence_reset_seconds = reset_started.elapsed().as_secs_f64();
         // Preserve the continuous sequence so complete future-room uploads and
         // lighting preparation can overlap capture, just like the CPU transport.
@@ -1136,6 +1161,14 @@ mod tests {
             }
             let cpu = cpu_capture(&mut dataset, 6);
             let telemetry = channels::take_capture_telemetry().expect("CPU capture diagnostics");
+            assert_eq!(
+                gpu.metadata.indoor_render_metadata.as_ref().unwrap()["capture_transport"],
+                "queue-ordered GPU-resident consumer buffers"
+            );
+            assert_eq!(
+                cpu.indoor_render_metadata.as_ref().unwrap()["capture_transport"],
+                "requested asynchronous queue-ordered GPU readback"
+            );
             assert_eq!(telemetry.seed, Some(6));
             assert!(telemetry.preparation.is_some());
             assert!(

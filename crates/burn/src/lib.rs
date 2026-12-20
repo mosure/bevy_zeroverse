@@ -39,6 +39,7 @@
 //! Configure scene content, cameras and annotations once before the first call.
 //! Different render configurations require separate processes.
 
+mod archive;
 mod calibration;
 pub mod chunk;
 mod co_visibility;

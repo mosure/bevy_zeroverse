@@ -128,31 +128,12 @@ impl CaptureSpec {
             "GPU capture does not export O-voxels"
         );
         ensure!(
-            [config.width, config.height]
-                .iter()
-                .all(|v| v.is_finite() && *v >= 1. && v.fract() == 0. && *v <= 16384.),
-            "capture dimensions must be integral in 1..=16384"
-        );
-        ensure!(
             (1..=MAX_INDOOR_CAMERAS).contains(&config.num_cameras) && config.playback_steps > 0,
             "capture requires 1..={MAX_INDOOR_CAMERAS} indoor cameras and at least one timestep"
         );
-        ensure!(config.ssaa_factor <= 4, "SSAA factor must be 0..=4");
         let clip_duration = config
-            .temporal_clip_duration()
+            .validate_sample_schedule()
             .map_err(anyhow::Error::msg)?;
-        ensure!(
-            clip_duration.is_some()
-                || (config.playback_step.is_finite()
-                    && config.playback_step >= 0.
-                    && config.playback_step * config.playback_steps.saturating_sub(1) as f32 <= 1.),
-            "capture trajectory progress must remain in [0,1]"
-        );
-        ensure!(
-            (0.0..=1.0).contains(&config.indoor_density)
-                && (0.0..=1.0).contains(&config.indoor_human_density),
-            "indoor densities must be finite in [0,1]"
-        );
         if let Some(policy) = config
             .effective_human_motion()
             .map_err(anyhow::Error::msg)?
@@ -189,7 +170,9 @@ impl CaptureSpec {
         config.press_esc_close = false;
         config.render_mode = RenderMode::Color; // Native MRT provides requested geometry.
         config.regenerate_ms = 0;
-        config.validate_ovoxel().map_err(anyhow::Error::msg)?;
+        config
+            .validate_render_config()
+            .map_err(anyhow::Error::msg)?;
         let plan = AttachmentPlan::resolve(&config.render_modes);
         let views = config
             .num_cameras

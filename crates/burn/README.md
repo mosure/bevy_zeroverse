@@ -5,6 +5,45 @@ The GPU bridge uses published CubeCL 0.11.3 and WGPU 30.0.1, without patches.
 Enable the same Burn version in the training application so tensors and runtime
 devices cross the API boundary without type or allocator mismatches.
 
+## Live captures and archive reads
+
+Use `LiveDataset::try_new(config)` to check readback settings before starting
+workers. The first request starts the background renderer. To start it earlier
+and handle adapter errors before issuing work, call `dataset.initialize()?`.
+This acquires one lease and leaves the first sample untouched. Keep the dataset
+alive between batches. Clients with a matching configuration and asset root
+can share it. Requests are serialized through response delivery.
+`LiveDatasetConfig::timeout` covers queueing, draining any late reply and
+waiting for the requested frame. A caller that expires in the queue sends
+no request. A capture already sent can finish late and is drained before
+the next request. Renderer startup has its own budget of the same duration.
+
+```rust,no_run
+use bevy_zeroverse_burn::{LiveDataset, LiveDatasetConfig};
+
+let dataset = LiveDataset::try_new(LiveDatasetConfig {
+    num_samples: 2,
+    ..Default::default()
+})?;
+let first = dataset.next_sample()?;
+let second = dataset.next_sample()?;
+dataset.close()?;
+# Ok::<(), anyhow::Error>(())
+```
+
+The last active client stops and joins its background renderer. Explicit
+`close()` reports shutdown errors. Dropping the dataset also waits for
+cleanup. A renderer supplied by a main-thread host stays under that host's
+control. Use a fresh process to change the renderer configuration or restart
+after a terminal controlled shutdown.
+
+For repeated archive reads, `ChunkDataset::get_shared(index)` returns a
+fallible `Arc<ZeroverseSample>`. Readers share decoded samples from a
+two-chunk cache. Holding an `Arc` keeps that sample valid after eviction.
+The ordinary Burn `Dataset::get` method still returns an owned sample.
+
+## GPU training
+
 For native JIT training, retain one `gpu::GpuLiveDataset` and construct your
 model and optimizer on its `device()`. A persistent worker prepares one future
 sample automatically while training runs. Scenes retain shadows, indirect

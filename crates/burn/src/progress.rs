@@ -119,7 +119,17 @@ struct SlotProgress {
     completed_chunks: usize,
     job_samples: usize,
     job_chunks: usize,
+    advanced_at: Instant,
     snapshot: WorkerSnapshot,
+}
+
+/// Progress within a single running job, excluding earlier jobs in its slot.
+#[derive(Clone, Copy, Debug)]
+pub struct JobProgress {
+    pub samples: usize,
+    pub chunks: usize,
+    /// Measured on the supervisor's clock. Repeated reports do not reset it.
+    pub idle: Duration,
 }
 
 #[derive(Debug)]
@@ -151,6 +161,7 @@ impl ProgressAggregator {
                 completed_chunks,
                 job_samples: samples,
                 job_chunks: chunks,
+                advanced_at: Instant::now(),
                 snapshot: WorkerSnapshot {
                     worker_id,
                     samples_done: completed_samples,
@@ -191,17 +202,27 @@ impl ProgressAggregator {
         {
             return;
         }
-        slot.snapshot.samples_done = slot
-            .snapshot
-            .samples_done
-            .max(slot.completed_samples + message.samples_done);
-        slot.snapshot.chunks_done = slot
-            .snapshot
-            .chunks_done
-            .max(slot.completed_chunks + message.chunks_done);
+        let samples = slot.completed_samples + message.samples_done;
+        let chunks = slot.completed_chunks + message.chunks_done;
+        if samples > slot.snapshot.samples_done || chunks > slot.snapshot.chunks_done {
+            slot.advanced_at = Instant::now();
+            slot.snapshot.samples_done = slot.snapshot.samples_done.max(samples);
+            slot.snapshot.chunks_done = slot.snapshot.chunks_done.max(chunks);
+        }
         slot.snapshot.last_update_ms = slot.snapshot.last_update_ms.max(message.last_update_ms);
         // A UDP done flag can precede a process failure; only finish_job commits
         // the epoch and its expected totals after the parent reaps a success.
+    }
+
+    /// Returns `None` for unregistered, completed or superseded jobs.
+    pub fn job_progress(&self, worker_id: usize, job_id: usize) -> Option<JobProgress> {
+        let workers = self.workers.lock().unwrap();
+        let slot = workers.get(&worker_id)?;
+        (slot.job_id == job_id && !slot.snapshot.done).then(|| JobProgress {
+            samples: slot.snapshot.samples_done - slot.completed_samples,
+            chunks: slot.snapshot.chunks_done - slot.completed_chunks,
+            idle: slot.advanced_at.elapsed(),
+        })
     }
 
     pub fn snapshot(&self) -> AggregatedSnapshot {
@@ -249,6 +270,40 @@ mod tests {
             last_update_ms: now_millis(),
             done: true,
         }
+    }
+
+    #[test]
+    fn only_new_work_in_the_live_job_resets_its_idle_clock() {
+        let p = ProgressAggregator::new();
+        p.start_job(0, 3, 10, 1);
+        p.finish_job(0, 3);
+        assert!(p.job_progress(0, 3).is_none());
+        p.start_job(0, 4, 3, 2);
+        let age = Duration::from_secs(100);
+        let age_clock = || p.workers.lock().unwrap().get_mut(&0).unwrap().advanced_at -= age;
+        age_clock();
+        p.apply_message(message(4, 2, 0));
+        let status = p.job_progress(0, 4).unwrap();
+        assert_eq!((status.samples, status.chunks), (2, 0));
+        assert!(status.idle < age);
+        age_clock();
+        for mut packet in [
+            message(4, 2, 0),
+            message(4, 1, 0),
+            message(4, 4, 0),
+            message(3, 3, 1),
+        ] {
+            packet.last_update_ms = u64::MAX;
+            p.apply_message(packet);
+            assert!(p.job_progress(0, 4).unwrap().idle >= age);
+        }
+        p.apply_message(message(4, 1, 1));
+        let status = p.job_progress(0, 4).unwrap();
+        assert_eq!((status.samples, status.chunks), (2, 1));
+        assert!(status.idle < age);
+        assert!(p.job_progress(0, 3).is_none());
+        p.finish_job(0, 4);
+        assert!(p.job_progress(0, 4).is_none());
     }
 
     #[test]

@@ -11,6 +11,7 @@ use safetensors::{Dtype, SafeTensors, serialize, tensor::TensorView};
 use serde_json;
 
 pub(crate) mod native;
+mod read;
 
 use crate::{compression::Compression, dataset::ZeroverseSample};
 
@@ -20,9 +21,6 @@ pub enum ColorCodec {
     Jpeg,
     Raw,
 }
-
-#[allow(clippy::type_complexity)]
-type OvoxelTuple = ([u32; 3], [u8; 3], u8, [u8; 4], u16);
 
 pub(crate) struct TensorData {
     name: String,
@@ -47,68 +45,6 @@ impl TensorData {
     }
 }
 
-#[allow(dead_code)]
-struct OvoxelTensorData {
-    coords: Vec<u32>,
-    dual: Vec<u8>,
-    intersected: Vec<u8>,
-    base_color: Vec<u8>,
-    semantic: Vec<u16>,
-    semantic_label_offsets: Vec<i64>,
-    semantic_labels: Vec<u8>,
-    offsets: Vec<i64>,
-    resolution: Vec<u32>,
-    aabb: Vec<f32>,
-    batch: usize,
-}
-
-fn coords_sorted(coords: &[[u32; 3]]) -> bool {
-    coords.windows(2).all(|w| w[0] <= w[1])
-}
-
-fn decode_ovoxel_coords(tensor: &TensorView<'_>) -> Option<Vec<[u32; 3]>> {
-    match tensor.dtype() {
-        Dtype::U8 => {
-            let raw: &[[u8; 3]] = cast_slice(tensor.data());
-            let mut out = Vec::with_capacity(raw.len());
-            for coord in raw {
-                out.push([coord[0] as u32, coord[1] as u32, coord[2] as u32]);
-            }
-            Some(out)
-        }
-        Dtype::U16 => {
-            let raw: &[[u16; 3]] = cast_slice(tensor.data());
-            let mut out = Vec::with_capacity(raw.len());
-            for coord in raw {
-                out.push([coord[0] as u32, coord[1] as u32, coord[2] as u32]);
-            }
-            Some(out)
-        }
-        Dtype::U32 => {
-            let raw: &[[u32; 3]] = cast_slice(tensor.data());
-            Some(raw.to_vec())
-        }
-        _ => None,
-    }
-}
-
-fn decode_ovoxel_semantics(tensor: Option<&TensorView<'_>>, default_len: usize) -> Vec<u16> {
-    let Some(tensor) = tensor else {
-        return vec![0; default_len];
-    };
-    match tensor.dtype() {
-        Dtype::U8 => {
-            let raw: &[u8] = cast_slice(tensor.data());
-            raw.iter().map(|v| *v as u16).collect()
-        }
-        Dtype::U16 => {
-            let raw: &[u16] = cast_slice(tensor.data());
-            raw.to_vec()
-        }
-        _ => vec![0; default_len],
-    }
-}
-
 pub(crate) fn build_tensor_views<'a>(
     tensors: &'a [TensorData],
 ) -> Result<Vec<(&'a str, TensorView<'a>)>> {
@@ -118,112 +54,6 @@ pub(crate) fn build_tensor_views<'a>(
         views.push((tensor.name.as_str(), view));
     }
     Ok(views)
-}
-
-#[allow(dead_code)]
-fn push_ovoxel_tensors(tensors: &mut Vec<TensorData>, data: OvoxelTensorData) -> Result<()> {
-    let OvoxelTensorData {
-        coords,
-        dual,
-        intersected,
-        base_color,
-        semantic,
-        semantic_label_offsets,
-        semantic_labels,
-        offsets,
-        resolution,
-        aabb,
-        batch,
-    } = data;
-
-    let dual_len = dual.len();
-    let coords_len = coords.len();
-    let max_coord = coords.iter().copied().max().unwrap_or(0);
-    let coord_dtype = if max_coord <= u8::MAX as u32 {
-        Dtype::U8
-    } else if max_coord <= u16::MAX as u32 {
-        Dtype::U16
-    } else {
-        Dtype::U32
-    };
-    let coord_bytes = match coord_dtype {
-        Dtype::U8 => coords.iter().map(|v| *v as u8).collect(),
-        Dtype::U16 => {
-            let coords_u16: Vec<u16> = coords.iter().map(|v| *v as u16).collect();
-            cast_slice(&coords_u16).to_vec()
-        }
-        Dtype::U32 => cast_slice(&coords).to_vec(),
-        _ => Vec::new(),
-    };
-    let max_semantic = semantic.iter().copied().max().unwrap_or(0);
-    anyhow::ensure!(
-        max_semantic < 256,
-        "ovoxel semantic id {} exceeds u8 range",
-        max_semantic
-    );
-    let semantic_u8: Vec<u8> = semantic.iter().map(|s| *s as u8).collect();
-
-    tensors.push(TensorData {
-        name: "ovoxel_coords".to_string(),
-        dtype: coord_dtype,
-        shape: vec![coords_len / 3, 3],
-        data: coord_bytes,
-    });
-    tensors.push(TensorData {
-        name: "ovoxel_dual_vertices".to_string(),
-        dtype: Dtype::U8,
-        shape: vec![dual_len / 3, 3],
-        data: dual,
-    });
-    tensors.push(TensorData {
-        name: "ovoxel_intersected".to_string(),
-        dtype: Dtype::U8,
-        shape: vec![intersected.len()],
-        data: intersected,
-    });
-    tensors.push(TensorData {
-        name: "ovoxel_base_color".to_string(),
-        dtype: Dtype::U8,
-        shape: vec![base_color.len() / 4, 4],
-        data: base_color,
-    });
-    tensors.push(TensorData {
-        name: "ovoxel_semantic".to_string(),
-        dtype: Dtype::U8,
-        shape: vec![semantic_u8.len()],
-        data: semantic_u8,
-    });
-    tensors.push(TensorData {
-        name: "ovoxel_semantic_label_offsets".to_string(),
-        dtype: Dtype::I64,
-        shape: vec![batch, 2],
-        data: cast_slice(&semantic_label_offsets).to_vec(),
-    });
-    tensors.push(TensorData {
-        name: "ovoxel_semantic_labels".to_string(),
-        dtype: Dtype::U8,
-        shape: vec![semantic_labels.len()],
-        data: semantic_labels,
-    });
-    tensors.push(TensorData {
-        name: "ovoxel_offsets".to_string(),
-        dtype: Dtype::I64,
-        shape: vec![batch, 2],
-        data: cast_slice(&offsets).to_vec(),
-    });
-    tensors.push(TensorData {
-        name: "ovoxel_resolution".to_string(),
-        dtype: Dtype::U32,
-        shape: vec![batch],
-        data: cast_slice(&resolution).to_vec(),
-    });
-    tensors.push(TensorData {
-        name: "ovoxel_aabb".to_string(),
-        dtype: Dtype::F32,
-        shape: vec![batch, 2, 3],
-        data: cast_slice(&aabb).to_vec(),
-    });
-    Ok(())
 }
 
 /// Borrow native packed float32 capture planes. Legacy byte/pitched inputs are
@@ -323,18 +153,21 @@ pub(crate) fn encode_jpeg_from_rgba_f32(rgba: &[f32], width: u32, height: u32) -
     Ok(buf)
 }
 
-pub(crate) fn decode_jpeg_to_rgba_f32(bytes: &[u8]) -> Result<(u32, u32, Vec<f32>)> {
-    let dyn_img = image::load_from_memory(bytes)?;
-    let rgb = dyn_img.to_rgb8();
-    let (width, height) = rgb.dimensions();
-    let mut out = Vec::with_capacity((width * height * 4) as usize);
-    for chunk in rgb.into_raw().as_chunks::<3>().0.iter() {
-        for c in chunk {
-            out.push(*c as f32 / 255.0);
-        }
-        out.push(1.0); // alpha
+pub(crate) fn decode_jpeg(bytes: &[u8], expected: [u32; 2]) -> Result<Vec<u8>> {
+    use image::ImageDecoder;
+    let decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(bytes))?;
+    let (w, h) = decoder.dimensions();
+    ensure!(
+        [w, h] == expected,
+        "JPEG dimensions {w}×{h} differ from {expected:?}"
+    );
+    let rgb = image::DynamicImage::from_decoder(decoder)?.into_rgb8();
+    let mut out = Vec::with_capacity(w as usize * h as usize * 16);
+    for pixel in rgb.as_raw().as_chunks::<3>().0 {
+        let [r, g, b] = pixel.map(|c| c as f32 / 255.);
+        out.extend_from_slice(bytemuck::bytes_of(&[r, g, b, 1.]));
     }
-    Ok((width, height, out))
+    Ok(out)
 }
 
 pub(crate) fn normalize_hdr_image_tonemap(
@@ -438,76 +271,12 @@ pub fn save_chunk_with_codec(
     );
 
     let b = samples.len();
-    anyhow::ensure!(b > 0, "cannot write an empty chunk");
-    let first = &samples[0];
-    anyhow::ensure!(
-        first.view_dim > 0
-            && !first.views.is_empty()
-            && first.views.len().is_multiple_of(first.view_dim as usize),
-        "sample views must contain complete camera/timestep groups"
-    );
-    anyhow::ensure!(
-        samples
-            .iter()
-            .all(|sample| sample.view_dim == first.view_dim
-                && sample.views.len() == first.views.len()),
-        "every sample in a chunk must have identical camera/timestep dimensions"
-    );
-    for (name, channel) in [
-        ("color", 0),
-        ("depth", 1),
-        ("normal", 2),
-        ("semantic", 3),
-        ("position", 4),
-        ("optical_flow", 5),
-        ("motion_vectors", 6),
-        ("co_visibility", 7),
-    ] {
-        let present: Vec<bool> = samples
-            .iter()
-            .flat_map(|sample| &sample.views)
-            .map(|view| {
-                ![
-                    &view.color,
-                    &view.depth,
-                    &view.normal,
-                    &view.semantic,
-                    &view.position,
-                    &view.optical_flow,
-                    &view.motion_vectors,
-                    &view.co_visibility,
-                ][channel]
-                    .is_empty()
-            })
-            .collect();
-        anyhow::ensure!(
-            present.iter().all(|value| *value == present[0]),
-            "{name} must be present for every view or absent for every view"
-        );
-    }
-    let view_dim = samples
-        .first()
-        .map(|s| s.view_dim as usize)
-        .unwrap_or(0)
-        .max(1);
-    let steps = samples
-        .first()
-        .map(|s| s.views.len() / view_dim)
-        .unwrap_or(0)
-        .max(1);
-
-    let native = crate::calibration::native_formats(samples);
-    let fallback = [width, height];
-    let [width, height] = if native {
-        first.views[0].image_size(fallback)
-    } else {
-        fallback
-    };
-    let mixed = native
-        && samples
-            .iter()
-            .flat_map(|s| &s.views)
-            .any(|v| v.image_size(fallback) != [width, height]);
+    let crate::archive::write::Grid {
+        cameras: view_dim,
+        steps,
+        size: [width, height],
+        mixed,
+    } = crate::archive::write::validate(samples, [width, height], export_ovoxel)?;
     let color_shape: [i64; 6] = [
         b as i64,
         steps as i64,
@@ -607,24 +376,14 @@ pub fn save_chunk_with_codec(
     let mut depth: Option<Vec<f32>> = None;
     let mut normal: Option<Vec<f32>> = None;
     let mut semantic: Option<Vec<f32>> = None;
-    let mut position: Option<Vec<f32>> = None;
+    let mut position = None;
+    let mut position_valid = Vec::new();
     let mut world_from_view: Vec<f32> = Vec::new();
     let mut fovy = Vec::new();
     let mut near = Vec::new();
     let mut far = Vec::new();
     let mut time = Vec::new();
     let mut aabb: Vec<f32> = Vec::new();
-    // O-Voxel accumulation (batched with offsets)
-    let mut ov_coords: Vec<u32> = Vec::new();
-    let mut ov_dual: Vec<u8> = Vec::new();
-    let mut ov_intersect: Vec<u8> = Vec::new();
-    let mut ov_base: Vec<u8> = Vec::new();
-    let mut ov_semantic: Vec<u16> = Vec::new();
-    let mut ov_semantic_label_offsets: Vec<i64> = Vec::with_capacity(samples.len() * 2);
-    let mut ov_semantic_labels: Vec<u8> = Vec::new();
-    let mut ov_offsets: Vec<i64> = Vec::with_capacity(samples.len() * 2);
-    let mut ov_resolution: Vec<u32> = Vec::with_capacity(samples.len());
-    let mut ov_aabb: Vec<f32> = Vec::with_capacity(samples.len() * 6);
     // Object OBB accumulation
     let mut class_to_idx: HashMap<String, i64> = HashMap::new();
     let mut class_names: Vec<String> = Vec::new();
@@ -674,12 +433,6 @@ pub fn save_chunk_with_codec(
     let mut pose_rotations: Vec<f32> = vec![0.0; b * pose_steps * max_humans * bone_count * 4];
 
     for (sample_idx, sample) in samples.iter().enumerate() {
-        assert_eq!(
-            sample.views.len(),
-            view_dim * steps,
-            "sample views len mismatch expected view_dim*steps"
-        );
-
         let mut sample_color: Option<Vec<f32>> = None;
 
         for (local_idx, view) in sample.views.iter().enumerate() {
@@ -755,15 +508,12 @@ pub fn save_chunk_with_codec(
                 if !view.position.is_empty() {
                     let rgba = decode_rgba_bytes(&view.position, width, height)
                         .context("failed to parse position")?;
-                    let position_buf =
-                        position.get_or_insert_with(|| vec![0.0; total_views * pixel_count * 3]);
-                    let base = (sample_idx * view_count + t * view_dim + v) * pixel_count * 3;
-                    for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
-                        let dst = base + i * 3;
-                        position_buf[dst] = chunk[0];
-                        position_buf[dst + 1] = chunk[1];
-                        position_buf[dst + 2] = chunk[2];
+                    let xyz = position
+                        .get_or_insert_with(|| Vec::with_capacity(total_views * pixel_count * 3));
+                    if position_valid.is_empty() {
+                        position_valid.reserve(total_views * pixel_count);
                     }
+                    crate::archive::position::pack(&rgba, xyz, &mut position_valid)?;
                 }
             }
             world_from_view.extend_from_slice(cast_slice(&view.world_from_view));
@@ -820,95 +570,6 @@ pub fn save_chunk_with_codec(
         }
 
         aabb.extend_from_slice(cast_slice(&sample.aabb));
-
-        if export_ovoxel {
-            if let Some(ref ov) = sample.ovoxel {
-                let start = (ov_coords.len() / 3) as i64;
-                debug_assert_eq!(ov.coords.len(), ov.dual_vertices.len());
-                debug_assert_eq!(ov.coords.len(), ov.intersected.len());
-                debug_assert_eq!(ov.coords.len(), ov.base_color.len());
-                debug_assert_eq!(ov.coords.len(), ov.semantics.len());
-                anyhow::ensure!(
-                    ov.semantic_labels.len() < 256,
-                    "ovoxel semantic label count {} exceeds u8 range",
-                    ov.semantic_labels.len()
-                );
-                let max_semantic = ov.semantics.iter().copied().max().unwrap_or(0);
-                anyhow::ensure!(
-                    max_semantic < 256,
-                    "ovoxel semantic id {} exceeds u8 range",
-                    max_semantic
-                );
-
-                if coords_sorted(&ov.coords) {
-                    let len = ov.coords.len() as i64;
-                    ov_offsets.extend_from_slice(&[start, len]);
-
-                    ov_coords.reserve(ov.coords.len() * 3);
-                    ov_dual.reserve(ov.dual_vertices.len() * 3);
-                    ov_intersect.reserve(ov.intersected.len());
-                    ov_base.reserve(ov.base_color.len() * 4);
-                    ov_semantic.reserve(ov.semantics.len());
-
-                    for c in &ov.coords {
-                        ov_coords.extend_from_slice(c);
-                    }
-                    for d in &ov.dual_vertices {
-                        ov_dual.extend_from_slice(d);
-                    }
-                    ov_intersect.extend_from_slice(&ov.intersected);
-                    for bc in &ov.base_color {
-                        ov_base.extend_from_slice(bc);
-                    }
-                    ov_semantic.extend_from_slice(&ov.semantics);
-                } else {
-                    let mut zipped: Vec<OvoxelTuple> = ov
-                        .coords
-                        .iter()
-                        .zip(ov.dual_vertices.iter())
-                        .zip(ov.intersected.iter())
-                        .zip(ov.base_color.iter())
-                        .zip(ov.semantics.iter())
-                        .map(|((((c, d), i), bc), s)| (*c, *d, *i, *bc, *s))
-                        .collect();
-                    zipped.sort_unstable_by_key(|a| a.0);
-
-                    let len = zipped.len() as i64;
-                    ov_offsets.extend_from_slice(&[start, len]);
-
-                    ov_coords.reserve(zipped.len() * 3);
-                    ov_dual.reserve(zipped.len() * 3);
-                    ov_intersect.reserve(zipped.len());
-                    ov_base.reserve(zipped.len() * 4);
-                    ov_semantic.reserve(zipped.len());
-
-                    for (c, d, i, bc, s) in zipped {
-                        ov_coords.extend_from_slice(&c);
-                        ov_dual.extend_from_slice(&d);
-                        ov_intersect.push(i);
-                        ov_base.extend_from_slice(&bc);
-                        ov_semantic.push(s);
-                    }
-                }
-
-                ov_resolution.push(ov.resolution);
-                for row in ov.aabb {
-                    ov_aabb.extend_from_slice(&row);
-                }
-
-                let label_bytes = serde_json::to_vec(&ov.semantic_labels).unwrap_or_default();
-                let lbl_start = ov_semantic_labels.len() as i64;
-                let lbl_len = label_bytes.len() as i64;
-                ov_semantic_label_offsets.extend_from_slice(&[lbl_start, lbl_len]);
-                ov_semantic_labels.extend(label_bytes);
-            } else {
-                // Keep alignment with placeholder offsets and metadata.
-                ov_offsets.extend_from_slice(&[(ov_coords.len() / 3) as i64, 0]);
-                ov_resolution.push(0);
-                ov_aabb.extend_from_slice(&[0.0; 6]);
-                ov_semantic_label_offsets.extend_from_slice(&[ov_semantic_labels.len() as i64, 0]);
-            }
-        }
 
         if max_obbs > 0 {
             for (local_idx, obb) in sample.object_obbs.iter().take(max_obbs).enumerate() {
@@ -968,44 +629,23 @@ pub fn save_chunk_with_codec(
             data: cast_slice(&color_shape).to_vec(),
         });
     }
-    let push_tensor = |name: &'static str,
-                       data: Vec<f32>,
-                       channels: usize,
-                       tensors: &mut Vec<TensorData>|
-     -> Result<()> {
-        if data.is_empty() {
-            return Ok(());
-        }
-        let shape = [
-            b,
-            steps,
-            view_dim,
-            height as usize,
-            width as usize,
-            channels,
-        ]
-        .to_vec();
-        tensors.push(TensorData {
-            name: name.to_string(),
-            dtype: Dtype::F32,
-            shape,
-            data: cast_slice(&data).to_vec(),
-        });
-        Ok(())
-    };
-
-    if let Some(color) = raw_color {
-        push_tensor("color", color, 3, &mut tensors)?;
+    if position.is_some() {
+        tensors.push(TensorData::new(
+            "position_valid",
+            Dtype::U8,
+            vec![b, steps, view_dim, height as usize, width as usize, 1],
+            position_valid,
+        ));
     }
-    if let Some(depth) = depth {
-        push_tensor("depth", depth, 1, &mut tensors)?;
-    }
-    if let Some(normal) = normal {
-        push_tensor("normal", normal, 3, &mut tensors)?;
-    }
-    if let Some(semantic) = semantic {
-        push_tensor("semantic", semantic, 3, &mut tensors)?;
-    }
+    // Retain the original contiguous float buffers. TensorView borrows
+    // their bytes until serialization completes.
+    let planes = [
+        ("color", raw_color, 3),
+        ("depth", depth, 1),
+        ("normal", normal, 3),
+        ("semantic", semantic, 3),
+        ("position", position, 3),
+    ];
     if !mixed {
         tensors.extend(crate::flow::encode(
             samples,
@@ -1015,9 +655,6 @@ pub fn save_chunk_with_codec(
             samples,
             [b, steps, view_dim, height as usize, width as usize],
         )?);
-    }
-    if let Some(position) = position {
-        push_tensor("position", position, 3, &mut tensors)?;
     }
     if !aabb.is_empty() {
         tensors.push(TensorData {
@@ -1166,22 +803,7 @@ pub fn save_chunk_with_codec(
     }
 
     if export_ovoxel {
-        push_ovoxel_tensors(
-            &mut tensors,
-            OvoxelTensorData {
-                coords: ov_coords,
-                dual: ov_dual,
-                intersected: ov_intersect,
-                base_color: ov_base,
-                semantic: ov_semantic,
-                semantic_label_offsets: ov_semantic_label_offsets,
-                semantic_labels: ov_semantic_labels,
-                offsets: ov_offsets,
-                resolution: ov_resolution,
-                aabb: ov_aabb,
-                batch: b,
-            },
-        )?;
+        crate::archive::voxels::encode(samples, crate::archive::Layout::Batch(b), &mut tensors)?;
     }
 
     for (name, data) in color_entries {
@@ -1193,19 +815,41 @@ pub fn save_chunk_with_codec(
         });
     }
 
-    let views = build_tensor_views(&tensors)?;
-    let serialized = serialize(views, None)?;
-    let compressed = compression.compress_owned(serialized)?;
-    let staging = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staging)?;
-    std::io::Write::write_all(&mut file, &compressed)?;
-    file.sync_all()?;
-    // Publishing a hard link is atomic and refuses to overwrite another producer's output.
-    fs::hard_link(&staging, &path)?;
-    fs::remove_file(staging)?;
+    let mut views = build_tensor_views(&tensors)?;
+    for (name, data, channels) in &planes {
+        if let Some(values) = data {
+            let shape = vec![
+                b,
+                steps,
+                view_dim,
+                height as usize,
+                width as usize,
+                *channels,
+            ];
+            views.push((
+                *name,
+                TensorView::new(Dtype::F32, shape, cast_slice(values))?,
+            ));
+        }
+    }
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut file = builder.tempfile_in(output_dir)?;
+    match compression {
+        Compression::None => safetensors::serialize_to_file(views, None, file.path())?,
+        _ => {
+            let serialized = serialize(views, None)?;
+            // Release all packed planes before opening the compression workspace.
+            drop((tensors, planes));
+            compression.write(&serialized, &mut file)?;
+        }
+    }
+    file.as_file().sync_all()?;
+    file.persist_noclobber(&path)?;
     Ok(path)
 }
 
@@ -1223,721 +867,27 @@ pub fn load_chunk(path: impl AsRef<Path>) -> Result<Vec<ZeroverseSample>> {
         .decompress_owned(data)
         .with_context(|| format!("failed to decompress chunk {:?}", path))?;
 
-    let tensors = SafeTensors::deserialize(&decompressed)?;
-
-    let mut class_names: Vec<String> = Vec::new();
-    if let Ok(class_tensor) = tensors.tensor("object_obb_class_names") {
-        let bytes: Vec<u8> = cast_slice(class_tensor.data()).to_vec();
-        if let Ok(names) = serde_json::from_slice::<Vec<String>>(&bytes) {
-            class_names = names;
-        }
-    }
-    let mut bone_names: Vec<String> = Vec::new();
-    if let Ok(name_tensor) = tensors.tensor("human_pose_bone_names") {
-        let bytes: Vec<u8> = cast_slice(name_tensor.data()).to_vec();
-        if let Ok(names) = serde_json::from_slice::<Vec<String>>(&bytes) {
-            bone_names = names;
-        }
-    }
-    let mut bone_parents: Vec<i64> = Vec::new();
-    if let Ok(parent_tensor) = tensors.tensor("human_pose_bone_parents") {
-        let parents: &[i64] = cast_slice(parent_tensor.data());
-        bone_parents = parents.to_vec();
-    }
-
-    let native = native::header(&tensors)?;
-    let color_shape: [i64; 6] = {
-        if let Some(([b, t, v], _)) = native {
-            [b as i64, t as i64, v as i64, 1, 1, 3]
-        } else if let Ok(tensor) = tensors.tensor("color_shape") {
-            anyhow::ensure!(
-                tensor.dtype() == Dtype::I64 && tensor.data().len() == 48,
-                "invalid color shape metadata"
-            );
-            let mut out = [0i64; 6];
-            out.copy_from_slice(cast_slice(tensor.data()));
-            out
-        } else {
-            let tensor = tensors
-                .tensor("color")
-                .context("chunk needs color_shape metadata or a raw color tensor")?;
-            anyhow::ensure!(
-                tensor.shape().len() == 6,
-                "raw color tensor must be [batch, steps, cameras, height, width, channels]"
-            );
-            std::array::from_fn(|index| tensor.shape()[index] as i64)
-        }
-    };
-    anyhow::ensure!(
-        color_shape.iter().all(|dimension| *dimension > 0) && color_shape[5] == 3,
-        "invalid capture shape"
-    );
-
-    let b = color_shape[0] as usize;
-    let steps = color_shape[1] as usize;
-    let view_dim = color_shape[2] as usize;
-    let height = color_shape[3] as usize;
-    let width = color_shape[4] as usize;
-    for (name, channels) in [
-        ("color", 3),
-        ("depth", 1),
-        ("normal", 3),
-        ("semantic", 3),
-        ("position", 3),
-    ] {
-        if let Ok(tensor) = tensors.tensor(name) {
-            anyhow::ensure!(
-                tensor.dtype() == Dtype::F32
-                    && tensor.shape() == [b, steps, view_dim, height, width, channels],
-                "{name} tensor shape or dtype disagrees with capture metadata"
-            );
-        }
-    }
-
-    let mut samples = vec![
-        ZeroverseSample {
-            views: vec![bevy_zeroverse::sample::View::default(); view_dim * steps],
-            view_dim: view_dim as u32,
-            aabb: [[0.0; 3]; 2],
-            object_obbs: Vec::new(),
-            human_instance_ids: Vec::new(),
-            human_poses: Vec::new(),
-            human_pose_steps: Vec::new(),
-            human_bone_names: bone_names.clone(),
-            human_bone_parents: bone_parents.clone(),
-            ovoxel: None,
-            indoor: None,
-            indoor_render_metadata: None,
-            sampling: None,
-            co_visibility_metadata: None,
-            annotation_precision: Default::default(),
-            annotation_glass: Default::default(),
-            color_encoding: Default::default(),
-        };
-        b
-    ];
-
-    for key in tensors.names() {
-        if let Some(index) = key.strip_prefix("capture_sampling_") {
-            let index: usize = index.parse().context("invalid capture sampling index")?;
-            let sample = samples
-                .get_mut(index)
-                .context("capture sampling index out of bounds")?;
-            let sampling: bevy_zeroverse::render::ssaa::CaptureSampling =
-                serde_json::from_slice(tensors.tensor(key)?.data())?;
-            sampling.validate().map_err(anyhow::Error::msg)?;
-            sample.sampling = Some(sampling);
-            continue;
-        }
-        if let Some(index) = key.strip_prefix("indoor_render_metadata_") {
-            let index: usize = index
-                .parse()
-                .context("invalid indoor render metadata index")?;
-            let sample = samples
-                .get_mut(index)
-                .context("indoor render metadata index out of bounds")?;
-            sample.indoor_render_metadata = Some(
-                serde_json::from_slice(tensors.tensor(key)?.data())
-                    .context("invalid indoor render metadata JSON")?,
-            );
-            continue;
-        }
-        if let Some(index) = key.strip_prefix("indoor_manifest_") {
-            let index: usize = index.parse().context("invalid indoor manifest index")?;
-            let sample = samples
-                .get_mut(index)
-                .context("indoor manifest index out of bounds")?;
-            sample.indoor = Some(
-                serde_json::from_slice(tensors.tensor(key)?.data())
-                    .context("invalid indoor manifest JSON")?,
-            );
-            continue;
-        }
-
-        if key.starts_with("color_jpg_") {
-            let idx: usize = key.trim_start_matches("color_jpg_").parse().unwrap_or(0);
-            let tensor = tensors.tensor(key)?;
-            let (_, _, rgba) = decode_jpeg_to_rgba_f32(tensor.data())?;
-            let sample_idx = idx / (view_dim * steps);
-            let local = idx % (view_dim * steps);
-            samples[sample_idx].views[local].color = cast_slice(&rgba).to_vec();
-            continue;
-        }
-    }
-
-    if let Ok(tensor) = tensors.tensor("annotation_glass") {
-        anyhow::ensure!(
-            tensor.dtype() == Dtype::U8 && tensor.shape() == [samples.len()],
-            "invalid annotation glass metadata"
-        );
-        for (sample, &value) in samples.iter_mut().zip(tensor.data()) {
-            sample.annotation_glass = match value {
-                0 => bevy_zeroverse::render::glass::AnnotationGlass::Surface,
-                1 => bevy_zeroverse::render::glass::AnnotationGlass::Through,
-                _ => anyhow::bail!("unknown annotation glass policy {value}"),
-            };
-        }
-    }
-    if let Ok(tensor) = tensors.tensor("annotation_precision") {
-        anyhow::ensure!(
-            tensor.dtype() == Dtype::U8 && tensor.data().len() == samples.len(),
-            "invalid annotation precision metadata"
-        );
-        for (sample, &precision) in samples.iter_mut().zip(tensor.data()) {
-            sample.annotation_precision = match precision {
-                0 => bevy_zeroverse::sample::AnnotationPrecision::Float16Hdr,
-                1 => bevy_zeroverse::sample::AnnotationPrecision::Float32Geometry,
-                _ => anyhow::bail!("unknown annotation precision {precision}"),
-            };
-        }
-    }
-    if let Ok(tensor) = tensors.tensor("color_encoding") {
-        anyhow::ensure!(
-            tensor.data().len() == samples.len(),
-            "invalid color encoding count"
-        );
-        for (sample, &encoding) in samples.iter_mut().zip(tensor.data()) {
-            sample.color_encoding = match encoding {
-                0 => bevy_zeroverse::render::color::ColorEncoding::Legacy,
-                2 => bevy_zeroverse::render::color::ColorEncoding::Srgb,
-                3 => bevy_zeroverse::render::color::ColorEncoding::LinearHdr,
-                _ => anyhow::bail!("unsupported stored color encoding {encoding}"),
-            };
-        }
-    }
-    let mut fill_tensor =
-        |name: &str,
-         channels: usize,
-         setter: &mut dyn FnMut(&mut bevy_zeroverse::sample::View, &[f32])| {
-            if let Ok(tensor) = tensors.tensor(name) {
-                let data: &[f32] = cast_slice(tensor.data());
-                for (b_idx, sample) in samples.iter_mut().enumerate().take(b) {
-                    for t in 0..steps {
-                        for v in 0..view_dim {
-                            let idx =
-                                (((b_idx * steps + t) * view_dim + v) * height * width * channels)
-                                    as usize;
-                            let slice = &data[idx..idx + height * width * channels];
-                            let view_idx = t * view_dim + v;
-                            setter(&mut sample.views[view_idx], slice);
-                        }
-                    }
-                }
-            }
-        };
-
-    fill_tensor("color", 3, &mut |view, data| {
-        let rgba: Vec<f32> = data
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 1.0])
-            .collect();
-        view.color = cast_slice(&rgba).to_vec();
-    });
-
-    fill_tensor("depth", 1, &mut |view, data| {
-        // expand depth to RGBA (store in depth buffer)
-        let mut rgba = Vec::with_capacity(data.len() * 4);
-        for d in data {
-            rgba.extend_from_slice(&[*d; 4]);
-        }
-        view.depth = cast_slice(&rgba).to_vec();
-    });
-
-    fill_tensor("normal", 3, &mut |view, data| {
-        let mut rgba = Vec::with_capacity(data.len() / 3 * 4);
-        for chunk in data.as_chunks::<3>().0.iter() {
-            let w = chunk[0];
-            rgba.extend_from_slice(chunk);
-            rgba.push(w);
-        }
-        view.normal = cast_slice(&rgba).to_vec();
-    });
-
-    fill_tensor("semantic", 3, &mut |view, data| {
-        let mut rgba = Vec::with_capacity(data.len() / 3 * 4);
-        for chunk in data.as_chunks::<3>().0.iter() {
-            let w = chunk[0];
-            rgba.extend_from_slice(chunk);
-            rgba.push(w);
-        }
-        view.semantic = cast_slice(&rgba).to_vec();
-    });
-
-    fill_tensor("position", 3, &mut |view, data| {
-        let mut rgba = Vec::with_capacity(data.len() / 3 * 4);
-        for chunk in data.as_chunks::<3>().0.iter() {
-            let w = chunk[0];
-            rgba.extend_from_slice(chunk);
-            rgba.push(w);
-        }
-        view.position = cast_slice(&rgba).to_vec();
-    });
-
-    if let Ok(tensor) = tensors.tensor("world_from_view") {
-        let data: &[f32] = cast_slice(tensor.data());
-        for (b_idx, sample) in samples.iter_mut().enumerate().take(b) {
-            for t in 0..steps {
-                for v in 0..view_dim {
-                    let idx = ((b_idx * steps + t) * view_dim + v) * 16;
-                    let slice = &data[idx..idx + 16];
-                    let mut mat = [[0.0f32; 4]; 4];
-                    for r in 0..4 {
-                        for c in 0..4 {
-                            mat[r][c] = slice[r * 4 + c];
-                        }
-                    }
-                    let view_idx = t * view_dim + v;
-                    sample.views[view_idx].world_from_view = mat;
-                }
-            }
-        }
-    }
-
-    if let Ok(tensor) = tensors.tensor("aabb") {
-        let data: &[f32] = cast_slice(tensor.data());
-        for (b_idx, sample) in samples.iter_mut().enumerate().take(b) {
-            let start = b_idx * 6;
-            let slice = &data[start..start + 6];
-            sample.aabb = [
-                [slice[0], slice[1], slice[2]],
-                [slice[3], slice[4], slice[5]],
-            ];
-        }
-    }
-
-    let has_per_sample_ovoxel = tensors
-        .names()
-        .iter()
-        .any(|n| n.starts_with("ovoxel_coords_"));
-    if has_per_sample_ovoxel {
-        for (idx, sample) in samples.iter_mut().enumerate().take(b) {
-            let suffix = format!("{idx:06}");
-            let names = |prefix: &str| format!("{prefix}{suffix}");
-            let coords = if let Ok(t) = tensors.tensor(&names("ovoxel_coords_")) {
-                t
-            } else {
-                continue;
-            };
-            let dual = if let Ok(t) = tensors.tensor(&names("ovoxel_dual_vertices_")) {
-                t
-            } else {
-                continue;
-            };
-            let intersected = if let Ok(t) = tensors.tensor(&names("ovoxel_intersected_")) {
-                t
-            } else {
-                continue;
-            };
-            let base = if let Ok(t) = tensors.tensor(&names("ovoxel_base_color_")) {
-                t
-            } else {
-                continue;
-            };
-            let semantic = if let Ok(t) = tensors.tensor(&names("ovoxel_semantic_")) {
-                t
-            } else {
-                continue;
-            };
-            let semantic_labels = if let Ok(t) = tensors.tensor(&names("ovoxel_semantic_labels_")) {
-                t
-            } else {
-                continue;
-            };
-            let res = if let Ok(t) = tensors.tensor(&names("ovoxel_resolution_")) {
-                t
-            } else {
-                continue;
-            };
-            let aabb = if let Ok(t) = tensors.tensor(&names("ovoxel_aabb_")) {
-                t
-            } else {
-                continue;
-            };
-
-            let coords = match decode_ovoxel_coords(&coords) {
-                Some(coords) => coords,
-                None => continue,
-            };
-            let dual: &[[u8; 3]] = cast_slice(dual.data());
-            let base: &[[u8; 4]] = cast_slice(base.data());
-            let intersect_data: &[u8] = cast_slice(intersected.data());
-            let semantic_data = decode_ovoxel_semantics(Some(&semantic), coords.len());
-            let res: &[u32] = cast_slice(res.data());
-            let aabb_data: &[[[f32; 3]; 2]] = cast_slice(aabb.data());
-            if coords.is_empty() {
-                continue;
-            }
-            let mut slice: Vec<OvoxelTuple> = coords
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    (
-                        *c,
-                        dual.get(i).copied().unwrap_or([0, 0, 0]),
-                        intersect_data.get(i).copied().unwrap_or(0),
-                        base.get(i).copied().unwrap_or([0, 0, 0, 0]),
-                        semantic_data.get(i).copied().unwrap_or(0),
-                    )
-                })
-                .collect();
-            slice.sort_by_key(|a| a.0);
-
-            let palette: Vec<String> = serde_json::from_slice(semantic_labels.data())
-                .unwrap_or_else(|_| vec!["unlabeled".into()]);
-
-            let mut ov = bevy_zeroverse::sample::OvoxelSample {
-                coords: Vec::with_capacity(slice.len()),
-                dual_vertices: Vec::with_capacity(slice.len()),
-                intersected: Vec::with_capacity(slice.len()),
-                base_color: Vec::with_capacity(slice.len()),
-                semantics: Vec::with_capacity(slice.len()),
-                semantic_labels: palette,
-                resolution: *res.first().unwrap_or(&0),
-                aabb: *aabb_data.first().unwrap_or(&[[0.0; 3]; 2]),
-            };
-            for (c, d, inter, bc, s) in slice.into_iter() {
-                ov.coords.push(c);
-                ov.dual_vertices.push(d);
-                ov.intersected.push(inter);
-                ov.base_color.push(bc);
-                ov.semantics.push(s);
-            }
-            sample.ovoxel = Some(ov);
-        }
-    } else if let (
-        Ok(coords),
-        Ok(dual),
-        Ok(intersected),
-        Ok(base),
-        Ok(semantic),
-        Ok(semantic_offsets),
-        Ok(semantic_labels),
-        Ok(offsets),
-        Ok(res),
-        Ok(aabb),
-    ) = (
-        tensors.tensor("ovoxel_coords"),
-        tensors.tensor("ovoxel_dual_vertices"),
-        tensors.tensor("ovoxel_intersected"),
-        tensors.tensor("ovoxel_base_color"),
-        tensors.tensor("ovoxel_semantic"),
-        tensors.tensor("ovoxel_semantic_label_offsets"),
-        tensors.tensor("ovoxel_semantic_labels"),
-        tensors.tensor("ovoxel_offsets"),
-        tensors.tensor("ovoxel_resolution"),
-        tensors.tensor("ovoxel_aabb"),
-    ) && let Some(coords) = decode_ovoxel_coords(&coords)
-    {
-        let dual: &[[u8; 3]] = cast_slice(dual.data());
-        let base: &[[u8; 4]] = cast_slice(base.data());
-        let semantic_data = decode_ovoxel_semantics(Some(&semantic), coords.len());
-        let offsets: &[[i64; 2]] = cast_slice(offsets.data());
-        let res: &[u32] = cast_slice(res.data());
-        let aabb_data: &[[[f32; 3]; 2]] = cast_slice(aabb.data());
-        let intersect_data: &[u8] = cast_slice(intersected.data());
-        let semantic_label_offsets: &[[i64; 2]] = cast_slice(semantic_offsets.data());
-        let semantic_label_blob: &[u8] = semantic_labels.data();
-
-        for (idx, sample) in samples.iter_mut().enumerate().take(b) {
-            let off = offsets.get(idx).cloned().unwrap_or([0, 0]);
-            let start = off[0].max(0) as usize;
-            let len = off[1].max(0) as usize;
-            if start >= coords.len() || len == 0 {
-                continue;
-            }
-            let end = (start + len).min(coords.len());
-            let mut slice: Vec<OvoxelTuple> = Vec::with_capacity(end - start);
-            for (i, coord) in coords.iter().enumerate().skip(start).take(end - start) {
-                slice.push((
-                    *coord,
-                    dual.get(i).copied().unwrap_or([0, 0, 0]),
-                    intersect_data.get(i).copied().unwrap_or(0),
-                    base.get(i).copied().unwrap_or([0, 0, 0, 0]),
-                    semantic_data.get(i).copied().unwrap_or(0),
-                ));
-            }
-            slice.sort_by_key(|a| a.0);
-
-            let label_off = semantic_label_offsets.get(idx).cloned().unwrap_or([0, 0]);
-            let lbl_start = label_off[0].max(0) as usize;
-            let lbl_len = label_off[1].max(0) as usize;
-            let end_lbl = (lbl_start + lbl_len).min(semantic_label_blob.len());
-            let mut palette: Vec<String> = if lbl_start >= semantic_label_blob.len() || lbl_len == 0
-            {
-                Vec::new()
-            } else {
-                serde_json::from_slice(&semantic_label_blob[lbl_start..end_lbl]).unwrap_or_default()
-            };
-            if palette.is_empty() {
-                palette.push("unlabeled".to_string());
-            }
-
-            let mut ov = bevy_zeroverse::sample::OvoxelSample {
-                coords: Vec::with_capacity(slice.len()),
-                dual_vertices: Vec::with_capacity(slice.len()),
-                intersected: Vec::with_capacity(slice.len()),
-                base_color: Vec::with_capacity(slice.len()),
-                semantics: Vec::with_capacity(slice.len()),
-                semantic_labels: palette,
-                resolution: *res.get(idx).unwrap_or(&0),
-                aabb: *aabb_data.get(idx).unwrap_or(&[[0.0; 3]; 2]),
-            };
-            for (c, d, inter, bc, s) in slice.into_iter() {
-                ov.coords.push(c);
-                ov.dual_vertices.push(d);
-                ov.intersected.push(inter);
-                ov.base_color.push(bc);
-                ov.semantics.push(s);
-            }
-            sample.ovoxel = Some(ov);
-        }
-    }
-
-    if let (Ok(center), Ok(scale), Ok(rotation), Ok(class_idx)) = (
-        tensors.tensor("object_obb_center"),
-        tensors.tensor("object_obb_scale"),
-        tensors.tensor("object_obb_rotation"),
-        tensors.tensor("object_obb_class_idx"),
-    ) {
-        let centers: &[f32] = cast_slice(center.data());
-        let scales: &[f32] = cast_slice(scale.data());
-        let rotations: &[f32] = cast_slice(rotation.data());
-        let class_ids: &[i64] = cast_slice(class_idx.data());
-
-        let max_obbs = center.shape().get(1).copied().unwrap_or(0);
-        let instance_tensor = tensors.tensor("object_obb_instance_ids").ok();
-        let instance_ids: Option<&[i64]> = if let Some(tensor) = instance_tensor.as_ref() {
-            ensure!(
-                tensor.dtype() == Dtype::I64 && tensor.shape() == [b, max_obbs],
-                "invalid OBB instance IDs"
-            );
-            Some(cast_slice(tensor.data()))
-        } else {
-            None
-        };
-
-        for (b_idx, sample) in samples.iter_mut().enumerate().take(b) {
-            let base_center = b_idx * max_obbs * 3;
-            let base_rot = b_idx * max_obbs * 4;
-            let base_class = b_idx * max_obbs;
-
-            for i in 0..max_obbs {
-                let cls = class_ids[base_class + i];
-                if cls < 0 {
-                    continue;
-                }
-
-                let c_idx = base_center + i * 3;
-                let r_idx = base_rot + i * 4;
-
-                let class_name = class_names
-                    .get(cls as usize)
-                    .cloned()
-                    .unwrap_or_else(|| "unknown".to_string());
-
-                sample
-                    .object_obbs
-                    .push(bevy_zeroverse::sample::ObjectObbSample {
-                        instance_id: instance_ids
-                            .and_then(|ids| ids.get(base_class + i).copied())
-                            .filter(|id| *id >= 0),
-                        center: [centers[c_idx], centers[c_idx + 1], centers[c_idx + 2]],
-                        scale: [scales[c_idx], scales[c_idx + 1], scales[c_idx + 2]],
-                        rotation: [
-                            rotations[r_idx],
-                            rotations[r_idx + 1],
-                            rotations[r_idx + 2],
-                            rotations[r_idx + 3],
-                        ],
-                        class_name,
-                    });
-            }
-        }
-    }
-
-    if let (Ok(position), Ok(rotation)) = (
-        tensors.tensor("human_pose_position"),
-        tensors.tensor("human_pose_rotation"),
-    ) {
-        let positions: &[f32] = cast_slice(position.data());
-        let rotations: &[f32] = cast_slice(rotation.data());
-        let shape = position.shape();
-        let (pose_steps, max_humans, bone_count, has_steps) = match shape.len() {
-            5 => (
-                shape.get(1).copied().unwrap_or(1),
-                shape.get(2).copied().unwrap_or(0),
-                shape.get(3).copied().unwrap_or(0),
-                true,
-            ),
-            4 => (
-                1,
-                shape.get(1).copied().unwrap_or(0),
-                shape.get(2).copied().unwrap_or(0),
-                false,
-            ),
-            _ => (0, 0, 0, false),
-        };
-
-        let stored_counts = tensors.tensor("human_count").ok();
-        let human_counts: Option<&[i64]> = if let Some(tensor) = stored_counts.as_ref() {
-            ensure!(
-                tensor.dtype() == Dtype::I64 && tensor.shape() == [b],
-                "invalid human_count metadata"
-            );
-            Some(cast_slice(tensor.data()))
-        } else {
-            None
-        };
-        for (sample_idx, sample) in samples.iter_mut().enumerate().take(b) {
-            let count = human_counts.map_or_else(
-                || {
-                    sample
-                        .indoor
-                        .as_ref()
-                        .map_or(max_humans as i64, |scene| scene.humans.len() as i64)
-                },
-                |counts| counts[sample_idx],
-            );
-            ensure!(
-                count >= 0 && count as usize <= max_humans,
-                "human_count exceeds pose tensor"
-            );
-            sample.human_instance_ids = if let Ok(tensor) = tensors.tensor("human_instance_ids") {
-                ensure!(
-                    tensor.dtype() == Dtype::I64 && tensor.shape() == [b, max_humans],
-                    "invalid human_instance_ids metadata"
-                );
-                let ids: &[i64] = cast_slice(tensor.data());
-                ids[sample_idx * max_humans..sample_idx * max_humans + count as usize].to_vec()
-            } else {
-                (0..count).collect()
-            };
-            let mut step_poses = Vec::with_capacity(pose_steps);
-            for step in 0..pose_steps {
-                let mut poses = Vec::with_capacity(max_humans);
-                for human_idx in 0..count as usize {
-                    let mut bone_positions = Vec::with_capacity(bone_count);
-                    let mut bone_rotations = Vec::with_capacity(bone_count);
-
-                    for bone_idx in 0..bone_count {
-                        let base = if has_steps {
-                            (((sample_idx * pose_steps + step) * max_humans + human_idx)
-                                * bone_count
-                                + bone_idx)
-                                * 3
-                        } else {
-                            ((sample_idx * max_humans + human_idx) * bone_count + bone_idx) * 3
-                        };
-                        let pos = if base + 2 < positions.len() {
-                            [positions[base], positions[base + 1], positions[base + 2]]
-                        } else {
-                            [0.0; 3]
-                        };
-                        bone_positions.push(pos);
-
-                        let r_base = if has_steps {
-                            (((sample_idx * pose_steps + step) * max_humans + human_idx)
-                                * bone_count
-                                + bone_idx)
-                                * 4
-                        } else {
-                            ((sample_idx * max_humans + human_idx) * bone_count + bone_idx) * 4
-                        };
-                        let rot = if r_base + 3 < rotations.len() {
-                            [
-                                rotations[r_base],
-                                rotations[r_base + 1],
-                                rotations[r_base + 2],
-                                rotations[r_base + 3],
-                            ]
-                        } else {
-                            [0.0; 4]
-                        };
-                        bone_rotations.push(rot);
-                    }
-
-                    poses.push(bevy_zeroverse::sample::HumanPoseSample {
-                        bone_positions,
-                        bone_rotations,
-                    });
-                }
-
-                step_poses.push(poses);
-            }
-
-            sample.human_poses = step_poses.first().cloned().unwrap_or_default();
-            sample.human_pose_steps = step_poses;
-        }
-    }
-
-    fn set_fovy(v: &mut bevy_zeroverse::sample::View, x: f32) {
-        v.fovy = x;
-    }
-    fn set_near(v: &mut bevy_zeroverse::sample::View, x: f32) {
-        v.near = x;
-    }
-    fn set_far(v: &mut bevy_zeroverse::sample::View, x: f32) {
-        v.far = x;
-    }
-    fn set_time(v: &mut bevy_zeroverse::sample::View, x: f32) {
-        v.time = x;
-    }
-
-    type ViewSetter = fn(&mut bevy_zeroverse::sample::View, f32);
-    let scalar_fields: [(&str, ViewSetter); 4] = [
-        ("fovy", set_fovy),
-        ("near", set_near),
-        ("far", set_far),
-        ("time", set_time),
-    ];
-
-    for (name, setter) in scalar_fields {
-        if let Ok(tensor) = tensors.tensor(name) {
-            let data: &[f32] = cast_slice(tensor.data());
-            for (b_idx, sample) in samples.iter_mut().enumerate().take(b) {
-                for t in 0..steps {
-                    for v in 0..view_dim {
-                        let idx = (b_idx * steps + t) * view_dim + v;
-                        let view_idx = t * view_dim + v;
-                        setter(&mut sample.views[view_idx], data[idx]);
-                    }
-                }
-            }
-        }
-    }
-
-    crate::flow::decode(&tensors, &mut samples, [b, steps, view_dim, height, width])?;
-    crate::calibration::decode(
-        &tensors,
-        &mut samples,
-        &[b, steps, view_dim],
-        native.is_none().then_some([width as u32, height as u32]),
-    )?;
-    for sample in &samples {
-        crate::calibration::validate_bank(sample)?;
-    }
-    if let Some((_, mask)) = native {
-        native::decode(&tensors, &mut samples, mask)?;
-    }
-    crate::co_visibility::decode(&tensors, &mut samples, [b, steps, view_dim, height, width])?;
-    Ok(samples)
+    read::decode(&SafeTensors::deserialize(&decompressed)?)
+        .with_context(|| format!("failed to decode chunk {}", path.display()))
 }
 
 pub fn discover_chunks(root: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
-    let mut files: Vec<_> = fs::read_dir(root)?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|p| {
-            if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                ext.ends_with("lz4") || ext.ends_with("zst") || ext.ends_with("safetensors")
-            } else {
-                false
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root)? {
+        // Skipping an unreadable directory entry would shift dataset indices.
+        let entry = entry?;
+        let path = entry.path();
+        if matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("lz4" | "zst" | "safetensors")
+        ) {
+            let kind = entry.file_type()?;
+            if kind.is_file() || (kind.is_symlink() && path.metadata()?.is_file()) {
+                files.push(path);
             }
-        })
-        .collect();
-    files.sort();
+        }
+    }
+    crate::archive::sort_indexed(&mut files);
     Ok(files)
 }
 

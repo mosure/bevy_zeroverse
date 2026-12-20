@@ -122,7 +122,10 @@ fn functional_programs_keep_support_and_capacity_receipts_through_storage() {
 fn storage_preserves_primary_bounds_and_positions_outside_them() {
     let mut original = sample();
     original.aabb = [[-2., 0., -3.], [2., 4., 3.]];
-    let positions = [[-0.25_f32, 1.5, 0.75, 1.]; 64];
+    let mut positions = [[-0.25_f32, 1.5, 0.75, 1.]; 64];
+    positions[0] = [0., 0., 0., 1.];
+    positions[1] = [0.; 4];
+    positions[2] = [0., 0.5, 0.25, 1.];
     original.views[0].position = bytemuck::cast_slice(&positions).to_vec();
     let dir = tempfile::tempdir().unwrap();
     let path = save_chunk(
@@ -142,7 +145,7 @@ fn storage_preserves_primary_bounds_and_positions_outside_them() {
         assert_eq!(decoded.aabb, original.aabb);
         let decoded_positions: &[[f32; 4]] = bytemuck::cast_slice(&decoded.views[0].position);
         for (expected, actual) in positions.iter().zip(decoded_positions) {
-            assert_eq!(expected[..3], actual[..3]);
+            assert_eq!(expected, actual);
         }
     }
 }

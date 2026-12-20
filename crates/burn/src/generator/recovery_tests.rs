@@ -1,7 +1,13 @@
+use super::writer::{WriteJob, complete_rejection_after_exports};
 use super::*;
+use admission::PublicationReceipt;
 use admission::{CaptureEvent, CaptureOutcome, RejectionPolicy};
 use bevy_zeroverse::sample::failure::{SceneRejection, SceneRejectionKind};
-use std::sync::Mutex;
+use std::{
+    sync::{Mutex, mpsc},
+    thread,
+    time::Duration,
+};
 
 #[test]
 fn rejection_receipt_waits_for_previous_atomic_export_and_writer_errors_remain_fatal() {
@@ -52,7 +58,7 @@ fn rejection_receipt_waits_for_previous_atomic_export_and_writer_errors_remain_f
                         path: "000005.tar".into(),
                     }),
                 );
-                assert!(matches!(rx.recv().unwrap().data, WriteData::Fence));
+                assert!(matches!(rx.recv().unwrap(), WriteJob::Fence));
             }
         });
         let capture = thread::spawn(move || {
