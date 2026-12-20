@@ -439,6 +439,8 @@ count near the end of a finite run. CPU file encoding remains bounded and overla
 The [three-view 512×512 throughput report](generation_throughput.md) includes
 capture and complete-export timings, process-count comparisons and pixel checks.
 
+### Worker supervision
+
 Finite indoor jobs using `--per-process=true` replace each child after at most
 256 captured scenes by default. Set `--max-scenes-per-process 16` for a shorter
 lifetime, or `--max-scenes-per-process 0` to disable replacement; the alias
@@ -460,6 +462,19 @@ seeds remain unchanged. The limit and worker count are scheduling choices and ma
 change on a compatible resume. `worker_lifecycle.jsonl` records each parent run,
 child PID, reused worker slot, job ID, assigned sample/chunk spans, and terminal
 status without retaining an ever-growing in-memory job list.
+
+For an unattended job, `--worker-stall-secs 300` gives each child five minutes
+to capture a sample, finish a chunk or exit. Set the limit above the slowest
+expected cold start, sample, write and shutdown. It defaults to zero (disabled).
+The parent checks each worker independently, including with `--no-ui`. It
+counts advances in the loopback progress reports on its own monotonic clock.
+Duplicate reports and reports from a previous job in the same slot do not
+extend the deadline. A report delivery failure can also trigger the limit.
+
+The separate `--timeout-secs` governs individual samples inside the renderer.
+If the renderer itself stops responding, the parent can still cancel and reap
+the workers. It exits with an error identifying the stalled PID and sample
+range and records `"reason":"worker_stalled"` on that child's cancellation.
 
 On Linux with glibc and x86-64, spawned indoor workers default to streaming
 memory copies for larger GPU uploads. The child receives
@@ -903,7 +918,10 @@ To append another 100 samples, repeat the capture settings with `--resume
 restored. The sample count means additional samples, not a target total.
 Resume verifies the capture contract, counts actual records in every chunk
 (including partial chunks), and rejects missing chunk/sample indices or
-incomplete records. New generation refuses existing indexed output. Writes
+incomplete records. The parent checks the entire range against the resolved
+capture settings and any request list before dispatch. For a new indoor job
+it publishes the seed contract atomically and refuses existing indexed output.
+Use a single parent per output directory during resume. Writes
 publish completed chunks or sample folders atomically. Failed or missing
 modalities, non-finite buffers, unexpected seed/index ordering, and geometric
 alignment failures stop generation; they do not silently skip scene seeds.

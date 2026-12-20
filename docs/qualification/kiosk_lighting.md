@@ -1,5 +1,183 @@
 # Kiosk rendering and lighting checks
 
+## Check a running kiosk from outside the process
+
+On Linux, `scripts/soak_kiosk.py` starts the normal launcher on a private
+Xvfb display. It needs Xvfb, xauth, Python Xlib, NumPy and Pillow with XCB.
+The display can use a hardware Vulkan adapter. Check the adapter name in
+`trace.log`. Pick a fresh output directory for every trial.
+
+```sh
+cargo build --release --locked --bin bevy_zeroverse
+WGPU_BACKEND=vulkan python scripts/soak_kiosk.py \
+  --output out/kiosk-long --seconds 43200 --period .25 \
+  --min-rooms 1200 --max-still 18 --max-snapshots 3800 \
+  --snapshot-every 55 -- --indoor-seed 231
+```
+
+To exercise the transition into Studio repeatedly, shorten the room
+interval and use `--toggle-every` to send F1. Pick a probe rectangle inside
+the camera image in both layouts so changes to the controls cannot hide
+a frozen view. Coordinates are fractions of the Xvfb display, measured
+from the top left. The following settings work for a single 16:9 camera
+in a 1200 × 800 window at scale factor 1.
+
+```sh
+WGPU_BACKEND=vulkan python scripts/soak_kiosk.py \
+  --output out/kiosk-f1 --screen 1280x900 --seconds 10800 \
+  --period .15 --toggle-every 139 --probe .40 .26 .78 .63 \
+  --min-rooms 1100 --max-still 18 --max-snapshots 3500 \
+  -- --indoor-seed 1200 --width 384 --height 216 --ssaa-factor 1 --regenerate-ms 2400
+```
+
+To test fullscreen, resizing, iconification and restore, install Openbox
+alongside the Xvfb dependencies. This command starts it on a private
+1440 × 900 display. It runs the launcher and exercises F1, F11, regeneration
+and Escape. The same check works with a single camera or a dense grid.
+
+```sh
+WGPU_BACKEND=vulkan python scripts/smoke_kiosk_window.py \
+  --output out/kiosk-window --cycles 8 -- \
+  --indoor-seed 4700 --width 640 --height 360 --ssaa-factor 1 \
+  --num-cameras 3 --indoor-density .95 --indoor-human-density .85
+```
+
+On X11 the window retains the top left of the previous frame while the
+swapchain resizes. Newly exposed strips should be black until the next
+draw. A solid white strip fails the test and saves `exposed-edge.png`.
+When a window is unmapped the server may discard the entire picture.
+Check `restore_seconds` in `summary.json` for the delay to a nonblank frame
+after each restore. The test also requires a new RGB submission, a changed
+picture and a clean exit. These checks complement the continuous soak.
+
+For a targeted handoff check, send F1 when each successor is installed.
+The first room stays in viewport-only mode. Opening Studio just as the
+next cameras start drawing used to show a blank viewport at seed 1374.
+Use a short period to sample that window. The test fails if multiple
+transitions pass between polls.
+
+```sh
+WGPU_BACKEND=vulkan python scripts/soak_kiosk.py \
+  --output out/kiosk-handoff --screen 1280x900 --seconds 150 \
+  --period .04 --toggle-on-install --probe .40 .26 .78 .63 \
+  --min-rooms 10 --max-still 18 \
+  -- --indoor-seed 1373 --width 384 --height 216 --ssaa-factor 1 --regenerate-ms 2400
+```
+
+The launcher must stay alive, show a picture and exit successfully on
+Escape. Panics, watchdog restarts, flat samples after startup, missed
+room-count or still-time limits, and a requested F1 run without a
+successful key send fail the check. The room count measures installations.
+Check `frames/frames.jsonl` for measured picture changes and the most recent
+installation. The displayed room can lag the installed seed while its
+replacement warms up.
+
+For a grid, repeat `--tile` with a rectangle inside each camera image. A
+moving neighbor can hide a frozen view if you measure only the full window.
+Each rectangle must independently pass the startup, blank and still-image
+checks. The `tiles` records in the summary and frame log follow argument
+order. These three rectangles stay inside the occupied tiles of a 2 × 2
+grid when F1 opens Studio at scale factor 1 on this display.
+
+```sh
+WGPU_BACKEND=vulkan python scripts/soak_kiosk.py \
+  --output out/kiosk-grid --screen 1600x900 --seconds 240 --period .155 \
+  --toggle-on-install --probe .23 .18 .71 .60 \
+  --tile .26 .16 .35 .35 --tile .53 .16 .72 .35 --tile .26 .56 .35 .72 \
+  --max-still 18 --max-room-gap 44 --require-sequential --min-rooms 12 \
+  -- --indoor-seed 4868 --indoor-density .95 --indoor-human-density .85 \
+  --num-cameras 3 --width 640 --height 360 --ssaa-factor 1 --regenerate-ms 5300
+```
+
+Use `--num-cameras 4` and add `--tile .53 .56 .72 .72` before the
+separator to check the fourth tile. Inspect saved screenshots when
+changing the virtual screen, scale factor or view layout.
+
+To exercise shutdown during shader compilation, send Escape at the first
+change from a pinhole to a fisheye. On NVIDIA Vulkan this transition has
+reproduced a crash in a graphics driver worker during process exit.
+
+```sh
+WGPU_BACKEND=vulkan python scripts/soak_kiosk.py \
+  --output out/kiosk-exit --screen 960x540 --seconds 60 --period .04 \
+  --exit-on-install 2 --require-sequential \
+  -- --indoor-seed 1372 --width 384 --height 216 --ssaa-factor 1 --regenerate-ms 2400
+```
+
+In this test `--seconds` limits the wait for installation N. The sampler
+checks that it caught the requested transition, sent Escape and observed a
+clean exit within 15 seconds. Inspect `shutdown_s` in the summary. Use
+`--exit-on-install 1` to interrupt cold startup before any picture is due.
+On native platforms with asynchronous compilation, the final render update
+waits for active pipeline tasks. The renderer logs a warning and stops
+waiting after 45 seconds if a driver call stalls.
+
+`--max-first-picture 15` allows 15 seconds for visible content to appear.
+The dark startup window and black display border count as blank. The
+`--max-still` clock starts at the first picture. A return to the blank
+window during playback fails the check even if the next sample recovers.
+
+Use `--max-room-gap 50` for a 30-second preset to catch long waits even
+if the old room continues animating. This measures wall time between
+observed installation events, including startup and the final partial
+interval. Allow for the screenshot period and the speed of your machine.
+`--require-sequential` also fails on any reported skip or any repeated,
+missing or out-of-order installed seed. It accepts the normal wrap from
+the maximum 64-bit seed to zero. Leave this flag off when deliberately
+testing a rejection or recovery policy.
+
+The native launcher logs the same stage counters as the Studio progress API
+when `bevy_zeroverse::studio_progress=debug` is enabled in `RUST_LOG`. The
+sampler enables this automatically. To inspect an ongoing or interrupted run,
+read the trace directly.
+
+```sh
+python scripts/report_kiosk.py --launcher out/kiosk-long/trace.log
+```
+
+In `preparation`, look at `longest_completed`, `max_stage_ms` and
+`staging.largest_room` to find seeds to replay. The stage times partition
+active preparation time and exclude the remaining display interval once a
+successor is ready. Staging bytes cover nominal background mesh and image
+uploads. The first room loads synchronously and has no staging batches.
+
+In `first_draws`, compare `first_submitted` with `longest_transition` and
+`mean_transition_ms`. These measure the active wait for the first complete
+RGB grid to reach the GPU queue. The window can present it later. A single
+render attempt can wait for assets and pipelines at the same time. Counts
+reflect the final camera selection for that room. Retrieve the latest
+decision with `bevy_zeroverse::app::KioskFirstDraw::last(world)` or inspect
+`SceneCaptureState::draw_stats(root)` during warmup. Texture consumers must
+still wait for `SceneReadyForCapture`.
+Skipped preparations have their own reason counts and last progress
+snapshot. A completed preparation can still be waiting for its first
+optical image. Compare the timing with the external picture samples.
+
+`summary.json` also counts possible flashes. The sampler looks for a
+one-sample change followed by a return to similar pixels. Fast motion
+past a pillar or a light can produce the same signature. Inspect the
+three full-window images in a `*-flash.png` strip and replay the relevant
+seeds with a shorter period. The bounded snapshot budget reserves space
+for late anomalies. Sub-sample glitches can escape this check. Use the
+window integration tests below for exact handoff and surface failures.
+
+The dynamic preset also animates lamp dimmers and ceiling circuits.
+Seed 417 starts in a dark locker room. Café 1254 and basketball court
+1280 show how a circuit switch can resemble a missing lighting pass.
+The kiosk fades hard switches by default. Turn off **View & playback →
+Fade light switches** to inspect the exact timing used by dataset capture.
+To isolate the effect of the circuits, replay with **Switching & dimming
+lights** set to zero on the People page or use the same override on the
+command line.
+This keeps the camera, people and object motion active. Static lighting
+can also change indirect illumination, so compare the timing of the
+changes rather than expecting identical brightness.
+
+```sh
+target/release/bevy_zeroverse --kiosk --indoor-seed 417 \
+  --indoor-motion '{"light_change_fraction":0}'
+```
+
 ## Trace a native kiosk session
 
 Run from the checkout on the machine showing the problem. Choose a fresh
@@ -43,9 +221,22 @@ still differ when playback follows real time.
   room from a completed exposure. The current room and one staged successor
   can own assets simultaneously.
 * Compare `extract_s`, `render.return_s` and `render.last_window_return_s`.
-  `window_returns` counts updates that acquired a window texture and returned
-  from rendering. It doesn't confirm display scanout. Deliberate holds during
-  warmup and when covered can leave this counter unchanged.
+  `window_returns` counts updates that acquired a primary window texture
+  and consumed it during rendering. It doesn't confirm display scanout.
+  Deliberate holds during warmup and when covered can leave this counter
+  unchanged. `retained_drawable_updates` counts updates that left that
+  texture unwritten. Older traces included these in `window_returns`.
+* `preparation.pending` identifies the next room. Compare `mean_stage_ms`
+  and `max_stage_ms` for completed attempts. A long `uploads` interval can
+  include waiting for the GPU. `staging` counts batches and nominal bytes
+  across retries, excluding the initial synchronous room and GPU scratch
+  space. The stage times partition elapsed preparation time even when
+  lighting and uploads overlap. They exclude time spent waiting for the
+  display interval after completion.
+* Check `skipped_by_reason` and `last_skipped` for failed preparation,
+  sampling rejection or timeout before installation. A skipped attempt
+  never becomes an installed root. A replacement before the first optical
+  draw appears separately under `first_exposure`.
 * On macOS compare `resident_bytes`, `footprint_bytes` and
   [Metal allocated bytes](https://developer.apple.com/documentation/metal/mtldevice/currentallocatedsize)
   (`metal_allocated_bytes`) against the device's
@@ -228,8 +419,36 @@ Two separate tests exposed resource pressure in native kiosk mode.
   time per pair was 28.6 seconds between control runs of 29.1 and 29.3 seconds.
   Software Vulkan timings don't establish a Metal or training speedup.
 
-These two policies apply to the interactive native kiosk. Headless dataset
-captures keep their requested shadow resolution and original submission order.
+The array budget applies to native and browser kiosks. Early queue submission
+is native only. Headless captures keep the requested shadow resolution.
+
+### Shared sun shadows on fisheye cameras
+
+A single fisheye image can require five separate views of a room. In the RGB
+kiosk the renderer fits each cascade to the cropped viewports, including
+projection jitter, normal bias and the Gaussian filter footprint. It shares
+only maps that fit at the same texel size and that cover the original depth
+ranges. Bevy still prepares every camera. At draw time the renderer checks
+the actual camera order, lens owner, layers, depth texture, light, cascade
+index and matrix. Any intervening unrelated view ends reuse. No state is
+reused across frames. Legacy soft shadows and dataset rendering stay on the
+independent path.
+
+Exercise the live policy switch and compare screenshots on Linux with a
+Vulkan adapter and a private X server.
+
+```sh
+BEVY_ASSET_ROOT="$PWD" WGPU_BACKEND=vulkan \
+  xvfb-run -a -s '-screen 0 1600x1000x24' cargo test --locked --lib \
+  fisheye_sun_shadows_reuse_draws_and_restore_independent_output \
+  -- --ignored --nocapture --test-threads=1
+```
+
+On the GB10 Vulkan adapter the 1200 × 800 seed 503 comparison had a summed
+absolute difference of three 8-bit channel levels. Switching back to
+independent cascades restored the original bytes. This test fixes playback
+speed at zero and turns off temporal AA. It checks that draws were actually
+skipped, then checks that independent drawing resumed.
 
 ### Repeated visits
 
@@ -269,7 +488,7 @@ indices. It keeps the original tree for probe classification, ambiguous
 triangle edges and ties. The extra index is built on demand and has a
 96 MiB resident size limit per bake. This limit excludes construction
 scratch space and the original scene. A prebuilt GPU transport tree takes
-precedence. The GPU shader and the WebAssembly baker are unchanged.
+precedence.
 
 The CPU comparison used the native dynamic kiosk camera policy with one
 240 × 144 view, 0.85 m probe spacing, 256 rays per probe and three diffuse
@@ -287,7 +506,51 @@ relocated probes. The room set favored busy examples within each layout.
 These results measure the CPU baker specifically. They cannot predict
 frame rate or training throughput on a different machine.
 
+The native index can also pack triangle intersections into four lanes in
+the original leaf order. It falls back to indices if the conversion would
+exceed the same 96 MiB budget. In two alternating-order comparisons on
+Linux AArch64 with two CPU cores, 32 rooms at 384 × 216 and 256 rays per
+probe, mean bake time fell from 1.534 to 1.332 s. Mean time from starting
+preparation to a complete volume fell from 2.696 to 2.476 s. Mean reported
+transport storage rose from 47.0 to 63.1 MiB. All 32 volume fingerprints
+matched in both orders. This comparison isolates leaf packing and work
+distribution. See [generation timing](../generation_timing.md) for the
+CPU lighting benchmark.
+
 ### Transition recovery
+
+Studio keeps the last complete RGB view while a replacement prepares.
+When the controls are open, the old image and its seed remain visible
+under the live editor until the new camera bank has submitted its first
+draw. In viewport-only mode the kiosk can withhold the grid draw and leave
+the previous window image in place. The kiosk alternates two sets of
+camera targets, so opening Studio during that hold can redraw the last
+picture. Ownership follows the camera entities in the grid. A failed
+candidate can reuse an unpublished set, including on repeated attempts
+at the same seed. Headless sampling retains its independent single set.
+
+Asset and lighting preparation have a
+60 s active-time budget. The first optical draw has a separate 18 s limit,
+extended to 45 s for cold diffuse lighting. A cold browser blocked on
+pipeline compilation gets up to four checks within a hard 120 s limit.
+Suspended playback time is excluded. Automatic playback skips failed
+successors. Rejected dataset requests still return errors to the caller.
+
+Applications can inspect
+`scene::procedural_indoor::StudioProgress::current(world)`,
+`last_prepared(world)` and `last_skipped(world)` without advancing a job.
+Compare `stage_ms`, `upload_batches` and `staged_bytes` when the next room
+arrives late. Successful preparation can precede the first optical draw.
+The default `preparation::StudioUploadPolicy::Auto` allows larger batches
+after a responsive hardware queue signals completion. Insert
+`StudioUploadPolicy::Conservative` before startup for a smaller-batch
+control. Both paths preserve the active scene, materials and motion.
+On hardware WebGPU a completion within 1.4 s allows a nominal 12 MiB
+batch. While the next callback is pending, the queue may accept 6 MiB
+follow-ups at least 80 ms apart for up to 460 ms. The CPU checks its
+time budget after each asset. An indivisible asset can exceed the byte
+budget. Software adapters and missing queue signals use the ordinary
+frame-time policy.
 
 Before the CPU lighting change, a 4,006 s run with dynamic kiosk playback
 reached a ready exposure in 212 of 215 rooms. Seeds 232, 268 and 282 were
@@ -308,6 +571,8 @@ them separately because each owns a Winit event loop.
 cargo test --locked -p bevy_zeroverse --lib window_test::managed_sdr_window -- --ignored --test-threads=1
 cargo test --locked -p bevy_zeroverse --lib window_test::automated_window -- --ignored --test-threads=1
 cargo test --locked -p bevy_zeroverse --lib window_test::cold_daylight_window -- --ignored --test-threads=1
+cargo test --locked -p bevy_zeroverse --lib studio_redraws_controls_over_the_last_qualified_image -- --ignored --test-threads=1
+cargo test --locked -p bevy_zeroverse --lib watchdog::tests::losing_the_live_window_device -- --ignored --test-threads=1
 ```
 
 The first test injects two occluded acquisitions and three timeouts on
@@ -319,6 +584,10 @@ and show seed 73 before the five-minute display interval expires.
 The daylight test checks the irradiance binding on the optical camera
 and compares the first four window images for lost geometry and lighting
 discontinuities on seed 90107.
+The controls test holds the replacement, switches tabs and checks that
+the camera pixels stay identical while the surrounding panel redraws.
+The watchdog test destroys its own wgpu device after a real presentation
+and checks the exit and retry decision without relaunching the test binary.
 
 On macOS, cover and uncover the fullscreen window, switch Spaces, then
 sleep and wake the display. Check that animation resumes, the room

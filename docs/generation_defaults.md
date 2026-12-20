@@ -72,6 +72,39 @@ scene settings require another process.
 Both public entry points use the same bounded scheduling without requiring a
 queue-depth, upload, thread-budget or process-environment setting.
 
+### Embedding a renderer
+
+The [Burn live dataset](../crates/burn/README.md#live-captures-and-archive-reads)
+owns its renderer by default. Call `close()` after the last sample to check for
+shutdown errors. Retain one dataset across chunks.
+
+For a native Bevy host that needs direct control, use one of these interfaces.
+
+| Host | Startup | Lifetime |
+| --- | --- | --- |
+| Studio integration | `app::try_viewer_app` | The host owns the returned Bevy `App`. |
+| Manual capture loop | `headless::try_create_app(None, config, false)` | The host finishes, updates and drops the app. |
+| Background capture | `headless::BackgroundRenderer::start(Some(config), timeout)` | Keep the handle alive until all consumers finish. `close()` stops and joins the worker. |
+| Main-thread capture | `headless::ForegroundRenderer::prepare` | Reserve the renderer before starting clients. Call `try_run()` on the owning thread and `headless::request_exit()` from the last consumer. |
+
+Use `io::channels::request_sample` for managed capture. It serializes requests
+and replies, including errors and telemetry. A single timeout covers waiting
+for other clients, draining a late reply and receiving the requested frame.
+`RequestError::Timeout { previous: true }` means no new request was sent.
+Once sent, a capture can finish late. A retry drains its result before sending
+new work. Mixing raw channel reads with this API can consume another client's
+reply. Renderer startup has a separate timeout and requests cooperative
+shutdown on expiry. Joining a worker can take longer while driver calls finish.
+
+The native fallible builders validate the configuration before opening a window
+or device. With panic unwinding enabled, a Bevy plugin panic during viewer
+construction returns a diagnostic with the original cause. The process panic
+hook still runs. Check any `WGPU_BACKEND` override and the adapter's compute
+and storage buffer support before retrying. Start a fresh process to rebuild a
+window event loop. This recovery boundary excludes aborts and subsequent app
+updates. See [kiosk recovery](qualification/kiosk_lighting.md#transition-recovery)
+for the standalone presentation policy.
+
 ## CLI path
 
 `--scene-type procedural-indoor` resolves to four 256×256 views, one captured
@@ -92,14 +125,19 @@ not four independent rooms. Capacity reports must bind the resolved capture plan
 cargo run --release -p bevy_zeroverse_burn --bin zeroverse_gen -- \
   --scene-type procedural-indoor --output out/rooms --samples 128 --seed 200 \
   --width 512 --height 512 --cameras 3 --playback-steps 1 \
-  --render-modes color depth normal position semantic co-visibility --no-ui
+  --render-modes color depth normal position semantic co-visibility \
+  --ov-mode disabled --no-ui
 ```
 
-Indoor CLI output uses lossless color and four-sample chunks by default. Existing
-lookahead overrides remain accepted for diagnostic compatibility but are hidden
-from ordinary help. There are no new scheduling controls to tune. Owned worker
-lifetimes remain bounded by the existing process policy; this work does not
-establish unlimited-process memory stability.
+Indoor CLI output uses lossless color and four-sample chunks by default. The
+static CLI also exports CPU O-voxels by default. Use `--ov-mode disabled` for
+image-only workloads, timing comparisons with `GenConfig::indoor`, or multiple
+playback steps. The `--dynamic-scene` and `--temporal-clip` options default
+O-voxels to disabled.
+
+For unattended runs, see [worker replacement and stall detection](procedural_indoor_dataset.md#worker-supervision).
+The process supervisor requires a finite sample count. Use
+`--per-process=false --workers 1 --samples 0` for an open-ended stream.
 
 ## Internal scheduling and uploads
 

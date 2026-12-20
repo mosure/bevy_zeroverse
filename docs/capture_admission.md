@@ -31,7 +31,8 @@ mesh preprocessing while scene preparation or readback is pending. The gate
 restores the roots immediately after the camera driver, preserving their GPU
 resources and full shadows for the next capture. Asset uploads, shader
 preparation, material synthesis, GI, annotation and copy systems remain enabled.
-Interactive renderers and unrelated auxiliary render schedules are unaffected.
+Kiosk also suspends these roots when only the 2D grid is presenting the
+last complete room. Mixed 3D views keep their normal lighting.
 For captures qualified by the exact render fence, an unready asset/pipeline
 barrier also suspends the RGB driver, geometric pass and lens/SSAA resolves for
 that update. Nothing from that update could pass the existing copy barrier.
@@ -48,12 +49,90 @@ raster view. Temporal effects outside the qualified capture path may still need
 settling. `indoor_bench --gpu-timings` records actual render-pass spans separately
 from application updates. The `capture/work` diagnostics count driver frames,
 scheduled camera views (including fisheye source views),
-`unready_camera_frames_skipped`, and `idle_auxiliary_views_skipped`. These
-cumulative counts require neither GPU timestamps nor synchronization; they are
-scheduling counts, not GPU durations or
-draw calls. Annotation-only requests currently retain the ordinary camera path;
-the one-frame qualification is not a claim that every possible output/effect
-combination executes the theoretical minimum number of GPU passes.
+`unready_camera_frames_skipped`, `idle_auxiliary_views_skipped`,
+`grouped_shadow_views` and `shadow_batches`. These cumulative scheduling
+counts require neither GPU timestamps nor synchronization. Annotation-only
+requests still use the ordinary camera path.
+
+### Selecting CPU outputs
+
+Configure the camera bank with `BevyZeroverseConfig::render_modes` before
+creating cameras. With native geometry attachments, a manual
+`SamplerState::render_modes` can request a subset of those outputs. The
+selection stays fixed for every timestep of that sample. Changing it during
+a capture fails the request. Flow and co-visibility need their corresponding
+camera attachments even when only one is requested.
+
+| Requested CPU output | Planes transferred to the host |
+| --- | --- |
+| RGB | Color |
+| Depth, position or both | World position with depth |
+| Normals, semantics or both | World position with depth for the hit mask, plus normal with class ID |
+| Optical flow, motion vectors or both | Forward flow |
+| Co-visibility | Visibility mask |
+
+The sampler transfers each required plane once per view. A depth and position
+pair therefore costs 16 packed bytes per pixel, even though the decoded
+sample exposes two RGBA32F images. GPU consumers keep their own selection.
+Calling `ImageCopier::request` directly still requests every source on the
+CPU path.
+
+`indoor_bench` reports the full padded bank in `staging_bytes`, the
+current host allocation in `allocated_readback_bytes` and the cumulative
+unpadded transfer in `copied_bytes`. The report's `host_readback` totals
+exclude warmup. Use `--rgb-only --flow --steps 2` to measure RGB and
+motion without exporting geometry.
+
+### Native shadow scheduling
+
+The built-in headless indoor renderer records up to eight direct point or
+spot shadow views together. Bevy 0.20 assigns distinct output ranges in its
+direct path. Each group records Bevy's mesh preprocessing passes, then its
+shadow draws in the same view order. The final group finishes before any
+capture camera runs. This reduces the high-water mark of the driver's command
+pools without changing shadow resolution, geometry or light count.
+Indirect draws, occlusion culling, mixed auxiliary schedules and unsupported
+preprocessing configurations keep the per-view schedule. Directional cascades
+remain attached to their cameras.
+
+If your application adds custom Core3d systems to auxiliary views, remove
+`bevy_zeroverse::headless::BatchLocalShadows` from the main world after
+constructing the app. Use `indoor_bench --individual-shadows` to compare the
+two schedules under the same direct-draw policy. `--indirect-draws` also
+changes visibility processing.
+
+### Image and geometry ownership
+
+Indoor render jobs move completed immutable maps into the render world
+after CPU preparation. To keep their CPU texels, insert
+`scene::procedural_indoor::preparation::IndoorImagePolicy::KeepCpuCopy`
+before the first update or run `indoor_bench --keep-cpu-images`. The standalone
+`prepare_indoor` API always returns its CPU images. On supported NVIDIA Vulkan
+Linux builds, headless capture can pack compatible maps into array layers,
+each with its original 2D sampling view. Camera targets remain independent.
+
+`ImageResidency::snapshot` reports installed CPU pixel bytes and the subset
+owned by future rooms. Worker allocations and GPU transfers are outside that
+count. The benchmark also records `ground_truth.geometry_capacity_bytes`
+for CPU vertex and index storage. Compare with `geometry_bytes` for the live
+scene and `geometry_uploaded_bytes` for cumulative traffic. Regeneration
+reuses this storage across rooms, including after a dense room.
+
+On Vulkan, the copy encoder makes transfer writes visible to host reads
+before a mapping callback can consume a recycled buffer. The renderer
+groups the staging buffers of all requested cameras into one memory
+barrier. This includes both packed and separate attachment mappings.
+Consumer-owned GPU targets remain on the GPU. The same visibility rule
+protects HDR screenshots, prepasses and O-voxel metadata and samples.
+
+The Vulkan regression fills three attachments for each of three cameras
+with unique frame markers and checks every component on the first read
+inside the callback. Run a longer check on the target adapter with
+
+```sh
+ZEROVERSE_READBACK_TEST_ROUNDS=16384 cargo test --locked --lib \
+  recycled_async_maps_have_only_the_current_epoch -- --ignored --nocapture
+```
 
 GPU material baking records one recipe per command encoder and submits the
 finished buffers in recipe order. The shared scratch workspace, every PBR map
@@ -307,7 +386,7 @@ Changing an initialized process pool fails. Browser preparation remains cooperat
 comparisons. GPU timestamps require adapter support; asynchronous diagnostic
 windows can overlap and arrive late. Material synthesis, GI, rendering, SSAA
 resolve and readback spans are observations, not an additive per-room partition.
-No timestamp query or GPU synchronization is added to ordinary capture.
+Ordinary capture adds no diagnostic timestamp query or CPU wait.
 
 `cargo run -p bevy_zeroverse_burn --example capture_pipeline -- --help` exposes a
 qualification harness for ordinary, controlled and live-consumer paths. Compare
@@ -315,15 +394,81 @@ identical seeds/settings at 256 and 512, including RGB-only and multi-step label
 A generator-only speedup is not proof of improved concurrent training throughput;
 measure trainer updates, input stalls, memory and energy with the actual consumer.
 
-For sustained memory qualification, `indoor_bench` records RSS, live/free glibc
-heap bytes on Linux, live assets, WGPU registries and native GPU allocations for
-each completed room. Use a long regenerated-room run, rather than extrapolating
-startup growth; allocator arenas and driver pools retain high-water allocations.
-For example, `cargo run --example indoor_bench -- --scenes 1024 --warmup-scenes 64
---cameras 3 --width 512 --height 512 --co-visibility --asset-root .` measures full
-native quality with static people and all geometry labels. Compare late windows
-and replay matching seeds before accepting a memory or throughput change. A
-finite qualification run is not a guarantee of unlimited-process stability.
+### Qualifying continuous capture
+
+Use the same executable, seed range, settings and allocator for matched trials.
+Choose an unused directory for each trial. This example runs the Linux glibc
+host-memory protocol with three cameras per room.
+
+```sh
+run=out/continuous-400
+cargo run --locked --release --example indoor_bench -- \
+  --output "$run" --asset-root "$PWD/assets" --seed 400 \
+  --scenes 4096 --warmup-scenes 512 --width 320 --height 240 \
+  --cameras 3 --ssaa-factor 1 --validate-all --save-on-error
+python scripts/indoor_bench_report.py "$run" --output "$run/analysis"
+python scripts/qualify_indoor_stability.py "$run" --require-annotations \
+  --output "$run/protocol.json"
+```
+
+Every room checks the seed, dimensions, calibration and requested plane
+sizes. By default the benchmark checks geometric alignment every 16 rooms.
+`--validate-all` and `--save-samples` check every annotated view, including
+warmup. Each camera uses its own native extent at each timestep. The report
+counts the checked views and pixels and records the worst measured depth,
+reprojection and normal errors. `--require-annotations` requires this evidence
+for every view. RGB-only runs and old logs without the per-view records
+cannot pass that gate. These checks do not assess the appearance of RGB.
+
+Float32 geometry validation requires a finite, invertible camera pose, a
+valid clipping interval and finite ordered scene bounds. It compares every
+pixel's binary hit flag across depth, position, normal and any supplied
+semantic and co-visibility planes, including the image border and background.
+A mismatch reports the pixel and flags before misses are excluded from
+geometric error statistics. Legacy HDR passes retain their sampled check
+on pixels visible in both depth and position.
+
+On a failed sample check, `--save-on-error` saves the manifest, calibration
+and raw planes together in `failed_<index>_seed_<seed>` before returning an
+error. A failure to obtain a sample has no pixels to save. For repeated
+`--fixed-scene --save-samples` captures, subsequent directories carry a
+capture index to preserve earlier frames.
+
+The qualifier checks complete capture counts, constant staging, live heap
+and RSS budgets, early and late windows, the last 2,048 rooms' growth and
+retained renderer resources. It exits unsuccessfully when a gate fails.
+GPU memory qualification also requires timestamped per-process telemetry
+and a protocol requiring GPU evidence. Treat unsupported counters as
+unavailable. Interpret results within the measured device and workload.
+
+For consumer throughput use `stream_views_per_second`. It includes validation,
+telemetry, drops and any requested sample writes. The older
+`views_per_second` divides by capture time alone. Compare output bytes in a
+separate shorter `--save-samples` replay, including the last few rooms after
+a dense scene. Check process exit as well as the final summary.
+
+The benchmark writes `summary.json.pending` when all captures are complete
+and renames it to `summary.json` after releasing the renderer. A pending
+file means the run is incomplete. To bound a test on an NVIDIA system
+with `nvidia-ml-py`, launch the compiled binary as a child of the collector.
+Use the same output directory for both processes.
+
+```sh
+cargo build --locked --release --example indoor_bench
+run=out/monitored-400
+python scripts/indoor_telemetry.py --output "$run" \
+  --progress-timeout 180 --shutdown-timeout 60 -- \
+  target/release/examples/indoor_bench --output "$run" --asset-root "$PWD/assets" \
+  --seed 400 --scenes 4096 --warmup-scenes 512 --width 320 --height 240 \
+  --cameras 3 --ssaa-factor 1 --validate-all --save-on-error
+```
+
+Both timeouts are optional and measured in seconds at the polling interval.
+The progress timer covers startup and resets when the scene log grows.
+The shutdown timer starts when the collector sees the pending or final
+summary. A timeout stops the child, records the phase and actual child exit
+code in `telemetry_summary.json`, and exits with status 124. The reports reject
+timed-out or incomplete telemetry even for a host-only memory protocol.
 
 ### Native camera formats
 

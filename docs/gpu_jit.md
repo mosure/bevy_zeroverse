@@ -210,10 +210,13 @@ tuning requirement.
 
 ## Copy and device contract
 
-On Linux, a process can use Vulkan rendering with CUDA hidden. An empty
-`CUDA_VISIBLE_DEVICES` or `-1` disables the two experimental Vulkan ray-tracing
-features that initialize CUDA inside the NVIDIA driver. Raster rendering,
-compute annotations, and WGPU tensor capture use the selected Vulkan adapter.
+On Linux, capture workers and raster-only Studio builds disable the two
+experimental Vulkan ray-tracing features that initialize CUDA inside the NVIDIA
+driver. Studio built with `--features solari` keeps them available for live
+preview switching unless `CUDA_VISIBLE_DEVICES` is empty or `-1`. This leaves
+the selected Vulkan adapter available for raster rendering, compute annotations
+and WGPU tensor capture. The setting does not change CUDA visibility for
+training or explicit CUDA transport.
 
 The native `gpu_tensor` API imports Bevy's **existing** wgpu instance, adapter,
 logical device and queue into Burn. It does not create a second logical device.
