@@ -14,7 +14,7 @@ use bevy_zeroverse::{
     headless,
     io::channels::{self, AppFrameRequest, IdleWork},
     render::{depth::DepthFormat, RenderMode},
-    sample::{failure::CaptureError, Sample},
+    sample::{failure::CaptureError, Sample, View},
     scene::{
         procedural_indoor::validation::validate_annotations_with_precision, ZeroverseSceneType,
     },
@@ -130,14 +130,17 @@ fn receive() -> Result<Result<Sample, CaptureError>> {
     }
 }
 fn checksum(sample: &Sample) -> u64 {
-    // A retained output must survive later regeneration, recovery and shutdown.
-    sample
-        .views
-        .iter()
-        .flat_map(|v| v.color.iter())
-        .fold(0xcbf29ce484222325, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
-        })
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    // In-process check only. Include plane boundaries and empty planes so
+    // a lost or reassigned raster cannot leave the checksum unchanged.
+    let mut digest = DefaultHasher::new();
+    sample.views.len().hash(&mut digest);
+    for view in &sample.views {
+        for (_, mode) in View::RASTER_MODES {
+            view.raster(&mode).hash(&mut digest);
+        }
+    }
+    digest.finish()
 }
 fn rss() -> Option<u64> {
     fs::read_to_string("/proc/self/status")
@@ -161,6 +164,12 @@ fn main() -> Result<()> {
         "invalid capture dimensions"
     );
     fs::create_dir_all(&args.output)?;
+    for name in ["contract.json", "scenes.jsonl", "summary.json"] {
+        ensure!(
+            !args.output.join(name).try_exists()?,
+            "output already contains {name}"
+        );
+    }
     let config = BevyZeroverseConfig {
         headless: true,
         editor: false,
@@ -185,9 +194,8 @@ fn main() -> Result<()> {
         ],
         ..default()
     };
-    fs::write(
-        args.output.join("contract.json"),
-        serde_json::to_vec_pretty(
+    fs::File::create_new(args.output.join("contract.json"))?.write_all(
+        &serde_json::to_vec_pretty(
             &serde_json::json!({"config":config,"build_provenance":bevy_zeroverse::provenance::capture_provenance(),"attempts":args.rooms,"first_seed":args.seed,"rejection_limit":args.rejection_limit}),
         )?,
     )?;
@@ -201,9 +209,10 @@ fn main() -> Result<()> {
     let (instance, device, residency, readiness, stats) = rx
         .recv_timeout(Duration::from_secs(180))
         .context("renderer startup")?;
-    let mut records = std::io::BufWriter::new(fs::File::create(args.output.join("scenes.jsonl"))?);
+    let mut records =
+        std::io::BufWriter::new(fs::File::create_new(args.output.join("scenes.jsonl"))?);
     let started = Instant::now();
-    let mut accepted = 0;
+    let mut accepted = 0usize;
     let mut rejected = 0;
     let mut retained: Option<(Sample, u64)> = None;
     for index in 0..args.rooms {
@@ -225,7 +234,14 @@ fn main() -> Result<()> {
             idle_work: IdleWork::CpuOnly,
             recover_scene_rejections: true,
         })?;
-        let outcome = match receive()? {
+        let result = receive()?;
+        if let Some((old, hash)) = &retained {
+            ensure!(
+                checksum(old) == *hash,
+                "retained raster changed at seed {seed}"
+            );
+        }
+        let outcome = match result {
             Ok(sample) => {
                 ensure!(
                     sample.indoor.as_ref().map(|s| s.seed) == Some(seed),
@@ -233,29 +249,44 @@ fn main() -> Result<()> {
                     sample.indoor.as_ref().map(|s| s.seed)
                 );
                 ensure!(sample.views.len() == args.cameras, "incomplete view group");
-                for view in &sample.views {
+                let mut alignment = Vec::with_capacity(args.cameras);
+                for (camera, view) in sample.views.iter().enumerate() {
+                    let pixels = args.size as usize * args.size as usize;
                     ensure!(
-                        view.color.len() == args.size as usize * args.size as usize * 16,
-                        "RGB dimensions"
+                        view.calibration
+                            .as_ref()
+                            .is_some_and(|c| c.image_size == [args.size; 2])
+                            && view.color.len() == pixels * 16
+                            && view.color.iter().any(|&b| b != 0)
+                            && view.semantic.len() == pixels * 16,
+                        "invalid sensor or raster at seed {seed} camera {camera}"
                     );
-                    validate_annotations_with_precision(
-                        view,
-                        sample.aabb,
-                        args.size,
-                        args.size,
-                        sample.annotation_precision,
+                    bevy_zeroverse::render::co_visibility::validate_plane(
+                        &view.co_visibility,
+                        pixels,
+                        args.cameras,
+                        camera,
                     )
-                    .map_err(anyhow::Error::msg)?;
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("co-visibility at seed {seed} camera {camera}"))?;
+                    alignment.push(
+                        validate_annotations_with_precision(
+                            view,
+                            sample.aabb,
+                            args.size,
+                            args.size,
+                            sample.annotation_precision,
+                        )
+                        .map_err(anyhow::Error::msg)
+                        .with_context(|| format!("alignment at seed {seed} camera {camera}"))?,
+                    );
                 }
-                if let Some((old, hash)) = &retained {
-                    ensure!(checksum(old) == *hash, "retained sample changed");
-                }
-                if index % 127 == 0 {
+                if accepted.is_multiple_of(127) {
                     let hash = checksum(&sample);
                     retained = Some((sample, hash));
                 }
                 accepted += 1;
-                serde_json::json!({"accepted":true,"telemetry":channels::take_capture_telemetry()})
+                serde_json::json!({"accepted":true,"annotation_alignment":alignment,"telemetry":channels::take_capture_telemetry()})
             }
             Err(CaptureError::Rejected {
                 rejection,
@@ -324,11 +355,34 @@ fn main() -> Result<()> {
             "retained sample changed at shutdown"
         );
     }
-    fs::write(
-        args.output.join("summary.json"),
-        serde_json::to_vec_pretty(
+    fs::File::create_new(args.output.join("summary.json"))?.write_all(
+        &serde_json::to_vec_pretty(
             &serde_json::json!({"attempts":args.rooms,"accepted":accepted,"rejected":rejected,"seconds":started.elapsed().as_secs_f64(),"finite_run":true,"clean_shutdown":true,"retained_sample_verified":retained.is_some()}),
         )?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_raster_check_covers_every_view_plane_and_boundary() {
+        let sample = Sample {
+            views: vec![View::default(); 2],
+            ..default()
+        };
+        let mut seen = std::collections::HashSet::from([checksum(&sample)]);
+        for index in 0..2 {
+            for (name, mode) in View::RASTER_MODES {
+                let mut changed = sample.clone();
+                let mut fields = serde_json::to_value(&changed.views[index]).unwrap();
+                fields[name] = serde_json::json!([42]);
+                changed.views[index] = serde_json::from_value(fields).unwrap();
+                assert_eq!(changed.views[index].raster(&mode), &[42], "{name}");
+                assert!(seen.insert(checksum(&changed)), "{index} {name}");
+            }
+        }
+    }
 }

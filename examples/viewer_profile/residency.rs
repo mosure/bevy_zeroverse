@@ -12,14 +12,15 @@ use bevy::{
         render_resource::TextureId,
         renderer::{render_system, RenderDevice, RenderInstance},
         view::window::ExtractedWindow,
-        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
+        Extract, ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
     },
     window::PrimaryWindow,
 };
 use bevy_zeroverse::{
     render::residency::RenderResidencyDiagnostics,
     scene::{
-        capture_ready::SceneCaptureState, procedural_indoor::layout::IndoorManifest,
+        capture_ready::SceneCaptureState,
+        procedural_indoor::{layout::IndoorManifest, StudioProgress},
         ZeroverseSceneRoot,
     },
 };
@@ -43,7 +44,9 @@ pub fn install(app: &mut App, output: &Path, start: Instant) {
             ready_updates: 0,
             next: 0.,
             record: None,
-            acquired: false,
+            acquired: None,
+            retained: 0,
+            last_skip: None,
             frames: 0,
             presents: 0,
             last_present: None,
@@ -69,7 +72,9 @@ struct Trace {
     ready_updates: u64,
     next: f64,
     record: Option<serde_json::Value>,
-    acquired: bool,
+    acquired: Option<Entity>,
+    retained: u64,
+    last_skip: Option<u64>,
     frames: u64,
     presents: u64,
     last_present: Option<f64>,
@@ -78,8 +83,10 @@ struct Trace {
     shadow_changes: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract(
     mut trace: ResMut<Trace>,
+    main: Res<MainWorld>,
     scene: Extract<Option<Res<IndoorManifest>>>,
     roots: Extract<Query<Entity, With<ZeroverseSceneRoot>>>,
     capture: Extract<Option<Res<SceneCaptureState>>>,
@@ -108,31 +115,47 @@ fn extract(
     } else {
         1
     };
-    if trace.file.is_none() || (trace.room == room && trace.next > now && trace.ready_updates != 3)
+    let skipped = StudioProgress::last_skipped(&main);
+    let skip_count = skipped.map(|s| s.count);
+    if trace.file.is_none()
+        || (trace.room == room
+            && trace.last_skip == skip_count
+            && trace.next > now
+            && trace.ready_updates != 3)
     {
         return;
     }
     trace.room = room;
+    trace.last_skip = skip_count;
     trace.next = now + 1.;
     trace.record = Some(serde_json::json!({
         "extract_s": now, "seed": room.map(|r| r.0), "generation": room.and_then(|r| r.2),
         "root": root.map(|entity| entity.to_string()),
         "ready_update": trace.ready_updates,
         "stage": capture.as_ref().map(|c| format!("{:?}", c.stage())),
+        "preparation": StudioProgress::current(&main),
+        "last_prepared": StudioProgress::last_prepared(&main),
+        "last_skipped": skipped,
         "layout": scene.as_ref().map(|s| s.layout),
         "people": scene.as_ref().map(|s| s.humans.len()),
         "assets": { "images": images.len(), "meshes": meshes.len(), "materials": materials.len() },
     }));
 }
 
-fn acquired(mut trace: ResMut<Trace>, window: Query<&ExtractedWindow, With<PrimaryWindow>>) {
+fn acquired(
+    mut trace: ResMut<Trace>,
+    window: Query<(Entity, &ExtractedWindow), With<PrimaryWindow>>,
+) {
     trace.acquired = window
         .single()
-        .is_ok_and(|w| w.swap_chain_texture.is_some());
+        .ok()
+        .and_then(|(id, w)| w.swap_chain_texture.as_ref().map(|_| id));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append(
     mut trace: ResMut<Trace>,
+    windows: Query<&ExtractedWindow, With<PrimaryWindow>>,
     instance: Res<RenderInstance>,
     device: Res<RenderDevice>,
     meshes: Res<MeshAllocator>,
@@ -142,10 +165,16 @@ fn append(
 ) {
     trace.frames += 1;
     let now = trace.start.elapsed().as_secs_f64();
-    if trace.acquired {
-        trace.presents += 1;
-        if let Some(last) = trace.last_present.replace(now) {
-            trace.longest_gap = Some(trace.longest_gap.unwrap_or_default().max(now - last));
+    // An unwritten drawable stays acquired across redraws. It cannot
+    // account for a window return until the renderer consumes it.
+    if let Some(window) = trace.acquired.and_then(|id| windows.get(id).ok()) {
+        if window.swap_chain_texture.is_some() {
+            trace.retained += 1;
+        } else {
+            trace.presents += 1;
+            if let Some(last) = trace.last_present.replace(now) {
+                trace.longest_gap = Some(trace.longest_gap.unwrap_or_default().max(now - last));
+            }
         }
     }
     // Bevy shares the two depth arrays across the views of a frame. Count
@@ -215,6 +244,7 @@ fn append(
     let longest_gap = trace.longest_gap.take();
     record["render"] = serde_json::json!({
         "return_s": now, "frames": trace.frames, "window_returns": trace.presents,
+        "retained_drawable_updates": trace.retained,
         "last_window_return_s": trace.last_present,
         "longest_window_gap_s": longest_gap,
         "mesh_slab_bytes": meshes.slabs_size(), "mesh_slabs": meshes.slab_count(),

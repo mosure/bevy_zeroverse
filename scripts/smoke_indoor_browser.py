@@ -16,25 +16,13 @@ import numpy as np
 from PIL import Image
 from playwright.async_api import async_playwright
 
-GPU_HOOK = """window.submissions=0;window.errors=[];window.pipelines=0;
-window.lastPipeline=performance.now();
-const request=GPUAdapter.prototype.requestDevice;
-GPUAdapter.prototype.requestDevice=async function(options){
-    const d=await request.call(this,options);
-    d.addEventListener('uncapturederror',e=>{if(window.errors.length<32)window.errors.push(e.error.message);});
-    d.lost.then(i=>window.errors.push('DEVICE_LOST '+i.message));
-    const create=d.createRenderPipeline.bind(d);
-    d.createRenderPipeline=function(x){window.pipelines++;window.lastPipeline=performance.now();return create(x);};
-    const submit=d.queue.submit.bind(d.queue);
-    d.queue.submit=function(c){window.submissions++;return submit(c);};
-    window.waitForGpu=()=>d.queue.onSubmittedWorkDone();return d;};"""
-GPU_INFO = '({submissions:window.submissions,errors:window.errors,pipelines:window.pipelines,pipeline_idle_ms:performance.now()-window.lastPipeline})'
+from webgpu_smoke import GPU_HOOK, GPU_INFO, chromium_options, studio_viewport
 
 
 def assess(rgb, semantic):
     # Exclude the inspector panel and canvas border. The static camera is identical.
-    rgb = rgb[40:560, 400:780, :3].astype(np.int16)
-    semantic = semantic[40:560, 400:780, :3].astype(np.int16)
+    rgb = studio_viewport(rgb)[4:-4, 4:-4].astype(np.int16)
+    semantic = studio_viewport(semantic)[4:-4, 4:-4].astype(np.int16)
     solid = np.zeros(semantic.shape[:2], dtype=bool)
     for color in ((174, 199, 232), (152, 223, 138), (78, 71, 183)):  # wall, floor, ceiling
         solid |= np.abs(semantic - color).max(axis=2) <= 3
@@ -89,9 +77,8 @@ async def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     reports = []
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(executable_path=args.chrome, headless=args.headless,
-            args=['--no-sandbox', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist',
-                  '--enable-features=Vulkan,ForceEnableWebGpuInterop', '--use-angle=vulkan', '--disable-gpu-watchdog'])
+        browser = await playwright.chromium.launch(executable_path=args.chrome,
+            **chromium_options(headless=args.headless, vulkan=True))
         try:
             for quality, seed in [('auto', 44), ('portable', 4)]:
                 modes = [await capture(browser, args, quality, seed, mode) for mode in ('color', 'semantic')]

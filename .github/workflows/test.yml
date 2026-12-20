@@ -21,6 +21,13 @@ jobs:
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
+    - name: Test browser preparation recovery and fullscreen controls
+      run: node --test tests/browser*.mjs
+    - name: Test kiosk frame sampling and stability reports
+      run: |
+        python3 -m venv "$RUNNER_TEMP/kiosk-tests"
+        "$RUNNER_TEMP/kiosk-tests/bin/pip" install --only-binary=:all: numpy==2.5.5 Pillow==13.0.0
+        "$RUNNER_TEMP/kiosk-tests/bin/python" -m unittest discover -s scripts -p 'test_*kiosk*.py'
     - name: Validate material shader and pipelines in Chrome WebGPU
       env:
         CHROME: google-chrome
@@ -59,6 +66,9 @@ jobs:
     # Both steps are required: this isolates tests without omitting assertions.
     - name: test (isolated voxel fixtures)
       run: cargo test annotation::ovoxel::tests -- --test-threads=1
+
+    - name: test (indoor planning and capture diagnostics)
+      run: cargo test --locked --example indoor_prepare_bench --example indoor_bench
 
     # Exercise feature-gated motion ownership on one required platform. These
     # CPU-only tests initialize no renderer, model or inference device.

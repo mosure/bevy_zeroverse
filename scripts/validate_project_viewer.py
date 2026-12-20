@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 from playwright.sync_api import sync_playwright
 
-from smoke_indoor_browser import GPU_HOOK, GPU_INFO
+from webgpu_smoke import GPU_HOOK, GPU_INFO
 
 
 def validate(args):
