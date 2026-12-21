@@ -98,8 +98,17 @@ impl Search<'_> {
             }
         }
         if matches!(bend, Bend::CompactBow) {
-            // Try the smallest footprint first in a tight alcove.
-            pairs.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
+            // Very short chords need a deep turn to reach the requested
+            // travel. Start inside the compact range so a whole sweep budget
+            // is not spent on near-reversals. Retain the archived order.
+            let preferred = if self.room.generator_version >= FITTED_RECOVERY_VERSION {
+                self.distance * 0.4
+            } else {
+                0.
+            };
+            pairs.sort_unstable_by(|a, b| {
+                (a.2 - preferred).abs().total_cmp(&(b.2 - preferred).abs())
+            });
         } else {
             pairs.sort_unstable_by(|a, b| b.2.total_cmp(&a.2));
         }

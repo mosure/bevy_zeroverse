@@ -56,7 +56,7 @@ impl Attempt {
     // Keep three full search budgets. Split the last one for small rigs.
     // Reusing a stream gives a promising anchor a second chance with a
     // different set of peer positions or lenses.
-    fn plan(count: usize, mixed: bool) -> &'static [Self] {
+    fn plan(count: usize, mixed: bool, version: u32) -> &'static [Self] {
         use Pass::*;
         const LARGE: &[Attempt] = &[
             Attempt::new(Standard, 0, 1),
@@ -76,10 +76,44 @@ impl Attempt {
             Attempt::new(WidePeers, 0, 4),
             Attempt::new(WidePeers, 3, 4),
         ];
+        // A fourth independent path can fit just outside the minimum
+        // reference baseline even when all the room-wide peers fail. Split
+        // the last pass with that shell. For three pinholes also try a fresh
+        // wide reference rather than repeatedly following a blocked gaze.
+        const FOUR: &[Attempt] = &[
+            Attempt::new(Standard, 0, 1),
+            Attempt::new(MoreEndpoints, 1, 1),
+            Attempt::new(Follow, 2, 2),
+            Attempt::new(Nearby, 1, 2),
+        ];
+        const THREE_PINHOLE: &[Attempt] = &[
+            Attempt::new(Standard, 0, 1),
+            Attempt::new(Wide, 1, 1),
+            Attempt::new(Follow, 2, 4),
+            Attempt::new(Nearby, 1, 4),
+            Attempt::new(WidePeers, 5, 2),
+        ];
         match (count, mixed) {
+            (4, _) if version >= FITTED_RECOVERY_VERSION => FOUR,
+            (3, false) if version >= FITTED_RECOVERY_VERSION => THREE_PINHOLE,
             (4.., _) => LARGE,
             (_, true) => MIXED,
             _ => PINHOLE,
+        }
+    }
+}
+
+#[test]
+fn splitting_recovery_never_increases_the_three_pass_budget() {
+    for version in [516, FITTED_RECOVERY_VERSION] {
+        for count in 2..=8 {
+            for mixed in [false, true] {
+                let attempts = Attempt::plan(count, mixed, version);
+                for limit in [ANCHORS, PEER_SWEEPS, VIEW_TESTS, TRACK_TESTS] {
+                    let total: usize = attempts.iter().map(|a| limit / a.divisor).sum();
+                    assert!(total <= 3 * limit);
+                }
+            }
         }
     }
 }
@@ -139,7 +173,7 @@ impl IndoorManifest {
         // Share actual sweep usage across retries: rounding a fractional
         // budget down to whole searches can starve an almost complete rig.
         let mut anchor_budget = 3 * ANCHOR_SWEEPS;
-        for attempt in Attempt::plan(count, mixed.is_some()) {
+        for attempt in Attempt::plan(count, mixed.is_some(), self.generator_version) {
             if anchor_budget < SWEEPS {
                 break;
             }

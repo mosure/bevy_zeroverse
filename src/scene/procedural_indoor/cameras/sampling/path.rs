@@ -20,6 +20,7 @@ mod tests;
 // from the more expensive full path trials shared by all recovery stages.
 const POINTS: usize = 8192;
 const SWEEPS: usize = 1024;
+const FITTED_RECOVERY_VERSION: u32 = 557;
 
 struct Search<'a> {
     room: &'a IndoorManifest,
