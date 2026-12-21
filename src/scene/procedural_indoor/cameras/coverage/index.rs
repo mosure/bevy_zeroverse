@@ -373,7 +373,7 @@ mod tests {
     fn axis_aligned_stock_keeps_exact_optical_distances_and_ids() {
         use crate::scene::procedural_indoor::{
             cameras::coverage::Coverage,
-            layout::{IndoorLayout, IndoorManifest, stream},
+            layout::{stream, IndoorLayout, IndoorManifest},
         };
         let mut rng = stream(8313, 440);
         let mut counts = [0; 2];

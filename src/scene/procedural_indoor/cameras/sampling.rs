@@ -1,7 +1,7 @@
 //! Camera proposals are restricted to one primary room unless explicitly disabled.
 mod court_view;
 mod stair_view;
-use super::super::layout::{CAMERA_CLEARANCE, IndoorCamera, IndoorManifest};
+use super::super::layout::{IndoorCamera, IndoorManifest, CAMERA_CLEARANCE};
 use super::viewpoint::MAX_EYE_HEIGHT_M;
 use bevy::prelude::*;
 use rand::Rng;

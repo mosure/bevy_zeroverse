@@ -35,19 +35,19 @@ pub(super) fn insert_many(
     if gpu {
         sources
             .into_iter()
-            .map(|pixels| gpu::prepare(pixels, scene.generator_version, images, requests))
+            .map(|pixels| gpu::prepare(pixels, trace.generator_version, images, requests))
             .collect()
     } else {
         #[cfg(not(target_arch = "wasm32"))]
         let maps = crate::scene::procedural_indoor::preparation::workers::pool().scope(|scope| {
             for pixels in sources {
-                scope.spawn(async move { convolve_room(&pixels, SIZE, scene.generator_version) });
+                scope.spawn(async move { convolve_room(&pixels, SIZE, trace.generator_version) });
             }
         });
         #[cfg(target_arch = "wasm32")]
         let maps: Vec<_> = sources
             .into_iter()
-            .map(|pixels| convolve_room(&pixels, SIZE, scene.generator_version))
+            .map(|pixels| convolve_room(&pixels, SIZE, trace.generator_version))
             .collect();
         maps.into_iter()
             .map(|maps| maps.map(|image| images.add(image)))
@@ -122,6 +122,7 @@ pub(super) fn trace_at(scene: &IndoorManifest, transport: &BakeScene, origin: Ve
 /// Freeze shadow traversal before a concurrent volume bake can add an
 /// acceleration structure. Each face then owns only its own blocker hints.
 pub(crate) struct ProbeTrace<'a> {
+    generator_version: u32,
     pub(super) transport: &'a BakeScene,
     blockers: Vec<ReflectionBlocker>,
     ambient: f32,
@@ -135,6 +136,7 @@ impl<'a> ProbeTrace<'a> {
             .map_or(45., |d| d.photometry.environment_intensity);
         let emitters = ReflectionEmitters::new(scene);
         Self {
+            generator_version: scene.generator_version,
             transport,
             blockers: transport.reflection_blockers(),
             ambient,

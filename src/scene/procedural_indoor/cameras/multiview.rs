@@ -2,8 +2,8 @@
 //! Visibility uses first-surface proxy ray casts. It is a proposal constraint,
 //! not a guarantee about rendered pixels; the depth audit measures actual overlap.
 use super::coverage::{Coverage, VisibilityView};
-use super::diversity::{Track, geometry};
-use crate::scene::procedural_indoor::layout::{IndoorCamera, IndoorManifest, stream};
+use super::diversity::{geometry, Track};
+use crate::scene::procedural_indoor::layout::{stream, IndoorCamera, IndoorManifest};
 use bevy::prelude::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -1178,12 +1178,10 @@ mod tests {
         assert_eq!(scene.camera_diagnostics.person_framing_camera, Some(1));
         assert_eq!(scene.cameras.len(), 3);
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(
-            scene
-                .camera_overlap()
-                .iter()
-                .all(|p| policy.accepts(&p.samples))
-        );
+        assert!(scene
+            .camera_overlap()
+            .iter()
+            .all(|p| policy.accepts(&p.samples)));
         let coverage = Coverage::new(&scene);
         for (i, camera) in scene.cameras.iter().enumerate() {
             assert!(scene.camera_curve_clear(camera));
@@ -1293,12 +1291,10 @@ mod tests {
         assert!(scene.cameras[2].fisheye.is_some());
         let policy = settings.multiview.as_ref().unwrap();
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(
-            scene
-                .camera_overlap()
-                .iter()
-                .all(|p| policy.accepts(&p.samples))
-        );
+        assert!(scene
+            .camera_overlap()
+            .iter()
+            .all(|p| policy.accepts(&p.samples)));
         let coverage = Coverage::new(&scene);
         for (slot, camera) in scene.cameras.iter().enumerate() {
             assert_eq!(
@@ -1333,12 +1329,10 @@ mod tests {
         assert_eq!(scene.cameras.len(), 8);
         let policy = settings.multiview.as_ref().unwrap();
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(
-            scene
-                .camera_overlap()
-                .iter()
-                .all(|p| policy.accepts(&p.samples))
-        );
+        assert!(scene
+            .camera_overlap()
+            .iter()
+            .all(|p| policy.accepts(&p.samples)));
         let coverage = Coverage::new(&scene);
         for (index, camera) in scene.cameras.iter().enumerate() {
             assert!(settings.accepts_motion(scene.seed, index, camera));
@@ -1360,12 +1354,10 @@ mod tests {
         assert_eq!(scene.cameras.len(), 8);
         let policy = scene.camera_settings.multiview.as_ref().unwrap();
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(
-            scene
-                .camera_overlap()
-                .iter()
-                .all(|p| policy.accepts(&p.samples))
-        );
+        assert!(scene
+            .camera_overlap()
+            .iter()
+            .all(|p| policy.accepts(&p.samples)));
     }
 
     #[test]
@@ -1381,12 +1373,10 @@ mod tests {
         assert_eq!(scene.humans, original.humans);
         assert_eq!(scene.cameras.len(), 4);
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(
-            scene
-                .camera_overlap()
-                .iter()
-                .all(|p| policy.accepts(&p.samples))
-        );
+        assert!(scene
+            .camera_overlap()
+            .iter()
+            .all(|p| policy.accepts(&p.samples)));
         let coverage = Coverage::new(&scene);
         for (index, camera) in scene.cameras.iter().enumerate() {
             assert!(scene.camera_clear(camera.start));
@@ -1437,12 +1427,10 @@ mod tests {
         let policy = scene.camera_settings.multiview.as_ref().unwrap();
         assert_eq!(scene.cameras.len(), views);
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(
-            scene
-                .camera_overlap()
-                .iter()
-                .all(|p| policy.accepts(&p.samples))
-        );
+        assert!(scene
+            .camera_overlap()
+            .iter()
+            .all(|p| policy.accepts(&p.samples)));
         let coverage = Coverage::new(&scene);
         for (index, camera) in scene.cameras.iter().enumerate() {
             assert!(scene.camera_clear(camera.start));
@@ -1546,12 +1534,10 @@ mod tests {
         validate_layout(&scene).unwrap();
         let policy = scene.camera_settings.multiview.as_ref().unwrap();
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(
-            scene
-                .camera_overlap()
-                .iter()
-                .all(|p| policy.accepts(&p.samples))
-        );
+        assert!(scene
+            .camera_overlap()
+            .iter()
+            .all(|p| policy.accepts(&p.samples)));
         let cameras = scene.cameras.clone();
         scene
             .resample_cameras(4, CameraSettings::default(), 4. / 3.)
@@ -1567,12 +1553,10 @@ mod tests {
     #[test]
     fn policy_validation_and_legacy_json() {
         assert!(CameraSettings::parse("{}").unwrap().multiview.is_some());
-        assert!(
-            CameraSettings::parse(r#"{"multiview":null}"#)
-                .unwrap()
-                .multiview
-                .is_none()
-        );
+        assert!(CameraSettings::parse(r#"{"multiview":null}"#)
+            .unwrap()
+            .multiview
+            .is_none());
         for json in [
             r#"{"multiview":{"min_overlap":1.01}}"#,
             r#"{"multiview":{"min_overlap":-0.1}}"#,
@@ -1655,23 +1639,17 @@ mod tests {
             }),
             ..default()
         };
-        assert!(
-            scene
-                .resample_cameras(2, settings, 1.0)
-                .unwrap_err()
-                .contains("no unconstrained fallback")
-        );
+        assert!(scene
+            .resample_cameras(2, settings, 1.0)
+            .unwrap_err()
+            .contains("no unconstrained fallback"));
         assert_eq!(scene, original);
-        assert!(
-            scene
-                .resample_cameras(257, CameraSettings::default(), 1.0)
-                .is_err()
-        );
-        assert!(
-            scene
-                .resample_cameras(2, CameraSettings::default(), f32::NAN)
-                .is_err()
-        );
+        assert!(scene
+            .resample_cameras(257, CameraSettings::default(), 1.0)
+            .is_err());
+        assert!(scene
+            .resample_cameras(2, CameraSettings::default(), f32::NAN)
+            .is_err());
     }
 
     #[test]
