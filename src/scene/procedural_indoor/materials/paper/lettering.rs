@@ -334,6 +334,12 @@ impl Type {
             .sum()
     }
 
+    /// Horizontal distance between the first and last ink centrelines.
+    /// Exclude the tracking that would precede a subsequent character.
+    pub(super) fn cap_span(&self, line: &str) -> f32 {
+        (self.line_width(line) - self.tracking * self.advance).max(0.)
+    }
+
     /// Keep lettering proportional when a square texture is printed on rectangular stock.
     pub(super) fn on_sheet(line: &str, width: f32, height: f32, aspect: f32, stroke: i32) -> Self {
         let mut ty = Self::fit(&[line], width * aspect, height, 2.4, stroke);

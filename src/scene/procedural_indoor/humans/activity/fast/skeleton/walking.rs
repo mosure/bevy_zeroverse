@@ -1,6 +1,7 @@
 //! Contact-driven pelvic motion and counter-rotation above the waist. A
 //! gesturing hand shares the same arm solve as the swing it interrupts.
 use super::*;
+mod weight;
 
 impl Rig<'_> {
     pub(in super::super) fn walk_clip(
@@ -10,7 +11,11 @@ impl Rig<'_> {
         form: WalkingCarriage,
         h: &IndoorHuman,
         frames: usize,
+        version: u32,
     ) -> Clip {
+        let room = (version
+            >= crate::scene::procedural_indoor::humans::population::circulation::VERSION)
+            .then_some(SwingRoom(h.stature / 1.75 * (1. + 0.32 * (h.build - 1.))));
         let j = self.joints;
         let stature = h.stature;
         let rest_chest = cranial_rotation(j, 0.);
@@ -52,8 +57,27 @@ impl Rig<'_> {
             let target = g.passing_greeting.as_ref()?;
             Some((target, g.strokes.get(target.stroke)?))
         });
-        for index in 0..frames {
-            let g = walk.sample(take, h, index);
+        let mut support_track: Vec<_> = (0..frames)
+            .map(|index| {
+                self.support(
+                    walk.sample(take, h, index),
+                    form,
+                    stature,
+                    walk.rest_pelvis_y,
+                )
+            })
+            .collect();
+        if room.is_some() {
+            weight::settle(&mut support_track, stature);
+        }
+        for (index, stance) in support_track.into_iter().enumerate() {
+            let weight::Support {
+                gait: g,
+                load: support,
+                hip,
+                pelvis,
+                ..
+            } = stance;
             let pace_pitch = if let Some(response) = form.pace_response {
                 // Measure translation on the actual eased route. A brief change
                 // in speed takes a few source keys to reach the swinging arms.
@@ -67,15 +91,10 @@ impl Rig<'_> {
                 0.
             };
             let t = index as f32 / crate::human_motion::POSE_HZ;
-            let support = g.phase.sin() * g.engagement;
             let lead = g.arm_swing;
-            let mut loading = 0.;
             let drive = lead + 0.17 * support;
             let swing_drive = if let Some(response) = form.response {
-                // The knee accepts body weight just after the heel lands.
                 // The hand continues its arc briefly as the hips reverse.
-                loading =
-                    response.loading_drop * (g.phase - 0.12 * PI).cos().powi(4) * g.engagement;
                 pendulum += arm_follow * (drive - pendulum);
                 let delta = last_heading.unwrap_or(g.yaw).inverse() * g.yaw;
                 let yaw_rate = (2. * delta.y.atan2(delta.w) + PI).rem_euclid(TAU) - PI;
@@ -86,29 +105,11 @@ impl Rig<'_> {
             } else {
                 drive
             };
-            let transfer = form
-                .balance
-                .map_or(0., |b| b.shift * stature * g.transfer.x);
             let turn_ahead = form
                 .balance
                 .map_or(0., |b| b.turn_anticipation * g.gaze_yaw * g.engagement);
             let gait_lean =
                 -(0.012 + 0.045 * form.elbow_flexion) * g.engagement - 0.073 * g.transfer.y;
-            let hip = g.yaw
-                * Quat::from_euler(EulerRot::YXZ, form.hip_turn_rad * lead, 0., 0.051 * support);
-            let mut pelvis =
-                g.root + g.yaw * (j[0] + Vec3::X * (stature * form.weight_shift * support));
-            pelvis.y = g.root.y + walk.rest_pelvis_y + stature * 0.010 * support * support
-                - stature * loading;
-            if form.balance.is_some() {
-                pelvis += g.yaw
-                    * Vec3::new(
-                        transfer,
-                        -0.16 * transfer.abs(),
-                        -0.012 * stature * g.transfer.y,
-                    );
-            }
-            let pelvis = self.fit_pelvis(pelvis, hip, &g.feet, 0.003 * stature / 1.75);
             let hips = around(hip, j[0], pelvis);
             let (peer_angles, attention_weight) = passing.map_or((Vec2::ZERO, 0.), |(peer, s)| {
                 peer.attention(s, t, hips.transform_point3(j[4]), g.yaw)
@@ -285,20 +286,33 @@ impl Rig<'_> {
                 } else {
                     end
                 };
+                let target = shoulder
+                    + chest_axes
+                        * (span
+                            * offset.clamp_length_max(if free_arms.is_some() {
+                                0.998
+                            } else {
+                                0.96
+                            }));
+                let target = if let Some(sw) = room {
+                    sw.correct(
+                        shoulder,
+                        target,
+                        pelvis,
+                        hip,
+                        sign,
+                        frame.joints[14 + 4 * i],
+                    )
+                } else {
+                    target
+                };
                 fit_limb(
                     &mut frame,
                     self,
                     k,
                     Limb {
                         root: shoulder,
-                        target: shoulder
-                            + chest_axes
-                                * (span
-                                    * offset.clamp_length_max(if free_arms.is_some() {
-                                        0.998
-                                    } else {
-                                        0.96
-                                    })),
+                        target,
                         pole: chest_axes * pole,
                         basis: upper,
                         end,
@@ -328,5 +342,58 @@ impl Rig<'_> {
             clip.push(frame);
         }
         Clip(clip)
+    }
+}
+
+// Keep the low part of an arm swing clear of the hip and the moving
+// thigh. Work in pelvic coordinates so a turning chest cannot take the
+// palm through the leg. Change the arm's bearing without changing reach,
+// elbow bend or its phase relative to the opposite foot.
+#[derive(Clone, Copy)]
+struct SwingRoom(f32);
+impl SwingRoom {
+    fn correct(
+        self,
+        shoulder: Vec3,
+        target: Vec3,
+        pelvis: Vec3,
+        hip: Quat,
+        sign: f32,
+        knee: Vec3,
+    ) -> Vec3 {
+        let width = self.0;
+        let inverse = hip.inverse();
+        let across = inverse * (target - pelvis) / width;
+        // All distances are metres on a nominal 1.75 m body. Only a low
+        // swing close to the thigh needs adjusting. Leave high waves alone.
+        const SIDE: f32 = 0.314;
+        const MAX_EXTRA: f32 = 0.11;
+        const LIFT: f32 = 0.34;
+        if across.y >= LIFT || sign * across.x >= SIDE + MAX_EXTRA {
+            return target;
+        }
+        // The planted foot can take the thigh out to the side as the
+        // walker turns. Make space only alongside that section of the leg.
+        let knee = inverse * (knee - pelvis) / width;
+        let beside = 1. - gesture::smooth((knee.z * 0.56 - across.z).abs(), 0.10, 0.33);
+        let extra = ((sign * knee.x - 0.164) * 0.625).clamp(0., MAX_EXTRA);
+        // Let the hand swing back in past the hip sooner than it can
+        // cross the front of an advancing knee.
+        let over = if across.z > 0. { 0.216 } else { 0.346 };
+        let incline = gesture::smooth(across.z.abs(), 0.105, over);
+        let space = SIDE + extra * beside - 0.08 * incline - sign * across.x;
+        if space <= 0. {
+            return target;
+        }
+        let delta = space * gesture::smooth(LIFT - across.y, 0., 0.18);
+        let mut arm = inverse * (target - shoulder);
+        if arm.y >= 0. {
+            return target;
+        }
+        let r = arm.xy().length_squared();
+        let x = arm.x + sign * width * delta;
+        arm.x = if x * x > r { sign * r.sqrt() } else { x };
+        arm.y = -(r - arm.x * arm.x).max(0.).sqrt();
+        shoulder + hip * arm
     }
 }

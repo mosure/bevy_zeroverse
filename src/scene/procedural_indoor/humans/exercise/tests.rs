@@ -7,6 +7,202 @@ use crate::scene::procedural_indoor::{
 mod optical;
 
 #[test]
+fn a_high_close_bar_leaves_room_for_the_riders_chest_and_wrists() {
+    for (layout, seed, id) in [
+        (IndoorLayout::Mixed, 7_200_316, 7_473_491_640_802_101_393),
+        (
+            IndoorLayout::CyclingStudio,
+            7_202_936,
+            4_387_527_414_806_834_827,
+        ),
+        (
+            IndoorLayout::FitnessRoom,
+            7_202_736,
+            5_710_058_285_063_884_470,
+        ),
+    ] {
+        let make = |v| IndoorManifest::furnished_fixture(v, seed, layout, 0.65, 0.45).unwrap();
+        let earlier = make(RIDER_FIT_VERSION - 1);
+        let room = make(RIDER_FIT_VERSION);
+        let before = earlier.wearer(id);
+        let h = room.wearer(id);
+        assert!(valid(&room, h));
+        assert_eq!(before.exercise_support(), h.exercise_support());
+        assert_eq!(make(RIDER_FIT_VERSION).wearer(id).joints, h.joints);
+        let mount = h.exercise_support().unwrap().cycle().unwrap();
+        let scale = h.stature / 1.75;
+        let mut behind = false;
+        for (side, arm) in [5, 9].into_iter().enumerate() {
+            let j = &h.joints;
+            let wrist = j[arm + 2];
+            behind |= before.joints[arm + 2].z > before.joints[arm].z;
+            assert!(wrist.z < j[arm].z - 0.06 * scale);
+            assert!(wrist.distance(mount.wrist(side, scale)) < 0.001);
+            assert!(j[15 + 4 * side].distance(mount.ankle(side, scale)) < 0.009);
+            assert!((wrist - j[arm + 1]).angle_between(j[arm + 3] - wrist) < 65_f32.to_radians());
+        }
+        assert!(behind, "fixture should exercise a previously folded arm");
+    }
+}
+
+/// Probe the installed rubber and the posed surface independently.
+/// A vertex at the handle *centre* means the bar cuts through the palm.
+fn grip_offset(
+    center: Vec3,
+    arm: usize,
+    station: &IndoorObject,
+    bike: &crate::scene::procedural_indoor::objects::Assembly,
+    rider: &HumanAssembly,
+) -> f32 {
+    use crate::scene::procedural_indoor::{
+        envelope::ray_triangle, materials::Surface, tests::point_triangle_distance_squared,
+    };
+    let side = [-1., 1.][arm];
+    let (sn, cs) = cardio::handle_rise(station).sin_cos();
+    let axis = Vec3::new(side * cs, sn, 0.);
+    let up = Vec3::new(-side * sn, cs, 0.);
+    let r = cardio::HANDLE_RADIUS_M;
+    let rubber = bike
+        .parts
+        .iter()
+        .filter(|((surface, _), _)| *surface == Surface::Rubber);
+    // The rider faces opposite the machine's local forward direction.
+    let to_rider = Vec3::new(-1., 1., -1.);
+    for along in [-0.050, 0., 0.050] {
+        for ray in [up, Vec3::Z, -up, -Vec3::Z] {
+            let origin = center + axis * along + ray * (r + 0.010);
+            let dist = rubber
+                .clone()
+                .flat_map(|(_, g)| {
+                    g.indices.as_chunks::<3>().0.iter().filter_map(|t| {
+                        ray_triangle(
+                            origin,
+                            -ray,
+                            t.map(|k| Vec3::from(g.positions[k as usize]) * to_rider),
+                        )
+                    })
+                })
+                .fold(f32::INFINITY, f32::min);
+            // The apothem differs from the radius on a 14-sided grip.
+            assert!(
+                (dist - 0.010).abs() < 0.00045,
+                "rubber at {center:?} dist={dist}"
+            );
+        }
+    }
+    let g = &rider.parts[&HumanSurface::Skin];
+    let mut nearest = f32::INFINITY;
+    let mut palm = f32::INFINITY;
+    let mut wrap = f32::INFINITY;
+    let mut thumb = f32::INFINITY;
+    for tri in g.indices.as_chunks::<3>().0 {
+        let ps = tri.map(|k| Vec3::from(g.positions[k as usize]) - center);
+        if ps.iter().any(|p| p.length_squared() > 0.105_f32.powi(2))
+            || ps.iter().all(|p| p.dot(axis).abs() > 0.058)
+        {
+            continue;
+        }
+        let [a, b, c] = ps.map(|p| p.reject_from_normalized(axis));
+        let near = point_triangle_distance_squared(Vec3::ZERO, a, b, c).sqrt();
+        nearest = nearest.min(near);
+        // Check both sides of the actual sleeve. Looking only at the
+        // leading index of a triangle makes the result depend on winding
+        // and can count a remote fingertip as a nearby one.
+        for p in [a, b, c, a.midpoint(b), b.midpoint(c), c.midpoint(a)] {
+            let y = p.dot(up);
+            if y > 0.005 {
+                palm = palm.min(near);
+            }
+            if p.length_squared() < (r + 0.007).powi(2) {
+                if p.z < -0.003 {
+                    wrap = wrap.min(y);
+                }
+                if p.z > 0.003 {
+                    thumb = thumb.min(y);
+                }
+            }
+        }
+    }
+    assert!(
+        palm < r + 0.002 && wrap < -0.003 && thumb < -0.003,
+        "palm {palm}, wrap {wrap}, thumb {thumb}"
+    );
+    // Allow a few mm of contact at the fleshy heel of the palm.
+    assert!(
+        (r - 0.004..=r + 0.0015).contains(&nearest),
+        "gap {}",
+        nearest - r
+    );
+    nearest - r
+}
+
+#[test]
+fn grip_roll_replays_with_the_room_and_must_match_the_installed_station() {
+    let id = 4_387_527_414_806_834_827;
+    let make = |v| {
+        IndoorManifest::furnished_fixture(v, 7_202_936, IndoorLayout::CyclingStudio, 0.65, 0.45)
+            .unwrap()
+    };
+    let old = make(cardio::HANDLE_VERSION - 1);
+    let before = old.wearer(id);
+    assert!(valid(&old, before));
+    assert!(before.pose_program.as_ref().unwrap().palm_pose.is_none());
+
+    let room = make(cardio::HANDLE_VERSION);
+    let h = room.wearer(id);
+    let assembly = h.exercise_support().unwrap();
+    let contacts = assembly.cycle().unwrap();
+    assert!(valid(&room, h));
+    assert_eq!(h.joints, make(cardio::HANDLE_VERSION).wearer(id).joints);
+    let pose = h.pose_program.as_ref().unwrap();
+    let palm = pose.palm_pose.unwrap();
+    let bike = &room.objects[assembly.station()];
+    assert_eq!(palm, grasp::palms(bike, h.seed));
+    let scale = h.stature / 1.75;
+    for (arm, k) in [5, 9].into_iter().enumerate() {
+        let grip = pose.handle(arm).unwrap();
+        let wrist = h.joints[k + 2];
+        assert!(wrist.distance(grip.wrist(scale)) < 0.001);
+        assert!((wrist - contacts.grips[arm]).dot(grip.up) > cardio::HANDLE_RADIUS_M);
+        assert!(wrist.z < h.joints[k].z - 0.055 * scale);
+        let bend = (wrist - h.joints[k + 1]).angle_between(h.joints[k + 3] - wrist);
+        assert!(bend < 65_f32.to_radians());
+    }
+    let mut changed = h.clone();
+    changed
+        .pose_program
+        .as_mut()
+        .unwrap()
+        .palm_pose
+        .as_mut()
+        .unwrap()[0]
+        .pronation_rad += 0.12;
+    assert!(!valid(&room, &changed));
+    changed.pose_program.as_mut().unwrap().palm_pose = None;
+    assert!(!valid(&room, &changed));
+}
+
+#[test]
+fn fingers_still_wrap_the_sleeve_on_a_high_bar_with_a_short_reach() {
+    let room = IndoorManifest::furnished_fixture(
+        cardio::HANDLE_VERSION,
+        94_016,
+        IndoorLayout::CyclingStudio,
+        0.65,
+        1.,
+    )
+    .unwrap();
+    let rider = room.wearer(327_181_103_452_172_329);
+    let support = rider.exercise_support().unwrap();
+    let station = &room.objects[support.station()];
+    let bike = crate::scene::procedural_indoor::objects::build_object(station);
+    let body = build_human(rider);
+    for (arm, center) in support.cycle().unwrap().grips.into_iter().enumerate() {
+        grip_offset(center, arm, station, &bike, &body);
+    }
+}
+
+#[test]
 fn dressed_riders_meet_both_pedals_grips_and_the_saddle() {
     use crate::scene::procedural_indoor::envelope::ray_triangle;
     let mut count = 0;
@@ -128,18 +324,14 @@ fn dressed_riders_meet_both_pedals_grips_and_the_saddle() {
             for i in 0..2 {
                 let pedal = gap(HumanSurface::Sole, mount.pedals[i], 0.026, 0.036);
                 extremes[2] = extremes[2].max(pedal.abs());
-                let hand = mesh.parts[&HumanSurface::Skin]
-                    .positions
-                    .iter()
-                    .map(|&p| Vec3::from_array(p).distance(mount.grips[i]))
-                    .fold(f32::INFINITY, f32::min);
-                extremes[3] = extremes[3].max(hand);
+                let offset = grip_offset(mount.grips[i], i, o, &bike, &mesh);
+                extremes[3] = extremes[3].max(offset.abs());
             }
             count += 1;
         }
     }
     println!(
-        "{count} fitted riders, seat gap min/max, max pedal and hand gap in metres {extremes:?}"
+        "{count} fitted riders, seat gap min/max, max pedal and grip surface offset in metres {extremes:?}"
     );
     assert!(count >= 72 && forms.len() == 3);
     assert!(

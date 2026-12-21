@@ -209,10 +209,12 @@ mod tests {
     #[test]
     fn furnished_hallway_uses_the_requested_rig_and_replays_its_old_framing() {
         use bevy::prelude::*;
+        // Freeze the furnished opening from before the partition stock changed.
+        // The regression compares camera policies on exactly the same doorway.
         let mut room =
-            IndoorManifest::generate_with_humans(912304, IndoorLayout::Hallway, 0.65, 0, 0.25)
+            IndoorManifest::furnished_fixture(520, 912304, IndoorLayout::Hallway, 0.65, 0.25)
                 .unwrap();
-        let present_version = room.generator_version;
+        let present_version = bevy_zeroverse_capture::GENERATOR_VERSION;
         let objects = room.objects.clone();
         let humans = room.humans.clone();
         let topology = room.room_topology();
@@ -272,6 +274,32 @@ mod tests {
             }
             let expected = room.cameras.clone();
             room.resample_cameras(4, settings, aspect).unwrap();
+            assert_eq!(room.cameras, expected);
+        }
+    }
+
+    #[test]
+    fn current_hallway_preserves_visibility_and_requested_baseline_across_its_new_doors() {
+        let mut room =
+            IndoorManifest::generate_with_humans(912304, IndoorLayout::Hallway, 0.65, 0, 0.25)
+                .unwrap();
+        let initial = room.door_installations();
+        assert!(initial.len() > 1);
+        for baseline in [0., 0.5, 1.] {
+            let policy = MultiViewSettings::from_baseline(baseline).unwrap();
+            let settings = CameraSettings {
+                multiview: Some(policy.clone()),
+                ..Default::default()
+            };
+            room.resample_cameras(4, settings.clone(), 224. / 176.)
+                .unwrap();
+            validate_layout(&room).unwrap();
+            assert_eq!(initial, room.door_installations());
+            assert!(room.accepts_camera_geometry() && room.accepts_camera_visibility());
+            assert!(room.camera_group_geometry().unwrap().accepts(&policy));
+            assert!(room.cameras.iter().all(|c| room.camera_curve_clear(c)));
+            let expected = room.cameras.clone();
+            room.resample_cameras(4, settings, 224. / 176.).unwrap();
             assert_eq!(room.cameras, expected);
         }
     }

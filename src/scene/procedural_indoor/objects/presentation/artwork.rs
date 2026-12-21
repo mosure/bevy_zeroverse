@@ -112,6 +112,32 @@ fn canvas_edges(
     }
 }
 
+/// Local point on the printed face. A single chart may have gaps, offsets
+/// between panels and an asymmetric mat. Never aim through those gaps.
+pub(crate) fn picture_point(o: &IndoorObject, panel: u64, uv: Vec2) -> Option<Vec3> {
+    if weaving::applies(o) || relief::applies(o) || stand::applies(o) {
+        return None;
+    }
+    let outer = if let Some(set) = canvas_set(o) {
+        let leaf = set.panels[(panel % set.panels.len() as u64) as usize];
+        Rect {
+            lo: leaf.min_m,
+            hi: leaf.max_m,
+        }
+    } else {
+        Rect {
+            lo: Vec2::new(-0.5 * o.size.x, 0.),
+            hi: Vec2::new(0.5 * o.size.x, o.size.y),
+        }
+    };
+    let p = frame_parameters(o);
+    let image = image_bounds(outer.inset(Vec2::splat(p.border_width)), &p);
+    Some(
+        (image.lo.midpoint(image.hi) + (image.hi - image.lo) * uv)
+            .extend(0.5 * o.size.z - p.picture_inset),
+    )
+}
+
 pub(in crate::scene::procedural_indoor::objects) fn build(a: &mut Assembly, o: &IndoorObject) {
     if weaving::applies(o) {
         weaving::Weaving::sample(o).build(a, o);

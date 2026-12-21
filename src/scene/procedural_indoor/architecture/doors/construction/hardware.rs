@@ -20,7 +20,10 @@ pub(super) fn build(
         }
         let at = fit.mount.extend(side * s.z * 0.5);
         let into_room = Vec3::Z * side;
-        match Fit::handle(p, index, side) {
+        let Some(handle) = Fit::handle(p, index, side) else {
+            continue;
+        };
+        match handle {
             DoorHandle::Lever | DoorHandle::Knob => {
                 let r = j.rose.min(fit.stile * 0.40);
                 let boss = at + into_room * 0.0026;
@@ -80,7 +83,9 @@ pub(super) fn build(
                     box_at(a, finish, label, tf, center, size);
                 }
             }
-            DoorHandle::Recessed => panel::finger_cup(a.part(finish, label), leaf, fit, side),
+            DoorHandle::Recessed => {
+                panel::finger_cup(a.part(finish, label), leaf, fit, side, j.cup_roundness)
+            }
         }
     }
     if p.swing_hanging.is_none()

@@ -1,8 +1,10 @@
 //! Metric charts for cut timber. The procedural finish runs its fibres along V.
+mod section;
 use super::*;
 use crate::scene::procedural_indoor::{layout::stream, materials::Surface};
 use rand::Rng;
 use rand_chacha::ChaCha8Rng;
+pub(crate) use section::CutSection;
 
 #[derive(Clone, Copy)]
 pub(crate) enum GrainAxis {

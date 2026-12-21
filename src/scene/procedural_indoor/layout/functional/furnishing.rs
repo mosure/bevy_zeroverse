@@ -696,6 +696,8 @@ impl IndoorManifest {
                 if let Some((lot, variant)) = cycle_stock {
                     o.finish_seed = Some(lot);
                     o.variant = variant;
+                    use crate::scene::procedural_indoor::objects::public::cardio;
+                    o.size.y += cardio::extra_stem(&o, self.generator_version);
                 }
                 if !prepare(&mut o) {
                     self.assembly_diagnostics.programs[index].rejected_candidates += 1;

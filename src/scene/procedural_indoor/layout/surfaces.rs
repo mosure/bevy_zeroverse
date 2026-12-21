@@ -1,6 +1,6 @@
 //! Seeded work-area transforms and mixed clustered/uniform surface proposals.
 //! All proposals still pass the same true-outline and peer-overlap checks.
-use super::super::objects::computers::displays::stock as monitor_stock;
+use super::super::objects::{computers::displays::stock as monitor_stock, tables};
 use super::*;
 pub(super) mod accents;
 mod desk_fans;
@@ -111,7 +111,7 @@ impl IndoorManifest {
         available_area: f32,
         rng: &mut ChaCha8Rng,
     ) -> bool {
-        use super::super::{objects::tables, placement::rotated_half};
+        use super::super::placement::rotated_half;
         use super::dining_places::{nearest_edge, MAX_DINING_REACH_M};
         let seat = &self.objects[seat_id];
         if seat.kind != ObjectKind::Chair || seat.interaction_target != Some(table.id) {
@@ -180,11 +180,12 @@ impl IndoorManifest {
         support: &IndoorObject,
         mut o: IndoorObject,
         portrait: bool,
+        top: &[Vec2],
     ) -> bool {
         if self.generator_version >= monitor_stock::VERSION {
             monitor_stock::install(&mut o, portrait);
         }
-        self.admit_supported_prop(support, o)
+        self.admit_supported_prop_with_outline(support, o, Some(top))
     }
 
     /// Aim edge-mounted adjustable lamps toward a usable part of a worktop.
@@ -195,9 +196,14 @@ impl IndoorManifest {
         support: &IndoorObject,
         tabletop: Option<&[Vec2]>,
     ) -> bool {
-        let clear = |prop: &IndoorObject| match tabletop {
-            Some(poly) => self.prop_clear_on(prop, support, 0.012, PropSurface::Top(Some(poly))),
-            None => self.prop_clear(prop, support, 0.012),
+        let clear = |prop: &IndoorObject| {
+            let fits = match tabletop {
+                Some(poly) => {
+                    self.prop_clear_on(prop, support, 0.012, PropSurface::Top(Some(poly)))
+                }
+                None => self.prop_clear(prop, support, 0.012),
+            };
+            fits && workstations::operator_clear(self, support, prop)
         };
         if prop.kind == ObjectKind::DeskLamp
             && matches!(
@@ -259,7 +265,9 @@ impl IndoorManifest {
             let docked = monitor && !twin && rng.random_bool(p.docking_affinity as f64);
             let rear = -support.size.z * p.rear_fraction;
             let centre = p.asymmetry_fraction * support.size.x;
-            if monitor {
+            let first = self.objects.len();
+            let top = monitor.then(|| tables::outline(support));
+            if let Some(top) = &top {
                 let count = if twin { 2 } else { 1 };
                 let span = (support.size.x * p.display_span_fraction).min(1.12);
                 let width = if twin {
@@ -297,9 +305,10 @@ impl IndoorManifest {
                     let yaw = p.workstation_heading + side * rng.random_range(0.08..0.25);
                     let o =
                         self.candidate(ObjectKind::Monitor, pos, size, support.yaw + yaw, &mut rng);
-                    self.admit_monitor(support, o, portrait);
+                    self.admit_monitor(support, o, portrait, top);
                 }
             }
+            let end = self.objects.len();
             if screen && (!monitor || docked) {
                 let x = if docked {
                     p.docking_side * support.size.x * rng.random_range(0.24..0.32)
@@ -319,27 +328,8 @@ impl IndoorManifest {
                     &mut rng,
                 );
             }
-            if self
-                .objects
-                .iter()
-                .any(|o| o.support == Some(support.id) && o.kind == ObjectKind::Monitor)
-            {
-                self.place_prop(
-                    support,
-                    ObjectKind::Keyboard,
-                    Vec3::ZERO,
-                    super::super::items::sizing::loose(ObjectKind::Keyboard, &mut rng).unwrap(),
-                    0.,
-                    &mut rng,
-                );
-                self.place_prop(
-                    support,
-                    ObjectKind::Mouse,
-                    Vec3::ZERO,
-                    super::super::items::sizing::loose(ObjectKind::Mouse, &mut rng).unwrap(),
-                    0.,
-                    &mut rng,
-                );
+            if let Some(top) = top.filter(|_| first < end) {
+                self.fit_display_inputs(support, first..end, self.objects.len() > end, &top);
             }
         }
         // A personal device is a workstation companion, not only a rare draw
@@ -431,7 +421,7 @@ impl IndoorManifest {
         );
         let mut yaw = angle + yaw * handed + rng.random_range(-disorder * 2.5..disorder * 2.5);
         // Handles, bottle labels and loose personal items should not all face
-        // the same seat/room axis. Keep screens and inputs coupled to the user.
+        // the same seat/room axis. Screens and controls use their own operator fit.
         if matches!(
             kind,
             ObjectKind::Mug
@@ -448,53 +438,6 @@ impl IndoorManifest {
         ) {
             yaw += rng.random_range(-0.55..0.55);
         }
-        if matches!(kind, ObjectKind::Keyboard | ObjectKind::Mouse) {
-            let (position, facing, count) = self
-                .objects
-                .iter()
-                .filter(|o| o.support == Some(support.id) && o.kind == ObjectKind::Monitor)
-                .fold(
-                    (Vec3::ZERO, Vec3::ZERO, 0_u32),
-                    |(position, facing, count), monitor| {
-                        (
-                            position + monitor.position,
-                            facing + Quat::from_rotation_y(monitor.yaw) * Vec3::Z,
-                            count + 1,
-                        )
-                    },
-                );
-            if count > 0 {
-                // A dual-screen workstation has one user's keyboard between
-                // the screens, rather than one input device at each monitor.
-                let facing_yaw = facing.x.atan2(facing.z);
-                // A shared user's reach couples input devices to the screen,
-                // without erasing all the previously sampled placement noise.
-                let mut reach = stream(support.seed, 0x494e_5055_5450_4f53);
-                let reach_z = reach.random_range(0.22..0.36);
-                let lateral = reach.random_range(-0.065..0.065);
-                let mouse_spacing = reach.random_range(0.22..0.34);
-                let local = Vec3::new(
-                    lateral
-                        + if kind == ObjectKind::Mouse {
-                            handed * mouse_spacing
-                        } else {
-                            0.
-                        }
-                        + rng.random_range(-0.025..0.025),
-                    0.,
-                    reach_z + rng.random_range(-0.035..0.035),
-                );
-                let world = position / count as f32 + Quat::from_rotation_y(facing_yaw) * local;
-                offset = support
-                    .transform()
-                    .compute_affine()
-                    .inverse()
-                    .transform_point3(world)
-                    .with_y(0.);
-                yaw = facing_yaw - support.yaw + rng.random_range(-0.18..0.18);
-            }
-        }
-
         self.prop(support, kind, offset, size, yaw, rng);
     }
 }

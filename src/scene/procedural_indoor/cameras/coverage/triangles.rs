@@ -127,12 +127,22 @@ impl Collider {
 
     pub(super) fn hit(&self, origin: Vec3, ray: Vec3) -> Option<f32> {
         let [a, b, c] = match &self.shape {
+            ColliderShape::AxisAlignedBox => return ray_box(origin - self.center, ray, self.half),
             ColliderShape::Box => {
                 return ray_box(
                     self.inverse * (origin - self.center),
                     self.inverse * ray,
                     self.half,
                 )
+            }
+            ColliderShape::Section(cut) => {
+                let p = self.inverse * (origin - self.center);
+                let d = self.inverse * ray;
+                return cut.first_surface(p, d, self.half, box_interval(p, d, self.half)?);
+            }
+            ColliderShape::Partition(cut) => {
+                let p = origin - self.center;
+                return cut.first_surface(p, ray, self.half, box_interval(p, ray, self.half)?);
             }
             ColliderShape::Louver(bank) => {
                 return bank.sight_hit(

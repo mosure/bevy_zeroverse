@@ -178,8 +178,14 @@ fn rails_clear_the_leaf_heads_and_park_only_as_far_as_the_mechanism_requires() {
 
 #[test]
 fn articulating_keeps_trolleys_on_their_leaf_and_the_header_stationary() {
-    for mechanism in [DoorMechanism::Sliding, DoorMechanism::Telescoping] {
-        let d = installation(17, mechanism);
+    for (mechanism, hand) in [
+        (DoorMechanism::Sliding, 1.),
+        (DoorMechanism::Telescoping, -1.),
+        (DoorMechanism::Telescoping, 1.),
+    ] {
+        let mut d = installation(17, mechanism);
+        d.program.handedness = hand;
+        d.program = d.program.installed();
         let mut a = Assembly {
             motion_policy: Some(IndoorMotionConfig {
                 door_fraction: 1.,
@@ -202,6 +208,20 @@ fn articulating_keeps_trolleys_on_their_leaf_and_the_header_stationary() {
             let delta = end.transform.translation - start.transform.translation;
             assert!(joint.translation.distance(delta) < 1e-6);
             assert_eq!(joint.attachment.as_deref(), Some("portal4"));
+            assert_eq!(joint.schematic_leaf, Some((d.id, i)));
+            // Inspect the actual articulated hardware mesh below the trolleys.
+            // Only the leading leaf should carry fittings at hand height.
+            let grip_y = d.center.y + d.program.handle_height;
+            let has_grip = joint.parts.iter().any(|key| {
+                key.1.starts_with("door_hardware#")
+                    && motion::tag(&key.1) == Some(i)
+                    && a.parts[key]
+                        .positions
+                        .iter()
+                        .any(|v| (v[1] - grip_y).abs() < 0.12)
+            });
+            let lead = usize::from(hand < 0. && mechanism == DoorMechanism::Telescoping);
+            assert_eq!(has_grip, i == lead);
             assert_eq!(joint.coupled, mechanism == DoorMechanism::Telescoping);
             assert!(joint
                 .parts

@@ -7,7 +7,20 @@ use bevy::prelude::*;
 pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
     let program = scene.program.as_ref().unwrap();
     let h = scene.room_size.y;
+    let fitted = scene.generator_version >= 528;
     for w in &program.partitions {
+        if fitted {
+            w.optical_frontage(scene, |center, size, label, cut| {
+                colliders.push(Collider {
+                    shape: cut.map_or(ColliderShape::Box, ColliderShape::Partition),
+                    center,
+                    half: size * 0.5,
+                    inverse: Quat::IDENTITY,
+                    label,
+                })
+            });
+            continue;
+        }
         let normal = if w.axis == 0 { Vec3::X } else { Vec3::Z };
         let mut slab = |lo: f32, hi: f32, low: f32, high: f32, depth: f32, label| {
             if high <= low || hi <= lo {
@@ -56,7 +69,8 @@ pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
         }
     }
     for door in scene.door_installations() {
-        if (scene.generator_version >= 433 && program.has_public_side_room())
+        if (fitted && door.id != 0)
+            || (scene.generator_version >= 433 && program.has_public_side_room())
             || door
                 .id
                 .checked_sub(1)
@@ -64,9 +78,9 @@ pub(super) fn append(scene: &IndoorManifest, colliders: &mut Vec<Collider>) {
                 .is_some_and(|w| w.door_overlight.is_some())
         {
             let tf = door.transform();
-            for (center, size, _) in door.frame_members() {
+            for (center, size, section) in door.optical_lining(scene.generator_version) {
                 colliders.push(Collider {
-                    shape: ColliderShape::Box,
+                    shape: section.map_or(ColliderShape::Box, ColliderShape::Section),
                     center: tf.transform_point(center),
                     half: size * 0.5,
                     inverse: tf.rotation.inverse(),
@@ -93,13 +107,29 @@ mod tests {
 
     #[test]
     fn fitted_vent_passes_sight_rays_while_the_same_leaf_blocks_travel() {
+        // Suite sampling changed the hardware and swing of the old fixture.
+        // Keep it for replay and exercise a tall slotted door from a new room.
+        let historical =
+            IndoorManifest::furnished_fixture(520, 441035, IndoorLayout::Hallway, 0.65, 0.)
+                .unwrap();
+        let current =
+            IndoorManifest::generate_with_humans(441019, IndoorLayout::Hallway, 0.65, 0, 0.)
+                .unwrap();
+        check_closed_vent(historical, 5);
+        check_closed_vent(current, 1);
+
+        // Between the two furnished bays, a closed sliding leaf still
+        // exposes the actual slots. Never treat the whole aperture as air.
+        let bays =
+            IndoorManifest::generate_with_humans(912306, IndoorLayout::Hallway, 0.65, 0, 0.25)
+                .unwrap();
+        check_closed_vent(bays, 3);
+    }
+
+    fn check_closed_vent(scene: IndoorManifest, id: usize) {
         use super::super::Coverage;
         use crate::scene::procedural_indoor::{envelope::ray_triangle, objects::Assembly};
 
-        let scene =
-            IndoorManifest::generate_with_humans(441035, IndoorLayout::Hallway, 0.65, 0, 0.)
-                .unwrap();
-        let id = 5;
         let door = scene
             .door_installations()
             .into_iter()
@@ -108,16 +138,18 @@ mod tests {
         assert_eq!(door.program.opening, 0.);
         let leaf = door.leaves()[0];
         let mut assembly = Assembly::default();
-        door.build(&mut assembly, false);
+        let fitted = scene.generator_version >= 528;
+        door.build_for(&mut assembly, fitted, scene.generator_version);
         let triangles: Vec<_> = assembly
             .parts
-            .values()
-            .flat_map(|g| {
+            .iter()
+            .flat_map(|((_, tag), g)| {
+                let label = tag.split('#').next().unwrap();
                 g.indices
                     .as_chunks::<3>()
                     .0
                     .iter()
-                    .map(|tri| tri.map(|i| Vec3::from(g.positions[i as usize])))
+                    .map(move |tri| (label, tri.map(|i| Vec3::from(g.positions[i as usize]))))
             })
             .collect();
         let mut old_scene = scene.clone();
@@ -139,18 +171,31 @@ mod tests {
                     (i as f32 / 300. - 0.5) * leaf.size.y,
                     0.,
                 ));
-                let from = at - direction * 0.12;
-                let limit = 0.22;
+                // See the top of an overlay leaf from behind its lining. Start outside
+                // both the track and the frame even on the last rays.
+                let from = at - direction * if fitted { 0.23 } else { 0.12 };
+                let limit = if fitted { 0.33 } else { 0.22 };
                 let mesh = triangles
                     .iter()
-                    .filter_map(|&tri| ray_triangle(from, direction, tri))
-                    .filter(|&t| t < limit)
-                    .min_by(f32::total_cmp);
+                    .filter_map(|&(label, tri)| {
+                        ray_triangle(from, direction, tri).map(|d| (d, label))
+                    })
+                    .filter(|(t, _)| *t < limit)
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
                 let first = current.closest_collider(from, direction, limit, false);
-                if let Some(t) = mesh {
+                if let Some((t, label)) = mesh {
                     let (index, hit) = first.unwrap();
-                    assert_eq!(current.colliders[index].label, "door");
-                    assert!((hit - t).abs() < 0.00015);
+                    let blocker = &current.colliders[index];
+                    assert_eq!(
+                        blocker.label, label,
+                        "seed {} door {id} ray {i} side {side} hit {hit:?} vs {t:?} at {at:?}",
+                        scene.seed
+                    );
+                    assert!(
+                        (hit - t).abs() < 0.00015,
+                        "seed {} door {id} {label} ray {i} side {side} hit {hit:?} vs {t:?} at {at:?}",
+                        scene.seed
+                    );
                     solids += 1;
                 } else {
                     assert!(first.is_none(), "unexpected blocker at {at:?}");
@@ -165,7 +210,7 @@ mod tests {
             }
         }
         assert!(gaps > 15 && solids > 350);
-        eprintln!("installed door 441035 camera BVH: {solids} blockers, {gaps} open slit rays previously blocked");
+        eprintln!("seed {} door {id} camera BVH has {solids} blockers and {gaps} open slit rays previously blocked", scene.seed);
     }
 
     #[test]
@@ -303,6 +348,81 @@ mod tests {
     }
 
     #[test]
+    fn installed_posts_rails_beads_and_panes_match_both_faces_of_the_mesh() {
+        use crate::scene::procedural_indoor::{envelope::ray_triangle, objects::Assembly};
+        let mut walls = 0;
+        let mut panes = 0;
+        let mut bars = 0;
+        for seed in 0..12 {
+            let scene =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Hallway, 0.4, 0, 0.)
+                    .unwrap();
+            let program = scene.program.as_ref().unwrap();
+            let h = scene.room_size.y;
+            for w in &program.partitions {
+                if w.glazing_height(h) < 0.25 {
+                    continue;
+                }
+                let (wall, joints) =
+                    w.fitted_to_junctions(&program.partitions, scene.generator_version);
+                let mut a = Assembly::default();
+                wall.build_with_finishes(h, &mut a, program.finishes.as_ref(), &joints, None);
+                let n = if w.axis == 0 { Vec3::X } else { Vec3::Z };
+                let mut shapes = Vec::new();
+                w.optical_frontage(&scene, |center, size, label, cut| {
+                    if label == "window" {
+                        shapes.push(Collider {
+                            center,
+                            half: size * 0.5,
+                            label,
+                            shape: cut.map_or(ColliderShape::Box, ColliderShape::Partition),
+                            inverse: Quat::IDENTITY,
+                        });
+                    }
+                });
+                for part in &shapes {
+                    let thickness = 2. * part.half.dot(n);
+                    if thickness > 0.02 {
+                        bars += 1;
+                    } else if (thickness - 0.010).abs() < 1e-6 {
+                        panes += 1;
+                    }
+                    for ray in [n, -n] {
+                        let eye = part.center - ray * 0.21;
+                        let indexed = shapes
+                            .iter()
+                            .filter_map(|s| s.hit(eye, ray))
+                            .min_by(f32::total_cmp)
+                            .unwrap();
+                        let mesh = a
+                            .parts
+                            .iter()
+                            .filter(|((_, tag), _)| tag.split('#').next() == Some("window"))
+                            .flat_map(|(_, g)| {
+                                g.indices.as_chunks::<3>().0.iter().filter_map(move |tri| {
+                                    ray_triangle(
+                                        eye,
+                                        ray,
+                                        tri.map(|j| g.positions[j as usize].into()),
+                                    )
+                                })
+                            })
+                            .min_by(f32::total_cmp)
+                            .unwrap();
+                        assert!(
+                            (indexed - mesh).abs() < 0.00002,
+                            "seed {seed} {:?} {indexed} {mesh}",
+                            part.center
+                        );
+                    }
+                }
+                walls += 1;
+            }
+        }
+        assert!(walls >= 10 && bars >= 30 && panes >= 20);
+    }
+
+    #[test]
     fn hallway_optical_coverage_distinguishes_the_glass_band_from_its_opaque_sill() {
         let mut checks = 0;
         for seed in 0..12 {
@@ -320,17 +440,19 @@ mod tests {
                 if height < 0.25 {
                     continue;
                 }
-                let along = wall
-                    .spans()
+                // The nominal midpoint can now be an installed post or crossbar.
+                let pane = wall
+                    .fitted_panes(&scene)
                     .into_iter()
-                    .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
-                    .unwrap();
+                    .max_by(|a, b| a.width().total_cmp(&b.width()))
+                    .unwrap()
+                    .center();
                 let direction = if wall.axis == 0 { Vec3::X } else { Vec3::Z };
                 for (y, label, depth) in [
                     (wall.sill * 0.5, "wall", wall.thickness),
-                    (wall.sill + height * 0.5, "window", 0.010),
+                    (pane.y, "window", 0.010),
                 ] {
-                    let o = wall.position((along.0 + along.1) * 0.5, y) + direction * n * 0.65;
+                    let o = wall.position(pane.x, y) + direction * n * 0.65;
                     let (dist, c) = colliders
                         .iter()
                         .filter_map(|c| c.hit(o, -n * direction).map(|t| (t, c)))

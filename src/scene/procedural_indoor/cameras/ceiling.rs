@@ -179,6 +179,7 @@ impl IndoorCamera {
     }
 }
 
+pub(super) use occupant::share_occupant;
 pub(super) use placement::{clear as mount_clear, near_bounds};
 pub(super) use planner::sample;
 

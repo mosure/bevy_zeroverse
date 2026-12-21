@@ -1,6 +1,7 @@
 use super::*;
 use crate::scene::procedural_indoor::humans::activity::pose::Frame;
 mod contact;
+mod limbs;
 
 #[test]
 fn paced_walking_arms_clear_the_dressed_chest_through_swing_and_greeting() {

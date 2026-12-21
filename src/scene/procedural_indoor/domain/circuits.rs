@@ -161,6 +161,41 @@ fn wire_mounts(
     (mount_circuits, banks)
 }
 
+// A furnished adjoining room may also be in use on its own switch. Only
+// reconsider an off bank under poor daylight. Keep a real unlit tail, even
+// beside a desk, and never use the presence or position of a person as a cue.
+fn adjoining_task(scene: &IndoorManifest, light: &Photometry) -> bool {
+    use crate::scene::procedural_indoor::layout::ObjectKind;
+    if scene.generator_version < architecture::ADJOINING_LIGHT_VERSION
+        || scene.adjoining.is_none()
+        || scene.envelope.is_none()
+        || !(0.25..1.).contains(&light.active_fraction)
+        || scene.target_lux <= 40.
+    {
+        return false;
+    }
+    let mut chance: f32 = 0.;
+    for o in scene.objects.iter().filter(|o| o.neighbor) {
+        if matches!(o.kind, ObjectKind::Desk | ObjectKind::Table) {
+            chance = 0.66;
+            break;
+        }
+        if o.kind == ObjectKind::Chair {
+            chance = 0.42;
+        }
+    }
+    if chance == 0. {
+        return false;
+    }
+    let demand = 0.55 * scene.target_lux;
+    let shortfall = 1. - exposure::adjoining_daylight(scene, light) / demand;
+    let mut rng = stream(
+        photometry::lighting_seed(scene),
+        u64::from_le_bytes(*b"NextRoom"),
+    );
+    rng.random::<f32>() < chance * shortfall
+}
+
 impl CeilingCircuits {
     pub(super) fn sample(
         scene: &IndoorManifest,
@@ -277,7 +312,7 @@ impl CeilingCircuits {
         }
         for (b, circuit) in banks.iter().zip(&mut circuits) {
             let on = if b.zone == zones.len() {
-                rng.random_bool(controls.active_fraction as f64)
+                rng.random_bool(controls.active_fraction as f64) || adjoining_task(scene, controls)
             } else {
                 b.on
             };

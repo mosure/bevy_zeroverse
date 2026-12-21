@@ -231,6 +231,12 @@ fn pull_mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {
     if o.position.xz().distance(door.center.xz()) > stations::RADIUS {
         return false;
     }
+    if let Some(roof) = scene.envelope.as_ref().and_then(|e| e.courtyard) {
+        let (lo, hi) = o.bounds();
+        if roof.overlaps(lo.xz(), hi.xz()) {
+            return false;
+        }
+    }
     let reachable = if o.variant & signals::fire::FITTED_STATION != 0 {
         let p = signals::fire::program(o);
         p.reachable(o.position.y + p.actuator_y(o.size.y) - scene.floor_height(o.position.xz()))
@@ -346,7 +352,9 @@ mod tests {
         let mut sample_seeds = std::collections::BTreeMap::<String, u64>::new();
         // Optional furniture-bearing rugs need a broader cohort than frequent
         // wall services after the continuous furnishing/scale expansion.
-        const ROOMS: u64 = 512;
+        // Manual stations now appear at a subset of entrances. Keep the
+        // sample of actual fitted jambs large enough to check both hands.
+        const ROOMS: u64 = 1024;
         for seed in 0..ROOMS {
             let scene =
                 IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.7, 0, 0.25)

@@ -19,6 +19,35 @@ impl Lane {
     }
 }
 
+pub(super) fn grip_clearance(seed: u64, mechanism: DoorMechanism, version: u32) -> Option<f32> {
+    (version >= 522
+        && matches!(
+            mechanism,
+            DoorMechanism::Sliding | DoorMechanism::Telescoping
+        ))
+    .then(|| stream(seed, u64::from_le_bytes(*b"SlideCup")).random_range(0.022..0.060))
+}
+
+/// A coupled slider is pulled from the leaf that shuts against the far jamb.
+/// The other leaf passes behind it, so it needs neither a grip nor a pocket.
+pub(super) fn follower(p: &DoorProgram, index: usize) -> bool {
+    p.sliding_grip_clearance_m.is_some()
+        && p.mechanism == DoorMechanism::Telescoping
+        && index == usize::from(p.handedness > 0.)
+}
+
+/// Measured from the actual edge of the overlay leaf, including the overlap
+/// hidden behind the jamb. This datum must stay fixed while the door moves.
+pub(super) fn grip_setback(d: &DoorInstallation, index: usize, cup_width: f32) -> Option<f32> {
+    let clearance = d.program.sliding_grip_clearance_m?;
+    if follower(&d.program, index) {
+        return None;
+    }
+    let lane = lanes(d).nth(index)?;
+    let lap = lane.closed.abs() + (lane.leaf_width - d.width) * 0.5;
+    Some(lap + FRAME_WIDTH_M * 0.5 + clearance + cup_width * 0.5)
+}
+
 pub(super) fn lanes(
     d: &DoorInstallation,
 ) -> impl DoubleEndedIterator<Item = Lane> + ExactSizeIterator + '_ {

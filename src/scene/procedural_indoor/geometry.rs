@@ -63,7 +63,7 @@ impl Geometry {
         });
     }
 
-    fn planar_quad(
+    pub(super) fn planar_quad(
         &mut self,
         points: [Vec3; 4],
         outside: Vec3,

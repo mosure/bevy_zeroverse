@@ -1,5 +1,6 @@
 //! Seeded, renderer-independent layout grammar. All lengths are metres.
 mod adjoining;
+pub(crate) use adjoining::AdjoiningPanels;
 pub use adjoining::{
     AdjoiningAlcove, AdjoiningElevation, AdjoiningFloor, AdjoiningReturn, AdjoiningSpace,
     AdjoiningWindows,
@@ -640,13 +641,15 @@ impl IndoorManifest {
         clutter: super::items::distribution::ClutterSettings,
     ) -> Result<Self, String> {
         clutter.validate()?;
-        Self::generate_with_sampler(seed, density, cameras, human_density, clutter, |rng| {
-            if layout == IndoorLayout::Mixed {
-                IndoorLayout::sample_profile(seed, &IndoorLayout::PROFILES, rng)
-            } else {
-                layout
-            }
-        })
+        Self::generate_with_sampler(
+            GENERATOR_VERSION,
+            seed,
+            density,
+            cameras,
+            human_density,
+            clutter,
+            |rng| layout.resolve_profile(seed, rng),
+        )
     }
 
     // Preserve reported office-only seed fixtures when expanding the production
@@ -693,6 +696,7 @@ impl IndoorManifest {
         profiles: &[IndoorLayout],
     ) -> Result<Self, String> {
         Self::generate_with_sampler(
+            GENERATOR_VERSION,
             seed,
             density,
             cameras,
@@ -702,7 +706,30 @@ impl IndoorManifest {
         )
     }
 
+    // Build the historical *world* before testing a camera or a seated
+    // gesture. Changing the version after fitting can move doors or people.
+    // Mixed still uses the current profile distribution and consumes its draw.
+    #[cfg(test)]
+    pub(super) fn furnished_fixture(
+        version: u32,
+        seed: u64,
+        layout: IndoorLayout,
+        density: f32,
+        human_density: f32,
+    ) -> Result<Self, String> {
+        Self::generate_with_sampler(
+            version,
+            seed,
+            density,
+            0,
+            human_density,
+            Default::default(),
+            |rng| layout.resolve_profile(seed, rng),
+        )
+    }
+
     fn generate_with_sampler(
+        generator_version: u32,
         seed: u64,
         density: f32,
         cameras: usize,
@@ -744,7 +771,7 @@ impl IndoorManifest {
             assembly_diagnostics: default(),
             appearance: None,
             clutter,
-            generator_version: GENERATOR_VERSION,
+            generator_version,
             program: Some(super::program::IndoorProgram::sample_for_floor(
                 seed, room_size, layout, density, boardroom,
             )),
@@ -915,20 +942,14 @@ impl IndoorManifest {
             super::architecture::ceiling::CeilingInstallation::sample(&scene),
         );
         super::program::install_overlights(&mut scene);
+        super::materials::glazing::DividerFilm::install(&mut scene);
         scene.furnish(&mut rng);
         scene.furnish_handwash();
         scene.furnish_neighbor();
         let open_floor = matches!(layout, IndoorLayout::Courtyard | IndoorLayout::Gymnasium);
         let printer = if open_floor {
             scene.select_primary_room();
-            // The courtyard already fits outdoor commissions to its arcades.
-            // Clear-span halls can use perimeter space above the equipment.
-            if layout == IndoorLayout::Gymnasium {
-                let walls = wall_runs::installation_walls(&scene);
-                let structure = scene.camera_obstacles();
-                scene.furnish_wall_features(&walls, &structure);
-                scene.finish_artwork(0);
-            }
+            scene.furnish_wall_installations();
             None
         } else {
             scene.furnish_interior_details()
@@ -975,6 +996,7 @@ impl IndoorManifest {
         scene.assign_human_ids();
         super::program::room_signs::install(&mut scene);
         super::materials::flooring::refit::finish_workshop_floors(&mut scene);
+        super::humans::orient_pedestrians(&mut scene, &service_structure);
         super::humans::orient_conversations(&mut scene);
         super::humans::settle_task_poses(&mut scene, &service_structure);
         // A late reach can move an occupied chair. Fit nearby belongings

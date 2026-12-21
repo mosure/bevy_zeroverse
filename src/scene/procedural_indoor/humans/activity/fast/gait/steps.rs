@@ -1,6 +1,8 @@
 //! Plan footsteps once per moving bout. Source frames address the original
 //! route clock directly and each foot stays at its last plant until toe-off.
 use super::{sole::Sole, *};
+mod clearance;
+mod rhythm;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WalkingForm {
@@ -144,6 +146,7 @@ struct Step {
     landing: Plant,
     side: usize,
     excursion: f32,
+    offset: Vec3,
 }
 struct Bout {
     start_frame: usize,
@@ -156,6 +159,8 @@ struct Bout {
 }
 pub(in super::super) struct Walk {
     form: WalkingForm,
+    // New steps use the source clock even when translation is negligible.
+    frame_clock: bool,
     // Amount of phase warp needed to reach the sampled lift apex.
     lift_skew: f32,
     soles: [Sole; 2],
@@ -216,15 +221,32 @@ impl Bout {
 impl Walk {
     pub(in super::super) fn fit(
         take: &Take,
-        form: WalkingForm,
+        mut form: WalkingForm,
         h: &IndoorHuman,
         body: &HumanAssembly,
+        version: u32,
     ) -> Self {
         let inverse = Quat::from_rotation_y(-h.yaw);
         let footwork = form.carriage.and_then(|c| c.footwork);
+        let reach = footwork
+            .filter(|_| {
+                version >= crate::scene::procedural_indoor::humans::population::circulation::VERSION
+            })
+            .map(|style| rhythm::Reach::new(body, h.stature, take.step_m, style));
+        let mut rhythm = rhythm::Rhythm::default();
+        if reach.is_some() {
+            // With more, shorter steps keep some time for the airborne shoe.
+            form.contact_fraction *= 0.61;
+            if let Some(f) = form.carriage.as_mut().and_then(|c| c.footwork.as_mut()) {
+                f.heel_recovery *= 0.59;
+            }
+        }
         let shoe_yaws = footwork.map(|f| f.shoe_yaws(&body.local_joints));
         let soles = Sole::fit_pair(body, shoe_yaws);
         let shoe_turn = shoe_yaws.map(|v| v.map(Quat::from_rotation_y));
+        let pair = shoe_turn
+            .filter(|_| reach.is_some())
+            .map(|yaw| clearance::Pair::fit(body, yaw, h.stature));
         let rest_width = |side: usize| body.local_joints[15 + 4 * side].x.abs().clamp(0.075, 0.155);
         let plant = |p: Vec2, y: f32, side: usize, width: f32| {
             let rotation = Quat::from_rotation_y(y - h.yaw);
@@ -273,39 +295,48 @@ impl Walk {
                     ramp.min(all[first + 1].distance_m - origin),
                     ramp.min(all[last].distance_m - all[last - 1].distance_m),
                 ];
-                let count = (footwork.map_or_else(
-                    || (total / take.step_m).ceil(),
-                    |f| {
-                        let speed =
-                            total * crate::human_motion::POSE_HZ / (end_frame - start_frame) as f32;
-                        (total / f.step_length(speed, take.step_m, h.stature)).round()
-                    },
-                ) as usize)
-                    .clamp(2, (end_frame - start_frame).max(2));
-                // Normalize after sampling so every bout lands precisely at
-                // its authored stop, including the final gathering step.
-                let mut edges = Vec::with_capacity(count + 1);
-                edges.push(0.);
-                let mut sum = 0.;
-                for k in 0..count {
-                    let end_step = k == 0 || k + 1 == count;
-                    let weight = rng.random_range(-1.0..1.) * form.step_variation + 1.;
-                    sum += weight * if end_step { 0.79 } else { 1. };
-                    edges.push(sum);
+                if let Some(reach) = reach {
+                    rhythm.plan(&bout, take, form.step_variation, reach, &mut rng);
+                } else {
+                    // Previously authored takes use translation as their clock.
+                    let count = (footwork.map_or_else(
+                        || (total / take.step_m).ceil(),
+                        |f| {
+                            let speed = total * crate::human_motion::POSE_HZ
+                                / (end_frame - start_frame) as f32;
+                            (total / f.step_length(speed, take.step_m, h.stature)).round()
+                        },
+                    ) as usize)
+                        .clamp(2, (end_frame - start_frame).max(2));
+                    // Normalize after sampling so every bout lands precisely at
+                    // its authored stop, including the final gathering step.
+                    rhythm.clock.clear();
+                    rhythm::beat_times(
+                        &mut rhythm.clock,
+                        count,
+                        origin,
+                        total,
+                        form.step_variation,
+                        0.79,
+                        &mut rng,
+                    );
+                    rhythm.clock[count] = all[last].distance_m;
+                    bout.snap_handoffs(take, &mut rhythm.clock);
                 }
-                for d in &mut edges {
-                    *d = origin + total * (*d / sum);
-                }
-                *edges.last_mut().unwrap() = all[last].distance_m;
-                bout.snap_handoffs(take, &mut edges);
+                let edges = &rhythm.clock;
+                let count = edges.len() - 1;
                 bout.steps.reserve(count);
                 for k in 0..count {
-                    let next = if k + 2 >= count {
-                        all[last].distance_m
+                    let (p, y, _) = if reach.is_some() {
+                        rhythm.plant(k)
                     } else {
-                        edges[k + 1] + 0.43 * (edges[k + 2] - edges[k + 1])
+                        let next = if k + 2 >= count {
+                            all[last].distance_m
+                        } else {
+                            edges[k + 1] + 0.43 * (edges[k + 2] - edges[k + 1])
+                        };
+                        at(route, next, |v| v.distance_m)
                     };
-                    let (p, y, _) = at(route, next, |v| v.distance_m);
                     let width = if k + 2 >= count {
                         rest_width(side)
                     } else {
@@ -313,7 +344,8 @@ impl Walk {
                         let turn = feet[side]
                             .rotation
                             .angle_between(shoe_turn.map_or(heading, |q| heading * q[side]));
-                        0.5 * h.stature * form.track_fraction + 0.028 * turn.min(1.)
+                        0.5 * h.stature * form.track_fraction
+                            + (if reach.is_some() { 0.048 } else { 0.028 }) * turn.min(1.)
                     };
                     let landing = plant(p, y, side, width);
                     let excursion = (feet[side].position.distance(landing.position)
@@ -326,9 +358,13 @@ impl Walk {
                         landing,
                         side,
                         excursion,
+                        offset: Vec3::ZERO,
                     });
                     feet[side] = landing;
                     side ^= 1;
+                }
+                if let Some(pair) = &pair {
+                    pair.fit_steps(&mut bout.steps, &soles, take.step_m);
                 }
             }
             bouts.push(bout);
@@ -380,6 +416,7 @@ impl Walk {
             chest_bind,
             rest_pelvis_y,
             form,
+            frame_clock: reach.is_some(),
             lift_skew: footwork.map_or(0., |f| {
                 (0.5 - f.lift_peak) / (f.lift_peak * (1. - f.lift_peak))
             }),
@@ -423,6 +460,7 @@ impl Walk {
                 .powi(2);
             return g;
         }
+        let d = if self.frame_clock { frame as f32 } else { d };
         let count = bout.steps.len();
         let k = bout.steps.partition_point(|s| s.end <= d).min(count - 1);
         let step = &bout.steps[k];
@@ -431,7 +469,11 @@ impl Walk {
         g.feet[1 - i] = step.feet[1 - i].foot(&self.soles[1 - i], 0., 0.);
         let support = self.form.contact_fraction;
         let swing = ((f - support) / (1. - 2. * support)).clamp(0., 1.);
-        let mut blend = smooth(swing);
+        let mut blend = if self.frame_clock {
+            rhythm::swing(swing)
+        } else {
+            smooth(swing)
+        };
         let mut lift_phase = swing;
         if let Some(f) = self.form.carriage.and_then(|c| c.footwork) {
             // Fold the heel behind the knee before sending the foot forward.
@@ -463,6 +505,11 @@ impl Walk {
             // stride. The offset and its derivative vanish at both contacts.
             let outward = [-1., 1.][i] * lift * (0.12 + 4. * carriage.weight_shift);
             g.feet[i].0 += plant.rotation * (Vec3::X * outward);
+        }
+        if self.frame_clock {
+            let t = blend.clamp(0., 1.);
+            let w = 4. * t * (1. - t);
+            g.feet[i].0 += step.offset * (w + 0.62 * w * (1. - w));
         }
         g.phase = (i as f32 + f) * PI;
         let envelope = (k as f32 + f).min((count - k) as f32 - f).clamp(0., 1.);

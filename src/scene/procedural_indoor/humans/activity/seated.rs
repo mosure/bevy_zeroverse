@@ -22,9 +22,58 @@ pub(super) fn lift_from_lap(f: &mut pose::Frame, rest: &[Vec3], k: usize, scale:
     let drop = -displacement.y - (vertical_change.dot(forward) * 0.165 * scale).min(0.)
         + 0.058 * scale * vertical_change.length()
         + 0.32 * displacement.xz().length();
+    raise_arm(f, k, drop);
+}
+
+// The lifted palm can still be clear while fingers curl through the
+// trousers. Check the actual finger pads after composing the gestures,
+// elbow motion and seated turn. The skin fit already measured their rest
+// height. Use that datum so a resting hand keeps its individual shape.
+pub(super) fn clear_fingers(clip: &mut pose::Clip, h: &IndoorHuman, body: &HumanAssembly) {
+    let Some(hands) = body.hand_rig.as_deref() else {
+        return;
+    };
+    let scale = h.stature / 1.75;
+    for (side, hand) in hands.iter().enumerate() {
+        if h.worktop_contact.as_ref().is_some_and(|c| c.palms[side])
+            || !poses::lap::palm_down(h, &body.local_joints, side)
+        {
+            continue;
+        }
+        let k = 5 + 4 * side;
+        let rest = hand.resting_tips();
+        for f in &mut clip.0 {
+            if f.bones[k + 2] == Mat4::IDENTITY && f.fingers[side].is_none() {
+                continue;
+            }
+            let mut drop = 0_f32;
+            for (old, tip) in rest.into_iter().zip(hand.fingertips(f, side)) {
+                drop = drop.max(old.y - tip.y + 0.3 * old.xz().distance(tip.xz()));
+            }
+            if drop <= 0.0001 {
+                continue;
+            }
+            // Keep stationary elbows planted on their support. A wrist-only
+            // gesture can roll up off the lap without lifting the forearm.
+            if f.bones[k + 1] == Mat4::IDENTITY {
+                let wrist = f.joints[k + 2];
+                let hand = f.joints[k + 3] - wrist;
+                let axis = hand.cross(Vec3::Y).normalize_or(Vec3::X);
+                let angle = (drop / (0.16 * scale)).clamp(0., 0.28);
+                let lift = pose::around(Quat::from_axis_angle(axis, angle), wrist, wrist);
+                lift_chain(f, k, k + 2, lift);
+            } else {
+                raise_arm(f, k, (0.76 * drop).min(0.11 * scale));
+            }
+        }
+    }
+}
+
+fn raise_arm(f: &mut pose::Frame, k: usize, drop: f32) {
     if drop <= 0.0001 {
         return;
     }
+    let wrist = k + 2;
     let shoulder = f.joints[k];
     let d = f.joints[wrist] - shoulder;
     let reach = d.length().max(0.001);
@@ -33,10 +82,14 @@ pub(super) fn lift_from_lap(f: &mut pose::Frame, rest: &[Vec3], k: usize, scale:
     let axis = d.cross(Vec3::Y).normalize_or(Vec3::X);
     let q = Quat::from_axis_angle(axis, (goal - elevation).clamp(0., 0.45));
     let lift = pose::around(q, shoulder, shoulder);
-    for b in &mut f.bones[k..=wrist] {
+    lift_chain(f, k, k, lift);
+}
+
+fn lift_chain(f: &mut pose::Frame, k: usize, pivot: usize, lift: Mat4) {
+    for b in &mut f.bones[pivot..=k + 2] {
         *b = lift * *b;
     }
-    for p in &mut f.joints[k + 1..=k + 3] {
+    for p in &mut f.joints[pivot + 1..=k + 3] {
         *p = lift.transform_point3(*p);
     }
     if let Some(digits) = &mut f.fingers[(k - 5) / 4] {

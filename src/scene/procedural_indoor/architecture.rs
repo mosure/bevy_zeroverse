@@ -6,6 +6,7 @@ mod diversity_tests;
 pub mod doors;
 pub mod facade;
 mod fixture_layout;
+pub(super) const ADJOINING_LIGHT_VERSION: u32 = 552;
 pub mod fixtures;
 pub mod interior_glazing;
 pub(crate) mod outdoors;
@@ -138,7 +139,7 @@ pub fn architecture(scene: &IndoorManifest) -> Assembly {
         }
     }
     if let Some(door) = &scene.entry_door {
-        door.build(&mut a, true);
+        door.build_for(&mut a, true, scene.generator_version);
     } else {
         for x in [door_left, door_right] {
             a.box_part(
@@ -614,7 +615,8 @@ pub(crate) fn fixture_photometry_at(
     let lamp_offset = rng.random_range(-1000.0..1000.0);
     let mut kelvin = scene.light_kelvin + lamp_offset;
     let primary = primary_fixture_count(scene, positions);
-    let base = if index >= primary && scene.adjoining.is_some() && scene.envelope.is_some() {
+    let adjoining = index >= primary && scene.adjoining.is_some() && scene.envelope.is_some();
+    let base = if adjoining {
         let area = scene.adjoining_space().area(scene.room_size.x);
         let count = (positions.len() - primary).max(1) as f32;
         // Circulation has a lower design illuminance than the occupied work area.
@@ -625,10 +627,16 @@ pub(crate) fn fixture_photometry_at(
     let mut flux = base * rng.random_range(0.50_f32..1.42).sqrt();
     if let Some(d) = scene.domain() {
         let position = positions[index];
-        let uv = Vec2::new(
+        let mut uv = Vec2::new(
             position.x / scene.room_size.x,
             position.z / scene.room_size.z,
         ) * 2.0;
+        if adjoining && scene.generator_version >= ADJOINING_LIGHT_VERSION {
+            // Restart the field on the far side of the partition. Extrapolating
+            // the main room's gradient clips a whole run of lamps together.
+            let depth = scene.adjoining_space().depth_over(position.x, position.x);
+            uv.y = 2. * (position.z - 0.5 * scene.room_size.z) / depth - 1.;
+        }
         flux *= (1.0 + d.photometry.fixture_gradient.dot(uv)).clamp(0.25, 1.75);
         if let Some(circuit) = d
             .photometry

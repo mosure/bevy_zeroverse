@@ -123,6 +123,16 @@ pub(super) fn mounted(scene: &IndoorManifest, o: &IndoorObject) -> bool {
             .into_iter()
             .all(|q| scene.in_primary_room(Vec3::new(q.x, lo.y, q.y), 0.05))
     };
+    // A courtyard has a nominal ceiling height even under open sky. Keep
+    // the entire suspension under an actual gallery, including angled signs.
+    if scene
+        .envelope
+        .as_ref()
+        .and_then(|e| e.courtyard)
+        .is_some_and(|roof| roof.overlaps(lo.xz(), hi.xz()))
+    {
+        return false;
+    }
     let grid = CeilingGrid::for_scene(scene).filter(|_| suspended);
     if !inside
         || (grid.is_none()

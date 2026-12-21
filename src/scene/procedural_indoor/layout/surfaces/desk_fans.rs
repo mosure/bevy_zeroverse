@@ -84,6 +84,7 @@ impl IndoorManifest {
         proposal.yaw = yaw;
         let (lo, hi) = proposal.bounds();
         if !self.prop_clear(&proposal, support, 0.012)
+            || !workstations::operator_clear(self, support, &proposal)
             || self.humans.iter().any(|human| {
                 let (a, b) = human.bounds();
                 lo.cmplt(b).all() && hi.cmpgt(a).all()

@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    section::{Joint, Run},
+    *,
+};
 use crate::scene::procedural_indoor::layout::{ArchitectureStyle, NEIGHBOR_DEPTH};
 
 /// Rectangle complement, merged along each row. No intact wall is left behind
@@ -238,6 +241,7 @@ pub fn glazing_at(a: &mut Assembly, tf: Transform, f: &Facade) {
 }
 
 pub(crate) fn glazing_at_version(a: &mut Assembly, tf: Transform, f: &Facade, version: u32) {
+    let mut joint = Joint::for_version(version, f);
     let operate = version >= super::pane::OPERATING_VERSION
         && a.motion_policy
             .as_ref()
@@ -250,58 +254,74 @@ pub(crate) fn glazing_at_version(a: &mut Assembly, tf: Transform, f: &Facade, ve
             .as_ref()
             .map_or(0.88, |j| j.mullion_depth_fraction);
     let frame_label = f.frame_label();
+    let bead = f
+        .joinery
+        .as_ref()
+        .filter(|j| version >= super::section::MILLED && fw * j.face_bead_fraction > 0.001)
+        .map(|j| Vec2::new(fw * j.face_bead_fraction, j.face_bead_depth_m));
     for o in &f.openings {
         let c = (o.min + o.max) * 0.5;
         let size = o.max - o.min;
         super::reveal::build(a, tf, f, o);
+        let mut frame = |run, p, size| {
+            joint.frame(
+                a.part(f.frame, &frame_label),
+                run,
+                size,
+                Transform::from_translation(tf.transform_point(p)).with_rotation(tf.rotation),
+                bead,
+            );
+        };
         for x in [o.min.x + fw * 0.5, o.max.x - fw * 0.5] {
-            part(
-                a,
-                tf,
-                f.frame,
-                &frame_label,
+            frame(
+                Run::Post,
                 Vec3::new(x, c.y, -f.recess),
                 Vec3::new(fw, size.y, f.frame_depth),
-                0.0025,
             );
         }
         for y in [o.min.y + fw * 0.5, o.max.y - fw * 0.5] {
-            part(
-                a,
-                tf,
-                f.frame,
-                &frame_label,
+            frame(
+                Run::Rail,
                 Vec3::new(c.x, y, -f.recess),
-                Vec3::new(size.x - 2. * fw - 0.002, fw, f.frame_depth),
-                0.0025,
+                Vec3::new(size.x - 2. * fw, fw, f.frame_depth),
             );
         }
-        if let Some(j) = &f.joinery {
+        let mut add_bar = |run, p, size, radius, short| {
+            joint.cut(
+                a.part(f.frame, &frame_label),
+                run,
+                size,
+                Transform::from_translation(tf.transform_point(p)).with_rotation(tf.rotation),
+                radius,
+                short,
+            );
+        };
+        if let Some(j) = f
+            .joinery
+            .as_ref()
+            .filter(|_| version < super::section::MILLED)
+        {
             let bead = fw * j.face_bead_fraction;
             let z = -f.recess + f.frame_depth * 0.5 + j.face_bead_depth_m * 0.5;
             if bead > 0.001 {
                 // Applied bead's back touches the frame; adjacent ends stop
                 // beside the jamb. Neither shares a visible coplanar face.
                 for x in [o.min.x + fw * 0.5, o.max.x - fw * 0.5] {
-                    part(
-                        a,
-                        tf,
-                        f.frame,
-                        &frame_label,
+                    add_bar(
+                        Run::Post,
                         Vec3::new(x, c.y, z),
                         Vec3::new(bead, size.y - 0.004, j.face_bead_depth_m),
                         0.0005,
+                        0.,
                     );
                 }
                 for y in [o.min.y + fw * 0.5, o.max.y - fw * 0.5] {
-                    part(
-                        a,
-                        tf,
-                        f.frame,
-                        &frame_label,
+                    add_bar(
+                        Run::Rail,
                         Vec3::new(c.x, y, z),
                         Vec3::new(size.x - 2. * fw - 0.004, bead, j.face_bead_depth_m),
                         0.0005,
+                        0.,
                     );
                 }
             }
@@ -310,13 +330,11 @@ pub(crate) fn glazing_at_version(a: &mut Assembly, tf: Transform, f: &Facade, ve
         let hi = o.max - Vec2::splat(fw);
         let (columns, levels) = f.divisions(o);
         for col in 1..o.columns {
-            part(
-                a,
-                tf,
-                f.frame,
-                &frame_label,
+            add_bar(
+                Run::Post,
                 Vec3::new(columns[col as usize], c.y, -f.recess),
-                Vec3::new(bar, hi.y - lo.y - 0.002, bar_depth),
+                Vec3::new(bar, hi.y - lo.y, bar_depth),
+                0.002,
                 0.002,
             );
         }
@@ -325,13 +343,11 @@ pub(crate) fn glazing_at_version(a: &mut Assembly, tf: Transform, f: &Facade, ve
             let right =
                 columns[col as usize + 1] - if col + 1 == o.columns { 0. } else { bar * 0.5 };
             for &y in &levels[1..levels.len() - 1] {
-                part(
-                    a,
-                    tf,
-                    f.frame,
-                    &frame_label,
+                add_bar(
+                    Run::Rail,
                     Vec3::new((left + right) * 0.5, y, -f.recess),
-                    Vec3::new(right - left - 0.002, bar, bar_depth),
+                    Vec3::new(right - left, bar, bar_depth),
+                    0.002,
                     0.002,
                 );
             }
@@ -346,7 +362,7 @@ pub(crate) fn glazing_at_version(a: &mut Assembly, tf: Transform, f: &Facade, ve
             } else {
                 None
             };
-            super::pane::build(a, tf, f, o, pane, motion);
+            super::pane::build(a, tf, f, o, pane, motion, &mut joint);
         }
 
         if let Some(sill) = f.sill(o) {

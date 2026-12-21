@@ -4,6 +4,13 @@ use super::{stream, ChaCha8Rng, IndoorLayout};
 use rand::Rng;
 
 impl IndoorLayout {
+    pub(super) fn resolve_profile(self, seed: u64, rng: &mut ChaCha8Rng) -> Self {
+        match self {
+            Self::Mixed => Self::sample_profile(seed, &Self::PROFILES, rng),
+            profile => profile,
+        }
+    }
+
     pub(super) fn sample_profile(seed: u64, profiles: &[Self], rng: &mut ChaCha8Rng) -> Self {
         let original = profiles.len().min(Self::INITIAL_MIXED_COUNT);
         let base = profiles[rng.random_range(0..original)];

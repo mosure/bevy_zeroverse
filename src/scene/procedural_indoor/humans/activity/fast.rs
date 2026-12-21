@@ -505,6 +505,12 @@ pub(crate) fn select(scene: &mut IndoorManifest, policy: &HumanMotionConfig) {
                 0.
             },
         };
+        if action == Action::Walk
+            && scene.generator_version
+                >= crate::scene::procedural_indoor::humans::population::circulation::VERSION
+        {
+            gait::pace_route(&mut take, h.stature);
+        }
         if scene.generator_version >= 376 {
             let expressive = scene.generator_version >= 398;
             let walk_gesture = action == Action::Walk
@@ -621,9 +627,9 @@ impl Take {
         // A held camera can then seek directly, independent of prior updates.
         let walk = self
             .walking_form
-            .map(|form| gait::Walk::fit(self, form, h, body));
+            .map(|form| gait::Walk::fit(self, form, h, body, version));
         if let (Some(walk), Some(carriage)) = (&walk, self.walking_form.and_then(|f| f.carriage)) {
-            return rig.walk_clip(self, walk, carriage, h, frames);
+            return rig.walk_clip(self, walk, carriage, h, frames, version);
         }
         let holds = if self.action == Action::Walk && walk.is_none() {
             gait::hold_ends(&self.route)

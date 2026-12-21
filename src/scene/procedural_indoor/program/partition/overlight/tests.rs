@@ -111,7 +111,13 @@ fn wood_rails_and_mullions_follow_the_actual_length_of_each_member() {
         let wall = fixture(wall_axis);
         let light = wall.door_overlight.unwrap();
         let mut a = Assembly::default();
-        light.build(&wall, 3.2, &mut a, Some(&finish));
+        light.build(
+            &wall,
+            3.2,
+            &mut a,
+            Some(&finish),
+            super::super::frontage::PROFILED,
+        );
         let label = format!("door_frame#finish{}", finish.joinery.frame_finish_slot);
         let g = &a.parts[&(Surface::WoodEdge, label)];
         let along = if wall_axis == 0 { Vec3::Z } else { Vec3::X };

@@ -58,7 +58,7 @@ pub(super) fn admit(
         let tf = h.transform();
         // Respect the authored hand contacts even if only the head can move.
         let mut allowed = None;
-        let mut head_regions = None;
+        let mut regions = [None, None, None];
         let mut arm_sweep = None;
         // A blocked cardio user can keep the fitted pedal/stride without upper-body
         // movement. At shared tables try a fixed-elbow gesture before reducing
@@ -121,21 +121,27 @@ pub(super) fn admit(
                     if !installed(shape, bb, ignore) {
                         continue;
                     }
-                    // A combined box over the turning face and trailing hair
-                    // can enclose the backrest between them. Only dispute a
-                    // hit confined to this occupant's chair. Check the fitted
-                    // regions against every installed obstacle, chair included.
-                    if bone == 4
-                        && shared
-                        && scene.generator_version >= 494
+                    // Only dispute a broad hit confined to the actor's own
+                    // chair. A curved backrest or a narrow pad can lie in the
+                    // empty space between opposite corners of a sleeve's box.
+                    // Recheck the complete fitted triangles against all objects.
+                    let region_slot = match bone {
+                        4 if scene.generator_version >= 494 => Some(0),
+                        5 if scene.generator_version >= 540 => Some(1),
+                        9 if scene.generator_version >= 540 => Some(2),
+                        _ => None,
+                    };
+                    if shared
                         && h.chair == Some(a.support_id)
-                        && !installed(shape, bb, std::slice::from_ref(&a.support_id))
-                        && head_regions
-                            .get_or_insert_with(|| skin.head_regions(body))
-                            .clear(&clip, |local| {
-                                let region = Sweep { local, ..shape };
-                                installed(region, region.world(), ignore)
-                            })
+                        && region_slot.is_some_and(|slot| {
+                            !installed(shape, bb, std::slice::from_ref(&a.support_id))
+                                && regions[slot]
+                                    .get_or_insert_with(|| skin.joint_regions(body, bone))
+                                    .clear(&clip, |local| {
+                                        let region = Sweep { local, ..shape };
+                                        installed(region, region.world(), ignore)
+                                    })
+                        })
                     {
                         continue;
                     }
@@ -156,7 +162,15 @@ pub(super) fn admit(
             let room_clear = blocked == [false; 2];
             if room_clear && scene.generator_version >= ARM_CLEARANCE_VERSION {
                 if let SupportedAction::Seated { hands } = a.action {
-                    if hands != [SeatedHandMotion::Still; 2] {
+                    // A turn toward a tablemate carries both arms around
+                    // the waist even when neither has its own gesture.
+                    if hands != [SeatedHandMotion::Still; 2]
+                        || ArmSweep::turns_beside_leg(
+                            body,
+                            scene.generator_version,
+                            a.table_attention,
+                        )
+                    {
                         blocked = arm_sweep
                             .get_or_insert_with(|| ArmSweep::fit(body, scene.generator_version))
                             .blocked(&clip, hands);
@@ -245,7 +259,8 @@ pub(super) fn admit(
         if matches!(a.action, SupportedAction::Pedal { .. }) {
             use super::super::super::objects::public::cardio;
             let o = &scene.objects[a.support_id];
-            let cardio::Equipment::Cycle(fit) = cardio::parameters(o) else {
+            let cardio::Equipment::Cycle(fit) = cardio::installed(o, scene.generator_version)
+            else {
                 continue;
             };
             let equipment = o.transform();

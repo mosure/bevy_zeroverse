@@ -24,7 +24,7 @@ fn visit(scene: &IndoorManifest, mut f: impl FnMut(Pier)) {
     };
     let height = scene.room_size.y;
     for wall in &program.partitions {
-        let fitted = wall.fitted_to_junctions(&program.partitions);
+        let (fitted, _) = wall.fitted_to_junctions(&program.partitions, scene.generator_version);
         let glass = fitted.glazing_height(height);
         // Keep the bottom of the work above ordinary guards and skirting,
         // clear of the head rail if there is glazing under it.

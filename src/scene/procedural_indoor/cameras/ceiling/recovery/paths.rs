@@ -137,6 +137,54 @@ pub(super) fn reuse(
     }
 }
 
+/// A compact rig can have many clear paths for each camera and no pair
+/// within the requested radius. Reserve one bounded wave of reference
+/// proposals around already certified person paths. Keep all prior paths
+/// at their indices so the solver's visibility cache remains valid.
+pub(super) fn reference_near_person(
+    scene: &mut IndoorManifest,
+    slot: usize,
+    coverage: &Coverage,
+    pools: &mut [Vec<Candidate>],
+    budget: &mut Budget,
+) {
+    let (references, peers) = pools.split_at_mut(1);
+    let Some(paths) = peers.get(slot - 1).filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let limit = references[0].len() + 24;
+    let policy = scene.camera_settings.multiview.as_ref().unwrap().clone();
+    let pdf = &scene.camera_settings.intrinsics;
+    let redraw = scene.camera_settings.lens_for(scene.seed, 0).is_none()
+        && pdf.fov_y_min_degrees != pdf.fov_y_max_degrees
+        && pdf.spread > 0.;
+    let mut rng = stream(scene.seed, 0x4e45_4152_5045_4552);
+    for source in paths.iter().cycle().take(96) {
+        if references[0].len() >= limit || !budget.path(scene) {
+            break;
+        }
+        scene.camera_diagnostics.recovery_intrinsic_draws += usize::from(redraw);
+        let Some(camera) = super::super::super::multiview::subject::reference_near(
+            scene,
+            &source.camera,
+            &policy,
+            coverage,
+            false,
+            &mut rng,
+        ) else {
+            continue;
+        };
+        references[0].push(Candidate {
+            track: Track::new(&camera),
+            views: CHECK_TIMES
+                .into_iter()
+                .map(|t| coverage.view(&camera, scene.camera_aspect_ratio, t))
+                .collect(),
+            camera,
+        });
+    }
+}
+
 pub(super) fn perturb(
     scene: &mut IndoorManifest,
     coverage: &Coverage,

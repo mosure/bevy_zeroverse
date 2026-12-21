@@ -7,6 +7,7 @@ pub mod furnishing;
 pub(crate) mod hallway;
 mod partition;
 pub use bevy_zeroverse_capture::PartitionAccess;
+pub(crate) use partition::frontage::Profile as PartitionCut;
 pub(crate) use partition::overlight::install_overlights;
 pub use partition::overlight::{DoorOverlight, OverlightDivision};
 mod public_suite;

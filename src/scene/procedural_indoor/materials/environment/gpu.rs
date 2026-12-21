@@ -34,16 +34,22 @@ impl Request {
     }
 }
 
+fn packed_source(pixels: &[Vec3], version: u32) -> Vec<[f32; 4]> {
+    let levels = RadianceMips::room(pixels, version).0;
+    let mut packed = Vec::with_capacity(levels.iter().map(|(_, p)| p.len()).sum());
+    for (_, level) in levels {
+        packed.extend(level.into_iter().map(|p| [p.x, p.y, p.z, 0.]));
+    }
+    packed
+}
+
 pub(crate) fn prepare(
     pixels: Vec<Vec3>,
+    version: u32,
     images: &mut impl super::super::super::preparation::AssetStore<Image>,
     requests: &mut super::super::gpu::Requests,
 ) -> [Handle<Image>; 2] {
-    let source = RadianceMips::new(&pixels, SIZE)
-        .0
-        .into_iter()
-        .flat_map(|(_, pixels)| pixels.into_iter().map(|p| [p.x, p.y, p.z, 0.]))
-        .collect();
+    let source = packed_source(&pixels, version);
     let handles = [(16, 1), (SIZE, SIZE.ilog2() + 1)].map(|(size, levels)| {
         let mut image = cube(Vec::new(), size, levels);
         image.data = None;

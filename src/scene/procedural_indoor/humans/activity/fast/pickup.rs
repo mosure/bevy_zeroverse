@@ -134,6 +134,7 @@ pub(crate) fn stage(scene: &mut IndoorManifest, cfg: &HumanMotionConfig) -> bool
         .map(|o| o.position)
         .collect();
     balls.shuffle(&mut rng);
+    let mut pose = None;
     for p in balls {
         for _ in 0..8 {
             let yaw = rng.random_range(-PI..PI);
@@ -141,9 +142,11 @@ pub(crate) fn stage(scene: &mut IndoorManifest, cfg: &HumanMotionConfig) -> bool
             if scene.floor_height(pos.xz()).abs() > 0.002 {
                 continue;
             }
-            let model = standing_at(&scene.humans[i], pos, yaw, false);
-            if placement_clear(scene, &model) {
-                scene.humans[i] = model;
+            let model = pose
+                .get_or_insert_with(|| WalkingPose::new(&scene.humans[i], scene.generator_version))
+                .at(pos, yaw, false);
+            if placement_clear(scene, model) {
+                scene.humans[i] = model.clone();
                 return true;
             }
         }

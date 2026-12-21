@@ -8,18 +8,40 @@ use std::collections::BTreeSet;
 
 #[test]
 fn late_poses_preserve_the_readers_shelf_access() {
-    let scene =
-        IndoorManifest::generate_with_humans(124, IndoorLayout::Mixed, 0.7, 3, 0.7).unwrap();
-    assert!(!scene.humans.is_empty());
-    let mut checked = 0;
-    for obj in &scene.objects {
-        if scene.support_plane(obj) == Some(SupportPlane::LowerShelf) {
-            assert!(scene.prop_clear(obj, &scene.objects[obj.support.unwrap()], 0.));
-            checked += 1;
+    // Keep the original mixed-room regression with its two stacks of
+    // books. Wayfinding can change the late occupancy in a new world.
+    let original =
+        IndoorManifest::generate_with_sampler(520, 124, 0.7, 3, 0.7, Default::default(), |rng| {
+            IndoorLayout::sample_profile(124, &IndoorLayout::PROFILES, rng)
+        })
+        .unwrap();
+    let check = |scene: &IndoorManifest, version| {
+        assert!(!scene.humans.is_empty());
+        let mut nearby = false;
+        let mut checked = 0;
+        for obj in &scene.objects {
+            if scene.support_plane(obj) == Some(SupportPlane::LowerShelf) {
+                assert!(scene.prop_clear(obj, &scene.objects[obj.support.unwrap()], 0.));
+                checked += 1;
+                nearby |= scene.humans.iter().any(|h| {
+                    h.chair.is_some() && h.position.xz().distance(obj.position.xz()) < 1.2
+                });
+            }
         }
+        crate::scene::procedural_indoor::validation::validate_layout_for_generator(scene, version)
+            .unwrap();
+        (checked, nearby)
+    };
+    assert!(check(&original, 520).0 >= 2);
+    // The live generator must also exercise a shelf within a seated
+    // reader's reach, regardless of whether any one prop survives.
+    let mut occupied = 0;
+    for seed in [100, 102, 116] {
+        let scene =
+            IndoorManifest::generate_with_humans(seed, IndoorLayout::Library, 0.7, 3, 0.7).unwrap();
+        occupied += usize::from(check(&scene, GENERATOR_VERSION).1);
     }
-    assert!(checked > 0);
-    crate::scene::procedural_indoor::validation::validate_layout(&scene).unwrap();
+    assert!(occupied >= 2);
 }
 
 fn fixture() -> IndoorManifest {

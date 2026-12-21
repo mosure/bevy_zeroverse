@@ -457,6 +457,28 @@ fn relieve(
             }
             trial.clone_from(h);
         }
+        // A pad can rule out an outward swivel while there is still
+        // space along the same thigh. Try that before raising the hand.
+        if scene.generator_version >= 539
+            && cuffs.is_some()
+            && poses::lap::palm_down(h, &h.joints, arm)
+        {
+            for (angle, across) in [(0.07, false), (0.14, false), (0.07, true), (0.14, true)] {
+                if !rest::slide_along_lap(&mut trial, h, arm, angle, across)
+                    || risk(&trial.joints, false)
+                {
+                    continue;
+                }
+                update_bounds(&mut trial);
+                if waiting.is_none_or(|w| super::waiting::valid(scene, seat, &trial, w))
+                    && placement_clear_at_seat(scene, &trial, columns, table)
+                {
+                    better = Some(trial);
+                    continue 'arms;
+                }
+            }
+            trial.clone_from(h);
+        }
         let mut rng = stream(h.seed, u64::from_le_bytes(*b"KneeRest") ^ arm as u64);
         // Work in the chair axes. Reach toward the same knee before
         // trying a higher gesture. Keep the torso, the opposite hand and
@@ -817,10 +839,7 @@ pub(in crate::scene::procedural_indoor) fn settle_task_poses(
             scene.humans[i] = adjusted;
         }
     }
-    for person in &mut scene.humans {
-        eyes::attend_to_hands(person);
-    }
-    super::focus::attend(scene);
+    super::focus::attend(scene, columns);
 }
 
 #[cfg(test)]
