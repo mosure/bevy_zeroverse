@@ -1,14 +1,18 @@
 //! Sustained actual-capture benchmark. No PNG/file encoding is included in capture timing.
 #![recursion_limit = "256"]
+#[path = "indoor_bench/artifacts.rs"]
+mod artifacts;
 #[path = "support/heap.rs"]
 mod heap;
+#[path = "support/room_options.rs"]
+mod room_options;
 
 use anyhow::{ensure, Context as ContextExt, Result};
 use bevy::prelude::*;
 use bevy_zeroverse::{
     app::BevyZeroverseConfig,
     camera::PlaybackMode,
-    headless::{create_app, setup_globals, try_update_capture},
+    headless::{setup_globals, try_create_app, try_update_capture},
     io::channels,
     render::{depth::DepthFormat, RenderMode},
     sample::{CaptureFailure, CapturePollBackoff, CaptureProgress, SamplerState},
@@ -34,15 +38,15 @@ use std::{
     about = "Measure completed indoor dataset captures, bounded residency and sustained throughput"
 )]
 struct Args {
-    #[arg(long, value_enum, default_value_t = procedural_indoor::layout::IndoorLayout::Mixed)]
-    layout: procedural_indoor::layout::IndoorLayout,
+    #[command(flatten)]
+    room: room_options::RoomOptions,
     #[arg(long, default_value_t = 1000)]
     scenes: usize,
     #[arg(long, default_value_t = 32)]
     warmup_scenes: usize,
     #[arg(long, default_value_t = 400)]
     seed: u64,
-    #[arg(long, default_value_t = 3)]
+    #[arg(long, alias = "num-cameras", default_value_t = 3)]
     cameras: usize,
     #[arg(long, default_value_t = 320)]
     width: u32,
@@ -52,17 +56,10 @@ struct Args {
     ssaa_factor: u32,
     #[arg(long, default_value_t = 1)]
     steps: u32,
-    #[arg(long, default_value_t = 0.25)]
-    human_density: f32,
+
     /// Optional project asset root for a custom AnnyBody reference.
     #[arg(long)]
     asset_root: Option<PathBuf>,
-    /// JSON camera placement policy, identical to viewer/capture CLI.
-    #[arg(long)]
-    indoor_camera: Option<String>,
-    /// Same sampled material, illumination and RGB sensor policy as dataset generation.
-    #[arg(long)]
-    indoor_appearance: Option<String>,
     #[arg(long)]
     no_gi: bool,
     /// Exercise the independent CPU transport oracle and bounded prefetch.
@@ -94,9 +91,15 @@ struct Args {
     /// Diagnostic control for retained Bevy view/mesh cache keys.
     #[arg(long)]
     no_cache_pruning: bool,
+    /// Keep generated CPU texels after upload for a matched memory comparison.
+    #[arg(long)]
+    keep_cpu_images: bool,
     /// Diagnostic comparison with Bevy's default indirect submission path.
     #[arg(long)]
     indirect_draws: bool,
+    /// Keep each local light's original Core3d schedule for a matched control.
+    #[arg(long)]
+    individual_shadows: bool,
     #[arg(long, default_value_t = procedural_indoor::gi::BakeSettings::default().rays_per_probe)]
     gi_rays: u32,
     #[arg(long)]
@@ -123,6 +126,12 @@ struct Args {
     /// Write lossless planes/manifests for an untimed, same-seed correctness comparison.
     #[arg(long)]
     save_samples: bool,
+    /// Check annotation geometry in every room. By default, check every sixteenth room.
+    #[arg(long, conflicts_with = "rgb_only")]
+    validate_all: bool,
+    /// Keep the failing sample in a separate directory before exiting with an error.
+    #[arg(long)]
+    save_on_error: bool,
     #[arg(long,value_enum,default_value_t=IndoorQuality::Auto)]
     quality: IndoorQuality,
     #[arg(long, default_value = "out/indoor_bench")]
@@ -144,9 +153,6 @@ fn rss_bytes() -> Result<u64> {
 fn main() -> Result<()> {
     let app_started = Instant::now();
     let args = Args::parse();
-    if let Some(s) = &args.indoor_appearance {
-        procedural_indoor::appearance::AppearanceSettings::parse(s).map_err(anyhow::Error::msg)?;
-    }
     if let Some(threads) = args.task_pool_threads {
         bevy::app::TaskPoolOptions::with_num_threads(threads as usize).create_default_pools();
     }
@@ -167,10 +173,6 @@ fn main() -> Result<()> {
         "invalid image size"
     );
     ensure!(
-        (0.0..=1.0).contains(&args.human_density),
-        "invalid human density"
-    );
-    ensure!(
         (64..=16384).contains(&args.gi_rays),
         "GI rays must be in [64, 16384]"
     );
@@ -179,30 +181,11 @@ fn main() -> Result<()> {
         "poll backoff must be in [0, 10] ms"
     );
     ensure!(
-        !args.output.join("scenes.jsonl").exists() && !args.output.join("summary.json").exists(),
+        ["scenes.jsonl", "summary.json.pending", "summary.json"]
+            .iter()
+            .all(|name| !args.output.join(name).exists()),
         "benchmark output already contains a run; choose a new output directory"
     );
-    fs::create_dir_all(&args.output)?;
-    let run_id = format!(
-        "{}-{}",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-    );
-    let empty_assets = args.output.join("empty_assets");
-    fs::create_dir_all(&empty_assets)?;
-    setup_globals(Some(
-        args.asset_root
-            .unwrap_or_else(|| {
-                if args.human_density > 0.0 {
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                } else {
-                    empty_assets
-                }
-            })
-            .canonicalize()?
-            .to_string_lossy()
-            .into_owned(),
-    ));
     let mut modes = if args.rgb_only {
         vec![RenderMode::Color]
     } else {
@@ -220,13 +203,10 @@ fn main() -> Result<()> {
     if args.flow {
         modes.extend([RenderMode::OpticalFlow, RenderMode::MotionVectors]);
     }
-    let config = BevyZeroverseConfig {
+    let config = args.room.apply(BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
         indoor_seed: Some(args.seed),
         annotation_glass: args.annotation_glass,
-        indoor_camera: args.indoor_camera.clone(),
-        indoor_appearance: args.indoor_appearance.clone(),
-        indoor_human_density: args.human_density,
         indoor_quality: args.quality,
         indoor_gi_rays: args.gi_rays,
         headless: true,
@@ -238,7 +218,6 @@ fn main() -> Result<()> {
         image_copiers: true,
         initialize_scene: false,
         num_cameras: args.cameras,
-        indoor_layout: args.layout,
         width: args.width as f32,
         height: args.height as f32,
         ssaa_factor: args.ssaa_factor,
@@ -252,8 +231,36 @@ fn main() -> Result<()> {
         render_modes: modes.clone(),
         depth_format: DepthFormat::Linear,
         ..default()
-    };
-    let mut app = create_app(None, Some(config.clone()), false);
+    });
+    config
+        .validate_render_config()
+        .map_err(anyhow::Error::msg)?;
+    fs::create_dir_all(&args.output)?;
+    let run_id = format!(
+        "{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    );
+    let empty_assets = args.output.join("empty_assets");
+    fs::create_dir_all(&empty_assets)?;
+    setup_globals(Some(
+        args.asset_root
+            .clone()
+            .unwrap_or_else(|| {
+                if config.indoor_human_density > 0.0 {
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                } else {
+                    empty_assets
+                }
+            })
+            .canonicalize()?
+            .to_string_lossy()
+            .into_owned(),
+    ));
+    let mut app = try_create_app(None, config.clone(), false).map_err(anyhow::Error::msg)?;
+    if args.keep_cpu_images {
+        app.insert_resource(procedural_indoor::preparation::IndoorImagePolicy::KeepCpuCopy);
+    }
     #[cfg(all(feature = "solari", not(target_arch = "wasm32")))]
     if args.solari_preview {
         use bevy_zeroverse::render::lighting::{PreviewLighting, SolariPreviewPlugin};
@@ -269,6 +276,10 @@ fn main() -> Result<()> {
     app.insert_resource(bevy_zeroverse::camera::CaptureDrawPolicy {
         indirect: args.indirect_draws,
     });
+    if args.individual_shadows {
+        app.world_mut()
+            .remove_resource::<bevy_zeroverse::headless::BatchLocalShadows>();
+    }
     app.insert_resource(CapturePollBackoff {
         duration: Duration::from_millis(args.poll_backoff_ms),
     });
@@ -420,75 +431,7 @@ fn main() -> Result<()> {
             );
         };
         let elapsed = start.elapsed().as_secs_f64();
-        if args.save_samples {
-            let directory = args.output.join(format!("seed_{seed:06}"));
-            fs::create_dir_all(&directory)?;
-            fs::write(
-                directory.join("manifest.json"),
-                serde_json::to_vec_pretty(&sample.indoor)?,
-            )?;
-            fs::write(
-                directory.join("sample.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
-                    "camera_sensor":sample.indoor_render_metadata.as_ref().and_then(|m| m.get("camera_sensor")),
-                    "aabb":sample.aabb,"obbs":sample.object_obbs,"human_poses":sample.human_pose_steps,
-                    "human_ids":sample.human_instance_ids,"camera_qualification":sample.indoor_render_metadata.as_ref().and_then(|m| m.get("camera_qualification")),
-                    "views":sample.views.iter().map(|v| serde_json::json!({"world_from_view":v.world_from_view,"calibration":v.calibration,"time":v.time})).collect::<Vec<_>>()
-                }))?,
-            )?;
-            for (index, view) in sample.views.iter().enumerate() {
-                for (name, plane) in [
-                    ("color", &view.color),
-                    ("depth", &view.depth),
-                    ("normal", &view.normal),
-                    ("position", &view.position),
-                    ("semantic", &view.semantic),
-                    ("co_visibility", &view.co_visibility),
-                    ("optical_flow", &view.optical_flow),
-                    ("motion_vectors", &view.motion_vectors),
-                ] {
-                    if !plane.is_empty() {
-                        fs::write(
-                            directory.join(format!("view_{index:02}_{name}.rgba32f")),
-                            plane,
-                        )?;
-                    }
-                }
-            }
-        }
-        ensure!(
-            sample.indoor.as_ref().is_some_and(|m| m.seed == seed),
-            "stale scene"
-        );
-        ensure!(
-            sample.views.len() == args.cameras * args.steps as usize,
-            "incomplete views"
-        );
-        let expected = args.width as usize * args.height as usize * 16;
-        for view in &sample.views {
-            ensure!(
-                view.color.len() == expected && view.color.iter().any(|&b| b != 0),
-                "invalid RGB plane"
-            );
-            if !args.rgb_only {
-                ensure!(
-                    [&view.depth, &view.position, &view.normal, &view.semantic]
-                        .iter()
-                        .all(|p| p.len() == expected),
-                    "incomplete annotations"
-                );
-                if args.save_samples || index % 16 == 0 {
-                    procedural_indoor::validation::validate_annotations_with_precision(
-                        view,
-                        sample.aabb,
-                        args.width,
-                        args.height,
-                        sample.annotation_precision,
-                    )
-                    .map_err(anyhow::Error::msg)?;
-                }
-            }
-        }
+        let alignment = artifacts::qualify(&args, seed, index, &sample)?;
         let rss = rss_bytes()?;
         let assets = [
             app.world().resource::<Assets<Mesh>>().len(),
@@ -498,12 +441,16 @@ fn main() -> Result<()> {
         for i in 0..3 {
             max_assets[i] = max_assets[i].max(assets[i]);
         }
-        let staging_bytes: usize = app
+        let (staging_bytes, allocated_readback_bytes) = app
             .world_mut()
             .query::<&bevy_zeroverse::io::image_copy::ImageCopier>()
             .iter(app.world())
-            .map(|c| c.staging_bytes())
-            .sum();
+            .fold((0_u64, 0_u64), |(capacity, allocated), copier| {
+                (
+                    capacity + copier.staging_bytes() as u64,
+                    allocated + copier.allocated_readback_bytes(),
+                )
+            });
         let preview = app
             .world()
             .get_resource::<bevy_zeroverse::render::lighting::SolariPreviewStatus>();
@@ -572,11 +519,14 @@ fn main() -> Result<()> {
             "update_phase_seconds":update_times.iter().map(|(phase,(count,sum,max))| (phase,serde_json::json!({"count":count,"sum":sum,"max":max}))).collect::<std::collections::BTreeMap<_,_>>(),
             "ecs_entities":app.world().entities().len(),"gpu_registry":gpu_registry,
             "hal_memory":hal_memory,
+            "image_residency":procedural_indoor::preparation::ImageResidency::snapshot(app.world()),
             "renderer_residency":app.world().get_resource::<bevy_zeroverse::render::residency::RenderResidencyDiagnostics>().map(|d|d.snapshot()),
             "render_pipeline_count":app.world().resource::<bevy_zeroverse::io::image_copy::CapturePipelineReadiness>().pipeline_count(),"assets_mesh_material_image":assets,
-            "staging_bytes":staging_bytes,"completed_capture_requests":capture.completed_requests,"copied_bytes":capture.copied_bytes,
+            "staging_bytes":staging_bytes,"allocated_readback_bytes":allocated_readback_bytes,
+            "completed_capture_requests":capture.completed_requests,"copied_bytes":capture.copied_bytes,
             "readback_waiting_updates":capture.waiting_updates,"backoff_sleeps":capture.backoff_sleeps,
             "render_diagnostics":render_diagnostics,"sampling":sample.sampling,"views":sample.views.len(),"annotation_precision":sample.annotation_precision,
+            "annotation_alignment":alignment,
             "humans":sample.indoor.as_ref().unwrap().humans.len(),"gi":app.world().get_resource::<BakeStatistics>(),
             "ground_truth":app.world().get_resource::<bevy_zeroverse::render::ground_truth::GroundTruthDiagnostics>().map(|d|d.snapshot()),
             "co_visibility":app.world().get_resource::<bevy_zeroverse::render::co_visibility::CoVisibilityDiagnostics>().map(|d|d.snapshot())});
@@ -623,10 +573,13 @@ fn main() -> Result<()> {
         "light_cluster_budget_override":args.cluster_budget,
         "poll_window_ms":CapturePollBackoff::MAX_WINDOW.as_millis(),
         "render_cache_pruning":!args.no_cache_pruning,
+        "keep_cpu_images":args.keep_cpu_images,
         "indirect_draws":args.indirect_draws,
+        "individual_shadows":args.individual_shadows,
         "cpu_scene_prefetch":!args.no_prefetch && !args.fixed_scene,
         "cpu_scene_prefetch_depth":if args.no_prefetch || args.fixed_scene { 0 } else { args.prefetch_depth },
         "saved_lossless_planes":args.save_samples,
+        "annotation_validation_stride":args.annotation_stride(),
         "build_provenance":bevy_zeroverse::provenance::capture_provenance(),
         "generator_version":procedural_indoor::layout::GENERATOR_VERSION,"capture_engine":bevy_zeroverse::CAPTURE_ENGINE_IDENTITY,"config":config,"gi_enabled":!args.no_gi,
         "gi_settings":app.world().resource::<IndoorGiSettings>(),"gpu_timings_enabled":args.gpu_timings,"fixed_scene":args.fixed_scene,
@@ -646,10 +599,15 @@ fn main() -> Result<()> {
         "rss_first_quarter_mean_bytes":first_rss,"rss_last_quarter_mean_bytes":last_rss,"rss_slope_bytes_per_scene":slope,
         "rss_max_bytes":memory.iter().copied().fold(0.0,f64::max),"max_assets_mesh_material_image":max_assets,
         "timing_policy":"stream_* uses complete wall time including validation, JSONL telemetry and drops while prefetched work advances; legacy scenes_per_second uses only capture spans and may overestimate delivery throughput. Preparation wall stages partition a task lifetime, overlap across rooms, and are not additive with capture wall time. update_phase_seconds classifies event-loop call time by the blocker observed before the call, not CPU/GPU execution. Render diagnostics can overlap and arrive late; not a per-scene GPU accounting partition. No PNG/dataset encoding unless save_samples; GPU utilization measured separately"});
-    fs::write(
-        args.output.join("summary.json"),
-        serde_json::to_vec_pretty(&report)?,
-    )?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
+    drop(records);
+    let summary = serde_json::to_string_pretty(&report)?;
+    artifacts::finish(&args.output, &summary, move || {
+        // Keep the device and instance alive until the last frame and all
+        // world-owned image copiers have been retired.
+        drop(app);
+        drop(render_device);
+        drop(render_instance);
+    })?;
+    println!("{summary}");
     Ok(())
 }

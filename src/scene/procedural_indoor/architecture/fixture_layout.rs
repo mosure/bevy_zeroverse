@@ -367,9 +367,33 @@ fn append_neighbor_fixtures(scene: &IndoorManifest, positions: &mut Vec<Vec3>) {
     let mut circuit = stream(scene.seed, 0x4241_5943_4952_4355);
     let count =
         1 + usize::from(modern && bay.area(scene.room_size.x) > circuit.random_range(28.0..61.0));
-    for i in 0..count {
+    // One circuit may emphasize the entrance. In the more usual case
+    // share the span between mounts. Vary the pitch, offset, stagger and
+    // ordering independently of the contents and the camera rig.
+    let mut sites = [None; 2];
+    if modern && scene.generator_version >= ADJOINING_LIGHT_VERSION && circuit.random_bool(0.86) {
+        if count == 1 {
+            sites[0] = Some(Vec2::new(
+                circuit.random_range(-0.52..0.52),
+                circuit.random_range(-0.49..0.49),
+            ));
+        } else {
+            let along_depth = bay.depth_m > scene.room_size.x * circuit.random_range(0.84..1.26);
+            let center = circuit.random_range(-0.11..0.11);
+            let cross = circuit.random_range(-0.24..0.24);
+            let first = if circuit.random_bool(0.5) { 1. } else { -1. };
+            for (site, side) in sites.iter_mut().zip([first, -first]) {
+                let uv = Vec2::new(
+                    center + side * circuit.random_range(0.31..0.71),
+                    cross + circuit.random_range(-0.25..0.25),
+                );
+                *site = Some(if along_depth { uv.yx() } else { uv });
+            }
+        }
+    }
+    for (i, site) in sites.into_iter().take(count).enumerate() {
         let mut r = stream(scene.seed, 0x4241594c49474854 + i as u64);
-        if let Some(p) = find_bay_mount(scene, front, hx, bay, &positions[start..], &mut r) {
+        if let Some(p) = find_bay_mount(scene, front, hx, bay, &positions[start..], site, &mut r) {
             positions.push(p);
         } else if !modern {
             positions.push(legacy);
@@ -383,19 +407,21 @@ fn find_bay_mount(
     hx: f32,
     bay: super::super::layout::AdjoiningSpace,
     installed: &[Vec3],
+    mut site: Option<Vec2>,
     r: &mut impl Rng,
 ) -> Option<Vec3> {
     for _ in 0..8 {
-        let x = if r.random_bool(0.45) {
-            scene.door_x + r.random_range(-0.24..0.24) * scene.room_size.x
+        let (x, fraction) = if let Some(uv) = site.take() {
+            (uv.x * hx, 0.5 * (uv.y + 1.))
         } else {
-            r.random_range(-0.78..0.78) * hx
+            let x = if r.random_bool(0.45) {
+                scene.door_x + r.random_range(-0.24..0.24) * scene.room_size.x
+            } else {
+                r.random_range(-0.78..0.78) * hx
+            };
+            (x, r.random_range(0.22..0.78))
         };
-        let p = Vec3::new(
-            x,
-            0.,
-            front + r.random_range(0.22..0.78) * bay.depth_over(x, x),
-        );
+        let p = Vec3::new(x, 0., front + fraction * bay.depth_over(x, x));
         let h = half(scene, p);
         if !bay.contains_bounds(scene.room_size, (p - h).xz(), (p + h).xz(), 0.12) {
             continue;

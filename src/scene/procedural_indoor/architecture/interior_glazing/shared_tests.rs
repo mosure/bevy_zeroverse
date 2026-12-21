@@ -216,3 +216,30 @@ fn fixed_bays_share_privacy_stock_and_preserve_wall_and_door_clearances() {
     assert_eq!(treatments, [0, 1, 2, 3, 5, 6].into_iter().collect());
     assert!(regular > 35 && cut > 100);
 }
+
+#[test]
+fn fixed_glazing_can_sit_near_either_face_without_protruding() {
+    use crate::scene::procedural_indoor::envelope::construction::SHARED_WALL_THICKNESS_M;
+    let mut depths = std::collections::BTreeSet::new();
+    let mut near = 0;
+    let mut far = 0;
+    for seed in 0..512 {
+        let finish = InteriorGlazing::sample(seed);
+        let j = &finish.joinery;
+        let z = finish.shared_setback(FITTED_SECTIONS);
+        assert_eq!(z, finish.shared_setback(FITTED_SECTIONS));
+        assert_eq!(finish.shared_setback(FITTED_SECTIONS - 1), 0.06);
+        let front = finish.frame_depth_m * 0.5
+            + if j.face_bead_fraction > 0. {
+                j.face_bead_depth_m
+            } else {
+                0.
+            };
+        assert!(z - front.max(j.sash_depth_m * 0.5 + 0.006) > 0.004);
+        assert!(z + finish.frame_depth_m * 0.5 < SHARED_WALL_THICKNESS_M - 0.004);
+        depths.insert((z * 1000.).round() as i32);
+        near += usize::from(z < 0.07);
+        far += usize::from(z > 0.11);
+    }
+    assert!(near > 60 && far > 60 && depths.len() > 75);
+}

@@ -34,16 +34,22 @@ impl Request {
     }
 }
 
+fn packed_source(pixels: &[Vec3], version: u32) -> Vec<[f32; 4]> {
+    let levels = RadianceMips::room(pixels, version).0;
+    let mut packed = Vec::with_capacity(levels.iter().map(|(_, p)| p.len()).sum());
+    for (_, level) in levels {
+        packed.extend(level.into_iter().map(|p| [p.x, p.y, p.z, 0.]));
+    }
+    packed
+}
+
 pub(crate) fn prepare(
     pixels: Vec<Vec3>,
+    version: u32,
     images: &mut impl super::super::super::preparation::AssetStore<Image>,
     requests: &mut super::super::gpu::Requests,
 ) -> [Handle<Image>; 2] {
-    let source = RadianceMips::new(&pixels, SIZE)
-        .0
-        .into_iter()
-        .flat_map(|(_, pixels)| pixels.into_iter().map(|p| [p.x, p.y, p.z, 0.]))
-        .collect();
+    let source = packed_source(&pixels, version);
     let handles = [(16, 1), (SIZE, SIZE.ilog2() + 1)].map(|(size, levels)| {
         let mut image = cube(Vec::new(), size, levels);
         image.data = None;
@@ -88,10 +94,6 @@ pub(super) struct Program {
     pub copies: Vec<Copy>,
     pub bytes: u64,
 }
-pub(super) fn program() -> &'static Program {
-    static PROGRAM: std::sync::OnceLock<Program> = std::sync::OnceLock::new();
-    PROGRAM.get_or_init(super::stencil::gpu_program)
-}
 pub(super) fn layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     (0..4)
         .map(|binding| wgpu::BindGroupLayoutEntry {
@@ -112,10 +114,14 @@ pub(super) struct Workspace {
     taps: wgpu::Buffer,
     pixels: wgpu::Buffer,
     output: wgpu::Buffer,
+    workgroups: u32,
+    copies: Vec<Copy>,
 }
 impl Workspace {
     pub fn new(device: &wgpu::Device) -> Self {
-        let program = program();
+        // Scratch owns one workspace per render device. The staging vectors
+        // can be released as soon as the immutable GPU buffers are initialized.
+        let program = super::stencil::gpu_program();
         let input = |label, contents| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -124,6 +130,8 @@ impl Workspace {
             })
         };
         Self {
+            workgroups: (program.pixels.len() as u32).div_ceil(64),
+            copies: program.copies,
             taps: input("IBL quadrature", bytemuck::cast_slice(&program.taps)),
             pixels: input("IBL destinations", bytemuck::cast_slice(&program.pixels)),
             output: device.create_buffer(&wgpu::BufferDescriptor {
@@ -169,9 +177,9 @@ impl Workspace {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bindings, &[]);
-            pass.dispatch_workgroups((program().pixels.len() as u32).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(self.workgroups, 1, 1);
         }
-        for c in &program().copies {
+        for c in &self.copies {
             encoder.copy_buffer_to_texture(
                 wgpu::TexelCopyBufferInfo {
                     buffer: &self.output,

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, path::Path, sync::mpsc::RecvTimeoutError, time::Duration};
+use std::{borrow::Cow, path::Path, time::Duration};
 
 use bevy::prelude::*;
 use bevy_args::{parse_args, Deserialize, Parser, Serialize};
@@ -498,22 +498,14 @@ impl Default for GeneratorConfig {
 }
 
 fn receive_samples(generator_config: &GeneratorConfig, zeroverse_config: &BevyZeroverseConfig) {
-    let receiver = channels::sample_receiver().expect("sample receiver not initialized");
-    let receiver = receiver.lock().unwrap();
-
     let mut chunk_size = 0;
     let mut chunk_index = 0;
     let mut chunk_samples = Vec::new();
 
     for sample_index in 0..generator_config.num_samples {
-        {
-            let app_frame_sender = channels::app_frame_sender();
-            app_frame_sender.send(Default::default()).unwrap();
-        }
-
         let timeout = Duration::from_secs(30);
-        match receiver.recv_timeout(timeout) {
-            Ok(sample) => {
+        match channels::request_sample(Default::default(), timeout) {
+            Ok((sample, _)) => {
                 chunk_samples.push(sample);
 
                 let sample_size = estimate_sample_size(chunk_samples.last().unwrap());
@@ -554,12 +546,8 @@ fn receive_samples(generator_config: &GeneratorConfig, zeroverse_config: &BevyZe
                     chunk_index += 1;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {
-                error!("receive operation timed out");
-                std::process::exit(1);
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                error!("channel disconnected");
+            Err(error) => {
+                error!("capture failed: {error}");
                 std::process::exit(1);
             }
         }

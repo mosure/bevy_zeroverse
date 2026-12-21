@@ -13,6 +13,8 @@ fn fitted_grilles_span_the_leaf_without_resampling_the_door_or_its_clearance() {
     for mechanism in DoorMechanism::ALL {
         for seed in 0..384 {
             let mut d = door(seed, mechanism);
+            // Isolate the louver upgrade from later changes to latch stock.
+            d.program = DoorProgram::sample_at(seed, mechanism, 441);
             let original = DoorProgram::sample_at(seed, mechanism, 440);
             assert_eq!(
                 d.program.louver_stock.is_some(),

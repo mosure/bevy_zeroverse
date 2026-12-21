@@ -170,7 +170,7 @@ pub(super) fn pixels(seed: u64) -> Vec<u8> {
                 let y = 44 + (i / cols) as i32 * 195 / rows;
                 chart(
                     &mut c,
-                    seed + i as u64,
+                    seed.wrapping_add(u64::from(i)),
                     &p,
                     [x + 5, y + 4, 230 / cols as i32 - 15, 195 / rows - 12],
                     colors,
@@ -196,5 +196,8 @@ mod tests {
         assert_eq!(layouts.len(), LAYOUTS as usize);
         assert!(images.iter().all(|i| i.len() == 256 * 256 * 4));
         assert_eq!(pixels(315), pixels(315));
+        for seed in (u64::MAX - 5)..=u64::MAX {
+            assert_eq!(pixels(seed), pixels(seed));
+        }
     }
 }

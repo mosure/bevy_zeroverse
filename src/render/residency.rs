@@ -24,6 +24,8 @@ use bevy::{
     },
 };
 
+mod passes;
+
 /// Optional control for matched cache-residency experiments.
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
@@ -90,6 +92,15 @@ impl Plugin for RenderResidencyPlugin {
                 (extract_live_meshes, align_shadow_submission),
             );
             render.add_systems(Render, prune_retired_keys.in_set(RenderSystems::Cleanup));
+        }
+    }
+
+    fn finish(&self, app: &mut App) {
+        if let Some(schedule) = app
+            .get_sub_app_mut(RenderApp)
+            .and_then(|render| render.get_schedule_mut(bevy::core_pipeline::schedule::Core3d))
+        {
+            passes::guard_empty_passes(schedule);
         }
     }
 }

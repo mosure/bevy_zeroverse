@@ -36,7 +36,10 @@ pub fn validate_plane(
     count: usize,
     source: usize,
 ) -> Result<(), String> {
-    if !(1..=MAX_CAMERAS).contains(&count) || source >= count || bytes.len() != pixels * 16 {
+    if !(1..=MAX_CAMERAS).contains(&count)
+        || source >= count
+        || pixels.checked_mul(16) != Some(bytes.len())
+    {
         return Err("invalid co-visibility plane dimensions or camera count".into());
     }
     for pixel in bytes.as_chunks::<16>().0 {

@@ -64,6 +64,8 @@ pub struct ViewState {
     pub paused_curve: Option<crate::camera::PlaybackMode>,
     pub flow_interval: f32,
     pub flow_scale: f32,
+    /// Kiosk preview only. Captures sample the exact recorded switch times.
+    pub fade_light_switches: bool,
     pub camera: Option<CameraPose>,
     pub scene_rotation: Option<[f32; 4]>,
     /// Unapplied controls travel with the link without changing the rendered scene.
@@ -93,6 +95,7 @@ impl Default for ViewState {
             paused_curve: None,
             flow_interval: 0.05,
             flow_scale: 32.,
+            fade_light_switches: false,
             camera: None,
             scene_rotation: None,
             pending: None,

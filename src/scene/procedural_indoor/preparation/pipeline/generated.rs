@@ -105,7 +105,7 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
     // seed-local boundary; invalid configuration must not consume every seed.
     let inputs = Inputs::parse(request)?;
     let started = bevy::platform::time::Instant::now();
-    let mut scene = IndoorManifest::generate_with_clutter(
+    let scene = IndoorManifest::generate_with_clutter(
         request.seed,
         request.layout,
         f32::from_bits(request.density),
@@ -114,6 +114,18 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
         inputs.clutter,
     )
     .map_err(|error| failure(request.seed, "layout", error.into()))?;
+    plan_furnished(request, inputs, scene, started, validate)
+}
+
+// Both current captures and the original fitted-room regression fixtures
+// stage occupants, fit motion and solve the requested rig through this path.
+fn plan_furnished(
+    request: &Request,
+    inputs: Inputs,
+    mut scene: IndoorManifest,
+    started: bevy::platform::time::Instant,
+    validate: fn(&IndoorManifest) -> Result<(), CaptureError>,
+) -> Result<Plan, CaptureError> {
     if request.quality.diffuse_gi() && request.gi_enabled {
         request.gi.validate_room(&scene)?;
     }
@@ -220,6 +232,8 @@ pub(super) fn plan(request: &Request) -> Result<Plan, CaptureError> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod performance;
 
+#[cfg(test)]
+mod camera_recovery;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,7 +4,10 @@
 //! copy that very render only after checking the exact token, all views and the
 //! current asset/pipeline barrier. Unsupported temporal renderers retain their
 //! conservative frame settling. No host fence or extra identical draw is needed.
-use super::{CaptureFailure, CaptureProgress, CaptureReadiness, SamplerState};
+use super::{
+    camera_activity::CaptureRenderReadiness, CaptureFailure, CaptureProgress, CaptureReadiness,
+    SamplerState,
+};
 use crate::{
     app::BevyZeroverseConfig,
     camera::{CaptureCameraIndex, Playback, PlaybackMode, ZeroverseCamera},
@@ -171,20 +174,10 @@ struct ExtractedSettling {
     ready_before_render: bool,
 }
 
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct CaptureRenderReadiness;
-
-/// Shared by the optical driver, attachment passes and final copy. Preparation
-/// continues while a headless dataset frame is waiting for this room's assets.
-pub(crate) fn defer_camera_render(world: &World) -> bool {
-    if let Some(state) = world.get_resource::<ExtractedSettling>() {
-        return !state.ready_before_render;
-    }
-    #[cfg(feature = "viewer")]
-    if let Some(frame) = world.get_resource::<crate::scene::capture_ready::render::Frame>() {
-        return frame.defer_presentation();
-    }
-    false
+pub(super) fn defer_capture_draw(world: &World) -> Option<bool> {
+    world
+        .get_resource::<ExtractedSettling>()
+        .map(|state| !state.ready_before_render)
 }
 
 pub(crate) fn defer_capture_copy(world: &World) -> bool {
@@ -742,6 +735,7 @@ pub(crate) fn guarded_request(world: &World) -> Option<(u64, usize, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sample::camera_activity::defer_camera_render;
 
     fn token() -> Token {
         let mut world = World::new();

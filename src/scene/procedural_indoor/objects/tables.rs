@@ -280,6 +280,28 @@ pub(crate) fn supports_top(
         && (o.variant != bistro::SHADED || bistro::socket_clear(lo, hi, margin))
         && garden::GardenFurniture::for_object(o).is_none_or(|deck| deck.bears(o.size, lo.y, hi.y))
 }
+// Clearance reserved for the top bevel and the transition to the edge.
+const EDGE_BAND: f32 = 0.012;
+
+/// Forward limit for a rectangular footprint moving toward the operator.
+/// The operator faces inward from either end of the local Z axis. Intersect
+/// only the edge planes facing them, then validate the entire proposal with
+/// supports_top as usual (including side edges, rear and service openings).
+pub(crate) fn operator_edge(outline: &[Vec2], side: f32, x: f32, half: Vec2, margin: f32) -> f32 {
+    let mut limit = f32::INFINITY;
+    for (i, &a) in outline.iter().enumerate() {
+        let edge = (outline[(i + 1) % outline.len()] - a) * side;
+        if edge.x >= 0. {
+            continue;
+        }
+        let a = a * side;
+        // Project the most exposed corner onto this inward normal.
+        let clearance = (margin + EDGE_BAND) * edge.length() + edge.y.abs() * half.x;
+        limit = limit.min(a.y - half.y + (clearance + edge.y * (x - a.x)) / edge.x);
+    }
+    limit
+}
+
 pub(crate) fn supports_outline(outline: &[Vec2], lo: Vec2, hi: Vec2, margin: f32) -> bool {
     if !lo.is_finite() || !hi.is_finite() {
         return false;
@@ -294,7 +316,7 @@ pub(crate) fn supports_outline(outline: &[Vec2], lo: Vec2, hi: Vec2, margin: f32
             if edge.y > 0. { hi.x } else { lo.x },
             if edge.x < 0. { hi.y } else { lo.y },
         );
-        edge.perp_dot(corner - a) >= (margin + 0.012) * edge.length()
+        edge.perp_dot(corner - a) >= (margin + EDGE_BAND) * edge.length()
     })
 }
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {

@@ -15,11 +15,14 @@ use bevy_zeroverse::{
 };
 use std::time::{Duration, Instant};
 
-const CAMERA: &str = r#"{"primary_room":false,"path_length_min":1.6,"path_length_max":3.0,"long_path_fraction":0.0,"multiview":{"max_baseline":6.0,"min_baseline":0.4,"min_overlap":0.15,"min_reference_baseline":0.8,"min_spread":0.25,"trajectory_variation":0.3}}"#;
+// Both historical rejects now generate valid scenes with the old 40 cm
+// baseline. Requiring 2 m still admits the reference stair hall and rejects
+// both neighbours through the real eight-camera placement constraint.
+const CAMERA: &str = r#"{"primary_room":false,"path_length_min":1.6,"path_length_max":3.0,"long_path_fraction":0.0,"multiview":{"max_baseline":6.0,"min_baseline":2.0,"min_overlap":0.15,"min_reference_baseline":2.0,"min_spread":0.25,"trajectory_variation":0.3}}"#;
 
 fn capture(seed: u64) -> Result<Sample, CaptureError> {
-    channels::app_frame_sender()
-        .send(AppFrameRequest {
+    match channels::request_sample(
+        AppFrameRequest {
             indoor_seed: Some(seed),
             clip_key: None,
             planned_camera_extents: Vec::new(),
@@ -28,20 +31,12 @@ fn capture(seed: u64) -> Result<Sample, CaptureError> {
             prefetch_indoor: 2,
             idle_work: IdleWork::CpuOnly,
             recover_scene_rejections: true,
-        })
-        .unwrap();
-    let receiver = channels::sample_receiver().unwrap().lock().unwrap();
-    let started = Instant::now();
-    loop {
-        if let Some(error) = channels::take_capture_error() {
-            return Err(error);
-        }
-        match receiver.recv_timeout(Duration::from_millis(10)) {
-            Ok(sample) => return Ok(sample),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                if started.elapsed() < Duration::from_secs(180) => {}
-            Err(error) => panic!("capture failed or timed out: {error}"),
-        }
+        },
+        Duration::from_secs(180),
+    ) {
+        Ok((sample, _)) => Ok(sample),
+        Err(channels::RequestError::Capture(error)) => Err(error),
+        Err(error) => panic!("capture of {seed} timed out: {error}"),
     }
 }
 
@@ -100,16 +95,13 @@ fn rejected_rooms_retire_and_valid_successors_replay_in_one_renderer() {
         .unwrap_or(4);
     assert!((1..=128).contains(&cycles));
     for cycle in 0..cycles {
-        for (seed, kind) in [
-            (62_762_988, SceneRejectionKind::MissingProgramAnchor),
-            (62_236_796, SceneRejectionKind::CameraPlacement),
-        ] {
+        for seed in [62_762_988, 62_236_796] {
             let started = Instant::now();
             let Err(error) = capture(seed) else {
                 panic!("regression fixture must be rejected");
             };
             assert!(
-                matches!(&error,CaptureError::Rejected{rejection,retired:true} if rejection.seed==seed && rejection.kind==kind),
+                matches!(&error,CaptureError::Rejected{rejection,retired:true} if rejection.seed==seed && rejection.kind==SceneRejectionKind::CameraPlacement),
                 "{error:?}"
             );
             rows.push(serde_json::json!({"cycle":cycle,"seed":seed,"error":error,"seconds":started.elapsed().as_secs_f64()}));

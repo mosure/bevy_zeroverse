@@ -32,10 +32,22 @@ fn load_color(p: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
 }
 
 @fragment
-fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+fn fragment(
+    @location(0) uv: vec2<f32>,
+    @location(4) @interpolate(flat) tile: vec2<f32>,
+) -> @location(0) vec4<f32> {
     let size = vec2<i32>(textureDimensions(captured));
-    let center = uv * vec2<f32>(size);
+    // The panel, grid dimensions and window can all change independently
+    // of camera calibration. Fit every exposure with one scale on both axes
+    // and let the opaque grid background fill the unused part of the tile.
+    let extent = vec2<f32>(size);
+    let ratio = extent / max(tile, vec2<f32>(1.0));
+    let span_px = tile * max(ratio.x, ratio.y);
+    let center = (uv - 0.5) * span_px + 0.5 * extent;
     let width = max(fwidth(center), vec2<f32>(1.0));
+    if any(center < vec2<f32>(0.0)) || any(center >= extent) {
+        return vec4<f32>(0.0);
+    }
     if settings.filter_rgb == 0u {
         return textureLoad(captured, clamp(vec2<i32>(floor(center)), vec2<i32>(0), size - vec2<i32>(1)), 0);
     }

@@ -17,13 +17,37 @@ Scene Studio uses the same validated policies as native generation and the brows
 
 In a native `--kiosk` session, press **Escape** once to close the viewer, even when a Studio control has focus. Use **F11** to leave fullscreen and keep watching. Start with `--press-esc-close=false` to disable the Escape shortcut.
 
-In the native kiosk’s viewport-only RGB grid, the current room keeps playing while the next room stages its assets and computes indirect light. At handoff Studio holds the last picture until every camera in the replacement grid has drawn. The grid can use the submitted textures directly on the same GPU queue. External texture consumers still wait for completion.
+In the kiosk’s viewport-only RGB grid, the current room keeps playing while the next room stages its assets. In the native kiosk this includes computing indirect light. At handoff Studio holds the last picture until every camera in the replacement grid has drawn. The grid can use the submitted textures directly on the same GPU queue. External texture consumers still wait for completion.
 
-With automation enabled, Studio skips an incomplete room after 18 seconds and logs its seed and readiness stage. The first room gets up to 45 seconds when indirect lighting is enabled because its lighting can still be computing after installation. A late draw from a skipped room cannot reopen the grid. With automation off, Studio keeps the selected seed and returns to live display after the 18-second hold.
+You can open the controls with **F1** during the switch. **Showing seed**
+identifies the room still in view. The footer names the replacement seed and
+reports preparation, uploads, lighting or rendering. **Active seed** changes
+with the displayed picture. Pressing **Next** again advances from the last
+request, even if that room has yet to appear.
+
+In an indoor RGB kiosk, **View & playback → Fade light switches** eases
+instantaneous on/off changes as the camera travels back and forth. The
+fades overlap for short pulses so a brief switch may only dim the room.
+This preview setting defaults to on. Turn it off or set
+`?kiosk&view.fade_light_switches=false` to see the original switching
+instants. Recorded samples and exported timelines always use the original
+curves. To generate a scene with steady fixtures, use
+`--indoor-motion '{"light_change_fraction":0}'`.
+
+On native builds with asynchronous shader compilation, the single-camera kiosk can prepare shaders for the first switch between a pinhole and a fisheye while the current room plays. It requests at most 48 variants once, after the current pipelines have finished. This applies to Auto and TAA preview filtering. The incoming room still passes the normal first-draw checks.
+
+With automation enabled, Studio allows 18 seconds for the first optical draw after installation. The first room gets up to 45 seconds when indirect lighting is enabled. Cold WebGPU shader compilation can consume a whole animation frame, so the first four browser checks can extend the first-room wait up to 120 seconds. Studio logs the skipped seed and readiness stage. A late draw from a skipped room cannot reopen the grid. With automation off, Studio keeps the selected seed and returns to live display after the 18-second hold.
 
 When the OS reports that the window is covered or suspended, the kiosk pauses playback and room deadlines. Losing keyboard focus leaves a visible kiosk running. On macOS the kiosk rechecks the primary window’s visibility with AppKit during recovery. If Metal temporarily runs out of display buffers, the grid retries with the last camera colors. Three consecutive timeouts trigger one reconfiguration of the existing surface. See [Kiosk rendering and lighting checks](qualification/kiosk_lighting.md) to record a memory and frame trace, including Metal allocation readings on macOS.
 
-On dense indoor scenes the native kiosk fits the shared spotlight and sun shadow array to a 384 MiB budget. A room with 41 shadow layers uses 1024 × 1024 per layer in place of 2048 × 2048. All shadow-casting lights stay active. Resolution stays fixed as the camera moves. Ordinary Studio and dataset captures keep the profile's original resolution.
+On dense indoor scenes the kiosk fits the shared spotlight and sun shadow array to a 384 MiB budget. A room with 41 shadow layers uses 1024 × 1024 per layer in place of 2048 × 2048. All shadow-casting lights stay active. Resolution stays fixed as the camera moves. Ordinary Studio and dataset captures keep the profile's original resolution.
+
+In a fisheye RGB grid, adjacent faces can share a directional shadow map when
+their visible regions fit at the same texel size. This works in native and
+WebGPU kiosks. Rust hosts can insert
+`bevy_zeroverse::app::KioskSunShadows::PerFace` on the viewer app to compare
+independent shadow maps. Switch back with `KioskSunShadows::Shared`. This
+setting has no effect on dataset cameras.
 
 **View & playback → RGB display & anti-aliasing** offers **RGB tone mapping** and **HDR RGB output**. Automatic uses Tony McMapface for SDR and Bevy’s linear curve for HDR. You can also pick any of Bevy’s ten curves. **Linear** retains grading and exposure, while **None** bypasses the tone-mapping stage. Changes apply immediately to the editor and capture grid, including fisheye views. Numeric annotations keep their own rendering path.
 
@@ -35,7 +59,9 @@ Use `--hdr --tonemapping auto` or `?hdr=true&tonemapping=agx`. The Studio report
 
 `zeroverse_gen --output ./captures --scene-type procedural-indoor --samples 1 --hdr` exports floating-point, display-linear RGB with the automatic curve. Its `--tonemapping` option accepts the same names as the viewer. The optional archive `--rgb-sensor` applies sRGB-domain augmentations and exports SDR. Use the scene's `indoor_appearance.sensor` policy for sensor artifacts on HDR captures.
 
-**Next scene interval** is the minimum time each room stays on screen. Studio prepares one successor during playback. A rejected seed or a room that spends 60 seconds in preparation, uploads and material baking is skipped. A ready room can wait for any configured display interval. The console records the attempted seed and the phase of a timeout. The browser URL follows the displayed room. Setting the interval to zero cancels the pending automatic transition.
+**Next scene interval** is the minimum time each room stays on screen. Studio prepares one successor during playback. The status bar shows the pending seed, stage and elapsed time. A rejected seed or a room that spends 60 active seconds waiting for prerequisites, preparation, uploads and baking is skipped. A ready room can wait for any configured display interval. The console records the attempted seed and the phase of a timeout. The browser URL follows the displayed room. Setting the interval to zero cancels the pending automatic transition.
+
+In a background browser tab the preparation deadline and worker timers pause. A failed worker can be replaced for the next room while the current room keeps playing. If the WebGPU device is lost, **Reload Studio** reopens the URL. Use **Open Studio with default settings** to clear the query. Unsaved changes outside the URL are lost.
 
 The kiosk preset (`--kiosk` or `?kiosk`) presents one RGB camera fullscreen, requests HDR and TAA, and keeps each room on screen for at least 30 seconds. Its camera follows a smoothstep trajectory with a 2 m minimum path length and up to 10° of roll in either direction. It samples pinhole and full-frame fisheye lenses. Kiosk also enables **Scene → Dynamic scene**. The preset animates people with the procedural CPU solver and enables moving furniture, screen changes and changing lights. On average, 5% of cameras use depth-of-field blur, 20% use frame-wide blur and 75% capture clean RGB. Adjust **Affected cameras** and **Depth-of-field share** under **Appearance → Capture-camera optics**. Tune motion under **People** and sensor effects under **Appearance**. The capture request still controls which cameras may receive artifacts at each instant.
 
@@ -47,6 +73,8 @@ Use `--dynamic-scene` or `?dynamic_scene=true` to enable the same preset without
 
 The standalone automated native kiosk requests a redraw if its window loop goes quiet for three seconds. If a visible kiosk goes 60 seconds without presenting a live frame, it reopens with the current settings and advances past the last attempted seed. Holding an unwritten drawable or retrying a frozen grid leaves that deadline running. Three expired room preparation deadlines without a successful transition also trigger recovery. After three unsuccessful restarts the process exits with a diagnostic. Closing the window exits normally.
 
+A confirmed graphics-device loss during live playback uses the same restart budget. Retries wait 2, 4 and 8 seconds. Two different displayed seeds and at least two minutes of uptime reset the budget. Validation, internal and allocation errors stop the renderer. An embedded app retains control of its own process.
+
 Controls are declared in `src/app/editor/fields/`, separate from retained Feathers widgets, distribution previews, validated editor state, and URL encoding. Updating a continuous control preserves its widget identity, focus and scroll position. Human motion controls do not initialize models until an enabled policy is applied.
 
 ## Preview and capture anti-aliasing
@@ -55,6 +83,12 @@ Search **Find setting** for **Preview anti-aliasing** to change the Studio RGB v
 For fine patterns in a kiosk grid, run `bevy_zeroverse --kiosk --ssaa-factor 2`
 or open `?kiosk&ssaa_factor=2`. Studio shows the active filters and supersampling
 factor for each distinct camera configuration.
+
+For an interactive fisheye grid, Studio sizes the source faces to the picture
+inside each tile. The bars above or beside a fitted image use no lens samples.
+Opening the controls with **F1** can shrink the faces. Hiding them expands
+the faces up to the camera's native limit. Capture restores full source
+resolution and keeps the same sensor calibration.
 
 | Preview choice | Behavior |
 | --- | --- |

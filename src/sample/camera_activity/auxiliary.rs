@@ -10,7 +10,7 @@ use bevy::{
     pbr::LightEntity,
     prelude::*,
     render::{
-        camera::{ExtractedCamera, SortedCameras},
+        camera::{ExtractedCamera, SortedCamera, SortedCameras},
         renderer::{RenderGraph, RenderGraphSystems},
         Extract, ExtractSchedule, RenderApp,
     },
@@ -19,6 +19,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+mod shadows;
 
 #[derive(Resource, Default)]
 struct Policy {
@@ -40,9 +43,11 @@ struct Work {
     rgb: AtomicU64,
     skipped: AtomicU64,
     unready: AtomicU64,
+    grouped_shadows: AtomicU64,
+    shadow_batches: AtomicU64,
 }
 
-/// Cumulative work encoded for a native capture app. These are CPU-side
+/// Cumulative work encoded for a capture app or kiosk. These are CPU-side
 /// scheduling counts. They add no device waits or timestamp queries.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct CaptureRenderWork {
@@ -85,8 +90,11 @@ pub(crate) fn record_resolve(world: &World, lens: bool) {
 }
 
 pub(super) fn install(app: &mut App) {
-    let args = app.world().resource::<crate::app::BevyZeroverseConfig>();
-    if !args.headless || args.editor || !args.image_copiers {
+    if !app
+        .world()
+        .get_resource::<crate::app::BevyZeroverseConfig>()
+        .is_some_and(|args| args.headless && !args.editor && args.image_copiers)
+    {
         return;
     }
     install_graph(app, false);
@@ -111,11 +119,13 @@ fn install_graph(app: &mut App, kiosk: bool) {
         });
         if !kiosk {
             render.add_systems(ExtractSchedule, extract);
+            #[cfg(not(target_arch = "wasm32"))]
+            shadows::install(render);
         }
         render.add_systems(
             RenderGraph,
             suspend
-                .after(super::super::render_settling::CaptureRenderReadiness)
+                .after(super::CaptureRenderReadiness)
                 .after(crate::scene::capture_ready::render::begin)
                 .before(camera_driver)
                 .in_set(RenderGraphSystems::Render),
@@ -134,7 +144,7 @@ fn extract(args: Extract<Res<crate::app::BevyZeroverseConfig>>, mut policy: ResM
 }
 
 fn suspend(world: &mut World) {
-    let unready = super::super::render_settling::defer_camera_render(world);
+    let unready = super::defer_camera_render(world);
     suspend_views(world, unready);
 }
 
@@ -171,9 +181,38 @@ fn suspend_views(world: &mut World, unready: bool) {
         debug_assert!(suspended.0.is_empty());
         debug_assert!(suspended.1.is_none());
         if defer {
-            // Keep ExtractedView and the prepared attachments intact. Only the
-            // camera driver's work list is empty, for this unaccepted frame.
-            suspended.1 = Some(std::mem::take(&mut *world.resource_mut::<SortedCameras>()));
+            // Keep prepared views intact and withhold just the optical work.
+            // Studio needs its 2D camera to redraw controls over the last
+            // completed room even when no 3D view can be submitted.
+            let cameras = std::mem::take(&mut *world.resource_mut::<SortedCameras>());
+            if let Some(grid) = compositor {
+                world.resource_scope(|world, mut scheduled: Mut<SortedCameras>| {
+                    scheduled.0.extend(
+                        cameras
+                            .0
+                            .iter()
+                            .filter(|c| {
+                                world
+                                    .get::<ExtractedCamera>(c.entity)
+                                    .is_some_and(|camera| camera.schedule == grid)
+                            })
+                            .map(|c| SortedCamera {
+                                entity: c.entity,
+                                order: c.order,
+                                target: c.target.clone(),
+                                output_mode: c.output_mode,
+                            }),
+                    );
+                    if !scheduled.0.is_empty() {
+                        let counts = &world.resource::<Counts>().0;
+                        counts.camera_frames.fetch_add(1, Ordering::Relaxed);
+                        counts
+                            .camera_views
+                            .fetch_add(scheduled.0.len() as u64, Ordering::Relaxed);
+                    }
+                });
+            }
+            suspended.1 = Some(cameras);
             world
                 .resource::<Counts>()
                 .0
@@ -225,6 +264,11 @@ fn publish(counts: Res<Counts>, mut store: ResMut<DiagnosticsStore>) {
             "capture/work/idle_auxiliary_views_skipped",
             &counts.0.skipped,
         ),
+        (
+            "capture/work/grouped_shadow_views",
+            &counts.0.grouped_shadows,
+        ),
+        ("capture/work/shadow_batches", &counts.0.shadow_batches),
     ] {
         let path = DiagnosticPath::const_new(name);
         if store.get(&path).is_none() {

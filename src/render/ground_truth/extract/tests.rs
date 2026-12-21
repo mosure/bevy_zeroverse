@@ -262,6 +262,37 @@ fn ground_truth_span_assembly_matches_original_indices_batches_and_flow_topology
 }
 
 #[test]
+fn ground_truth_capacity_counts_each_reference_and_reuses_the_largest_scene() {
+    let mut x = Extraction::new();
+    let (_, mesh, _) = x.object(
+        triangle(Some(Indices::U16(vec![0, 1, 2, 2, 1, 0]))),
+        None,
+        RenderLayers::default(),
+        Mat4::IDENTITY,
+    );
+    let mut extra = Vec::new();
+    for _ in 0..40 {
+        extra.push(
+            x.main
+                .spawn((Mesh3d(mesh.clone()), InheritedVisibility::VISIBLE))
+                .id(),
+        );
+    }
+    x.check();
+    let geometry = x.geometry();
+    assert_eq!(geometry.vertices.len(), 41 * 3);
+    assert_eq!(geometry.indices.len(), 41 * 6);
+    let (vertices, indices) = (geometry.vertices.as_ptr(), geometry.indices.as_ptr());
+    for entity in extra {
+        x.main.despawn(entity);
+    }
+    x.check();
+    assert_eq!(x.geometry().vertices.len(), 3);
+    assert_eq!(x.geometry().vertices.as_ptr(), vertices);
+    assert_eq!(x.geometry().indices.as_ptr(), indices);
+}
+
+#[test]
 fn ground_truth_exact_matrix_reuse_matches_original_after_live_component_changes() {
     let mut x = Extraction::new();
     let matrix = Mat4::from_scale_rotation_translation(
@@ -428,6 +459,9 @@ fn ground_truth_mesh_events_invalidate_live_assets_and_retry_failed_geometry() {
 fn ground_truth_invalid_meshes_preserve_original_partial_geometry_and_errors() {
     let bad = vec![
         triangle(Some(Indices::U32(vec![0, 1, 3]))),
+        triangle(Some(Indices::U16(vec![u16::MAX, 0, 1]))),
+        triangle(Some(Indices::U32(vec![0, u32::MAX, 2]))),
+        triangle(Some(Indices::U32(vec![0, 1, 2, 1]))),
         triangle(Some(Indices::U16(vec![0, 1]))),
         triangle(None).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]; 2]),
         triangle(None).with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 0.0]; 3]),

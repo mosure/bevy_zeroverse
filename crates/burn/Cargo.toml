@@ -1,6 +1,6 @@
 [package]
 name = "bevy_zeroverse_burn"
-version = "0.79.0"
+version = "0.80.0"
 edition = "2024"
 rust-version = "1.97.1"
 license = "MIT OR Apache-2.0"
@@ -39,14 +39,16 @@ bincode = { version = "2.0", features = ["serde"] }
 burn = { version = "=0.22.1", default-features = false, features = ["std", "dataset"] }
 bevy = { version = "=0.20.0", default-features = false, optional = true }
 cubecl = { version = "=0.11.3", default-features = false, features = ["std"], optional = true }
-bevy_zeroverse_capture = { path = "../capture", version = "=0.7.18", features = ["provenance"] }
+bevy_zeroverse_capture = { path = "../capture", version = "=0.7.19", features = ["provenance"] }
 burn-cubecl = { version = "=0.22.1", default-features = false, features = ["std"], optional = true }
 burn-fusion = { version = "=0.22.1", default-features = false, features = ["std"], optional = true }
 clap = { version = "4.5", features = ["derive"] }
 lz4_flex = { version = "0.12.2", default-features = false, features = ["frame"] }
+parking_lot = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 safetensors = "0.7"
+tempfile = "3.27"
 zstd = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 bytemuck = "1.17"
@@ -56,7 +58,7 @@ crossterm = "0.29"
 ndarray = { version = "0.16", default-features = false, features = ["std"] }
 ndarray-npy = { version = "0.9", features = ["npz"] }
 
-bevy_zeroverse = { path = "../..", version = "0.95.0", default-features = true }
+bevy_zeroverse = { path = "../..", version = "0.96.0", default-features = true }
 
 # Native CUDA interoperability uses published APIs only. These dependencies and
 # their features never enter the default or WebGPU/WASM dependency graph.
@@ -70,7 +72,6 @@ cubecl-runtime = { version = "=0.11.3", default-features = false, features = ["s
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
-tempfile = "3.13"
 
 [features]
 human_motion = ["bevy_zeroverse/human_motion"]

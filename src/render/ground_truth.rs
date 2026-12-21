@@ -224,6 +224,8 @@ pub struct GroundTruthStats {
     pub triangles: usize,
     pub draw_batches: usize,
     pub geometry_bytes: usize,
+    /// Reserved CPU bytes for flattened vertices and indices, including spare capacity.
+    pub geometry_capacity_bytes: usize,
     pub geometry_uploads: u64,
     /// Cumulative bytes actually submitted for vertex/index data, including
     /// partial deformation writes. Does not include instances or flow history.
@@ -495,9 +497,11 @@ fn prepare_geometry(
     queue: Res<RenderQueue>,
     diagnostics: Res<GroundTruthDiagnostics>,
 ) {
+    let mut stats = diagnostics.0.lock().unwrap();
+    stats.geometry_capacity_bytes = geometry.vertices.capacity() * size_of::<Vertex>()
+        + geometry.indices.capacity() * size_of::<u32>();
     if geometry.vertices.is_empty() || geometry.failure.is_some() {
         *gpu = GpuGeometry::default();
-        let mut stats = diagnostics.0.lock().unwrap();
         stats.mesh_instances = 0;
         stats.vertices = 0;
         stats.triangles = 0;
@@ -505,7 +509,6 @@ fn prepare_geometry(
         stats.geometry_bytes = 0;
         return;
     }
-    let mut stats = diagnostics.0.lock().unwrap();
     stats.generation = geometry.generation;
     stats.mesh_instances = geometry.instances.len();
     stats.vertices = geometry.vertices.len();
@@ -694,8 +697,7 @@ fn render_ground_truth(
         Option<&angular::Prepared>,
     )>,
 ) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if crate::sample::render_settling::defer_camera_render(world) {
+    if crate::sample::camera_activity::defer_camera_render(world) {
         return;
     }
     let geometry = world.resource::<ExtractedGeometry>();

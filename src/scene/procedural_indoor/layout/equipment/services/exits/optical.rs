@@ -13,13 +13,13 @@ use crate::{
 #[test]
 #[ignore = "native entrance RGB, depth and semantic readback"]
 fn angled_sign_and_station_follow_their_separate_walls() {
-    check(467152, IndoorLayout::Restaurant, 0.32, false);
+    check(7201349, IndoorLayout::Mixed, 0.65, false);
 }
 
 #[test]
 #[ignore = "native two-sided entrance RGB, depth and semantic readback"]
 fn transverse_sign_can_be_seen_from_both_aisles() {
-    check(467662, IndoorLayout::Lounge, 0.65, true);
+    check(467454, IndoorLayout::Lounge, 0.65, true);
 }
 
 fn check(seed: u64, layout: IndoorLayout, density: f32, transverse: bool) {

@@ -2,6 +2,7 @@
 use super::*;
 use crate::scene::procedural_indoor::{layout::IndoorObject, objects::public::cardio};
 use rand::seq::SliceRandom;
+pub(super) mod grasp;
 #[cfg(test)]
 mod tests;
 
@@ -12,7 +13,47 @@ pub struct CycleContacts {
     pub grips: [Vec3; 2],
 }
 
+const RIDER_FIT_VERSION: u32 = 546;
+
+/// Offset of the pelvis from the old perch at the nose. Both the torso
+/// reach estimate and the actual IK solve use this same support datum.
+pub(super) const PELVIS_SETBACK_M: f32 = 0.031;
+
+impl IndoorHuman {
+    /// The fitted saddle and the two wrapped grips were introduced
+    /// together. Replay can recover that distinction without a scene.
+    pub(in crate::scene::procedural_indoor::humans) fn fitted_rider(&self) -> bool {
+        self.pose == HumanPoseKind::Cycling
+            && self
+                .pose_program
+                .as_ref()
+                .is_some_and(|p| p.palm_pose.is_some())
+    }
+}
+
 impl CycleContacts {
+    /// Pitch around the saddle in the rider's frame (-Z forward). Normalise
+    /// to the 1.75 m skeleton. A high, swept-back grip puts a rider upright,
+    /// while a long, low reach allows a wider range of riding positions.
+    fn forward_lean(&self, scale: f32, effort: f32, version: u32) -> f32 {
+        let bars = (self.grips[0] + self.grips[1]) * 0.5;
+        let shift = if version >= cardio::HANDLE_VERSION {
+            PELVIS_SETBACK_M
+        } else {
+            0.
+        };
+        let reach = (self.saddle.z - bars.z + shift) / scale;
+        let rise = (bars.y - self.saddle.y) / scale;
+        // Reserve the first 20 cm of reach for the pelvis offset, the palm
+        // and clearance in front of the rib cage. Keep even the shortest
+        // station variable. The longer the reach, the more rise matters.
+        let extension = (reach - 0.20).max(0.);
+        let pitch = 0.022
+            + 0.085 * effort
+            + extension * (0.59 + 0.32 * effort + 0.86 * extension + 1.86 * (0.19 - rise));
+        pitch.min(0.78)
+    }
+
     pub(super) fn ankle(&self, side: usize, scale: f32) -> Vec3 {
         self.pedals[side] + Vec3::new(0., 0.099, 0.082) * scale
     }
@@ -60,14 +101,14 @@ impl ExerciseSupport {
             Self::Treadmill { .. } => [0.; 2],
         }
     }
-    fn installed(o: &IndoorObject) -> Option<Self> {
+    fn installed(o: &IndoorObject, version: u32) -> Option<Self> {
         let station = o.id;
         match o.kind {
             ObjectKind::StationaryBike => {
-                let cardio::Equipment::Cycle(fit) = cardio::parameters(o) else {
+                let cardio::Equipment::Cycle(fit) = cardio::installed(o, version) else {
                     return None;
                 };
-                let (saddle, pedals, grips) = fit.contacts(o.size);
+                let (saddle, pedals, grips) = fit.contacts(o.size, version);
                 // Equipment faces +Z, Anny faces -Z. Use an exact half turn.
                 let local = |p: Vec3| Vec3::new(-p.x, p.y, -p.z);
                 Some(Self::Cycle {
@@ -80,7 +121,7 @@ impl ExerciseSupport {
                 })
             }
             ObjectKind::Treadmill => {
-                let cardio::Equipment::Treadmill(fit) = cardio::parameters(o) else {
+                let cardio::Equipment::Treadmill(fit) = cardio::installed(o, version) else {
                     return None;
                 };
                 let (belt, usable_m) = fit.belt(o.size);
@@ -110,6 +151,11 @@ fn contacts_fit(person: &IndoorHuman, o: &IndoorObject, support: &ExerciseSuppor
     let scale = person.stature / 1.75;
     match support {
         ExerciseSupport::Cycle { contacts, .. } => {
+            let (thigh, bend) = if person.fitted_rider() {
+                (0.345, 0.026)
+            } else {
+                (0.29, 0.020)
+            };
             person.pose == HumanPoseKind::Cycling
                 && o.position.distance(person.position) < 0.001
                 && (person.yaw - o.yaw).cos() < -0.99999
@@ -119,11 +165,17 @@ fn contacts_fit(person: &IndoorHuman, o: &IndoorObject, support: &ExerciseSuppor
                     // The saddle nose has to pass between the proximal thighs.
                     // An almost vertical thigh or a locked knee may reach the
                     // pedal but cannot bear weight on this saddle setting.
-                    hip.z - knee.z > hip.distance(knee) * 0.29
+                    hip.z - knee.z > hip.distance(knee) * thigh
                         && hip.distance(knee) + knee.distance(ankle) - hip.distance(ankle)
-                            > 0.020 * scale
+                            > bend * scale
                         && ankle.distance(contacts.ankle(i, scale)) < 0.009
-                        && person.joints[7 + 4 * i].distance(contacts.wrist(i, scale)) < 0.009
+                        && person.joints[7 + 4 * i].distance(
+                            person
+                                .pose_program
+                                .as_ref()
+                                .and_then(|p| p.handle(i))
+                                .map_or_else(|| contacts.wrist(i, scale), |grip| grip.wrist(scale)),
+                        ) < 0.009
                 })
         }
         ExerciseSupport::Treadmill { usable_m, .. } => {
@@ -173,7 +225,8 @@ pub(super) fn valid(scene: &IndoorManifest, person: &IndoorHuman) -> bool {
         && person.workstation.is_none()
         && person.worktop_contact.is_none()
         && person.waiting_seat().is_none()
-        && ExerciseSupport::installed(o).as_ref() == Some(support)
+        && ExerciseSupport::installed(o, scene.generator_version).as_ref() == Some(support)
+        && grasp::valid(person, o, scene.generator_version)
         && contacts_fit(person, o, support)
         && !scene.humans.iter().any(|other| {
             other.id != person.id
@@ -213,6 +266,8 @@ fn fit_person(
     person: &mut IndoorHuman,
     support: ExerciseSupport,
     family: usize,
+    station: &IndoorObject,
+    version: u32,
     r: &mut rand_chacha::ChaCha8Rng,
 ) {
     person.outfit = if r.random_bool(0.85) {
@@ -226,11 +281,28 @@ fn fit_person(
     person.head_yaw = r.random_range(-0.26..0.26);
     p.torso_twist = r.random_range(-0.09..0.09);
     p.foot_splay = [0.04; 2];
-    if support.cycle().is_some() {
-        p.lean = Vec2::new(r.random_range(-0.035..0.035), -r.random_range(0.38..0.90));
+    if let Some(cycle) = support.cycle() {
+        p.lean.x = r.random_range(-0.035..0.035);
+        if version >= RIDER_FIT_VERSION {
+            let pitch = cycle.forward_lean(person.stature / 1.75, r.random(), version);
+            p.lean.y = -pitch;
+            // Return the gaze partway towards level without making upright
+            // riders look at the ceiling. Preserve the independent head yaw.
+            p.head_pitch = (0.66 * pitch + r.random_range(-0.12..0.08)).min(0.48);
+        } else {
+            p.lean.y = -r.random_range(0.38..0.90);
+            p.head_pitch = r.random_range(0.08..0.38);
+        }
         p.weight_shift *= 0.35;
-        p.head_pitch = r.random_range(0.08..0.38);
         p.finger_curl = [r.random_range(0.46..0.75); 2];
+        if version >= cardio::HANDLE_VERSION {
+            p.palm_pose = Some(grasp::palms(station, person.seed));
+            // Keep a rider's foot angles related, with small left/right
+            // differences. The lane followed by each knee uses its own foot.
+            let mut stance = stream(person.seed, u64::from_le_bytes(*b"RideKnee"));
+            let turnout = stance.random_range(0.035..0.127);
+            p.foot_splay = std::array::from_fn(|_| turnout + stance.random_range(-0.013..0.013));
+        }
     } else if matches!(support, ExerciseSupport::Treadmill { .. }) {
         p.stance = r.random_range(0.115..0.17);
         p.stride = r.random_range(0.11..0.17) * person.stature / 1.75;
@@ -274,6 +346,15 @@ fn fit_person(
         person.shoulder_width,
         person.pose.seated(),
     );
+    if version >= cardio::HANDLE_VERSION && support.cycle().is_some() {
+        p.ease_wrist_load(
+            &mut person.joints,
+            person.stature,
+            person.build,
+            person.shoulder_width,
+            person.pose.seated(),
+        );
+    }
     update_bounds(person);
 }
 
@@ -315,7 +396,8 @@ pub(super) fn populate(scene: &mut IndoorManifest, density: f32) {
             continue;
         }
         let o = &scene.objects[id];
-        let support = ExerciseSupport::installed(o).expect("exercise station");
+        let support =
+            ExerciseSupport::installed(o, scene.generator_version).expect("exercise station");
         let riding = support.cycle().is_some();
         let pose = if riding {
             HumanPoseKind::Cycling
@@ -350,7 +432,7 @@ pub(super) fn populate(scene: &mut IndoorManifest, density: f32) {
                 None,
                 false,
             );
-            fit_person(&mut h, support, family, &mut r);
+            fit_person(&mut h, support, family, o, scene.generator_version, &mut r);
             if contacts_fit(&h, o, &support) && placement_clear(scene, &h) {
                 if scene.generator_version >= footwear::MAT_KNITS_VERSION
                     && matches!(support, ExerciseSupport::Mat { .. })

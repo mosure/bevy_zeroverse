@@ -190,8 +190,11 @@ pub fn parse(
     value["viewer_state"] = json!(view).to_string().into();
     let mut config: BevyZeroverseConfig =
         serde_json::from_value(value).map_err(|e| e.to_string())?;
-    config.effective_human_motion()?;
     super::presentation::apply_dynamic_playback(&mut config, inherit_mode, inherit_speed);
+    config.validate_render_config()?;
+    if config.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor {
+        config.effective_human_motion()?;
+    }
     Ok(config)
 }
 

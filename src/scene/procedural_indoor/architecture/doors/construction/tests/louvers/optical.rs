@@ -16,10 +16,10 @@ use crate::{
 fn installed_louver_slots_match_calibrated_pixels_on_both_faces() {
     let _session = SAMPLER.lock().unwrap();
     for (seed, layout, id, gallery) in [
-        (441035, IndoorLayout::Hallway, 5, "LOUVER_LOW_CAPTURE"),
-        (441045, IndoorLayout::OpenOffice, 5, "LOUVER_HIGH_CAPTURE"),
-        (441023, IndoorLayout::Hallway, 6, "LOUVER_TALL_CAPTURE"),
-        (441024, IndoorLayout::Hallway, 7, "LOUVER_METAL_CAPTURE"),
+        (441144, IndoorLayout::OpenOffice, 1, "LOUVER_LOW_CAPTURE"),
+        (441236, IndoorLayout::OpenOffice, 1, "LOUVER_HIGH_CAPTURE"),
+        (441019, IndoorLayout::Hallway, 1, "LOUVER_TALL_CAPTURE"),
+        (441092, IndoorLayout::Hallway, 4, "LOUVER_METAL_CAPTURE"),
     ] {
         let modes = vec![RenderMode::Color, RenderMode::Semantic, RenderMode::Depth];
         let (mut app, scene) = load(BevyZeroverseConfig {

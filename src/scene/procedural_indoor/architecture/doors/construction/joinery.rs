@@ -25,6 +25,7 @@ pub(super) struct Joinery {
     pub(super) round_rose: bool,
     pub(super) pull: f32,
     pub(super) pocket: Vec2,
+    pub(super) cup_roundness: f32,
 }
 
 impl Joinery {
@@ -37,6 +38,7 @@ impl Joinery {
     pub(super) fn sample(p: &DoorProgram) -> Self {
         let mut r = stream(Self::stock_seed(p), 0x444f_4f52_4c45_4146);
         let narrow = r.random::<f32>();
+        let fitted = p.sliding_grip_clearance_m.is_some();
         Self {
             track: sliding::Track::for_program(p),
             vision_width: 0.16 + 0.84 * narrow * narrow,
@@ -63,7 +65,22 @@ impl Joinery {
             rose: r.random_range(0.019..0.028),
             round_rose: r.random_bool(0.56),
             pull: r.random_range(0.115..0.23),
-            pocket: Vec2::new(r.random_range(0.024..0.043), r.random_range(0.095..0.158)),
+            // The rim and draft take 6 mm on either edge. Leave at least
+            // 22 mm at the bottom, including on the wall-facing side.
+            pocket: if fitted {
+                Vec2::new(r.random_range(0.034..0.056), r.random_range(0.088..0.176))
+            } else {
+                Vec2::new(r.random_range(0.024..0.043), r.random_range(0.095..0.158))
+            },
+            cup_roundness: if fitted {
+                match r.random_range(0..100) {
+                    0..=42 => 0.,
+                    43..=69 => r.random_range(0.40..0.72),
+                    _ => 1.,
+                }
+            } else {
+                0.
+            },
         }
     }
 }
@@ -111,7 +128,10 @@ impl Fit {
         };
         let bar_anchors = [-half.x + heel_stile * 0.5, half.x - stile * 0.5];
         let framed = p.panel != DoorPanel::Flush;
-        let setback = if framed {
+        let grip = sliding::grip_setback(d, index, j.pocket.x);
+        let setback = if let Some(setback) = grip {
+            setback
+        } else if framed {
             stile * 0.5
         } else {
             p.stile.clamp(0.05, 0.075).max(stile * 0.5)
@@ -121,9 +141,23 @@ impl Fit {
         let pocket = Rect::from_center_size(mount, pocket_size);
         let opening = framed.then(|| {
             let extent = half - Vec2::splat(stile);
-            let field = Rect::from_corners(Vec2::new(-half.x + heel_stile, -extent.y), extent);
+            let mut field = Rect::from_corners(Vec2::new(-half.x + heel_stile, -extent.y), extent);
+            // Grow only the latch stile, leaving the head, foot and all
+            // cross rails aligned between adjacent telescoping leaves.
+            if grip.is_some() {
+                let latch = setback + pocket_size.x * 0.5 + 0.012;
+                if side > 0. {
+                    field.min.x = field.min.x.max(-half.x + latch);
+                } else {
+                    field.max.x = field.max.x.min(half.x - latch);
+                }
+            }
             if let Some(stock) = p.louver_stock.filter(|_| p.panel == DoorPanel::Louvered) {
                 return stock.opening(field);
+            }
+            if let Some(stock) = p.panel_stock.filter(|_| p.panel == DoorPanel::Recessed) {
+                field.min.y = -half.y + stock.foot_height_m;
+                field.max.y = half.y - stock.head_height_m;
             }
             if p.panel != DoorPanel::VisionLite {
                 return field;
@@ -244,7 +278,10 @@ impl Fit {
         ]
     }
 
-    pub(super) fn handle(p: &DoorProgram, track: usize, face: f32) -> DoorHandle {
+    pub(super) fn handle(p: &DoorProgram, track: usize, face: f32) -> Option<DoorHandle> {
+        if sliding::follower(p, track) {
+            return None;
+        }
         // The rear of a slider faces its wall. On the wallward telescoping
         // track the outward face also passes within 14 mm of another leaf.
         if matches!(
@@ -252,14 +289,14 @@ impl Fit {
             DoorMechanism::Sliding | DoorMechanism::Telescoping
         ) && (face != p.swing_side || p.mechanism == DoorMechanism::Telescoping && track == 0)
         {
-            return DoorHandle::Recessed;
+            return Some(DoorHandle::Recessed);
         }
         if p.handle == DoorHandle::PanicBar
             && p.mechanism != DoorMechanism::Revolving
             && face == p.swing_side
         {
-            return DoorHandle::Pull;
+            return Some(DoorHandle::Pull);
         }
-        p.handle
+        Some(p.handle)
     }
 }

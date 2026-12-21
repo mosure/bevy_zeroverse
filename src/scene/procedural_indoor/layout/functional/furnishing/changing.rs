@@ -20,13 +20,22 @@ impl IndoorManifest {
         let include_island = rng.random_bool(0.59);
         let mut banks = 0;
         let mut benches = 0;
-        for attempt in 0..target * 2 + 8 {
-            if banks >= target {
+        let attempts = target * 2 + 8;
+        for attempt in 0..attempts + 12 {
+            let recovery = attempt >= attempts;
+            if banks >= target || (recovery && banks > 0) {
                 break;
             }
             let mut size = geometry::dimensions(ObjectKind::Locker, rng.random());
-            size.x = (size.x * rng.random_range(1.16..1.68)).clamp(1.06, 2.60);
-            size.z = rng.random_range(0.48..0.68);
+            // A short locker bank can leave enough wall for a complete
+            // changing station where longer banks crowded out the bench.
+            if recovery {
+                size.x = rng.random_range(1.06..1.30);
+                size.z = rng.random_range(0.48..0.54);
+            } else {
+                size.x = (size.x * rng.random_range(1.16..1.68)).clamp(1.06, 2.60);
+                size.z = rng.random_range(0.48..0.68);
+            }
             let site = u64::from_le_bytes(*b"LockSite").wrapping_add(attempt as u64);
             let Some(bank) = self.fit_locker_bank(index, size, site, &structure, rng) else {
                 continue;

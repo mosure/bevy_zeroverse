@@ -4,11 +4,14 @@ pub(crate) mod bottle;
 pub mod can;
 mod end_plate;
 pub(crate) mod glassware;
+mod standing_ring;
 mod wrap;
 use crate::scene::procedural_indoor::geometry::{ProfileJoints, RevolvedOutline};
 use std::sync::OnceLock;
 pub(crate) mod cups;
 use std::f32::consts::{PI, TAU};
+
+pub(crate) const PRESSED_GLASS: u32 = 520;
 
 #[derive(Debug, serde::Serialize)]
 pub struct BeverageProgram {

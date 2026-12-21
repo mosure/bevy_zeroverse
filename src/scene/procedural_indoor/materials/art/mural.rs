@@ -2,7 +2,10 @@
 //! occupies a free slot in the room's normal art atlas. No decal geometry,
 //! extra collision surface or change to the wall's semantic class.
 use super::{editions, parameters_at, sheets, stream, variants, IndoorManifest, Surface};
-use crate::scene::procedural_indoor::layout::ObjectKind;
+use crate::scene::procedural_indoor::{
+    envelope::polygon,
+    layout::{AdjoiningPanels, ObjectKind},
+};
 use bevy::prelude::{Transform, Vec3};
 use rand::Rng;
 
@@ -34,8 +37,7 @@ impl Mural {
         if !r.random_bool(0.24) {
             return None;
         }
-        let mut weight = 0.;
-        let mut candidate = None;
+        let mut draw = Commission::default();
         // Pick by exposed area, irrespective of room name. Account for the
         // actual cutouts, cladding and large pieces already on the wall.
         for wall in &env.walls {
@@ -49,43 +51,87 @@ impl Mural {
             let left = env.ceiling_height(scene.room_size, a);
             let right = env.ceiling_height(scene.room_size, b);
             let bottom = wall.lining.map_or(0., |l| l.installed_height(left, right));
-            let top = left.max(right);
-            let height = top - bottom;
-            let expansive = width >= PANORAMA_WIDTH_M;
-            let max_aspect = if expansive { 7. } else { 4.65 };
-            if !(2.45..40.).contains(&width)
-                || height < if expansive { 2.8 } else { 1.74 }
-                || !(0.81..max_aspect).contains(&(width / height))
-            {
-                continue;
-            }
-            let area = width * height;
             let cutouts = wall
                 .aperture_bounds()
                 .map(|(lo, hi)| (hi.x - lo.x) * (hi.y - bottom.max(lo.y)).max(0.))
                 .sum::<f32>();
-            let blank = width * ((left + right) * 0.5 - bottom) - cutouts;
-            if blank < area * 0.63 || blank < 5.4 {
-                continue;
-            }
-            let free = blank - covered(scene, env.wall_transform(edge), width, bottom, top);
-            if free < area * 0.6 || free < 5.1 {
-                continue;
-            }
-            // Prefer an unbroken wall over a longer but busier one.
-            let score = free.min(40.) * (free / area).powi(3);
-            weight += score;
-            if r.random_range(0.0..weight) < score {
-                candidate = Some(Self {
+            draw.consider(
+                scene,
+                &mut r,
+                WallField {
                     edge,
-                    slot: 0,
                     width,
+                    left,
+                    right,
                     bottom,
-                    top,
-                });
-            }
+                    cutouts,
+                    tf: env.wall_transform(edge),
+                    neighbor: false,
+                },
+            );
         }
-        let mut m = candidate?;
+        draw.candidate?.assign(scene, &mut r)
+    }
+
+    /// One free plate at most. A commission on the main walls always has
+    /// priority. The far room gets an independent chance on remaining plaster.
+    pub(crate) fn placements(scene: &IndoorManifest) -> [Option<Self>; 2] {
+        let main = Self::sample(scene);
+        let adjoining = if main.is_none() {
+            Self::adjoining(scene)
+        } else {
+            None
+        };
+        [main, adjoining]
+    }
+
+    fn adjoining(scene: &IndoorManifest) -> Option<Self> {
+        if scene.generator_version < AdjoiningPanels::VERSION || scene.program.is_none() {
+            return None;
+        }
+        let elevation = scene.adjoining_elevation.as_ref()?;
+        let mut r = stream(scene.material_seed(), u64::from_le_bytes(*b"BayPaint"));
+        if !r.random_bool(0.22) {
+            return None;
+        }
+        let outline = scene.adjoining_space().footprint(scene.room_size);
+        let panels = AdjoiningPanels::sample(scene, &outline);
+        let mut draw = Commission::default();
+        for (edge, (p, q)) in polygon::edges(&outline).enumerate().skip(1) {
+            // Leave the window wall for glazing and joinery. Edge zero is
+            // the shared entrance and has no independent inside face.
+            let width = p.distance(q);
+            if width >= PANORAMA_WIDTH_M
+                || elevation.windows.as_ref().is_some_and(|w| w.edge == edge)
+            {
+                continue;
+            }
+            let left = scene.ceiling_height(p);
+            let right = scene.ceiling_height(q);
+            let bottom = panels
+                .and_then(|s| s.at(edge, &outline))
+                .map_or(0., |s| s.installed_height(left, right));
+            draw.consider(
+                scene,
+                &mut r,
+                WallField {
+                    edge,
+                    width,
+                    left,
+                    right,
+                    bottom,
+                    cutouts: 0.,
+                    tf: polygon::wall_frame(p, q),
+                    neighbor: true,
+                },
+            );
+        }
+        draw.candidate?.assign(scene, &mut r)
+    }
+
+    fn assign(self, scene: &IndoorManifest, r: &mut impl Rng) -> Option<Self> {
+        let mut m = self;
+        let seed = scene.material_seed();
         let mut plates = sheets::occupied(scene);
         // Restrict oversized prints to matte stocks and continuous subjects
         // which can carry an interruption from a door or window. Do not
@@ -106,18 +152,88 @@ impl Mural {
     }
 }
 
+struct WallField {
+    edge: usize,
+    width: f32,
+    left: f32,
+    right: f32,
+    bottom: f32,
+    cutouts: f32,
+    tf: Transform,
+    neighbor: bool,
+}
+
+#[derive(Default)]
+struct Commission {
+    weight: f32,
+    candidate: Option<Mural>,
+}
+
+impl Commission {
+    fn consider(&mut self, scene: &IndoorManifest, r: &mut impl Rng, field: WallField) {
+        let WallField {
+            edge,
+            width,
+            left,
+            right,
+            bottom,
+            cutouts,
+            tf,
+            neighbor,
+        } = field;
+        let top = left.max(right);
+        let height = top - bottom;
+        let expansive = width >= PANORAMA_WIDTH_M;
+        let max_aspect = if expansive { 7. } else { 4.65 };
+        if !(2.45..40.).contains(&width)
+            || height < if expansive { 2.8 } else { 1.74 }
+            || !(0.81..max_aspect).contains(&(width / height))
+        {
+            return;
+        }
+        let area = width * height;
+        let blank = width * ((left + right) * 0.5 - bottom) - cutouts;
+        if blank < area * 0.63 || blank < 5.4 {
+            return;
+        }
+        let free = blank - covered(scene, tf, width, bottom, top, neighbor);
+        if free < area * 0.6 || free < 5.1 {
+            return;
+        }
+        // Prefer an unbroken wall over a longer but busier one.
+        let score = free.min(40.) * (free / area).powi(3);
+        self.weight += score;
+        if r.random_range(0.0..self.weight) < score {
+            self.candidate = Some(Mural {
+                edge,
+                slot: 0,
+                width,
+                bottom,
+                top,
+            });
+        }
+    }
+}
+
 fn continuous(subject: u32) -> bool {
     matches!(subject,14..=16|18..=20|22..=25)
 }
 
-fn covered(scene: &IndoorManifest, tf: Transform, width: f32, bottom: f32, top: f32) -> f32 {
+fn covered(
+    scene: &IndoorManifest,
+    tf: Transform,
+    width: f32,
+    bottom: f32,
+    top: f32,
+    neighbor: bool,
+) -> f32 {
     let mut used = 0.;
     let across = tf.rotation * Vec3::X;
     let inside = tf.rotation * Vec3::Z;
     for o in scene
         .objects
         .iter()
-        .filter(|o| !o.neighbor && o.position.y + o.size.y > bottom)
+        .filter(|o| o.neighbor == neighbor && o.position.y + o.size.y > bottom)
     {
         use ObjectKind::*;
         let d = o.position - tf.translation;

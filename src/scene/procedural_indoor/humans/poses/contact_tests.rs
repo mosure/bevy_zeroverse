@@ -45,7 +45,7 @@ pub(in crate::scene::procedural_indoor::humans) fn lower_contact(
     contact_above::<true>(-seat + 0.07, chair, body, frame)
 }
 
-fn contact_above<const REFLECT: bool>(
+pub(in crate::scene::procedural_indoor::humans) fn contact_above<const REFLECT: bool>(
     low: f32,
     chair: &objects::Assembly,
     body: &HumanAssembly,

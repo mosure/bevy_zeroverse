@@ -11,7 +11,11 @@ use bevy::{
 
 const INDEX_BUDGET: usize = 8 * 1024 * 1024;
 
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
+mod batch;
+mod vertices;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 #[derive(Default, Resource)]
@@ -56,6 +60,7 @@ fn actors(
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(clippy::too_many_arguments))]
 fn stream(
     mut poses: ResMut<Poses>,
     changed: Res<ChangedSurfaces>,
@@ -64,6 +69,7 @@ fn stream(
     allocator: Res<MeshAllocator>,
     mut layouts: ResMut<MeshVertexBufferLayouts>,
     queue: Res<RenderQueue>,
+    #[cfg(target_arch = "wasm32")] device: Res<bevy::render::renderer::RenderDevice>,
 ) {
     let Poses {
         live,
@@ -82,6 +88,8 @@ fn stream(
     if live.is_empty() {
         return;
     }
+    #[cfg(target_arch = "wasm32")]
+    let mut targets = Vec::new();
     let mut used = indices.values().map(|data| data.len()).sum::<usize>();
     updated.extend(extracted.extract_if(.., |(id, mesh)| {
         if !live.contains(id) {
@@ -98,30 +106,57 @@ fn stream(
             }
             return false;
         }
-        if !changed.0.contains(id)
+        if !changed.ids.contains(id)
             || !modified.contains(id)
             || !added.contains(id)
             || removed.contains(id)
-            || upload(*id, mesh, &resident, &allocator, &mut layouts, &queue).is_none()
         {
             return false;
         }
+        let Some(slot) = destination(*id, mesh, &resident, &allocator, &mut layouts) else {
+            return false;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if slot.write(mesh, &queue).is_none() {
+            return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        targets.push(slot);
         // These sets tell Bevy which slab slots to free. Only exclude the
         // mesh during allocation, never during metadata or retry processing.
         added.remove(id);
         modified.remove(id);
         true
     }));
+    // Vec::extract_if returns assets in the same order as their destinations.
+    #[cfg(target_arch = "wasm32")]
+    if batch::upload(&device, &queue, &targets, updated).is_none() {
+        // Give the allocator all events back if a write could not be staged.
+        restore_events(updated, &mut assets);
+    }
 }
 
-fn upload(
+struct Destination<'a> {
+    buffer: &'a wgpu::Buffer,
+    offset: u64,
+    size: wgpu::BufferSize,
+}
+
+impl Destination<'_> {
+    fn write(&self, mesh: &Mesh, queue: &RenderQueue) -> Option<()> {
+        let mut write = queue.write_buffer_with(self.buffer, self.offset, self.size)?;
+        vertices::pack(mesh, write.slice(..));
+        Some(())
+    }
+}
+
+fn destination<'a>(
     id: AssetId<Mesh>,
     mesh: &Mesh,
     resident: &RenderAssets<RenderMesh>,
-    allocator: &MeshAllocator,
+    allocator: &'a MeshAllocator,
     layouts: &mut MeshVertexBufferLayouts,
-    queue: &RenderQueue,
-) -> Option<()> {
+) -> Option<Destination<'a>> {
     let draw = resident.get(id)?;
     let vertices = allocator.mesh_vertex_slice(&id)?;
     let indices = mesh.indices()?;
@@ -146,11 +181,13 @@ fn upload(
     {
         return None;
     }
-    // Same packer and queue as Bevy. A subsequent slab growth copy on that
+    // Same byte layout and queue as Bevy. A subsequent slab growth copy on that
     // queue sees the new pose. Never hold a slice or buffer across frames.
-    let mut write = queue.write_buffer_with(vertices.buffer, offset, size)?;
-    mesh.write_packed_vertex_buffer_data(write.slice(..));
-    Some(())
+    Some(Destination {
+        buffer: vertices.buffer,
+        offset,
+        size,
+    })
 }
 
 fn restore(mut poses: ResMut<Poses>, mut assets: ResMut<ExtractedAssets<RenderMesh>>) {
@@ -166,7 +203,14 @@ fn restore(mut poses: ResMut<Poses>, mut assets: ResMut<ExtractedAssets<RenderMe
             "Updated posed vertex slices"
         );
     }
-    for (id, mesh) in poses.updated.drain(..) {
+    restore_events(&mut poses.updated, &mut assets);
+}
+
+fn restore_events(
+    updated: &mut Vec<(AssetId<Mesh>, Mesh)>,
+    assets: &mut ExtractedAssets<RenderMesh>,
+) {
+    for (id, mesh) in updated.drain(..) {
         assets.added.insert(id);
         assets.modified.insert(id);
         assets.extracted.push((id, mesh));

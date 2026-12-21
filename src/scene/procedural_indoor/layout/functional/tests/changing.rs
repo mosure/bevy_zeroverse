@@ -8,6 +8,26 @@ use crate::scene::procedural_indoor::{
 use std::collections::BTreeSet;
 
 #[test]
+fn constrained_changing_room_keeps_a_usable_bank_and_bench() {
+    for density in [0., 0.65, 1.] {
+        let room =
+            IndoorManifest::generate_with_humans(255_644, IndoorLayout::Mixed, density, 0, 0.55)
+                .unwrap();
+        assert_eq!(room.layout, IndoorLayout::LockerRoom);
+        let program = &room.functional_programs()[0];
+        assert!((1..=program.requested_capacity).contains(&program.accepted_capacity));
+        for kind in [ObjectKind::Locker, ObjectKind::Bench] {
+            assert!(program
+                .members
+                .iter()
+                .any(|&id| room.objects[id].kind == kind));
+        }
+        validate_layout(&room).unwrap();
+        crate::scene::procedural_indoor::validation::validate_geometry(&room).unwrap();
+    }
+}
+
+#[test]
 fn changing_rooms_have_working_locker_fronts_supported_seats_and_privacy_glazing() {
     let mut capacities = BTreeSet::new();
     let mut saw_island = false;

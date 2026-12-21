@@ -173,7 +173,9 @@ fn secondary_desk_and_screen_are_shared_first_surfaces_in_the_sampled_rig() {
     let (mut app, scene) = load(BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
         indoor_layout: IndoorLayout::Hallway,
-        indoor_seed: Some(912306),
+        // An open frontage with the desk and laptop visible from the hall.
+        // The former fixture (912306) now has a closed sliding divider.
+        indoor_seed: Some(912418),
         indoor_density: 0.65,
         indoor_human_density: 0.25,
         indoor_quality: IndoorQuality::Portable,

@@ -1,4 +1,5 @@
 """CPU-only regressions for truthful, fail-closed benchmark evidence."""
+import copy
 import json
 import pathlib
 import tempfile
@@ -81,6 +82,25 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(result['gpu_timestamp_spans']['render/indoor_diffuse_bake/elapsed_gpu']['samples'], 6)
             self.assertFalse(result['telemetry']['available'])
 
+    def test_full_width_seed_identity_wraps_and_distinguishes_fixed_rooms(self):
+        summary, rows = fixture()
+        start = (1 << 64) - 2
+        summary['config']['indoor_seed'] = start
+        for i, row in enumerate(rows):
+            row['seed'] = (start + i) % (1 << 64)
+        report.validate_benchmark(summary, rows)
+        rows[1]['seed'] = start
+        with self.assertRaisesRegex(ValueError, 'seed mismatch at scene 1'):
+            report.validate_benchmark(summary, rows)
+        summary['fixed_scene'] = True
+        for row in rows:
+            row['seed'] = start
+        report.validate_benchmark(summary, rows)
+        for invalid in (1 << 64, -1, True, float(start)):
+            summary['config']['indoor_seed'] = invalid
+            with self.assertRaisesRegex(ValueError, 'indoor_seed'):
+                report.validate_benchmark(summary, rows)
+
     def test_v3_separates_request_from_async_preparation_and_rejects_invalid_spans(self):
         summary, rows = fixture()
         summary['schema_version'] = 3
@@ -95,6 +115,74 @@ class BenchmarkTests(unittest.TestCase):
         self.write(summary, rows)
         with self.assertRaises(ValueError):
             report.summarize(self.path)
+
+    def test_readback_accounts_for_warmup_reuse_and_selected_planes(self):
+        summary, rows = fixture()
+        for row, total in zip(rows, [18, 42, 66, 90]):
+            row.update(allocated_readback_bytes=12, copied_bytes=total)
+        self.write(summary, rows)
+        result, _ = report.summarize(self.path)
+        self.assertEqual(result['host_readback'], {
+            'allocated_bytes_min_max': [12, 12],
+            'measured_packed_bytes': 72,
+            'mean_packed_bytes_per_view': 4.,
+        })
+        for change in [dict(allocated_readback_bytes=21), dict(allocated_readback_bytes=11),
+                       dict(copied_bytes=42), dict(copied_bytes=67), dict(copied_bytes=None)]:
+            broken = copy.deepcopy(rows)
+            broken[2].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                report.validate_benchmark(summary, broken)
+        rows[-1].pop('allocated_readback_bytes')
+        with self.assertRaises(ValueError):
+            report.validate_benchmark(summary, rows)
+
+    def test_v4_nested_parallel_stages_and_complete_stream_time(self):
+        summary, rows = fixture(4)
+        summary.update(measured_stream_seconds=3.3, stream_scenes_per_second=3/3.3,
+                       stream_views_per_second=18/3.3, stream_housekeeping_seconds=.3)
+        for row in rows:
+            row['request_seconds'] = row.pop('preparation_seconds')
+            row.update(completed_capture_requests=(row['index'] + 1) * 2, updates=2,
+                       update_phase_seconds=dict(capture=dict(count=2, sum=.6, max=.4),
+                                                 native_readback_poll=dict(count=1, sum=.01, max=.01)),
+                       preparation_stages=dict(
+                           geometry_seconds=.3, materials_seconds=.4,
+                           wall=dict(total_seconds=.5, parallel_assets_seconds=.45, other_seconds=.05),
+                           transport_work=dict(triangles=42, probe_nodes=13, emission_seconds=.03),
+                           geometry_jobs={k: dict(count=3, sum_seconds=.6, max_seconds=.4)
+                                          for k in ('architecture', 'humans', 'objects')}))
+        self.write(summary, rows)
+        result, _ = report.summarize(self.path)
+        means = result['preparation_stage_seconds_mean']
+        self.assertAlmostEqual(means['wall.total_seconds'], .5)
+        self.assertAlmostEqual(means['geometry_jobs.objects.sum_seconds'], .6)
+        self.assertNotIn('transport_work.triangles', means)
+        for change in (
+            lambda s, r: s.update(stream_views_per_second=6),
+            lambda s, r: s.update(stream_housekeeping_seconds=-.01),
+            lambda s, r: s.update(measured_stream_seconds=4.4, stream_scenes_per_second=3/4.4,
+                                  stream_views_per_second=18/4.4, stream_housekeeping_seconds=1.4),
+            lambda s, r: r.update(updates=3),
+            lambda s, r: r.update(completed_capture_requests=1),
+            lambda s, r: r.update(completed_capture_requests=r['index'] + 1),
+            lambda s, r: r['update_phase_seconds']['capture'].update(max=.9),
+            lambda s, r: r['preparation_stages']['geometry_jobs']['humans'].update(count=-1),
+            lambda s, r: r['preparation_stages']['transport_work'].update(emission_seconds=-.01),
+            lambda s, r: r['preparation_stages']['wall'].update(total_seconds=.6),
+            lambda s, r: r['preparation_stages']['wall'].update(other_seconds=-.05, total_seconds=.4),
+            lambda s, r: r.update(preparation_stages=None),
+        ):
+            tmp, records = copy.deepcopy((summary, rows))
+            change(tmp, records[2])
+            with self.assertRaises(ValueError):
+                report.validate_benchmark(tmp, records)
+        summary.update(fixed_scene=True)
+        for row in rows[1:]:
+            row['preparation_stages'] = None
+        self.write(summary, rows)
+        result, _ = report.summarize(self.path)
+        self.assertIsNone(result['preparation_stage_seconds_mean'])
 
     def test_sparse_nvml_is_conditional_and_window_filtered(self):
         self.write(gpu=True)
@@ -137,6 +225,21 @@ class BenchmarkTests(unittest.TestCase):
                 self.write(summary, rows)
                 with self.assertRaises((ValueError, KeyError)):
                     report.summarize(self.path)
+
+    def test_repeated_device_clock_readings_are_never_wall_clock_evidence(self):
+        self.write(gpu=True)
+        summary, rows = telemetry_fixture()
+        for i, row in enumerate(rows):
+            row['process_utilization'] = [nvml_sample(50., 12 + i)]
+        self.write_telemetry(summary, rows)
+        result, _ = report.summarize(self.path)
+        gpu = result['telemetry']
+        self.assertEqual(gpu['nvml_samples_outside_command_bounds_excluded'], 1)
+        self.assertEqual(gpu['nvml_readings_outside_command_bounds_excluded'], 4)
+        for key in ('whole_command', 'measured_scene_window'):
+            self.assertEqual(gpu[key]['process_utilization_reported_samples'], 0)
+            self.assertIsNone(gpu[key]['process_sm_utilization_reported_sample_mean_percent'])
+            self.assertEqual(gpu[key]['process_gpu_memory_observed_peak_bytes'], 50)
 
     def test_reject_incomplete_or_mismatched_telemetry(self):
         self.write(gpu=True)
@@ -227,6 +330,7 @@ class BenchmarkTests(unittest.TestCase):
 
 
 class FakeNvml:
+    NVML_ERROR_NOT_SUPPORTED = 3
     NVML_ERROR_NOT_FOUND = 6
 
     class NVMLError(Exception):
@@ -260,6 +364,22 @@ class FakeNvml:
 
 
 class CollectorTests(unittest.TestCase):
+    def test_unified_memory_adapter_preserves_pid_allocations_without_a_device_total(self):
+        nvml = FakeNvml()
+        sampler = telemetry.NvmlSampler(nvml, 'gpu', 0)
+        unsupported = nvml.NVMLError(nvml.NVML_ERROR_NOT_SUPPORTED)
+        with patch.object(nvml, 'nvmlDeviceGetMemoryInfo', side_effect=unsupported) as query:
+            for _ in range(2):
+                poll = sampler.measure(42)
+                self.assertIsNone(poll['device_memory_bytes'])
+                self.assertEqual(poll['process_gpu_memory_bytes'], 100)
+            query.assert_called_once_with('gpu')
+        self.assertFalse(sampler.device_memory_supported)
+        # Other driver errors remain visible to the caller.
+        with patch.object(nvml, 'nvmlDeviceGetMemoryInfo', side_effect=nvml.NVMLError(99)):
+            with self.assertRaises(nvml.NVMLError):
+                telemetry.NvmlSampler(nvml, 'gpu', 0).measure(42)
+
     def test_pid_cursor_unknown_memory_and_error_recovery(self):
         nvml = FakeNvml()
         sampler = telemetry.NvmlSampler(nvml, 'gpu', 0)
@@ -311,14 +431,18 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             telemetry.child_cpu_delta((3., 2.), (1., 4.))
 
-    def test_real_cpu_command_with_mocked_nvml_completes_atomically(self):
+    def command_nvml(self, lifecycle):
         nvml = FakeNvml()
-        lifecycle = []
         nvml.nvmlInit = lambda: lifecycle.append('init')
         nvml.nvmlShutdown = lambda: lifecycle.append('shutdown')
         nvml.nvmlDeviceGetHandleByIndex = lambda index: 'mock-device'
         nvml.nvmlDeviceGetName = lambda device: 'mock GPU (no hardware calls)'
         nvml.nvmlDeviceGetUUID = lambda device: 'GPU-mock'
+        return nvml
+
+    def test_real_cpu_command_with_mocked_nvml_completes_atomically(self):
+        lifecycle = []
+        nvml = self.command_nvml(lifecycle)
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
             argv = ['indoor_telemetry.py', '--output', directory, '--interval', '.005',
@@ -344,11 +468,55 @@ class CollectorTests(unittest.TestCase):
             self.assertFalse((path/'telemetry_summary.json.tmp').exists())
         self.assertEqual(lifecycle, ['init', 'shutdown'])
 
+    def test_progress_and_shutdown_have_independent_deadlines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            monitor = telemetry.Progress(path, 10., 5., 3.)
+            self.assertIsNone(monitor.expired(14.))
+            (path / 'scenes.jsonl').write_text('{}\n')
+            self.assertIsNone(monitor.expired(15.))
+            self.assertIsNone(monitor.expired(19.))
+            self.assertEqual(monitor.expired(20.), 'capture')
+            (path / 'summary.json.pending').write_text('{}')
+            self.assertIsNone(monitor.expired(21.))
+            (path / 'summary.json.pending').rename(path / 'summary.json')
+            self.assertIsNone(monitor.expired(23.))
+            self.assertEqual(monitor.expired(24.), 'shutdown')
+
+    def test_shutdown_timeout_stops_child_and_preserves_failure_evidence(self):
+        lifecycle = []
+        nvml = self.command_nvml(lifecycle)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            argv = ['indoor_telemetry.py', '--output', directory, '--interval', '.005',
+                    '--baseline-seconds', '0', '--shutdown-timeout', '.03', '--',
+                    sys.executable, '-c',
+                    'import pathlib, sys, time; pathlib.Path(sys.argv[1]).touch(); time.sleep(5)',
+                    str(path / 'summary.json.pending')]
+            with patch.dict(sys.modules, {'pynvml': nvml}), patch.object(sys, 'argv', argv):
+                with self.assertRaises(SystemExit) as result:
+                    telemetry.main()
+            self.assertEqual(result.exception.code, 124)
+            summary = json.loads((path / 'telemetry_summary.json').read_text())
+            self.assertEqual(summary['timeout_phase'], 'shutdown')
+            self.assertGreater(summary['samples'], 0)
+            # A cooperative process may exit zero on termination.
+            summary['exit_code'] = 0
+            (path / 'telemetry_summary.json').write_text(json.dumps(summary))
+            with self.assertRaisesRegex(ValueError, 'timed out during shutdown'):
+                report.summarize_telemetry(path, {}, [])
+        self.assertEqual(lifecycle, ['init', 'shutdown'])
+
     def test_bounds_and_output_reuse(self):
         for interval, baseline in [(0, 1), (-1, 0), (float('nan'), 0), (float('inf'), 0), (.5, -1), (.5, float('nan'))]:
             with self.assertRaises(ValueError):
                 telemetry.validate_options(interval, baseline)
         telemetry.validate_options(.5, 0)
+        for limit in (0., -1., float('inf'), float('nan')):
+            with self.assertRaises(ValueError):
+                telemetry.validate_options(.5, 0, progress_timeout=limit)
+            with self.assertRaises(ValueError):
+                telemetry.validate_options(.5, 0, shutdown_timeout=limit)
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
             telemetry.prepare_output(path)

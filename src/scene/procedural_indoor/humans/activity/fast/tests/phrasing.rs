@@ -38,7 +38,7 @@ fn slow_and_brisk_routes_change_both_step_length_and_cadence() {
                         yaw: 0.,
                     })
                     .into();
-                let walk = gait::Walk::fit(&a, form, &h, &body);
+                let walk = gait::Walk::fit(&a, form, &h, &body, version);
                 let mut previous = None;
                 let mut high = (0.0, 0.0);
                 for frame in 0..end_frame {

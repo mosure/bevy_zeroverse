@@ -46,7 +46,10 @@ fn isolated_case(name: &str) -> bool {
         .env("ZEROVERSE_DATASET_TEST_CASE", name)
         .status()
         .expect("start isolated dataset case");
-    assert!(status.success(), "isolated dataset case {name} failed");
+    assert!(
+        status.success(),
+        "isolated dataset case {name} failed ({status})"
+    );
     true
 }
 
@@ -161,6 +164,7 @@ fn run_headless_generation(
         ..Default::default()
     })
     .expect("headless generation should succeed");
+    assert!(bevy_zeroverse::headless::renderer_stopped());
 
     tmp
 }
@@ -221,6 +225,78 @@ fn run_generation_with_offsets(
         ..Default::default()
     })
     .expect("headless generation should succeed with offsets");
+    assert!(bevy_zeroverse::headless::renderer_stopped());
+}
+
+#[test]
+fn compatible_clients_release_the_background_renderer_after_the_last_capture() {
+    use bevy_zeroverse::headless::renderer_stopped;
+    use bevy_zeroverse_burn::dataset::{LiveDataset, LiveDatasetConfig};
+    let _process_guard = test_lock();
+    if isolated_case("compatible_clients_release_the_background_renderer_after_the_last_capture") {
+        return;
+    }
+    let client = || {
+        LiveDataset::try_new(LiveDatasetConfig {
+            zeroverse_config: GenConfig {
+                scene_type: ZeroverseSceneType::Object,
+                width: 64,
+                height: 48,
+                playback_steps: 1,
+                ssaa_factor: 1,
+                ..Default::default()
+            }
+            .scene_config(),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let a = client();
+    let b = client();
+    a.initialize().unwrap();
+    a.initialize().unwrap();
+    b.initialize().unwrap();
+    a.next_sample().unwrap();
+    b.next_sample().unwrap();
+    a.close().unwrap();
+    assert!(!renderer_stopped());
+    assert_eq!(b.next_sample().unwrap().views.len(), 1);
+    drop(b);
+    assert!(renderer_stopped());
+    let c = client();
+    c.next_sample().unwrap();
+    c.close().unwrap();
+    assert!(renderer_stopped());
+}
+
+#[test]
+fn explicit_startup_does_not_consume_or_reset_the_live_stream() {
+    use bevy_zeroverse_burn::dataset::{LiveDataset, LiveDatasetConfig};
+    let _process_guard = test_lock();
+    if isolated_case("explicit_startup_does_not_consume_or_reset_the_live_stream") {
+        return;
+    }
+    let dataset = LiveDataset::try_new(LiveDatasetConfig {
+        zeroverse_config: GenConfig {
+            cameras: 1,
+            width: 96,
+            height: 64,
+            ssaa_factor: 1,
+            seed: Some(70),
+            ..GenConfig::indoor("unused", 2)
+        }
+        .scene_config(),
+        num_samples: 2,
+        ..Default::default()
+    })
+    .unwrap();
+    for seed in [70, 71] {
+        dataset.initialize().unwrap();
+        let sample = dataset.next_sample().unwrap();
+        assert_eq!(sample.indoor.unwrap().seed, seed);
+    }
+    dataset.close().unwrap();
+    assert!(bevy_zeroverse::headless::renderer_stopped());
 }
 
 #[test]

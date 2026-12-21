@@ -492,8 +492,7 @@ fn prepare(
 }
 
 fn resolve(world: &World, mut context: RenderContext) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if crate::sample::render_settling::defer_camera_render(world) {
+    if crate::sample::camera_activity::defer_camera_render(world) {
         return;
     }
     let jobs = world.resource::<Jobs>();
@@ -569,7 +568,6 @@ fn resolve(world: &World, mut context: RenderContext) {
 }
 
 fn complete(world: &World, job: &Job) {
-    #[cfg(not(target_arch = "wasm32"))]
     crate::sample::camera_activity::record_resolve(world, false);
     // Copies run later in this same render graph/queue. No host fence.
     if let Some(frame) = world.get_resource::<crate::scene::capture_ready::render::Frame>() {

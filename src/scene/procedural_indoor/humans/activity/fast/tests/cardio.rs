@@ -99,7 +99,13 @@ fn cardio_preserves_installed_contacts_and_couples_arms_to_the_fitted_stride() {
                     continue;
                 }
                 if let SupportedAction::Pedal { rocking_angle } = a.action {
-                    strokes[usize::from(rocking_angle != 0.)] += 1;
+                    // A fitted crank now allows most riders a full turn. Sample
+                    // both travel regimes deliberately, independent of seed order.
+                    let kind = usize::from(rocking_angle != 0.);
+                    if strokes[kind] == 6 {
+                        continue;
+                    }
+                    strokes[kind] += 1;
                 }
                 let control = Clip::new(&a, h, &body);
                 let mut max_shoulder = 0.0_f32;
@@ -190,7 +196,7 @@ fn cardio_preserves_installed_contacts_and_couples_arms_to_the_fitted_stride() {
         }
     }
     assert_eq!(bodies, [12, 12]);
-    assert!(strokes.iter().all(|&n| n > 0), "{strokes:?}");
+    assert_eq!(strokes, [6, 6]);
     shoulder_m.sort_by(f32::total_cmp);
     hand_m.sort_by(f32::total_cmp);
     assert!(

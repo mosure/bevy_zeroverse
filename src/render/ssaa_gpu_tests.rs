@@ -614,17 +614,20 @@ fn cached_flares_reuse_scratch_without_cross_camera_or_fisheye_contamination() {
     });
     let device = app.world().resource::<RenderDevice>().clone();
     let mut copies = Vec::new();
-    for (index, size) in [UVec2::new(275, 257), UVec2::new(257, 321)]
-        .into_iter()
-        .enumerate()
-    {
-        let factor = index as u32 + 1;
+    // With scale < 1 the ghost crosses the image edges. Exercise the
+    // negative border cells as well as the test with partial lens coverage.
+    let cameras = [
+        (UVec2::new(275, 257), 1, 1.12),
+        (UVec2::new(257, 321), 2, 1.12),
+        (UVec2::new(385, 319), 3, 0.69),
+    ];
+    for (index, (size, factor, scale)) in cameras.into_iter().enumerate() {
         let high = size * factor;
         let mut values = Vec::new();
         for y in 0..high.y {
             for x in 0..high.x {
                 let uv = (UVec2::new(x, y).as_vec2() + 0.5) / high.as_vec2();
-                let a = if index == 0 {
+                let a = if index != 1 {
                     1.
                 } else {
                     ((0.5 - uv.distance(Vec2::splat(0.5))) * 256.).clamp(0., 1.)
@@ -643,7 +646,7 @@ fn cached_flares_reuse_scratch_without_cross_camera_or_fisheye_contamination() {
         }
         .profile(97, index)
         .unwrap();
-        profile.ghost_scale = 1.12;
+        profile.ghost_scale = scale;
         profile.flare_gain = 0.85;
         assert!(profile
             .uniform(factor, [0.5; 2], 0.)
@@ -687,8 +690,11 @@ fn cached_flares_reuse_scratch_without_cross_camera_or_fisheye_contamination() {
         copy.request(request);
     }
     wait_for(&mut app, &refs, request);
-    for (copy, expected) in copies.iter().zip(cached) {
+    for (index, (copy, expected)) in copies.iter().zip(cached).enumerate() {
         let actual = copy.take(request).unwrap().planes;
-        assert!(actual == expected, "coarse and direct RGB planes differ");
+        assert!(
+            actual == expected,
+            "camera {index}: coarse and direct RGB planes differ"
+        );
     }
 }

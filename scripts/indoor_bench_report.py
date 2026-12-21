@@ -32,7 +32,8 @@ def read_json(text):
 
 
 def read_rows(path):
-    return [read_json(line) for line in path.read_text().splitlines()]
+    with path.open(encoding="utf8") as rows:
+        return [read_json(line) for line in rows]
 
 
 def slope(values):
@@ -43,9 +44,85 @@ def slope(values):
     return sum((i-mx)*(v-my) for i,v in enumerate(values))/sum((i-mx)**2 for i in range(len(values)))
 
 
+def timing_group(group, name, suffix=''):
+    if not isinstance(group, dict):
+        raise ValueError(f'{name} must be a timing group')
+    count = number(group.get('count'), f'{name}.count', integer=True)
+    total = number(group.get('sum' + suffix), f'{name}.sum')
+    maximum = number(group.get('max' + suffix), f'{name}.max')
+    if maximum > total or (count == 0 and total != 0) or total > count * maximum + 1e-8:
+        raise ValueError(f'{name} has inconsistent timing totals')
+    return count, total
+
+
+def preparation_seconds(stages):
+    """Keep legacy keys and expose nested service times without adding parallel work."""
+    for key, value in stages.items():
+        if isinstance(value, dict):
+            for field, seconds in preparation_seconds(value):
+                yield f'{key}.{field}', seconds
+        elif key.endswith('_seconds'):
+            yield key, value
+
+
+def validate_v4_scene(row, fixed_scene, steps):
+    stages = row.get('preparation_stages')
+    if stages is None:
+        if not (fixed_scene and row['index'] > 0):
+            raise ValueError('missing preparation_stages for a new room')
+    else:
+        if not isinstance(stages, dict):
+            raise ValueError('invalid preparation_stages')
+        for key in ('wall', 'transport_work', 'geometry_jobs'):
+            if not isinstance(stages.get(key), dict):
+                raise ValueError(f'missing {key} preparation data')
+        for field, value in preparation_seconds(stages):
+            number(value, field)
+        wall = stages['wall']
+        if not all(k.endswith('_seconds') for k in wall):
+            raise ValueError('unexpected preparation wall field')
+        # This partition measures a single future. Material, transport and
+        # mesh service times overlap and must never be added to the partition.
+        close(wall.get('total_seconds'), sum(v for k, v in wall.items() if k != 'total_seconds'),
+              'preparation wall total')
+        for field in ('triangles', 'probe_nodes'):
+            number(stages['transport_work'].get(field), field, integer=True)
+        for kind in ('architecture', 'objects', 'humans'):
+            timing_group(stages['geometry_jobs'].get(kind), kind, '_seconds')
+
+    phases = row.get('update_phase_seconds')
+    if not isinstance(phases, dict) or not phases:
+        raise ValueError('missing update_phase_seconds')
+    updates, duration = 0, 0.
+    for name, spans in phases.items():
+        count, total = timing_group(spans, name)
+        if name != 'native_readback_poll':
+            updates += count
+        duration += total
+    if updates != number(row.get('updates'), 'updates', integer=True) or duration > row['capture_seconds'] + 1e-6:
+        raise ValueError('update phases disagree with capture')
+    # One readback epoch covers all cameras at one timestep.
+    if number(row.get('completed_capture_requests'), 'completed_capture_requests', integer=True) != (row['index'] + 1) * steps:
+        raise ValueError('capture sequence is incomplete')
+
+
+def validate_stream(summary, rows, measured, seconds, views):
+    stream = number(summary.get('measured_stream_seconds'), 'measured_stream_seconds', positive=True)
+    warmup = summary['warmup_scenes']
+    # Rows are stamped after a completed capture, before flushing telemetry.
+    earliest = rows[warmup - 1]['wall_elapsed_seconds'] if warmup else 0.
+    latest = measured[0]['wall_elapsed_seconds'] - measured[0]['elapsed_seconds']
+    if (stream + 1e-6 < measured[-1]['wall_elapsed_seconds'] - latest
+            or stream > summary['total_wall_seconds'] - earliest + 1e-6):
+        raise ValueError('stream duration disagrees with measured completion timestamps')
+    close(summary.get('stream_housekeeping_seconds'), stream - seconds, 'stream_housekeeping_seconds')
+    close(summary.get('stream_scenes_per_second'), len(measured) / stream, 'stream_scenes_per_second')
+    close(summary.get('stream_views_per_second'), len(measured) * views / stream, 'stream_views_per_second')
+
+
 def validate_benchmark(summary, rows):
     version = number(summary['schema_version'], 'schema_version', integer=True)
-    if version not in (1, 2, 3):
+    if version not in (1, 2, 3, 4):
         raise ValueError(f'unsupported benchmark schema: {version}')
     count = number(summary['scenes'], 'scenes', positive=True, integer=True)
     warmup = number(summary['warmup_scenes'], 'warmup_scenes', integer=True)
@@ -53,24 +130,49 @@ def validate_benchmark(summary, rows):
         raise ValueError('incomplete benchmark or no measured scenes after warmup')
     pid = number(summary['pid'], 'pid', positive=True, integer=True)
     config = summary['config']
-    views = number(config['num_cameras'], 'num_cameras', positive=True, integer=True) * number(config['playback_steps'], 'playback_steps', positive=True, integer=True)
+    steps = number(config['playback_steps'], 'playback_steps', positive=True, integer=True)
+    views = number(config['num_cameras'], 'num_cameras', positive=True, integer=True) * steps
+    first_seed = config.get('indoor_seed')
+    fixed = summary.get('fixed_scene', False)
+    if first_seed is not None:
+        if number(first_seed, 'indoor_seed', integer=True) >= 1 << 64:
+            raise ValueError('indoor_seed must fit in an unsigned 64-bit integer')
+        if not isinstance(fixed, bool):
+            raise ValueError('fixed_scene must be a boolean')
     if version >= 2 and (not isinstance(summary.get('run_id'), str) or not summary['run_id']):
         raise ValueError('v2 benchmark requires a nonempty run_id')
     absolute_time = 'loop_started_unix_seconds' in summary
     previous_wall = 0
     previous_unix = number(summary['loop_started_unix_seconds'], 'loop_started_unix_seconds', positive=True) if absolute_time else None
+    track_readback = any('allocated_readback_bytes' in row for row in rows)
+    previous_copied = 0
     for index, row in enumerate(rows):
         if number(row['index'], 'index', integer=True) != index:
             raise ValueError('incomplete or unordered benchmark')
+        if first_seed is not None and (version == 4 or 'seed' in row):
+            expected = first_seed if fixed else (first_seed + index) % (1 << 64)
+            if number(row.get('seed'), 'seed', integer=True) != expected:
+                raise ValueError(f'seed mismatch at scene {index}, expected {expected}')
         elapsed = number(row['elapsed_seconds'], 'elapsed_seconds', positive=True)
         preparation = number(row['request_seconds'] if version >= 3 else row['preparation_seconds'], 'request_seconds')
         capture = number(row['capture_seconds'], 'capture_seconds')
         close(preparation + capture, elapsed, 'preparation plus capture seconds')
-        if version >= 3 and row.get('preparation_stages') is not None:
+        if version == 4:
+            validate_v4_scene(row, fixed, steps)
+        elif version == 3 and row.get('preparation_stages') is not None:
             for field, value in row['preparation_stages'].items():
                 number(value, field)
         for field in ('rss_bytes', 'staging_bytes', 'views'):
             number(row[field], field, integer=True)
+        if track_readback:
+            allocated = number(row.get('allocated_readback_bytes'), 'allocated_readback_bytes',
+                               positive=True, integer=True)
+            copied = number(row.get('copied_bytes'), 'copied_bytes', positive=True, integer=True)
+            # Allocated staging is padded and reused at each timestep. Copied
+            # bytes are cumulative, with GPU pitch padding already removed.
+            if allocated > row['staging_bytes'] or not 0 < copied - previous_copied <= allocated * steps:
+                raise ValueError(f'inconsistent readback storage or byte counter at scene {index}')
+            previous_copied = copied
         if row['views'] != views:
             raise ValueError('completed view count differs from requested cameras and steps')
         if row['annotation_precision'] not in ('float16_hdr', 'float32_geometry'):
@@ -102,7 +204,47 @@ def validate_benchmark(summary, rows):
     wall = number(summary['total_wall_seconds'], 'total_wall_seconds', positive=True)
     if wall + 1e-6 < max(sum(row['elapsed_seconds'] for row in rows), previous_wall):
         raise ValueError('total wall time is shorter than completed capture work')
+    if version == 4:
+        validate_stream(summary, rows, measured, seconds, views)
     return measured
+
+
+def annotation_coverage(summary, rows):
+    """Check the recorded per-view evidence, including warmup. Legacy runs lack it."""
+    if 'annotation_validation_stride' not in summary:
+        return None
+    stride = summary['annotation_validation_stride']
+    if stride is not None:
+        number(stride, 'annotation validation stride', positive=True, integer=True)
+    maxima = {}
+    pixels = views = failed = 0
+    for row in rows:
+        checks = row.get('annotation_alignment')
+        expected = row['views'] if stride and row['index'] % stride == 0 else 0
+        if not isinstance(checks, list) or len(checks) != expected:
+            raise ValueError(f"annotation coverage disagrees with scene {row['index']}")
+        for check in checks:
+            if not isinstance(check, dict):
+                raise ValueError('invalid annotation alignment record')
+            views += 1
+            count = number(check.get('checked_pixels'), 'checked_pixels', positive=True, integer=True)
+            pixels += count
+            for field in ('depth_position_p99_metres', 'depth_position_max_metres',
+                          'reprojection_p99_pixels', 'reprojection_max_pixels',
+                          'normal_length_max_error', 'position_quantization_budget_p99_ratio'):
+                maxima[field] = max(number(check.get(field), field), maxima.get(field, 0.))
+            if (check['depth_position_p99_metres'] > check['depth_position_max_metres']
+                    or check['reprojection_p99_pixels'] > check['reprojection_max_pixels']):
+                raise ValueError('annotation percentile exceeds maximum')
+            # Independently apply the generator's validate_annotations_with_precision limits.
+            full = row['annotation_precision'] == 'float32_geometry'
+            if (count < 100 or check['position_quantization_budget_p99_ratio'] > 1
+                    or check['normal_length_max_error'] > (2e-5 if full else .012)
+                    or (full and (check['depth_position_max_metres'] > .00005
+                                  or check['reprojection_max_pixels'] > .05))):
+                failed += 1
+    return {'stride': stride, 'checked_views': views, 'checked_pixels': pixels,
+            'failed_views': failed, 'maximum_over_views': maxima, 'includes_warmup': True}
 
 
 def summarize_spans(rows):
@@ -186,6 +328,8 @@ def summarize_telemetry(directory, benchmark, scenes):
     version = number(summary['schema_version'], 'telemetry schema_version', integer=True)
     if version not in (1, 2, 3):
         raise ValueError('unsupported telemetry schema')
+    if summary.get('timeout_phase') is not None:
+        raise ValueError(f"telemetry command timed out during {summary['timeout_phase']}")
     if not isinstance(summary['exit_code'], int) or isinstance(summary['exit_code'], bool) or summary['exit_code'] != 0:
         raise ValueError('telemetry command did not complete successfully')
     if number(summary['samples'], 'telemetry samples', integer=True) != len(rows):
@@ -203,6 +347,8 @@ def summarize_telemetry(directory, benchmark, scenes):
         if command_window[0] >= command_window[1]:
             raise ValueError('invalid command time bounds')
     unique, duplicate_count, previous_elapsed, previous_wall = {}, 0, -1, -1
+    outside = set()
+    excluded_samples = 0
     for row in rows:
         if row['pid'] != pid:
             raise ValueError('telemetry poll PID differs from benchmark PID')
@@ -240,14 +386,21 @@ def summarize_telemetry(directory, benchmark, scenes):
             for field in ('sm', 'memory'):
                 if number(sample[field], f'process utilization {field}') > 100:
                     raise ValueError('process utilization is outside 0..100')
+            # Some adapters report a device clock instead of Unix time and
+            # can update the same device timestamp on consecutive polls.
+            # Exclude those readings before deduplication. They cannot be
+            # aligned with this command or used as utilization evidence.
+            if command_window and not command_window[0] <= timestamp / 1e6 <= command_window[1]:
+                outside.add(timestamp)
+                excluded_samples += 1
+                continue
             normalized = {'pid': pid, 'timestamp_us': timestamp, 'sm': sample['sm'], 'memory': sample['memory']}
             if timestamp in unique:
                 if unique[timestamp] != normalized:
                     raise ValueError('conflicting NVML samples at the same timestamp')
                 duplicate_count += 1
             unique[timestamp] = normalized
-    samples = sorted(unique.values(), key=lambda s: s['timestamp_us'])
-    inside = samples if command_window is None else [s for s in samples if command_window[0] <= s['timestamp_us'] / 1e6 <= command_window[1]]
+    inside = sorted(unique.values(), key=lambda s: s['timestamp_us'])
     result = {
         'available': True, 'schema_version': version, 'pid': pid,
         'identity_verification': 'matching_pid_and_telemetry_run_id' if version >= 2 else 'legacy_matching_poll_pid_only',
@@ -257,7 +410,8 @@ def summarize_telemetry(directory, benchmark, scenes):
         'process_utilization_unavailable_polls': sum(r.get('process_utilization') is None for r in rows),
         'process_utilization_errors': sorted({r['process_utilization_error'] for r in rows if r.get('process_utilization_error')}),
         'duplicate_nvml_samples_removed': duplicate_count,
-        'nvml_samples_outside_command_bounds_excluded': len(samples) - len(inside) if command_window else None,
+        'nvml_samples_outside_command_bounds_excluded': len(outside) if command_window else None,
+        'nvml_readings_outside_command_bounds_excluded': excluded_samples if command_window else None,
         'whole_command': {**telemetry_statistics(rows, inside), **child_cpu_statistics(summary)},
         'cpu_accounting_policy': 'Optional Unix RUSAGE_CHILDREN delta for the reaped command and OS-accounted waited descendants, excluding collector CPU. Whole-command CPU-seconds divided by monotonic observed command wall-seconds gives CPU-core equivalents and can exceed 1. Includes startup/warmup/cleanup and exit-observation polling delay; no measured-scene-window CPU attribution. Older runs and unsupported platforms remain null.',
         'measured_scene_window': None,
@@ -293,11 +447,25 @@ def summarize(directory):
               'capture_seconds_mean': statistics.mean(r['capture_seconds'] for r in measured),
               'whole_loop_scenes_per_second': len(rows) / summary['total_wall_seconds'],
               'staging_bytes_min_max': [min(r['staging_bytes'] for r in rows), max(r['staging_bytes'] for r in rows)],
-              'annotation_precision': sorted({r['annotation_precision'] for r in rows})}
+              'annotation_precision': sorted({r['annotation_precision'] for r in rows}),
+              'annotation_coverage': annotation_coverage(summary, rows)}
+    if 'allocated_readback_bytes' in measured[0]:
+        warmup = rows[:summary['warmup_scenes']]
+        copied = measured[-1]['copied_bytes'] - (warmup[-1]['copied_bytes'] if warmup else 0)
+        allocated = [r['allocated_readback_bytes'] for r in measured]
+        report['host_readback'] = {
+            'allocated_bytes_min_max': [min(allocated), max(allocated)],
+            'measured_packed_bytes': copied,
+            'mean_packed_bytes_per_view': copied / summary['measured_completed_views'],
+        }
     if all(r.get('heap') is not None for r in rows):
         report['tail_live_heap_slope_bytes_per_scene'] = slope([r['heap']['live_heap_bytes'] + r['heap']['mapped_bytes'] for r in tail])
         report['tail_heap_last'] = tail[-1]['heap']
     stages = [r['preparation_stages'] for r in measured if r.get('preparation_stages') is not None]
+    if summary['schema_version'] == 4:
+        stages = [dict(preparation_seconds(s)) for s in stages]
+    if stages and any(row.keys() != stages[0].keys() for row in stages):
+        raise ValueError('inconsistent preparation stage fields')
     report['preparation_stage_seconds_mean'] = {key: statistics.mean(r[key] for r in stages) for key in stages[0]} if stages else None
     report['gpu_timestamp_spans'] = summarize_spans(measured)
     report['gpu_timestamp_policy'] = 'Per-invocation elapsed GPU timestamp spans from available measured-scene diagnostic batches. Asynchronous delivery can cross scene boundaries; these are not exact per-seed attributions. Nested spans are not summed, and elapsed spans are not GPU occupancy.'

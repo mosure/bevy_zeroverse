@@ -1,11 +1,20 @@
 use super::*;
-use crate::scene::procedural_indoor::geometry::stock::{GrainAxis, TimberCuts};
+use crate::scene::procedural_indoor::geometry::stock::{CutSection, GrainAxis, TimberCuts};
 mod drum;
 mod hardware;
 mod hinges;
 mod joinery;
 mod panel;
 use joinery::{Fit, Joinery};
+
+const SQUARE_LINING: u32 = 530;
+
+fn frame_section(grain: GrainAxis) -> CutSection {
+    CutSection {
+        grain,
+        radius: 0.0015,
+    }
+}
 
 impl DoorInstallation {
     /// First-surface geometry for camera admission. Walking and sweep clearance
@@ -31,7 +40,7 @@ impl DoorInstallation {
                 "door",
             );
             for side in [-1., 1.] {
-                if Fit::handle(program, i, side) == DoorHandle::PanicBar {
+                if Fit::handle(program, i, side) == Some(DoorHandle::PanicBar) {
                     for (center, size) in fit.panic_bar(leaf, joinery, side) {
                         let transform = leaf
                             .transform
@@ -57,8 +66,13 @@ impl DoorInstallation {
     }
 
     /// Local centers, stock dimensions and grain directions of the fixed lining.
-    pub(crate) fn frame_members(&self) -> [(Vec3, Vec3, GrainAxis); 3] {
-        let jamb = Vec3::new(FRAME_WIDTH_M, self.height - 0.018, self.wall_depth + 0.02);
+    pub(super) fn frame_members(&self, version: u32) -> [(Vec3, Vec3, GrainAxis); 3] {
+        let lip = if version >= SQUARE_LINING {
+            FRAME_WIDTH_M * 0.5
+        } else {
+            0.018
+        };
+        let jamb = Vec3::new(FRAME_WIDTH_M, self.height - lip, self.wall_depth + 0.02);
         let head = Vec3::new(
             self.width + FRAME_WIDTH_M,
             FRAME_WIDTH_M,
@@ -77,6 +91,28 @@ impl DoorInstallation {
             ),
             (Vec3::Y * self.height, head, GrainAxis::X),
         ]
+    }
+
+    pub(crate) fn optical_lining(
+        &self,
+        version: u32,
+    ) -> impl Iterator<Item = (Vec3, Vec3, Option<CutSection>)> + '_ {
+        let stops = self.program.swing_hanging.filter(|_| version >= 528);
+        self.frame_members(version)
+            .into_iter()
+            .map(move |(center, size, grain)| {
+                (
+                    center,
+                    size,
+                    (version >= SQUARE_LINING).then(|| frame_section(grain)),
+                )
+            })
+            .chain(
+                stops
+                    .into_iter()
+                    .flat_map(|h| hinges::stock(self, h))
+                    .map(|(center, size, _)| (center, size, None)),
+            )
     }
 
     /// Installed sheets in moving-leaf coordinates, including cutout and frame clearances.
@@ -113,6 +149,26 @@ impl DoorInstallation {
                 hole.min.y += elevation;
                 hole.max.y += elevation;
                 Some((hole, r))
+            })
+            .collect()
+    }
+
+    /// Count installed fields on each solid leaf after fitting the latch.
+    pub(crate) fn panel_field_counts(&self) -> Vec<usize> {
+        let Some(stock) = self.program.panel_stock else {
+            return Vec::new();
+        };
+        let j = Joinery::sample(&self.program);
+        self.leaves()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, leaf)| {
+                let hole = Fit::new(self, leaf, i, &j).opening?;
+                let mut count = 0;
+                stock.members(hole, |kind, _| {
+                    count += usize::from(kind == fields::Member::Field)
+                });
+                Some(count)
             })
             .collect()
     }
@@ -194,22 +250,28 @@ fn build_leaf(
         track.build_hangers(a, d, leaf, &labels.hardware);
     }
 }
-pub(super) fn build(d: &DoorInstallation, a: &mut Assembly, frame: bool) {
+pub(super) fn build(d: &DoorInstallation, a: &mut Assembly, frame: bool, version: u32) {
     let p = &d.program;
     let tf = d.transform();
     let frame_label = format!("door_frame#portal{}#finish{}", d.id, p.finish_variant);
     if frame {
         let mut cuts = TimberCuts::new(Joinery::stock_seed(p), 0);
         let g = a.part(p.frame_finish, &frame_label);
-        for (center, size, axis) in d.frame_members() {
-            cuts.cuboid(
-                g,
-                p.frame_finish,
-                size,
-                0.0015_f32.min(size.min_element() * 0.15),
-                Transform::from_translation(tf.transform_point(center)).with_rotation(tf.rotation),
-                axis,
-            );
+        for (center, size, axis) in d.frame_members(version) {
+            let pose =
+                Transform::from_translation(tf.transform_point(center)).with_rotation(tf.rotation);
+            if version >= SQUARE_LINING {
+                frame_section(axis).build(g, size, pose, cuts.origin());
+            } else {
+                cuts.cuboid(
+                    g,
+                    p.frame_finish,
+                    size,
+                    0.0015_f32.min(size.min_element() * 0.15),
+                    pose,
+                    axis,
+                );
+            }
         }
         if let Some(hanging) = p.swing_hanging {
             hinges::stops(g, d, hanging, &mut cuts);

@@ -15,6 +15,7 @@ use bevy::{
     pbr::LightKeyCache,
     render::{
         camera::{DirtySpecializationSystems, DirtySpecializations, ExtractedCamera},
+        render_resource::PipelineCache,
         renderer::{CurrentView, RenderGraph, RenderGraphSystems, RenderQueue},
         sync_world::RenderEntity,
         view::ViewTarget,
@@ -48,11 +49,11 @@ pub(crate) struct Frame {
     resolves: Vec<Draw<AssetId<Image>>>,
     started: bool,
     encoded: bool,
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    #[cfg(feature = "viewer")]
     warming: bool,
 }
 impl Frame {
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    #[cfg(feature = "viewer")]
     pub(crate) fn defer_presentation(&self) -> bool {
         self.warming && !self.started
     }
@@ -149,16 +150,14 @@ fn refresh_shadows(
 fn extract(
     mut frame: ResMut<Frame>,
     state: Extract<Res<SceneCaptureState>>,
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))] kiosk: Extract<
-        Option<Res<crate::app::KioskPlayback>>,
-    >,
+    #[cfg(feature = "viewer")] kiosk: Extract<Option<Res<crate::app::KioskPlayback>>>,
     entities: Extract<Query<&RenderEntity>>,
     faces: Extract<Query<(&LensFace, &RenderTarget, &RenderEntity)>>,
 ) {
     frame.intent = None;
     frame.started = false;
     frame.encoded = false;
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    #[cfg(feature = "viewer")]
     {
         frame.warming = kiosk.as_ref().is_some_and(|k| k.warming);
     }
@@ -200,11 +199,21 @@ fn extract(
     }
     frame.intent = Some(intent.clone());
 }
-pub(crate) fn begin(mut frame: ResMut<Frame>, ready: Res<CapturePipelineReadiness>) {
-    frame.started = frame
-        .intent
-        .as_ref()
-        .is_some_and(|i| ready.ready_for_scene(i.receipt.root));
+pub(crate) fn begin(
+    mut frame: ResMut<Frame>,
+    ready: Res<CapturePipelineReadiness>,
+    cache: Res<PipelineCache>,
+) {
+    frame.started = frame.intent.as_ref().is_some_and(|intent| {
+        // The preceding residency check and this observation run together,
+        // before any camera can draw. No device queries or additional waits.
+        intent
+            .stats
+            .lock()
+            .unwrap()
+            .record(ready.missing_assets(), cache.waiting_pipelines().count());
+        ready.ready_for_scene(intent.receipt.root)
+    });
 }
 fn drawn(
     view: Res<CurrentView>,
@@ -282,11 +291,11 @@ pub(super) fn trace_test_frame(
 mod tests {
     use super::*;
     #[test]
-    #[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+    #[cfg(feature = "viewer")]
     fn only_a_cold_presentation_may_defer_the_camera_driver() {
         let mut world = World::new();
         world.init_resource::<Frame>();
-        let defer = crate::sample::render_settling::defer_camera_render;
+        let defer = crate::sample::camera_activity::defer_camera_render;
         for warming in [false, true, false] {
             for started in [false, true] {
                 let mut frame = world.resource_mut::<Frame>();

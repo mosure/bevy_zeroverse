@@ -1,5 +1,4 @@
 pub(crate) mod camera_activity;
-#[cfg(not(target_arch = "wasm32"))]
 pub use camera_activity::CaptureRenderWork;
 pub mod failure;
 #[cfg(not(target_arch = "wasm32"))]
@@ -10,7 +9,7 @@ mod ground_truth_decode;
 pub(crate) mod native_readback;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod render_settling;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use ground_truth_decode::unpack_ground_truth;
 pub mod qualification;
 mod readiness;
@@ -76,9 +75,60 @@ pub struct View {
 }
 
 impl View {
+    /// Field names and flags in native camera archive order. Empty planes
+    /// are included so optional modalities never shift a later flag.
+    pub const RASTER_MODES: [(&'static str, RenderMode); 8] = [
+        ("color", RenderMode::Color),
+        ("depth", RenderMode::Depth),
+        ("normal", RenderMode::Normal),
+        ("semantic", RenderMode::Semantic),
+        ("position", RenderMode::Position),
+        ("optical_flow", RenderMode::OpticalFlow),
+        ("motion_vectors", RenderMode::MotionVectors),
+        ("co_visibility", RenderMode::CoVisibility),
+    ];
+
+    /// Borrow a packed raster without cloning the view. Unrequested planes
+    /// are empty. Use the calibrated image size for this specific camera.
+    pub fn raster(&self, mode: &RenderMode) -> &[u8] {
+        match mode {
+            RenderMode::Color => &self.color,
+            RenderMode::Depth => &self.depth,
+            RenderMode::Normal => &self.normal,
+            RenderMode::Semantic => &self.semantic,
+            RenderMode::Position => &self.position,
+            RenderMode::OpticalFlow => &self.optical_flow,
+            RenderMode::MotionVectors => &self.motion_vectors,
+            RenderMode::CoVisibility => &self.co_visibility,
+        }
+    }
+
+    /// Access the owned plane for decoding or replacing a capture.
+    pub fn raster_mut(&mut self, mode: &RenderMode) -> &mut Vec<u8> {
+        match mode {
+            RenderMode::Color => &mut self.color,
+            RenderMode::Depth => &mut self.depth,
+            RenderMode::Normal => &mut self.normal,
+            RenderMode::Semantic => &mut self.semantic,
+            RenderMode::Position => &mut self.position,
+            RenderMode::OpticalFlow => &mut self.optical_flow,
+            RenderMode::MotionVectors => &mut self.motion_vectors,
+            RenderMode::CoVisibility => &mut self.co_visibility,
+        }
+    }
+
     pub fn image_size(&self, legacy: [u32; 2]) -> [u32; 2] {
         self.calibration.as_ref().map_or(legacy, |c| c.image_size)
     }
+}
+
+/// Return the independent hit bit of an RGBA position pixel. Geometry outside
+/// the reconstruction region can have negative coordinates. A hit can also be
+/// exactly at the minimum corner. Reject non-finite XYZ and non-binary alpha.
+#[inline]
+pub fn checked_position_hit([x, y, z, alpha]: [f32; 4]) -> Option<u8> {
+    (x.is_finite() && y.is_finite() && z.is_finite() && (alpha == 0. || alpha == 1.))
+        .then_some(u8::from(alpha == 1.))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -289,6 +339,10 @@ struct CaptureCopyPollState {
 pub struct CaptureProgress {
     next_request: u64,
     pending: Option<u64>,
+    // Pin the requested outputs across the whole sequence. A legacy renderer
+    // advances one mode at a time. Geometry captures consume the entire row.
+    outputs: Vec<RenderMode>,
+    mode_offset: usize,
     identity: Option<CaptureIdentity>,
     saved_playback: Option<Playback>,
     progress: f32,
@@ -611,7 +665,7 @@ impl SamplerState {
             }
         }
         let (start_progress, timesteps, temporal_clip) = if let (Some(clip), Some(duration)) =
-            (config.temporal_clip, config.temporal_clip_duration()?)
+            (config.temporal_clip, config.validate_sample_schedule()?)
         {
             let schedule = clip.sample(key, config.playback_steps, duration)?;
             let mut times = schedule.positions();
@@ -769,6 +823,7 @@ pub fn sample_stream(
         &ImageCopier,
         Option<&crate::camera::lens::LensCamera>,
         Option<&crate::render::ssaa::SsaaCamera>,
+        Option<&crate::render::ground_truth::GroundTruthCamera>,
     )>,
     scene: Query<(Entity, &SceneAabb, Option<&GlobalTransform>), With<SceneAabbNode>>,
     object_obbs: Query<
@@ -944,15 +999,42 @@ pub fn sample_stream(
                 state.render_modes.push(args.render_mode.clone());
             }
         }
-        let flow_capture = state.render_modes.iter().any(RenderMode::is_flow);
-        let co_visibility_capture = state.render_modes.contains(&RenderMode::CoVisibility);
-        if (flow_capture || co_visibility_capture)
-            && cameras.iter().any(|(_, _, _, _, copier, ..)| {
-                copier.attachment_count()
-                    != 3 + usize::from(flow_capture) + usize::from(co_visibility_capture)
-            })
+        if capture.identity.is_none() {
+            capture.outputs.clone_from(&state.render_modes);
+            capture.mode_offset = 0;
+        } else if capture.outputs.get(capture.mode_offset..) != Some(state.render_modes.as_slice())
         {
-            failure.0 = Some("flow/co-visibility capture requires the native geometry attachments; configure these modes before creating cameras".into());
+            // Equal-sized subsets can encode completely different data.
+            failure.0 = Some("output modes changed during an unfinished capture".into());
+            state.enabled = false;
+            return;
+        }
+        if !float32_geometry
+            && cameras
+                .iter()
+                .any(|(_, _, _, _, copier, ..)| copier.attachment_count() >= 3)
+        {
+            failure.0 = Some("cannot mix legacy and geometry readbacks in one capture".into());
+            state.enabled = false;
+            return;
+        }
+        let needs_extra = state.render_modes.iter().any(RenderMode::is_flow)
+            || state.render_modes.contains(&RenderMode::CoVisibility);
+        #[cfg(not(target_arch = "wasm32"))]
+        let readback = ground_truth_decode::Readback::for_modes(&state.render_modes);
+        #[cfg(not(target_arch = "wasm32"))]
+        let compatible = float32_geometry
+            && cameras.iter().all(|(_, _, _, _, copier, _, _, gt)| {
+                readback.matches(copier.source_handles(), gt)
+            });
+        #[cfg(target_arch = "wasm32")]
+        let compatible = false;
+        if (needs_extra || float32_geometry) && !compatible {
+            failure.0 = Some(if needs_extra {
+                "flow/co-visibility capture requires the native geometry attachments; configure these modes before creating cameras".into()
+            } else {
+                "geometry attachments do not match the requested outputs".into()
+            });
             state.enabled = false;
             return;
         }
@@ -991,7 +1073,7 @@ pub fn sample_stream(
             state.enabled = false;
             return;
         }
-        for (i, (_, _, transform, projection, _, lens, _)) in ordered_cameras.iter().enumerate() {
+        for (i, (_, _, transform, projection, _, lens, ..)) in ordered_cameras.iter().enumerate() {
             let view_idx = i + camera_count * state.step as usize;
             if let Some(view) = buffered_sample.views.get(view_idx) {
                 let captured_modality = !view.color.is_empty()
@@ -1149,7 +1231,7 @@ pub fn sample_stream(
                 buffered_sample.human_bone_parents.clear();
             }
 
-            for (i, (_, _, camera_transform, projection, _, lens, _)) in
+            for (i, (_, _, camera_transform, projection, _, lens, ..)) in
                 ordered_cameras.iter().enumerate()
             {
                 let view_idx = i + camera_count * state.step as usize;
@@ -1215,6 +1297,11 @@ pub fn sample_stream(
                         state.enabled = false;
                         return;
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if float32_geometry && gpu_sink.is_none() {
+                        copier.request_selected(id, &readback.indices(copier.attachment_count()));
+                        continue;
+                    }
                     copier.request(id);
                 }
                 capture.pending = Some(id);
@@ -1255,9 +1342,11 @@ pub fn sample_stream(
                 sink.images.push((view_idx, packet));
                 continue;
             }
-            let packet = image_copier
-                .take(request_id)
-                .expect("complete capture packet");
+            let Some(packet) = image_copier.take(request_id) else {
+                failure.0 = Some(format!("missing CPU capture {request_id} for camera {i}"));
+                state.enabled = false;
+                return;
+            };
             capture.copied_bytes += packet.planes.iter().map(|p| p.len() as u64).sum::<u64>();
             if float32_geometry {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1282,12 +1371,18 @@ pub fn sample_stream(
                         }
                         view.co_visibility = plane;
                     }
-                    let flow = requested_modes
-                        .iter()
-                        .any(RenderMode::is_flow)
-                        .then(|| planes.pop().unwrap());
+                    let flow = if requested_modes.iter().any(RenderMode::is_flow) {
+                        let Some(plane) = planes.pop() else {
+                            failure.0 = Some("missing flow attachment".into());
+                            state.enabled = false;
+                            return;
+                        };
+                        Some(plane)
+                    } else {
+                        None
+                    };
                     if let Err(message) =
-                        unpack_ground_truth(view, planes, &requested_modes, &scene_aabb, &args)
+                        readback.unpack(view, planes, &requested_modes, &scene_aabb, &args)
                     {
                         failure.0 = Some(message);
                         state.enabled = false;
@@ -1312,22 +1407,18 @@ pub fn sample_stream(
                     }
                 }
             } else {
-                let image_data = packet.planes.into_iter().next().unwrap();
-                match write_to {
-                    RenderMode::Color => view.color = image_data,
-                    RenderMode::Depth => view.depth = image_data,
-                    RenderMode::MotionVectors => view.motion_vectors = image_data,
-                    RenderMode::Normal => view.normal = image_data,
-                    RenderMode::Semantic => view.semantic = image_data,
-                    RenderMode::OpticalFlow => view.optical_flow = image_data,
-                    RenderMode::Position => view.position = image_data,
-                    RenderMode::CoVisibility => view.co_visibility = image_data,
-                }
+                let Some(image_data) = packet.planes.into_iter().next() else {
+                    failure.0 = Some(format!("missing {write_to:?} raster for camera {i}"));
+                    state.enabled = false;
+                    return;
+                };
+                *view.raster_mut(&write_to) = image_data;
             }
         }
 
         if !state.render_modes.is_empty() {
-            *render_mode = state.render_modes[0].clone();
+            capture.mode_offset += 1;
+            render_mode.set_if_neq(state.render_modes[0].clone());
             state.reset();
             return;
         }
@@ -1336,9 +1427,11 @@ pub fn sample_stream(
             capture.progress = state.timesteps.remove(0);
             playback.progress = capture.progress;
             state.step += 1;
-            state.render_modes = args.render_modes.clone();
-            if let Some(first) = state.render_modes.first() {
-                *render_mode = first.clone();
+            capture.mode_offset = 0;
+            state.render_modes.clone_from(&capture.outputs);
+            // A geometry pass produces all modes without changing scene materials.
+            if !float32_geometry {
+                render_mode.set_if_neq(state.render_modes[0].clone());
             }
             state.reset();
             return;
@@ -1472,7 +1565,7 @@ pub fn sample_stream(
         .filter(|m| m.cameras.iter().any(|c| c.output_extent.is_some()))
         .map(|_| {
             let mut factors = vec![1; camera_count];
-            for (_, index, _, _, _, lens, ssaa) in &cameras {
+            for (_, index, _, _, _, lens, ssaa, _) in &cameras {
                 if let Some(factor) = index.and_then(|id| factors.get_mut(id.0)) {
                     *factor = sampling_factor(lens, ssaa);
                 }
@@ -1496,6 +1589,12 @@ pub fn sample_stream(
             args.ssaa_factor,
         )
     };
+    // Readback counters span captures. The consumer can change between
+    // requests on the same renderer, including after a CPU archive export.
+    #[cfg(not(target_arch = "wasm32"))]
+    let gpu_resident = gpu_sink.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let gpu_resident = false;
     let mut sample: Sample = Sample {
         annotation_glass: args.annotation_glass,
         co_visibility_metadata: buffered_sample.co_visibility_metadata.take(),
@@ -1542,7 +1641,7 @@ pub fn sample_stream(
                 "ready": p.ready(), "missing_assets": p.missing_assets(),
                 "pipelines": p.pipeline_count(),
             })),
-            "flow": args.render_modes.iter().any(RenderMode::is_flow).then(crate::render::optical_flow::annotation_metadata),
+            "flow": capture.outputs.iter().any(RenderMode::is_flow).then(crate::render::optical_flow::annotation_metadata),
             "gi_human_motion_policy": "planned motion candidates omitted from static indirect transport; live direct shadows retained",
             "gi_settings": capture_status.gi_settings.as_deref(),
             "gi_statistics": capture_status.gi_statistics.as_deref(),
@@ -1550,7 +1649,7 @@ pub fn sample_stream(
             "shadows": args.indoor_quality.shadows(),
             "annotation_glass": args.annotation_glass,
             "annotation_policy": "first geometric surface according to annotation_glass; unrefracted rays; geometric interpolated view normals; camera z-depth by default; no per-pixel instance IDs",
-            "capture_transport": if cfg!(not(target_arch = "wasm32")) && capture.copied_bytes == 0 { "queue-ordered GPU-resident consumer buffers" } else { "requested asynchronous queue-ordered GPU readback" },
+            "capture_transport": if gpu_resident { "queue-ordered GPU-resident consumer buffers" } else { "requested asynchronous queue-ordered GPU readback" },
             "draw_submission": if !cfg!(target_arch = "wasm32") && args.image_copiers && !capture_status.draw_policy.indirect { "direct_gpu_preprocessing" } else { "bevy_default" },
             "light_clustering": capture_status.clustering.as_ref().map(|settings|
                 if settings.gpu_clustering.is_some() { "gpu" } else { "cpu_deterministic" }),
@@ -1668,12 +1767,16 @@ pub fn sample_stream(
         channels::sample_sender().send(sample).unwrap();
     }
 
-    // restore primary render mode for subsequent captures
-    *render_mode = args
-        .render_modes
-        .first()
-        .cloned()
-        .unwrap_or_else(|| args.render_mode.clone());
+    // Restore interactive previews. Keep headless geometry on the same PBR
+    // pass between captures and avoid retagging every mesh on an unchanged mode.
+    if !float32_geometry || !args.headless || args.editor {
+        render_mode.set_if_neq(
+            args.render_modes
+                .first()
+                .unwrap_or(&args.render_mode)
+                .clone(),
+        );
+    }
 
     if state.regenerate_scene {
         regenerate_event.write(RegenerateSceneEvent);
@@ -1746,6 +1849,32 @@ fn unpack_flow(
 #[cfg(test)]
 mod capture_motion_tests {
     use super::*;
+
+    #[test]
+    fn raster_fields_match_native_archive_bits_and_json_names() {
+        let mut view = View::default();
+        assert_eq!(
+            View::RASTER_MODES.map(|(name, _)| name),
+            [
+                "color",
+                "depth",
+                "normal",
+                "semantic",
+                "position",
+                "optical_flow",
+                "motion_vectors",
+                "co_visibility"
+            ]
+        );
+        for (index, (_, mode)) in View::RASTER_MODES.into_iter().enumerate() {
+            view.raster_mut(&mode).push(index as u8);
+        }
+        let json = serde_json::to_value(&view).unwrap();
+        for (index, (name, mode)) in View::RASTER_MODES.into_iter().enumerate() {
+            assert_eq!(view.raster(&mode), &[index as u8]);
+            assert_eq!(json[name][0], index);
+        }
+    }
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]

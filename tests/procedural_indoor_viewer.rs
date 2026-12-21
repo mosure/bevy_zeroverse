@@ -107,12 +107,19 @@ fn check_viewer(
     *frame += 1;
     if *frame == 64 {
         let scene = scene.unwrap();
-        let expected = Quat::from_rotation_y(scene.world_yaw) * scene.cameras[0].start;
+        let view = scene
+            .cameras
+            .iter()
+            .find(|camera| !camera.is_ceiling_mounted())
+            .unwrap_or(&scene.cameras[0]);
+        let expected = Quat::from_rotation_y(scene.world_yaw) * view.start;
         let (transform, projection) = cameras.single().unwrap();
         let Projection::Perspective(projection) = projection else {
             panic!("indoor viewer needs a perspective projection");
         };
-        assert!((projection.fov - scene.cameras[0].fov_degrees.to_radians()).abs() < 1e-5);
+        // The free editor borrows the rig pose and keeps its own optics.
+        // Capture-lens preview is an explicit operator choice.
+        assert_eq!(projection.fov, PerspectiveProjection::default().fov);
         assert!(
             transform.translation().distance(expected) < 0.01,
             "editor at {:?}, expected {expected:?}",

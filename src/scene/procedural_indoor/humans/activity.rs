@@ -24,6 +24,8 @@ pub(crate) const VERSION: u32 = 353;
 pub(crate) const ARM_CLEARANCE_VERSION: u32 = 497;
 /// Seated reaches use the fitted palm both in the rest pose and during motion.
 pub(crate) const SEATED_REACH_VERSION: u32 = 508;
+/// Route low hands around a seat arm and check the turn past the thigh.
+pub(crate) const SEATED_DRAPE_VERSION: u32 = 544;
 pub(crate) const STEPS: usize = 64;
 
 /// Realized range of a seated gesture after support and collision checks.

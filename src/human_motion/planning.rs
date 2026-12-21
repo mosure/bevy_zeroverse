@@ -116,7 +116,7 @@ pub(crate) struct WalkingObstacles {
 }
 
 impl WalkingObstacles {
-    fn for_actor(&mut self, scene: &IndoorManifest, actor: usize) -> &[(Vec3, Vec3)] {
+    pub(crate) fn for_actor(&mut self, scene: &IndoorManifest, actor: usize) -> &[(Vec3, Vec3)] {
         // An already fitted activity has an actor-specific exclusion.
         if self.fixed == 0
             || scene
@@ -466,7 +466,8 @@ pub(crate) fn stage_people(
     let mut obstacles = WalkingObstacles::default();
     for id in actors {
         let index = scene.humans.iter().position(|h| h.id == id).unwrap();
-        let original = scene.humans[index].clone();
+        let original = &scene.humans[index];
+        let mut pose = None;
         let mut rng = stream(original.seed, 0x5354414745);
         let boxes = obstacles.for_actor(scene, id);
         let radius = BODY_CLEARANCE.max(original.shoulder_width * 0.75);
@@ -502,20 +503,22 @@ pub(crate) fn stage_people(
                 continue;
             }
             let yaw = rng.random_range(-std::f32::consts::PI..std::f32::consts::PI);
-            let candidate = crate::scene::procedural_indoor::humans::standing_at(
-                &original,
-                p,
-                yaw,
-                p.z > scene.room_size.z * 0.5,
-            );
+            let candidate = pose
+                .get_or_insert_with(|| {
+                    crate::scene::procedural_indoor::humans::WalkingPose::new(
+                        original,
+                        scene.generator_version,
+                    )
+                })
+                .at(p, yaw, p.z > half.z);
             if !crate::scene::procedural_indoor::humans::placement_clear_with_columns(
-                scene, &candidate, &columns,
+                scene, candidate, &columns,
             ) {
                 continue;
             }
             let span = space.staging_reach(p, reach);
             if span >= 1.4 && best.as_ref().is_none_or(|(old, _)| span > *old) {
-                best = Some((span, candidate));
+                best = Some((span, candidate.clone()));
                 if span >= reach {
                     break;
                 }

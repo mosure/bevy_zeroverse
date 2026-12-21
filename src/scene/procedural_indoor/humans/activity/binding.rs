@@ -3,8 +3,8 @@
 use super::*;
 use std::collections::HashMap;
 use std::sync::OnceLock;
-mod head;
 mod nearest;
+mod regions;
 /// Rigid shoe vertices follow the nearer fitted ankle on the lateral axis.
 pub(super) fn shoe_side(point: Vec3, ankles: [Vec3; 2]) -> usize {
     usize::from((point.x - ankles[0].x).abs() >= (point.x - ankles[1].x).abs())

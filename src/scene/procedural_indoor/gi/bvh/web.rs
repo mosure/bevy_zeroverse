@@ -1,23 +1,23 @@
 //! Transfer only float bounds/centroids to the worker. Full triangles and their
 //! shading attributes stay in the renderer. Preserve native median ordering and ties.
 use super::*;
+use crate::scene::procedural_indoor::preparation::cooperate;
 #[cfg(target_arch = "wasm32")]
-use crate::scene::procedural_indoor::preparation::{cooperate, pipeline::browser};
+use crate::scene::procedural_indoor::preparation::pipeline::browser;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use web_sys::js_sys::{Float32Array, Uint32Array};
 
-#[cfg(target_arch = "wasm32")]
 const CHUNK: usize = 4096;
 const NODE_WORDS: usize = 10;
 
 #[cfg(target_arch = "wasm32")]
 pub(in crate::scene::procedural_indoor::gi) async fn build(
     triangles: &mut [Triangle],
-) -> Option<Vec<Node>> {
+) -> Result<Option<Vec<Node>>, String> {
     if triangles.len() < CHUNK || !browser::worker_enabled() {
-        return None;
+        return Ok(None);
     }
     let input = Float32Array::new_with_length((triangles.len() * 9) as u32);
     let mut scratch = Vec::with_capacity(CHUNK * 9);
@@ -35,19 +35,36 @@ pub(in crate::scene::procedural_indoor::gi) async fn build(
             .copy_from(&scratch);
         cooperate().await;
     }
-    let mut buffer = browser::run("probeTree", &input)
-        .await?
-        .unchecked_into::<Uint32Array>()
-        .to_vec();
+    let Some(result) = browser::run("probeTree", &input).await? else {
+        return Ok(None);
+    };
+    let buffer = result
+        .dyn_into::<Uint32Array>()
+        .map_err(|_| "probeTree worker returned a non-integer buffer")?;
+    if buffer.length() as usize != probe_node_count(triangles.len()) * NODE_WORDS + triangles.len()
+    {
+        return Err("probeTree worker returned an unexpected tree size".into());
+    }
+    unpack(&mut buffer.to_vec(), triangles)
+        .await
+        .map(Some)
+        .ok_or_else(|| "probeTree worker returned invalid tree data".into())
+}
+
+// Validate the complete reply before modifying any of the original geometry.
+// Checking length alone cannot prevent an invalid child index or a permutation
+// cycle that never returns to its starting triangle.
+async fn unpack(buffer: &mut [u32], triangles: &mut [Triangle]) -> Option<Vec<Node>> {
     let count = probe_node_count(triangles.len());
     if buffer.len() != count * NODE_WORDS + triangles.len() {
         return None;
     }
     let (tree, order) = buffer.split_at_mut(count * NODE_WORDS);
     let mut nodes = Vec::with_capacity(count);
+    let mut ranges = vec![(0, triangles.len())];
     for chunk in tree.chunks(CHUNK * NODE_WORDS) {
         for n in chunk.as_chunks::<NODE_WORDS>().0 {
-            nodes.push(Node {
+            let node = Node {
                 lo: Vec3::new(
                     f32::from_bits(n[0]),
                     f32::from_bits(n[1]),
@@ -62,7 +79,36 @@ pub(in crate::scene::procedural_indoor::gi) async fn build(
                 count: n[7] as usize,
                 right: n[8] as usize,
                 axis: n[9] as usize,
-            });
+            };
+            let (start, len) = ranges.pop()?;
+            if node.start != start
+                || !node.lo.is_finite()
+                || !node.hi.is_finite()
+                || !node.lo.cmple(node.hi).all()
+                || node.axis >= 3
+            {
+                return None;
+            }
+            if len > 8 {
+                let left = len / 2;
+                if node.count != 0 || node.right != nodes.len() + 1 + probe_node_count(left) {
+                    return None;
+                }
+                ranges.push((start + left, len - left));
+                ranges.push((start, left));
+            } else if node.count != len || node.right != 0 {
+                return None;
+            }
+            nodes.push(node);
+        }
+        cooperate().await;
+    }
+    let mut seen = vec![false; order.len()];
+    for chunk in order.chunks(CHUNK) {
+        for &slot in chunk {
+            if std::mem::replace(seen.get_mut(slot as usize)?, true) {
+                return None;
+            }
         }
         cooperate().await;
     }
@@ -100,10 +146,10 @@ pub fn probe_tree(bounds: &[f32]) -> Vec<u32> {
                 hi: Vec3::from_slice(&p[3..]),
             },
             centroid: Vec3::from_slice(&p[6..]),
-            original,
+            original: original as u32,
         })
         .collect();
-    let nodes = probe_nodes(&mut primitives, false);
+    let nodes = probe_nodes(&mut primitives, 0);
     let mut words = Vec::with_capacity(nodes.len() * NODE_WORDS + primitives.len());
     for n in nodes {
         words.extend(n.lo.to_array().map(f32::to_bits));
@@ -115,7 +161,7 @@ pub fn probe_tree(bounds: &[f32]) -> Vec<u32> {
             n.axis as u32,
         ]);
     }
-    words.extend(primitives.into_iter().map(|p| p.original as u32));
+    words.extend(primitives.into_iter().map(|p| p.original));
     words
 }
 
@@ -143,7 +189,15 @@ mod tests {
                 raw.extend((t.a + (t.ab + t.ac) / 3.).to_array());
             }
             let words = probe_tree(&raw);
+            let mut decoded = triangles.clone();
+            let decoded_nodes =
+                bevy::tasks::block_on(unpack(&mut words.clone(), &mut decoded)).unwrap();
             let (nodes, _) = build_probe_tree_with_parallelism(&mut triangles, false);
+            assert_eq!(decoded_nodes.len(), nodes.len());
+            assert!(decoded
+                .iter()
+                .zip(&triangles)
+                .all(|(a, b)| a.material == b.material));
             let (packed, order) = words.split_at(nodes.len() * NODE_WORDS);
             for (r, n) in packed.as_chunks::<NODE_WORDS>().0.iter().zip(nodes) {
                 assert_eq!(r[..3], n.lo.to_array().map(f32::to_bits));
@@ -160,6 +214,37 @@ mod tests {
                     .map(|t| t.material as u32)
                     .collect::<Vec<_>>()
             );
+        }
+    }
+
+    #[test]
+    fn malformed_worker_data_cannot_trap_or_partially_reorder_a_room() {
+        let n = 17;
+        let original: Vec<_> = (0..n)
+            .map(|material| Triangle {
+                a: Vec3::splat(material as f32),
+                ab: Vec3::X,
+                ac: Vec3::Z,
+                uv: Default::default(),
+                normal: Vec3::Y,
+                material,
+            })
+            .collect();
+        let words = probe_tree(&[0.; 17 * 9]);
+        for (i, bad) in [
+            (0, f32::NAN.to_bits()),
+            (7, 1),
+            (8, u32::MAX),
+            (9, 3),
+            (NODE_WORDS + 6, 1),
+            (words.len() - 1, u32::MAX),
+            (words.len() - 1, words[words.len() - 2]),
+        ] {
+            let mut invalid = words.clone();
+            invalid[i] = bad;
+            let mut triangles = original.clone();
+            assert!(bevy::tasks::block_on(unpack(&mut invalid, &mut triangles)).is_none());
+            assert!(triangles.iter().enumerate().all(|(i, t)| i == t.material));
         }
     }
 }

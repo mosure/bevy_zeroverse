@@ -97,13 +97,13 @@ fn subject(room: &IndoorManifest) -> Option<Subject> {
 #[test]
 #[ignore = "native lossless door hardware RGB, semantics, normals and depth from opposite rooms"]
 fn passage_plate_and_opposing_grip_match_calibrated_room_views() {
-    check_room(24118, false, "PASSAGE_CAPTURE");
+    check_room(24010, false, "PASSAGE_CAPTURE");
 }
 
 #[test]
 #[ignore = "native lossless capture with a jamb partly occluding the push face"]
 fn passage_jamb_hides_only_the_occluded_part_of_the_hand_plate() {
-    check_room(24004, true, "PASSAGE_JAMB_CAPTURE");
+    check_room(24283, true, "PASSAGE_JAMB_CAPTURE");
 }
 
 fn check_room(seed: u64, expect_occlusion: bool, gallery: &str) {

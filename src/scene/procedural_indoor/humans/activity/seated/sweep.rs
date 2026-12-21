@@ -1,9 +1,11 @@
 //! A clear worktop and chair do not imply a clear path past the wearer.
 //! A half turn of the wrist can bring the thumb through the shirt even if
 //! both arm joints remain a few centimetres outside it.
+mod seam;
 use super::super::{binding::Binding, ribs::Ribs};
 use super::*;
 use crate::scene::procedural_indoor::humans::rig::cranial_rotation;
+use seam::SideSeam;
 
 #[derive(Clone, Copy)]
 struct Probe {
@@ -101,16 +103,34 @@ pub(crate) struct ArmSweep {
     ribs: Ribs,
     chest: Mat4,
     arms: [Vec<Probe>; 2],
+    seams: [Option<SideSeam>; 2],
 }
 
 impl ArmSweep {
+    pub(crate) fn turns_beside_leg(
+        body: &HumanAssembly,
+        version: u32,
+        turn: Option<TableAttention>,
+    ) -> bool {
+        version >= super::super::SEATED_DRAPE_VERSION
+            && turn.is_some_and(|look| look.torso_share > 0.)
+            && (0..2).any(|side| SideSeam::beside_leg(body, side))
+    }
+
     pub(crate) fn fit(body: &HumanAssembly, version: u32) -> Self {
         let j = &body.local_joints;
         let rotation = cranial_rotation(j, 0.);
         let ribs = Ribs::fit(body, j, rotation);
         let chest = Mat4::from_rotation_translation(rotation, j[0]).inverse();
+        let arms = probes(body, chest, &ribs, version);
+        let seams = if version >= super::super::SEATED_DRAPE_VERSION {
+            [0, 1].map(|side| SideSeam::fit(body, &arms[side], side))
+        } else {
+            [None; 2]
+        };
         Self {
-            arms: probes(body, chest, &ribs, version),
+            arms,
+            seams,
             chest,
             ribs,
         }
@@ -124,7 +144,7 @@ impl ArmSweep {
                 self.chest * frame.bones[2].inverse()
             };
             for (i, points) in self.arms.iter().enumerate() {
-                if blocked[i] || hands[i] == SeatedHandMotion::Still {
+                if blocked[i] || (hands[i] == SeatedHandMotion::Still && self.seams[i].is_none()) {
                     continue;
                 }
                 let k = 6 + 4 * i;
@@ -134,9 +154,18 @@ impl ArmSweep {
                 {
                     continue;
                 }
+                let mut separation = 0b1111;
                 blocked[i] = points.iter().any(|v| {
-                    let p = chest.transform_point3(v.skin.matrix(frame).transform_point3(v.p));
-                    self.ribs.depth(p) > v.rest + 0.004
+                    let p = v.skin.matrix(frame).transform_point3(v.p);
+                    if let Some(seam) = self.seams[i] {
+                        // At least one axis must separate the whole hand
+                        // and sleeve, not just individual fingertips.
+                        separation &= seam.clear_axes(p);
+                        if separation == 0 {
+                            return true;
+                        }
+                    }
+                    self.ribs.depth(chest.transform_point3(p)) > v.rest + 0.004
                 });
             }
         }

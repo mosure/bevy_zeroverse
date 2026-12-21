@@ -306,6 +306,14 @@ probes use the same emitting faces. In the metrics export,
 Strip width and illuminated length are measured in metres. Pitch is recorded
 only for fixtures with multiple strips.
 
+From generator 538, the sharpest reflections on glass and polished finishes
+use a small filter across cube faces. A single bright sample of a narrow
+emitter can otherwise appear as a square on clear glass. The filter
+compresses isolated highlights and leaves broad, evenly bright sources
+intact. Diffuse lighting and the rougher reflection levels still integrate
+the original radiance. The native and browser paths share the same filter.
+Static probes still approximate the view from their installed positions.
+
 Ceiling fans sample paddle, carved, swept and commercial multi-blade rotors.
 Blades on one hub share a balanced cross-section and pitch. Wood blades have
 separate grain cuts along their span. Two fans can share a stocked model while
@@ -314,6 +322,22 @@ headroom and their mounting pads meet the finished ceiling. The exported fan
 metrics include blade family, count, chord ratios, pitch, sweep and camber.
 
 ### Work surfaces and desk accessories
+
+From generator 517, a desk outside an office can use the same keyboard
+and mouse fit as an office station. Each set refers to its main display.
+Paired screens share a set. Some desks provide only a dock, and a laptop
+can supply its own controls. When the stand leaves little depth, the
+generator tries a compact keyboard near the user. The original tabletop
+and clearance checks still apply with loose belongings switched off.
+When a display has an assigned chair, tall accessories leave a working
+area between them. This also applies to a fan after it turns toward the
+chair and to a plant's full canopy. A planted hand reserves extra room
+on its thumb side so that nearby hardware can still fit on the other side.
+For a knee below the desk, the generator checks the diagonal gap to the
+equipment above it. This keeps the clothing and seat movement allowance
+without rejecting a person just because the padded corners overlap.
+
+#### Worktop finishes
 
 Laminate, ceramic and cast-mineral desks and tables share the room's PBR stock.
 Each top takes a seeded cut in metres. Tables from the same order can share a
@@ -333,6 +357,107 @@ thickness in metres. `held_writing_upper_end` distinguishes pencil points,
 ballpoints, marker caps, erasers, push buttons and plain barrel ends. Loose tools
 also record whether a barrel face or the barrel and pocket clip support them on
 the worktop.
+
+### How people fit the room
+
+A camera observes the fitted people. Changing the camera count does
+not give an actor a new conversation partner, an easier seat or a
+different path. Regenerate RGB and pose labels from the same generator
+version whenever a fitted pose changes.
+
+#### Seating, gestures and sightlines
+
+**Knees and planted feet.** A seated person's shin length limits how
+high the knee can rise when the foot stays planted. The knee can pass
+under the table if it clears the actual underside. The solver still
+reserves room for clothing, braces, legs and other furniture. Near full
+extension it falls back to the full swept volume (generator 535).
+
+**Hands on a desk or lap.** A hand can rest along or across a thigh.
+The fit leaves room for the sleeve as the palm settles. When the chair
+pad blocks an outward turn, the elbow can come forward slightly. A hand
+planted on the desk keeps its contact (539).
+
+**Free arms.** A reader who cannot reach the desktop or lap can let a
+hand fall outside the armrest (541), drape a forearm over its front
+corner (544) or rest almost level above the cushion (545). Shorter
+reaches can follow the side of the pad without lifting the elbow
+excessively (547). Shoulder height, arm lengths, the dressed thigh and
+the pad limit the possible angles. The generator tests these alternatives
+after the ordinary reaches fail, with a separate random stream for each
+arm. The assigned seat, other hand's contact and reading target stay fixed.
+
+**Reaching and turning.** A sleeve can pull on a shirt without moving
+its entire back as far as the elbow. To distinguish real collisions from
+overlapping bounding boxes, the fit checks groups of dressed triangles
+and their skin weights through the clip (540). A low hand moving in
+from the side also has to clear the trousers. A shorter stroke or a
+smaller gesture can fit when a full reach would clip the body (544).
+
+**Looking past a neighbor.** A seated person checks the line of sight to
+a page or partner against each intervening person's oriented bounds. This
+leaves the empty corners free when the row turns. For a face, the check
+includes the space between both eyes (542).
+
+#### Waiting, reading and conversation
+
+From generator 550, a visitor without a desk task may rest a raised
+arm on a chair pad or a thigh, or let it hang beside the seat. People
+waiting alone are more likely to settle both hands. A nearby person
+in front or to one side makes a conversational gesture more likely.
+The choice uses the seating arrangement and each person’s facing
+direction, independently of the camera rig. The fit allows for fingers
+beyond the knee and sleeve thickness at the elbow. When a seated
+gesture turns the hand, its fitted finger pads can lift off the lap.
+A wrist-only gesture keeps the elbow planted.
+
+From generator 551, a standing reader away from a work surface can
+turn to look at a picture, display or board. Both eyes must have a clear
+view of the chosen point, and the turned pose must fit where the
+person is standing. When no target fits, the visitor can relax their
+hands. In a tight space they can keep their original arm positions
+without staring at an object that isn’t there.
+
+From generator 553, a standing speaker in the main room checks for
+someone within sight after people have turned towards one another.
+A listener can be seated, looking away, or off to the side. When a
+person has no one nearby to address, they can look at an exhibit or
+lower their hands. In a tight spot the speaker can turn in place or
+bring both hands forward. All alternatives must clear the fitted room
+and its reserved paths. If none fits, the original pose stays.
+
+#### Walking and turning
+
+From generator 549, a person in mid-stride can turn to follow an open
+passage after the room is furnished. The fit checks the space ahead,
+the next footfall and clearance for the arms. In tight spaces a shorter
+stride or a pause can fit. The still pose can lift a trailing heel while
+keeping the forefoot down.
+
+For fast walking, a sharp corner costs time even if it covers little
+distance. A person can start earlier or finish later by using idle time at
+the two ends of the take. The floor path, interior pauses and capture
+duration stay fixed. The stored route includes these timing and heading
+changes. Foot placement uses the fitted leg lengths and shoe widths,
+leaves a step for bringing the feet together at a stop, and curves the
+swing around the planted foot. The same motion plays at any sampling
+rate, including seeks between the pose keys.
+
+#### Stationary bikes
+
+Riders lean according to the distance and height of the grips relative
+to the saddle and their body size (generator 546). From 548, the bars
+curve into two rubber grips. The stem height varies independently of
+the saddle setting. Each hand turns around its grip with the thumb on
+the rider's side. Narrower grips leave room for the elbows to swing out.
+
+If a wrist bends sharply, the rider tries sitting up a little. Both
+hands must still reach their grips and the larger bend must decrease.
+This extra fit happens before animation starts. Knee bend follows the
+hip-to-ankle line and toe angle throughout the stroke. Saddle, pedal
+and hand contacts use the same equipment dimensions as the visible
+geometry. A rider who cannot complete a full turn can rock the pedals
+through a shorter arc or stay at rest.
 
 ### Speakers and building services
 
@@ -401,6 +526,13 @@ any of these bodies. Opaque labels on clear bottles are visible from both
 sides, including through the shoulder above the liquid. Through-glass
 annotations still see the label when the transparent wall is omitted.
 
+From generator 520, glassware stands on a narrow bearing ring. The
+recess underneath varies by manufacturing lot. Clear bottles also have
+a rounded heel outside the bore. Glass colour and absorption vary across
+rooms within the flint, aqua and amber finishes. The optical thickness
+approximates the path through the curved sides. Surface depth and
+through-glass labels still come from the actual meshes.
+
 In generator 502, dressed tables, napkins and towels have metric weave
 repeats with warp and weft relief. A venue may use a second dye lot with
 the same weave and swapped ground and accent colours. Each loose towel
@@ -439,6 +571,8 @@ count near the end of a finite run. CPU file encoding remains bounded and overla
 The [three-view 512×512 throughput report](generation_throughput.md) includes
 capture and complete-export timings, process-count comparisons and pixel checks.
 
+### Worker supervision
+
 Finite indoor jobs using `--per-process=true` replace each child after at most
 256 captured scenes by default. Set `--max-scenes-per-process 16` for a shorter
 lifetime, or `--max-scenes-per-process 0` to disable replacement; the alias
@@ -460,6 +594,19 @@ seeds remain unchanged. The limit and worker count are scheduling choices and ma
 change on a compatible resume. `worker_lifecycle.jsonl` records each parent run,
 child PID, reused worker slot, job ID, assigned sample/chunk spans, and terminal
 status without retaining an ever-growing in-memory job list.
+
+For an unattended job, `--worker-stall-secs 300` gives each child five minutes
+to capture a sample, finish a chunk or exit. Set the limit above the slowest
+expected cold start, sample, write and shutdown. It defaults to zero (disabled).
+The parent checks each worker independently, including with `--no-ui`. It
+counts advances in the loopback progress reports on its own monotonic clock.
+Duplicate reports and reports from a previous job in the same slot do not
+extend the deadline. A report delivery failure can also trigger the limit.
+
+The separate `--timeout-secs` governs individual samples inside the renderer.
+If the renderer itself stops responding, the parent can still cancel and reap
+the workers. It exits with an error identifying the stalled PID and sample
+range and records `"reason":"worker_stalled"` on that child's cancellation.
 
 On Linux with glibc and x86-64, spawned indoor workers default to streaming
 memory copies for larger GPU uploads. The child receives
@@ -538,6 +685,117 @@ leaves. Width, height, center height, corner radius and cutout area describe the
 installed opening before the bead and gasket are fitted. The optional
 `program.vision_light` records shaped glazing stock. An absent field on a vision
 panel gives the original square-cornered opening.
+
+#### Entrance fittings and leaf hardware
+
+From generator 521, the entrance sign and manual alarm station have separate
+seeded draws. Larger floors, wider entrances and shared routes raise the odds.
+The mount still has to fit. The `entrance_fittings` metric counts the installed
+combination (`Both`, `SignOnly`, `PullOnly` or `Neither`) per room with an entry.
+These statistics describe scene appearance only and do not certify code compliance.
+
+From generator 556, the entrance can carry these fittings in sports halls and
+courtyards too. A doorway on a sheltered gallery is more likely to be marked
+than one on an open terrace. Suspended signs need a roof above their full
+footprint. Pull stations need shelter, a solid backing and space to reach
+them. Sports halls can also carry wall alarms and elevated speakers above
+the playing area. These installations use the same seeded wall order and
+mounting checks as other rooms.
+
+From generator 522, `program.sliding_grip_clearance_m` measures the gap from
+the jamb to the near edge of the recessed pull when closed. The leading leaf
+carries the pull on a telescoping door. The pocket and the surrounding solid
+stile move together. The corresponding metric is `door_sliding_grip_clearance_m`.
+
+From generator 523, `program.panel_stock` describes the relief, rail widths
+and field layout of a recessed door. Narrow leaves can drop the vertical
+divider. `door_panel_profile` counts doorways and `door_fields_per_leaf` counts
+the panels actually built on each leaf. Missing grip and panel specifications
+preserve the original geometry when replaying older manifests.
+
+Generator 524 samples interior doors from streams keyed by the room seed and
+partition index. A suite can share trim, leaf finishes, handle styles or panel
+patterns. Mounting height, size, veneer cuts and opening angle still belong to
+each door. The resulting choices are stored in the partition's existing door
+record. A regenerated room may have different sightlines and camera poses.
+Keep the manifest, RGB and geometric annotations from the same generation.
+
+#### Glazing, arches and camera clearance
+
+From generator 525, seals close the narrow joints beside interior door frames.
+Glazed partitions use separate panes between fitted posts and rails. Equal,
+alternating and graduated pane widths can occur within the same building.
+Wall signs use the installed pane edges to check their backing. The metrics
+`partition_pane_width_m` and `partition_pane_height_m` measure clear glass
+on either side of the doorway, excluding overlights and the frame itself.
+
+From generator 526, a glazed divider can have a privacy band, a fade, etched
+lines or a pair of narrow stripes. The optional
+`program.finishes.interior_glazing.divider_film` record stores the pattern and
+its heights above the floor. Both faces and all panes sample one vertical
+strip, including across a horizontal rail. Full quality varies transmission
+roughness. Portable uses the same coverage in its blended glass. The panes
+keep their physical surfaces and window labels under either finish.
+`partition_glass_finish` counts each glazed installation once. The lower and
+upper edges are recorded in `partition_film_lower_m` and `partition_film_upper_m`.
+A fade continues below its lower edge at full strength.
+
+From generator 528, the camera sampler uses the fitted divider panes, posts,
+rails and seals for its first-surface estimates. Rectangular doorways have
+separate header and casing bounds. Walking and camera clearance still use
+the padded obstacle volumes. Generators 528 and 529 approximate curved
+arches with narrow steps and omit small bevels in the optical model.
+
+From generator 529, window rails meet the stiles at square ends. The rounded
+profile runs along the stock. Moving sashes retain their perimeter clearance
+and seals. The entry wall can carry its fixed glazing nearer either face.
+`shared_glazing_setback_m` measures the distance from the main room’s wall
+face to the frame centre, once per glazed installation.
+
+From generator 530, an interior arch has a continuous soffit and jambs.
+The opening can have a plain plaster return or a projecting timber, metal
+or polymer lining. The room shares a trim specification. The texture cut
+varies along a run of openings. Horizontal and vertical pieces of window
+and door stock also use individual metric texture coordinates tied to each
+piece, including moving sashes. The metrics `partition_arch_clear_span_m`
+and `partition_arch_clear_rise_m` describe the finished opening.
+`partition_arch_lining` counts unlined and trimmed openings separately.
+`partition_arch_trim_projection_m` applies only where trim is present.
+
+Camera sightlines use the fitted arch profile, door stops and rounded
+sections of the doorway frame. The straight and curved parts meet at the
+same elevation in both the render and the optical test. Travel clearance
+still reserves space around the entire opening.
+
+#### Corridor signs and partition joints
+
+From generator 532, a corridor shares one type treatment on its suite signs.
+Plain numbers, a border, an edge stripe, a vertical spine, a header or a
+caption can appear on either light or dark stock. The lettering can use
+rounded tabular digits or angular proportional figures. It scales to the
+fitted plaque. The finish seed controls the style independently of the room
+number and activity. The signs share one opaque, mipmapped 256 × 256 print
+sheet. A sign keeps the same dimensions, location and semantic label when
+the print changes.
+
+From generator 533, a divider that ends against a glazed wall sits on a
+full-depth post. Opposing dividers can share one post. Glass and cross rails
+stop on either side, and nearby mullions give way to the post to avoid narrow
+slivers. The fitted panes also determine where signs can attach and which
+surfaces a camera can see. Skirting turns the corner at each return. Painted
+partitions may have taped seams or visible joints between modular panels.
+
+From generator 534, raised beads and glazing bars share a single profile
+with sloping shoulders on both faces. The optical index uses those same
+shoulders. Panes seated in opaque joinery keep their two optical surfaces
+and omit the concealed glass edge strips.
+
+From generator 537, raised trim on an opening frame is part of the post
+or rail. The grain runs continuously over the rounded shoulders. The
+`face_bead_fraction` gives its width at half height, relative to the frame
+width. `face_bead_depth_m` gives its maximum projection into the room.
+
+#### Masonry courses and bonds
 
 Exposed masonry replaces the room-side wall face up to its finish line. Fired
 brick and concrete block have metric course pitches, recessed mortar, and
@@ -879,12 +1137,41 @@ Freestanding room dividers report the installed arrangement, bay count and inser
 thickness. `divider_hinge_turn_deg` records one signed turn per interior hinge,
 including zero for a straight joint. A single-bay screen contributes no hinge samples.
 
+#### The space beyond the entrance
+
 `architecture.jsonl` also records the adjoining room's footprint and
 `adjoining_elevation`. Its optional `windows.edge` indexes that footprint,
 with aperture coordinates measured in metres from the edge midpoint along
 the wall and up from the floor. The distribution report includes adjoining
 exterior window count, rough opening area and sill height. Through-glass
 annotations can see scenery beyond both the interior partition and these windows.
+
+From generator 543, the adjoining space can also have a run of veneer,
+fabric or ceramic panels, sometimes continuing around a corner. Longer
+walls have more chances to receive a finish if enough area remains
+around the windows. Runs use up to 36 modules before cuts. The report
+records the starting edge, optional return edge and stock under
+`adjoining_panels`. Edge zero is reserved for the shared doorway.
+The module phase advances around the corner in metres. A new finish can
+match the main room or have its own joint spacing and height.
+
+From generator 552, a pair of lights in the adjoining space usually
+spans its longer dimension. The fixtures vary in spacing and offset.
+Some rooms keep an asymmetric arrangement. The brightness gradient
+uses that space’s actual depth. A switched-off adjoining circuit can
+come on when daylight falls short at a desk, table or seating area.
+The choice depends on furnishings and estimated daylight. It does
+not depend on whether someone happened to sit there. The main
+circuit keeps its original switch settings.
+
+The two spaces share a limit of one wall mural. A free plate can be used
+on open plaster beyond the entrance when the main room has no mural.
+The print replaces the inside finish above any panels. It retains the
+wall label and depth. `adjoining_mural` gives the chosen edge, plate and
+print limits. Both finishes are derived from the room manifest and are
+independent of camera selection. The distribution report includes
+`adjoining_panel_walls`, `adjoining_panel_pitch_m`,
+`adjoining_panel_stock` and `adjoining_mural_count`.
 
 On the entry wall, clear glass, full frost, privacy bands, gradients, etched
 stripes and ceramic markings share a finish across installed bays. End bays
@@ -903,7 +1190,10 @@ To append another 100 samples, repeat the capture settings with `--resume
 restored. The sample count means additional samples, not a target total.
 Resume verifies the capture contract, counts actual records in every chunk
 (including partial chunks), and rejects missing chunk/sample indices or
-incomplete records. New generation refuses existing indexed output. Writes
+incomplete records. The parent checks the entire range against the resolved
+capture settings and any request list before dispatch. For a new indoor job
+it publishes the seed contract atomically and refuses existing indexed output.
+Use a single parent per output directory during resume. Writes
 publish completed chunks or sample folders atomically. Failed or missing
 modalities, non-finite buffers, unexpected seed/index ordering, and geometric
 alignment failures stop generation; they do not silently skip scene seeds.
@@ -995,6 +1285,17 @@ and knit pairs, including the cuff height, toe and heel patches and trim.
 The thin sole rests on the mat while the cuff shares the position and
 skin weights of the ankle. Riders and treadmill users retain their laced
 trainers.
+
+From generator 519, the two hands of a worker or listener too far from a
+desk can settle separately over the lap, arm pads or worktop. A free hand
+can reach toward the near keys or mouse for that chair's monitor. This is
+a reach in progress. No finger or key is constrained to make contact.
+
+From generator 518, loose chairs in adjoining bays can move toward the
+desk when there is space. Some stay pulled out. The chair can also slide
+back under the sitter when a backrest would catch clothing or long hair.
+The fit preserves the bay's passage and the chair's clearance from other
+fittings. The feet keep their world-space targets as the chair slides back.
 
 From generator 513, stools with a back carry it around the rear rim.
 Camera coverage uses the same panel width, rake and thickness. Tall

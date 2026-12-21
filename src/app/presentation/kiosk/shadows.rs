@@ -1,4 +1,4 @@
-//! Limit the size of a single shared depth array in dense native presentations.
+//! Limit the size of a single shared depth array in dense presentations.
 //! Each active light keeps its own shadow. Dataset cameras and ordinary Studio
 //! views keep the resolution selected by the capture profile.
 use super::*;

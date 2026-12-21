@@ -1,13 +1,13 @@
 //! Bounded lookahead for sequential capture. One completed future room may upload
 //! immutable assets; entities, lighting and capture identity change only on demand.
 use super::{PreparedIndoor, StagedAssets};
-use crate::sample::failure::CaptureError;
 use crate::scene::procedural_indoor::{
     appearance, cameras, gi,
     layout::{self, IndoorManifest},
     validation, IndoorQuality,
 };
 use crate::{app::BevyZeroverseConfig, scene::ZeroverseSceneSettings};
+use crate::{camera::formats::CameraExtent, sample::failure::CaptureError};
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task},
@@ -16,6 +16,8 @@ use rand::Rng;
 #[cfg(target_arch = "wasm32")]
 pub(in crate::scene::procedural_indoor) mod browser;
 mod generated;
+mod planning;
+pub use planning::{plan_indoor, IndoorPlan};
 mod rig;
 
 pub(crate) type PreparationTask = Task<Result<PreparedIndoor, CaptureError>>;
@@ -43,13 +45,14 @@ impl PreparationJob {
             ready: None,
         }
     }
-    fn poll(&mut self) {
+    pub(super) fn poll(&mut self) -> Option<&mut Result<PreparedIndoor, CaptureError>> {
         if let Some(task) = &mut self.task {
             if let Some(result) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) {
                 self.ready = Some(result);
                 self.task = None;
             }
         }
+        self.ready.as_mut()
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_for_capture(
@@ -65,20 +68,14 @@ impl PreparationJob {
     }
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn take_ready(&mut self) -> Option<Result<PreparedIndoor, CaptureError>> {
-        self.poll();
+        self.poll()?;
         self.ready.take()
     }
     pub(crate) fn prepared(&mut self) -> Option<&mut PreparedIndoor> {
-        self.poll();
-        self.ready.as_mut().and_then(|result| result.as_mut().ok())
-    }
-    pub(crate) fn error(&mut self) -> Option<&CaptureError> {
-        self.poll();
-        self.ready.as_ref()?.as_ref().err()
+        self.poll()?.as_mut().ok()
     }
     pub(crate) fn is_ready(&mut self) -> bool {
-        self.poll();
-        self.ready.is_some()
+        self.poll().is_some()
     }
 }
 
@@ -114,6 +111,21 @@ pub struct IndoorPrefetch {
 
 pub const MAX_DEPTH: usize = 4;
 
+fn addresses<'a>(
+    current: u64,
+    depth: usize,
+    seeds: Option<&'a [u64]>,
+    banks: &'a [Option<Vec<CameraExtent>>],
+) -> impl ExactSizeIterator<Item = (u64, Option<&'a Vec<CameraExtent>>)> {
+    let depth = depth
+        .min(MAX_DEPTH)
+        .min(seeds.map_or(usize::MAX, <[u64]>::len));
+    (0..depth).map(move |i| {
+        let seed = seeds.map_or_else(|| current.wrapping_add(i as u64 + 1), |seeds| seeds[i]);
+        (seed, banks.get(i).and_then(Option::as_ref))
+    })
+}
+
 /// Consecutive jobs share a fixed capacity; a changed request cancels the old
 /// queue. Values stay owned until promotion or cancellation, never detached.
 pub(crate) struct Lookahead<T>(std::collections::VecDeque<(Request, T)>);
@@ -130,11 +142,23 @@ impl<T> Lookahead<T> {
         self.0.len()
     }
 
-    pub(crate) fn front_key(&self) -> Option<&Request> {
-        self.0.front().map(|(key, _)| key)
+    /// The current scene has already been checked against the renderer
+    /// configuration. A new consumer plan can still change the next seed or
+    /// camera bank without changing queue depth. Compare borrowed addresses.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn matches_plan(&self, current: u64, plan: &IndoorPrefetch) -> bool {
+        self.0
+            .iter()
+            .map(|(key, _)| (key.seed, key.camera_extents.as_ref()))
+            .eq(addresses(
+                current,
+                plan.depth,
+                plan.explicit_seeds.as_deref(),
+                &plan.planned_camera_extents,
+            ))
     }
-    pub(crate) fn front_mut(&mut self) -> Option<&mut T> {
-        self.0.front_mut().map(|(_, job)| job)
+    pub(crate) fn front_mut(&mut self) -> Option<(&Request, &mut T)> {
+        self.0.front_mut().map(|(key, job)| (&*key, job))
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn second_mut(&mut self) -> Option<(&Request, &mut T)> {
@@ -173,19 +197,21 @@ impl<T> Lookahead<T> {
         current: &Request,
         depth: usize,
         seeds: Option<&[u64]>,
-        banks: &[Option<Vec<crate::camera::formats::CameraExtent>>],
+        banks: &[Option<Vec<CameraExtent>>],
         mut spawn: impl FnMut(&Request) -> T,
     ) -> (usize, usize) {
-        let depth = depth
-            .min(MAX_DEPTH)
-            .min(seeds.map_or(usize::MAX, <[u64]>::len));
+        let addresses = addresses(current.seed, depth, seeds, banks);
+        let depth = addresses.len();
         let mut discarded = self.0.len().saturating_sub(depth);
         self.0.truncate(depth);
+        if depth == 0 {
+            return (0, discarded);
+        }
         let mut key = current.clone();
         let mut started = 0;
-        for i in 0..depth {
-            key.seed = seeds.map_or_else(|| key.seed.wrapping_add(1), |seeds| seeds[i]);
-            key.camera_extents = banks.get(i).cloned().flatten();
+        for (i, (seed, bank)) in addresses.enumerate() {
+            key.seed = seed;
+            key.camera_extents = bank.cloned();
             if self.0.get(i).is_some_and(|(old, _)| *old != key) {
                 discarded += self.0.len() - i;
                 self.0.truncate(i);
@@ -269,13 +295,12 @@ impl Request {
             } else {
                 settings.num_cameras.max(1)
             },
-            // Reject invalid external dimensions before float-to-integer casts
-            // could turn infinity into an apparently valid finite aspect ratio.
-            aspect: if args.width.is_finite() && args.height.is_finite() {
-                (args.width as u32 as f32 / args.height as u32 as f32).to_bits()
-            } else {
-                f32::NAN.to_bits()
-            },
+            // Invalid extents cannot alias the lookahead key of a valid rig.
+            // Inputs::parse reports them before sampling the layout.
+            aspect: args
+                .base_camera_extent()
+                .map_or(f32::NAN, CameraExtent::aspect)
+                .to_bits(),
             rotation: settings.rotation_augmentation,
             quality: args.indoor_quality,
             gi: gi.bake,
@@ -310,12 +335,17 @@ impl Request {
         images: &Assets<Image>,
         materials: &Assets<StandardMaterial>,
         meshes: &Assets<Mesh>,
+        image_policy: super::IndoorImagePolicy,
     ) -> PreparationJob {
         let request = self.clone();
         let images = StagedAssets::new(images);
         let materials = StagedAssets::new(materials);
         let meshes = StagedAssets::new(meshes);
-        let task = AsyncComputeTaskPool::get().spawn(request.prepare(images, materials, meshes));
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            let mut room = request.prepare(images, materials, meshes).await?;
+            image_policy.apply(&mut room.images, &room.material_set.gpu_bakes);
+            Ok(room)
+        });
         PreparationJob {
             task: Some(task),
             ready: None,
@@ -328,75 +358,7 @@ impl Request {
         materials: StagedAssets<StandardMaterial>,
         meshes: StagedAssets<Mesh>,
     ) -> Result<PreparedIndoor, CaptureError> {
-        let request = self;
-        let all_started = bevy::platform::time::Instant::now();
-        #[cfg(not(target_arch = "wasm32"))]
-        let plan = generated::plan(&request)?;
-        #[cfg(target_arch = "wasm32")]
-        let plan = browser::plan(&request).await?;
-        let generated::Plan {
-            mut scene,
-            late_rig,
-            mut moving_humans,
-            model_motion,
-            layout_seconds,
-            mut cameras_seconds,
-            mut validation_seconds,
-            mut motion_planning_seconds,
-        } = plan;
-        let fitted = super::geometry::FittedRoom::build(&mut scene, &moving_humans).await?;
-        if let Some(fast) = &scene.fast_human_motion {
-            fast.acceptance(&scene)
-                .map_err(|e| generated::failure(request.seed, "procedural motion", e.into()))?;
-        }
-        if let Some(rig) = late_rig {
-            if let Some(json) = &model_motion {
-                let started = bevy::platform::time::Instant::now();
-                let policy = crate::human_motion::HumanMotionConfig::parse(json)?;
-                moving_humans =
-                    crate::human_motion::planning::reserve_model_routes(&mut scene, &policy)
-                        .map_err(|e| {
-                            generated::failure(request.seed, "motion planning", e.into())
-                        })?;
-                motion_planning_seconds += started.elapsed().as_secs_f64();
-            }
-            let started = bevy::platform::time::Instant::now();
-            let validation = rig.place_fitted(&mut scene).await?;
-            let elapsed = started.elapsed().as_secs_f64();
-            validation_seconds += validation;
-            cameras_seconds += (elapsed - validation).max(0.);
-        }
-        let mut prepared = PreparedIndoor::from_fitted(
-            scene,
-            fitted,
-            request.quality,
-            gi::IndoorGiSettings {
-                enabled: request.gi_enabled,
-                gpu: request.gi_gpu,
-                bake: request.gi,
-            },
-            moving_humans,
-            images,
-            materials,
-            meshes,
-            request.gpu_materials,
-        )
-        .await?;
-        prepared.model_motion = model_motion;
-        prepared.timings.layout_seconds = layout_seconds;
-        prepared.timings.cameras_seconds = cameras_seconds;
-        let wall = &mut prepared.timings.wall;
-        wall.layout_seconds = layout_seconds;
-        wall.cameras_seconds = cameras_seconds;
-        wall.validation_seconds = validation_seconds;
-        wall.motion_planning_seconds += motion_planning_seconds;
-        wall.finish(all_started.elapsed().as_secs_f64());
-        // Disabled by default; attribute CPU work without adding timings to
-        // deterministic dataset metadata or changing capture readiness.
-        debug!(target: "bevy_zeroverse::preparation", seed = request.seed,
-            timings = %serde_json::to_string(&prepared.timings).expect("finite preparation durations"),
-            "indoor preparation complete");
-        Ok(prepared)
+        self.plan().await?.prepare(images, materials, meshes).await
     }
 }
 
@@ -500,6 +462,52 @@ mod tests {
         assert_eq!(queue.second_mut().unwrap().0.seed, 2);
         assert_eq!(queue.take(&key), (None, 2));
         assert!(queue.second_mut().is_none());
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn idle_plan_detects_changes_without_refilling_past_the_authorized_seeds() {
+        let current = Request::new(u64::MAX, &default(), &default(), default());
+        let mut queue = Lookahead::default();
+        let mut plan = IndoorPrefetch {
+            depth: MAX_DEPTH,
+            explicit_seeds: Some(vec![0, 0]),
+            planned_camera_extents: vec![
+                Some(vec![CameraExtent {
+                    width: 21,
+                    height: 15,
+                }]),
+                None,
+            ],
+            ..default()
+        };
+        let fill = |queue: &mut Lookahead<u64>, plan: &IndoorPrefetch| {
+            queue.fill_plan(
+                &current,
+                plan.depth,
+                plan.explicit_seeds.as_deref(),
+                &plan.planned_camera_extents,
+                |key| key.seed,
+            )
+        };
+        assert_eq!(fill(&mut queue, &plan), (2, 0));
+        assert!(queue.matches_plan(current.seed, &plan));
+        plan.explicit_seeds = Some(vec![0, 47]);
+        assert!(!queue.matches_plan(current.seed, &plan));
+        assert_eq!(fill(&mut queue, &plan), (1, 1));
+        assert!(queue.matches_plan(current.seed, &plan));
+        plan.planned_camera_extents.swap(0, 1);
+        assert!(!queue.matches_plan(current.seed, &plan));
+        assert_eq!(fill(&mut queue, &plan), (2, 2));
+        plan.explicit_seeds = Some(Vec::new());
+        assert!(!queue.matches_plan(current.seed, &plan));
+        assert_eq!(fill(&mut queue, &plan), (0, 2));
+        assert!(queue.matches_plan(current.seed, &plan));
+        plan.explicit_seeds = None;
+        plan.depth = usize::MAX;
+        assert_eq!(fill(&mut queue, &plan), (MAX_DEPTH, 0));
+        assert!(queue.matches_plan(current.seed, &plan));
+        assert_eq!(queue.front_mut().unwrap().0.seed, 0);
     }
 
     #[test]

@@ -198,11 +198,11 @@ fn bake(world: &World, mut context: RenderContext) {
         let [Some(color), normal, Some(data)] = r.images.each_ref().map(|h| images.get(h)) else {
             continue;
         };
-        let normal: Option<&wgpu::Texture> = if r.normal_output {
+        let normal = if r.normal_output {
             let Some(normal) = normal else {
                 continue;
             };
-            Some(&normal.texture)
+            Some(destination(normal))
         } else {
             None
         };
@@ -224,7 +224,7 @@ fn bake(world: &World, mut context: RenderContext) {
             ],
             &binding,
             r.recipe.meta[1],
-            [Some(&color.texture), normal, Some(&data.texture)],
+            [Some(destination(color)), normal, Some(destination(data))],
         );
         encoders.push(encoder);
         // All maps and mip copies precede the camera pass in this queue. This is
@@ -233,6 +233,16 @@ fn bake(world: &World, mut context: RenderContext) {
     }
     finish_recipes(&mut context, encoders);
     span.end(context.command_encoder());
+}
+
+/// Copies target the texture, bypassing its sampling view. Honor the layer
+/// reserved for this image even when several maps share one allocation.
+fn destination(image: &GpuImage) -> (&wgpu::Texture, u32) {
+    let layer = image
+        .texture_view_descriptor
+        .as_ref()
+        .map_or(0, |view| view.base_array_layer);
+    (&image.texture, layer)
 }
 
 fn finish_recipes(context: &mut RenderContext, encoders: Vec<wgpu::CommandEncoder>) {

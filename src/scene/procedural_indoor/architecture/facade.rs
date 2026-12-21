@@ -10,7 +10,9 @@ pub mod reveal;
 mod sampling;
 pub(crate) use sampling::WindowFrontage;
 mod sash;
+mod section;
 pub use sash::{PaneInstallation, SashHinge, SashStock};
+pub(super) const FITTED_SECTIONS: u32 = 529;
 mod sill;
 pub(crate) use sill::{overlaps_sill, sill_limit};
 #[cfg(test)]

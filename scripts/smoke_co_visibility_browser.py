@@ -13,23 +13,18 @@ from urllib.parse import urlencode
 import numpy as np
 from PIL import Image
 from playwright.async_api import async_playwright
-from smoke_indoor_browser import GPU_HOOK, GPU_INFO
+from webgpu_smoke import (
+    GPU_HOOK, GPU_INFO, capture_tile, chromium_options, studio_click, studio_viewport,
+)
 
 
 def assess_grid(path):
-    rgb = np.array(Image.open(path))[..., :3]
-    h, w = rgb.shape[:2]
+    viewport = studio_viewport(np.asarray(Image.open(path)))
     codes = np.array([[170 * bool(m & 1) + 85 * bool(m & 8),
                        255 * bool(m & 2), 255 * bool(m & 4)] for m in range(16)], np.uint8)
     reports = []
     for source in range(4):
-        row, col = divmod(source, 2)
-        yy, xx = np.mgrid[row*h//2:(row+1)*h//2, col*w//2:(col+1)*w//2]
-        # Inspector overlays the left column; exclude it and grid borders.
-        usable = ~((xx < 380) & (yy < 510))
-        usable &= (xx % (w//2) > 12) & (xx % (w//2) < w//2-12)
-        usable &= (yy % (h//2) > 12) & (yy % (h//2) < h//2-12)
-        colors = rgb[yy[usable], xx[usable]]
+        colors = capture_tile(viewport, source, 320 / 240).reshape(-1, 3)
         distance = np.abs(colors[:, None, :].astype(np.int16) - codes[None].astype(np.int16)).max(axis=-1)
         match = distance <= 3
         known = match.any(axis=-1)
@@ -70,18 +65,29 @@ async def capture(browser, args, grid):
                 break
         await page.screenshot(path=str(args.output / f'{name}.png'))
         if grid:
-            await page.mouse.click(132, 315)  # Rendering and annotations, after scene readiness.
-            await page.wait_for_timeout(300)
+            await studio_click(page, 99, 237)   # View & playback
+            await studio_click(page, 316, 316)  # Expand all, including the legend
+            await page.wait_for_timeout(500)
+            await page.mouse.move(160, 585)
+            await page.mouse.wheel(0, 16000)
+            await page.wait_for_timeout(500)
             await page.screenshot(path=str(args.output / 'legend.png'))
         (args.output / f'{name}_logs.json').write_text(json.dumps(logs, indent=2))
         if grid:
             pixels = assess_grid(args.output / 'grid.png')
+            legend = np.asarray(Image.open(args.output / 'legend.png'))[340:-42, :380, :3].astype(int)
+            for row, rgb in zip(pixels, [(170, 0, 0), (0, 255, 0), (0, 0, 255), (85, 0, 0)]):
+                count = int((np.abs(legend - rgb).max(axis=-1) <= 3).sum())
+                row['legend_pixels'] = count
+                row['passed'] &= count >= 100  # 20 x 12 CSS pixels per swatch.
             good_pixels = all(r['passed'] for r in pixels)
         else:
-            rgb = np.array(Image.open(args.output / 'editor.png'))[40:760, 400:1080, :3]
+            rgb = studio_viewport(np.asarray(Image.open(args.output / 'editor.png')))
             pixels = dict(rgb_std=float(rgb.std()), distinct_rgb=int(len(np.unique(rgb.reshape(-1, 3), axis=0))))
             good_pixels = pixels['rgb_std'] > 10 and pixels['distinct_rgb'] > 500
-        return dict(mode=name, passed=bool(ready and not errors and not info['errors'] and good_pixels),
+        info = await page.evaluate(GPU_INFO)
+        errors = any(x['kind'] == 'pageerror' or '%cERROR' in x['text'] for x in logs)
+        return dict(mode=name, passed=bool(ready and info['submissions'] > 150 and not errors and not info['errors'] and good_pixels),
                     scene_ready=ready, gpu=info, pixels=pixels)
     finally:
         await page.close()
@@ -90,9 +96,8 @@ async def capture(browser, args, grid):
 async def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as p:
-        browser = await p.chromium.launch(executable_path=args.chrome, headless=args.headless,
-            args=['--no-sandbox', '--enable-unsafe-webgpu', '--ignore-gpu-blocklist',
-                  '--enable-features=Vulkan,ForceEnableWebGpuInterop', '--use-angle=vulkan', '--disable-gpu-watchdog'])
+        browser = await p.chromium.launch(executable_path=args.chrome,
+            **chromium_options(headless=args.headless, vulkan=True))
         try:
             reports = [await capture(browser, args, grid) for grid in (True, False)]
         finally:

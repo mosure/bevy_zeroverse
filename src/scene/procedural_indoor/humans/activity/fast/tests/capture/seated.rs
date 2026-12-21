@@ -26,10 +26,11 @@ fn seated_take(supported: bool) {
     };
     let _guard = SAMPLER.lock().unwrap();
     let seed = if supported {
+        // Mixed seating with a planted palm and a free speaking arm.
         std::env::var("ZEROVERSE_REACH_SEED")
             .ok()
             .map(|s| s.parse().unwrap())
-            .unwrap_or(106)
+            .unwrap_or(120)
     } else {
         std::env::var("ZEROVERSE_FAST_SEED")
             .ok()

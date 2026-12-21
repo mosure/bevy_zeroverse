@@ -120,7 +120,7 @@ pub struct Projection {
     pub schema_version: u32,
     pub image_size: [u32; 2],
     /// Pixel-boundary coordinates: centers of raster pixels are (i+0.5,j+0.5).
-    /// [u,v] = [scale*x + offset_x, scale*z + offset_z]. Y is discarded.
+    /// `[u,v] = [scale*x + offset_x, scale*z + offset_z]`. Y is discarded.
     pub pixels_per_metre: f32,
     pub offset: [f32; 2],
 }

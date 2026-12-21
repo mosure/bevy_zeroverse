@@ -6,8 +6,8 @@ pub(crate) mod body;
 mod clearance;
 pub mod complexion;
 pub mod expression;
-pub(super) use clearance::drawn_feet_clear_chair;
 pub(crate) use clearance::supported_prop_clear;
+pub(super) use clearance::{drawn_feet_clear_chair, near_furniture};
 pub mod contact;
 pub mod exercise;
 pub mod eyes;
@@ -32,7 +32,9 @@ mod sight;
 mod workstation;
 pub(super) use workstation::SeatPoses;
 pub(super) mod vertices;
+const STANDING_VIEW_VERSION: u32 = 551;
 pub(super) use population::arms::settle_task_poses;
+pub(super) use population::circulation::orient_pedestrians;
 pub(super) use population::conversation::orient_conversations;
 pub(super) use population::desk::rim::EdgeReaches;
 pub use population::{populate, RoomAttendance};
@@ -1189,22 +1191,52 @@ fn sample_person(
     human
 }
 
-/// Change support/pose before geometry and cameras are prepared, retaining the
-/// same sampled phenotype, outfit and identity for an automatically moving actor.
+/// One local skeleton per candidate walker. Trying another point in a room
+/// changes the world-space clearance but never the arm or leg proportions.
+pub(crate) struct WalkingPose(IndoorHuman);
+
+impl WalkingPose {
+    pub(crate) fn new(original: &IndoorHuman, version: u32) -> Self {
+        let (mut h, mut program) = walking_template(original);
+        // Route playback supplies its own foot contacts. Keep the soles
+        // planted in the bind pose, including on the way to a floor pickup.
+        h.joints = if version >= population::circulation::VERSION {
+            program.free_joints(&h, poses::RestLane::Beside)
+        } else {
+            program.solve(h.stature, h.build, h.shoulder_width, false)
+        };
+        h.pose_program = Some(program);
+        Self(h)
+    }
+
+    pub(crate) fn at(&mut self, position: Vec3, yaw: f32, neighbor: bool) -> &IndoorHuman {
+        let h = &mut self.0;
+        h.neighbor = neighbor;
+        h.position = position;
+        h.yaw = yaw;
+        update_bounds(h);
+        h
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn standing_at(
     h: &IndoorHuman,
     position: Vec3,
     yaw: f32,
     neighbor: bool,
 ) -> IndoorHuman {
+    WalkingPose::new(h, bevy_zeroverse_capture::GENERATOR_VERSION)
+        .at(position, yaw, neighbor)
+        .clone()
+}
+
+fn walking_template(h: &IndoorHuman) -> (IndoorHuman, poses::PoseProgram) {
     let mut h = h.clone();
     h.pose = HumanPoseKind::StandingWalking;
     h.worktop_contact = None;
     h.workstation = None;
     h.chair = None;
-    h.neighbor = neighbor;
-    h.position = position;
-    h.yaw = yaw;
     let mut program = poses::PoseProgram::sample(h.seed, h.pose);
     if let Some(previous) = &h.pose_program {
         program.limb_proportions = previous.limb_proportions;
@@ -1214,10 +1246,7 @@ pub(crate) fn standing_at(
         program.limb_proportions.arm_length_offset_m = 0.;
         program.limb_proportions.leg_length_offset_m = 0.;
     }
-    h.joints = program.solve(h.stature, h.build, h.shoulder_width, false);
-    h.pose_program = Some(program);
-    update_bounds(&mut h);
-    h
+    (h, program)
 }
 
 fn update_bounds(human: &mut IndoorHuman) {
@@ -1652,10 +1681,19 @@ fn placement_clear_for_pose(
     }
     let tf = person.transform();
     let map = |(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r);
-    let capsules: Vec<_> = match shape {
-        Some(local) => local.body.iter().copied().map(map).collect(),
+    let mut capsules: Vec<_> = match shape {
+        Some(local) => {
+            let mut world = Vec::with_capacity(
+                local.body.len() + 2 * usize::from(person.worktop_contact.is_some()),
+            );
+            world.extend(local.body.iter().copied().map(map));
+            world
+        }
         None => collision_capsules(person).into_iter().map(map).collect(),
     };
+    // Keep the supported-hand reserve out of the torso/leg layout used
+    // by worktop_capsules. Only the supporting top may touch these hands.
+    clearance::reserve_thumbs(scene.generator_version, person, tf, &mut capsules);
     // Most placement trials have no worktop inside the broad-phase bounds.
     // Solve the wider seated skeleton only on the first furniture item that
     // needs it, and reuse it for the remaining items in this trial.
@@ -1703,7 +1741,7 @@ fn placement_clear_for_pose(
             continue;
         }
         let (ol, oh) = object.bounds();
-        if !lo.cmplt(oh + Vec3::splat(0.01)).all() || !hi.cmpgt(ol - Vec3::splat(0.01)).all() {
+        if !near_furniture((lo, hi), (ol, oh)) {
             continue;
         }
         // Shelf and seat belongings reserve space for the dressed occupant.
@@ -1808,21 +1846,26 @@ fn placement_clear_for_pose(
                 }
             }
         }
-        let size = object.size;
-        let prep_furniture = clearance::at_workstation(person, object);
-        for &(a, b, r) in if prep_furniture
-            || table.is_some() && (person.worktop_contact.is_none() || supported)
-        {
-            table_capsules.get_or_init(|| clearance::worktop_capsules(person, tf, shape))
-        } else {
-            &capsules
-        } {
+        let worktop = (clearance::at_workstation(person, object)
+            || table.is_some() && (person.worktop_contact.is_none() || supported))
+            .then(|| table_capsules.get_or_init(|| clearance::worktop_capsules(person, tf, shape)));
+        let parts = worktop.map_or(&capsules, |w| &w.parts);
+        for (i, &(a, b, r)) in parts.iter().enumerate() {
             let aa = inverse.transform_point3(a);
             let bb = inverse.transform_point3(b);
             let hit = if let Some(table) = table {
-                table.hits_capsule(aa, bb, r + 0.008)
+                let radius = r + 0.008;
+                table.hits_capsule(aa, bb, radius)
+                    && !(scene.generator_version >= 535
+                        && person.chair.is_some_and(|chair| {
+                            scene
+                                .objects
+                                .get(chair)
+                                .is_some_and(|o| o.interaction_target == Some(object.id))
+                        })
+                        && worktop.is_some_and(|w| w.fits_under_top(i, aa, bb, radius, table)))
             } else {
-                local_box_hit(aa, bb, r, size)
+                clearance::hits_prop(scene, person, object, aa, bb, r)
             };
             if hit {
                 return false;
@@ -1844,6 +1887,11 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
     }
     for (index, human) in scene.humans.iter().enumerate() {
         if let Some(program) = &human.pose_program {
+            if program.push_off_rad.is_some_and(|v| {
+                human.pose != HumanPoseKind::StandingWalking || !(0.0..=0.4).contains(&v)
+            }) {
+                return Err("invalid trailing heel lift for walking posture".into());
+            }
             if program.ready_drop_m.is_some() != (human.pose == HumanPoseKind::CourtPractice)
                 || program
                     .ready_drop_m
@@ -1935,8 +1983,16 @@ pub fn validate(scene: &IndoorManifest) -> Result<(), String> {
                 return Err("invalid seated fixation".into());
             }
             if program.study_target_m.is_some_and(|target| {
+                let unsupported = if human.pose == HumanPoseKind::StandingReading {
+                    scene.generator_version < STANDING_VIEW_VERSION
+                        || human.chair.is_some()
+                        || human.workstation.is_some()
+                        || human.worktop_contact.is_some()
+                } else {
+                    human.chair.is_none()
+                };
                 scene.generator_version < super::program::STUDY_PLACES_VERSION
-                    || human.chair.is_none()
+                    || unsupported
                     || program.hand_fixation.is_some()
                     || program.seated_focus_m.is_some()
                     || program.exercise.is_some()

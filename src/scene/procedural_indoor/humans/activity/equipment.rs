@@ -28,7 +28,7 @@ impl DrivePart {
             .supported_activities
             .iter()
             .find(|a| a.support_id == o.id)?;
-        let drive = match cardio::parameters(o) {
+        let drive = match cardio::installed(o, scene.generator_version) {
             cardio::Equipment::Cycle(fit) => {
                 let crank = fit.crank(o.size);
                 match tag {

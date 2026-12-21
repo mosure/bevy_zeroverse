@@ -5,6 +5,29 @@ use safetensors::{Dtype, SafeTensors};
 
 use crate::{chunk::TensorData, dataset::ZeroverseSample};
 
+/// Early Python v1 archives omitted the surface, tolerance and precision
+/// descriptions. Keep those readable, and reject contradictory units or axes.
+pub(crate) fn validate_metadata(bytes: &[u8]) -> Result<()> {
+    let metadata: serde_json::Value = serde_json::from_slice(bytes)?;
+    let current = bevy_zeroverse::render::optical_flow::annotation_metadata();
+    ensure!(
+        metadata["schema_version"] == 1
+            && current
+                .as_object()
+                .is_some_and(|fields| fields.iter().all(|(key, value)| {
+                    match metadata.get(key) {
+                        Some(stored) => stored == value,
+                        None => matches!(
+                            key.as_str(),
+                            "surface" | "precision" | "visibility_tolerance_m"
+                        ),
+                    }
+                })),
+        "unknown numeric flow convention"
+    );
+    Ok(())
+}
+
 pub(crate) fn validate(bytes: &[u8], pixels: usize) -> Result<()> {
     ensure!(
         bytes.len() == pixels * 16,
@@ -97,14 +120,19 @@ pub(crate) fn decode(
     let pixels = shape[3] * shape[4];
     for name in ["optical_flow", "motion_vectors"] {
         let Ok(vectors) = tensors.tensor(name) else {
+            ensure!(
+                tensors.tensor(&format!("{name}_valid")).is_err()
+                    && tensors.tensor(&format!("{name}_visible")).is_err(),
+                "orphan {name} mask"
+            );
             continue;
         };
         let metadata = tensors.tensor("flow_metadata")?;
-        let metadata: serde_json::Value = serde_json::from_slice(metadata.data())?;
         ensure!(
-            metadata["schema_version"] == 1,
-            "unknown numeric flow convention; legacy colored flow is not optical-flow ground truth"
+            metadata.dtype() == Dtype::U8 && metadata.shape().len() == 1,
+            "invalid flow_metadata tensor"
         );
+        validate_metadata(metadata.data())?;
         let valid = tensors.tensor(&format!("{name}_valid"))?;
         let visible = tensors.tensor(&format!("{name}_visible"))?;
         let mut vector_shape = shape.to_vec();

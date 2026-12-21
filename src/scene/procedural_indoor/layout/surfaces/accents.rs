@@ -217,6 +217,7 @@ impl IndoorManifest {
         support: &IndoorObject,
     ) -> bool {
         if !self.prop_clear(item, support, 0.012)
+            || !super::workstations::operator_clear(self, support, item)
             || self.hides_installed_work(item)
             || self.blocked_front(item)
         {

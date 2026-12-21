@@ -104,12 +104,14 @@ mod tests {
             let (geometry, _) = bevy::tasks::block_on(SceneGeometry::build(&scene));
             let assets = bevy::asset::Assets::default();
             let mut meshes = StagedAssets::new(&assets);
-            let (groups, ..) = bevy::tasks::block_on(group_plan::realize(
+            let groups = bevy::tasks::block_on(group_plan::realize(
                 &scene,
                 geometry,
                 &mut meshes,
                 &mut Default::default(),
-            ));
+            ))
+            .unwrap()
+            .groups;
             let mut row = [0u64; 5];
             assert!(!groups.is_empty());
             for (_, mesh) in meshes.entries.values() {

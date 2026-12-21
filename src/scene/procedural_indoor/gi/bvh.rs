@@ -13,10 +13,16 @@ struct Bounds {
 pub(super) struct Primitive {
     bounds: Bounds,
     centroid: Vec3,
-    original: usize,
+    original: u32,
 }
 
 pub(super) fn primitives(triangles: &[Triangle]) -> Vec<Primitive> {
+    // The transport format addresses triangles with 32-bit indices. Keep
+    // this bound explicit before narrowing any source or permutation index.
+    assert!(
+        u32::try_from(triangles.len()).is_ok(),
+        "GI triangle index overflow"
+    );
     triangles
         .iter()
         .enumerate()
@@ -25,7 +31,7 @@ pub(super) fn primitives(triangles: &[Triangle]) -> Vec<Primitive> {
             Primitive {
                 bounds: Bounds { lo, hi },
                 centroid: t.a + (t.ab + t.ac) / 3.0,
-                original,
+                original: original as u32,
             }
         })
         .collect()
@@ -94,29 +100,55 @@ fn build_probe_tree_with_parallelism(
     parallel: bool,
 ) -> (Vec<Node>, Vec<Primitive>) {
     let mut primitives = primitives(triangles);
-    let nodes = probe_nodes(&mut primitives, parallel);
-    // Apply the permutation in place, cycle by cycle. Each complete triangle
-    // moves only here; no second full triangle allocation or persistent cache.
-    for start in 0..primitives.len() {
+    #[cfg(not(target_arch = "wasm32"))]
+    let forks = if parallel {
+        native_pool().thread_num().ilog2().min(3)
+    } else {
+        0
+    };
+    #[cfg(target_arch = "wasm32")]
+    let forks = {
+        let _ = parallel;
+        0
+    };
+    let nodes = probe_nodes(&mut primitives, forks);
+
+    // Follow cycles through one compact index per triangle. Chasing links
+    // through the entire bounds/centroid array is expensive on large rooms.
+    // Restore source indices for the later shadow builder in the same pass.
+    let mut order: Vec<_> = primitives
+        .iter_mut()
+        .enumerate()
+        .map(|(i, p)| std::mem::replace(&mut p.original, i as u32))
+        .collect();
+    for start in 0..order.len() {
+        if order[start] as usize == start {
+            continue;
+        }
+        // Keep only the first triangle on the stack and move each other
+        // triangle once. Mark the cycle as visited by restoring identity.
+        let first = triangles[start];
         let mut current = start;
-        while primitives[current].original != start {
-            let next = primitives[current].original;
-            triangles.swap(current, next);
-            primitives[current].original = current;
+        loop {
+            let next = std::mem::replace(&mut order[current], current as u32) as usize;
+            if next == start {
+                break;
+            }
+            triangles[current] = triangles[next];
             current = next;
         }
-        primitives[current].original = current;
+        triangles[current] = first;
     }
     (nodes, primitives)
 }
 
-fn probe_nodes(primitives: &mut [Primitive], parallel: bool) -> Vec<Node> {
+fn probe_nodes(primitives: &mut [Primitive], forks: u32) -> Vec<Node> {
     fn split(
         triangles: &mut [Primitive],
         start: usize,
         index: usize,
         nodes: &mut [Node],
-        parallel: bool,
+        forks: u32,
     ) {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
@@ -151,25 +183,26 @@ fn probe_nodes(primitives: &mut [Primitive], parallel: bool) -> Vec<Node> {
             nodes[0].axis = axis;
             nodes[0].count = 0;
             let (left_nodes, right_nodes) = nodes[1..].split_at_mut(right_index - index - 1);
-            // Only the root forks; share the bounded preparation pool rather
-            // than adding a pool per room or an unbounded task tree.
+            // Reserve disjoint output slices in traversal order. At most
+            // eight independent branches share the preparation pool, with
+            // no extra workers or small tasks below the split threshold.
             #[cfg(not(target_arch = "wasm32"))]
-            if parallel && left.len() + right.len() >= 65_536 {
+            if forks > 0 && left.len() + right.len() >= 65_536 {
                 native_pool().scope(|scope| {
                     scope.spawn(async move {
-                        split(right, start + middle, right_index, right_nodes, false)
+                        split(right, start + middle, right_index, right_nodes, forks - 1)
                     });
                     // Complete useful local work before the scope starts
                     // stealing global jobs while waiting for its other branch.
-                    split(left, start, index + 1, left_nodes, false);
+                    split(left, start, index + 1, left_nodes, forks - 1);
                 });
                 return;
             }
-            split(left, start, index + 1, left_nodes, false);
-            split(right, start + middle, right_index, right_nodes, false);
+            split(left, start, index + 1, left_nodes, 0);
+            split(right, start + middle, right_index, right_nodes, 0);
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = parallel;
+        let _ = forks;
     }
     let count = probe_node_count(primitives.len());
     let mut nodes = Vec::with_capacity(count);
@@ -182,7 +215,7 @@ fn probe_nodes(primitives: &mut [Primitive], parallel: bool) -> Vec<Node> {
         axis: 0,
     });
     if !primitives.is_empty() {
-        split(primitives, 0, 0, &mut nodes, parallel);
+        split(primitives, 0, 0, &mut nodes, forks);
     }
     nodes
 }

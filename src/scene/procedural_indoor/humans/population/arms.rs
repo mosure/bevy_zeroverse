@@ -457,6 +457,28 @@ fn relieve(
             }
             trial.clone_from(h);
         }
+        // A pad can rule out an outward swivel while there is still
+        // space along the same thigh. Try that before raising the hand.
+        if scene.generator_version >= 539
+            && cuffs.is_some()
+            && poses::lap::palm_down(h, &h.joints, arm)
+        {
+            for (angle, across) in [(0.07, false), (0.14, false), (0.07, true), (0.14, true)] {
+                if !rest::slide_along_lap(&mut trial, h, arm, angle, across)
+                    || risk(&trial.joints, false)
+                {
+                    continue;
+                }
+                update_bounds(&mut trial);
+                if waiting.is_none_or(|w| super::waiting::valid(scene, seat, &trial, w))
+                    && placement_clear_at_seat(scene, &trial, columns, table)
+                {
+                    better = Some(trial);
+                    continue 'arms;
+                }
+            }
+            trial.clone_from(h);
+        }
         let mut rng = stream(h.seed, u64::from_le_bytes(*b"KneeRest") ^ arm as u64);
         // Work in the chair axes. Reach toward the same knee before
         // trying a higher gesture. Keep the torso, the opposite hand and
@@ -503,6 +525,17 @@ fn relieve(
                     continue;
                 }
                 update_bounds(&mut trial);
+                // A second sleeve adjustment can swivel an elbow away from
+                // the writing tablet accepted on the first pass. Keep that
+                // support valid or leave the original pose in place.
+                if trial
+                    .pose_program
+                    .as_ref()
+                    .and_then(|p| p.tablet_arm)
+                    .is_some_and(|support| !support.matches_seat(scene, &trial))
+                {
+                    continue;
+                }
                 // Shared rows have separate cushion bays, arm dividers
                 // and through aisles. A swivel must still fit its own bay.
                 if waiting.is_none_or(|w| super::waiting::valid(scene, seat, &trial, w))
@@ -817,15 +850,37 @@ pub(in crate::scene::procedural_indoor) fn settle_task_poses(
             scene.humans[i] = adjusted;
         }
     }
-    for person in &mut scene.humans {
-        eyes::attend_to_hands(person);
-    }
-    super::focus::attend(scene);
+    super::focus::attend(scene, columns);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitting_a_sleeve_keeps_the_elbow_at_the_writing_tablet() {
+        use crate::scene::procedural_indoor::validation::{validate_geometry, validate_layout};
+        for (density, people) in [(0.65, 0.55), (0.95, 0.85)] {
+            let scene = IndoorManifest::generate_with_humans(
+                107_591,
+                IndoorLayout::Mixed,
+                density,
+                0,
+                people,
+            )
+            .unwrap();
+            let mut supports = 0;
+            for h in &scene.humans {
+                if let Some(arm) = h.pose_program.as_ref().and_then(|p| p.tablet_arm) {
+                    assert!(arm.matches_seat(&scene, h), "person {}", h.id);
+                    supports += 1;
+                }
+            }
+            assert!(supports > 0);
+            validate_layout(&scene).unwrap();
+            validate_geometry(&scene).unwrap();
+        }
+    }
 
     #[test]
     fn a_reposed_passenger_still_fits_their_own_bay() {

@@ -34,6 +34,33 @@ pub(super) fn palm_region(joints: &[Vec3], arm: usize, p: Vec3, s: f32) -> bool 
 }
 
 impl WorktopContact {
+    /// A palm laid flat opens the thumb on the inside of the hand.
+    /// The fitted pad reaches about 9–10 cm off the finger axis, beyond
+    /// the 55 mm hand capsule. Its height follows the top as the body
+    /// settles on the seat. Keep the opposite side free for nearby props.
+    pub(super) fn thumbs<'a>(
+        &'a self,
+        joints: &'a [Vec3],
+        scale: f32,
+    ) -> impl Iterator<Item = (Vec3, Vec3, f32)> + 'a {
+        self.palms.iter().enumerate().filter_map(move |(i, &down)| {
+            if !down {
+                return None;
+            }
+            let wrist = joints[7 + 4 * i];
+            let forward = (joints[8 + 4 * i] - wrist)
+                .with_y(0.)
+                .normalize_or(Vec3::NEG_Z);
+            let inward = forward.cross(Vec3::Y) * if i == 0 { 1. } else { -1. };
+            let origin = wrist.with_y(self.height + 0.019 * scale);
+            Some((
+                origin + (forward * 0.026 + inward * 0.035) * scale,
+                origin + (forward * 0.080 + inward * 0.086) * scale,
+                0.024 * scale,
+            ))
+        })
+    }
+
     /// Cuff stitching is emitted after cloth fitting and has its own thickness.
     /// Compress only the millimetre seam relief at an already supported arm.
     pub(super) fn support_stitching(&self, mesh: &mut HumanAssembly, s: f32) {
@@ -227,6 +254,38 @@ pub(super) fn plan(h: &mut IndoorHuman, table: &IndoorObject, proposal: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_planted_hand_reserves_space_for_its_inward_thumb() {
+        for (arm, side) in [(0, 1.), (1, -1.)] {
+            let contact = WorktopContact {
+                table: 0,
+                height: 0.76,
+                outline: vec![],
+                palms: [arm == 0, arm == 1],
+            };
+            for scale in [0.86, 1., 1.15] {
+                for yaw in [-0.73, 0., 0.89] {
+                    let rotation = Quat::from_rotation_y(yaw);
+                    let wrist = Vec3::new(-0.24 * side, 0.81, -0.45);
+                    let mut joints = [Vec3::ZERO; 13];
+                    let k = 7 + arm * 4;
+                    joints[k] = wrist;
+                    joints[k + 1] = wrist + rotation * Vec3::new(0., -0.012, -0.075) * scale;
+                    let mut thumbs = contact.thumbs(&joints, scale);
+                    let (root, tip, radius) = thumbs.next().unwrap();
+                    assert!(thumbs.next().is_none());
+                    let inside = rotation * Vec3::X * side;
+                    assert!((root - wrist).dot(inside) > radius);
+                    // Fitted pads in the regression rooms extend up to 97 mm
+                    // sideways, about 7 cm forward of the wrist, at desk height.
+                    let pad = wrist.with_y(contact.height)
+                        + (inside * 0.097 + rotation * Vec3::NEG_Z * 0.077) * scale;
+                    assert!(tip.distance(pad) < radius);
+                }
+            }
+        }
+    }
 
     #[test]
     fn fitting_apron_covers_thin_edges_without_expanding_pose_support() {

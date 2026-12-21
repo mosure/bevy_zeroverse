@@ -10,6 +10,7 @@ import json
 import math
 import pathlib
 import subprocess
+import sys
 import time
 import uuid
 
@@ -20,14 +21,59 @@ except ImportError:
 
 
 ARTIFACTS = ('process.log', 'telemetry.jsonl', 'telemetry_summary.json',
-             'telemetry_summary.json.tmp', 'baseline.jsonl', 'scenes.jsonl', 'summary.json')
+             'telemetry_summary.json.tmp', 'baseline.jsonl', 'scenes.jsonl',
+             'summary.json.pending', 'summary.json')
 
 
-def validate_options(interval, baseline_seconds):
+def validate_options(interval, baseline_seconds, progress_timeout=None, shutdown_timeout=None):
     if not math.isfinite(interval) or interval <= 0:
         raise ValueError('interval must be finite and positive')
     if not math.isfinite(baseline_seconds) or baseline_seconds < 0:
         raise ValueError('baseline seconds must be finite and nonnegative')
+    for limit in (progress_timeout, shutdown_timeout):
+        if limit is not None and (not math.isfinite(limit) or limit <= 0):
+            raise ValueError('timeouts must be finite and positive')
+
+
+class Progress:
+    """Observe the append-only benchmark stream without reading it back."""
+
+    def __init__(self, directory, started, progress_timeout, shutdown_timeout):
+        self.directory = directory
+        self.last_write = started
+        self.size = 0
+        self.summary_at = None
+        self.progress_timeout = progress_timeout
+        self.shutdown_timeout = shutdown_timeout
+
+    def expired(self, now):
+        if self.progress_timeout is None and self.shutdown_timeout is None:
+            return None
+        if self.summary_at is None and any((self.directory / name).is_file()
+                                           for name in ('summary.json.pending', 'summary.json')):
+            self.summary_at = now
+        if self.summary_at is not None:
+            if self.shutdown_timeout is not None and now - self.summary_at >= self.shutdown_timeout:
+                return 'shutdown'
+        elif self.progress_timeout is not None:
+            try:
+                size = (self.directory / 'scenes.jsonl').stat().st_size
+            except FileNotFoundError:
+                size = 0
+            if size > self.size:
+                self.last_write, self.size = now, size
+            if now - self.last_write >= self.progress_timeout:
+                return 'capture'
+        return None
+
+
+def stop(child):
+    child.terminate()
+    try:
+        child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
 
 
 def prepare_output(directory):
@@ -64,6 +110,19 @@ class NvmlSampler:
     def __init__(self, nvml, device, started):
         self.nvml, self.device, self.started = nvml, device, started
         self.latest_timestamp = 0
+        self.device_memory_supported = True
+
+    def device_memory(self):
+        # Some unified-memory adapters report per-PID allocations but have
+        # no dedicated device-wide counter. Keep the two sources independent.
+        if self.device_memory_supported:
+            try:
+                return gpu_memory(self.nvml.nvmlDeviceGetMemoryInfo(self.device).used)
+            except self.nvml.NVMLError as error:
+                if error.value != self.nvml.NVML_ERROR_NOT_SUPPORTED:
+                    raise
+                self.device_memory_supported = False
+        return None
 
     def measure(self, pid):
         nvml, device = self.nvml, self.device
@@ -94,7 +153,7 @@ class NvmlSampler:
                 'process_gpu_memory_bytes': processes.get(pid),
                 'device_gpu_utilization_percent': utilization.gpu,
                 'device_memory_utilization_percent': utilization.memory,
-                'device_memory_bytes': nvml.nvmlDeviceGetMemoryInfo(device).used,
+                'device_memory_bytes': self.device_memory(),
                 'process_utilization': process_usage,
                 'process_utilization_status': status,
                 'process_utilization_error': error_text,
@@ -130,11 +189,15 @@ def main():
     parser.add_argument('--interval', type=float, default=0.5)
     parser.add_argument('--baseline-seconds', type=float, default=3.0)
     parser.add_argument('--device-index', type=int, default=0)
+    parser.add_argument('--progress-timeout', type=float,
+                        help='Seconds allowed for startup or between writes to scenes.jsonl')
+    parser.add_argument('--shutdown-timeout', type=float,
+                        help='Seconds allowed for exit after the summary is first written, including renderer teardown')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     try:
-        validate_options(args.interval, args.baseline_seconds)
+        validate_options(args.interval, args.baseline_seconds, args.progress_timeout, args.shutdown_timeout)
         if not command or args.device_index < 0:
             raise ValueError('a command and nonnegative device index are required')
         prepare_output(args.output)
@@ -162,6 +225,8 @@ def main():
             cpu_before = child_cpu_snapshot()
             command_start_monotonic = time.monotonic()
             command_start = time.time()
+            progress = Progress(args.output, command_start_monotonic, args.progress_timeout, args.shutdown_timeout)
+            timeout_phase = None
             child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
             try:
                 while child.poll() is None:
@@ -170,22 +235,26 @@ def main():
                     totals.add(sample)
                     stream.write(json.dumps(sample, allow_nan=False) + '\n')
                     stream.flush()
+                    expired = progress.expired(time.monotonic())
+                    if expired and child.poll() is None:
+                        timeout_phase = expired
+                        print(f'Benchmark timed out during {expired}. Stopping PID {child.pid}.', file=sys.stderr)
+                        stop(child)
+                        break
                     time.sleep(args.interval)
                 exit_code = child.wait()
                 command_end = time.time()
                 command_wall_seconds = time.monotonic() - command_start_monotonic
                 child_cpu = child_cpu_delta(cpu_before, child_cpu_snapshot())
             except BaseException:
-                child.terminate()
-                try:
-                    child.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
+                stop(child)
                 raise
         summary = {
             'schema_version': 2, 'telemetry_run_id': telemetry_run_id,
             'command': command, 'pid': child.pid, 'exit_code': exit_code,
+            'timeout_phase': timeout_phase,
+            'progress_timeout_seconds': args.progress_timeout,
+            'shutdown_timeout_seconds': args.shutdown_timeout,
             'command_started_unix_seconds': command_start,
             'command_exit_observed_unix_seconds': command_end,
             'command_observed_wall_seconds': command_wall_seconds,
@@ -199,6 +268,7 @@ def main():
             'samples': totals.samples, 'known_process_memory_samples': totals.known_memory_samples,
             'process_gpu_memory_observed_peak_bytes': totals.peak_memory,
             'process_gpu_memory_last_known_bytes': totals.last_known_memory,
+            'device_memory_counter_unsupported': not sampler.device_memory_supported,
             'device_gpu_utilization_poll_mean_percent': totals.device_utilization_sum / totals.samples if totals.samples else None,
             'process_utilization_poll_status_counts': dict(totals.statuses),
             'process_utilization_last_error': totals.last_error,
@@ -209,7 +279,7 @@ def main():
         temporary.replace(args.output / 'telemetry_summary.json')
     finally:
         nvml.nvmlShutdown()
-    raise SystemExit(exit_code)
+    raise SystemExit(124 if timeout_phase else exit_code)
 
 
 if __name__ == '__main__':

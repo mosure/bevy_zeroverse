@@ -5,14 +5,20 @@ mod cooperative;
 pub(crate) use cooperative::cooperate;
 mod geometry;
 mod group_plan;
+mod images;
 mod indices;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod tangents;
 mod timings;
 pub(crate) use geometry::SceneGeometry;
-pub use pipeline::{prepare_indoor, prepare_indoor_typed};
+pub(crate) use images::IndoorImageUploads;
+pub use images::{ImageResidency, IndoorImagePolicy};
+pub use pipeline::{plan_indoor, prepare_indoor, prepare_indoor_typed, IndoorPlan};
 pub use timings::{PreparationTimings, PreparationWall, TransportTimings};
 pub(crate) mod pipeline;
 pub(crate) mod residency;
 pub(super) mod studio_upload;
+pub use studio_upload::StudioUploadPolicy;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod wait;
 #[cfg(not(target_arch = "wasm32"))]
@@ -101,7 +107,10 @@ impl StagedAssets<Mesh> {
         handle
     }
 
-    async fn realize_geometry(&mut self, jobs: Vec<(Handle<Mesh>, super::geometry::Geometry)>) {
+    async fn realize_geometry(
+        &mut self,
+        jobs: Vec<(Handle<Mesh>, super::geometry::Geometry)>,
+    ) -> Result<(), String> {
         // MikkTSpace tangent construction is substantial for furnished rooms.
         // Reserve handles in scene order, then convert independent parts on a
         // bounded native pool. No mesh/material quality or batching is changed.
@@ -132,17 +141,11 @@ impl StagedAssets<Mesh> {
             ready
         };
         #[cfg(target_arch = "wasm32")]
-        let ready = {
-            let mut ready = Vec::with_capacity(jobs.len());
-            for (handle, geometry) in jobs {
-                cooperate().await;
-                ready.push((handle, pipeline::browser::realize(geometry).await));
-            }
-            ready
-        };
+        let ready = tangents::realize(jobs).await?;
         for (handle, mesh) in ready {
             self.entries.insert(handle.id(), (handle, mesh));
         }
+        Ok(())
     }
 }
 
@@ -353,13 +356,11 @@ impl PreparedIndoor {
             enum Stage {
                 TransportMeshes {
                     transport: gi::GeometryTransport,
-                    groups: Vec<group_plan::GroupPlan>,
+                    groups: Result<group_plan::Realization, String>,
                     transport_seconds: f64,
                     transport_completed: f64,
-                    planning_seconds: f64,
-                    meshes_seconds: f64,
                 },
-                Materials(IndoorMaterials, f64, f64),
+                Materials(Result<IndoorMaterials, String>, f64, f64),
             }
             let manifest = &manifest;
             let moving_humans = &moving_humans;
@@ -378,7 +379,7 @@ impl PreparedIndoor {
                         let emission_seconds = started.elapsed().as_secs_f64();
                         enum Independent {
                             Trees(Box<gi::GeometryTransport>, f64, f64),
-                            Meshes(Vec<group_plan::GroupPlan>, f64, f64),
+                            Meshes(Result<group_plan::Realization, String>),
                         }
                         let mut independent = workers::pool()
                             .scope(|scope| {
@@ -394,14 +395,14 @@ impl PreparedIndoor {
                                     )
                                 });
                                 scope.spawn(async move {
-                                    let (groups, planning, realization) = group_plan::realize(
+                                    let groups = group_plan::realize(
                                         manifest,
                                         geometry,
                                         meshes,
                                         participants,
                                     )
                                     .await;
-                                    Independent::Meshes(groups, planning, realization)
+                                    Independent::Meshes(groups)
                                 });
                             })
                             .into_iter();
@@ -413,9 +414,7 @@ impl PreparedIndoor {
                         else {
                             unreachable!("scoped tree work retains submission order");
                         };
-                        let Some(Independent::Meshes(groups, planning_seconds, meshes_seconds)) =
-                            independent.next()
-                        else {
+                        let Some(Independent::Meshes(groups)) = independent.next() else {
                             unreachable!("scoped mesh work retains submission order");
                         };
                         Stage::TransportMeshes {
@@ -423,8 +422,6 @@ impl PreparedIndoor {
                             groups,
                             transport_seconds,
                             transport_completed,
-                            planning_seconds,
-                            meshes_seconds,
                         }
                     });
                     scope.spawn(async {
@@ -452,8 +449,6 @@ impl PreparedIndoor {
                 groups,
                 transport_seconds,
                 transport_completed,
-                planning_seconds,
-                meshes_seconds,
             }) = ready.next()
             else {
                 unreachable!("scoped transport retains submission order");
@@ -463,14 +458,15 @@ impl PreparedIndoor {
             else {
                 unreachable!("scoped materials retain submission order");
             };
+            let groups = groups?;
             (
-                materials,
+                materials?,
                 transport,
                 materials_seconds,
                 transport_seconds,
-                groups,
-                meshes_seconds,
-                planning_seconds,
+                groups.groups,
+                groups.meshes_seconds,
+                groups.planning_seconds,
                 materials_completed.max(transport_completed),
             )
         };
@@ -486,12 +482,12 @@ impl PreparedIndoor {
                 Some(&groom_lines),
                 gpu_materials,
             )
-            .await;
+            .await?;
             let materials_seconds = started.elapsed().as_secs_f64();
             let started = bevy::platform::time::Instant::now();
             let transport =
                 gi::GeometryTransport::build_interactive(&manifest, &moving_humans, &geometry)
-                    .await;
+                    .await?;
             (
                 material_set,
                 transport,
@@ -517,8 +513,6 @@ impl PreparedIndoor {
         let _ = settings;
         #[cfg(not(target_arch = "wasm32"))]
         let mut gpu_request = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut cpu_bake = None;
         // Ordered binding is a small linear remap after both scoped jobs finish.
         // Reuse the same immutable trees for HDR reflections and native GI.
         let started = bevy::platform::time::Instant::now();
@@ -536,44 +530,56 @@ impl PreparedIndoor {
         wall.transport_binding_seconds = binding_seconds;
         let environment_started = bevy::platform::time::Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
-        material_set.build_environment(&manifest, &transport, &mut images);
+        let transport = std::sync::Arc::new(transport);
+        #[cfg(not(target_arch = "wasm32"))]
+        let trace = materials::ProbeTrace::new(&manifest, &transport);
+        // The CPU worker shares immutable geometry and material samples with
+        // the cubemap jobs. Start it now, keeping image writes on this thread.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (use_gpu, cpu_bake) = {
+            let gi_started = bevy::platform::time::Instant::now();
+            let bake = quality.diffuse_gi() && settings.enabled;
+            let use_gpu = bake && settings.gpu && gi::gpu::fits_portable_bindings(&transport);
+            let cpu_bake = (bake && !use_gpu)
+                .then(|| super::lighting::prepare(transport.clone(), settings.bake, manifest.seed));
+            wall.gi_request_seconds = gi_started.elapsed().as_secs_f64();
+            (use_gpu, cpu_bake)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        material_set.build_environment(&manifest, &trace, &mut images);
         #[cfg(target_arch = "wasm32")]
         material_set
             .build_environment_async(&manifest, &transport, &mut images)
             .await;
-        let environment_seconds = environment_started.elapsed().as_secs_f64();
+        let environment_seconds =
+            (environment_started.elapsed().as_secs_f64() - wall.gi_request_seconds).max(0.0);
         wall.environment_seconds = environment_seconds;
-        let gi_started = bevy::platform::time::Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
-        let mut gpu_gi_setup_seconds = 0.0;
+        let gpu_gi_setup_seconds = if use_gpu {
+            let gpu_started = bevy::platform::time::Instant::now();
+            let (request, transform, statistics) =
+                gi::gpu::try_prepare(&transport, settings.bake, manifest.seed, &mut images)?;
+            probes = Some((request.image.clone(), transform, statistics));
+            gpu_request = Some(request);
+            gpu_started.elapsed().as_secs_f64()
+        } else {
+            0.0
+        };
         #[cfg(target_arch = "wasm32")]
         let gpu_gi_setup_seconds = 0.0;
-        #[cfg(not(target_arch = "wasm32"))]
-        if quality.diffuse_gi() && settings.enabled {
-            if settings.gpu && gi::gpu::fits_portable_bindings(&transport) {
-                let gpu_started = bevy::platform::time::Instant::now();
-                let (request, transform, statistics) =
-                    gi::gpu::try_prepare(&transport, settings.bake, manifest.seed, &mut images)?;
-                gpu_gi_setup_seconds = gpu_started.elapsed().as_secs_f64();
-                probes = Some((request.image.clone(), transform, statistics));
-                gpu_request = Some(request);
-            } else {
-                cpu_bake = Some(super::lighting::prepare(
-                    transport,
-                    settings.bake,
-                    manifest.seed,
-                ));
-            }
-        }
-        wall.gi_request_seconds = gi_started.elapsed().as_secs_f64();
+        wall.gi_request_seconds += gpu_gi_setup_seconds;
         let gi_setup_seconds =
             started.elapsed().as_secs_f64() + transport_seconds - binding_seconds;
         #[cfg(target_arch = "wasm32")]
         let (group_plans, planning_seconds, meshes_seconds) = {
-            let (groups, planning_seconds, meshes_seconds) =
-                group_plan::realize(&manifest, geometry, &mut meshes, &mut participants).await;
-            geometry_seconds += planning_seconds;
-            (groups, planning_seconds, meshes_seconds)
+            let groups =
+                group_plan::realize(&manifest, geometry, &mut meshes, &mut participants).await?;
+            geometry_seconds += groups.planning_seconds;
+            (
+                groups.groups,
+                groups.planning_seconds,
+                groups.meshes_seconds,
+            )
         };
         // Material identities resolve only after map synthesis; preserve the
         // original fixture/shell/object/human ordering and human material calls.
@@ -849,7 +855,7 @@ mod tests {
             let handle = staged.defer_geometry(geometry, &mut jobs);
             expected.push((handle, mesh));
         }
-        bevy::tasks::block_on(staged.realize_geometry(jobs));
+        bevy::tasks::block_on(staged.realize_geometry(jobs)).unwrap();
         for (handle, expected) in &expected {
             let actual = staged.get(handle).unwrap();
             assert_eq!(actual.indices(), expected.indices());

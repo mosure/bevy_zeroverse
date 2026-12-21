@@ -31,12 +31,19 @@ pub mod editor;
 #[cfg(feature = "viewer")]
 mod inspector;
 mod presentation;
+#[cfg(feature = "viewer")]
+pub use presentation::kiosk::{KioskDrawOutcome, KioskFirstDraw};
 #[cfg(not(target_arch = "wasm32"))]
 pub use presentation::run_native_viewer;
 pub(crate) use presentation::{KioskPlayback, StudioTime};
 mod settings;
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
+mod shutdown;
 #[cfg(feature = "viewer")]
 mod studio_shadows;
+#[cfg(feature = "viewer")]
+pub use studio_shadows::cascades::KioskSunShadows;
+mod validation;
 #[cfg(feature = "viewer")]
 use bevy::camera_controller::pan_orbit_camera::{
     controller::MinimalPanOrbitCameraPlugin, prelude::PanOrbitCamera,
@@ -655,6 +662,13 @@ impl BevyZeroverseConfig {
         Default::default()
     }
 
+    /// Check these settings without claiming the process renderer.
+    #[pyo3(name = "validate_readback_config")]
+    fn py_validate_readback_config(&self) -> PyResult<()> {
+        self.validate_readback_config()
+            .map_err(pyo3::exceptions::PyValueError::new_err)
+    }
+
     fn __str__(&self) -> PyResult<String> {
         Ok(format!("{self:?}"))
     }
@@ -963,29 +977,28 @@ pub fn parse_temporal_clip(
 }
 
 impl BevyZeroverseConfig {
-    /// Resolve the metric clock used by the indoor manifest before admitting capture work.
-    pub fn temporal_clip_duration(&self) -> Result<Option<f64>, String> {
-        let Some(clip) = self.temporal_clip else {
-            return Ok(None);
-        };
-        if self.scene_type != crate::scene::ZeroverseSceneType::ProceduralIndoor {
-            return Err("temporal_clip requires procedural_indoor".into());
-        }
-        // Range-check the configured metric duration before rounding to the f32 exposure clock.
-        #[derive(Deserialize)]
-        struct Timeline {
-            duration_seconds: Option<f64>,
-        }
-        let duration = self
-            .indoor_camera
-            .as_deref()
-            .map(serde_json::from_str::<Timeline>)
-            .transpose()
-            .map_err(|err| format!("indoor_camera: {err}"))?
-            .and_then(|timeline| timeline.duration_seconds)
-            .ok_or("temporal_clip requires indoor_camera.duration_seconds")?;
-        clip.validate(self.playback_steps, duration)?;
-        Ok(Some(duration))
+    /// The standalone `--kiosk` preset, including the moving indoor rig, lighting,
+    /// display and playback settings. Apply any explicit overrides to the result.
+    pub fn kiosk_preset() -> Self {
+        let defaults = Self::try_parse_from(["bevy_zeroverse"]).expect("valid viewer defaults");
+        let mut config = presentation::kiosk_defaults(defaults, |_| true);
+        presentation::apply_dynamic_playback(&mut config, true, true);
+        config
+    }
+
+    /// Parse viewer options with the same presets and precedence as the native
+    /// executable. Help and malformed options are returned to the caller.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn try_from_viewer_args<I, T>(args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let config = presentation::parse_cli(args)?;
+        config.validate_render_config().map_err(|message| {
+            clap::Error::raw(clap::error::ErrorKind::ValueValidation, message)
+        })?;
+        Ok(config)
     }
 }
 
@@ -1302,61 +1315,86 @@ mod web_config_tests {
 }
 
 #[cfg(target_os = "linux")]
-fn masked_cuda_features(visible_devices: Option<&str>) -> Option<WgpuFeatures> {
-    // NVIDIA's Vulkan driver initializes CUDA for either experimental ray feature
-    // during vkCreateDevice, even for a raster-only workload. Respect an explicit
-    // CUDA mask while keeping the Vulkan render device and compute path available.
-    matches!(visible_devices.map(str::trim), Some("" | "-1")).then_some(
+fn disabled_ray_features(
+    solari_preview: bool,
+    visible_devices: Option<&str>,
+) -> Option<WgpuFeatures> {
+    // NVIDIA's Vulkan driver initializes CUDA for either experimental ray
+    // feature during vkCreateDevice. A capture worker or raster-only Studio
+    // never invokes them. Keep Solari available for live preview switching,
+    // except when the host has explicitly hidden CUDA.
+    let masked = matches!(visible_devices.map(str::trim), Some("" | "-1"));
+    (!solari_preview || masked).then_some(
         WgpuFeatures::EXPERIMENTAL_RAY_QUERY | WgpuFeatures::EXPERIMENTAL_RAY_TRACING_PIPELINES,
     )
 }
 
+/// Convenience entry point for the standalone viewer. Embedders can use
+/// [`try_viewer_app`] to supply settings without consulting process arguments.
 pub fn viewer_app(app: Option<App>, override_args: Option<BevyZeroverseConfig>) -> App {
-    try_viewer_app(app, override_args).unwrap_or_else(|error| panic!("{error}"))
+    let config = override_args.unwrap_or_else(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            BevyZeroverseConfig::try_from_viewer_args(std::env::args_os())
+                .unwrap_or_else(|error| error.exit())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            parse_web_config().unwrap_or_else(|error| panic!("Invalid viewer URL: {error}"))
+        }
+    });
+    build_viewer_app(app, config).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// Starts the browser Studio and lets its HTML launcher display configuration errors.
 #[cfg(target_arch = "wasm32")]
 pub fn run_web_viewer() -> Result<(), String> {
-    try_viewer_app(None, None)?.run();
+    let config = parse_web_config().map_err(|error| format!("Invalid viewer URL: {error}"))?;
+    let mut app = try_viewer_app(None, config)?;
+    presentation::browser::report_render_errors(&mut app);
+    app.run();
     Ok(())
 }
 
-fn try_viewer_app(
-    app: Option<App>,
-    override_args: Option<BevyZeroverseConfig>,
-) -> Result<App, String> {
+/// Build Studio with explicit settings. Configuration errors are returned
+/// before initializing a device or window. On native unwind builds, a failed
+/// plugin or adapter initialization discards the partially built app and
+/// returns the original diagnostic. Later updates and aborts are outside this
+/// boundary. The host's panic hook still runs.
+pub fn try_viewer_app(app: Option<App>, args: BevyZeroverseConfig) -> Result<App, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Bevy currently unwraps request_device failures inside RenderPlugin.
+        // The app is moved into this closure and never reused on failure.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            build_viewer_app(app, args)
+        }))
+        .map_err(startup_failure)?
+    }
+    #[cfg(target_arch = "wasm32")]
+    build_viewer_app(app, args)
+}
+
+pub(crate) fn startup_failure(payload: Box<dyn std::any::Any + Send>) -> String {
+    let detail = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("unknown panic payload");
+    let requested = wgpu::Backends::from_env();
+    let backend = requested.map_or_else(String::new, |b| format!(" (WGPU_BACKEND={b:?})"));
+    let hint = if requested == Some(wgpu::Backends::GL) {
+        " Check support for compute shaders and storage buffers, or unset WGPU_BACKEND to use the platform default."
+    } else {
+        ""
+    };
+    format!("Renderer initialization failed{backend}. {detail}{hint}")
+}
+
+fn build_viewer_app(app: Option<App>, args: BevyZeroverseConfig) -> Result<App, String> {
+    args.validate_render_config()?;
     #[cfg(all(target_arch = "wasm32", feature = "human_motion"))]
     burn_human_inference::initialize_browser_runtime();
-    let args = match override_args {
-        Some(args) => args,
-        None => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                presentation::parse_cli(std::env::args_os()).unwrap_or_else(|error| error.exit())
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                parse_web_config().map_err(|error| format!("Invalid viewer URL: {error}"))?
-            }
-        }
-    };
-    args.validate_ovoxel()?;
-    crate::render::ssaa::validate_factor(args.ssaa_factor)?;
-    crate::render::co_visibility::validate_config(
-        &args
-            .render_modes
-            .iter()
-            .chain(std::iter::once(&args.render_mode))
-            .cloned()
-            .collect::<Vec<_>>(),
-        args.num_cameras as usize,
-    )?;
-
-    #[cfg(target_arch = "wasm32")]
-    if args.image_copiers {
-        return Err("Browser dataset readback is unavailable. Set image_copiers=false or use a native capture client.".into());
-    }
 
     let mut app = if let Some(original_app) = app {
         original_app
@@ -1444,7 +1482,8 @@ fn try_viewer_app(
                 && (args.image_copiers || args.headless),
             render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
                 #[cfg(target_os = "linux")]
-                disabled_features: masked_cuda_features(
+                disabled_features: disabled_ray_features(
+                    cfg!(feature = "solari") && !args.headless && !args.image_copiers,
                     std::env::var("CUDA_VISIBLE_DEVICES").ok().as_deref(),
                 ),
                 memory_hints: if args.image_copiers {
@@ -1481,9 +1520,25 @@ fn try_viewer_app(
         default_plugins
     };
     app.add_plugins(default_plugins);
+    #[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
+    if !args.image_copiers && !args.headless {
+        shutdown::install(&mut app);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if args.editor && !args.headless {
+        // WebGPU runs on the same thread. Bevy's previous render timestamp
+        // can predate a long browser pause or cold shader compilation. Use
+        // TimePlugin's current update clock so that interval cannot expire
+        // a worker job started only after the browser returned.
+        app.world_mut()
+            .remove_resource::<bevy::time::TimeReceiver>();
+        presentation::browser::install(&mut app);
+    }
     crate::render::lighting::install_preview(&mut app, &args);
     if !args.headless {
         app.add_plugins(display::DisplayPlugin);
+        #[cfg(target_arch = "wasm32")]
+        presentation::browser::signal_first_frame(&mut app, args.initialize_scene);
         #[cfg(not(target_arch = "wasm32"))]
         if args.kiosk {
             app.add_systems(
@@ -1521,7 +1576,9 @@ fn try_viewer_app(
     #[cfg(feature = "viewer")]
     app.add_systems(
         PreUpdate,
-        orbit::input.before(PanOrbitCamera::update_camera_positions),
+        orbit::input
+            .after(bevy::input::InputSystems)
+            .before(PanOrbitCamera::update_camera_positions),
     );
 
     #[cfg(feature = "viewer")]
@@ -1560,7 +1617,10 @@ fn try_viewer_app(
     );
 
     if args.keybinds {
-        app.add_systems(PreUpdate, press_m_shuffle_materials_and_meshes);
+        app.add_systems(
+            PreUpdate,
+            press_m_shuffle_materials_and_meshes.after(bevy::input::InputSystems),
+        );
     }
 
     #[cfg(feature = "viewer")]
@@ -1575,8 +1635,8 @@ fn try_viewer_app(
         if !args.headless {
             camera_grid::install(&mut app);
             studio_shadows::install(&mut app);
-            #[cfg(not(target_arch = "wasm32"))]
             if args.kiosk && args.editor && !args.image_copiers {
+                studio_shadows::cascades::install(&mut app);
                 presentation::kiosk::install(&mut app);
             }
         }

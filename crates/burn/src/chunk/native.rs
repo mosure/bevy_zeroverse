@@ -11,29 +11,8 @@ use bevy_zeroverse::{
 };
 
 const HEADER: &str = "native_camera_shape_v1";
-const PLANES: [&str; 8] = [
-    "color",
-    "depth",
-    "normal",
-    "semantic",
-    "position",
-    "optical_flow",
-    "motion_vectors",
-    "co_visibility",
-];
+use crate::archive::write::planes;
 const JPEG: u32 = 1 << 8;
-fn planes(v: &View) -> [&[u8]; 8] {
-    [
-        &v.color,
-        &v.depth,
-        &v.normal,
-        &v.semantic,
-        &v.position,
-        &v.optical_flow,
-        &v.motion_vectors,
-        &v.co_visibility,
-    ]
-}
 fn name(room: usize, view: usize, plane: &str) -> String {
     format!("native_{room}_{view}_{plane}")
 }
@@ -77,6 +56,7 @@ fn validate_annotation(
     slot: usize,
 ) -> Result<()> {
     match id {
+        4 => crate::archive::position::validate_rgba(data)?,
         5 | 6 => crate::flow::validate(data, pixels)?,
         7 => {
             co_visibility::validate_plane(data, pixels, count, slot).map_err(anyhow::Error::msg)?
@@ -139,7 +119,7 @@ pub(super) fn encode(
                 if plane.is_empty() {
                     continue;
                 }
-                let label = name(room, i, PLANES[id]);
+                let label = name(room, i, View::RASTER_MODES[id].0);
                 let tensor = if id == 0 {
                     let values = rgb(view, [w, h], sample.color_encoding, codec)?;
                     if codec == ColorCodec::Jpeg {
@@ -196,7 +176,10 @@ pub(super) fn header(tensors: &SafeTensors<'_>) -> Result<Option<([usize; 3], u3
         .try_fold(1usize, usize::checked_mul)
         .context("view count overflow")?;
     ensure!(
-        count > 0 && count == tensors.tensor("image_size")?.data().len() / 16 && flags < 512,
+        count > 0
+            && count == tensors.tensor("image_size")?.data().len() / 16
+            && flags < 512
+            && (flags & JPEG == 0 || flags & 1 != 0),
         "native archive view count or flags invalid"
     );
     Ok(Some((shape, flags)))
@@ -209,10 +192,10 @@ pub(super) fn decode(
     if flags & ((1 << 5) | (1 << 6)) != 0 {
         let bytes = tensors.tensor("native_flow_metadata")?;
         ensure!(
-            serde_json::from_slice::<serde_json::Value>(bytes.data())?
-                == bevy_zeroverse::render::optical_flow::annotation_metadata(),
-            "unknown native archive flow convention"
+            bytes.dtype() == Dtype::U8 && bytes.shape().len() == 1,
+            "invalid native_flow_metadata tensor"
         );
+        crate::flow::validate_metadata(bytes.data())?;
     }
     for (room, sample) in samples.iter_mut().enumerate() {
         let count = sample.view_dim as usize;
@@ -224,39 +207,24 @@ pub(super) fn decode(
         }
         for (i, v) in sample.views.iter_mut().enumerate() {
             let [w, h] = calibration_size(v)?;
-            let destinations = [
-                &mut v.color,
-                &mut v.depth,
-                &mut v.normal,
-                &mut v.semantic,
-                &mut v.position,
-                &mut v.optical_flow,
-                &mut v.motion_vectors,
-                &mut v.co_visibility,
-            ];
-            for (id, dest) in destinations.into_iter().enumerate() {
+            for (id, (label, mode)) in View::RASTER_MODES.into_iter().enumerate() {
                 if flags & (1 << id) == 0 {
                     continue;
                 }
-                let tensor = tensors.tensor(&name(room, i, PLANES[id]))?;
+                let dest = v.raster_mut(&mode);
+                let tensor = tensors.tensor(&name(room, i, label))?;
                 if id == 0 && flags & JPEG != 0 {
                     ensure!(
                         tensor.dtype() == Dtype::U8 && tensor.shape() == [tensor.data().len()],
                         "invalid native JPEG"
                     );
-                    let (width, height, rgba) = decode_jpeg_to_rgba_f32(tensor.data())?;
-                    ensure!(
-                        [width, height] == [w, h],
-                        "native JPEG calibration mismatch"
-                    );
-                    *dest = cast_slice(&rgba).to_vec();
+                    *dest = decode_jpeg(tensor.data(), [w, h])?;
                 } else {
                     let channels = if id == 0 { 3 } else { 4 };
                     ensure!(
                         tensor.dtype() == Dtype::F32
                             && tensor.shape() == [h as usize, w as usize, channels],
-                        "native {0} dimensions differ from calibration",
-                        PLANES[id]
+                        "native {label} dimensions differ from calibration"
                     );
                     if id == 0 {
                         dest.reserve(w as usize * h as usize * 16);

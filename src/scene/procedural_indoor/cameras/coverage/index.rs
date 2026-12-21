@@ -9,10 +9,14 @@ struct Bounds {
 }
 impl Bounds {
     fn collider(c: &Collider) -> Self {
-        let rotation = Mat3::from_quat(c.inverse.inverse());
-        let extent = rotation.x_axis.abs() * c.half.x
-            + rotation.y_axis.abs() * c.half.y
-            + rotation.z_axis.abs() * c.half.z;
+        let extent = if matches!(c.shape, ColliderShape::AxisAlignedBox) {
+            c.half
+        } else {
+            let rotation = Mat3::from_quat(c.inverse.inverse());
+            rotation.x_axis.abs() * c.half.x
+                + rotation.y_axis.abs() * c.half.y
+                + rotation.z_axis.abs() * c.half.z
+        };
         // Only the broad phase expands. Cover rotation/slab roundoff, including
         // thin boxes and rays on a face; never change narrow-phase clearances.
         let padding = (c.center.abs() + extent + Vec3::ONE) * 0.0001;
@@ -179,13 +183,19 @@ struct Tree {
     nodes: Vec<Node>,
     order: Vec<usize>,
 }
+
+// Traversal pushes at most one pending sibling per level. On a highly
+// skewed partition, keep the remaining objects in a single bounded-depth
+// leaf. This also covers the smaller stack on wasm32.
+const STACK_SIZE: usize = usize::BITS as usize;
+
 impl Tree {
     fn new(colliders: &[Collider], first: usize) -> Self {
         let bounds: Vec<_> = colliders.iter().map(Bounds::collider).collect();
         let mut order: Vec<_> = (0..colliders.len()).collect();
         let mut nodes = Vec::with_capacity(colliders.len() / 2);
         if !order.is_empty() {
-            Self::build(&mut order, 0, &bounds, &mut nodes);
+            Self::build(&mut order, 0, &bounds, &mut nodes, 0);
         }
         if first != 0 {
             for id in &mut order {
@@ -199,12 +209,24 @@ impl Tree {
             order,
         }
     }
-    fn build(order: &mut [usize], start: usize, bounds: &[Bounds], nodes: &mut Vec<Node>) {
+    fn build(
+        order: &mut [usize],
+        start: usize,
+        bounds: &[Bounds],
+        nodes: &mut Vec<Node>,
+        depth: usize,
+    ) {
         let mut lo = Vec3A::splat(f32::INFINITY);
         let mut hi = Vec3A::splat(f32::NEG_INFINITY);
+        let (mut min_center, mut max_center) = (lo, hi);
         for &i in order.iter() {
             lo = lo.min(bounds[i].lo);
             hi = hi.max(bounds[i].hi);
+            // Use twice the center throughout. Long walls and floor slabs
+            // would dominate the split axis if we used their outside edges.
+            let center = bounds[i].lo + bounds[i].hi;
+            min_center = min_center.min(center);
+            max_center = max_center.max(center);
         }
         let node = nodes.len();
         nodes.push(Node {
@@ -214,10 +236,10 @@ impl Tree {
             right: 0,
             axis: 0,
         });
-        if order.len() <= 4 {
+        if order.len() <= 4 || depth + 1 == STACK_SIZE {
             return;
         }
-        let extent = hi - lo;
+        let extent = max_center - min_center;
         let axis = if extent.x > extent.y && extent.x > extent.z {
             0
         } else if extent.y > extent.z {
@@ -226,17 +248,26 @@ impl Tree {
             2
         };
         nodes[node].axis = axis;
-        let middle = order.len() / 2;
-        order.select_nth_unstable_by(middle, |&a, &b| {
-            (bounds[a].lo[axis] + bounds[a].hi[axis])
-                .total_cmp(&(bounds[b].lo[axis] + bounds[b].hi[axis]))
-                .then(a.cmp(&b))
-        });
+        // Partition in one pass. First-hit ties use the original collider
+        // index, so the order within either half is immaterial.
+        let split = (min_center[axis] + max_center[axis]) * 0.5;
+        let mut middle = 0;
+        for i in 0..order.len() {
+            let b = &bounds[order[i]];
+            if b.lo[axis] + b.hi[axis] < split {
+                order.swap(middle, i);
+                middle += 1;
+            }
+        }
+        if middle == 0 || middle == order.len() {
+            // Coincident centers or rounding to an endpoint.
+            middle = order.len() / 2;
+        }
         let (left, right) = order.split_at_mut(middle);
-        Self::build(left, start, bounds, nodes);
+        Self::build(left, start, bounds, nodes, depth + 1);
         nodes[node].right = nodes.len();
         nodes[node].count = 0;
-        Self::build(right, start + middle, bounds, nodes);
+        Self::build(right, start + middle, bounds, nodes, depth + 1);
     }
 
     fn hit<const ANY: bool>(
@@ -250,9 +281,7 @@ impl Tree {
             return None;
         }
         let mut best: Option<(usize, f32)> = None;
-        // Median splits halve the population at each branch. One pending far
-        // child per level fits even the largest addressable slice.
-        let mut stack = [0usize; usize::BITS as usize];
+        let mut stack = [0usize; STACK_SIZE];
         let mut pending = 1;
         while pending > 0 {
             pending -= 1;
@@ -273,9 +302,8 @@ impl Tree {
                 continue;
             }
             for &id in &self.order[n.start..n.start + n.count] {
-                // A leaf spans up to four distinct objects. Skip the exact
-                // shape test only when even this padded box misses. Keep
-                // ties at the best distance for the original ID tiebreak.
+                // Skip the exact shape test only when the padded box misses.
+                // Keep ties at the best distance for the original ID tiebreak.
                 if !self.bounds[id - self.first].intersects(ray, best.map_or(limit, |v| v.1)) {
                     continue;
                 }
@@ -312,6 +340,98 @@ mod tests {
     }
 
     use rand::Rng;
+
+    #[test]
+    fn coincident_centers_and_skewed_splits_keep_every_tie_in_bounds() {
+        let boxes = |x| Collider {
+            shape: ColliderShape::Box,
+            center: Vec3::new(x, 0., 0.),
+            half: Vec3::splat(0.5),
+            inverse: Quat::IDENTITY,
+            label: "chair",
+        };
+        let mut colliders: Vec<_> = (0..32).map(|_| boxes(0.)).collect();
+        for skewed in [false, true] {
+            if skewed {
+                // Only one center lies in the far half at each split.
+                // A ray from the left fills the pending-sibling stack.
+                colliders.extend((1..90).map(|i| boxes(2.25f32.powi(i))));
+            }
+            let index = Index::new(&colliders);
+            let mut ids = index.objects.order.clone();
+            ids.sort_unstable();
+            assert_eq!(ids, (0..colliders.len()).collect::<Vec<_>>());
+            assert_eq!(index.objects.nodes.iter().any(|n| n.count > 4), skewed);
+            assert_eq!(
+                index.closest(&colliders, -Vec3::X, Vec3::X, 2., false),
+                Some((0, 0.5))
+            );
+        }
+    }
+
+    #[test]
+    fn axis_aligned_stock_keeps_exact_optical_distances_and_ids() {
+        use crate::scene::procedural_indoor::{
+            cameras::coverage::Coverage,
+            layout::{stream, IndoorLayout, IndoorManifest},
+        };
+        let mut rng = stream(8313, 440);
+        let mut counts = [0; 2];
+        let mut hits = 0;
+        for seed in [7200007, 7200035, 7200093, 7200140, 7201463, 7202817] {
+            let kind = if seed == 7202817 {
+                IndoorLayout::Hallway
+            } else {
+                IndoorLayout::Mixed
+            };
+            let room = IndoorManifest::generate_with_humans(seed, kind, 0.65, 0, 0.45).unwrap();
+            let mut coverage = Coverage::for_ceiling_search(&room);
+            let mut rays = Vec::new();
+            for c in &coverage.colliders {
+                if !matches!(c.shape, ColliderShape::AxisAlignedBox | ColliderShape::Box) {
+                    continue;
+                }
+                if matches!(c.shape, ColliderShape::Box) {
+                    assert_ne!(c.inverse, Quat::IDENTITY);
+                    counts[0] += 1;
+                    continue;
+                }
+                assert_eq!(c.inverse, Quat::IDENTITY);
+                counts[1] += 1;
+                for v in [
+                    Vec3::X,
+                    -Vec3::Z,
+                    Vec3::new(rng.random_range(-1.0..1.), 0.15, -1.).normalize(),
+                ] {
+                    rays.push((c.center - v * 2., v));
+                    rays.push((c.center + c.half - v * 0.35, v));
+                }
+            }
+            let query = |cov: &Coverage| {
+                let index = cov.index.as_ref().unwrap();
+                rays.iter()
+                    .map(|&(p, v)| index.closest(&cov.colliders, p, v, 50., false))
+                    .collect::<Vec<_>>()
+            };
+            let fast = query(&coverage);
+            for c in &mut coverage.colliders {
+                if matches!(c.shape, ColliderShape::AxisAlignedBox) {
+                    c.shape = ColliderShape::Box;
+                }
+            }
+            coverage.index = Some(Index::new(&coverage.colliders));
+            let reference = query(&coverage);
+            for (i, (a, b)) in fast.into_iter().zip(reference).enumerate() {
+                assert_eq!(a, b, "{seed} ray {i}");
+                hits += usize::from(a.is_some());
+            }
+        }
+        eprintln!(
+            "oriented={} aligned={} exact hits={hits}",
+            counts[0], counts[1]
+        );
+        assert!(counts[0] > 0 && counts[1] > 100 && hits > 200);
+    }
 
     #[test]
     fn roof_geometry_keeps_shell_ties_first_labels_and_exact_depths() {

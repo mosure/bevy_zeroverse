@@ -36,6 +36,9 @@ fn content_guaranteed(
 
 enum ColliderShape {
     Box,
+    AxisAlignedBox,
+    Partition(super::super::program::PartitionCut),
+    Section(super::super::geometry::stock::CutSection),
     Triangle([Vec3; 3]),
     Louver(super::super::architecture::doors::FittedLouver),
 }
@@ -610,6 +613,14 @@ impl Coverage {
         if owner.is_some() {
             portal_owners.push((colliders.len(), None));
         }
+        // Resolve the local space once per installation. Most wall, rail,
+        // glazing and floor boxes have no rotation. Keep even very small
+        // nonzero angles on the oriented path and leave IDs in place.
+        for collider in &mut colliders {
+            if matches!(collider.shape, ColliderShape::Box) && collider.inverse == Quat::IDENTITY {
+                collider.shape = ColliderShape::AxisAlignedBox;
+            }
+        }
         if detailed_ceiling {
             triangles::append_ceiling(scene, &mut colliders);
         }
@@ -824,6 +835,15 @@ impl Coverage {
 }
 
 fn ray_box(origin: Vec3, direction: Vec3, half: Vec3) -> Option<f32> {
+    box_interval(origin, direction, half).map(|hit| hit.0)
+}
+
+#[inline]
+pub(in crate::scene::procedural_indoor) fn box_interval(
+    origin: Vec3,
+    direction: Vec3,
+    half: Vec3,
+) -> Option<(f32, f32)> {
     let mut near: f32 = 0.0;
     let mut far: f32 = f32::INFINITY;
     for axis in 0..3 {
@@ -841,7 +861,7 @@ fn ray_box(origin: Vec3, direction: Vec3, half: Vec3) -> Option<f32> {
             }
         }
     }
-    (far > 0.0).then_some(near)
+    (far > 0.0).then_some((near, far))
 }
 
 #[cfg(test)]

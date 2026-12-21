@@ -1,6 +1,12 @@
 use super::*;
 
 #[test]
+fn raw_plane_rejects_overflow_even_when_byte_length_would_wrap_to_zero() {
+    assert!(validate_plane(&[], usize::MAX / 16 + 1, 1, 0).is_err());
+    assert!(validate_plane(&[], usize::MAX, 1, 0).is_err());
+}
+
+#[test]
 fn every_supported_rgb_sum_decodes_without_ambiguity() {
     for count in 1..=MAX_CAMERAS {
         for mask in 0..(1u32 << count) {

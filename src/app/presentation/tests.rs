@@ -98,6 +98,7 @@ fn viewer_launch_defaults_and_kiosk_share_the_same_policy_on_both_platforms() {
             config.kiosk && config.hdr && config.fullscreen && config.camera_grid && config.editor
         );
         assert!(view(&config).viewport_only);
+        assert!(view(&config).fade_light_switches);
         assert_eq!(config.preview_aa, PreviewAa::Taa);
         assert_eq!(config.num_cameras, 1);
         assert_eq!(config.regenerate_ms, 30_000);
@@ -247,6 +248,7 @@ fn kiosk_links_are_sparse_and_preserve_edits_including_revealed_controls() {
         ("fullscreen", "false"),
         ("preview_aa", "off"),
         ("view.viewport_only", "false"),
+        ("view.fade_light_switches", "false"),
         ("camera.path_length_min", "3"),
         ("kiosk", "true"),
     ];
@@ -263,6 +265,7 @@ fn kiosk_links_are_sparse_and_preserve_edits_including_revealed_controls() {
     let restored = url(&decoded).unwrap();
     assert_eq!(query::expand(&restored), query::expand(&config));
     assert!(!view(&restored).viewport_only);
+    assert!(!view(&restored).fade_light_switches);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

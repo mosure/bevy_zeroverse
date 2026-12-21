@@ -631,8 +631,8 @@ fn full_room_collision_mesh_preserves_face_order_and_object_transforms() {
         g.objects
             .push(block(Vec3::new(0., 0.35, -0.1), Vec3::new(0.6, 0.1, 0.4)));
     }
-    let tree = Tree::new(&scene, &g);
-    let mut iter = tree.triangles.iter();
+    let mut tree = Tree::new(&scene, &g);
+    let mut iter = tree.triangles.inspect();
     for (part, (owner, tf, a)) in std::iter::once((None, Transform::IDENTITY, &g.architecture))
         .chain(
             scene
@@ -646,20 +646,81 @@ fn full_room_collision_mesh_preserves_face_order_and_object_transforms() {
         assert_eq!(tree.parts[part].owner, owner);
         for data in a.parts.values() {
             for &face in data.indices.as_chunks::<3>().0 {
-                let expected = Triangle::new(
-                    face.map(|i| tf.transform_point(data.positions[i as usize].into())),
-                    part,
-                );
-                let actual = iter.next().unwrap();
-                assert_eq!(actual.p, expected.p);
-                assert_eq!(actual.part, part);
-                assert_eq!(actual.bounds, expected.bounds);
-                assert_eq!(actual.centroid_sum, expected.centroid_sum);
+                let expected = face.map(|i| tf.transform_point(data.positions[i as usize].into()));
+                let (actual, bb, sum) = iter.next().unwrap();
+                assert_eq!(actual.p, expected);
+                assert_eq!(actual.part as usize, part);
+                assert_eq!(bb, bounds(expected.into_iter()));
+                assert_eq!(sum, expected[0] + expected[1] + expected[2]);
             }
         }
     }
     assert!(iter.next().is_none());
+    drop(iter);
     assert_eq!(tree.triangles.len(), tree.triangles.capacity());
+    let mut id = 0;
+    while id < tree.nodes.len() {
+        tree.children(id);
+        id += 1;
+    }
+    for (face, bb, sum) in tree.triangles.inspect() {
+        assert_eq!(bb, bounds(face.p.into_iter()));
+        assert_eq!(sum, face.p[0] + face.p[1] + face.p[2]);
+    }
     let local = Tree::with_region(&scene, &g, Some((Vec3::splat(1000.), Vec3::splat(1001.))));
     assert_eq!(local.triangles.capacity(), 0);
+}
+
+#[test]
+fn sweep_batches_match_independent_visits_through_touching_and_empty_space() {
+    let (scene, mut geometry) = empty();
+    for x in -5..=5 {
+        geometry
+            .architecture
+            .append_assembly(block(Vec3::new(x as f32, 1., 0.), Vec3::splat(0.5)));
+    }
+    let mut scalar = Tree::new(&scene, &geometry);
+    let mut batched = Tree::new(&scene, &geometry);
+    let mut saw_contact = false;
+    let mut saw_clear = false;
+    for n in [0, 1, 3, 4, 15, 16, 17, 31, 64] {
+        for offset in [-0.0002, -0.00001, 0., 0.00001, 0.0002, 0.2] {
+            for flip in [-1., 1.] {
+                let sweeps: Vec<_> = (0..n)
+                    .map(|i| {
+                        let mut frame = Transform::from_xyz(
+                            flip * (i % 9) as f32 - 1.,
+                            1.,
+                            if i + 1 < n {
+                                if i % 2 == 0 {
+                                    1.
+                                } else {
+                                    -1.
+                                }
+                            } else {
+                                0.35 + offset
+                            },
+                        );
+                        if i + 1 < n {
+                            frame.rotate_y(0.2 * i as f32);
+                        }
+                        Sweep {
+                            local: (Vec3::splat(-0.1), Vec3::splat(0.1)),
+                            frame,
+                            shape: SweepShape::Box,
+                        }
+                    })
+                    .collect();
+                let bounds: Vec<_> = sweeps.iter().map(|s| s.world()).collect();
+                let expected = sweeps
+                    .iter()
+                    .any(|&s| scalar.hits(s, None, &[], None, None));
+                let actual = batched.hits_group(&sweeps, &bounds, Contacts::default());
+                assert_eq!(expected, actual, "n={n}, offset={offset}, sign={flip}");
+                saw_contact |= expected;
+                saw_clear |= !expected && n > 16;
+            }
+        }
+    }
+    assert!(saw_clear && saw_contact);
 }

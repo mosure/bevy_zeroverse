@@ -77,7 +77,7 @@ impl CameraSettings {
 
 /// Try the preferred bank first. A tight reference or peer edge may require a
 /// smaller angle. Previously accepted camera positions and paths are never lost.
-pub(super) fn fit_to_rig(scene: &mut IndoorManifest) {
+pub(super) fn fit_to_rig(scene: &mut IndoorManifest, subject: Option<usize>) {
     let settings = &scene.camera_settings;
     let support = settings.roll.support_degrees().to_radians();
     if !settings.fit_roll_after_placement()
@@ -160,6 +160,11 @@ pub(super) fn fit_to_rig(scene: &mut IndoorManifest) {
             views[index] = incumbent_views;
             scene.cameras[index] = source.clone();
         }
+    }
+    if let Some(slot) = subject {
+        // Reuse the visibility grids with the fitted orientations. Sharing a
+        // subject never changes the chosen rolls or admits another rig.
+        super::ceiling::share_occupant(scene, slot, &coverage, &mut views);
     }
 }
 

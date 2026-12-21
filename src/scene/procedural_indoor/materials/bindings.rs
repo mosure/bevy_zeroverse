@@ -194,7 +194,7 @@ impl IndoorMaterials {
         // as an EnvironmentMapLight on a camera.
         let transport =
             super::super::gi::BakeScene::from_manifest(scene, &result, materials, images);
-        result.build_environment(scene, &transport, images);
+        result.build_environment(scene, &ProbeTrace::new(scene, &transport), images);
         result
     }
 
@@ -304,8 +304,9 @@ impl IndoorMaterials {
             selection,
             groom_lines,
             gpu,
-            false,
+            gpu::MapSchedule::Inline,
         ))
+        .expect("inline material construction does not dispatch worker jobs")
     }
 
     pub async fn build_async(
@@ -314,7 +315,9 @@ impl IndoorMaterials {
         images: &mut impl super::super::preparation::AssetStore<Image>,
         materials: &mut impl super::super::preparation::AssetStore<StandardMaterial>,
     ) -> Self {
-        Self::build_async_with_selection(scene, quality, images, materials, None, None, false).await
+        Self::build_async_with_selection(scene, quality, images, materials, None, None, false)
+            .await
+            .expect("standalone material construction does not dispatch worker jobs")
     }
 
     pub(crate) async fn build_async_with_selection(
@@ -325,10 +328,10 @@ impl IndoorMaterials {
         selection: Option<&MaterialSelection>,
         groom_lines: Option<&super::super::humans::grooming::GroomLines>,
         gpu: bool,
-    ) -> Self {
+    ) -> Result<Self, String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            Self::build_fitted(
+            Ok(Self::build_fitted(
                 scene,
                 quality,
                 images,
@@ -336,10 +339,15 @@ impl IndoorMaterials {
                 selection,
                 groom_lines,
                 gpu,
-            )
+            ))
         }
         #[cfg(target_arch = "wasm32")]
         {
+            let schedule = if selection.is_some() {
+                gpu::MapSchedule::Worker
+            } else {
+                gpu::MapSchedule::Cooperative
+            };
             let definitions = definitions(scene);
             let mut maps = Vec::with_capacity(definitions.len());
             for definition in &definitions {
@@ -349,15 +357,17 @@ impl IndoorMaterials {
                     || selection.is_some_and(|s| !s.needs_maps(scene, surface))
                 {
                     None
+                } else if schedule == gpu::MapSchedule::Cooperative {
+                    prepare_map(scene, definition, gpu)
                 } else if let Some(p) = &scene.program {
                     Some(
                         gpu::Maps::scheduled(
                             &p.materials[surface as usize],
                             scene.floor_style,
                             gpu,
-                            true,
+                            schedule,
                         )
-                        .await,
+                        .await?,
                     )
                 } else {
                     Some(gpu::Maps::Cpu(Box::new(
@@ -368,7 +378,7 @@ impl IndoorMaterials {
                             roughness,
                             None,
                         )
-                        .await,
+                        .await?,
                     )))
                 };
                 maps.push(map);
@@ -383,7 +393,7 @@ impl IndoorMaterials {
                 selection,
                 groom_lines,
                 gpu,
-                true,
+                schedule,
             )
             .await
         }
@@ -400,8 +410,9 @@ impl IndoorMaterials {
         selection: Option<&MaterialSelection>,
         groom_lines: Option<&super::super::humans::grooming::GroomLines>,
         gpu: bool,
-        cooperative: bool,
-    ) -> Self {
+        schedule: gpu::MapSchedule,
+    ) -> Result<Self, String> {
+        let cooperative = schedule != gpu::MapSchedule::Inline;
         let fixture_positions = super::super::architecture::fixture_positions(scene);
         let mut handles = Vec::new();
         let mut gpu_bakes = gpu::Requests::default();
@@ -609,9 +620,9 @@ impl IndoorMaterials {
             selection.map(|s| &s.finishes),
             gpu,
             &mut gpu_bakes,
-            cooperative,
+            schedule,
         )
-        .await;
+        .await?;
         polymer::install(scene, materials, selection, &mut variants);
         garment_stock::install(scene, materials, selection, &mut variants);
         drinkware::install(scene, &handles, materials, selection, &mut variants);
@@ -763,9 +774,9 @@ impl IndoorMaterials {
             materials,
             gpu,
             &mut gpu_bakes,
-            cooperative,
+            schedule,
         )
-        .await
+        .await?
         {
             for (binding, handle) in pair.into_iter().enumerate() {
                 variants.insert(
@@ -802,32 +813,32 @@ impl IndoorMaterials {
             let transport =
                 super::super::gi::BakeScene::from_manifest(scene, &result, materials, images);
             #[cfg(not(target_arch = "wasm32"))]
-            result.build_environment(scene, &transport, images);
+            result.build_environment(scene, &ProbeTrace::new(scene, &transport), images);
             #[cfg(target_arch = "wasm32")]
             if cooperative {
                 result
                     .build_environment_async(scene, &transport, images)
                     .await;
             } else {
-                result.build_environment(scene, &transport, images);
+                result.build_environment(scene, &ProbeTrace::new(scene, &transport), images);
             }
         }
-        result
+        Ok(result)
     }
 
     pub(crate) fn build_environment(
         &mut self,
         scene: &IndoorManifest,
-        transport: &super::super::gi::BakeScene,
+        trace: &ProbeTrace<'_>,
         images: &mut impl super::super::preparation::AssetStore<Image>,
     ) {
+        let transport = trace.transport;
         let plans = reflections::plans(scene, transport);
         let origins: Vec<_> = std::iter::once(transport.reflection_origin(scene))
             .chain(plans.iter().map(|p| p.translation))
             .collect();
         let mut maps = environment::insert_many(
-            scene,
-            transport,
+            trace,
             &origins,
             images,
             &mut self.gpu_bakes,
@@ -859,7 +870,7 @@ impl IndoorMaterials {
     ) {
         let [diffuse, specular] = if self.gpu_environment {
             let pixels = environment::cooperative::trace_async(scene, transport).await;
-            environment::gpu::prepare(pixels, images, &mut self.gpu_bakes)
+            environment::gpu::prepare(pixels, scene.generator_version, images, &mut self.gpu_bakes)
         } else {
             environment::build_async(scene, transport)
                 .await

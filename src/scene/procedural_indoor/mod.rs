@@ -34,6 +34,7 @@ pub(crate) mod shading;
 mod sky;
 mod studio;
 pub use shading::GlassFilter;
+pub use studio::{StudioProgress, StudioSkip, StudioSkipReason, StudioStage, StudioStageTimes};
 pub mod validation;
 
 use crate::{
@@ -146,7 +147,9 @@ impl Plugin for ProceduralIndoorPlugin {
         #[cfg(not(target_arch = "wasm32"))]
         app.add_systems(
             PreUpdate,
-            (lighting::finish, lighting::finish_gpu).after(regenerate),
+            (lighting::finish, lighting::publish_probe)
+                .chain()
+                .after(regenerate),
         );
         app.add_systems(
             PostUpdate,
@@ -234,7 +237,7 @@ pub(crate) fn retire_rejected_capture(world: &mut World, seed: u64) -> Result<()
         world.remove_resource::<gi::gpu::GpuBakeRequest>();
         world.remove_resource::<gi::gpu::GiGpuReadiness>();
         world.remove_resource::<lighting::PendingLighting>();
-        world.remove_resource::<lighting::PendingGpuLighting>();
+        world.remove_resource::<lighting::PendingProbe>();
         world.insert_resource(gi::GiPrefetch::default());
     }
     crate::sample::retire_rejected_buffers(world);
@@ -310,7 +313,11 @@ struct PendingIndoor {
 #[derive(bevy::ecs::system::SystemParam)]
 struct SpeculativePreparation<'w, 's> {
     time: crate::app::StudioTime<'w>,
+    device: Option<Res<'w, bevy::render::renderer::RenderDevice>>,
+    defaults: Option<Res<'w, crate::camera::DefaultZeroverseCamera>>,
     future_assets: ResMut<'w, preparation::residency::FutureAssets>,
+    image_policy: Option<Res<'w, preparation::IndoorImagePolicy>>,
+    uploads: Option<ResMut<'w, preparation::IndoorImageUploads>>,
     material_compute: Res<'w, materials::gpu::MaterialComputeAvailable>,
     capture: Option<Res<'w, crate::sample::CaptureProgress>>,
     sampler: Option<Res<'w, crate::sample::SamplerState>>,
@@ -338,12 +345,20 @@ fn regenerate(
 ) {
     let SpeculativePreparation {
         time,
+        device,
+        defaults,
         mut future_assets,
+        image_policy,
+        mut uploads,
         material_compute,
         capture,
         sampler,
         copiers,
     } = speculative;
+    let image_policy = image_policy.as_deref().copied().unwrap_or_default();
+    if let Some(uploads) = uploads.as_deref_mut() {
+        uploads.0.clear();
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let current_indoor = settings.scene_type == ZeroverseSceneType::ProceduralIndoor
         && args.scene_type == ZeroverseSceneType::ProceduralIndoor;
@@ -366,7 +381,7 @@ fn regenerate(
             commands.remove_resource::<gi::gpu::GpuBakeRequest>();
             commands.remove_resource::<gi::gpu::GiGpuReadiness>();
             commands.remove_resource::<lighting::PendingLighting>();
-            commands.remove_resource::<lighting::PendingGpuLighting>();
+            commands.remove_resource::<lighting::PendingProbe>();
         }
         commands.remove_resource::<gi::BakeStatistics>();
         return;
@@ -387,6 +402,13 @@ fn regenerate(
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if prefetch.depth == 0 && pending.prefetched.len() != 0 {
+            prefetch.discarded += pending.prefetched.len() as u64;
+            pending.prefetched = default();
+            future_assets.clear();
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if prefetch.depth == 0
             || !current_indoor
             || !args.headless
@@ -403,15 +425,23 @@ fn regenerate(
         // Idle promotion consumes one authorized slot. Replenish only when an
         // actual next request extends that budget, preserving shard boundaries.
         #[cfg(not(target_arch = "wasm32"))]
-        if pending.prefetched.len() != prefetch.depth.min(preparation::pipeline::MAX_DEPTH) {
-            if let Some(key) = pending.key.clone() {
+        {
+            let pending = &mut *pending;
+            if let Some(key) = pending
+                .key
+                .as_ref()
+                .filter(|key| !pending.prefetched.matches_plan(key.seed, &prefetch))
+            {
                 let (started, discarded) = pending.prefetched.fill_plan(
-                    &key,
+                    key,
                     prefetch.depth,
                     prefetch.explicit_seeds.as_deref(),
                     &prefetch.planned_camera_extents,
-                    |next| next.spawn(&images, &materials, &meshes),
+                    |next| next.spawn(&images, &materials, &meshes, image_policy),
                 );
+                if discarded > 0 {
+                    future_assets.retain_prefix(pending.prefetched.len() - started);
+                }
                 prefetch.started += started as u64;
                 prefetch.discarded += discarded as u64;
             }
@@ -427,7 +457,7 @@ fn regenerate(
                 .as_ref()
                 .is_some_and(|capture| capture.readback_in_flight())
         {
-            if let Some(key) = pending.prefetched.front_key().cloned() {
+            if let Some((key, job)) = pending.prefetched.front_mut() {
                 #[cfg(not(target_arch = "wasm32"))]
                 let copies_submitted = capture.as_ref().is_some_and(|capture| {
                     capture.copies_submitted(
@@ -441,21 +471,23 @@ fn regenerate(
                 });
                 #[cfg(target_arch = "wasm32")]
                 let copies_submitted = false;
-                if let Some(job) = pending.prefetched.front_mut() {
-                    prefetch.staged_rooms += u64::from(future_assets.stage(
-                        job,
-                        &key,
-                        copies_submitted,
-                        &mut images,
-                        &mut materials,
-                        &mut meshes,
-                    ));
+                if future_assets.stage(
+                    job,
+                    key,
+                    copies_submitted,
+                    &mut images,
+                    &mut materials,
+                    &mut meshes,
+                ) {
+                    prefetch.staged_rooms += 1;
+                    if let Some(uploads) = uploads.as_deref_mut() {
+                        uploads.0.extend(future_assets.images.iter().copied());
+                    }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some((second_key, job)) = pending.prefetched.second_mut() {
-                    if *second_key == key.successor() {
-                        future_assets.stage_second(job, second_key, copies_submitted, &mut images);
-                    }
+                    // stage_second verifies adjacency to the exact staged head.
+                    future_assets.stage_second(job, second_key, copies_submitted, &mut images);
                 }
             }
         }
@@ -465,7 +497,8 @@ fn regenerate(
     // restart the job or mix its geometry with newer lighting/motion settings.
     let automatic =
         !args.headless && args.regenerate_ms > 0 && !sampler.as_ref().is_some_and(|s| s.enabled);
-    let (args, settings, gi_settings) = pending.settings.clone().expect("requested settings");
+    let pending = &mut *pending;
+    let (args, settings, gi_settings) = pending.settings.as_ref().expect("requested settings");
     if sequence.base_seed.is_none() || sequence.configured_seed != args.indoor_seed {
         sequence.configured_seed = args.indoor_seed;
         sequence.base_seed = Some(args.indoor_seed.unwrap_or_else(|| rand::rng().random()));
@@ -497,17 +530,20 @@ fn regenerate(
     if waiting_for_humans {
         return;
     }
-    let mut key = preparation::pipeline::Request::new(seed, &args, &settings, gi_settings);
-    key.camera_extents = prefetch
+    let camera_extents = prefetch
         .active_camera_extents
         .as_ref()
         .filter(|(s, _)| *s == seed)
-        .map(|(_, bank)| bank.clone());
-    if pending.key.as_ref() != Some(&key) {
-        pending.key = Some(key.clone());
-        pending.task = None;
-    }
-    if pending.task.is_none() {
+        .map(|(_, bank)| bank);
+    // A regeneration replaces the immutable settings snapshot and clears the
+    // task. Polling the same job need not clone JSON and every camera format.
+    let matches = pending
+        .key
+        .as_ref()
+        .is_some_and(|key| key.seed == seed && key.camera_extents.as_ref() == camera_extents);
+    if pending.task.is_none() || !matches {
+        let mut key = preparation::pipeline::Request::new(seed, args, settings, *gi_settings);
+        key.camera_extents = camera_extents.cloned();
         // From this point the requested room must satisfy the ordinary complete
         // asset barrier, whether it came from lookahead or fresh construction.
         let studio_job = pending.studio.take(&key);
@@ -524,16 +560,18 @@ fn regenerate(
             prefetch.hits += 1;
         } else {
             future_assets.clear();
-            pending.task = Some(key.spawn(&images, &materials, &meshes));
+            pending.task = Some(key.spawn(&images, &materials, &meshes, image_policy));
         }
+        pending.key = Some(key);
     }
+    let key = pending.key.as_ref().expect("requested indoor job");
     #[cfg(not(target_arch = "wasm32"))]
     let policy = preparation::wait::WaitPolicy::for_capture(
-        &args,
+        args,
         sampler.as_deref(),
         capture.as_deref(),
         current_indoor,
-        pending.key.as_ref() == Some(&key),
+        key.seed == seed,
     );
     let job = pending.task.as_mut().unwrap();
     #[cfg(not(target_arch = "wasm32"))]
@@ -543,19 +581,47 @@ fn regenerate(
     let Some(result) = result else {
         return;
     };
+    let (args, settings, _) = pending.settings.take().expect("requested settings");
     pending.task = None;
     pending.requested = false;
     generation.pending = false;
+    // A sampled angular lens can require larger faces than its logical
+    // sensor. Fail through the usual request/Studio path while the old room,
+    // render targets and their handles are still intact.
+    let result = result.and_then(|scene| {
+        if let Some(device) = device {
+            let fallback = defaults
+                .and_then(|c| c.resolution)
+                .unwrap_or_else(|| UVec2::new(args.width as u32, args.height as u32));
+            crate::camera::target_limits::indoor(
+                &args,
+                &scene.manifest,
+                settings.num_cameras,
+                fallback,
+                &device.limits(),
+            )?;
+        }
+        Ok(scene)
+    });
     let mut prepared = match result {
         Ok(scene) => scene,
         Err(error) => {
-            error!("procedural_indoor generation rejected: {error}");
+            if automatic
+                && matches!(
+                    &error,
+                    crate::sample::failure::CaptureError::Rejected { .. }
+                )
+            {
+                warn!("Studio could not prepare seed {seed}: {error}");
+            } else {
+                error!("procedural_indoor generation rejected: {error}");
+            }
             if !args.headless && !sampler.as_ref().is_some_and(|s| s.enabled) {
-                if let Some(retry_at) =
-                    studio::next_attempt(&key, &error, automatic, time.elapsed())
+                if let Some(retry_at) = studio::next_attempt(key, &error, automatic, time.elapsed())
                 {
                     sequence.index = sequence.index.wrapping_add(1);
                     if automatic {
+                        pending.studio.record_skip((&error).into());
                         pending.studio.retry_after = Some(retry_at);
                         generation.skipped_seed = Some(seed);
                         pending.studio.recover_empty_viewport = old.is_empty();
@@ -563,7 +629,7 @@ fn regenerate(
                 } else {
                     generation.skipped_seed = None;
                     generation.consecutive_timeouts = 0;
-                    pending.studio.block(&key);
+                    pending.studio.block(key.clone());
                 }
             }
             commands.insert_resource(crate::sample::CaptureFailure(Some(error.to_string())));
@@ -621,7 +687,7 @@ fn regenerate(
     {
         generation.lighting_pending = prepared.cpu_bake.is_some() || prepared.gpu_request.is_some();
         if let Some(task) = prepared.cpu_bake.take() {
-            commands.insert_resource(lighting::PendingLighting { root, task });
+            commands.insert_resource(lighting::PendingLighting { root, seed, task });
         } else {
             commands.remove_resource::<lighting::PendingLighting>();
         }
@@ -630,16 +696,16 @@ fn regenerate(
     {
         commands.remove_resource::<gi::gpu::GpuBakeRequest>();
         commands.remove_resource::<gi::gpu::GiGpuReadiness>();
-        commands.remove_resource::<lighting::PendingGpuLighting>();
+        commands.remove_resource::<lighting::PendingProbe>();
     }
     if let Some((image, transform, statistics)) = prepared.probes.take() {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(request) = prepared.gpu_request.as_ref() {
-            commands.insert_resource(lighting::PendingGpuLighting {
+            commands.insert_resource(lighting::PendingProbe {
                 root,
                 image: image.clone(),
                 transform,
-                readiness: request.readiness.clone(),
+                gpu: Some(request.readiness.clone()),
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -661,13 +727,15 @@ fn regenerate(
         commands.insert_resource(statistics);
     } else {
         commands.remove_resource::<gi::BakeStatistics>();
-        if !args.headless || crate::render::sensor::captures_rgb(&args) {
-            objects::equipment::signals::strings::spawn_miniature_lights(
-                manifest,
-                root,
-                &mut commands,
-            );
-        }
+    }
+    // A pre-staged CPU probe uses the same practical lights as a bake
+    // completed after installation. Only GPU GI replaces these sources.
+    #[cfg(not(target_arch = "wasm32"))]
+    let gpu_gi = prepared.gpu_request.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let gpu_gi = false;
+    if !gpu_gi && (!args.headless || crate::render::sensor::captures_rgb(&args)) {
+        objects::equipment::signals::strings::spawn_miniature_lights(manifest, root, &mut commands);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(request) = prepared.gpu_request.take() {
@@ -720,6 +788,9 @@ fn regenerate(
         settings.num_cameras
     );
     prepared.spawn_groups(root, &mut commands);
+    if let Some(mut uploads) = uploads {
+        uploads.record(&prepared.images);
+    }
     prepared.images.commit(&mut images);
     prepared.materials.commit(&mut materials);
     prepared.meshes.commit(&mut meshes);
@@ -737,12 +808,16 @@ fn regenerate(
         0
     };
     let (started, discarded) = pending.prefetched.fill_plan(
-        &key,
+        key,
         depth,
         prefetch.explicit_seeds.as_deref(),
         &prefetch.planned_camera_extents,
-        |next| next.spawn(&images, &materials, &meshes),
+        |next| next.spawn(&images, &materials, &meshes, image_policy),
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    if discarded > 0 {
+        future_assets.retain_prefix(pending.prefetched.len() - started);
+    }
     prefetch.started += started as u64;
     prefetch.discarded += discarded as u64;
 }

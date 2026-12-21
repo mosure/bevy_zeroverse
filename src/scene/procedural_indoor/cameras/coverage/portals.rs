@@ -75,6 +75,45 @@ fn facing_panel(size: Vec3, toward: Vec3) -> (Vec3, Vec3, Vec3) {
     )
 }
 
+impl VisibilityView {
+    /// The same metric patch serves the visibility and resolution tests.
+    /// This is a proxy for the torso, not an estimate of a person's mask.
+    fn body_patch(&self, point: Vec3) -> [Vec3; 4] {
+        let across = (point - self.pose.translation)
+            .cross(Vec3::Y)
+            .normalize_or_zero()
+            * 0.09;
+        [
+            point,
+            point + across,
+            point - across,
+            point + Vec3::Y * 0.08,
+        ]
+    }
+
+    /// Area of the horizontal and vertical tangents, in units of the
+    /// shorter sensor dimension squared. Projection incorporates the angular
+    /// lens at this bearing. Translation of the principal point cancels.
+    pub(in super::super) fn body_patch_area(&self, point: Vec3) -> f32 {
+        let inverse = self.pose.rotation.inverse();
+        let project = |p: Vec3| {
+            let p = inverse * (p - self.pose.translation);
+            if let Some(lens) = &self.lens {
+                let [w, h] = lens.image_size;
+                Some(Vec2::from(lens.project(p.to_array())?) / w.min(h) as f32)
+            } else {
+                (p.z < -0.1).then(|| p.xy() / (-2. * p.z * self.scale.min_element()))
+            }
+        };
+        let [Some(center), Some(right), Some(left), Some(upper)] =
+            self.body_patch(point).map(project)
+        else {
+            return 0.;
+        };
+        (right - left).perp_dot(upper - center).abs()
+    }
+}
+
 impl Coverage {
     fn collect_portal_subjects(scene: &IndoorManifest) -> PortalTargets {
         let Some(program) = &scene.program else {
@@ -325,18 +364,9 @@ impl Coverage {
     }
 
     pub(in super::super) fn sees_body_patch(&self, view: &VisibilityView, point: Vec3) -> bool {
-        let across = (point - view.pose.translation)
-            .cross(Vec3::Y)
-            .normalize_or_zero()
-            * 0.09;
-        [
-            point,
-            point + across,
-            point - across,
-            point + Vec3::Y * 0.08,
-        ]
-        .into_iter()
-        .all(|p| self.sees_body_point(view, p))
+        view.body_patch(point)
+            .into_iter()
+            .all(|p| self.sees_body_point(view, p))
     }
 
     /// Shared body landmark and, if both landmarks are unobstructed, a
@@ -416,6 +446,26 @@ impl Coverage {
 
     pub(in super::super) fn only_small_portal_subjects(&self, scene: &IndoorManifest) -> bool {
         self.portal_targets(scene).only_additional
+    }
+
+    /// Use only a passage already crossed by the sightline into the occupied bay.
+    pub(in super::super) fn occupied_opening(
+        &self,
+        scene: &IndoorManifest,
+        eye: Vec3,
+        point: Vec3,
+    ) -> Option<(Vec2, f32)> {
+        let plan = scene.program.as_ref()?;
+        self.portal_targets(scene)
+            .openings
+            .iter()
+            .find(|p| {
+                let z = &plan.zones[p.zone];
+                point.xz().cmpge(z.min).all()
+                    && point.xz().cmple(z.max).all()
+                    && p.crosses(eye, point)
+            })
+            .map(|p| (p.opening, p.half_width))
     }
 
     /// An unrestricted rig can retain shared hallway geometry while framing
@@ -656,6 +706,42 @@ impl Opening {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_detail_accounts_for_lens_magnification_pose_and_sensor_aspect() {
+        use bevy_zeroverse_capture::calibration::{Fisheye, FisheyeFit, FisheyeSensor};
+        let mut v = VisibilityView {
+            lens: None,
+            pose: Transform::IDENTITY,
+            scale: Vec2::new(1.3, 1.),
+            offset: Vec2::ZERO,
+            points: vec![],
+            pixel_count: 0,
+        };
+        let p = Vec3::NEG_Z * 2.;
+        let area = v.body_patch_area(p);
+        assert!((area - 0.18 * 0.08 / 16.).abs() < 1e-8);
+        assert!((v.body_patch_area(2. * p) * 4. - area).abs() < 1e-8);
+        v.pose.rotation = Quat::from_rotation_z(0.62);
+        v.offset = Vec2::new(0.04, -0.025);
+        assert!((v.body_patch_area(p) - area).abs() < 1e-8);
+        v.scale *= 0.5;
+        assert!((v.body_patch_area(p) - 4. * area).abs() < 1e-8);
+        assert_eq!(v.body_patch_area(-p), 0.);
+        let sensor = FisheyeSensor {
+            lens: Fisheye {
+                coefficients: [0.017, -0.001, 0., 0.],
+                max_angle: 1.72,
+            },
+            fit: FisheyeFit::Circular,
+            anisotropy: 1.,
+        };
+        v.lens = Some(sensor.calibration([1250, 1000], [0., 0.]).unwrap());
+        let angular = v.body_patch_area(p);
+        assert!(angular > 0. && angular < area);
+        v.lens = Some(sensor.calibration([400, 500], [0., 0.]).unwrap());
+        assert!((angular - v.body_patch_area(p)).abs() < 1e-8);
+    }
 
     #[test]
     fn stockroom_targets_use_the_visible_carton_face_and_actual_door_opening() {

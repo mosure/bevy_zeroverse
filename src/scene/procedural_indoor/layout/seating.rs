@@ -198,11 +198,18 @@ fn insertion_placements(
 impl IndoorManifest {
     pub(super) fn settle_seating(&mut self) {
         let structure = PlacementStructure::new();
+        let bay = OnceCell::new();
         let chairs: Vec<_> = self
             .objects
             .iter()
             .filter(|o| {
-                !o.neighbor && o.kind == ObjectKind::Chair && o.interaction_target.is_some()
+                o.kind == ObjectKind::Chair
+                    && o.interaction_target.is_some_and(|target| {
+                        !o.neighbor
+                            || (self.generator_version >= 518
+                                && o.support.is_none()
+                                && self.objects[target].kind == ObjectKind::Desk)
+                    })
             })
             .map(|o| o.id)
             .collect();
@@ -305,6 +312,17 @@ impl IndoorManifest {
             // Bounded backtracking retains a sampled insertion depth, never
             // forces a collision or changes the person's body dimensions to make it fit.
             let fit = SeatFit::new(id, table.id);
+            // A bay has a different outline and a reserved passage. Reuse
+            // that space for all proposals, retaining its stricter furniture
+            // margins even when the main room allows an under-desk fit.
+            let clear_chair = |scene: &IndoorManifest, moved: &IndoorObject| {
+                if moved.neighbor {
+                    bay.get_or_init(|| furnishing::neighbor::Bay::sample(scene).0)
+                        .chair_clear(scene, moved)
+                } else {
+                    scene.placement_clear_fitting(moved, 0.014, false, &structure, Some(&fit))
+                }
+            };
             let clear_person = |scene: &IndoorManifest, h: &humans::IndoorHuman| {
                 humans::placement_clear_at_seat(scene, h, &structure, Some(&fit))
             };
@@ -326,7 +344,7 @@ impl IndoorManifest {
                 if settings
                     .iter()
                     .any(|&i| !self.chair_item_in_reach(&self.objects[i], &moved))
-                    || !self.placement_clear_fitting(&moved, 0.014, false, &structure, Some(&fit))
+                    || !clear_chair(self, &moved)
                 {
                     continue;
                 }
@@ -351,13 +369,10 @@ impl IndoorManifest {
                         .iter()
                         .filter(|h| Some(h.id) != occupant.map(|i| self.humans[i].id))
                         .all(|h| {
-                            let (lo, hi) = h.bounds();
+                            let person = h.bounds();
                             let affected = std::iter::once(&self.objects[id])
                                 .chain(screens.iter().map(|s| &self.objects[s.id]))
-                                .any(|o| {
-                                    let (a, b) = o.bounds();
-                                    lo.cmplt(b).all() && hi.cmpgt(a).all()
-                                });
+                                .any(|o| humans::near_furniture(person, o.bounds()));
                             !affected || clear_person(self, h)
                         });
                 let moved_person = occupant.and_then(|i| {
@@ -430,6 +445,23 @@ impl IndoorManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tucking_an_empty_chair_keeps_the_adjacent_standing_person_clear() {
+        use crate::scene::procedural_indoor::validation::{validate_geometry, validate_layout};
+        for (seed, density, people) in [(22_513, 0.95, 0.85), (236_538, 0.65, 0.55)] {
+            let room =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, density, 0, people)
+                    .unwrap();
+            assert!(room.humans.iter().any(|p| !p.neighbor && p.chair.is_none()));
+            assert!(room
+                .humans
+                .iter()
+                .all(|p| humans::placement_clear(&room, p)));
+            validate_layout(&room).unwrap();
+            validate_geometry(&room).unwrap();
+        }
+    }
 
     #[test]
     fn chair_in_worktop_frame_matches_all_eight_corners() {

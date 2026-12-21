@@ -24,8 +24,12 @@ mod tests;
 
 use super::{geometry::Geometry, layout::stream, materials::Surface, objects::Assembly};
 use bevy::prelude::*;
+pub(crate) use planning::prepare_fitted;
+#[cfg(test)]
 pub(crate) use planning::{prepare, prepare_world};
 use rand::Rng;
+#[cfg(feature = "viewer")]
+pub(crate) use runtime::install_kiosk_tangents;
 pub use runtime::IndoorMotionPlugin;
 pub(crate) use runtime::{AnimatedBounds, AnimatedPart, CarriedTransform};
 use serde::{Deserialize, Serialize};

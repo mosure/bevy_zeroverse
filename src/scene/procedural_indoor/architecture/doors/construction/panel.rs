@@ -4,6 +4,7 @@ use super::*;
 use crate::scene::procedural_indoor::geometry::Geometry;
 mod curved;
 mod protection;
+mod relief;
 
 fn corners(r: Rect, z: f32) -> [Vec3; 4] {
     [
@@ -61,6 +62,16 @@ fn ring(
     side: f32,
     inside: bool,
 ) {
+    ring_faces(from, to, side, inside, |points, n| quad(g, tf, points, n));
+}
+
+fn ring_faces(
+    from: (Rect, f32),
+    to: (Rect, f32),
+    side: f32,
+    inside: bool,
+    mut emit: impl FnMut([Vec3; 4], Vec3),
+) {
     let a = corners(from.0, from.1);
     let b = corners(to.0, to.1);
     for (i, edge) in [Vec3::NEG_Y, Vec3::X, Vec3::Y, Vec3::NEG_X]
@@ -77,7 +88,7 @@ fn ring(
         } else {
             side * Vec3::Z
         };
-        quad(g, tf, [a[i], a[next], b[next], b[i]], n);
+        emit([a[i], a[next], b[next], b[i]], n);
     }
 }
 
@@ -154,7 +165,7 @@ pub(super) fn build(
         );
         let hand_plate = fit.push_plate.filter(|plate| plate.side == side);
         let hardware_cut = hand_plate.map(|plate| plate.bounds).or_else(|| {
-            (Fit::handle(p, index, side) == DoorHandle::Recessed).then_some(fit.pocket)
+            (Fit::handle(p, index, side) == Some(DoorHandle::Recessed)).then_some(fit.pocket)
         });
         let first = g.uvs.len();
         if let Some(plate) = plate {
@@ -168,6 +179,11 @@ pub(super) fn build(
             blank_face(g, tf, upper, [fit.opening, hardware_cut], z, side);
         } else {
             blank_face(g, tf, face_rect, [fit.opening, hardware_cut], z, side);
+        }
+        if p.panel == DoorPanel::Recessed && p.panel_stock.is_some() && p.finish.is_cut_timber() {
+            if let Some(hole) = fit.opening {
+                relief::rail_grain(&mut g.uvs[first..], hole);
+            }
         }
         if let Some(plate) = hand_plate {
             protection::shoulders(g, plate);
@@ -224,6 +240,10 @@ pub(super) fn build(
             );
         }
         DoorPanel::Recessed => {
+            if let Some(stock) = p.panel_stock {
+                relief::build(g, leaf, hole, stock, j, p, index);
+                return;
+            }
             // Cross rails and the differently sized floating fields meet along a
             // shared boundary. A closed solid door cannot leak sky between bays.
             for side in [-1., 1.] {
@@ -381,15 +401,20 @@ fn blade(g: &mut Geometry, tf: Transform, width: f32, height: f32, gauge: f32, o
     }
 }
 
-pub(super) fn finger_cup(g: &mut Geometry, leaf: Leaf, fit: &Fit, side: f32) {
+pub(super) fn finger_cup(g: &mut Geometry, leaf: Leaf, fit: &Fit, side: f32, roundness: f32) {
     let tf = leaf.transform;
     let outer = fit.pocket;
     let mouth = inset(outer, 0.0032);
-    let bottom = inset(mouth, 0.0028);
     let face_z = side * leaf.size.z * 0.5;
     let lip_z = face_z + side * 0.0022;
     let bottom_z = face_z - side * (leaf.size.z * 0.32).min(0.014);
     ring(g, tf, (outer, face_z), (mouth, lip_z), side, true);
-    ring(g, tf, (mouth, lip_z), (bottom, bottom_z), side, true);
-    face(g, tf, bottom, bottom_z, side);
+    let draft = 0.0028;
+    if roundness > 0. {
+        curved::cup(g, tf, mouth, (lip_z, bottom_z), draft, side, roundness);
+    } else {
+        let bottom = inset(mouth, draft);
+        ring(g, tf, (mouth, lip_z), (bottom, bottom_z), side, true);
+        face(g, tf, bottom, bottom_z, side);
+    }
 }

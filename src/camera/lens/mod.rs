@@ -3,6 +3,7 @@
 //! views. The default pinhole path allocates no nonlinear resources.
 mod activity;
 pub(crate) mod clusters;
+mod layout;
 #[cfg(feature = "viewer")]
 mod preview;
 mod raster;
@@ -13,6 +14,7 @@ mod settings;
 pub use bevy_zeroverse_capture::calibration::{
     CameraCalibration, Fisheye, FisheyeFit, FisheyeSensor,
 };
+pub(crate) use layout::FaceLayout;
 pub(crate) use resolve::face_views;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use resolve::LensJobs;

@@ -24,14 +24,19 @@ impl ImageCopier {
     /// (attachments, rows, padded pixels per row, RGBA channels). Padding is
     /// storage only and must be sliced away before model consumption.
     pub fn gpu_shape(&self) -> [usize; 4] {
-        [self.sources.len(), self.rows, self.padded_row_bytes / 16, 4]
+        [
+            self.sources.len(),
+            self.layout.rows,
+            self.layout.padded_row_bytes / 16,
+            4,
+        ]
     }
     pub fn gpu_target_armed(&self) -> bool {
         self.state.gpu_target.lock().unwrap().is_some()
     }
     pub fn bind_gpu_target(&self, target: GpuCaptureTarget) -> Result<(), String> {
-        if self.state.busy.load(Ordering::Acquire) {
-            return Err("cannot replace an in-flight GPU capture target".into());
+        if let Some(error) = self.failure() {
+            return Err(error);
         }
         let selected = if target.source_indices.is_empty() {
             self.sources.len()
@@ -46,16 +51,16 @@ impl ImageCopier {
             return Err("GPU copy source indices must be unique and in range".into());
         }
         let required = selected
-            .checked_mul(self.padded_row_bytes)
-            .and_then(|n| n.checked_mul(self.rows))
+            .checked_mul(self.layout.padded_row_bytes)
+            .and_then(|n| n.checked_mul(self.layout.rows))
             .ok_or("GPU capture size overflow")? as u64;
-        if self.format != TextureFormat::Rgba32Float
-            || !self.row_bytes.is_multiple_of(16)
+        if self.layout.format != TextureFormat::Rgba32Float
+            || !self.layout.row_bytes.is_multiple_of(16)
             || !target.offset.is_multiple_of(16)
             || target.byte_len < required
             || target
                 .offset
-                .checked_add(required)
+                .checked_add(target.byte_len)
                 .is_none_or(|end| end > target.buffer.size())
             || !target.buffer.usage().contains(wgpu::BufferUsages::COPY_DST)
         {
@@ -63,14 +68,21 @@ impl ImageCopier {
                 "GPU target must be aligned COPY_DST RGBA32Float storage of sufficient size".into(),
             );
         }
-        *self.state.gpu_target.lock().unwrap() = Some(target);
+        // Check ownership under the same lock used by the render graph.
+        // A new request may have arrived during validation.
+        let mut slot = self.state.gpu_target.lock().unwrap();
+        if self.state.busy.load(Ordering::Acquire) {
+            return Err("cannot replace an in-flight GPU capture target".into());
+        }
+        *slot = Some(target);
         Ok(())
     }
     /// Retire speculative bindings that never received a capture request.
     /// Submitted copies retain their own queue-completion leases.
     pub fn unbind_idle_gpu_target(&self) {
+        let mut slot = self.state.gpu_target.lock().unwrap();
         if !self.state.busy.load(Ordering::Acquire) {
-            self.state.gpu_target.lock().unwrap().take();
+            slot.take();
         }
     }
     pub fn take_gpu(&self, id: u64) -> Option<GpuCapturedImages> {

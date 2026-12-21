@@ -212,18 +212,9 @@ fn pull_chair(
     advance: f32,
 ) -> Option<IndoorHuman> {
     let id = h.chair?;
-    // A closed case constrains the ankle in chair space. Translating
-    // an existing solution cannot keep its planted feet in the same place.
-    let pan = h.pose_program.as_ref()?.pan_posture?;
-    if poses::PanPosture::travel(pan.front_m) > poses::PanPosture::MAX_SLIDE {
-        return None;
-    }
-    let remaining = poses::PanPosture::MAX_SLIDE - pan.forward_m;
-    if !(advance > 0. && advance <= remaining) {
-        return None;
-    }
+    let next_pan = h.pose_program.as_ref()?.pan_posture?.pulled_back(advance)?;
     let mut seat = scene.objects[id].clone();
-    if seat.neighbor || seat.support.is_some() {
+    if seat.support.is_some() || (seat.neighbor && scene.generator_version < 518) {
         return None;
     }
     let table = &scene.objects[seat.interaction_target?];
@@ -253,8 +244,15 @@ fn pull_chair(
                 || !o.screen_faces_user(scene.objects[id].position);
         }
         !scene.chair_item_in_reach(o, &seat) || !scene.chair_item_in_reach(o, &scene.objects[id])
-    }) || !scene.placement_clear_with_structure(&seat, 0.014, false, columns)
-    {
+    }) {
+        return None;
+    }
+    let fits = if seat.neighbor {
+        scene.adjoining_chair_clear(&seat)
+    } else {
+        scene.placement_clear_with_structure(&seat, 0.014, false, columns)
+    };
+    if !fits {
         return None;
     }
     // Unlike the initial seating pass, sleeve and backrest adjustments
@@ -267,28 +265,14 @@ fn pull_chair(
         if o.id == h.id {
             return false;
         }
-        let (a, b) = o.bounds();
-        a.cmplt(hi).all() && b.cmpgt(lo).all()
+        clearance::chair_blocks(scene, o, &seat, (lo, hi))
     }) {
         return None;
     }
     let mut next = h.clone();
     next.position = seat.position;
     let pose = next.pose_program.as_mut()?;
-    let pan = pose.pan_posture.as_mut()?;
-    pan.forward_m = (pan.forward_m + advance).min(poses::PanPosture::MAX_SLIDE);
-    // The feet stay planted while the chair moves underneath them. The
-    // per-foot limits used to fit around the spokes are in chair space too.
-    // Leaving them behind pulls the feet backwards when clearance rebuilds
-    // the pose with wider shoulders, underestimating the toe envelope.
-    if let Some(reach) = &mut pan.min_ankle_reach_m {
-        for limit in reach {
-            *limit += advance;
-        }
-        if !pan.valid() {
-            return None;
-        }
-    }
+    pose.pan_posture = Some(next_pan);
     let drawn = pose.seated_ankle_setback_m.is_some();
     for v in &mut next.joints {
         v.z -= advance;
@@ -307,6 +291,40 @@ fn pull_chair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_neighboring_workstation_keeps_the_groom_and_hips_inside_the_backrest() {
+        use crate::scene::procedural_indoor::{
+            humans::{
+                body, build_human,
+                poses::contact_tests::{lower_contact, upper_contact},
+            },
+            objects::{self, chairs},
+            validation::validate_layout,
+        };
+        let room =
+            IndoorManifest::generate_with_humans(5_024_748, IndoorLayout::Library, 0.65, 0, 0.45)
+                .unwrap();
+        validate_layout(&room).unwrap();
+        let h = room
+            .humans
+            .iter()
+            .find(|h| h.neighbor && h.chair.is_some())
+            .unwrap();
+        let chair = &room.objects[h.chair.unwrap()];
+        assert!(room.adjoining_chair_clear(chair));
+        let height = chairs::seat_surface_height(chair, room.generator_version);
+        let frame = objects::build_object(chair);
+        for mesh in [build_human(h), body::build_gesturing(h)] {
+            assert!(!upper_contact(height, &frame, &mesh));
+            assert!(!lower_contact(height, &frame, &mesh, None));
+        }
+        let mut blocked = chair.clone();
+        blocked.position = room.objects[chair.interaction_target.unwrap()].position;
+        assert!(!room.adjoining_chair_clear(&blocked));
+        blocked.position = chair.position.with_z(room.room_size.z * 0.5 + 0.8);
+        assert!(!room.adjoining_chair_clear(&blocked));
+    }
 
     #[test]
     fn pulling_a_chair_back_preserves_the_planted_feet_in_clearance_and_replay() {

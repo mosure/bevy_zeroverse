@@ -658,6 +658,7 @@ fn export_inner(
                     numeric.push(name, value as f64)?;
                 }
             }
+            let mut has_panes = false;
             for partition in &program.partitions {
                 match partition.access {
                     super::program::PartitionAccess::Solid => (),
@@ -676,6 +677,27 @@ fn export_inner(
                 ] {
                     numeric.push(name, value as f64)?;
                 }
+                if let Some(arch) = partition.fitted_arch(&scene) {
+                    numeric.push("partition_arch_clear_span_m", f64::from(arch.clear_span()))?;
+                    numeric.push("partition_arch_clear_rise_m", f64::from(arch.clear_rise()))?;
+                    let lining = if let Some((material, projection)) = arch.trim() {
+                        numeric.push("partition_arch_trim_projection_m", f64::from(projection))?;
+                        format!("{material:?}")
+                    } else {
+                        "Unlined".into()
+                    };
+                    *report
+                        .categories
+                        .entry("partition_arch_lining".into())
+                        .or_default()
+                        .entry(lining)
+                        .or_default() += 1;
+                }
+                for pane in partition.fitted_panes(&scene) {
+                    has_panes = true;
+                    numeric.push("partition_pane_width_m", f64::from(pane.width()))?;
+                    numeric.push("partition_pane_height_m", f64::from(pane.height()))?;
+                }
                 if let Some(f) = partition.transom_fraction {
                     numeric.push("partition_transom_fraction", f as f64)?;
                 }
@@ -689,6 +711,22 @@ fn export_inner(
                         "door_overlight_frame_height_m",
                         (light.top_m - light.bottom_m) as f64,
                     )?;
+                }
+            }
+            if has_panes {
+                let film =
+                    super::architecture::interior_glazing::InteriorGlazing::for_scene(&scene)
+                        .and_then(|g| g.divider_film);
+                let treatment = film.map_or("Unpatterned", |f| f.name());
+                *report
+                    .categories
+                    .entry("partition_glass_finish".into())
+                    .or_default()
+                    .entry(treatment.into())
+                    .or_default() += 1;
+                if let Some(film) = film {
+                    numeric.push("partition_film_lower_m", f64::from(film.band_m.x))?;
+                    numeric.push("partition_film_upper_m", f64::from(film.band_m.y))?;
                 }
             }
             for material in &program.materials {
@@ -2928,6 +2966,104 @@ fn joint_histogram(report: &mut CoverageReport, name: &str, x: f32, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arch_metrics_report_the_clear_opening_after_trim() {
+        let directory = tempfile::tempdir().unwrap();
+        let report = export_metrics_with_humans(
+            7200007,
+            1,
+            1,
+            0.65,
+            IndoorLayout::Mixed,
+            256,
+            256,
+            directory.path(),
+            0.45,
+        )
+        .unwrap();
+        let span = &report.numeric["partition_arch_clear_span_m"];
+        let rise = &report.numeric["partition_arch_clear_rise_m"];
+        assert_eq!(span.count, 1);
+        assert_eq!(rise.count, 1);
+        let scene =
+            IndoorManifest::generate_with_humans(7200007, IndoorLayout::Mixed, 0.65, 0, 0.45)
+                .unwrap();
+        let w = scene
+            .program
+            .as_ref()
+            .unwrap()
+            .partitions
+            .iter()
+            .find(|w| w.arch_rise > 0.)
+            .unwrap();
+        let stock = (f64::from(w.door_width) - span.min) * 0.5;
+        assert_eq!(
+            report.categories["partition_arch_lining"]
+                .values()
+                .sum::<usize>(),
+            1
+        );
+        assert!((0.007..=0.021).contains(&stock));
+        assert!((f64::from(w.arch_rise) - rise.min - stock).abs() < 1e-6);
+        assert!((0.005..=0.017).contains(&report.numeric["partition_arch_trim_projection_m"].min));
+    }
+
+    #[test]
+    fn partition_metrics_count_installed_panes_after_joinery() {
+        let directory = tempfile::tempdir().unwrap();
+        let report = export_metrics_with_humans(
+            7202844,
+            1,
+            1,
+            0.65,
+            IndoorLayout::Hallway,
+            256,
+            256,
+            directory.path(),
+            0.,
+        )
+        .unwrap();
+        let widths = &report.numeric["partition_pane_width_m"];
+        let heights = &report.numeric["partition_pane_height_m"];
+        assert_eq!(widths.count, heights.count);
+        assert_eq!(
+            report.categories["partition_glass_finish"]
+                .values()
+                .copied()
+                .sum::<usize>(),
+            1
+        );
+        assert!(widths.count > report.numeric["partition_mullion_pitch_m"].count);
+        assert!(widths.min > 0.1 && widths.max > 2. * widths.min);
+        assert!(heights.min > 0.1 && heights.max > 2. * heights.min);
+    }
+
+    #[test]
+    fn door_metrics_count_fitted_fields_and_optional_entrance_fittings() {
+        let directory = tempfile::tempdir().unwrap();
+        let report = export_metrics_with_humans(
+            7200140,
+            1,
+            1,
+            0.65,
+            IndoorLayout::Mixed,
+            256,
+            256,
+            directory.path(),
+            0.,
+        )
+        .unwrap();
+        // One sliding leaf with a pair of raised fields.
+        assert_eq!(report.categories["entrance_fittings"]["Neither"], 1);
+        assert_eq!(report.categories["door_panel_profile"]["Raised"], 1);
+        let fields = &report.numeric["door_fields_per_leaf"];
+        assert_eq!(fields.count, 1);
+        assert_eq!(fields.mean, 2.);
+        let gap = &report.numeric["door_sliding_grip_clearance_m"];
+        assert_eq!(gap.count, 1);
+        assert!((0.022..0.060).contains(&gap.mean));
+    }
 
     #[test]
     fn dining_metrics_count_the_visible_cloth_and_its_dye_lot() {

@@ -6,6 +6,7 @@ use rand::seq::{IteratorRandom, SliceRandom};
 use rand_chacha::ChaCha8Rng;
 pub(super) mod arms;
 mod attendance;
+pub(super) mod circulation;
 pub(super) mod conversation;
 pub(super) mod desk;
 mod dining;
@@ -645,10 +646,7 @@ fn place_standing(
         false,
     );
     contextual_gaze(scene, &mut person, rng, room);
-    let (lo, hi) = person.bounds();
-    if (!reserve_routes || attendance::standing_access(scene, lo, hi))
-        && placement_clear_with_columns(scene, &person, &room.columns)
-    {
+    if circulation::admit(scene, &room.columns, &mut person, reserve_routes) {
         scene.humans.push(person);
         true
     } else {

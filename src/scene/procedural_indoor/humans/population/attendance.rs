@@ -57,9 +57,7 @@ impl StandingPlan {
             );
             let target = sight::head(peer);
             conversation::turn(&mut actor, target, rng.random_range(-0.51..0.51), &mut rng);
-            let (lo, hi) = actor.bounds();
-            if standing_access(scene, lo, hi)
-                && placement_clear_with_columns(scene, &actor, &room.columns)
+            if circulation::admit(scene, &room.columns, &mut actor, true)
                 && sightlines.visible(scene, &actor, peer.id, sight::head(&actor), target)
             {
                 scene.humans.push(actor);
@@ -248,11 +246,12 @@ pub(super) fn pull_back_chair(
         {
             continue;
         }
-        let (lo, hi) = moved.bounds();
-        if scene.humans.iter().any(|h| {
-            let (a, b) = h.bounds();
-            a.cmplt(hi).all() && b.cmpgt(lo).all()
-        }) {
+        let bounds = moved.bounds();
+        if scene
+            .humans
+            .iter()
+            .any(|h| clearance::chair_blocks(scene, h, &moved, bounds))
+        {
             continue;
         }
         scene.objects[id] = moved;

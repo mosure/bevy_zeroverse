@@ -1,6 +1,15 @@
 use super::*;
 use bevy::{camera::primitives::Aabb, mesh::VertexAttributeValues};
 
+#[cfg(feature = "viewer")]
+mod tangents;
+#[cfg(feature = "viewer")]
+pub(crate) use tangents::install_kiosk_tangents;
+
+/// Kiosk-only. Coalesce offscreen pose changes until a view needs shading.
+#[derive(Resource, Default)]
+struct PendingTangents(bevy::ecs::entity::EntityHashSet);
+
 pub struct IndoorMotionPlugin;
 impl Plugin for IndoorMotionPlugin {
     fn build(&self, app: &mut App) {
@@ -160,10 +169,17 @@ fn animate(
     time: Res<crate::camera::Playback>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut failure: ResMut<crate::sample::CaptureFailure>,
-    mut parts: Query<(&mut AnimatedPart, &Mesh3d, &mut Transform, &mut Aabb)>,
+    mut pending: Option<ResMut<PendingTangents>>,
+    mut parts: Query<(
+        Entity,
+        &mut AnimatedPart,
+        &Mesh3d,
+        &mut Transform,
+        &mut Aabb,
+    )>,
 ) {
     let t = time.trajectory_progress();
-    for (mut part, mesh, mut transform, mut aabb) in &mut parts {
+    for (entity, mut part, mesh, mut transform, mut aabb) in &mut parts {
         let amount = part.joint.amount(t);
         if part.last == Some(amount) {
             continue;
@@ -192,19 +208,27 @@ fn animate(
             };
             update_normals(&mut mesh, &morph.positions, normals, t);
             if mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some() {
-                if let Err(error) = mesh.generate_tangents() {
-                    failure.0 = Some(format!(
-                        "articulated cloth tangent generation failed: {error}"
-                    ));
-                    return;
+                if let Some(pending) = &mut pending {
+                    pending.0.insert(entity);
+                } else {
+                    update_tangents(&mut mesh, &mut failure);
                 }
-                super::super::geometry::repair_tangent_frames(&mut mesh);
             }
         } else {
             *transform = part.joint.stroke.transform(amount);
         }
         part.last = Some(amount);
     }
+}
+
+fn update_tangents(mesh: &mut Mesh, failure: &mut crate::sample::CaptureFailure) {
+    if let Err(error) = mesh.generate_tangents() {
+        failure.0 = Some(format!(
+            "articulated cloth tangent generation failed: {error}"
+        ));
+        return;
+    }
+    super::super::geometry::repair_tangent_frames(mesh);
 }
 /// Authored endpoint normals include smooth bevels and cloth creases that a
 /// triangle average cannot recover. Intermediate folds still need a new frame.

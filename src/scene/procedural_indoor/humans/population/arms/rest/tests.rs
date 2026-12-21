@@ -140,3 +140,151 @@ fn a_busy_worktop_allows_independent_rests_and_free_replies() {
         assert!(working_low * 4 > workers * 3);
     }
 }
+
+#[test]
+fn pulled_out_desk_chairs_leave_a_mix_of_supports_and_gestures() {
+    let mut supported = [0usize; 4];
+    let mut distant = 0;
+    let mut air = 0;
+    let mut near_input = 0;
+    let mut users = 0;
+    for (layout, first) in [
+        (IndoorLayout::OpenOffice, 301100),
+        (IndoorLayout::Coworking, 501170),
+    ] {
+        for seed in first..first + 72 {
+            let room = IndoorManifest::generate_with_humans(seed, layout, 0.71, 0, 0.85).unwrap();
+            validation::validate_layout(&room).unwrap();
+            for h in &room.humans {
+                if !matches!(
+                    h.pose,
+                    HumanPoseKind::SeatedWorking | HumanPoseKind::SeatedListening
+                ) {
+                    continue;
+                }
+                let Some(desk) = h
+                    .chair
+                    .and_then(|k| room.objects[k].interaction_target)
+                    .map(|k| &room.objects[k])
+                    .filter(|d| d.kind == ObjectKind::Desk)
+                else {
+                    continue;
+                };
+                let local = desk.transform().compute_affine().inverse();
+                let person = h.transform().compute_affine();
+                let scale = h.stature / 1.75;
+                let tip =
+                    [7, 11].map(|i| person.transform_point3(h.joints[i + 1] * 2. - h.joints[i]));
+                let held = [0, 1].map(|i| {
+                    h.worktop_contact.as_ref().is_some_and(|w| w.palms[i])
+                        || poses::lap::palm_down(h, &h.joints, i)
+                });
+                supported[usize::from(held[0]) + 2 * usize::from(held[1])] += 1;
+                let space = |p| {
+                    (local.transform_point3(p).xz().abs() - desk.size.xz() * 0.5).max_element()
+                        / scale
+                };
+                if space(h.position) > 0.45 {
+                    distant += 1;
+                    let top = desk.position.y + desk.size.y;
+                    if held == [false; 2]
+                        && tip
+                            .into_iter()
+                            .all(|p| (top..top + 0.2 * scale).contains(&p.y) && space(p) > 0.05)
+                    {
+                        air += 1;
+                    }
+                }
+                if h.pose != HumanPoseKind::SeatedWorking {
+                    continue;
+                }
+                let mut has_input = false;
+                let mut near = false;
+                for o in &room.objects {
+                    if o.support != Some(desk.id)
+                        || !matches!(o.kind, ObjectKind::Keyboard | ObjectKind::Mouse)
+                        || !o
+                            .interaction_target
+                            .is_some_and(|j| room.objects[j].interaction_target == h.chair)
+                    {
+                        continue;
+                    }
+                    has_input = true;
+                    let inverse = o.transform().compute_affine().inverse();
+                    near |= tip.into_iter().any(|p| {
+                        let t = inverse.transform_point3(p);
+                        let gap = (t.xz().abs() - 0.5 * o.size.xz()).max(Vec2::ZERO);
+                        gap.length() < 0.06 * scale
+                            && (0.0..0.15 * scale).contains(&(t.y - o.size.y))
+                    });
+                }
+                users += usize::from(has_input);
+                near_input += usize::from(near);
+            }
+        }
+    }
+    eprintln!("seated support {supported:?}, both hands over the gap {air}/{distant}, a hand over controls {near_input}/{users}");
+    assert!(distant > 50 && air * 8 < distant);
+    let total = supported.iter().sum::<usize>();
+    assert!(supported.iter().all(|n| *n * 18 > total));
+    assert!(users > 70 && near_input * 18 > users && near_input < users / 2);
+}
+
+/// The same row can have an elbow near the pad and another draped
+/// around the front. A new rest must not move the occupied hand,
+/// displace the shoulder, or stretch the forearm to get there.
+#[test]
+fn a_reader_can_let_one_arm_relax_at_different_inclinations() {
+    let make = |version, seed| {
+        IndoorManifest::furnished_fixture(version, seed, IndoorLayout::Classroom, 0.65, 0.75)
+            .unwrap()
+    };
+    let version = relaxed::VERSION;
+    let mut flat = [false; 2];
+    let mut down = [false; 2];
+    for (seed, readers) in [
+        (
+            119,
+            [
+                (1, 5_395_643_620_157_530_391),
+                (1, 13_793_107_863_446_062_640),
+            ],
+        ),
+        (
+            200,
+            [
+                (0, 6_513_779_397_554_102_499),
+                (0, 14_871_205_415_771_425_292),
+            ],
+        ),
+        (
+            269,
+            [
+                (1, 16_179_568_975_362_635_666),
+                (0, 8_509_062_008_803_375_136),
+            ],
+        ),
+    ] {
+        let earlier = make(version - 1, seed);
+        let now = make(version, seed);
+        let again = make(version, seed);
+        for (arm, id) in readers {
+            let (a, b) = (earlier.wearer(id), now.wearer(id));
+            assert_eq!((a.chair, a.position, a.pose), (b.chair, b.position, b.pose));
+            assert_eq!(again.wearer(id).joints, b.joints);
+            let k = 5 + 4 * arm;
+            assert_eq!(a.joints[..=k], b.joints[..=k]);
+            assert_eq!(a.joints[k + 4..], b.joints[k + 4..]);
+            for j in k..k + 3 {
+                let length = |h: &IndoorHuman| h.joints[j].distance(h.joints[j + 1]);
+                assert!((length(a) - length(b)).abs() < 1e-5);
+            }
+            let pitch = |h: &IndoorHuman| (h.joints[k + 1] - h.joints[k + 2]).normalize().y;
+            assert!((0.7..0.95).contains(&pitch(a)));
+            flat[arm] |= pitch(b).abs() < 0.15;
+            down[arm] |= pitch(b) > 0.95;
+        }
+    }
+    assert_eq!(flat, [true; 2]);
+    assert_eq!(down, [true; 2]);
+}

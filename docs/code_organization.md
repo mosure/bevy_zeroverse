@@ -4,6 +4,29 @@ Module boundaries follow ownership of data, deterministic generation and render
 resources. Public facades retain existing import paths; internal implementation
 files can change without changing dataset schemas or reflection keys.
 
+## Indoor preparation
+
+The public `scene::procedural_indoor::preparation` module exposes one-shot
+preparation and an optional stopping point before asset generation.
+
+| Owner | Responsibility |
+|---|---|
+| `preparation/pipeline.rs` | Settings snapshot, bounded lookahead and promotion by exact request |
+| `preparation/pipeline/generated.rs` | External input validation, layout generation and typed seed-local failures |
+| `preparation/pipeline/planning.rs` | Fitted geometry, motion constraints, final rig and ownership transfer to asset synthesis |
+| `preparation/pipeline/rig.rs` | Shared rig solve and validation for fitted scenes |
+| `preparation/pipeline/browser.rs` | Browser worker dispatch, response validation and cooperative fallback |
+| `preparation.rs` | Asset synthesis, staging and commit against the original Bevy stores |
+
+`plan_indoor` returns a single-use `IndoorPlan`. Inspect its borrowed
+`manifest()`, consume it with `into_manifest()` to keep only the scene
+description, or call `prepare` to reuse the fitted geometry and frozen
+settings. Each in-flight plan owns its geometry. Bound the number retained
+by the consumer. The one-shot `prepare_indoor_typed` uses the same two steps.
+Only the caller's inspection interval is excluded from the wall clock.
+GPU readiness, learned motion inference and pixel checks still apply after
+planning. See [timing and seed screening](generation_timing.md).
+
 ## Object categories and geometry
 
 | Owner | Responsibility |

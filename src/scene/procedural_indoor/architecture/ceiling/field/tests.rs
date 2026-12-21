@@ -192,8 +192,9 @@ fn entrance_contact_pads_land_on_the_mesh_and_avoid_reserved_tiles() {
         layout::{equipment::services::mounted_clear, ObjectKind},
         objects::equipment::signals::exit,
     };
+    // Cable-suspended sign over a fitted tile grid. A sign is optional.
     let mut s =
-        IndoorManifest::generate_with_humans(467136, IndoorLayout::Coworking, 0.9, 0, 0.).unwrap();
+        IndoorManifest::generate_with_humans(7200154, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
     let sign = s
         .objects
         .iter()

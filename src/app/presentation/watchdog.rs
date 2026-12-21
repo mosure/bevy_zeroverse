@@ -1,15 +1,12 @@
 //! Recovery for the standalone native kiosk. A heartbeat follows a rendered window frame through
 //! surface acquisition and the return from presentation. An independent thread can still act if Winit or present stops.
 use super::BevyZeroverseConfig;
-use crate::scene::{
-    procedural_indoor::{layout::IndoorManifest, IndoorGenerationStatus},
-    ZeroverseSceneType,
-};
+use crate::scene::{procedural_indoor::IndoorGenerationStatus, ZeroverseSceneType};
 use bevy::{
     prelude::*,
     render::{
-        renderer::render_system, view::window::ExtractedWindow, Extract, ExtractSchedule, Render,
-        RenderApp, RenderSystems,
+        error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy},
+        RenderApp,
     },
     window::{AppLifecycle, ClosingWindow, ExitSystems, PrimaryWindow, WindowOccluded},
 };
@@ -35,29 +32,27 @@ pub(super) fn launch_config(cli: BevyZeroverseConfig) -> (BevyZeroverseConfig, u
     std::env::var(RECOVERY_ENV)
         .ok()
         .and_then(|value| serde_json::from_str::<(BevyZeroverseConfig, u8)>(&value).ok())
-        .filter(|(c, n)| automated(c) && (1..=MAX_RESTARTS).contains(n))
+        .filter(|(c, n)| {
+            automated(c) && (1..=MAX_RESTARTS).contains(n) && c.validate_render_config().is_ok()
+        })
         .unwrap_or((cli, 0))
 }
 
-pub(super) fn open_window(config: BevyZeroverseConfig, failures: u8) -> App {
+pub(super) fn open_window(config: BevyZeroverseConfig, failures: u8) -> Result<App, String> {
     if failures == 0 {
-        return crate::app::viewer_app(None, Some(config));
+        return crate::app::try_viewer_app(None, config);
     }
     // The compositor may still be resetting the connection which just stalled.
     // Reconstruct only in a fresh process: Winit event loops are process-global.
     std::thread::sleep(Duration::from_secs(1 << failures));
-    match std::panic::catch_unwind(|| crate::app::viewer_app(None, Some(config.clone()))) {
-        Ok(app) => app,
-        Err(panic) => {
-            if failures < MAX_RESTARTS {
-                eprintln!("Kiosk: window initialization failed during recovery {failures}, retrying seed {:?}", config.indoor_seed);
-                if let Err(error) = relaunch(&config, failures + 1) {
-                    eprintln!("Kiosk: could not reopen the viewer: {error}");
-                }
+    crate::app::try_viewer_app(None, config.clone()).inspect_err(|_| {
+        if failures < MAX_RESTARTS {
+            eprintln!("Kiosk: window initialization failed during recovery {failures}, retrying seed {:?}", config.indoor_seed);
+            if let Err(error) = relaunch(&config, failures + 1) {
+                eprintln!("Kiosk: could not reopen the viewer: {error}");
             }
-            std::panic::resume_unwind(panic);
         }
-    }
+    })
 }
 
 struct State {
@@ -72,6 +67,7 @@ struct State {
     armed: bool,
     failures: u8,
     room_timeouts: u8,
+    device_lost: bool,
 }
 impl State {
     fn new(config: BevyZeroverseConfig, failures: u8, now: Instant) -> Self {
@@ -88,6 +84,7 @@ impl State {
             armed,
             failures,
             room_timeouts: 0,
+            device_lost: false,
         }
     }
     fn arm(&mut self, enabled: bool, now: Instant) {
@@ -116,6 +113,13 @@ impl State {
             self.rooms = self.rooms.saturating_add(1);
         }
     }
+    fn after_exit(&self, exit: &AppExit, now: Instant) -> Option<(BevyZeroverseConfig, u8)> {
+        if self.device_lost && exit.is_error() {
+            self.recovery(now)
+        } else {
+            None
+        }
+    }
     fn recovery(&self, now: Instant) -> Option<(BevyZeroverseConfig, u8)> {
         // A permanently unavailable display must not cause an unlimited relaunch loop.
         let healthy = self.rooms >= 2 && now.duration_since(self.since_launch) >= DEADLINE * 2;
@@ -131,42 +135,6 @@ impl State {
             .map(|seed| seed.wrapping_add(1));
         Some((config, failures + 1))
     }
-}
-
-/// Follow one render extraction, even when the main world is already preparing
-/// the next frame. Bevy keeps an unwritten drawable across updates. Only
-/// `ExtractedWindow::present` consumes it during `render_system`.
-#[derive(Resource, Default)]
-struct Presentation {
-    acquired: Option<Entity>,
-    seed: Option<u64>,
-    live: bool,
-}
-impl Presentation {
-    fn completed(&self, window: Entity, retained: bool) -> bool {
-        self.live && self.acquired == Some(window) && !retained
-    }
-}
-
-fn extract_frame(
-    mut frame: ResMut<Presentation>,
-    manifest: Extract<Option<Res<IndoorManifest>>>,
-    playback: Extract<Option<Res<super::KioskPlayback>>>,
-) {
-    frame.seed = manifest.as_ref().map(|m| m.seed);
-    // A successful retry can re-present the same frozen texture. Require
-    // a live update between misses before refreshing the watchdog.
-    frame.live = playback.as_ref().is_none_or(|p| !p.paused() && !p.resumed);
-}
-
-fn acquired(
-    windows: Query<(Entity, &ExtractedWindow), With<PrimaryWindow>>,
-    mut frame: ResMut<Presentation>,
-) {
-    frame.acquired = windows
-        .single()
-        .ok()
-        .and_then(|(id, w)| w.swap_chain_texture.as_ref().map(|_| id));
 }
 
 #[derive(Resource)]
@@ -190,7 +158,26 @@ impl Watch {
         }
     }
 
-    pub(super) fn install(self, app: &mut App) {
+    pub(super) fn run(self, mut app: App) -> AppExit {
+        let state = self.state.clone();
+        self.install(&mut app);
+        let exit = app.run();
+        // Winit is process-global. Let the old application release its
+        // resources before attempting to open a fresh window and device.
+        let retry = state.lock().unwrap().after_exit(&exit, Instant::now());
+        if let Some((config, failures)) = retry {
+            eprintln!(
+                "Kiosk lost the graphics device. Reopening at seed {:?} (recovery {failures})",
+                config.indoor_seed
+            );
+            if let Err(error) = relaunch(&config, failures) {
+                eprintln!("Kiosk could not reopen the viewer: {error}");
+            }
+        }
+        exit
+    }
+
+    fn install(self, app: &mut App) {
         // A reactive window can stop issuing redraws just as we withhold
         // the grid for a room change. Winit's proxy wakes the main run loop
         // on macOS without calling any window or Metal API on this thread.
@@ -207,37 +194,33 @@ impl Watch {
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        // A particular driver's queue callbacks may be delayed indefinitely. Observe
-        // the same SDR/HDR surface Bevy actually acquired, then the return from present.
-        let complete =
-            move |frame: Res<Presentation>,
-                  windows: Query<(Entity, &ExtractedWindow), With<PrimaryWindow>>| {
-                let Ok((id, window)) = windows.single() else {
-                    return;
-                };
-                if frame.completed(id, window.swap_chain_texture.is_some()) {
-                    render_state
-                        .lock()
-                        .unwrap()
-                        .presented(frame.seed, Instant::now());
-                }
-            };
-        render
-            .init_resource::<Presentation>()
-            .add_systems(ExtractSchedule, extract_frame)
-            .add_systems(
-                Render,
-                (
-                    acquired.before(render_system),
-                    complete.after(render_system),
-                )
-                    .in_set(RenderSystems::Render),
-            );
+        super::frame::install(render, move |frame| {
+            render_state
+                .lock()
+                .unwrap()
+                .presented(frame.seed, Instant::now());
+        });
         // The close handler marks the window one frame before it is removed.
         // Disarm recovery as soon as teardown starts, even if present is slow.
         app.insert_resource(self)
+            .insert_resource(RenderErrorHandler(render_error))
             .add_systems(Last, observe.after(ExitSystems));
     }
+}
+
+/// A reported loss shuts down the renderer before the no-frame watchdog
+/// can fire. Reuse its restart budget only for a live, automated kiosk.
+/// Closing windows, validation errors and allocation failures stay terminal.
+fn render_error(error: &RenderError, main: &mut World, render: &mut World) -> RenderErrorPolicy {
+    if matches!(error.ty, ErrorType::DeviceLost) && main.resource::<Messages<AppExit>>().is_empty()
+    {
+        let mut state = main.resource::<Watch>().state.lock().unwrap();
+        if state.armed && automated(&state.config) {
+            state.device_lost = true;
+            state.arm(false, Instant::now());
+        }
+    }
+    (RenderErrorHandler::default().0)(error, main, render)
 }
 
 fn monitor_render(monitor: Arc<Mutex<State>>, shutdown: mpsc::Receiver<()>) {
@@ -361,180 +344,4 @@ fn relaunch(config: &BevyZeroverseConfig, failures: u8) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_silent_visible_window_gets_one_wakeup_without_moving_its_render_deadline() {
-        let start = Instant::now();
-        let config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
-        let mut state = State::new(config, 0, start);
-        state.wake = Some(Arc::new(|| {}));
-        state.arm(true, start);
-        assert!(state
-            .pending_wake(start + WAKE_AFTER - Duration::from_millis(1))
-            .is_none());
-        assert!(state.pending_wake(start + WAKE_AFTER).is_some());
-        assert!(state.pending_wake(start + WAKE_AFTER * 2).is_none());
-        state.arm(true, start + WAKE_AFTER * 3);
-        assert!(state.pending_wake(start + WAKE_AFTER * 4).is_some());
-        assert!(state.expired(start + DEADLINE));
-        state.arm(false, start + DEADLINE);
-        assert!(state.pending_wake(start + DEADLINE * 2).is_none());
-    }
-
-    #[test]
-    fn only_a_confirmed_occlusion_suspends_the_drawable_deadline() {
-        use crate::app::{display::DrawableMiss, KioskPlayback};
-
-        let config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
-        let state = Arc::new(Mutex::new(State::new(config.clone(), 0, Instant::now())));
-        let mut app = App::new();
-        app.add_plugins(crate::app::viewer_window_plugin(Some(Window::default())))
-            .insert_resource(config)
-            .init_resource::<KioskPlayback>()
-            .insert_resource(Watch {
-                state: state.clone(),
-                _lifetime: mpsc::channel().0,
-            })
-            .add_systems(Last, observe);
-        let start = state.lock().unwrap().last_completion;
-        for reason in [DrawableMiss::Occluded, DrawableMiss::Timeout]
-            .into_iter()
-            .cycle()
-            .take(65)
-        {
-            app.world_mut().resource_mut::<KioskPlayback>().retry = Some(reason);
-            app.update();
-            assert!(state.lock().unwrap().expired(start + DEADLINE));
-        }
-        let window = app
-            .world_mut()
-            .query_filtered::<Entity, With<PrimaryWindow>>()
-            .single(app.world())
-            .unwrap();
-        app.world_mut().remove_resource::<KioskPlayback>();
-        for occluded in [true, false] {
-            app.world_mut()
-                .write_message(WindowOccluded { window, occluded });
-            app.update();
-            assert_eq!(state.lock().unwrap().armed, !occluded);
-        }
-        // A recheck confirms that this primary is visible again even if
-        // the OS never sends the matching WindowOccluded(false).
-        app.world_mut().write_message(WindowOccluded {
-            window,
-            occluded: true,
-        });
-        app.update();
-        assert!(!state.lock().unwrap().armed);
-        app.init_resource::<KioskPlayback>();
-        app.update();
-        assert!(state.lock().unwrap().armed);
-    }
-
-    #[test]
-    fn retained_drawables_and_representing_a_frozen_grid_do_not_count_as_progress() {
-        let mut world = World::new();
-        let window = world.spawn_empty().id();
-        let other = world.spawn_empty().id();
-        let mut frame = Presentation {
-            acquired: None,
-            seed: Some(70),
-            live: true,
-        };
-        assert!(!frame.completed(window, false));
-        frame.acquired = Some(window);
-        assert!(!frame.completed(other, false));
-        assert!(!frame.completed(window, true));
-        frame.live = false;
-        assert!(!frame.completed(window, false));
-        frame.live = true;
-        assert!(frame.completed(window, false));
-
-        let now = Instant::now();
-        let config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
-        let mut state = State::new(config, 1, now);
-        for offset in [1, 3, 59] {
-            state.presented(frame.seed, now + Duration::from_secs(offset));
-        }
-        assert!(!state.expired(now + DEADLINE));
-        assert_eq!(state.rooms, 1);
-        assert!(state.expired(now + DEADLINE * 2));
-        assert_eq!(state.recovery(now + DEADLINE * 2).unwrap().1, 2);
-        state.presented(Some(71), now + DEADLINE * 2);
-        assert_eq!(state.rooms, 2);
-        assert_eq!(state.recovery(now + DEADLINE * 2).unwrap().1, 1);
-    }
-
-    #[test]
-    fn closing_only_the_primary_window_disarms_recovery_before_teardown() {
-        use bevy::{app::SubApp, window::WindowCloseRequested};
-
-        let config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
-        let state = Arc::new(Mutex::new(State::new(config.clone(), 0, Instant::now())));
-        let mut app = App::new();
-        app.add_plugins(crate::app::viewer_window_plugin(Some(Window::default())))
-            .insert_resource(config)
-            .insert_sub_app(RenderApp, SubApp::new());
-        Watch {
-            state: state.clone(),
-            _lifetime: mpsc::channel().0,
-        }
-        .install(&mut app);
-        let primary = app
-            .world_mut()
-            .query_filtered::<Entity, With<PrimaryWindow>>()
-            .single(app.world())
-            .unwrap();
-        let auxiliary = app.world_mut().spawn(Window::default()).id();
-        app.update();
-        app.world_mut()
-            .write_message(WindowCloseRequested { window: auxiliary });
-        app.update();
-        assert!(state.lock().unwrap().armed);
-
-        app.world_mut()
-            .write_message(WindowCloseRequested { window: primary });
-        app.update();
-        assert!(app.world().get::<ClosingWindow>(primary).is_some());
-        assert!(!state.lock().unwrap().armed);
-        assert!(app.should_exit().is_none());
-        app.update();
-        assert_eq!(app.should_exit(), Some(AppExit::Success));
-        assert!(!state.lock().unwrap().armed);
-    }
-
-    #[test]
-    fn suspended_display_and_clean_exit_disarm_recovery_and_resume_gets_a_full_deadline() {
-        let now = Instant::now();
-        let config = super::super::parse_cli(["viewer", "--kiosk"]).unwrap();
-        let mut state = State::new(config, 0, now);
-        assert!(!state.expired(now + DEADLINE - Duration::from_millis(1)));
-        assert!(state.expired(now + DEADLINE));
-        state.arm(false, now);
-        let next_day = now + Duration::from_secs(86_400);
-        assert!(!state.expired(next_day));
-        state.arm(true, next_day);
-        assert!(!state.expired(next_day));
-        assert!(state.expired(next_day + DEADLINE));
-    }
-
-    #[test]
-    fn recovery_skips_the_attempted_seed_and_caps_consecutive_restarts() {
-        let now = Instant::now();
-        let config = super::super::parse_cli(["viewer", "--kiosk", "--indoor-seed", "70"]).unwrap();
-        let mut state = State::new(config, 1, now);
-        state.attempted = Some(75);
-        state.displayed = Some(72);
-        let (next, failures) = state.recovery(now + DEADLINE).unwrap();
-        assert_eq!((next.indoor_seed, failures), (Some(76), 2));
-        assert_eq!(next.indoor_camera, state.config.indoor_camera);
-        assert_eq!(next.regenerate_ms, state.config.regenerate_ms);
-        assert!(next.hdr && next.fullscreen && next.kiosk);
-        state.failures = MAX_RESTARTS;
-        assert!(state.recovery(now + DEADLINE * 3).is_none());
-        state.rooms = 2;
-        assert_eq!(state.recovery(now + DEADLINE * 3).unwrap().1, 1);
-    }
-}
+mod tests;

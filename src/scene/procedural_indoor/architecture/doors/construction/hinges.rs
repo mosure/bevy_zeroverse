@@ -3,12 +3,9 @@ use super::*;
 use crate::scene::procedural_indoor::geometry::Geometry;
 use swing::HangingFit;
 
-pub(super) fn stops(
-    g: &mut Geometry,
-    d: &DoorInstallation,
-    h: SwingHanging,
-    cuts: &mut TimberCuts,
-) {
+/// Local stock shared by the visible stops and the optical first-hit test.
+/// These project past the lining into the opening, including above a vent.
+pub(super) fn stock(d: &DoorInstallation, h: SwingHanging) -> [(Vec3, Vec3, GrainAxis); 3] {
     let p = &d.program;
     let half = (d.width - FRAME_WIDTH_M) * 0.5;
     let head = d.height - FRAME_WIDTH_M * 0.5;
@@ -17,12 +14,11 @@ pub(super) fn stops(
     // Even the thinnest lining keeps the stop inside the finished reveal.
     let depth = (1.9 * projection).min((back + (d.wall_depth + 0.020) * 0.5) * 0.90);
     let z = p.swing_side * (back - 0.0008 - depth * 0.5);
-    let tf = d.transform();
     let upright = head - projection;
     // Screw-fixed stock seats into the lining. Butt the uprights below the
     // head stop with a fine joint, leaving one exterior surface at each corner.
     let bed = 0.0005;
-    for (at, size, grain) in [
+    [
         (
             Vec3::new(0., head - (projection - bed) * 0.5, z),
             Vec3::new(half * 2. + 2. * bed, projection + bed, depth),
@@ -38,10 +34,20 @@ pub(super) fn stops(
             Vec3::new(projection + bed, upright - 0.0006, depth),
             GrainAxis::Y,
         ),
-    ] {
+    ]
+}
+
+pub(super) fn stops(
+    g: &mut Geometry,
+    d: &DoorInstallation,
+    h: SwingHanging,
+    cuts: &mut TimberCuts,
+) {
+    let tf = d.transform();
+    for (at, size, grain) in stock(d, h) {
         cuts.cuboid(
             g,
-            p.frame_finish,
+            d.program.frame_finish,
             size,
             0.,
             tf.mul_transform(Transform::from_translation(at)),

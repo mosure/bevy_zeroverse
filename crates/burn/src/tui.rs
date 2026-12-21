@@ -297,7 +297,8 @@ fn tui_loop(
             }
         }
 
-        thread::sleep(refresh);
+        // The owner wakes us at shutdown even when the requested refresh is long.
+        thread::park_timeout(refresh);
     }
 
     Ok(())

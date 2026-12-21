@@ -126,7 +126,7 @@ impl Glass {
         }
     }
 
-    fn build(&self, a: &mut Assembly, size: Vec3) {
+    fn build(&self, a: &mut Assembly, size: Vec3, ring: Option<standing_ring::Ring>) {
         let d = size.x.min(size.z);
         let radius = d * 0.5;
         let height = size.y;
@@ -137,12 +137,15 @@ impl Glass {
         let lip = self.mouth_radius;
         let gauge = self.wall_m;
         let mut profile = Vec::with_capacity(28);
-        profile.push((0., 0.));
         if let Some(stem) = &self.stem {
             let foot = stem.foot_radius * radius;
             let shaft = stem.radius_m;
+            if let Some(ring) = ring {
+                profile.extend(ring.underside(foot * 0.95, 0.0026));
+            } else {
+                profile.extend([(0., 0.), (foot * 0.95, 0.)]);
+            }
             profile.extend([
-                (foot * 0.95, 0.),
                 (foot, 0.0014),
                 (foot * 0.98, 0.0026),
                 (foot * 0.42, floor * 0.069),
@@ -151,8 +154,12 @@ impl Glass {
                 (shaft, floor * 0.78),
                 (shaft * 1.20, floor * 0.88),
             ]);
+        } else if let Some(ring) = ring {
+            let contact = heel * 0.86;
+            profile.extend(ring.underside(contact, floor));
+            profile.push(ring.heel(contact, (heel, floor)));
         } else {
-            profile.extend([(heel * 0.86, 0.), (heel * 0.95, floor * 0.15)]);
+            profile.extend([(0., 0.), (heel * 0.86, 0.), (heel * 0.95, floor * 0.15)]);
         }
         let depth = height - gauge * 0.4 - floor;
         let shoulder = self.shoulder_height;
@@ -224,8 +231,8 @@ impl Glass {
     }
 }
 
-pub(crate) fn build(a: &mut Assembly, o: &IndoorObject) {
-    Glass::for_object(o).build(a, o.size);
+pub(crate) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    Glass::for_object(o).build(a, o.size, standing_ring::Ring::new(o, version));
 }
 
 #[cfg(test)]

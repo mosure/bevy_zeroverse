@@ -65,19 +65,81 @@ with the editor camera and timeline. Copy the URL to reproduce the configuration
 The versioned `viewer_state` parameter records display state; `indoor_camera`
 continues to accept JSON such as `{"baseline":0.8}`.
 
-## wasm support
+## Build and test WebGPU
 
-to build wasm run:
+Run these commands from the repository root with the pinned Rust toolchain,
+the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.129. They match
+the motion-enabled Pages build, including its 100 MiB file limit.
 
-```bash
-cargo build --locked --target wasm32-unknown-unknown --bin bevy_zeroverse --release --no-default-features --features "web,human_motion"
+```sh
+cargo build --locked --target wasm32-unknown-unknown --bin bevy_zeroverse \
+  --profile wasm-release --no-default-features --features web,human_motion
+wasm-bindgen --out-name viewer --out-dir www/out --target web \
+  --remove-name-section --remove-producers-section \
+  target/wasm32-unknown-unknown/wasm-release/bevy_zeroverse.wasm
+test "$(wc -c < www/out/viewer_bg.wasm)" -lt 104857600
+mkdir -p www/assets
+rsync -a --exclude='/embedded/' assets/ www/assets/
+python3 -m http.server --bind 127.0.0.1 --directory www 8766
 ```
 
-to generate bindings:
-> `wasm-bindgen --out-name viewer --out-dir ./www/out/ --target web ./target/wasm32-unknown-unknown/release/bevy_zeroverse.wasm`
+Open `http://127.0.0.1:8766/?kiosk`. Serve the entire generated `out`
+directory together. The browser imports the worker scripts alongside the
+matching glue and reuses the compiled WebAssembly module. A missing worker
+can force work onto the UI thread.
 
+The loading card stays up through shader compilation and the first live
+presentation. A lost WebGPU device, an unrecoverable render error or a
+main-thread WebAssembly trap brings the card back. **Reload Studio** uses
+the current URL, which can differ from the initial seed after a transition.
+Edits missing from the URL are lost. The default-settings link clears the
+query. Recoverable worker failures leave the current room playing.
 
-open a live server of `www/index.html`
+In another terminal, use the stationary three-room panel to catch blank,
+stale or incomplete first images. The smoke script serves its own copy of
+the site. By default it paces software WebGPU. Add `--vulkan` for a hardware
+Chrome session on a Vulkan desktop. The longer command below uses normal
+camera motion and a shorter display interval.
+
+```sh
+node --test tests/browser*.mjs
+python scripts/smoke_kiosk_browser.py --site www --transitions --device-loss
+python scripts/smoke_kiosk_browser.py --site www --vulkan \
+  --seed 228 --resolution 384x216 --viewport 1024x670 --rooms 24 --regenerate-ms 4000
+python scripts/smoke_kiosk_browser.py --site www --vulkan --device-loss \
+  --seed 4700 --resolution 384x216 --viewport 800x600 --rooms 5 --regenerate-ms 6000 \
+  --cameras 3 --density 0.95 --human-density 0.85
+python scripts/smoke_studio_automation.py --url http://127.0.0.1:8766 \
+  --vulkan --view grid --failure trap
+python scripts/smoke_studio_automation.py --url http://127.0.0.1:8766 \
+  --vulkan --view grid --failure stall
+```
+
+The kiosk probe checks the first four submitted images per room. For multiple
+cameras it verifies the installed camera count and samples each occupied grid
+tile separately, including the image after a device-loss retry. The stationary
+panel also compares each image to the first to catch a transient that clears
+before the last draw. For overnight tests, increase `--rooms` and omit
+`--regenerate-ms` for the normal cadence. Progress goes to stderr as one JSON
+record per seed and the final report goes to stdout. Both include the main
+module's linear memory capacity in bytes, when available, and the longest
+interval between canvas texture acquisitions. The interval includes the
+handoff from the previous room and excludes cold startup. It measures browser
+frame scheduling, including time waiting on the GPU. Use `--max-gap-ms` to
+enforce a limit specific to your hardware. Keep the test tab visible.
+
+The following checks use a separately served copy of the site, for example
+`python -m http.server 8766 --directory www`. Install Playwright, Pillow and
+NumPy. The controls test starts in each of the two camera views, changes
+playback, switches twice and checks every occupied and empty cell. The other
+checks verify co-visibility membership, legend colors, a staged motion edit,
+pose overlays and optical flow.
+
+```sh
+python scripts/smoke_indoor_viewer_controls.py --output out/web_controls
+python scripts/smoke_co_visibility_browser.py --output out/web_visibility
+python scripts/smoke_viewer_annotations_browser.py --output out/web_annotations
+```
 
 The `web` feature includes the viewer's reflection registration and picking
 support, which the default editor requires. Keep the editor enabled in browser

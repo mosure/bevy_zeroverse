@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn side_controls_need_clear_floor_and_an_open_approach_from_the_door() {
         let room =
-            IndoorManifest::generate_with_humans(467152, IndoorLayout::Restaurant, 0.32, 0, 0.)
+            IndoorManifest::generate_with_humans(467328, IndoorLayout::Restaurant, 0.32, 0, 0.)
                 .unwrap();
         let o = room
             .objects

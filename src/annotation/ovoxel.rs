@@ -1609,6 +1609,11 @@ fn voxelize_triangles_gpu(
 
     // Copy out just the metadata first to discover how many voxels we need to read back.
     voxel_encoder.copy_buffer_to_buffer(&buffers.output, 0, &buffers.meta_readback, 0, meta_bytes);
+    crate::io::host_visibility::after_copy(
+        wgpu_device,
+        &mut voxel_encoder,
+        [&buffers.meta_readback],
+    );
 
     wgpu_queue.submit(Some(voxel_encoder.finish()));
     // Ensure GPU completes before readback.
@@ -1680,6 +1685,7 @@ fn voxelize_triangles_gpu(
         meta_bytes,
         used_bytes,
     );
+    crate::io::host_visibility::after_copy(wgpu_device, &mut copy_encoder, [&buffers.readback]);
     wgpu_queue.submit(Some(copy_encoder.finish()));
     let _ = wgpu_device.poll(wgpu::PollType::wait_indefinitely());
 

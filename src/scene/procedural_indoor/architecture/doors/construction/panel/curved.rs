@@ -139,6 +139,23 @@ impl Contour {
     }
 }
 
+/// Cut a rounded slot in the rectangular escutcheon. The shoulders fill
+/// only the corners, so there is no second face over the recessed bottom.
+pub(super) fn cup(
+    g: &mut Geometry,
+    tf: Transform,
+    mouth: Rect,
+    (lip, bottom): (f32, f32),
+    draft: f32,
+    side: f32,
+    roundness: f32,
+) {
+    let rim = Contour::new(mouth, 0.5 * mouth.width() * roundness);
+    rim.shoulders(g, tf, lip, side);
+    rim.strip(g, tf, Vec2::new(0., lip), Vec2::new(draft, bottom), side);
+    rim.pane_face(g, tf, mouth.center(), draft, bottom, side);
+}
+
 pub(super) fn build(
     a: &mut Assembly,
     leaf: Leaf,

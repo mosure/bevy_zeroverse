@@ -5,7 +5,9 @@ use crate::scene::procedural_indoor::{
 };
 use std::collections::BTreeSet;
 
-const DOMAINS: [Domain; 20] = [
+mod entrances;
+
+const DOMAINS: [Domain; 21] = [
     Domain::SurfaceDressing,
     Domain::PublicDressing,
     Domain::WallOrder,
@@ -26,6 +28,7 @@ const DOMAINS: [Domain; 20] = [
     Domain::PowerStandard,
     Domain::ProjectionScreens,
     Domain::WorktopPower,
+    Domain::EntranceFittings,
 ];
 
 #[test]
@@ -59,6 +62,53 @@ fn correlation(pairs: &[[f64; 2]]) -> f64 {
         .sum::<f64>();
     let vars = [0, 1].map(|i| pairs.iter().map(|p| (p[i] - means[i]).powi(2)).sum::<f64>());
     cov / (vars[0] * vars[1]).sqrt()
+}
+
+#[test]
+fn entrance_fittings_vary_independently_within_the_same_opening_and_room() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(17, IndoorLayout::Conference, 0.65, 0, 0.).unwrap();
+    scene.envelope = None;
+    scene.entry_door.as_mut().unwrap().width = 1.02;
+    let mut sample = |layout, side| {
+        scene.layout = layout;
+        scene.room_size.x = side;
+        scene.room_size.z = side;
+        let mut counts = [0; 4];
+        let pairs: Vec<_> = (0..4096)
+            .map(|seed| {
+                scene.seed = seed;
+                let fittings = EntranceFittings::sample(&scene);
+                assert_eq!(fittings, EntranceFittings::sample(&scene));
+                counts[fittings.sign as usize + 2 * fittings.pull as usize] += 1;
+                [fittings.sign as u8 as f64, fittings.pull as u8 as f64]
+            })
+            .collect();
+        assert!(correlation(&pairs).abs() < 0.06);
+        assert!(counts.into_iter().all(|n| n > 25), "{counts:?}");
+        [counts[1] + counts[3], counts[2] + counts[3]]
+    };
+    let private = sample(IndoorLayout::Conference, 6.);
+    let larger = sample(IndoorLayout::Conference, 12.);
+    let shared = sample(IndoorLayout::Hallway, 12.);
+    for i in 0..2 {
+        assert!(private[i] < 1100);
+        assert!(larger[i] > private[i] + 700);
+        assert!(shared[i] > larger[i] + 900);
+    }
+    scene.generator_version = 520;
+    assert_eq!(
+        EntranceFittings::sample(&scene),
+        EntranceFittings {
+            sign: true,
+            pull: true
+        }
+    );
+    scene.entry_door = None;
+    assert_eq!(
+        EntranceFittings::sample(&scene),
+        EntranceFittings::default()
+    );
 }
 
 #[test]

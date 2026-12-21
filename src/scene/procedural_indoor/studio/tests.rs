@@ -145,6 +145,11 @@ fn skips_consecutive_rejections_then_presents_once_with_playback_and_truth_intac
         tick(&mut app, 10);
         assert!(app.world().get_entity(root).is_ok());
         assert_eq!(app.world().resource::<IndoorSequence>().index, seed - 69);
+        let skipped = StudioProgress::last_skipped(app.world()).unwrap();
+        assert_eq!(skipped.count, seed - 70);
+        assert_eq!(skipped.progress.seed, seed);
+        assert_eq!(skipped.reason, StudioSkipReason::Rejected);
+        assert!(StudioProgress::current(app.world()).is_none());
         assert!(app
             .world()
             .resource::<Messages<RegenerateSceneEvent>>()
@@ -179,6 +184,11 @@ fn skips_consecutive_rejections_then_presents_once_with_playback_and_truth_intac
             .is_empty());
     }
     assert!(!app.world().resource::<Fence>().ready());
+    let progress = StudioProgress::current(app.world()).unwrap();
+    assert_eq!(progress.seed, 73);
+    assert_eq!(progress.stage, StudioStage::Uploads);
+    assert!(progress.remaining_assets.is_some());
+    assert_eq!(progress.upload_batches, 1);
     assert!(app.world().resource::<Playback>().progress > 0.3);
     for _ in 0..400 {
         app.world().resource::<Fence>().complete_for_test();
@@ -237,6 +247,47 @@ fn deadline_with_unfinished_work_keeps_the_old_scene_and_disabling_releases_it()
 }
 
 #[test]
+fn edits_during_a_deferred_frame_replace_stale_work_without_skipping_a_seed() {
+    let (mut app, root) = setup();
+    app.init_resource::<crate::app::KioskPlayback>();
+    let request = key(app.world(), 71);
+    app.world_mut()
+        .resource_mut::<PendingIndoor>()
+        .studio
+        .candidate = Some((request, PreparationJob::pending_for_test()));
+    tick(&mut app, 10);
+    app.world_mut()
+        .resource_mut::<crate::app::KioskPlayback>()
+        .display_only = true;
+    app.world_mut()
+        .resource_mut::<BevyZeroverseConfig>()
+        .indoor_density = 0.25;
+    tick(&mut app, 59_000);
+    assert!(app
+        .world()
+        .resource::<PendingIndoor>()
+        .studio
+        .candidate
+        .is_none());
+    app.world_mut()
+        .resource_mut::<crate::app::KioskPlayback>()
+        .display_only = false;
+    tick(&mut app, 2_000);
+    let world = app.world();
+    let studio = &world.resource::<PendingIndoor>().studio;
+    assert_eq!(studio.candidate.as_ref().unwrap().0, key(world, 71));
+    assert_eq!(
+        studio.work.as_ref().unwrap().started,
+        Duration::from_millis(61_010)
+    );
+    assert!(world.get_entity(root).is_ok());
+    assert_eq!(
+        world.resource::<IndoorGenerationStatus>().skipped_seed,
+        None
+    );
+}
+
+#[test]
 fn stalled_successor_expires_after_one_minute_without_retiring_the_displayed_room() {
     let (mut app, root) = setup();
     let seed = 71;
@@ -247,8 +298,18 @@ fn stalled_successor_expires_after_one_minute_without_retiring_the_displayed_roo
         .candidate = Some((request, PreparationJob::pending_for_test()));
     tick(&mut app, 1);
     tick(&mut app, 59_999);
+    let progress = StudioProgress::current(app.world()).unwrap();
+    assert_eq!(progress.seed, seed);
+    assert_eq!(progress.elapsed_ms, 59_999);
+    assert_eq!(progress.stage, StudioStage::Preparation);
+    assert_eq!(progress.remaining_assets, None);
     assert_eq!(app.world().resource::<IndoorSequence>().index, 1);
     tick(&mut app, 1);
+    assert!(StudioProgress::current(app.world()).is_none());
+    let skipped = StudioProgress::last_skipped(app.world()).unwrap();
+    assert_eq!(skipped.reason, StudioSkipReason::TimedOut);
+    assert_eq!(skipped.progress.stage_ms.preparation, 60_000);
+    assert_eq!(skipped.progress.elapsed_ms, 60_000);
     assert_eq!(
         app.world()
             .resource::<IndoorGenerationStatus>()
@@ -366,6 +427,10 @@ fn rejected_initial_room_recovers_without_waiting_for_a_display_interval() {
     app.world_mut().resource_mut::<PendingIndoor>().key = Some(request);
     app.world_mut().write_message(RegenerateSceneEvent);
     tick(&mut app, 20);
+    let skipped = StudioProgress::last_skipped(app.world()).unwrap();
+    assert_eq!(skipped.progress.seed, 71);
+    assert_eq!(skipped.reason, StudioSkipReason::Rejected);
+    assert!(StudioProgress::current(app.world()).is_none());
     assert!(
         app.world()
             .resource::<PendingIndoor>()
@@ -460,7 +525,7 @@ fn kiosk_keeps_playing_until_cpu_lighting_finishes_or_the_seed_expires() {
                 .studio
                 .work
                 .as_ref()
-                .is_some_and(|w| w.phase == Phase::Lighting)
+                .is_some_and(|w| w.phase == StudioStage::Lighting)
             {
                 break;
             }
@@ -479,7 +544,7 @@ fn kiosk_keeps_playing_until_cpu_lighting_finishes_or_the_seed_expires() {
                 .as_ref()
                 .unwrap()
                 .phase,
-            Phase::Lighting
+            StudioStage::Lighting
         );
         if complete {
             assert!(send
@@ -495,9 +560,22 @@ fn kiosk_keeps_playing_until_cpu_lighting_finishes_or_the_seed_expires() {
                 executor.try_tick();
             });
             tick(&mut app, 10);
+            // The new probe texture must get an upload pass before its
+            // volume and cameras are extracted together for the first time.
+            assert!(app.world().get_entity(root).is_ok());
+            assert!(app
+                .world()
+                .resource::<PendingIndoor>()
+                .studio
+                .candidate
+                .is_some());
+            tick(&mut app, 10);
             assert!(app.world().get_entity(root).is_err());
             assert_eq!(app.world().resource::<layout::IndoorManifest>().seed, 71);
             assert_eq!(app.world().resource::<Playback>().progress, 0.);
+            assert!(app.world().resource::<IndoorEnvironment>().has_gi);
+            assert!(!app.world().contains_resource::<lighting::PendingLighting>());
+            assert!(!app.world().resource::<IndoorGenerationStatus>().busy());
         } else {
             tick(&mut app, 39_000);
             assert_eq!(
@@ -510,6 +588,69 @@ fn kiosk_keeps_playing_until_cpu_lighting_finishes_or_the_seed_expires() {
         }
         assert_eq!(app.world().resource::<IndoorSequence>().index, 2);
     }
+}
+
+#[cfg(panic = "unwind")]
+#[test]
+fn failed_successor_bake_never_retires_the_displayed_room() {
+    let (mut app, root) = setup();
+    app.world_mut().resource_mut::<BevyZeroverseConfig>().kiosk = true;
+    let world = app.world();
+    let mut room = bevy::tasks::block_on(prepare_indoor_typed(
+        71,
+        world.resource(),
+        world.resource(),
+        *world.resource::<gi::IndoorGiSettings>(),
+        StagedAssets::new(world.resource()),
+        StagedAssets::new(world.resource()),
+        StagedAssets::new(world.resource()),
+    ))
+    .unwrap();
+    let pool = bevy::tasks::AsyncComputeTaskPool::get();
+    room.cpu_bake = Some(pool.spawn_local(async { panic!("injected probe fault") }));
+    pool.with_local_executor(|executor| while executor.try_tick() {});
+    inject(app.world_mut(), 71, Ok(room));
+    tick(&mut app, 1_500);
+    let world = app.world();
+    assert!(world.get_entity(root).is_ok());
+    let studio = &world.resource::<PendingIndoor>().studio;
+    assert!(studio.candidate.is_none() && studio.uploads.is_none());
+    assert_eq!(studio.retry_after, Some(Duration::from_millis(2_500)));
+    assert_eq!(
+        StudioProgress::last_skipped(world).unwrap().reason,
+        StudioSkipReason::Failed
+    );
+    assert_eq!(
+        world.resource::<IndoorGenerationStatus>().skipped_seed,
+        Some(71)
+    );
+    assert_eq!(world.resource::<IndoorSequence>().index, 2);
+}
+
+#[test]
+fn a_slow_first_grid_frame_does_not_expire_a_fresh_successor() {
+    let (mut app, root) = setup();
+    app.init_resource::<crate::app::KioskPlayback>();
+    app.world_mut()
+        .resource_mut::<crate::app::KioskPlayback>()
+        .display_only = true;
+    tick(&mut app, 16);
+    assert!(app
+        .world()
+        .resource::<PendingIndoor>()
+        .studio
+        .work
+        .is_none());
+    app.world_mut()
+        .resource_mut::<crate::app::KioskPlayback>()
+        .display_only = false;
+    // The render clock may report the cost of the first grid draw here.
+    tick(&mut app, 65_000);
+    let status = app.world().resource::<IndoorGenerationStatus>();
+    assert_eq!(status.attempted_seed, Some(71));
+    assert_eq!(status.skipped_seed, None);
+    assert_eq!(status.consecutive_timeouts, 0);
+    assert!(app.world().get_entity(root).is_ok());
 }
 
 #[test]
@@ -598,7 +739,7 @@ fn a_ready_room_can_wait_for_a_five_minute_display_interval() {
             .studio
             .work
             .as_ref()
-            .is_some_and(|w| w.phase == Phase::Ready)
+            .is_some_and(|w| w.phase == StudioStage::Ready)
         {
             break;
         }
@@ -611,9 +752,14 @@ fn a_ready_room_can_wait_for_a_five_minute_display_interval() {
             .as_ref()
             .unwrap()
             .phase,
-        Phase::Ready
+        StudioStage::Ready
     );
+    let ready = StudioProgress::current(app.world()).unwrap();
+    assert_eq!(ready.stage, StudioStage::Ready);
+    assert_eq!(ready.remaining_assets, Some(0));
+    assert!(ready.upload_batches > 1 && ready.staged_bytes > 0);
     tick(&mut app, 250_000);
+    assert_eq!(StudioProgress::current(app.world()), Some(ready));
     assert!(app.world().get_entity(root).is_ok());
     assert_eq!(
         app.world()
@@ -623,6 +769,50 @@ fn a_ready_room_can_wait_for_a_five_minute_display_interval() {
     );
     tick(&mut app, 50_000);
     assert_eq!(app.world().resource::<layout::IndoorManifest>().seed, 71);
+    let previous = StudioProgress::last_prepared(app.world()).unwrap();
+    assert_eq!(previous, ready);
+}
+
+#[test]
+fn progress_attributes_fractional_frames_and_retries_once() {
+    let mut studio = Automation::default();
+    let at = Duration::from_micros;
+    studio.begin(91, at(100), StudioStage::HumanReference);
+    for us in (600..=2600).step_by(500) {
+        studio.begin(91, at(us), StudioStage::HumanReference);
+    }
+    studio.phase(StudioStage::Preparation);
+    studio.begin(91, at(4300), StudioStage::Preparation);
+    studio.phase(StudioStage::Uploads);
+    studio.begin(91, at(5600), StudioStage::Preparation);
+    studio.phase(StudioStage::MaterialBake);
+    studio.begin(91, at(7400), StudioStage::Preparation);
+    studio.phase(StudioStage::Preparation);
+    studio.begin(91, at(10200), StudioStage::Preparation);
+    studio.phase(StudioStage::Lighting);
+    studio.begin(91, at(14500), StudioStage::Preparation);
+    // Installation can finish in this very update without an observable
+    // intermediate Ready snapshot.
+    studio.presented(at(14500));
+    let last = studio.last_prepared.unwrap();
+    assert_eq!(last.stage, StudioStage::Ready);
+    assert_eq!(last.elapsed_ms, 14);
+    assert_eq!(
+        last.stage_ms,
+        StudioStageTimes {
+            human_reference: 2,
+            preparation: 5,
+            uploads: 1,
+            material_bake: 2,
+            lighting: 4
+        }
+    );
+    studio.begin(92, at(85000), StudioStage::Preparation);
+    assert_eq!(studio.last_prepared, Some(last));
+    assert_eq!(
+        StudioProgress::snapshot(&studio).unwrap().stage_ms,
+        StudioStageTimes::default()
+    );
 }
 
 #[test]

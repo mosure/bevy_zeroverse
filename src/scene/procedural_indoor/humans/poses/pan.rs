@@ -81,6 +81,25 @@ impl PanPosture {
             })
     }
 
+    /// Pull a loose chair back beneath a stationary sitter. Both the
+    /// pelvis and the planted heel targets must move in chair space so a
+    /// subsequent pose solve keeps each foot at its original world point.
+    pub(in super::super) fn pulled_back(mut self, distance: f32) -> Option<Self> {
+        // A deep chair has a closed case with a different ankle constraint.
+        if Self::travel(self.front_m) > Self::MAX_SLIDE
+            || !(distance > 0. && distance <= Self::MAX_SLIDE - self.forward_m)
+        {
+            return None;
+        }
+        self.forward_m = (self.forward_m + distance).min(Self::MAX_SLIDE);
+        if let Some(limits) = &mut self.min_ankle_reach_m {
+            for limit in limits {
+                *limit += distance;
+            }
+        }
+        self.valid().then_some(self)
+    }
+
     /// A lounge seat has a solid apron where a spindle chair has space
     /// for a tucked heel. As the ankle approaches it, ease the setback
     /// down rather than planting everyone's heels on a single line.

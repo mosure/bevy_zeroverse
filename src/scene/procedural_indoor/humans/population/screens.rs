@@ -3,7 +3,7 @@
 use super::*;
 use crate::scene::procedural_indoor::{layout::IndoorObject, objects::computers};
 
-fn panel(screen: &IndoorObject, version: u32, uv: Vec2) -> (Vec3, Vec3) {
+pub(super) fn panel(screen: &IndoorObject, version: u32, uv: Vec2) -> (Vec3, Vec3) {
     let (center, extent, rotation) = match screen.kind {
         ObjectKind::Laptop => {
             let center = computers::laptop_screen_center(screen);
@@ -11,7 +11,7 @@ fn panel(screen: &IndoorObject, version: u32, uv: Vec2) -> (Vec3, Vec3) {
             // Use only the middle of the open lid, clear of hinges and cameras.
             (center, screen.size.xy(), lid)
         }
-        ObjectKind::Monitor => {
+        ObjectKind::Monitor | ObjectKind::Display => {
             let model = computers::display_parameters(screen);
             let glass = computers::displays::geometry_at_version(screen, &model, version);
             let center = glass.panel_transform.transform_point(Vec3::new(
@@ -88,19 +88,38 @@ mod tests {
 
     #[test]
     fn attention_respects_the_installed_desk_blockers_and_hand_tasks() {
-        let mut scene =
-            IndoorManifest::generate_with_humans(544, IndoorLayout::Coworking, 0.52, 0, 1.)
-                .unwrap();
         let look = |room: &IndoorManifest, h: &IndoorHuman| {
             choice(room, h, &mut sight::Sightlines::default())
         };
-        let mut worker = scene
-            .humans
-            .iter()
-            .find(|h| look(&scene, h).is_some())
-            .unwrap()
-            .clone();
-        let desk = scene.objects[worker.chair.unwrap()].interaction_target;
+        // In a room with mixed equipment the first worker to focus on
+        // a screen can be using a single laptop. Exercise a real pair.
+        let (mut scene, mut worker, panels) = (544..576)
+            .find_map(|seed| {
+                let scene = IndoorManifest::generate_with_humans(
+                    seed,
+                    IndoorLayout::Coworking,
+                    0.52,
+                    0,
+                    1.,
+                )
+                .unwrap();
+                let (worker, panels) = scene.humans.iter().find_map(|h| {
+                    look(&scene, h)?;
+                    let desk = scene.objects[h.chair?].interaction_target?;
+                    let panels: Vec<_> = scene
+                        .objects
+                        .iter()
+                        .filter(|o| {
+                            o.support == Some(desk)
+                                && matches!(o.kind, ObjectKind::Monitor | ObjectKind::Laptop)
+                        })
+                        .cloned()
+                        .collect();
+                    (panels.len() >= 2).then(|| (h.clone(), panels))
+                })?;
+                Some((scene, worker, panels))
+            })
+            .expect("no occupied desk with a pair of displays in the coworking sample");
         let pose = worker.pose_program.as_ref().unwrap();
         let expected = look(&scene, &worker);
         let aim = expected.unwrap();
@@ -113,15 +132,6 @@ mod tests {
         });
         assert!(look(&scene, &worker).is_none());
         worker.pose_program.as_mut().unwrap().hand_fixation = None;
-        let panels: Vec<_> = scene
-            .objects
-            .iter()
-            .filter(|o| {
-                o.support == desk && matches!(o.kind, ObjectKind::Monitor | ObjectKind::Laptop)
-            })
-            .cloned()
-            .collect();
-        assert!(panels.len() >= 2);
         let n = scene.objects.len();
         for mut panel in panels.iter().cloned() {
             panel.support = None;

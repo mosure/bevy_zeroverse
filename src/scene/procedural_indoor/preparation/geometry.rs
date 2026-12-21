@@ -206,11 +206,8 @@ impl FittedRoom {
                 .is_some_and(|f| !f.actors.is_empty())
         {
             let started = bevy::platform::time::Instant::now();
-            if manifest.fits_world_before_rig() {
-                super::super::motion::prepare_world(manifest, &mut geometry);
-            } else {
-                super::super::motion::prepare(manifest, &mut geometry);
-            }
+            let honor_existing_rig = !manifest.fits_world_before_rig();
+            super::super::motion::prepare_fitted(manifest, &mut geometry, honor_existing_rig).await;
             started.elapsed().as_secs_f64()
         } else {
             0.

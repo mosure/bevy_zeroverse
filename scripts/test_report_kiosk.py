@@ -24,6 +24,69 @@ def sample(frame, seed, generation, update, mib, gap=None, root=None):
 
 
 class KioskTrace(unittest.TestCase):
+    def test_failed_attempts_before_first_installed_root_survive_interrupt_and_reset(self):
+        def traced(frame, count, reason):
+            row = json.loads(sample(frame, None, None, 0, 22))
+            row["render"]["retained_drawable_updates"] = frame - 1
+            if count:
+                row["last_skipped"] = dict(count=count, reason=reason,
+                                            progress=dict(seed=frame, stage="uploads"))
+            return json.dumps(row).encode() + b"\n"
+
+        report = summarize([
+            traced(1, 1, "rejected"), traced(2, 1, "rejected"),
+            traced(3, 2, "failed"), traced(4, 0, None),
+            traced(5, 1, "timed_out"), b'{"extract_s":',
+        ])
+        self.assertEqual(report["last"]["retained_drawable_updates"], 4)
+        self.assertEqual(report["ready_visits"], 0)
+        result = report["preparation"]
+        self.assertEqual(result["completed"], 0)
+        self.assertEqual(result["skipped_by_reason"], dict(rejected=1, failed=1, timed_out=1))
+        self.assertEqual(result["last_skipped"]["progress"]["seed"], 5)
+
+    def test_preparation_counts_repeated_roots_once_and_keeps_pending_seed_separate(self):
+        def traced(frame, root, cpu, uploads, fallback=False):
+            row = json.loads(sample(frame, 70, None, 0, 92, root=root))
+            row["last_prepared"] = dict(seed=70, elapsed_ms=cpu + uploads, stage="ready",
+                                        stage_ms=dict(preparation=cpu, uploads=uploads),
+                                        cpu_material_fallback=fallback)
+            row["preparation"] = dict(seed=71, stage="uploads", remaining_assets=12)
+            return json.dumps(row).encode() + b"\n"
+
+        report = summarize([
+            traced(1, "3v0", 200, 70), traced(2, "3v0", 200, 70),
+            traced(3, "3v1", 50, 100, True), b'{"render":',
+        ])
+        self.assertEqual(report["ready_visits"], 0)
+        result = report["preparation"]
+        self.assertEqual(result["completed"], 2)
+        self.assertEqual(result["pending"]["seed"], 71)
+        self.assertEqual(result["mean_ms"], 210)
+        self.assertEqual(result["mean_stage_ms"], dict(preparation=125, uploads=85))
+        self.assertEqual(result["max_stage_ms"]["uploads"], dict(ms=100, seed=70))
+        self.assertEqual(result["longest_completed"]["elapsed_ms"], 270)
+        self.assertEqual(result["cpu_material_fallbacks"], 1)
+
+        self.assertNotIn("staging", result)
+
+    def test_background_uploads_ignore_startup_and_count_the_whole_retry_only_once(self):
+        def traced(frame, seed, batches, mib):
+            row = json.loads(sample(frame, seed, 1, 1, 92, root=f"3v{seed}"))
+            row["last_prepared"] = dict(seed=seed, elapsed_ms=120, stage="ready",
+                                        stage_ms=dict(uploads=120), upload_batches=batches,
+                                        staged_bytes=mib * 2**20, cpu_material_fallback=seed == 73)
+            return json.dumps(row).encode() + b"\n"
+
+        report = summarize([
+            traced(1, 71, 0, 0), traced(2, 72, 5, 36),
+            traced(3, 72, 5, 36), traced(4, 73, 7, 48),
+        ])
+        self.assertEqual(report["preparation"]["staging"], dict(
+            rooms=2, batches=12, bytes=84 * 2**20, mean_batches_per_room=6,
+            mean_MiB_per_batch=7, largest_room=dict(seed=73, batches=7, bytes=48 * 2**20),
+        ))
+
     def test_align_revisits_and_keep_overlapping_memory_readings_separate(self):
         rows = [
             sample(1, 72, None, 0, 20),

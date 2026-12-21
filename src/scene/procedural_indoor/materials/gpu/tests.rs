@@ -72,7 +72,12 @@ fn extracted_and_staged_recipes_share_data_but_keep_their_own_visible_prefix() {
     for surface in [Surface::Chrome, Surface::Fabric] {
         Maps::prepare(&recipes[surface as usize], 0, true).insert(&mut images, &mut room);
     }
-    super::super::environment::gpu::prepare(vec![Vec3::ONE; 6 * 64 * 64], &mut images, &mut room);
+    super::super::environment::gpu::prepare(
+        vec![Vec3::ONE; 6 * 64 * 64],
+        crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+        &mut images,
+        &mut room,
+    );
 
     let extracted = room.clone();
     assert!(room.prefix(0, 0).batch.is_none());
@@ -579,6 +584,7 @@ fn gpu_maps_match_cpu_material_programs_and_mips() {
                 let textures = expected.each_ref().map(|image| {
                     let mut d = image.texture_descriptor.clone();
                     d.usage |= wgpu::TextureUsages::COPY_SRC;
+                    d.size.depth_or_array_layers = 2;
                     device.create_texture(&d)
                 });
                 let bind = scratch.binding(&device, &layout, &params);
@@ -600,7 +606,7 @@ fn gpu_maps_match_cpu_material_programs_and_mips() {
                     ],
                     &bind,
                     n,
-                    textures.each_ref().map(Some),
+                    textures.each_ref().map(|texture| Some((texture, 1))),
                 );
                 encoder.write_timestamp(&queries, 1);
                 encoder.resolve_query_set(&queries, 0..2, &query_buffer, 0);
@@ -611,7 +617,10 @@ fn gpu_maps_match_cpu_material_programs_and_mips() {
                             wgpu::TexelCopyTextureInfo {
                                 texture,
                                 mip_level: mip as u32,
-                                origin: wgpu::Origin3d::ZERO,
+                                origin: wgpu::Origin3d {
+                                    z: 1,
+                                    ..Default::default()
+                                },
                                 aspect: wgpu::TextureAspect::All,
                             },
                             wgpu::TexelCopyBufferInfo {

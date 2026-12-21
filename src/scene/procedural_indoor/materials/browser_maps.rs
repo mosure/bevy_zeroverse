@@ -13,21 +13,23 @@ pub(super) async fn prepare(
     seed: u64,
     roughness: f32,
     recipe: Option<&MaterialRecipe>,
-) -> [Image; 3] {
+) -> Result<[Image; 3], String> {
     let size = recipe.map_or(256, |r| r.map_size(floor));
     let maps = if browser::worker_enabled() {
         let request = rmp_serde::to_vec_named(&(surface, floor, seed, roughness, recipe))
             .expect("serializable material recipe");
-        let result = browser::run("materialMaps", &Uint8Array::from(request.as_slice())).await;
-        result.and_then(|value| unpack(value, size))
+        browser::run("materialMaps", &Uint8Array::from(request.as_slice()))
+            .await?
+            .map(|value| unpack(value, size).ok_or("materialMaps worker returned invalid planes"))
+            .transpose()?
     } else {
         None
     };
-    mapped_images(
+    Ok(mapped_images(
         maps.unwrap_or_else(|| texture_maps(surface, floor, seed, roughness, recipe)),
         size,
         recipe,
-    )
+    ))
 }
 
 fn unpack(result: JsValue, size: u32) -> Option<TextureMaps> {

@@ -24,7 +24,10 @@ pub(super) fn record(
         return Ok(());
     };
     let mut hanging = 0;
+    let (mut sign, mut pull) = (false, false);
     for o in scene.objects.iter().filter(|o| !o.neighbor) {
+        sign |= o.kind == ObjectKind::ExitSign;
+        pull |= o.kind == ObjectKind::FirePullStation;
         if let Some(stock) = wall::stock(o) {
             hanging += 1;
             let style = wall::Style::choose(o.seed, stock);
@@ -53,6 +56,20 @@ pub(super) fn record(
                 .entry(site.into())
                 .or_default() += 1;
         }
+    }
+    if scene.entry_door.is_some() {
+        let fittings = match (sign, pull) {
+            (true, true) => "Both",
+            (true, false) => "SignOnly",
+            (false, true) => "PullOnly",
+            (false, false) => "Neither",
+        };
+        *report
+            .categories
+            .entry("entrance_fittings".into())
+            .or_default()
+            .entry(fittings.into())
+            .or_default() += 1;
     }
     numeric.push("wall_gardens", f64::from(hanging))?;
     if let Some(roof) = e.courtyard {
@@ -300,6 +317,20 @@ pub(super) fn record(
     numeric.push("wall_lining_wall_count", lined_walls as f64)?;
     let adjoining = scene.adjoining_space();
     let adjoining_outline = adjoining.footprint(scene.room_size);
+    let adjoining_panels = super::super::layout::AdjoiningPanels::sample(scene, &adjoining_outline);
+    numeric.push(
+        "adjoining_panel_walls",
+        adjoining_panels.map_or(0., |run| if run.return_edge.is_some() { 2. } else { 1. }),
+    )?;
+    if let Some(run) = adjoining_panels {
+        numeric.push("adjoining_panel_pitch_m", run.board.module_width_m as f64)?;
+        *report
+            .categories
+            .entry("adjoining_panel_stock".into())
+            .or_default()
+            .entry(format!("{:?}", run.board.stock))
+            .or_default() += 1;
+    }
     if let Some(a) = adjoining.alcove {
         numeric.push("adjoining_alcove_width_m", f64::from(a.max_x_m - a.min_x_m))?;
         numeric.push("adjoining_alcove_extra_depth_m", f64::from(a.extra_depth_m))?;
@@ -338,6 +369,9 @@ pub(super) fn record(
         .or_default()
         .entry(installed_finish.into())
         .or_default() += 1;
+    if !glazing.openings.is_empty() {
+        numeric.push("shared_glazing_setback_m", f64::from(glazing.recess))?;
+    }
     for o in &glazing.openings {
         numeric.push("shared_glazing_bay_width_m", f64::from(o.max.x - o.min.x))?;
     }
@@ -535,6 +569,20 @@ pub(super) fn record(
     numeric.push("installed_luminaire_family_count", installed.len() as f64)?;
     numeric.push("door_count", doors.len() as f64)?;
     for d in &doors {
+        if let Some(clearance) = d.program.sliding_grip_clearance_m {
+            numeric.push("door_sliding_grip_clearance_m", f64::from(clearance))?;
+        }
+        if let Some(stock) = d.program.panel_stock {
+            *report
+                .categories
+                .entry("door_panel_profile".into())
+                .or_default()
+                .entry(format!("{:?}", stock.profile))
+                .or_default() += 1;
+            for fields in d.panel_field_counts() {
+                numeric.push("door_fields_per_leaf", fields as f64)?;
+            }
+        }
         if let Some(veneer) = d.program.veneer {
             *report
                 .categories
@@ -695,8 +743,9 @@ pub(super) fn record(
     }
     serde_json::to_writer(
         &mut *writer,
-        &serde_json::json!({"seed": scene.seed, "room_size": scene.room_size, "executive_boardroom": boardroom, "envelope": e, "adjoining": adjoining, "adjoining_elevation": scene.adjoining_elevation, "adjoining_footprint": adjoining_outline,
-        "entry_glazing":entry_glazing,"shared_glazing_openings": glazing.openings, "shared_glazing_fraction_of_clear_wall": opening_area/(height*scene.room_size.x), "finishes": finishes, "ceiling_installation":scene.ceiling_installation, "luminaire_program":fixture, "luminaire_optical_insert":insert, "topology": topology, "functional_programs":scene.functional_programs(), "support_regions":super::super::layout::functional::support_regions(scene), "doors":doors,"partitions": scene.program.as_ref().map(|p| &p.partitions)}),
+        &serde_json::json!({"seed": scene.seed, "room_size": scene.room_size, "executive_boardroom": boardroom, "envelope": e, "adjoining": adjoining, "adjoining_elevation": scene.adjoining_elevation, "adjoining_panels": adjoining_panels,
+        "adjoining_mural": super::super::materials::art::mural::Mural::placements(scene)[1], "adjoining_footprint": adjoining_outline,
+        "entry_glazing":entry_glazing,"shared_glazing_openings": glazing.openings, "shared_glazing_setback_m": (!glazing.openings.is_empty()).then_some(glazing.recess), "shared_glazing_fraction_of_clear_wall": opening_area/(height*scene.room_size.x), "finishes": finishes, "ceiling_installation":scene.ceiling_installation, "luminaire_program":fixture, "luminaire_optical_insert":insert, "topology": topology, "functional_programs":scene.functional_programs(), "support_regions":super::super::layout::functional::support_regions(scene), "doors":doors,"partitions": scene.program.as_ref().map(|p| &p.partitions)}),
     )?;
     writeln!(writer)?;
     if let Some(ceiling) = &scene.ceiling_installation {

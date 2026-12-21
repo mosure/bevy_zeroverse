@@ -1,19 +1,24 @@
 //! Indexed CPU lighting for large volumes. Pack two levels of the same
-//! surface-area tree into four lanes. The only per-triangle payload is
-//! its index into the authoritative probe geometry.
+//! surface-area tree into four lanes. Frequently accessed intersections
+//! are packed in leaf order when they fit the same fixed memory budget.
 use super::{bvh, BakeScene, BakeSettings, Node, Triangle, Vec2, Vec3, Vec4};
 
 // Inactive lanes have their mask bit cleared. Leaves fit in four high
 // bits (1..=8 triangles). The low bits address the flat source array.
 const SHIFT: u32 = 28;
 const MASK: u32 = (1 << SHIFT) - 1;
+const MIN_TRIANGLES: usize = 65_536;
 const MAX_BYTES: usize = 96 * 1024 * 1024;
 // The probe tree has already arranged the geometry in median order.
 // Build at most four spatially adjacent groups, one at a time. This cap
 // keeps the temporary centroid/bounds array under 48 MiB even in a crowd.
-const GROUP: usize = MAX_BYTES / 2 / size_of::<bvh::Primitive>();
+// Freeze the original grouping independent of scratch record packing.
+// Changing a group boundary can select a different shadow traversal.
+const GROUP: usize = MAX_BYTES / 2 / if usize::BITS == 64 { 48 } else { 40 };
+const _: () = assert!(GROUP * size_of::<bvh::Primitive>() <= MAX_BYTES / 2);
 
 #[derive(Default)]
+#[repr(align(64))]
 struct Branch {
     lo: [Vec4; 3],
     hi: [Vec4; 3],
@@ -35,7 +40,7 @@ impl Branch {
 
 pub(super) struct Index {
     branches: Box<[Branch]>,
-    sources: Box<[u32]>,
+    leaves: leaves::Leaves,
     // Rooms that previously traced shadow rays with the compact transport
     // tree use that exact SAH partition. Other rays need the median oracle
     // at numerically ambiguous edges.
@@ -49,7 +54,8 @@ impl Index {
         let paths = (valid as u64)
             .saturating_mul(u64::from(settings.rays_per_probe))
             .saturating_mul(u64::from(settings.diffuse_bounces));
-        (65_536..=4 * GROUP).contains(&triangles) && paths >= (triangles as u64 / 4).max(65_536)
+        (MIN_TRIANGLES..=4 * GROUP).contains(&triangles)
+            && paths >= (triangles as u64 / 4).max(65_536)
     }
 
     pub(super) fn build(triangles: &[Triangle], sah_shadows: bool) -> Option<Self> {
@@ -87,9 +93,12 @@ impl Index {
             }
             sources.extend(ids.into_iter().map(|id| base as u32 + id));
         }
+        let mut branches = branches.into_boxed_slice();
+        let remaining = budget - std::mem::size_of_val(branches.as_ref());
+        let leaves = leaves::Leaves::build(&mut branches, triangles, sources, remaining);
         Some(Self {
-            branches: branches.into_boxed_slice(),
-            sources: sources.into_boxed_slice(),
+            branches,
+            leaves,
             sah_shadows: sah_shadows && chunks == 1,
         })
     }
@@ -129,10 +138,24 @@ impl Index {
     }
 
     pub(super) fn resident_bytes(&self) -> usize {
-        std::mem::size_of_val(self.branches.as_ref()) + std::mem::size_of_val(self.sources.as_ref())
+        std::mem::size_of_val(self.branches.as_ref()) + self.leaves.resident_bytes()
     }
 
     pub(super) fn trace<const ANY: bool>(
+        &self,
+        scene: &BakeScene,
+        origin: Vec3,
+        direction: Vec3,
+        max: f32,
+    ) -> Option<(usize, f32, Vec2)> {
+        if ANY && self.sah_shadows {
+            self.indexed::<ANY, false>(scene, origin, direction, max)
+        } else {
+            self.indexed::<ANY, true>(scene, origin, direction, max)
+        }
+    }
+
+    fn indexed<const ANY: bool, const CHECK: bool>(
         &self,
         scene: &BakeScene,
         origin: Vec3,
@@ -159,7 +182,7 @@ impl Index {
         // put an accepted hit beyond its individual triangle's tight box.
         // Widen only the candidate search by 1 mm. Validate uncertain hits
         // against the original tree, with no change to the triangle test.
-        let check_edges = !ANY || !self.sah_shadows;
+        let check_edges = CHECK;
         let guard = if check_edges {
             Vec4::splat(0.001)
         } else {
@@ -174,14 +197,16 @@ impl Index {
             let count = (current >> SHIFT) as usize;
             if count == 0 {
                 let branch = &self.branches[current as usize];
-                let mut near = Vec4::ZERO;
-                let mut far = Vec4::splat(limit);
-                for axis in 0..3 {
-                    let a = (branch.lo[axis] - o[axis] - guard) * i[axis];
-                    let b = (branch.hi[axis] - o[axis] + guard) * i[axis];
-                    near = near.max(a.min(b));
-                    far = far.min(a.max(b));
-                }
+                let axis = |n: usize| {
+                    let a = (branch.lo[n] - o[n] - guard) * i[n];
+                    let b = (branch.hi[n] - o[n] + guard) * i[n];
+                    (a.min(b), a.max(b))
+                };
+                let (ax, bx) = axis(0);
+                let (ay, by) = axis(1);
+                let (az, bz) = axis(2);
+                let near = ax.max(ay).max(az.max(Vec4::ZERO));
+                let far = bx.min(by).min(bz.min(Vec4::splat(limit)));
                 let mut hits = near.cmple(far).bitmask() & branch.active;
                 if hits != 0 {
                     let first = hits.trailing_zeros() as usize;
@@ -205,24 +230,28 @@ impl Index {
                 }
             } else {
                 let start = (current & MASK) as usize;
-                for &source in &self.sources[start..start + count] {
-                    let index = source as usize;
-                    let Some((distance, uv)) = scene.triangles[index].hit(origin, direction, max)
-                    else {
-                        continue;
-                    };
-                    if ANY {
+                self.leaves.visit(
+                    start,
+                    count,
+                    scene,
+                    (origin, direction, max),
+                    |index, distance, uv| {
+                        if ANY || distance < limit {
+                            result = Some((index, distance, uv));
+                            limit = distance;
+                            tie = false;
+                        } else if distance == limit {
+                            tie = true;
+                        }
+                        ANY
+                    },
+                );
+                if ANY {
+                    if let Some((index, ..)) = result {
                         if check_edges && !inside(index, max) {
                             return scene.hit(origin, direction, max, true);
                         }
-                        return Some((index, distance, uv));
-                    }
-                    if distance < limit {
-                        result = Some((index, distance, uv));
-                        limit = distance;
-                        tie = false;
-                    } else if distance == limit {
-                        tie = true;
+                        return result;
                     }
                 }
             }
@@ -240,6 +269,8 @@ impl Index {
         result
     }
 }
+
+mod leaves;
 
 #[cfg(test)]
 mod tests;

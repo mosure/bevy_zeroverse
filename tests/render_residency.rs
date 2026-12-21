@@ -364,3 +364,112 @@ fn shadow_submission_does_not_reuse_previous_scene_culling_bounds() {
         assert_equal_views(&reference, &sample);
     }
 }
+
+#[test]
+#[ignore = "requires native GPU with direct mesh preprocessing and local shadows"]
+fn grouped_shadows_preserve_all_planes_and_release_the_schedule_on_opt_out() {
+    use bevy::diagnostic::{DiagnosticPath, DiagnosticsStore};
+    use bevy_zeroverse::headless::BatchLocalShadows;
+
+    fn work(app: &App) -> (u64, u64) {
+        let store = app.world().resource::<DiagnosticsStore>();
+        let value = |path| {
+            store
+                .get(&DiagnosticPath::const_new(path))
+                .unwrap()
+                .value()
+                .unwrap() as u64
+        };
+        (
+            value("capture/work/grouped_shadow_views"),
+            value("capture/work/shadow_batches"),
+        )
+    }
+
+    let _guard = GPU_TEST_LOCK.lock().unwrap();
+    let (mut app, _assets, _instance) = fixture(false);
+    app.world_mut()
+        .resource_mut::<RenderResidencyPolicy>()
+        .prune = true;
+    let switch = app
+        .world_mut()
+        .remove_resource::<BatchLocalShadows>()
+        .unwrap();
+    let control = capture(&mut app, Some(1835));
+    assert_eq!(work(&app), (0, 0));
+    app.insert_resource(switch);
+    assert_equal_views(&control, &capture(&mut app, None));
+    let (views, batches) = work(&app);
+    assert!(
+        views > batches && batches > 0,
+        "{views} views in {batches} batches"
+    );
+    app.world_mut().remove_resource::<BatchLocalShadows>();
+    assert_equal_views(&control, &capture(&mut app, None));
+    assert_eq!(work(&app), (views, batches));
+
+    app.init_resource::<BatchLocalShadows>();
+    app.world_mut()
+        .resource_mut::<bevy_zeroverse::camera::CaptureDrawPolicy>()
+        .indirect = true;
+    capture(&mut app, Some(1835));
+    assert_eq!(work(&app), (views, batches));
+    app.world_mut()
+        .resource_mut::<bevy_zeroverse::camera::CaptureDrawPolicy>()
+        .indirect = false;
+    assert_equal_views(&control, &capture(&mut app, Some(1835)));
+    assert!(work(&app).0 > views);
+}
+
+#[test]
+#[ignore = "requires native GPU; checks target admission before room retirement"]
+fn invalid_resolved_target_keeps_the_installed_room_and_its_cameras() {
+    use bevy::render::renderer::RenderDevice;
+    use bevy_zeroverse::{
+        camera::{CaptureCameraIndex, DefaultZeroverseCamera},
+        scene::{procedural_indoor::layout::IndoorManifest, ZeroverseSceneRoot},
+    };
+
+    fn installed(world: &mut World) -> (Entity, Vec<Entity>, u64) {
+        let root = world
+            .query_filtered::<Entity, With<ZeroverseSceneRoot>>()
+            .single(world)
+            .unwrap();
+        let mut cameras = world
+            .query_filtered::<Entity, With<CaptureCameraIndex>>()
+            .iter(world)
+            .collect::<Vec<_>>();
+        cameras.sort();
+        (root, cameras, world.resource::<IndoorManifest>().seed)
+    }
+
+    let _guard = GPU_TEST_LOCK.lock().unwrap();
+    let (mut app, _assets, _instance) = fixture(false);
+    let _reference = capture(&mut app, Some(6));
+    let before = installed(app.world_mut());
+    assert_eq!(before.1.len(), 2);
+    let limit = app
+        .world()
+        .resource::<RenderDevice>()
+        .limits()
+        .max_texture_dimension_2d;
+    // A changed embedding default can bypass the Studio and request preflight.
+    app.world_mut()
+        .resource_mut::<DefaultZeroverseCamera>()
+        .resolution = Some(UVec2::new(limit + 1, 119));
+    reset_indoor_sequence(app.world_mut(), 7);
+    app.world_mut().write_message(RegenerateSceneEvent);
+    let started = Instant::now();
+    loop {
+        app.update();
+        if let Some(message) = &app.world().resource::<CaptureFailure>().0 {
+            assert!(
+                message.contains("camera 0") && message.contains("texture limit"),
+                "{message}"
+            );
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60));
+    }
+    assert_eq!(installed(app.world_mut()), before);
+}

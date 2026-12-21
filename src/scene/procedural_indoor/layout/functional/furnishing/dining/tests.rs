@@ -3,6 +3,34 @@ use crate::scene::procedural_indoor::{objects, validation};
 use std::collections::BTreeSet;
 
 #[test]
+fn tight_service_queues_retain_two_real_dining_stations() {
+    for seed in [134_538, 277_120] {
+        for density in [0., 0.65, 0.95, 1.] {
+            let room =
+                IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, density, 0, 0.55)
+                    .unwrap();
+            let p = &room.functional_programs()[0];
+            assert_eq!(p.activity, IndoorLayout::Cafe);
+            assert!(p.accepted_capacity >= 2, "seed {seed} at {density}");
+            if density == 0.65 {
+                let seats: Vec<_> = p
+                    .members
+                    .iter()
+                    .map(|&id| &room.objects[id])
+                    .filter(|o| o.kind == ObjectKind::Chair)
+                    .collect();
+                assert_eq!(seats.len(), 2);
+                let table = seats[0].interaction_target.unwrap();
+                assert_eq!(seats[1].interaction_target, Some(table));
+                assert_eq!(room.objects[table].kind, ObjectKind::Table);
+            }
+            validation::validate_layout(&room).unwrap();
+            validation::validate_geometry(&room).unwrap();
+        }
+    }
+}
+
+#[test]
 fn dining_station_recovery_preserves_side_level_and_locality() {
     let mut table = objects::audit::fixture(ObjectKind::Table, 0);
     table.position = Vec3::new(2., 0.8, -3.);

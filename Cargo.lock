@@ -2372,7 +2372,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_zeroverse"
-version = "0.95.0"
+version = "0.96.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -2407,6 +2407,7 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "objc2-metal 0.3.2",
  "once_cell",
+ "parking_lot",
  "pollster",
  "pyo3",
  "rand 0.10.3",
@@ -2427,11 +2428,12 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
+ "x11-dl",
 ]
 
 [[package]]
 name = "bevy_zeroverse_burn"
-version = "0.79.0"
+version = "0.80.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -2456,6 +2458,7 @@ dependencies = [
  "lz4_flex",
  "ndarray 0.16.1",
  "ndarray-npy",
+ "parking_lot",
  "rand 0.9.5",
  "ratatui",
  "safetensors 0.7.0",
@@ -2467,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_zeroverse_capture"
-version = "0.7.18"
+version = "0.7.19"
 dependencies = [
  "serde",
  "serde_json",
@@ -2476,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_zeroverse_ffi"
-version = "0.95.0"
+version = "0.96.0"
 dependencies = [
  "bevy",
  "bevy_args",
@@ -2487,7 +2490,6 @@ dependencies = [
  "ndarray 0.17.2",
  "once_cell",
  "pyo3",
- "pyo3-log",
  "safetensors 0.7.0",
  "serde",
  "serde_json",
@@ -2495,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_zeroverse_publication"
-version = "0.9.46"
+version = "0.9.47"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8798,17 +8800,6 @@ checksum = "1c85c9cbfaddf651b1221594209aed57e9e5cff63c4d11d1feead529b872a089"
 dependencies = [
  "libc",
  "pyo3-build-config",
-]
-
-[[package]]
-name = "pyo3-log"
-version = "0.13.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f64083bd3a16a353d9d62335808e8e13d0552d2a2b83fdb084496192dcfa9fcd"
-dependencies = [
- "arc-swap",
- "log",
- "pyo3",
 ]
 
 [[package]]

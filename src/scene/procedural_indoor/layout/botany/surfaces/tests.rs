@@ -22,6 +22,44 @@ fn fixture(kind: ObjectKind, seed: u64) -> (IndoorManifest, IndoorObject) {
 }
 
 #[test]
+fn the_canopy_leaves_the_laptop_accessible_from_its_seat() {
+    // The pot fits on the rotated desktop in room 5021387 but the
+    // canopy obscures the laptop and sits between the operator's arms.
+    let (mut scene, mut desk) = fixture(ObjectKind::Desk, 1);
+    desk.size = Vec3::new(1.36, 0.76, 0.82);
+    scene.objects[0] = desk.clone();
+    let mut chair = audit::fixture(ObjectKind::Chair, 2);
+    chair.id = 1;
+    chair.position = desk.transform().transform_point(Vec3::Z * 0.91);
+    chair.yaw = desk.yaw;
+    chair.interaction_target = Some(desk.id);
+    let mut laptop = audit::fixture(ObjectKind::Laptop, 3);
+    laptop.id = 2;
+    laptop.size = Vec3::new(0.30, 0.21, 0.22);
+    laptop.position = desk
+        .transform()
+        .transform_point(Vec3::new(0., desk.size.y, -0.12));
+    laptop.yaw = desk.yaw;
+    laptop.support = Some(desk.id);
+    laptop.interaction_target = Some(chair.id);
+    scene.objects.extend([chair, laptop]);
+    let mut plant = audit::fixture(ObjectKind::Plant, 4);
+    plant.id = 3;
+    plant.support = Some(desk.id);
+    plant.size = Vec3::new(0.17, 0.27, 0.15);
+    plant.yaw = desk.yaw + 0.6;
+    let at = |x| {
+        desk.transform()
+            .transform_point(Vec3::new(x, desk.size.y, 0.16))
+    };
+    plant.position = at(0.);
+    assert!(scene.prop_clear(&plant, &desk, 0.012));
+    assert!(!scene.ornament_clear(&plant, &desk));
+    plant.position = at(-0.36);
+    assert!(scene.ornament_clear(&plant, &desk));
+}
+
+#[test]
 fn all_plant_supports_get_varied_supported_canopies_and_replay_exactly() {
     let mut headings = BTreeSet::new();
     let mut quadrants = BTreeSet::new();

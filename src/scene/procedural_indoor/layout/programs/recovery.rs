@@ -70,7 +70,11 @@ impl IndoorManifest {
         );
         let mut cart = self.candidate(ObjectKind::MobileCart, Vec3::ZERO, size, 0., &mut r);
         let structure = PlacementStructure::new();
-        for (wall, span) in walls {
+        let can_park = |cart: &IndoorObject| {
+            (self.floor_height(cart.position.xz()) - floor).abs() < 0.001
+                && self.placement_clear_with_structure(cart, 0.06, false, &structure)
+        };
+        for &(wall, span) in &walls {
             let half = (span - size.x) * 0.5 - 0.35;
             if half <= 0. {
                 continue;
@@ -82,9 +86,25 @@ impl IndoorManifest {
             for i in sites {
                 let x = half * ((i as f32 + r.random::<f32>()) * (2. / 9.) - 1.);
                 cart.position = wall.transform_point(Vec3::new(x, 0., depth)).with_y(floor);
-                if (self.floor_height(cart.position.xz()) - floor).abs() < 0.001
-                    && self.placement_clear_with_structure(&cart, 0.06, false, &structure)
-                {
+                if can_park(&cart) {
+                    self.objects.push(cart);
+                    return;
+                }
+            }
+        }
+        // Short returns may only admit a squarely parked cart. Check both
+        // ends of the run with the same cart and full island clearance.
+        for (wall, span) in walls {
+            let half = (span - size.x) * 0.5 - 0.15;
+            if half < 0. {
+                continue;
+            }
+            cart.yaw = wall.rotation.to_euler(EulerRot::YXZ).0;
+            for x in [0., half, -half, 0.5 * half, -0.5 * half] {
+                cart.position = wall
+                    .transform_point(Vec3::new(x, 0., 0.36 + size.z * 0.5))
+                    .with_y(floor);
+                if can_park(&cart) {
                     self.objects.push(cart);
                     return;
                 }
@@ -324,7 +344,7 @@ impl IndoorManifest {
         }
     }
 
-    fn main_furniture_count(&self) -> usize {
+    pub(in crate::scene::procedural_indoor::layout) fn main_furniture_count(&self) -> usize {
         self.objects
             .iter()
             .filter(|o| o.solid && !o.neighbor)

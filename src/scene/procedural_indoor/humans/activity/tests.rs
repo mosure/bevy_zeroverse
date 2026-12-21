@@ -125,10 +125,10 @@ fn full_and_partial_crank_strokes_keep_each_shoe_on_its_moving_pedal() {
                 continue;
             }
             let o = &room.objects[a.support_id];
-            let cardio::Equipment::Cycle(fit) = cardio::parameters(o) else {
+            let cardio::Equipment::Cycle(fit) = cardio::installed(o, room.generator_version) else {
                 panic!("bike")
             };
-            let (_, pedals, _) = fit.contacts(o.size);
+            let (_, pedals, _) = fit.contacts(o.size, room.generator_version);
             let clip = Clip::new(&a, h, &body);
             for start_cycle in [0., 0.37, 0.72] {
                 a.start_cycle = start_cycle;

@@ -103,13 +103,34 @@ impl TransportTree {
             .map(|triangle| &scene.triangles[triangle.source as usize])
     }
 
-    pub(super) fn occluded(&self, origin: Vec3, direction: Vec3, max: f32) -> bool {
+    pub(super) fn occluded(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max: f32,
+        recent: Option<&mut usize>,
+    ) -> bool {
         if self.nodes.is_empty() {
             return false;
         }
         let inverse = direction.recip();
         let mut stack = [0usize; 64];
         let mut len = 1;
+        // Consecutive probe texels often see the same blocker. Try its
+        // leaf first, keeping the root on the stack for a full retry.
+        // The leaf is popped before descending, so stack depth is unchanged.
+        // Finite reciprocals ensure that a box hit implies an ancestor hit.
+        if let Some(&leaf) = recent.as_deref() {
+            if inverse.is_finite()
+                && self
+                    .nodes
+                    .get(leaf)
+                    .is_some_and(|node| node.tag & TransportNode::LEAF != 0)
+            {
+                stack[1] = leaf;
+                len = 2;
+            }
+        }
         while len > 0 {
             len -= 1;
             let index = stack[len];
@@ -121,15 +142,17 @@ impl TransportTree {
             if node.tag & TransportNode::LEAF != 0 {
                 let count = (node.tag & !TransportNode::LEAF) as usize;
                 let (packets, remainder) = self.triangles[first..first + count].as_chunks::<4>();
-                for triangles in packets {
-                    if packet::occluded(triangles, origin, direction, max) {
-                        return true;
+                if packets
+                    .iter()
+                    .any(|triangles| packet::occluded(triangles, origin, direction, max))
+                    || remainder
+                        .iter()
+                        .any(|t| t.hit(origin, direction, max).is_some())
+                {
+                    if let Some(recent) = recent {
+                        *recent = index;
                     }
-                }
-                for triangle in remainder {
-                    if triangle.hit(origin, direction, max).is_some() {
-                        return true;
-                    }
+                    return true;
                 }
             } else {
                 let (near, far) = if direction[node.tag as usize] >= 0.0 {

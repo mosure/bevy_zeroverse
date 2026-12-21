@@ -50,6 +50,21 @@ pub(crate) struct FutureGi {
 }
 
 impl FutureAssets {
+    /// A changed plan drops a suffix of CPU jobs. Release exactly the
+    /// corresponding speculative uploads. After promotion a lone probe can
+    /// already belong to the first job, even before its other assets arrive.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn retain_prefix(&mut self, kept: usize) {
+        if kept == 0 {
+            self.clear();
+        } else if kept == 1 && self.key.is_some() {
+            self.gi_only = None;
+            if let Some(probe) = self.probe_only.take() {
+                self.images.remove(&probe.image);
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.material_bakes.clear();
         self.meshes.clear();
@@ -436,6 +451,35 @@ mod tests {
         future.gi_only.as_mut().unwrap().key = second;
         future.images.remove(&request.image.id());
         assert_eq!(future.gpu_requests().count(), 1);
+    }
+
+    #[test]
+    fn shrinking_the_plan_releases_only_probes_owned_by_discarded_jobs() {
+        let mut images = Assets::<Image>::default();
+        let key = Request::new(91, &default(), &default(), default());
+        let mut future = first_slot(&mut images, &key);
+        let (mut staged, request) = probe_assets(&images);
+        let second = key.successor();
+        assert!(future.stage_probe(&mut staged, &second, &request, &mut images));
+        future.gi_only = Some(FutureGi {
+            key: second.clone(),
+            request: request.clone(),
+        });
+        future.retain_prefix(1);
+        assert_eq!(future.gpu_requests().count(), 1);
+        assert!(future.probe_only.is_none());
+        assert!(!future.images.contains(&request.image.id()));
+
+        // Re-admitting the same address gives the next CPU job a new image.
+        let (mut next, replacement) = probe_assets(&images);
+        assert!(future.stage_probe(&mut next, &second, &replacement, &mut images));
+        future.promote(&key);
+        future.retain_prefix(1);
+        assert!(future.images.contains(&replacement.image.id()));
+        future.retain_prefix(0);
+        assert!(future.images.is_empty());
+        assert!(future.probe_only.is_none());
+        assert!(future.key.is_none());
     }
 
     #[test]

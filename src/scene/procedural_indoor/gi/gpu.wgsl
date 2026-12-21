@@ -1,4 +1,4 @@
-struct Params { resolution:vec4<u32>, table_offsets:vec4<u32>, budget:vec4<u32>, sun_direction:vec4<f32>, sun:vec4<f32>, sky:vec4<f32>, rotation:vec4<f32> }
+struct Params { resolution:vec4<u32>, table_offsets:vec4<u32>, budget:vec4<u32>, sun_direction:vec4<f32>, sun:vec4<f32>, sky:vec4<f32>, rotation:vec4<f32>, batch:vec4<u32> }
 struct Node {lo:vec3<f32>,index:u32,hi:vec3<f32>,tag:u32}
 const LEAF_BIT: u32 = 0x80000000u;
 struct Material {
@@ -201,16 +201,16 @@ fn radiance(start:vec3<f32>,initial:vec3<f32>,state:ptr<function,u32>)->vec3<f32
 var<workgroup> sums:array<vec4<f32>,384>;
 @compute @workgroup_size(64)
 fn bake(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
-    let probe=origins[params.resolution.w + group.x / 4u][group.x % 4u];
+    let source = params.batch.x + group.x;
+    let probe = origins[params.resolution.w + source / 4u][source % 4u];
     let origin=bitcast<vec3<f32>>(origins[probe].xyz);
     var coefficients:array<vec4<f32>,6>;
     var phase_state=params.budget.z ^ (probe*7919u) ^ 0x9e3779b9u;
     let phase=random(&phase_state)*2.0*PI;
-    // All lanes reach the shared reduction after the same number of batches,
-    // including at budgets below 64 and at a partially filled final batch.
-    for(var block=0u;block<params.budget.x;block+=64u) {
-        let sample=block+lane;
-        if sample>=params.budget.x {continue;}
+    // One transport path per lane. The last block may be partial,
+    // but every lane participates in the same reduction.
+    let sample = params.batch.y + lane;
+    if sample < params.budget.x {
         var state=phase_state ^ (sample*0x85ebca6bu);
         let y=1.0-2.0*(f32(sample)+0.5)/f32(params.budget.x);
         let phi=f32(sample)*2.3999631+phase;let r=sqrt(max(1.0-y*y,0.0));
@@ -230,10 +230,16 @@ fn bake(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) 
         workgroupBarrier();
     }
     if lane<6u {
-        let sum = sums[lane * 64u];
-        let n = f32(params.budget.x);
-        let variance = max((n * sum.w - dot(sum.xyz, sum.xyz)) / (n - 1.0), 0.0);
-        moments[probe * 6u + lane] = vec4(sum.xyz, variance);
+        let index = probe * 6u + lane;
+        var sum = sums[lane * 64u];
+        // Each dispatch has one writer per (probe, face). Preserve raw
+        // second moments until the final block, then publish variance.
+        if params.batch.y != 0u { sum += moments[index]; }
+        if params.batch.y + 64u >= params.budget.x {
+            let n = f32(params.budget.x);
+            sum.w = max((n * sum.w - dot(sum.xyz, sum.xyz)) / (n - 1.0), 0.0);
+        }
+        moments[index] = sum;
     }
 }
 

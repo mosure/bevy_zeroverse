@@ -1,6 +1,6 @@
 #![recursion_limit = "256"]
 use std::{
-    io::{BufWriter, IsTerminal, Write},
+    io::IsTerminal,
     net::{SocketAddr, UdpSocket},
     path::PathBuf,
     sync::{
@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use anyhow::{Context as ContextExt, Result};
@@ -21,13 +21,21 @@ use bevy_zeroverse_burn::{
     chunk::ColorCodec,
     compression::Compression,
     generator::{GenConfig, WriteMode, run_chunk_generation},
-    progress::{ProgressAggregator, ProgressMessage, ProgressTracker},
+    progress::{ProgressMessage, ProgressTracker},
     tui::{ProgressSource, UiConfig, spawn_tui},
 };
 
+#[path = "zeroverse_gen/plan.rs"]
+mod plan;
 #[path = "zeroverse_gen/process_pool.rs"]
 mod process_pool;
-use process_pool::{WorkerJobs, run_pool};
+#[path = "zeroverse_gen/supervisor.rs"]
+mod supervisor;
+#[path = "zeroverse_gen/worker.rs"]
+mod worker;
+#[cfg(test)]
+use plan::verify_generation_contract;
+use plan::{Plan, prepare_generation_metadata};
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum CompressionArg {
@@ -274,6 +282,11 @@ struct Cli {
     #[arg(long, alias = "scenes-per-child")]
     max_scenes_per_process: Option<usize>,
 
+    /// Abort a per-process run after this many seconds without new samples or
+    /// written chunks in any one worker, including startup and teardown (0 disables).
+    #[arg(long, default_value_t = 0)]
+    worker_stall_secs: u64,
+
     /// Internal child generation within its reusable worker slot.
     #[arg(long, default_value_t = 0, hide = true)]
     worker_job_id: usize,
@@ -347,64 +360,17 @@ fn main() -> Result<()> {
     let matches = Cli::command().get_matches();
     let mut cli = Cli::from_arg_matches(&matches)?;
     motion_worker_default(&mut cli, &matches);
-    anyhow::ensure!(
-        cli.workers > 0 && cli.chunk_size > 0,
-        "workers and chunk-size must be positive"
-    );
-    let process_cap = effective_process_cap(&cli)?;
-    prepare_generation_metadata(&mut cli)?;
+    let Plan {
+        mut config,
+        jobs,
+        process_cap,
+    } = prepare_generation_metadata(&mut cli)?;
+    let write_mode = config.write_mode;
+    let compression = config.compression;
+    let (base_sample_offset, base_chunk_offset) = (config.sample_offset, config.chunk_offset);
     let enable_ui = !cli.no_ui && std::io::stdout().is_terminal();
     let ui_refresh = Duration::from_millis(cli.ui_refresh_ms.max(50));
-    // Finite jobs must join the renderer before process exit. A detached app
-    // can still be using Vulkan when the driver's process teardown starts.
-    let main_thread_app = cli.main_thread_app
-        || cli.samples > 0
-        || (cfg!(target_os = "macos") && cli.workers.max(1) == 1);
-
-    fn render_mode_cli_name(mode: &RenderMode) -> &'static str {
-        match mode {
-            RenderMode::Color => "color",
-            RenderMode::Depth => "depth",
-            RenderMode::MotionVectors => "motion-vectors",
-            RenderMode::Normal => "normal",
-            RenderMode::OpticalFlow => "optical-flow",
-            RenderMode::Position => "position",
-            RenderMode::Semantic => "semantic",
-            RenderMode::CoVisibility => "co-visibility",
-        }
-    }
-
-    let write_mode = match cli.output_mode {
-        OutputModeArg::Chunk => WriteMode::Chunk,
-        OutputModeArg::Fs => WriteMode::Fs,
-    };
-    let compression = cli.compression.into_compression();
-
-    fn scene_type_cli_name(scene_type: &ZeroverseSceneType) -> &'static str {
-        match scene_type {
-            ZeroverseSceneType::CornellCube => "cornell-cube",
-            ZeroverseSceneType::Custom => "custom",
-            ZeroverseSceneType::Human => "human",
-            ZeroverseSceneType::Object => "object",
-            ZeroverseSceneType::SemanticRoom => "semantic-room",
-            ZeroverseSceneType::Room => "room",
-            ZeroverseSceneType::ProceduralIndoor => "procedural-indoor",
-        }
-    }
-    fn ovoxel_mode_cli_name(mode: &bevy_zeroverse::app::OvoxelMode) -> &'static str {
-        match mode {
-            bevy_zeroverse::app::OvoxelMode::Disabled => "disabled",
-            bevy_zeroverse::app::OvoxelMode::CpuAsync => "cpu-async",
-            bevy_zeroverse::app::OvoxelMode::GpuCompute => "gpu-compute",
-        }
-    }
-
-    let (base_sample_offset, base_chunk_offset) = if cli.resume {
-        bevy_zeroverse_burn::generator::resume_offsets(&cli.output, write_mode, cli.chunk_size)?
-    } else {
-        (cli.sample_offset, cli.chunk_offset)
-    };
-    let mut ui_config = build_ui_config(
+    let ui_config = build_ui_config(
         &cli,
         write_mode,
         base_sample_offset,
@@ -413,256 +379,8 @@ fn main() -> Result<()> {
     );
 
     // Spawn one process per worker if requested (outer orchestrator only).
-    if cli.per_process && !cli.child_worker {
-        if cli.samples == 0 {
-            anyhow::bail!("--per-process requires a finite --samples value to assign indices");
-        }
-        let exe = std::env::current_exe()?;
-        let base_seed = cli.seed.unwrap_or_else(rand::random);
-        let jobs = WorkerJobs::new(
-            cli.samples,
-            cli.workers,
-            process_cap,
-            base_sample_offset,
-            base_chunk_offset,
-            cli.chunk_size,
-            matches!(write_mode, WriteMode::Fs),
-        )?;
-        ui_config.planned_chunks = Some(jobs.total_chunks());
-
-        std::fs::create_dir_all(&cli.output)?;
-        let mut lifecycle = BufWriter::new(
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(cli.output.join("worker_lifecycle.jsonl"))?,
-        );
-        let run_id = format!(
-            "{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        );
-
-        let mut progress_listener = None;
-        let mut progress_addr = None;
-        let aggregator = if enable_ui {
-            Some(Arc::new(ProgressAggregator::new()))
-        } else {
-            None
-        };
-        if let Some(aggregator) = aggregator.clone() {
-            let socket = UdpSocket::bind("127.0.0.1:0").context("bind progress socket")?;
-            let addr = socket.local_addr().context("progress socket addr")?;
-            let stop = Arc::new(AtomicBool::new(false));
-            let handle = spawn_progress_listener(socket, aggregator, stop.clone());
-            progress_listener = Some((stop, handle));
-            progress_addr = Some(addr);
-        }
-
-        let mut tui_handle = None;
-        if let Some(aggregator) = aggregator.clone() {
-            let stop = Arc::new(AtomicBool::new(false));
-            let handle = spawn_tui(
-                ui_config.clone(),
-                ProgressSource::Aggregator(aggregator),
-                stop.clone(),
-                ui_refresh,
-            );
-            tui_handle = Some((stop, handle));
-        }
-
-        let result = run_pool(
-            jobs,
-            cli.workers.min(cli.samples),
-            |worker_idx, job| {
-                let mut cmd = std::process::Command::new(&exe);
-                // glibc's REP MOVSB path can stall on write-combined Vulkan
-                // upload memory. Use streaming copies in owned indoor workers
-                // on the qualified platform; preserve any user-supplied policy.
-                // An explicitly empty GLIBC_TUNABLES opts into system defaults.
-                if cfg!(all(
-                    target_os = "linux",
-                    target_env = "gnu",
-                    target_arch = "x86_64"
-                )) && cli.scene_type == ZeroverseSceneType::ProceduralIndoor
-                    && std::env::var_os("GLIBC_TUNABLES").is_none()
-                {
-                    cmd.env("GLIBC_TUNABLES", "glibc.cpu.x86_non_temporal_threshold=32768:glibc.cpu.x86_rep_movsb_threshold=1073741824");
-                }
-                if cli.schematic {
-                    cmd.arg("--schematic")
-                        .arg("--schematic-camera-gizmo-scale")
-                        .arg(cli.schematic_camera_gizmo_scale.to_string());
-                }
-                cmd.arg("--output")
-                    .arg(&cli.output)
-                    .arg("--workers")
-                    .arg("1")
-                    .arg("--ov-mode")
-                    .arg(ovoxel_mode_cli_name(&cli.ov_mode))
-                    .arg("--ov-resolution")
-                    .arg(cli.ov_resolution.to_string())
-                    .arg("--ov-max-output")
-                    .arg(cli.ov_max_output_voxels.to_string())
-                    .arg("--chunk-size")
-                    .arg(cli.chunk_size.to_string())
-                    .arg("--samples")
-                    .arg(job.samples.to_string())
-                    .arg("--sample-offset")
-                    .arg(job.sample_offset.to_string())
-                    .arg("--chunk-offset")
-                    .arg(job.chunk_offset.to_string())
-                    .arg("--playback-step")
-                    .arg(cli.playback_step.to_string())
-                    .arg("--playback-steps")
-                    .arg(cli.playback_steps.to_string())
-                    .arg("--scene-type")
-                    .arg(scene_type_cli_name(&cli.scene_type))
-                    .arg("--indoor-layout")
-                    .arg(cli.indoor_layout.to_possible_value().unwrap().get_name())
-                    .arg("--indoor-density")
-                    .arg(cli.indoor_density.to_string())
-                    .arg("--indoor-human-density")
-                    .arg(cli.indoor_human_density.to_string())
-                    .arg("--indoor-prefetch")
-                    .arg(cli.indoor_prefetch.to_string())
-                    .arg("--indoor-prefetch-depth")
-                    .arg(cli.indoor_prefetch_depth.to_string())
-                    .arg("--indoor-gi-rays")
-                    .arg(cli.indoor_gi_rays.to_string())
-                    .arg("--annotation-glass")
-                    .arg(cli.annotation_glass.to_possible_value().unwrap().get_name())
-                    .arg("--indoor-quality")
-                    .arg(cli.indoor_quality.to_possible_value().unwrap().get_name())
-                    .arg("--compression")
-                    .arg(format!("{:?}", cli.compression).to_lowercase())
-                    .arg("--color-codec")
-                    .arg(
-                        cli.effective_color_codec()
-                            .to_possible_value()
-                            .unwrap()
-                            .get_name(),
-                    )
-                    .arg("--output-mode")
-                    .arg(format!("{:?}", cli.output_mode).to_lowercase())
-                    .arg("--render-modes");
-                for mode in &cli.render_modes {
-                    cmd.arg(render_mode_cli_name(mode));
-                }
-                cmd.arg("--width")
-                    .arg(cli.width.to_string())
-                    .arg("--height")
-                    .arg(cli.height.to_string())
-                    .arg("--ssaa-factor")
-                    .arg(cli.ssaa_factor.to_string())
-                    .arg("--cameras")
-                    .arg(cli.cameras.to_string())
-                    .arg("--timeout-secs")
-                    .arg(cli.timeout_secs.to_string())
-                    .arg("--ui-refresh-ms")
-                    .arg(cli.ui_refresh_ms.to_string())
-                    .arg("--no-ui")
-                    .arg("--child-worker")
-                    .arg("--per-process=true")
-                    .arg("--worker-id")
-                    .arg(worker_idx.to_string())
-                    .arg("--worker-job-id")
-                    .arg(job.job_id.to_string());
-
-                if let Some(clip) = cli.temporal_clip {
-                    cmd.arg("--temporal-clip")
-                        .arg(serde_json::to_string(&clip)?)
-                        .arg("--playback-mode")
-                        .arg(cli.playback_mode.to_possible_value().unwrap().get_name());
-                }
-                if let Some(path) = &cli.capture_requests {
-                    cmd.arg("--capture-requests").arg(path);
-                }
-                append_rgb_gizmo_args(&mut cmd, &cli.rgb_gizmos);
-                cmd.arg("--tonemapping")
-                    .arg(cli.tonemapping.to_possible_value().unwrap().get_name());
-                if cli.hdr {
-                    cmd.arg("--hdr");
-                }
-                if let Some(camera) = &cli.indoor_camera {
-                    cmd.arg("--indoor-camera").arg(camera);
-                }
-                if let Some(clutter) = &cli.indoor_clutter {
-                    cmd.arg("--indoor-clutter").arg(clutter);
-                }
-                if let Some(appearance) = &cli.indoor_appearance {
-                    cmd.arg("--indoor-appearance").arg(appearance);
-                }
-                if let Some(sensor) = &cli.rgb_sensor {
-                    cmd.arg("--rgb-sensor").arg(sensor);
-                }
-                if cli.dynamic_scene {
-                    cmd.arg("--dynamic-scene");
-                }
-                if let Some(motion) = &cli.indoor_motion {
-                    cmd.arg("--indoor-motion").arg(motion);
-                }
-                if let Some(motion) = &cli.human_motion {
-                    cmd.arg("--human-motion").arg(motion);
-                }
-                if cli.rotation_augmentation {
-                    cmd.arg("--rotation-augmentation");
-                }
-
-                if let Some(asset_root) = &cli.asset_root {
-                    cmd.arg("--asset-root").arg(asset_root);
-                }
-
-                if let Some(progress_addr) = progress_addr {
-                    cmd.arg("--progress-addr").arg(progress_addr.to_string());
-                }
-
-                if cli.main_thread_app {
-                    cmd.arg("--main-thread-app");
-                }
-
-                cmd.arg("--seed").arg(base_seed.to_string());
-
-                cmd.spawn().context("starting generator child")
-            },
-            |event| {
-                if let Some(aggregator) = &aggregator {
-                    match event.event {
-                        "started" => aggregator.start_job(
-                            event.worker_id,
-                            event.job.job_id,
-                            event.job.samples,
-                            event.job.chunks,
-                        ),
-                        "completed" => aggregator.finish_job(event.worker_id, event.job.job_id),
-                        _ => {}
-                    }
-                }
-                let mut record = serde_json::to_value(&event)?;
-                record["schema_version"] = serde_json::json!(1);
-                record["run_id"] = serde_json::json!(run_id);
-                record["parent_pid"] = serde_json::json!(std::process::id());
-                record["max_scenes_per_process"] = serde_json::json!(process_cap);
-                record["unix_millis"] =
-                    serde_json::json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis());
-                serde_json::to_writer(&mut lifecycle, &record)?;
-                writeln!(lifecycle)?;
-                lifecycle.flush()?;
-                Ok(())
-            },
-            || thread::sleep(Duration::from_millis(10)),
-        );
-
-        if let Some((stop, handle)) = progress_listener {
-            stop.store(true, Ordering::Release);
-            let _ = handle.join();
-        }
-        if let Some((stop, handle)) = tui_handle {
-            stop.store(true, Ordering::Release);
-            let _ = handle.join();
-        }
-
-        result?;
+    if let Some(jobs) = jobs {
+        supervisor::run(&cli, jobs, process_cap, ui_config, enable_ui, ui_refresh)?;
         export_dataset_metrics(&cli, base_sample_offset)?;
         return Ok(());
     }
@@ -682,84 +400,32 @@ fn main() -> Result<()> {
             cli.worker_job_id,
             reporter_stop.clone(),
             ui_refresh,
-        ));
+        )?);
     }
 
     let mut tui_handle = None;
     let tui_stop = Arc::new(AtomicBool::new(false));
     if enable_ui && let Some(tracker) = progress_tracker.clone() {
         tui_handle = Some(spawn_tui(
-            ui_config.clone(),
+            ui_config,
             ProgressSource::Tracker(tracker),
             tui_stop.clone(),
             ui_refresh,
         ));
     }
 
-    let result = run_chunk_generation(GenConfig {
-        output: cli.output.clone(),
-        workers: cli.workers,
-        chunk_size: cli.chunk_size,
-        samples: cli.samples,
-        sample_offset: base_sample_offset,
-        capture_requests: cli.requests.clone(),
-        chunk_offset: base_chunk_offset,
-        playback_step: cli.playback_step,
-        playback_steps: cli.playback_steps,
-        temporal_clip: cli.temporal_clip,
-        playback_mode: cli.playback_mode,
-        scene_type: cli.scene_type.clone(),
-        asset_root: cli.asset_root.clone(),
-        compression,
-        color_codec: cli.effective_color_codec(),
-        render_modes: cli.render_modes.clone(),
-        timeout_secs: cli.timeout_secs,
-        width: cli.width,
-        height: cli.height,
-        ssaa_factor: cli.ssaa_factor,
-        seed: cli.seed,
-        indoor_layout: cli.indoor_layout,
-        indoor_density: cli.indoor_density,
-        indoor_human_density: cli.indoor_human_density,
-        indoor_prefetch: cli.indoor_prefetch,
-        indoor_prefetch_depth: cli.indoor_prefetch_depth as usize,
-        dynamic_scene: cli.dynamic_scene,
-        indoor_motion: cli.indoor_motion.clone(),
-        human_motion: cli.human_motion.clone(),
-        indoor_camera: cli.indoor_camera.clone(),
-        indoor_appearance: cli.indoor_appearance.clone(),
-        indoor_clutter: cli.indoor_clutter.clone(),
-        rgb_sensor: cli
-            .rgb_sensor
-            .as_deref()
-            .map(bevy_zeroverse_burn::sensor::SensorSettings::parse)
-            .transpose()?,
-        indoor_gi_rays: cli.indoor_gi_rays,
-        indoor_quality: cli.indoor_quality,
-        annotation_glass: cli.annotation_glass,
-        hdr: cli.hdr,
-        tonemapping: cli.tonemapping,
-        rotation_augmentation: cli.rotation_augmentation,
-        cameras: cli.cameras,
-        enable_ui,
-        write_mode,
-        export_schematic: cli.schematic,
-        schematic_camera_gizmo_scale: cli.schematic_camera_gizmo_scale,
-        rgb_gizmos: cli.rgb_gizmos,
-        export_ovoxel: !matches!(cli.ov_mode, bevy_zeroverse::app::OvoxelMode::Disabled),
-        ov_mode: cli.ov_mode,
-        ov_resolution: cli.ov_resolution,
-        ov_max_output_voxels: cli.ov_max_output_voxels,
-        main_thread_app,
-        progress: progress_tracker,
-    });
+    config.progress = progress_tracker;
+    config.enable_ui = enable_ui;
+    let result = run_chunk_generation(config);
 
     reporter_stop.store(true, Ordering::Release);
     if let Some(handle) = reporter_handle {
+        handle.thread().unpark();
         let _ = handle.join();
     }
     tui_stop.store(true, Ordering::Release);
     if let Some(handle) = tui_handle {
+        handle.thread().unpark();
         let _ = handle.join();
     }
 
@@ -916,298 +582,6 @@ fn build_ui_config(
     }
 }
 
-fn append_rgb_gizmo_args(
-    command: &mut std::process::Command,
-    overlays: &bevy_zeroverse::camera::gizmo::RgbGizmos,
-) {
-    for (enabled, flag) in [
-        (overlays.object_obbs, "--rgb-object-obbs"),
-        (overlays.human_poses, "--rgb-human-poses"),
-        (overlays.camera_frustums, "--rgb-camera-frustums"),
-        (overlays.camera_trajectories, "--rgb-camera-trajectories"),
-    ] {
-        if enabled {
-            command.arg(flag);
-        }
-    }
-    if overlays.camera_scale != bevy_zeroverse::camera::gizmo::scale::default() {
-        command
-            .arg("--rgb-camera-gizmo-scale")
-            .arg(overlays.camera_scale.to_string());
-    }
-}
-
-fn prepare_generation_metadata(cli: &mut Cli) -> Result<()> {
-    anyhow::ensure!(
-        cli.temporal_clip.is_none() || cli.scene_type == ZeroverseSceneType::ProceduralIndoor,
-        "--temporal-clip requires --scene-type procedural-indoor"
-    );
-    anyhow::ensure!(
-        !cli.dynamic_scene || cli.scene_type == ZeroverseSceneType::ProceduralIndoor,
-        "--dynamic-scene requires --scene-type procedural-indoor"
-    );
-    let mut request_digest = None;
-    if let Some(path) = &cli.capture_requests {
-        anyhow::ensure!(
-            cli.scene_type == ZeroverseSceneType::ProceduralIndoor,
-            "capture requests require procedural indoor"
-        );
-        let mut requests: Vec<bevy_zeroverse_capture::request::CaptureRequest> =
-            serde_json::from_reader(
-                std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?,
-            )?;
-        for request in &mut requests {
-            anyhow::ensure!(
-                request
-                    .output_plan(cli.cameras, cli.playback_steps as usize)
-                    .map_err(anyhow::Error::msg)?
-                    .is_none(),
-                "output camera selection requires GPU RGB capture"
-            );
-            if let Some(rows) = &mut request.rgb_artifact_eligible_cameras_by_timestep {
-                for row in rows {
-                    row.sort_unstable();
-                }
-            }
-        }
-        let digest = bevy_zeroverse_capture::provenance::sha(&serde_json::to_vec(&requests)?);
-        if cli.child_worker {
-            let contract: serde_json::Value = serde_json::from_reader(std::fs::File::open(
-                cli.output.join("generation_config.json"),
-            )?)?;
-            anyhow::ensure!(
-                contract["capture_requests_sha256"].as_str() == Some(&digest),
-                "capture requests changed after job admission"
-            );
-        }
-        request_digest = Some(digest);
-        cli.requests = Some(requests.into());
-    }
-    anyhow::ensure!(
-        !cli.schematic || cli.scene_type == ZeroverseSceneType::ProceduralIndoor,
-        "--schematic requires --scene-type procedural-indoor"
-    );
-    bevy_zeroverse::app::BevyZeroverseConfig {
-        dynamic_scene: cli.dynamic_scene,
-        human_motion: cli.human_motion.clone(),
-        indoor_motion: cli.indoor_motion.clone(),
-        ovoxel_mode: cli.ov_mode,
-        ovoxel_resolution: cli.ov_resolution,
-        ovoxel_max_output_voxels: cli.ov_max_output_voxels,
-        playback_steps: cli.playback_steps,
-        ..Default::default()
-    }
-    .validate_ovoxel()
-    .map_err(anyhow::Error::msg)?;
-    if cli.scene_type != ZeroverseSceneType::ProceduralIndoor || cli.child_worker {
-        return Ok(());
-    }
-    bevy_zeroverse_burn::generator::validate_gen_config(&GenConfig {
-        export_schematic: cli.schematic,
-        samples: cli.samples,
-        sample_offset: cli.sample_offset,
-        capture_requests: cli.requests.clone(),
-        schematic_camera_gizmo_scale: cli.schematic_camera_gizmo_scale,
-        rgb_gizmos: cli.rgb_gizmos,
-        workers: if cli.per_process { 1 } else { cli.workers },
-        hdr: cli.hdr,
-        tonemapping: cli.tonemapping,
-        chunk_size: cli.chunk_size,
-        width: cli.width,
-        height: cli.height,
-        cameras: cli.cameras,
-        playback_step: cli.playback_step,
-        ssaa_factor: cli.ssaa_factor,
-        playback_steps: cli.playback_steps,
-        temporal_clip: cli.temporal_clip,
-        playback_mode: cli.playback_mode,
-        timeout_secs: cli.timeout_secs,
-        render_modes: cli.render_modes.clone(),
-        scene_type: cli.scene_type.clone(),
-        indoor_density: cli.indoor_density,
-        indoor_human_density: cli.indoor_human_density,
-        dynamic_scene: cli.dynamic_scene,
-        indoor_motion: cli.indoor_motion.clone(),
-        human_motion: cli.human_motion.clone(),
-        indoor_camera: cli.indoor_camera.clone(),
-        indoor_appearance: cli.indoor_appearance.clone(),
-        indoor_clutter: cli.indoor_clutter.clone(),
-        rgb_sensor: cli
-            .rgb_sensor
-            .as_deref()
-            .map(bevy_zeroverse_burn::sensor::SensorSettings::parse)
-            .transpose()?,
-        color_codec: cli.effective_color_codec(),
-        indoor_gi_rays: cli.indoor_gi_rays,
-        ..Default::default()
-    })?;
-    let path = cli.output.join("generation_config.json");
-    let previous: Option<serde_json::Value> = if path.exists() {
-        Some(serde_json::from_slice(&std::fs::read(&path)?)?)
-    } else {
-        None
-    };
-    if cli.resume {
-        let previous = previous.as_ref().context(
-            "indoor resume requires generation_config.json to verify the seed and capture contract",
-        )?;
-        if cli.seed.is_none() {
-            cli.seed = previous["base_seed"].as_u64();
-        }
-    } else {
-        anyhow::ensure!(
-            previous.is_none(),
-            "output already has a generation contract; use --resume or a new output directory"
-        );
-        if cli.output.exists() {
-            for entry in std::fs::read_dir(&cli.output)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                anyhow::ensure!(
-                    !name.chars().next().is_some_and(|c| c.is_ascii_digit()),
-                    "output contains existing indexed data; use a new directory or a verified resume"
-                );
-            }
-        }
-    }
-    let base_seed = *cli.seed.get_or_insert_with(|| {
-        cli.requests
-            .as_ref()
-            .and_then(|rs| rs.first())
-            .map_or_else(rand::random, |r| r.seed)
-    });
-    let mut gi_settings = bevy_zeroverse::scene::procedural_indoor::gi::IndoorGiSettings::default();
-    gi_settings.bake.rays_per_probe = cli.indoor_gi_rays;
-    let mut spec = serde_json::json!({
-        "schema_version": 1,
-        "generator_version": bevy_zeroverse::scene::procedural_indoor::layout::GENERATOR_VERSION,
-        "capture_engine": bevy_zeroverse::CAPTURE_ENGINE_IDENTITY,
-        "build_provenance": bevy_zeroverse::provenance::capture_provenance(),
-        "generator": "bevy_zeroverse procedural_indoor",
-        "base_seed": base_seed,
-        "seed_rule": "scene_seed = base_seed.wrapping_add(global_sample_index)",
-        "scene_type": "procedural_indoor",
-        "layout": cli.indoor_layout.to_possible_value().unwrap().get_name(),
-        "density": cli.indoor_density,
-        "human_density": cli.indoor_human_density,
-        "dynamic_scene": cli.dynamic_scene,
-        "indoor_motion": cli.indoor_motion,
-        "human_motion": cli.human_motion,
-        "indoor_camera": cli.indoor_camera,
-        "indoor_appearance": cli.indoor_appearance,
-        "indoor_clutter": cli.indoor_clutter,
-        "rgb_sensor": cli.rgb_sensor.as_deref().map(bevy_zeroverse_burn::sensor::SensorSettings::parse).transpose()?,
-        "annotation_glass": cli.annotation_glass,
-        "quality": cli.indoor_quality.to_possible_value().unwrap().get_name(),
-        "gi_settings": gi_settings,
-        "gi_effective_enabled": cli.indoor_quality == bevy_zeroverse::scene::procedural_indoor::IndoorQuality::Auto && bevy_zeroverse::scene::procedural_indoor::gi::IndoorGiSettings::default().enabled,
-        "rotation_augmentation": cli.rotation_augmentation,
-        "width": cli.width,
-        "height": cli.height,
-        "ssaa_factor": cli.ssaa_factor,
-        "cameras": cli.cameras,
-        "playback_steps": cli.playback_steps,
-        "playback_step": cli.playback_step,
-        "time_units": "normalized trajectory progress in [0, 1], not seconds",
-        "render_modes": cli.render_modes.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>(),
-        "depth": "linear camera-space z in metres",
-        "normal": "view-space unit normal encoded as (n+1)/2",
-        "position": "world position normalized by exported scene AABB",
-        "semantic": "linear RGB palette, lossless float32 storage; decode against palette",
-        "annotation_precision": "per-sample enum: native indoor float32_geometry; fallback float16_hdr",
-        "color": "fixed linear-to-sRGB transfer after renderer tonemapping",
-        "color_codec": cli.effective_color_codec().to_possible_value().unwrap().get_name(),
-        "jpeg_quality": 75,
-        "camera_matrix": "world_from_view, column-major, right-handed -Z forward",
-        "fovy_units": "radians",
-        "camera_calibration": serde_json::from_str::<serde_json::Value>(bevy_zeroverse::calibration::TENSOR_METADATA)?,
-        "output_mode": format!("{:?}", cli.output_mode),
-        "compression": format!("{:?}", cli.compression),
-        "schematic": cli.schematic,
-        "ovoxel_mode": format!("{:?}", cli.ov_mode),
-        "ovoxel_resolution": cli.ov_resolution,
-        "ovoxel_max_output_voxels": cli.ov_max_output_voxels,
-    });
-    if let Some(clip) = cli.temporal_clip {
-        spec.as_object_mut().unwrap().remove("playback_step");
-        spec["temporal_clip"] = serde_json::to_value(clip)?;
-        spec["playback_mode"] = serde_json::to_value(cli.playback_mode)?;
-        spec["time_units"] =
-            "normalized exposure time; time_seconds = time * duration_seconds".into();
-    }
-    if let Some(digest) = request_digest {
-        spec["capture_requests_sha256"] = digest.into();
-        spec["seed_rule"] = "capture_requests[global_sample_index].seed".into();
-    }
-    if cli.render_modes.contains(&RenderMode::Color) && cli.rgb_gizmos.enabled() {
-        spec["rgb_gizmos"] = serde_json::to_value(cli.rgb_gizmos)?;
-    }
-    if cli.render_modes.contains(&RenderMode::Color)
-        && (cli.hdr || cli.tonemapping != RgbTonemapping::Auto)
-    {
-        spec["hdr"] = cli.hdr.into();
-        spec["tonemapping"] = serde_json::to_value(cli.tonemapping)?;
-        if cli.tonemapping.preserves_hdr(cli.hdr) && cli.effective_color_codec() == ColorCodec::Raw
-        {
-            spec["color"] = "unbounded display-linear RGB in float32 storage".into();
-        }
-    }
-    // Preserve resumability of existing default-size exports. This option has
-    // no effect when sidecars are disabled; non-default exported sizes are locked.
-    if cli.schematic && cli.schematic_camera_gizmo_scale != 1. {
-        spec["schematic_camera_gizmo_scale"] = cli.schematic_camera_gizmo_scale.into();
-    }
-    if let Some(previous) = previous {
-        verify_generation_contract(&previous, &spec)?;
-    } else {
-        std::fs::create_dir_all(&cli.output)?;
-        std::fs::write(path, serde_json::to_vec_pretty(&spec)?)?;
-    }
-    Ok(())
-}
-
-fn verify_generation_contract(
-    previous: &serde_json::Value,
-    current: &serde_json::Value,
-) -> Result<()> {
-    anyhow::ensure!(
-        previous["capture_engine"].as_str() == Some(bevy_zeroverse::CAPTURE_ENGINE_IDENTITY),
-        "resume capture engine differs or is missing; use a new output directory after a renderer upgrade (existing datasets remain readable)"
-    );
-    anyhow::ensure!(
-        previous == current,
-        "resume configuration differs from generation_config.json; retain its seed, scene and capture settings"
-    );
-    Ok(())
-}
-
-fn spawn_progress_listener(
-    socket: UdpSocket,
-    aggregator: Arc<ProgressAggregator>,
-    stop: Arc<AtomicBool>,
-) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        let mut buf = vec![0u8; 2048];
-        let _ = socket.set_nonblocking(true);
-        while !stop.load(Ordering::Acquire) {
-            match socket.recv_from(&mut buf) {
-                Ok((len, _addr)) => {
-                    if let Ok(message) = serde_json::from_slice::<ProgressMessage>(&buf[..len]) {
-                        aggregator.apply_message(message);
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(50));
-                }
-                Err(_) => {
-                    thread::sleep(Duration::from_millis(50));
-                }
-            }
-        }
-    })
-}
-
 fn spawn_progress_reporter(
     addr: SocketAddr,
     tracker: Arc<ProgressTracker>,
@@ -1215,16 +589,12 @@ fn spawn_progress_reporter(
     job_id: usize,
     stop: Arc<AtomicBool>,
     interval: Duration,
-) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        let socket = match UdpSocket::bind("0.0.0.0:0") {
-            Ok(socket) => socket,
-            Err(err) => {
-                eprintln!("progress reporter bind failed: {err}");
-                return;
-            }
-        };
-
+) -> Result<thread::JoinHandle<()>> {
+    let socket = UdpSocket::bind("127.0.0.1:0").context("bind worker progress socket")?;
+    socket
+        .set_nonblocking(true)
+        .context("configure worker progress socket")?;
+    Ok(thread::spawn(move || {
         let interval = interval.max(Duration::from_millis(50));
         loop {
             let done = stop.load(Ordering::Acquire);
@@ -1232,9 +602,9 @@ fn spawn_progress_reporter(
             if done {
                 break;
             }
-            thread::sleep(interval);
+            thread::park_timeout(interval);
         }
-    })
+    }))
 }
 
 fn send_progress(
@@ -1270,7 +640,7 @@ mod process_limit_tests {
             };
             let mut cmd = std::process::Command::new("zeroverse_gen");
             cmd.args(["--output", "unused"]);
-            append_rgb_gizmo_args(&mut cmd, &requested);
+            worker::append_rgb_gizmo_args(&mut cmd, &requested);
             let child =
                 Cli::try_parse_from(std::iter::once(cmd.get_program()).chain(cmd.get_args()))
                     .unwrap();

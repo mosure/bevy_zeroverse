@@ -52,6 +52,24 @@ fn same_seed_rejects_late_completion_and_selected_views_have_one_persistent_rece
         .intent
         .clone()
         .unwrap();
+    {
+        let mut stats = obsolete.stats.lock().unwrap();
+        stats.record(3, 4);
+        stats.record(0, 2);
+        stats.record(0, 0);
+    }
+    assert_eq!(
+        app.world()
+            .resource::<SceneCaptureState>()
+            .draw_stats(first),
+        Some(SceneDrawStats {
+            attempts: 3,
+            frames_missing_assets: 1,
+            frames_waiting_pipelines: 2,
+            peak_missing_assets: 3,
+            peak_waiting_pipelines: 4,
+        })
+    );
     app.world_mut().write_message(RegenerateSceneEvent);
     obsolete.completion.store(COMPLETE, Ordering::Release);
     app.update();
@@ -75,6 +93,8 @@ fn same_seed_rejects_late_completion_and_selected_views_have_one_persistent_rece
     let state = app.world().resource::<SceneCaptureState>();
     assert!(state.ready().is_none());
     let current = state.intent.clone().unwrap();
+    assert_eq!(state.draw_stats(first), None);
+    assert_eq!(state.draw_stats(next), Some(SceneDrawStats::default()));
     assert_eq!(current.receipt.root, next);
     assert_ne!(current.receipt.generation, obsolete.receipt.generation);
     assert_eq!(
@@ -140,6 +160,38 @@ fn same_seed_rejects_late_completion_and_selected_views_have_one_persistent_rece
         app.world().resource::<SceneCaptureState>().stage(),
         SceneCaptureStage::WaitingForDraw
     );
+    #[cfg(feature = "viewer")]
+    {
+        app.init_resource::<crate::app::KioskPlayback>();
+        app.world_mut()
+            .resource_mut::<crate::app::KioskPlayback>()
+            .full_grid = true;
+        app.update();
+        let intent = app
+            .world()
+            .resource::<SceneCaptureState>()
+            .intent
+            .clone()
+            .unwrap();
+        assert_eq!(intent.receipt.views.len(), 3);
+        intent.completion.store(SUBMITTED, Ordering::Release);
+        app.update();
+        let state = app.world().resource::<SceneCaptureState>();
+        assert_eq!(state.submitted_grid(), Some((next, 3)));
+        assert!(state.ready().is_none());
+        intent.completion.store(COMPLETE, Ordering::Release);
+        app.update();
+        let receipt = app.world().resource::<SceneCaptureState>().ready().unwrap();
+        assert_eq!(receipt.views.len(), 1);
+        assert_eq!(receipt.views[0].index, 1);
+        app.world_mut().resource_mut::<CaptureReadiness>().blocker = Some(CaptureBlocker::Failed);
+        app.update();
+        let failed = app.world().resource::<SceneCaptureState>();
+        assert!(failed.failed_grid(next));
+        assert!(!failed.failed_grid(first));
+        assert!(failed.submitted_grid().is_none());
+        app.world_mut().resource_mut::<CaptureReadiness>().blocker = None;
+    }
     app.insert_resource(RenderMode::Depth);
     app.update();
     assert_eq!(

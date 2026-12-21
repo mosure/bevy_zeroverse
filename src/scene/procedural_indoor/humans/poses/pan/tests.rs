@@ -226,3 +226,33 @@ fn open_stars_allow_asymmetric_heel_placement_and_still_replay() {
         "{independent} independent, {tucked} tucked, {adjusted} advanced"
     );
 }
+
+#[test]
+fn translating_the_chair_leaves_both_ankle_goals_planted_across_resolves() {
+    let support = PanPosture {
+        front_m: 0.242,
+        forward_m: 0.009,
+        heel_pitch_rad: 0.12,
+        min_ankle_reach_m: Some([0.39, 0.31]),
+    };
+    for delta in [0.009, 0.025, 0.060] {
+        let next = support.pulled_back(delta).unwrap();
+        for foot in 0..2 {
+            for reach_mm in [440, 409, 340, 318, 267] {
+                let z = -(reach_mm as f32) / 1_000.;
+                let start = support.ankle_z(foot, z, 1., 1.);
+                let resolved = next.ankle_z(foot, z - delta, 1., 1.);
+                assert!((resolved + delta - start).abs() < 1e-6);
+            }
+        }
+        assert!((support.forward_m + delta - next.forward_m).abs() < 1e-6);
+    }
+    assert!(support.pulled_back(-0.04).is_none());
+    assert!(support.pulled_back(0.07).is_none());
+    let lounge = PanPosture {
+        front_m: 0.4,
+        min_ankle_reach_m: None,
+        ..support
+    };
+    assert!(lounge.pulled_back(0.02).is_none());
+}

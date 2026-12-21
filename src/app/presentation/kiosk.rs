@@ -1,5 +1,6 @@
-//! Keep the last window present while the next room warms up. Offscreen
-//! cameras can reuse their attachments without exposing incomplete textures.
+//! Hold the last complete room during warmup. The last displayed tiles
+//! stay available even in fullscreen so F1 can immediately redraw Studio
+//! while the new cameras render into separate targets.
 use super::KioskPlayback;
 use crate::{
     app::{
@@ -12,51 +13,102 @@ use crate::{
         ZeroverseSceneRoot, ZeroverseSceneType,
     },
 };
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::{
-    core_pipeline::schedule::{Core3d, Core3dSystems},
+    core_pipeline::{
+        blit::{BlitPipeline, BlitPipelineKey},
+        schedule::{Core3d, Core3dSystems},
+    },
+    render::renderer::{PendingCommandBuffers, RenderQueue},
+    winit::{UpdateMode, WinitSettings},
+};
+use bevy::{
     prelude::*,
     render::{
         render_resource::{PipelineCache, SpecializedRenderPipelines, TextureFormat},
-        renderer::{PendingCommandBuffers, RenderQueue},
         Extract, ExtractSchedule, RenderApp,
     },
     ui_render::{
         ui_material::UiMaterialKey, UiAntiAlias, UiMaterialPipeline, UiPipeline, UiPipelineKey,
     },
     window::{AppLifecycle, ClosingWindow, PrimaryWindow, WindowOccluded},
-    winit::{UpdateMode, WinitSettings},
 };
 use std::time::Duration;
 
+mod draw;
 mod shadows;
+#[cfg(all(
+    feature = "multi_threaded",
+    not(any(target_arch = "wasm32", target_os = "macos"))
+))]
+mod warmup;
 
-// The first submitted optical draw has its own deadline after room installation.
-const MAX_HOLD: Duration = Duration::from_secs(18);
-// At cold start CPU lighting may still be running for an installed root.
-// Later rooms normally finish their lighting in the background.
-const COLD_HOLD: Duration = Duration::from_secs(45);
+pub use draw::{KioskDrawOutcome, KioskFirstDraw};
+
+use draw::{Decision, Handoff};
 
 pub(crate) fn install(app: &mut App) {
     capture_ready::install_kiosk(app);
+    crate::scene::procedural_indoor::motion::install_kiosk_tangents(app);
     shadows::install(app);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(ExtractSchedule, warm_grid);
-        render.add_systems(Core3d, submit_previous_views.before(Core3dSystems::Prepass));
+        #[cfg(all(
+            feature = "multi_threaded",
+            not(any(target_arch = "wasm32", target_os = "macos"))
+        ))]
+        warmup::install(render);
+        #[cfg(not(target_arch = "wasm32"))]
+        render
+            .add_systems(
+                ExtractSchedule,
+                warm_blits.run_if(bevy::ecs::schedule::common_conditions::run_once),
+            )
+            .add_systems(Core3d, submit_previous_views.before(Core3dSystems::Prepass));
     }
+    // Browser redraws are paced by requestAnimationFrame. A second reactive
+    // timer there can queue redraws while the tab or GPU is suspended.
+    #[cfg(not(target_arch = "wasm32"))]
+    app.add_systems(First, pace.after(visibility));
+    let track = visibility.after(bevy::time::TimeSystems);
+    #[cfg(target_arch = "wasm32")]
+    let track = track.after(super::browser::update);
     app.init_resource::<KioskPlayback>()
-        .add_systems(
-            First,
-            (visibility, pace).chain().after(bevy::time::TimeSystems),
-        )
+        .add_systems(First, track)
         .add_systems(
             PostUpdate,
-            (present, reset_history)
+            (
+                present.before(crate::app::camera_grid::GridSetup),
+                reset_history.after(crate::render::anti_alias::ConfigurePreviewAa),
+            )
                 .chain()
                 .after(EditorCameraSetup)
-                .after(crate::render::anti_alias::ConfigurePreviewAa)
                 .before(crate::camera::gate_interactive_views)
                 .before(bevy::camera::CameraUpdateSystems),
         );
+}
+
+// Bevy's upscaler blocks on the first blit for a new camera target. Queue
+// both lens face and linear capture formats before a lens change can make
+// that wait compete with compiling the new room's material pipelines.
+#[cfg(not(target_arch = "wasm32"))]
+fn warm_blits(
+    cache: Res<PipelineCache>,
+    pipeline: Res<BlitPipeline>,
+    mut blits: ResMut<SpecializedRenderPipelines<BlitPipeline>>,
+) {
+    for target_format in [TextureFormat::Rgba16Float, TextureFormat::Rgba32Float] {
+        blits.specialize(
+            &cache,
+            &pipeline,
+            BlitPipelineKey {
+                target_format,
+                blend_state: None,
+                samples: 1,
+                source_space: None,
+            },
+        );
+    }
 }
 
 // An inactive UI camera doesn't queue its materials. Compile the two grid
@@ -107,8 +159,10 @@ fn warm_grid(
 // all their encoders until the end of a dense frame permanently grows wgpu's
 // pool. Submit finished schedules in order on the same queue, without waiting
 // for a fence. A small frame still uses Bevy's ordinary end-of-graph submit.
+#[cfg(not(target_arch = "wasm32"))]
 const VIEW_BATCH: usize = 32;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn submit_previous_views(mut pending: ResMut<PendingCommandBuffers>, queue: Res<RenderQueue>) {
     if pending.len() >= VIEW_BATCH {
         queue.submit(pending.finish());
@@ -167,7 +221,10 @@ fn appkit_occluded(handle: &bevy::window::RawHandleWrapper) -> Option<bool> {
     None
 }
 
-#[cfg_attr(target_os = "macos", allow(clippy::too_many_arguments))]
+#[cfg_attr(
+    any(target_os = "macos", target_arch = "wasm32"),
+    allow(clippy::too_many_arguments)
+)]
 fn visibility(
     windows: Query<(Entity, &Window), OpenPrimary>,
     display: Option<Res<DisplayStatus>>,
@@ -176,6 +233,7 @@ fn visibility(
     mut activity: Local<Activity>,
     mut playback: ResMut<KioskPlayback>,
     time: Res<Time<Real>>,
+    #[cfg(target_arch = "wasm32")] tab: Res<super::browser::Visibility>,
     #[cfg(target_os = "macos")] _main: bevy::ecs::system::NonSendMarker,
     #[cfg(target_os = "macos")] handles: Query<&bevy::window::RawHandleWrapper, OpenPrimary>,
 ) {
@@ -198,12 +256,26 @@ fn visibility(
             }
         }
     }
-    if playback.hidden {
-        // Suspend room deadlines only for an OS-hidden window. A failed
-        // acquisition and its retry can alternate forever on a visible
-        // window. Charging both to hidden time would stop the Studio clock.
-        playback.hidden_time += time.delta();
-    }
+    // Only an OS-hidden window suspends deadlines. Failed acquisitions
+    // and retries can alternate forever on a visible window.
+    let hidden_delta = if playback.hidden {
+        time.delta()
+    } else {
+        Duration::ZERO
+    };
+    // A whole background interval can pass between two visible updates.
+    // The DOM clock also accounts for partial frames on either edge.
+    #[cfg(target_arch = "wasm32")]
+    let (hidden_delta, was_hidden) = {
+        activity.occluded = primary.and_then(|(id, _)| tab.hidden.then_some(id));
+        let delta = if tab.was_hidden {
+            tab.delta
+        } else {
+            hidden_delta.max(tab.delta)
+        };
+        (delta, was_hidden || !tab.delta.is_zero())
+    };
+    playback.hidden_time += hidden_delta;
     playback.hidden = activity.suspended
         || primary.is_some_and(|(entity, window)| {
             !window.visible
@@ -214,6 +286,7 @@ fn visibility(
     playback.resumed = was_hidden && !playback.hidden && playback.retry.is_none();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pace(
     roots: Query<(), With<ZeroverseSceneRoot>>,
     playback: Res<KioskPlayback>,
@@ -244,74 +317,6 @@ fn pace(
     }
 }
 
-#[derive(Default)]
-struct Handoff {
-    room: Option<(Entity, Duration)>,
-    displayed: Option<Entity>,
-    skipped: Option<Entity>,
-    withheld: Option<Entity>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Decision {
-    Hold,
-    Show,
-    Replace,
-}
-
-impl Handoff {
-    fn decide(
-        &mut self,
-        root: Option<Entity>,
-        ready: Option<Entity>,
-        now: Duration,
-        args: &BevyZeroverseConfig,
-    ) -> Decision {
-        let automatic = args.regenerate_ms != 0;
-        let Some(root) = root else {
-            self.room = None;
-            return Decision::Show;
-        };
-        if self.displayed == Some(root) {
-            return Decision::Show;
-        }
-        // A late draw must not briefly flash a room already being replaced.
-        if automatic && self.skipped == Some(root) {
-            return Decision::Replace;
-        }
-        if self.room.is_none_or(|(r, _)| r != root) {
-            self.room = Some((root, now));
-        }
-        if ready != Some(root) {
-            let limit = if automatic
-                && args.indoor_quality.diffuse_gi()
-                && self.displayed.is_none()
-                && self.skipped.is_none()
-            {
-                COLD_HOLD
-            } else {
-                MAX_HOLD
-            };
-            if self
-                .room
-                .is_some_and(|(_, t)| now.saturating_sub(t) < limit)
-            {
-                return Decision::Hold;
-            }
-            if automatic {
-                self.skipped = Some(root);
-                return Decision::Replace;
-            }
-            warn!(
-                ?root,
-                "Kiosk RGB readiness timed out, resuming live presentation"
-            );
-        }
-        self.displayed = Some(root);
-        Decision::Show
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn present(
     args: Res<BevyZeroverseConfig>,
@@ -330,24 +335,52 @@ fn present(
     let submitted = ready.submitted_grid();
     let optical = args.camera_grid
         && !args.room_schematic
+        && args.num_cameras != 0
         && args.scene_type == ZeroverseSceneType::ProceduralIndoor
-        && *mode == RenderMode::Color
-        && state.view.viewport_only;
+        && *mode == RenderMode::Color;
+    playback.full_grid = optical;
+    playback.fade_light_switches = state.view.fade_light_switches;
     let was_warming = playback.warming;
+    // Readiness is from the previous update. A terminal failure is useful
+    // only for this exact, as yet undisplayed root. A failed manual request
+    // can leave a perfectly good old root on screen.
+    let failed = root.is_some_and(|entity| ready.failed_grid(entity));
     let decision = if optical {
-        let complete = submitted.filter(|(_, n)| *n == args.num_cameras);
-        handoff.decide(root, complete.map(|(entity, _)| entity), now, &args)
+        let complete = submitted
+            .filter(|(_, n)| *n == args.num_cameras)
+            .map(|(entity, _)| entity);
+        let (decision, event) = handoff.observe(root, complete, failed, now, &args);
+        if let (Some(event), Some(room)) = (event, &manifest) {
+            let draw = event.record(room.seed, &ready);
+            debug!(target: "bevy_zeroverse::studio_progress", "Kiosk RGB {}",
+                serde_json::to_string(&draw).unwrap_or_default());
+            playback.last_draw = Some(draw);
+        }
+        decision
     } else {
         Decision::Show
     };
     if decision == Decision::Replace && !playback.skip_unready {
-        warn!(seed = manifest.as_ref().map(|m| m.seed), ?root, stage = ?ready.stage(), "Kiosk first RGB draw missed its deadline, skipping room");
+        warn!(
+            seed = manifest.as_ref().map(|m| m.seed),
+            ?root,
+            stage = ?ready.stage(),
+            checks = handoff.checks(),
+            failed,
+            "Kiosk first RGB draw failed or missed its deadline, skipping room"
+        );
     }
     playback.skip_unready = decision == Decision::Replace;
     playback.warming = decision != Decision::Show;
+    if !playback.warming {
+        playback.studio_seed = manifest
+            .as_ref()
+            .filter(|_| optical && root.is_some())
+            .map(|m| m.seed);
+    }
     playback.display_only = false;
     if let Ok((entity, mut camera)) = grid.single_mut() {
-        if playback.hidden || playback.warming {
+        if playback.hidden || (playback.warming && state.view.viewport_only) {
             if camera.is_active {
                 camera.is_active = false;
                 handoff.withheld = Some(entity);
@@ -358,12 +391,18 @@ fn present(
             // persistent color targets once without redrawing all lens
             // faces. Opening Studio, a timeout or a changed rig always draws.
             playback.display_only = was_warming
+                && !playback.warming
                 && optical
                 && !playback.resumed
                 && !args.is_changed()
                 && submitted
                     .is_some_and(|(entity, n)| Some(entity) == root && n == args.num_cameras);
-        } else if playback.retry.is_some() && optical && camera.is_active && !args.is_changed() {
+        } else if playback.retry.is_some()
+            && optical
+            && !playback.warming
+            && camera.is_active
+            && !args.is_changed()
+        {
             // A drawable can be unavailable before Winit reports occlusion.
             // Let the grid retry the surface using the last RGB textures.
             // Deactivating it here would suppress the retry itself.
@@ -372,5 +411,5 @@ fn present(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

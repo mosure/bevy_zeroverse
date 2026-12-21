@@ -3,54 +3,98 @@
 use super::*;
 use bevy::platform::time::Instant;
 use std::time::Duration;
-pub(super) mod fence;
+mod cadence;
+mod fence;
+use cadence::Cadence;
+pub use cadence::StudioUploadPolicy;
 pub(in crate::scene::procedural_indoor) use fence::{install, UploadFence};
+
+/// Live stores and upload pacing belong to the Studio, never to a worker
+/// or to the public preparation API.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(in crate::scene::procedural_indoor) struct StudioAssets<'w> {
+    images: ResMut<'w, Assets<Image>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    future: ResMut<'w, residency::FutureAssets>,
+    policy: Option<Res<'w, StudioUploadPolicy>>,
+    image_policy: Option<Res<'w, IndoorImagePolicy>>,
+    adapter: Option<Res<'w, bevy::render::renderer::RenderAdapterInfo>>,
+    fence: Option<ResMut<'w, UploadFence>>,
+}
+
+impl StudioAssets<'_> {
+    pub fn spawn(&self, key: &pipeline::Request) -> pipeline::PreparationJob {
+        key.spawn(
+            &self.images,
+            &self.materials,
+            &self.meshes,
+            self.image_policy.as_deref().copied().unwrap_or_default(),
+        )
+    }
+    pub fn cancel(&mut self) {
+        self.future.material_bakes.clear();
+    }
+
+    /// Settle a finished CPU bake before replacing the current root. A
+    /// finished Task can still contain a panic. Keep uploads moving while
+    /// the bake runs and retain the completed image with the candidate.
+    pub fn poll<'a>(
+        &mut self,
+        job: &'a mut pipeline::PreparationJob,
+        #[cfg(not(target_arch = "wasm32"))] wait_for_lighting: bool,
+    ) -> Option<Result<&'a mut PreparedIndoor, crate::sample::failure::CaptureError>> {
+        let room = match job.poll()? {
+            Ok(room) => room,
+            Err(error) => return Some(Err(error.clone())),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if wait_for_lighting {
+            if let Some(task) = &mut room.cpu_bake {
+                match super::super::lighting::poll(room.manifest.seed, task, default()) {
+                    Ok(Some(data)) => {
+                        room.probes = Some((
+                            self.images.add(data.image()),
+                            data.transform(),
+                            data.statistics,
+                        ));
+                        room.cpu_bake = None;
+                        // Bevy gathers probes before uploading new images in
+                        // the render world. Keep the current room for this
+                        // extraction so a late bake cannot briefly specialize
+                        // every new camera without its irradiance volume.
+                        return None;
+                    }
+                    Ok(None) => {}
+                    Err(error) => return Some(Err(error)),
+                }
+            }
+        }
+        Some(Ok(room))
+    }
+}
 
 enum Asset {
     Image(AssetId<Image>),
     Mesh(AssetId<Mesh>),
     Material(AssetId<StandardMaterial>),
 }
+/// Counters belong to the seed, including any retry on the CPU. Keep
+/// them separate from the job and its handles so promotion is lossless.
+#[derive(Default)]
+pub(in crate::scene::procedural_indoor) struct UploadTotals {
+    pub batches: u32,
+    pub bytes: u64,
+}
+
 pub(in crate::scene::procedural_indoor) struct Uploads {
-    pub finished: bool,
-    pub last_batch: Option<Duration>,
+    finished: bool,
     remaining: Vec<Asset>,
     recipes: usize,
     reflection_recipes: usize,
     cadence: Cadence,
 }
 
-#[derive(Default)]
-struct Cadence([Duration; 2]);
-
-impl Cadence {
-    /// Assets, nominal bytes and bake slices. The queue fence can separate
-    /// batches by several display frames. A single hitch must not cause a
-    /// large catch-up burst, so use the fastest of three consecutive batches.
-    fn budget(&mut self, frame: Duration) -> (usize, u64, usize) {
-        const MIB: u64 = 1024 * 1024;
-        let sustained = frame.min(self.0[0]).min(self.0[1]);
-        self.0 = [self.0[1], frame];
-        if sustained >= Duration::from_millis(48) {
-            // Aim for 24 MiB/s even near the 80 ms pacing boundary. A 79/81
-            // ms cadence used to alternate 1 MiB and 256 KiB indefinitely.
-            // At 6–7 s per draw on software adapters there may be only four
-            // full batches between the two small probes and the last fence.
-            // Bound even sustained upload credit to two seconds.
-            let ms = sustained.as_millis().min(2000) as u64;
-            let bytes = 24 * MIB * ms / 1000;
-            let assets = (ms * 2 / 5).max(24) as usize;
-            let slices = (ms / 40).clamp(1, 8) as usize + ms.saturating_sub(1000) as usize / 250;
-            (assets, bytes, slices)
-        } else if frame >= Duration::from_millis(80) {
-            (8, MIB / 4, 1)
-        } else if frame > Duration::from_millis(32) {
-            (24, MIB, 1)
-        } else {
-            (48, 2 * MIB, 2)
-        }
-    }
-}
 impl Uploads {
     pub fn new(room: &PreparedIndoor) -> Self {
         // Publish a bake's own destinations together. An unrelated CPU texture
@@ -84,7 +128,6 @@ impl Uploads {
             .collect();
         Self {
             finished: false,
-            last_batch: None,
             remaining,
             recipes: 0,
             reflection_recipes: 0,
@@ -94,19 +137,36 @@ impl Uploads {
     pub fn remaining_assets(&self) -> usize {
         self.remaining.len()
     }
+    /// Submit at most one batch per update. A delayed callback is only a
+    /// pacing signal. GPU ordering and recipe readiness still gate handoff.
     pub fn stage(
         &mut self,
         room: &mut PreparedIndoor,
-        images: &mut Assets<Image>,
-        materials: &mut Assets<StandardMaterial>,
-        meshes: &mut Assets<Mesh>,
-        bakes: &mut materials::gpu::Requests,
-        frame: Duration,
+        assets: &mut StudioAssets,
+        time: &crate::app::StudioTime,
+        totals: &mut UploadTotals,
     ) -> bool {
-        let (limit, bytes_limit, slices) = self.cadence.budget(frame);
-        // Preserve the two-millisecond main-world cap at ordinary rates.
-        // Even with multi-second frames never block longer than six ms
-        // between individual insertions.
+        let delayed = assets.fence.as_ref().is_some_and(|f| !f.ready());
+        let now = time.elapsed();
+        if self.cadence.waiting(now, delayed) {
+            return false;
+        }
+        if self.finished {
+            return true;
+        }
+        let hardware = if assets.fence.is_some() {
+            let policy = assets.policy.as_deref().copied().unwrap_or_default();
+            assets
+                .adapter
+                .as_deref()
+                .and_then(|info| policy.hardware(info))
+        } else {
+            None
+        };
+        let (limit, bytes_limit, slices) = self.cadence.next(now, time.delta(), hardware, delayed);
+        // Check elapsed time after each insertion. Allow up to two ms
+        // normally, three for a native hardware batch and at most six
+        // when even a single display frame takes several seconds.
         let ticks = if bytes_limit > 12 * 1024 * 1024 {
             slices
         } else {
@@ -123,18 +183,20 @@ impl Uploads {
             };
             match asset {
                 Asset::Image(id) => {
-                    bytes += publish(&mut room.images, images, id, residency::image_upload_bytes)
+                    bytes += publish(
+                        &mut room.images,
+                        &mut assets.images,
+                        id,
+                        residency::image_upload_bytes,
+                    )
                 }
                 Asset::Mesh(id) => {
-                    bytes += publish(&mut room.meshes, meshes, id, |mesh| {
-                        mesh.get_vertex_buffer_size() as u64
-                            + mesh
-                                .get_index_buffer_bytes()
-                                .map_or(0, |indices| indices.len() as u64)
+                    bytes += publish(&mut room.meshes, &mut assets.meshes, id, |mesh| {
+                        mesh.get_vertex_buffer_size() as u64 + indices::upload_bytes(mesh)
                     })
                 }
                 Asset::Material(id) => {
-                    publish(&mut room.materials, materials, id, |_| 0);
+                    publish(&mut room.materials, &mut assets.materials, id, |_| 0);
                 }
             }
             if bytes >= bytes_limit || start.elapsed() >= time_limit {
@@ -156,10 +218,28 @@ impl Uploads {
                 .get(self.reflection_recipes)
                 .is_some_and(|r| r.images.iter().all(staged)),
         );
-        *bakes = requested.prefix(self.recipes, self.reflection_recipes);
-        self.remaining.is_empty()
+        totals.batches += 1;
+        totals.bytes += bytes;
+        assets.future.material_bakes = requested.prefix(self.recipes, self.reflection_recipes);
+        self.finished = self.remaining.is_empty()
             && self.recipes == requested.materials().len()
-            && self.reflection_recipes == requested.reflections().len()
+            && self.reflection_recipes == requested.reflections().len();
+        if self.finished {
+            debug!(
+                seed = room.manifest.seed,
+                batches = totals.batches,
+                bytes = totals.bytes,
+                "Studio finished staging room"
+            );
+        }
+        if let Some(fence) = &mut assets.fence {
+            if !delayed {
+                fence.issue();
+            }
+            // The newly published assets still need a render extraction.
+            return false;
+        }
+        self.finished
     }
 }
 
@@ -176,50 +256,4 @@ fn publish<A: bevy::asset::Asset>(
         .expect("staged asset uses the live allocator");
     staged.resident.push(handle);
     bytes
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Cadence;
-    use std::time::Duration;
-    const MIB: u64 = 1024 * 1024;
-
-    #[test]
-    fn slow_or_alternating_frames_keep_progress_without_an_upload_spike() {
-        let mut c = Cadence::default();
-        let mut budget = |ms| c.budget(Duration::from_millis(ms));
-        assert_eq!(budget(16), (48, 2 * MIB, 2));
-        assert_eq!(budget(4000), (8, MIB / 4, 1));
-        assert_eq!(budget(16), (48, 2 * MIB, 2));
-        budget(79);
-        budget(81);
-        for ms in [79, 81].into_iter().cycle().take(24) {
-            let (assets, bytes, slices) = budget(ms);
-            assert!((24..=48).contains(&assets));
-            assert!((MIB * 7 / 4..=MIB * 2).contains(&bytes));
-            assert!((1..=2).contains(&slices));
-        }
-        // One uncharacteristically long stall cannot itself raise the rate.
-        assert!(budget(30_000).1 <= 2 * MIB);
-        assert!(budget(30_000).1 <= 2 * MIB);
-        assert_eq!(budget(30_000), (800, 48 * MIB, 12));
-        assert_eq!(budget(12), (48, 2 * MIB, 2));
-    }
-
-    #[test]
-    fn a_slow_adapter_has_room_for_the_last_fence_before_the_deadline() {
-        let mut c = Cadence::default();
-        let mut totals = (0, 0, 0);
-        // Room 73 staged behind a full-HD fisheye on two CPU cores. Allow
-        // 10 s for construction and reserve the last draw for completion.
-        for ms in [10_000, 6500, 6500, 6500, 6500, 6500, 6500] {
-            let (assets, bytes, slices) = c.budget(Duration::from_millis(ms));
-            totals.0 += assets;
-            totals.1 += bytes;
-            totals.2 += slices;
-        }
-        assert!(totals.0 >= 1024 && totals.1 >= 144 * MIB && totals.2 >= 28);
-        assert_eq!(c.budget(Duration::from_millis(1000)), (400, 24 * MIB, 8));
-        assert_eq!(c.budget(Duration::from_millis(16)), (48, 2 * MIB, 2));
-    }
 }

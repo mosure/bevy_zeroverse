@@ -4,7 +4,7 @@ use super::*;
 use crate::scene::procedural_indoor::geometry::Geometry;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::js_sys::{Array, Float32Array, Promise, Uint32Array, Uint8Array};
+use web_sys::js_sys::{Promise, Uint8Array};
 
 #[wasm_bindgen(module = "/src/scene/procedural_indoor/preparation/worker.js")]
 extern "C" {
@@ -23,22 +23,31 @@ impl Drop for Ticket {
         cancel(&self.0);
     }
 }
-async fn attempt(operation: &str, data: &JsValue) -> Result<Option<JsValue>, JsValue> {
+/// Only missing worker support permits a local run. Never repeat a trap or
+/// stalled job on the UI thread, including texture, tree and tangent work.
+pub(in crate::scene::procedural_indoor) async fn run(
+    operation: &str,
+    data: &JsValue,
+) -> Result<Option<JsValue>, String> {
     let ticket = start(wasm_bindgen::module(), operation, data);
     if ticket.is_null() {
         return Ok(None);
     }
     let ticket = Ticket(ticket);
-    JsFuture::from(result(&ticket.0)).await.map(Some)
-}
-pub(in crate::scene::procedural_indoor) async fn run(
-    operation: &str,
-    data: &JsValue,
-) -> Option<JsValue> {
-    attempt(operation, data).await.unwrap_or_else(|error| {
-        warn!("Studio worker unavailable, preparing locally: {error:?}");
-        None
-    })
+    match JsFuture::from(result(&ticket.0)).await {
+        Ok(value) => Ok(Some(value)),
+        Err(error)
+            if web_sys::js_sys::Reflect::get(&error, &"name".into())
+                .ok()
+                .and_then(|n| n.as_string())
+                .as_deref()
+                == Some("NotSupportedError") =>
+        {
+            warn!("Studio worker unavailable, preparing locally: {error:?}");
+            Ok(None)
+        }
+        Err(error) => Err(format!("{operation} worker failed: {error:?}")),
+    }
 }
 
 pub(super) async fn room_job<T: serde::de::DeserializeOwned>(
@@ -51,28 +60,20 @@ pub(super) async fn room_job<T: serde::de::DeserializeOwned>(
     }
     let bytes = rmp_serde::to_vec_named(input).expect("serializable preparation request");
     let data = Uint8Array::from(bytes.as_slice());
-    match attempt(operation, &data).await {
-        Ok(Some(bytes)) => {
-            match rmp_serde::from_slice(&bytes.unchecked_into::<Uint8Array>().to_vec()) {
-                Ok(value) => return Ok(Some(value)),
-                Err(error) => warn!("Invalid Studio worker response; retrying locally: {error}"),
-            }
-        }
-        Err(error)
-            if web_sys::js_sys::Reflect::get(&error, &"name".into())
-                .ok()
-                .and_then(|n| n.as_string())
-                .as_deref()
-                == Some("TimeoutError") =>
-        {
-            // Repeating the same clearance search synchronously here would also
-            // freeze rendering and prevent Studio's room deadline from running.
-            return Err(format!("Studio room {seed} planning worker timed out").into());
-        }
-        Err(error) => warn!("Studio planning worker unavailable, preparing locally: {error:?}"),
-        Ok(None) => {}
-    }
-    Ok(None)
+    let Some(bytes) = run(operation, &data)
+        .await
+        .map_err(|e| format!("Studio room {seed} {e}"))?
+    else {
+        return Ok(None);
+    };
+    let bytes = bytes.dyn_into::<Uint8Array>().map_err(|_| {
+        format!("Studio room {seed} {operation} worker returned a non-binary result")
+    })?;
+    rmp_serde::from_slice(&bytes.to_vec())
+        .map(Some)
+        .map_err(|error| {
+            format!("Studio room {seed} {operation} worker returned invalid data: {error}").into()
+        })
 }
 
 pub(super) async fn plan(request: &Request) -> Result<generated::Plan, CaptureError> {
@@ -109,30 +110,6 @@ pub fn place_room_rig(bytes: &[u8]) -> Result<Vec<u8>, JsError> {
 
 // Bevy uses MikkTSpace. Keep its actual normals, UVs, triangle winding and
 // degenerate-frame repair. Only the tangent attribute needs to travel back.
-pub(in crate::scene::procedural_indoor::preparation) async fn realize(geometry: Geometry) -> Mesh {
-    if geometry.indices.len() >= 6144 && worker_enabled() {
-        let arrays = Array::of4(
-            &Float32Array::from(bytemuck::cast_slice::<_, f32>(&geometry.positions)),
-            &Float32Array::from(bytemuck::cast_slice::<_, f32>(&geometry.normals)),
-            &Float32Array::from(bytemuck::cast_slice::<_, f32>(&geometry.uvs)),
-            &Uint32Array::from(geometry.indices.as_slice()),
-        );
-        if let Some(result) = run("tangents", &arrays).await {
-            let values = result.unchecked_into::<Float32Array>().to_vec();
-            if values.len() == geometry.positions.len() * 4 {
-                let tangents: Vec<[f32; 4]> = bytemuck::allocation::try_cast_vec(values)
-                    .unwrap_or_else(|(_, values)| {
-                        bytemuck::allocation::pod_collect_to_vec(&values)
-                    });
-                return geometry
-                    .into_mesh_base()
-                    .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
-            }
-        }
-    }
-    geometry.into_mesh()
-}
-
 #[wasm_bindgen(js_name = zeroverseMeshTangents)]
 pub fn mesh_tangents(positions: &[f32], normals: &[f32], uvs: &[f32], indices: &[u32]) -> Vec<f32> {
     let geometry = Geometry {

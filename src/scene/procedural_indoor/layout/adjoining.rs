@@ -2,6 +2,8 @@
 //! room-local X/Z metres. The primary reconstruction region ends at the entry.
 use super::*;
 mod elevation;
+mod panels;
+pub(crate) use panels::AdjoiningPanels;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod optical;
 mod sampling;

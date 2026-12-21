@@ -372,7 +372,13 @@ fn steps_vary_at_a_steady_route_speed_and_gather_smoothly_at_stops() {
             distance_m: position.length(),
         })
         .into();
-    let program = gait::Walk::fit(&take, take.walking_form.unwrap(), &h, &body);
+    let program = gait::Walk::fit(
+        &take,
+        take.walking_form.unwrap(),
+        &h,
+        &body,
+        bevy_zeroverse_capture::GENERATOR_VERSION,
+    );
     let mut steps = Vec::new();
     let mut previous_phase = 0.;
     let mut extreme = 0;
@@ -768,4 +774,222 @@ fn diagonal_walk_encloses_every_fitted_surface_including_between_keys() {
     }
     eprintln!("WALK_FITTED vertices_at_keys_and_half_keys={tested}");
     assert!(tested > 100_000);
+}
+
+#[test]
+fn a_short_bout_shares_the_distance_between_advancing_steps() {
+    let mut legacy_lunges = 0;
+    let mut cases = 0;
+    let mut lead = [0; 2];
+    for seed in [13, 82, 241, 422, 773, 1950] {
+        let person = sample_person(
+            seed,
+            0,
+            Vec3::ZERO,
+            0.,
+            HumanPoseKind::StandingWalking,
+            None,
+            false,
+        );
+        let body = build_human(&person);
+        for (metres, travel_frames) in [
+            (0.28, 11),
+            (0.84, 14),
+            (0.95, 16),
+            (1.3, 20),
+            (2.6, 43),
+            (4.8, 96),
+        ] {
+            let last = travel_frames + 10;
+            let mut take = walk_version(&person, seed, 549);
+            take.step_m = 0.57;
+            take.route = [(0, 0.), (10, 0.), (last, metres), (last + 9, metres)]
+                .map(|(frame, d)| RouteKey {
+                    frame,
+                    position: Vec2::new(0., -d),
+                    distance_m: d,
+                    yaw: 0.,
+                })
+                .into();
+            let old = take.clip_at_version(last + 10, &person, &body, 548);
+            let clip = take.clip_at_version(last + 10, &person, &body, 549);
+            let program = gait::Walk::fit(&take, take.walking_form.unwrap(), &person, &body, 549);
+            let height = person.stature;
+            let max_span = |clip: &Clip| {
+                clip.0
+                    .iter()
+                    .map(|f| (f.joints[19].z - f.joints[15].z).abs())
+                    .fold(0., f32::max)
+            };
+            let span = max_span(&clip);
+            legacy_lunges += usize::from(max_span(&old) > 0.45 * height);
+            assert!(
+                span < 0.45 * height,
+                "{seed} {metres}m span {span} height {height}"
+            );
+            if metres > 0.7 {
+                assert!(span > 0.25, "{seed} {metres}m span {span}");
+            }
+            let first = &clip.0[0].joints;
+            let mut landing = None;
+            for (frame, f) in clip.0.iter().enumerate() {
+                let phase = program.sample(&take, &person, frame);
+                if frame <= 10 || frame >= last {
+                    let distance = if frame <= 10 { 0. } else { metres };
+                    assert!((phase.root.z + distance).abs() < 1e-5);
+                    for foot in [15, 19] {
+                        let p = f.joints[foot] - first[foot] + Vec3::Z * distance;
+                        assert!(
+                            p.length() < 0.001,
+                            "{seed} frame {frame} gathered foot drift {p:?}"
+                        );
+                    }
+                }
+                if frame > 10 && landing.is_none() {
+                    for (i, k) in [(0, 15), (1, 19)] {
+                        if (f.joints[k].z - first[k].z).abs() > 0.05 {
+                            landing = Some(i);
+                            break;
+                        }
+                    }
+                }
+                assert!(
+                    first[0].y - f.joints[0].y < 0.055 * height,
+                    "{seed} {metres}m frame {frame} hip drop {}",
+                    first[0].y - f.joints[0].y
+                );
+            }
+            lead[landing.unwrap()] += 1;
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, 36);
+    assert!(lead.into_iter().all(|n| n > 0));
+    assert!(
+        legacy_lunges > 0,
+        "fixture no longer exercises the original lunge"
+    );
+}
+
+#[test]
+fn fast_walk_uses_the_unused_holds_to_start_and_stop() {
+    let h = sample_person(
+        148,
+        0,
+        Vec3::ZERO,
+        0.,
+        HumanPoseKind::StandingWalking,
+        None,
+        false,
+    );
+    let mut take = walk_version(&h, 329, 549);
+    let segment = |frame: usize, d: f32| RouteKey {
+        frame,
+        position: Vec2::new(0., -d),
+        yaw: 0.,
+        distance_m: d,
+    };
+    // Matched to the short walk in 8328020. Keep the interior pause and
+    // destination, and preserve the duration of the whole take.
+    take.route = [
+        (0, 0.),
+        (53, 0.),
+        (65, 0.63),
+        (85, 0.63),
+        (98, 1.26),
+        (179, 1.26),
+    ]
+    .map(|(time, d)| segment(time, d))
+    .into();
+    let authored = take.route.clone();
+    gait::pace_route(&mut take, h.stature);
+    assert_eq!(authored.len(), take.route.len());
+    for (a, b) in authored.iter().zip(&take.route) {
+        assert_eq!(
+            (a.position, a.yaw, a.distance_m),
+            (b.position, b.yaw, b.distance_m)
+        );
+    }
+    let k = &take.route;
+    assert_eq!(
+        (k[0].frame, k[5].frame, k[3].frame - k[2].frame),
+        (0, 179, 20)
+    );
+    assert!(k[2].frame - k[1].frame >= 20 && k[4].frame - k[3].frame >= 20);
+    assert!(k[1].frame < 53 && k[4].frame > 98);
+    // All spare time can be consumed, without duplicated boundaries.
+    for n in 0..20 {
+        let mut exact = take.clone();
+        exact.route = vec![segment(0, 0.), segment(12, 0.63)];
+        if n > 0 {
+            exact.route.push(segment(12 + n, 0.63));
+        }
+        gait::pace_route(&mut exact, h.stature);
+        assert_eq!(exact.route[0].frame, 0);
+        assert_eq!(exact.route.last().unwrap().frame, 12 + n);
+        assert!(exact.route.windows(2).all(|w| w[0].frame < w[1].frame));
+        assert_eq!(exact.route.last().unwrap().distance_m, 0.63);
+    }
+}
+
+#[test]
+fn sharp_bend_follows_the_straight_approach_until_the_turn() {
+    let h = sample_person(
+        29,
+        0,
+        Vec3::ZERO,
+        0.,
+        HumanPoseKind::StandingWalking,
+        None,
+        false,
+    );
+    let mut take = walk_version(&h, 133, 549);
+    for sign in [-1., 1.] {
+        take.route = vec![
+            RouteKey {
+                frame: 0,
+                position: Vec2::ZERO,
+                yaw: 0.,
+                distance_m: 0.,
+            },
+            RouteKey {
+                frame: 50,
+                position: Vec2::new(0., -2.),
+                yaw: sign * PI * 0.25,
+                distance_m: 2.,
+            },
+            RouteKey {
+                frame: 60,
+                position: Vec2::new(0., -2.),
+                yaw: sign * PI * 0.25,
+                distance_m: 2.,
+            },
+            RouteKey {
+                frame: 110,
+                position: Vec2::new(-sign * 2., -2.),
+                yaw: sign * PI * 0.5,
+                distance_m: 4.,
+            },
+        ];
+        let original = take.route.clone();
+        gait::pace_route(&mut take, h.stature);
+        for frame in 0..=110 {
+            let at = |keys: &[RouteKey]| gait::at(keys, frame as f32, |k| k.frame as f32);
+            let (p, y, d) = at(&take.route);
+            let (before, _, travel) = at(&original);
+            assert!(p.distance(before) < 1e-5 && (d - travel).abs() < 1e-5);
+            if frame < 36 {
+                assert!(y.sin().abs() < 0.01);
+            }
+            if frame > 74 {
+                assert!(y.cos().abs() < 0.01);
+            }
+        }
+        for pair in take.route.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let yaw = b.yaw - a.yaw;
+            let speed = yaw.sin().atan2(yaw.cos()).abs() * 20. / (b.frame - a.frame) as f32;
+            assert!(speed.is_finite() && speed < 2.62);
+        }
+    }
 }

@@ -14,6 +14,7 @@ pub struct WorkerJob {
 
 /// Constant-space partitioning. Short child lifetimes may produce partial chunks;
 /// every job reserves its own exact chunk span before it is dispatched.
+#[derive(Debug)]
 pub struct WorkerJobs {
     remaining: usize,
     job_samples: usize,
@@ -190,7 +191,7 @@ pub fn run_pool<C: WorkerProcess>(
     workers: usize,
     mut spawn: impl FnMut(usize, WorkerJob) -> Result<C>,
     mut observe: impl FnMut(LifecycleEvent) -> Result<()>,
-    mut pause: impl FnMut(),
+    mut check_running: impl FnMut(usize, WorkerJob, u32) -> Result<()>,
 ) -> Result<()> {
     ensure!(workers > 0, "at least one worker is required");
     let mut children: Children<C> = Children((0..workers).map(|_| None).collect());
@@ -201,6 +202,7 @@ pub fn run_pool<C: WorkerProcess>(
                     continue;
                 };
                 let Some(exit) = active.child.try_wait().context("checking worker process")? else {
+                    check_running(worker_id, active.job, active.child.id())?;
                     continue;
                 };
                 let active = slot.take().expect("completed active worker");
@@ -241,7 +243,7 @@ pub fn run_pool<C: WorkerProcess>(
             if children.0.iter().all(Option::is_none) {
                 break;
             }
-            pause();
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         Ok(())
     })();
@@ -425,7 +427,7 @@ mod tests {
                 events.borrow_mut().push(event);
                 Ok(())
             },
-            || {},
+            |_, _, _| Ok(()),
         )
         .unwrap();
         let counts = counts.borrow();
@@ -453,7 +455,7 @@ mod tests {
             3,
             |_, job| Ok(fake_child(&counts, job, job.job_id == 1)),
             |_| Ok(()),
-            || {},
+            |_, _, _| Ok(()),
         );
         assert!(result.is_err());
         let counts = counts.borrow();
@@ -461,6 +463,33 @@ mod tests {
         assert_eq!(counts.killed, 2);
         assert_eq!(counts.reaped, 3);
         assert_eq!(counts.live, 0);
+    }
+
+    #[test]
+    fn stalled_job_aborts_dispatch_and_reaps_all_slots() {
+        let counts = Rc::new(RefCell::new(Counts::default()));
+        let mut cancelled = Vec::new();
+        let error = run_pool(
+            WorkerJobs::new(48, 2, 3, 0, 0, 1, false).unwrap(),
+            2,
+            |_, job| Ok(fake_child(&counts, job, false)),
+            |event| {
+                if event.event == "cancelled" {
+                    cancelled.push(event.pid);
+                }
+                Ok(())
+            },
+            |worker, job, pid| {
+                assert_eq!(worker, job.job_id);
+                ensure!(pid != 2, "stalled");
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "stalled");
+        let counts = counts.borrow();
+        assert_eq!((counts.spawned, counts.killed, counts.reaped), (2, 2, 2));
+        assert_eq!(cancelled, [1, 2]);
     }
 
     #[test]
@@ -481,7 +510,7 @@ mod tests {
                     );
                     Ok(())
                 },
-                || {},
+                |_, _, _| Ok(()),
             );
             assert!(result.is_err());
             let counts = counts.borrow();
@@ -508,7 +537,7 @@ mod tests {
                 Ok(child)
             },
             |_| Ok(()),
-            || {},
+            |_, _, _| Ok(()),
         );
         assert!(result.is_err());
         assert!(!std::path::Path::new(&format!("/proc/{}", pid.unwrap())).exists());

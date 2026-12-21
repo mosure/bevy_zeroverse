@@ -3,14 +3,17 @@ use bevy::ecs::system::RunSystemOnce;
 
 #[cfg(target_os = "linux")]
 #[test]
-fn explicit_cuda_mask_preserves_vulkan_compute_and_raster_features() {
+fn only_live_solari_preview_can_request_experimental_ray_features() {
     let rays =
         WgpuFeatures::EXPERIMENTAL_RAY_QUERY | WgpuFeatures::EXPERIMENTAL_RAY_TRACING_PIPELINES;
-    for mask in ["", "-1"] {
-        assert_eq!(masked_cuda_features(Some(mask)), Some(rays));
+    for mask in ["", "-1", " -1 "] {
+        for preview in [true, false] {
+            assert_eq!(disabled_ray_features(preview, Some(mask)), Some(rays));
+        }
     }
     for selection in [None, Some("0"), Some("1,0"), Some("GPU-visible-uuid")] {
-        assert_eq!(masked_cuda_features(selection), None);
+        assert_eq!(disabled_ray_features(false, selection), Some(rays));
+        assert_eq!(disabled_ray_features(true, selection), None);
     }
 }
 

@@ -28,7 +28,10 @@ rebuilds the current seed. **R** advances to the next room, **F1** hides the con
 and **F11** toggles fullscreen. [Studio controls](docs/studio_controls.md)
 
 For a fullscreen presentation with moving people, furnishings and automatic room changes, run `bevy_zeroverse --kiosk`.
-[Open kiosk in the browser](https://mosure.github.io/bevy_zeroverse/?kiosk)
+Add `--indoor-seed 231` to reproduce a sequence. Press **F1** to see what the next room is waiting for.
+[Open kiosk in the browser](https://mosure.github.io/bevy_zeroverse/?kiosk) ·
+[Trace a slow transition](docs/qualification/kiosk_lighting.md) ·
+[Test the WebGPU build](www/README.md#build-and-test-webgpu)
 
 ## Object Zeroverse
 

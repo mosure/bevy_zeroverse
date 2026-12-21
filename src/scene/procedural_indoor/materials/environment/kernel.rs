@@ -80,6 +80,7 @@ impl ConvolutionKernel {
 pub(super) struct CubeTaps {
     pub(super) size: u32,
     pub(super) addresses: Vec<usize>,
+    quads: Vec<Quad>,
 }
 
 impl CubeTaps {
@@ -95,7 +96,11 @@ impl CubeTaps {
                 }
             }
         }
-        Self { size, addresses }
+        Self {
+            size,
+            addresses,
+            quads: Quad::for_face(size),
+        }
     }
 
     pub fn sample(&self, pixels: &[Vec3], d: Vec3) -> Vec3 {
@@ -111,5 +116,56 @@ impl CubeTaps {
             tap(offset + stride).lerp(tap(offset + stride + 1), f.x),
             f.y,
         )
+    }
+}
+
+// The four solid angles depend on the source coordinates alone. All six
+// faces have the same weights. Preserve the division and add in ray order
+// so an archived room still replays with its original floating-point bits.
+struct Quad {
+    first: u32,
+    weights: [f32; 4],
+    total: f32,
+}
+
+impl Quad {
+    fn for_face(n: u32) -> Vec<Self> {
+        let half = n / 2;
+        let mut result = Vec::with_capacity((half * half) as usize);
+        for y in 0..half {
+            for x in 0..half {
+                let weights = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
+                    let u = 2. * (2 * x + dx) as f32 / n as f32 + 1. / n as f32 - 1.;
+                    let v = 2. * (2 * y + dy) as f32 / n as f32 + 1. / n as f32 - 1.;
+                    (1. + u * u + v * v).powf(-1.5)
+                });
+                result.push(Self {
+                    first: 2 * y * n + 2 * x,
+                    weights,
+                    total: weights.into_iter().sum(),
+                });
+            }
+        }
+        result
+    }
+}
+
+impl CubeTaps {
+    /// Downsample linear radiance in face order. The destination retains
+    /// the same layer and mip ordering used by both convolution paths.
+    pub(super) fn reduce(&self, pixels: &[Vec3]) -> Vec<Vec3> {
+        let n = self.size as usize;
+        let mut out = Vec::with_capacity(6 * self.quads.len());
+        for face in pixels.chunks_exact(n * n) {
+            for q in &self.quads {
+                let i = q.first as usize;
+                let mut sum = Vec3::ZERO;
+                for (p, w) in [i, i + 1, i + n, i + n + 1].into_iter().zip(q.weights) {
+                    sum += face[p] * w;
+                }
+                out.push(sum / q.total);
+            }
+        }
+        out
     }
 }

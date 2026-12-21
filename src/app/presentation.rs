@@ -15,15 +15,30 @@ use bevy::{
 #[cfg(not(target_arch = "wasm32"))]
 mod watchdog;
 
-#[cfg(all(feature = "viewer", not(target_arch = "wasm32")))]
+mod frame;
+
+#[cfg(target_arch = "wasm32")]
+pub(super) mod browser;
+
+#[cfg(feature = "viewer")]
 pub(super) mod kiosk;
 
-/// Only installed in a native presentation window. An occluded window has
+/// Only installed in a presentation window. An occluded window has
 /// no display clock. A visible room that is warming up still needs GPU work.
 #[derive(bevy::prelude::Resource, Default)]
 pub(crate) struct KioskPlayback {
     pub(crate) hidden: bool,
     pub(crate) warming: bool,
+    /// The compositor samples every logical view, even if an independent
+    /// texture consumer has requested a receipt for only a subset.
+    pub(crate) full_grid: bool,
+    pub(crate) fade_light_switches: bool,
+    /// Seed of the last complete grid. The controls can reopen during
+    /// warmup, even when the previous picture was shown in fullscreen.
+    #[cfg(feature = "viewer")]
+    pub(crate) studio_seed: Option<u64>,
+    #[cfg(feature = "viewer")]
+    last_draw: Option<kiosk::KioskFirstDraw>,
     /// An automated RGB handoff missed its first-draw deadline. Keep the
     /// last window image while Studio prepares a replacement.
     pub(crate) skip_unready: bool,
@@ -39,15 +54,23 @@ impl KioskPlayback {
     }
 }
 
-/// Scene deadlines use real time, excluding only the period a presentation
-/// was suspended. Normal Studio and dataset clocks are unchanged.
+/// Scene deadlines use real time, excluding periods when the presentation
+/// or browser tab was suspended. Dataset clocks are unchanged.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct StudioTime<'w> {
     real: bevy::prelude::Res<'w, bevy::prelude::Time<bevy::prelude::Real>>,
     playback: Option<bevy::prelude::Res<'w, KioskPlayback>>,
+    #[cfg(target_arch = "wasm32")]
+    tab: Option<bevy::prelude::Res<'w, browser::Visibility>>,
 }
 impl StudioTime<'_> {
     pub(crate) fn elapsed(&self) -> std::time::Duration {
+        #[cfg(target_arch = "wasm32")]
+        if self.playback.is_none() {
+            if let Some(tab) = &self.tab {
+                return self.real.elapsed().saturating_sub(tab.total);
+            }
+        }
         self.real.elapsed().saturating_sub(
             self.playback
                 .as_ref()
@@ -58,9 +81,15 @@ impl StudioTime<'_> {
         self.real.delta()
     }
     pub(crate) fn defer_preparation(&self, recovering: bool) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if self.tab.as_ref().is_some_and(|tab| tab.hidden) {
+            return true;
+        }
+        // The first grid-only redraw can itself be expensive. Let it
+        // reach the window before spending the next room's time budget.
         self.playback
             .as_ref()
-            .is_some_and(|p| p.hidden || (!recovering && p.paused()))
+            .is_some_and(|p| p.hidden || (!recovering && (p.paused() || p.display_only)))
     }
     pub(crate) fn needs_replacement(&self) -> bool {
         self.playback
@@ -72,15 +101,19 @@ impl StudioTime<'_> {
 /// Standalone native viewer. Embedded apps retain ownership of their process.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native_viewer() -> bevy::app::AppExit {
-    let cli = parse_cli(std::env::args_os()).unwrap_or_else(|error| error.exit());
-    if !cli.kiosk || cli.headless {
-        return super::viewer_app(None, Some(cli)).run();
-    }
-    let (config, failures) = watchdog::launch_config(cli);
-    let watch = watchdog::Watch::start(config.clone(), failures);
-    let mut app = watchdog::open_window(config, failures);
-    watch.install(&mut app);
-    app.run()
+    let cli = BevyZeroverseConfig::try_from_viewer_args(std::env::args_os())
+        .unwrap_or_else(|error| error.exit());
+    let start = if cli.kiosk && !cli.headless {
+        let (config, failures) = watchdog::launch_config(cli);
+        let watch = watchdog::Watch::start(config.clone(), failures);
+        watchdog::open_window(config, failures).map(|app| watch.run(app))
+    } else {
+        super::try_viewer_app(None, cli).map(|mut app| app.run())
+    };
+    start.unwrap_or_else(|message| {
+        eprintln!("{message}");
+        bevy::app::AppExit::error()
+    })
 }
 
 /// The primary close is terminal for the native kiosk. Withdraw its window
@@ -179,6 +212,7 @@ pub(super) fn apply_dynamic_playback(
 pub(super) fn default_view(kiosk: bool) -> ViewState {
     ViewState {
         viewport_only: kiosk,
+        fade_light_switches: kiosk,
         ..Default::default()
     }
 }

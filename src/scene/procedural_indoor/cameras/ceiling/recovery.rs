@@ -216,6 +216,14 @@ pub(super) fn sample(
     // redraw room pinholes from that same PDF on already feasible paths. Explicit
     // fixed priors, fisheye sensors, mount roles and all admission tests stay intact.
     paths::resample_intrinsics(scene, coverage, prototypes, &mut pools, &mut path_budget);
+    let policy = scene.camera_settings.multiview.as_ref().unwrap();
+    if policy.max_baseline < 1. {
+        if let Some(slot) =
+            super::super::multiview::subject::peer_slot(scene).filter(|&i| !solver.supports_slot(i))
+        {
+            paths::reference_near_person(scene, slot, coverage, &mut pools, &mut path_budget);
+        }
+    }
     if solver.solve(scene, coverage, &pools, contract, 1024) {
         return true;
     }

@@ -13,12 +13,18 @@
     #status strong { font-size:26px;letter-spacing:.08em; }
     #status small { color:#6bd4bf;letter-spacing:.2em; }
     #message { color:#a5b5c7;max-width:560px;line-height:1.6; }
-    #reset { color:#6bd4bf;pointer-events:auto;justify-self:start; }
+    #reset,#retry { color:#6bd4bf;pointer-events:auto;justify-self:start; }
+    #retry { background:none;border:1px solid #6bd4bf;border-radius:6px;padding:8px 16px;cursor:pointer;font:inherit; }
   </style>
 </head>
 <body>
   <canvas id="bevy" aria-label="Zeroverse procedural scene editor"></canvas>
-  <div id="status" role="status"><small>SCENE STUDIO</small><strong>ZERO / VERSE</strong><span id="message">Starting WebGPU…</span><a id="reset" href="?" hidden>Open Studio with default settings</a></div>
+  <div id="status" role="status">
+    <small>SCENE STUDIO</small><strong>ZERO / VERSE</strong>
+    <span id="message">Starting WebGPU…</span>
+    <button id="retry" type="button" hidden>Reload Studio</button>
+    <a id="reset" href="?" hidden>Open Studio with default settings</a>
+  </div>
   <script type="module">
     // Share the compiled binary and its matching glue with the CPU worker.
     globalThis.zeroverseViewerModule = new URL('./out/viewer.js', import.meta.url).href;
@@ -27,6 +33,36 @@
     });
     const status = document.getElementById('status');
     const message = document.getElementById('message');
+    const retry = document.getElementById('retry');
+    retry.addEventListener('click', () => location.reload());
+    function stopped(reason) {
+      if (status.dataset.error) return;
+      status.dataset.error = 'true';
+      status.hidden = false;
+      message.textContent = reason;
+      document.getElementById('reset').hidden = !location.search;
+      retry.hidden = false;
+      retry.focus();
+    }
+    window.addEventListener('zeroverse:device-lost', () => stopped(
+      'Studio lost its connection to the graphics device. Reload to reconnect.'));
+    window.addEventListener('zeroverse:out-of-memory', () => stopped(
+      'The graphics device ran out of memory. Close other GPU applications or open Studio with default settings.'));
+    window.addEventListener('zeroverse:render-error', () => stopped(
+      'WebGPU stopped rendering this scene. The browser console has the graphics error.'));
+    // init() finishes before the first draw. A later main-thread trap can
+    // leave the last image visible forever. Recoverable worker errors stay
+    // in the preparation queue and never reach either listener.
+    function runtimeFailure(error) {
+      if (error instanceof WebAssembly.RuntimeError) {
+        stopped('Studio stopped unexpectedly. Reload to reopen the scene from the address bar.');
+      }
+    }
+    window.addEventListener('error', event => runtimeFailure(event.error));
+    window.addEventListener('unhandledrejection', event => runtimeFailure(event.reason));
+    window.addEventListener('zeroverse:first-frame', () => {
+      if (!status.dataset.error) status.hidden = true;
+    }, { once: true });
     try {
       const params = new URLSearchParams(location.search);
       if ((params.get('image_copiers') ?? params.get('image-copiers')) === 'true') {
@@ -39,13 +75,12 @@
         if (!adapter) await new Promise(resolve => setTimeout(resolve, 200));
       }
       if (!adapter) throw new Error('No WebGPU adapter is available. Check browser graphics settings.');
+      message.textContent = 'Loading Scene Studio…';
       const { default: init } = await import(globalThis.zeroverseViewerModule);
-      status.hidden = true;
       await init();
+      if (!status.dataset.error) message.textContent = 'Preparing the first frame…';
     } catch (error) {
-      status.hidden = false;
-      message.textContent = error.message ?? String(error);
-      document.getElementById('reset').hidden = !location.search;
+      stopped(error.message ?? String(error));
       console.error(error);
     }
     document.addEventListener('contextmenu', event => event.preventDefault());

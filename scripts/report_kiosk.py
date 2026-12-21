@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize a running or interrupted viewer_profile residency trace.
+"""Summarize a running or interrupted kiosk or viewer_profile trace.
 
 Window returns include initial clears. They do not measure display scanout.
 Keep Metal allocations, physical footprint, RSS and reserved blocks separate.
@@ -8,6 +8,8 @@ Keep Metal allocations, physical footprint, RSS and reserved blocks separate.
 import argparse
 import json
 from pathlib import Path
+
+from kiosk_events import Preparations, analyze_trace
 
 
 def measurements(row):
@@ -43,6 +45,7 @@ def summarize(lines, seed=None):
     peaks = {}
     gap = None
     incomplete = False
+    preparations = Preparations()
     for line in lines:
         try:
             row = json.loads(line)
@@ -55,9 +58,12 @@ def summarize(lines, seed=None):
         if last is not None and r["frames"] <= last["frames"]:
             raise ValueError("expected a single run in increasing frame order")
         rows += 1
+        preparations.observe(row)
         last = dict(seed=row["seed"], root=row.get("root"), generation=row["generation"], stage=row["stage"],
                     frames=r["frames"], window_returns=r["window_returns"],
                     elapsed_s=r["return_s"], last_window_return_s=r["last_window_return_s"])
+        if "retained_drawable_updates" in r:
+            last["retained_drawable_updates"] = r["retained_drawable_updates"]
         # A final room can still be warming, even in a gracefully stopped run.
         # Count a missing first exposure only once another root is installed.
         if last["root"] is not None and last["stage"] is not None and last["seed"] is not None:
@@ -98,6 +104,8 @@ def summarize(lines, seed=None):
         raise ValueError("no completed residency records")
     result = dict(records=rows, partial_final_line=incomplete, ready_visits=visits,
                   last=last, longest_window_gap=gap, peaks=peaks)
+    if preparations.count or preparations.latest or preparations.last_skipped:
+        result["preparation"] = preparations.summary()
     if root is not None:
         result["first_exposure"] = dict(replaced_before_ready=missed, last_replaced=last_missed,
                                         still_waiting=waiting, longest_completed=slowest)
@@ -109,12 +117,20 @@ def summarize(lines, seed=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("trace", type=Path, help="viewer_profile .residency.jsonl")
+    parser.add_argument("trace", type=Path, help="viewer_profile .residency.jsonl or launcher trace.log")
+    parser.add_argument("--launcher", action="store_true", help="read a native kiosk log from soak_kiosk.py")
     parser.add_argument("--seed", type=int, help="compare visits for this seed (default first ready)")
     args = parser.parse_args()
+    if args.launcher and args.seed is not None:
+        parser.error("--seed compares ready updates in viewer_profile traces only")
     try:
-        with args.trace.open("rb") as file:
-            print(json.dumps(summarize(file, args.seed), indent=2))
+        if args.launcher:
+            with args.trace.open(errors="replace") as file:
+                result = analyze_trace(file)
+        else:
+            with args.trace.open("rb") as file:
+                result = summarize(file, args.seed)
+        print(json.dumps(result, indent=2))
     except (OSError, KeyError, ValueError) as error:
         parser.error(str(error))
 

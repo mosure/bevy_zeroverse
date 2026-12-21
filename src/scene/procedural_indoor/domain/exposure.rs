@@ -47,13 +47,32 @@ impl IndoorExposureMeter {
 
 /// Effective areas for diffuse sky and the collimated solar beam, in square
 /// metres. Shade deployment and opaque frit affect both channels.
-#[cfg(test)]
 fn transmitted_apertures(facade: &Facade, sun_cosine: f32) -> Vec2 {
     facade
         .openings
         .iter()
         .map(|o| transmitted_opening(facade, o, sun_cosine))
         .sum()
+}
+
+/// Daylight at the far side of the shared partition for the local light
+/// switch. The main exposure still sees this through two apertures.
+pub(super) fn adjoining_daylight(scene: &IndoorManifest, light: &Photometry) -> f32 {
+    let Some(w) = scene
+        .adjoining_elevation
+        .as_ref()
+        .and_then(|e| e.windows.as_ref())
+    else {
+        return 0.;
+    };
+    let Some((a, b)) = w.endpoints(scene) else {
+        return 0.;
+    };
+    let outward = polygon::wall_frame(a, b).rotation * Vec3::NEG_Z;
+    let incidence = outward.dot(architecture::sun_direction(scene)).max(0.);
+    let clear = transmitted_apertures(&w.facade, incidence);
+    let area = scene.adjoining_space().area(scene.room_size.x);
+    (0.28 * light.diffuse_sky_lux() * clear.x + 0.38 * light.sun_lux * clear.y) / area
 }
 
 fn transmitted_opening(facade: &Facade, opening: &WindowOpening, sun_cosine: f32) -> Vec2 {

@@ -75,7 +75,8 @@ fn crowded_bake_preserves_the_full_volume_and_releases_invalid_indices() {
     assert!(scene.transport_tree.get().is_none());
     let index = scene.cpu_index.get().unwrap().as_ref().unwrap();
     assert!(index.resident_bytes() <= MAX_BYTES);
-    let mut sources = index.sources.to_vec();
+    assert!(matches!(index.leaves, leaves::Leaves::Packed(_)));
+    let mut sources = index.leaves.sources();
     sources.sort_unstable();
     assert!(sources.iter().copied().eq(0..scene.triangles.len() as u32));
     drop(scene.build_bvh());

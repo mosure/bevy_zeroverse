@@ -276,7 +276,7 @@ fn build_product(
         ..default()
     };
     if driven_station {
-        public::cardio::driven_station(&mut a, o);
+        public::cardio::driven_station(&mut a, o, version);
     } else {
         routing::build(&mut a, o, version);
     }

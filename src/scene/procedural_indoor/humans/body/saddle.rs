@@ -1,18 +1,20 @@
 //! Fit the dressed pelvis to the narrow, rigid saddle while holding both
 //! wrists and both ankles on the installed equipment.
 use super::*;
+use crate::scene::procedural_indoor::humans::activity::binding::Binding;
 use crate::scene::procedural_indoor::humans::poses::{
     two_bone, SADDLE_FIT_TRAVEL_M, SADDLE_JOINT_SWEEP_M,
 };
 
 pub(super) struct Bearing {
     seat: Vec3,
+    pub(super) rear_bearing: bool,
     faces: Vec<[usize; 3]>,
     pub vertices: Vec<usize>,
 }
 
 impl Bearing {
-    pub fn new(seat: Vec3, posed: &[Vec3], quads: &[i64]) -> Self {
+    pub fn new(seat: Vec3, posed: &[Vec3], quads: &[i64], rear_bearing: bool) -> Self {
         let mut faces = Vec::new();
         let mut vertices = Vec::new();
         for quad in quads.as_chunks::<4>().0 {
@@ -32,6 +34,7 @@ impl Bearing {
         vertices.dedup();
         Self {
             seat,
+            rear_bearing,
             faces,
             vertices,
         }
@@ -41,6 +44,9 @@ impl Bearing {
     /// Interpolate across triangles. The medial thigh can span several
     /// centimetres between vertices, especially with the opposite pedal down.
     pub fn gap(&self, mesh: &[Vec3]) -> Option<f32> {
+        // With a fitted crank the pelvis sits over the two broad pads.
+        // Resting the whole body on the lowest point near the narrow
+        // nose leaves a large gap under both sit bones.
         let mut gap = f32::INFINITY;
         for &face in &self.faces {
             let [a, b, c] = face.map(|i| mesh[i] - self.seat);
@@ -65,7 +71,7 @@ impl Bearing {
                 (0.076, 0.066),
                 (0.102, 0.056),
             ] {
-                if z < lo.z || z > hi.z {
+                if (self.rear_bearing && z <= 0.) || z < lo.z || z > hi.z {
                     continue;
                 }
                 for x in [-width, -0.5 * width, 0., 0.5 * width, width] {
@@ -82,18 +88,65 @@ impl Bearing {
     }
 
     pub fn settle_garment(&self, mesh: &mut [Vec3]) {
+        let fitted = self.rear_bearing;
         let Some(gap) = self.gap(mesh) else { return };
         // Loaded tissue and padding compress locally more than unloaded
         // fabric hangs. Both hands and both feet remain on their supports.
-        let correction = (-0.001 - gap).clamp(-0.022, 0.036);
+        let correction = if fitted {
+            (-0.001 - gap).clamp(-0.029, 0.015)
+        } else {
+            (-0.001 - gap).clamp(-0.022, 0.036)
+        };
         for &i in &self.vertices {
             let d = (mesh[i] - self.seat).abs();
             let w = ((Vec3::new(0.155, 0.19, 0.185) - d) / Vec3::new(0.063, 0.08, 0.075))
                 .min_element()
                 .clamp(0., 1.);
-            mesh[i].y += correction * w * w * (3. - 2. * w);
+            let mut delta = correction * w * w * (3. - 2. * w);
+            if fitted {
+                // A single translation cannot protect both sit bones when
+                // one knee is high. Compress each side against the pad,
+                // with a soft edge so the thigh keeps its round section.
+                let p = mesh[i] - self.seat;
+                let edge = outside_pad(p);
+                let weight =
+                    smooth(1. - (edge.x.max(edge.z) - 0.033) / 0.05) * smooth((p.y + 0.22) / 0.066);
+                let depth = -0.0005 - (p.y + delta);
+                let compression = 0.5 * (depth + depth.hypot(0.003));
+                delta += weight * compression.min(0.146);
+            }
+            mesh[i].y += delta;
         }
     }
+
+    /// Fabric loaded against the saddle follows the pelvis through the
+    /// stroke. Fade into the normal thigh weights before clipping panels or
+    /// placing seams. The render mesh and animated bounds share the result.
+    pub fn hold_clothing(&self, positions: &[Vec3], sources: &mut [Binding]) {
+        let root = Binding::rigid(0);
+        for &i in &self.vertices {
+            let distance = (outside_pad(positions[i] - self.seat) - Vec3::new(0.016, 0.025, 0.))
+                .max(Vec3::ZERO)
+                .length();
+            let hold = smooth(1. - (distance - 0.02) / 0.206);
+            if hold > 0. {
+                sources[i] = Binding::blend([(sources[i], 1. - hold), (root, hold)]);
+            }
+        }
+    }
+}
+
+/// Signed distances to the sides, plane and ends of the loaded area.
+/// In body coordinates the pad's nose points towards negative Z.
+fn outside_pad(p: Vec3) -> Vec3 {
+    let width = 0.040 + 0.039 * ((p.z + 0.053) / 0.129).clamp(0., 1.)
+        - 0.014 * ((-p.z - 0.053) / 0.075).clamp(0., 1.);
+    Vec3::new(p.x.abs() - width, p.y.abs(), p.z.abs() - 0.12)
+}
+
+fn smooth(f: f32) -> f32 {
+    let t = f.clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 /// Skinning a bent thigh is nonlinear near extension. Measure both directions

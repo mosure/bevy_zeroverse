@@ -123,7 +123,11 @@ fn supersampling_preserves_calibration_labels_flow_and_resolves_rgb_on_gpu() {
             .sum::<u64>()
     };
     let bytes = readback_bytes(&mut app);
-    let filtered = take(&mut app, 256, 0);
+    let adaptive = take(&mut app, 256, 0);
+    // This rig sees fine slats. Auto uses its full detail budget and must
+    // reproduce the matching explicit factor, including every annotation.
+    let factor = bevy_zeroverse_capture::sampling::window_detail_budget([256; 2], 3, 8192);
+    assert_eq!(adaptive.sampling.unwrap().ssaa_factor, factor);
     assert_eq!(
         readback_bytes(&mut app),
         bytes,
@@ -140,18 +144,20 @@ fn supersampling_preserves_calibration_labels_flow_and_resolves_rgb_on_gpu() {
     for camera in handles {
         assert_eq!(
             images.get(&camera.source).unwrap().size(),
-            UVec2::splat(512)
+            UVec2::splat(256 * factor)
         );
         assert_eq!(
             images.get(&camera.output).unwrap().size(),
             UVec2::splat(256)
         );
     }
-    let fixed = take(&mut app, 256, 2);
+    let fixed = take(&mut app, 256, factor);
     assert!(
-        filtered.views == fixed.views,
-        "Auto must resolve identically to explicit 2× below 720p"
+        adaptive.views == fixed.views,
+        "Auto must resolve identically to the explicit detail budget"
     );
+    drop(fixed);
+    let filtered = take(&mut app, 256, 2);
     let reference = take(&mut app, 512, 1);
     // A presentation selection must have no effect on a calibrated replay.
     app.world_mut()
