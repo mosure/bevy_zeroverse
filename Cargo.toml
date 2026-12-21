@@ -1,7 +1,7 @@
 [package]
 name = "bevy_zeroverse"
 description = "bevy zeroverse synthetic dataset generator"
-version = "0.95.0"
+version = "0.96.0"
 edition = "2021"
 rust-version = "1.97.1"
 authors = ["mosure <mitchell@mosure.me>"]
@@ -105,7 +105,7 @@ webgpu = [
 
 
 [dependencies]
-bevy_zeroverse_capture = { version = "=0.7.18", path = "crates/capture", features = ["provenance"] }
+bevy_zeroverse_capture = { version = "=0.7.19", path = "crates/capture", features = ["provenance"] }
 bevy_args = { version = "4.0.0", default-features = false }
 bevy_mesh = "0.20.0"
 clap = { version = "4.5", features = ["derive"] }
@@ -246,7 +246,7 @@ mach2 = "0.5"
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice"] }
 
 [build-dependencies]
-bevy_zeroverse_capture = { version = "=0.7.18", path = "crates/capture", features = ["provenance"] }
+bevy_zeroverse_capture = { version = "=0.7.19", path = "crates/capture", features = ["provenance"] }
 serde_json = "1.0"
 toml = "0.9"
 
