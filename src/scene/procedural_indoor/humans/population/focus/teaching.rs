@@ -148,7 +148,7 @@ impl Lesson {
 }
 
 impl Focus {
-    fn lesson(&self, h: &IndoorHuman, target: Vec3) -> Option<Look> {
+    pub(super) fn lesson(&self, h: &IndoorHuman, target: Vec3) -> Option<Look> {
         let look = self.solve(target)?;
         if !(1.1..=23.9).contains(&look.distance_m) {
             return None;

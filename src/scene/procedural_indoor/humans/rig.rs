@@ -113,6 +113,7 @@ pub(super) fn palm_segment(
     a: Vec3,
     b: Vec3,
     across: Vec3,
+    palm_normal: Vec3,
     target_a: Vec3,
     target_b: Vec3,
     scale: f32,
@@ -123,7 +124,7 @@ pub(super) fn palm_segment(
     let normal = source_axis.cross(across).normalize_or(Vec3::Y);
     let target_axis = target.normalize_or(Vec3::NEG_Z);
     let source_frame = Mat3::from_cols(source_axis, normal.cross(source_axis), normal);
-    let target_normal = Vec3::Y
+    let target_normal = palm_normal
         .reject_from_normalized(target_axis)
         .normalize_or(Vec3::Z);
     let target_frame =

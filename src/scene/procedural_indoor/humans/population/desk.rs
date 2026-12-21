@@ -263,4 +263,73 @@ mod tests {
         }
         assert!(wrists.iter().any(|&w| w.abs() < 0.08) && wrists.iter().any(|&w| w > 0.18));
     }
+
+    #[test]
+    fn hands_and_knees_clear_desk_hardware_without_losing_the_occupant() {
+        use crate::scene::procedural_indoor::{
+            humans::{build_human, poses::contact_tests::contact_above},
+            objects,
+            validation::validate_layout,
+        };
+        use IndoorLayout::{Library, Mixed};
+        for (seed, layout, owner, device) in [
+            (
+                5_021_002,
+                Mixed,
+                7_636_113_841_354_615_797,
+                ObjectKind::Mouse,
+            ),
+            (
+                5_022_375,
+                Mixed,
+                10_494_350_490_704_710_539,
+                ObjectKind::Mouse,
+            ),
+            (
+                5_023_238,
+                Mixed,
+                7_747_076_118_342_196_687,
+                ObjectKind::Mouse,
+            ),
+            (
+                5_024_745,
+                Library,
+                1_159_618_298_305_450_169,
+                ObjectKind::Laptop,
+            ),
+            // A knee under the reception desk cleared the keyboard
+            // diagonally while falling inside its padded box.
+            (
+                5_908_123,
+                Mixed,
+                2_462_588_726_511_252_399,
+                ObjectKind::Keyboard,
+            ),
+        ] {
+            let scene = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.45).unwrap();
+            validate_layout(&scene).unwrap();
+            let h = scene.wearer(owner);
+            let table = scene.objects[h.chair.unwrap()].interaction_target.unwrap();
+            let asset = scene
+                .objects
+                .iter()
+                .find(|o| o.support == Some(table) && o.kind == device)
+                .unwrap();
+            assert!(crate::scene::procedural_indoor::humans::supported_prop_clear(&scene, asset));
+            let mut mesh = objects::build_manifest_object(&scene, asset);
+            let local =
+                h.transform().compute_affine().inverse() * asset.transform().compute_affine();
+            for g in mesh.parts.values_mut() {
+                for p in &mut g.positions {
+                    *p = local.transform_point3(Vec3::from_array(*p)).to_array();
+                }
+            }
+            // Start just below the desktop to test even the laptop base.
+            let cutoff = local.translation.y - 0.01;
+            assert!(
+                !contact_above::<false>(cutoff, &mesh, &build_human(h), None),
+                "{seed} {device:?}"
+            );
+        }
+    }
 }

@@ -773,12 +773,10 @@ pub(super) fn complete(
                     let track = Track::new(&camera);
                     let rejection = if !coverage.clearance.point_clear(scene, camera.start) {
                         Some(0)
-                    } else if !super::super::rig::accepts_geometry(
+                    } else if !super::super::diversity::accepts_extension(
                         policy,
-                        None,
-                        &scene.cameras,
                         &tracks,
-                        Some((&camera, &track)),
+                        &track,
                         scene.cameras.len() + 1 == count,
                     ) {
                         Some(1)
@@ -795,17 +793,18 @@ pub(super) fn complete(
                     } else if !(if policy.graph == OverlapGraph::Connected {
                         connected::candidate_links(scene, coverage, &camera, policy)
                     } else {
-                        let samples = pair_samples(
+                        // A prefix consists of admitted paths. A single failed
+                        // checkpoint on the new edge rules out this extension.
+                        let rule = EdgeRule::reference(policy, target);
+                        qualifying_peer_views(
                             coverage,
                             &reference,
                             &views,
                             &camera,
                             scene.camera_aspect_ratio,
-                        );
-                        target.map_or_else(
-                            || policy.accepts(&samples),
-                            |t| t.accepts(policy, &samples),
+                            |_, a, b| rule.accepts(coverage, a, b),
                         )
+                        .is_some()
                     }) {
                         Some(5)
                     } else {

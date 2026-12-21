@@ -117,6 +117,11 @@ impl Clearance {
         }
         (p.y - p.y.clamp(self.bottom, self.top)).powi(2) + if inside { 0. } else { distance }
     }
+    /// Local underside, including any lower skirt or overhanging cloth.
+    pub(crate) fn underside(&self) -> f32 {
+        self.bottom
+    }
+
     pub(crate) fn hits_capsule(&self, a: Vec3, b: Vec3, radius: f32) -> bool {
         let r2 = radius * radius;
         // Expanded planes are only a broad phase. Exact segment/edge distance

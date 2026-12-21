@@ -2,7 +2,9 @@
 //! Programs describe rest states; optional room motion supplies kinematic joints.
 mod construction;
 mod facing;
+mod fields;
 mod louver;
+pub use fields::{PanelDivision, PanelProfile, PanelStock};
 pub use louver::DoorLouver;
 pub(crate) use louver::FittedLouver;
 mod passage;
@@ -10,6 +12,7 @@ pub use facing::{
     DoorVeneer, FittedDoorPlate, FittedKickPlate, KickPlateStock, ProtectedFaces, VeneerMatch,
 };
 pub use passage::{PassageSet, PullForm};
+mod series;
 mod sliding;
 mod swing;
 mod vision;
@@ -100,6 +103,13 @@ pub struct DoorProgram {
     /// Push-side hand plate and opposite pull, fitted to a single-acting swing leaf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_pull: Option<PassageSet>,
+    /// Clear distance from the jamb to the near edge of the sliding leaf's
+    /// finger cup when closed. Older doors used the centre of the edge stile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sliding_grip_clearance_m: Option<f32>,
+    /// Solid panel layout and relief. Absence replays the original horizontal bays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_stock: Option<PanelStock>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DoorInstallation {
@@ -134,6 +144,15 @@ impl DoorProgram {
     }
 
     fn sample_at(seed: u64, mechanism: DoorMechanism, version: u32) -> Self {
+        Self::from_order(seed, mechanism, version, None)
+    }
+
+    fn from_order(
+        seed: u64,
+        mechanism: DoorMechanism,
+        version: u32,
+        order: Option<&series::Order>,
+    ) -> Self {
         let mut r = stream(seed, 9200);
         let opening = match r.random_range(0..10) {
             0..=2 => 0.,
@@ -182,32 +201,41 @@ impl DoorProgram {
             thickness: r.random_range(0.033..0.054),
             stile: r.random_range(0.045..0.095),
             handle_height: r.random_range(0.91..1.09),
-            finish: [
-                Surface::Wood,
-                Surface::WoodEdge,
-                Surface::Plastic,
-                Surface::Metal,
-            ][r.random_range(0..4)],
-            frame_finish: [Surface::WoodEdge, Surface::Metal, Surface::Plastic]
-                [r.random_range(0..3)],
-            hardware_finish: [Surface::Chrome, Surface::Metal, Surface::Ink][r.random_range(0..3)],
+            finish: series::FINISHES[r.random_range(0..series::FINISHES.len())],
+            frame_finish: series::FRAMES[r.random_range(0..series::FRAMES.len())],
+            hardware_finish: series::FITTINGS[r.random_range(0..series::FITTINGS.len())],
             finish_variant: r.random_range(0..super::super::materials::variants::COUNT) as u8,
             swing_hanging: SwingHanging::sample(seed, mechanism),
-            vision_light: VisionLight::sample(seed, panel),
-            louver_stock: DoorLouver::sample(seed, panel, version),
+            vision_light: None,
+            louver_stock: None,
             veneer: None,
             kick_plate: None,
             push_pull: None,
+            sliding_grip_clearance_m: sliding::grip_clearance(seed, mechanism, version),
+            panel_stock: None,
         };
-        program.sample_faces(seed);
+        let pattern = order.map_or(seed, |o| o.fit(seed, &mut program));
+        program.sample_faces(seed, pattern, version);
         if version >= passage::INTRODUCED {
             program.push_pull = PassageSet::sample(seed, &program);
         }
         program
     }
-    fn sample_faces(&mut self, seed: u64) {
+    /// Record the handle on the operating leaf once its parking side is
+    /// known. A wallward leading leaf has to pass through the stack, so a
+    /// projecting pull ordered for the room becomes a flush cup here.
+    fn installed(mut self) -> Self {
+        if sliding::follower(&self, 1) {
+            self.handle = DoorHandle::Recessed;
+        }
+        self
+    }
+    fn sample_faces(&mut self, seed: u64, pattern: u64, version: u32) {
+        self.vision_light = VisionLight::sample(pattern, self.panel);
+        self.louver_stock = DoorLouver::sample(pattern, self.panel, version);
         self.veneer = DoorVeneer::sample(seed, self);
         self.kick_plate = KickPlateStock::sample(seed, self);
+        self.panel_stock = PanelStock::sample(pattern, self, version);
     }
     pub fn validate(&self) -> bool {
         [
@@ -235,6 +263,15 @@ impl DoorProgram {
             && self.kick_plate.is_none_or(|k| k.valid(self))
             && self.push_pull.is_none_or(|s| s.valid(self))
             && self
+                .panel_stock
+                .is_none_or(|s| self.panel == DoorPanel::Recessed && s.valid())
+            && self.sliding_grip_clearance_m.is_none_or(|clearance| {
+                matches!(
+                    self.mechanism,
+                    DoorMechanism::Sliding | DoorMechanism::Telescoping
+                ) && (0.01..=0.07).contains(&clearance)
+            })
+            && self
                 .vision_light
                 .is_none_or(|v| self.panel == DoorPanel::VisionLite && v.valid())
             && self.swing_hanging.is_none_or(|h| {
@@ -255,7 +292,11 @@ impl DoorInstallation {
         }
     }
     pub fn build(&self, a: &mut Assembly, frame: bool) {
-        construction::build(self, a, frame);
+        self.build_for(a, frame, bevy_zeroverse_capture::GENERATOR_VERSION);
+    }
+
+    pub(crate) fn build_for(&self, a: &mut Assembly, frame: bool, version: u32) {
+        construction::build(self, a, frame, version);
     }
     pub(crate) fn leaves(&self) -> Vec<Leaf> {
         let p = &self.program;
@@ -345,36 +386,35 @@ impl DoorInstallation {
     /// Conservative static collision volumes, split along the leaf to avoid one
     /// huge diagonal AABB blocking an otherwise usable passage. No mesh build.
     pub fn obstacles(&self) -> Vec<(Vec3, Vec3)> {
-        self.obstacles_with_lining(true)
+        self.obstacles_for(bevy_zeroverse_capture::GENERATOR_VERSION)
     }
 
     pub(crate) fn obstacles_for(&self, generator_version: u32) -> Vec<(Vec3, Vec3)> {
         // The 0.76 archives used leaf, track and rotor reserves. Separate jamb
         // and head reserves were introduced after its last generator (327).
-        self.obstacles_with_lining(generator_version > 327)
-    }
-
-    fn obstacles_with_lining(&self, include_lining: bool) -> Vec<(Vec3, Vec3)> {
         let mut result = Vec::with_capacity(20);
         let tf = self.transform();
-        if include_lining {
+        if generator_version > 327 {
             let frame_axes = Mat3::from_quat(tf.rotation).abs();
             let stop = self
                 .program
                 .swing_hanging
                 .map_or(0., |h| h.stop_projection_m);
-            result.extend(self.frame_members().map(|(center, size, _)| {
-                // Enclose the fixed lining and its stop on the opening side. Keep
-                // each jamb separate so an open door retains its clear passage.
-                let inward = if center.x == 0. {
-                    Vec3::NEG_Y
-                } else {
-                    -center.x.signum() * Vec3::X
-                };
-                let center = tf.transform_point(center + inward * (stop * 0.5));
-                let extent = frame_axes * ((size + inward.abs() * stop) * 0.5);
-                (center - extent, center + extent)
-            }));
+            result.extend(
+                self.frame_members(generator_version)
+                    .map(|(center, size, _)| {
+                        // Enclose the fixed lining and its stop on the opening side. Keep
+                        // each jamb separate so an open door retains its clear passage.
+                        let inward = if center.x == 0. {
+                            Vec3::NEG_Y
+                        } else {
+                            -center.x.signum() * Vec3::X
+                        };
+                        let center = tf.transform_point(center + inward * (stop * 0.5));
+                        let extent = frame_axes * ((size + inward.abs() * stop) * 0.5);
+                        (center - extent, center + extent)
+                    }),
+            );
         }
         for leaf in self.leaves() {
             let section = Vec3::new(leaf.size.x / 4., leaf.size.y, leaf.size.z);
@@ -563,8 +603,7 @@ pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
         } else {
             DoorPanel::Recessed
         };
-        program.vision_light = None;
-        program.sample_faces(scene.seed);
+        program.sample_faces(scene.seed, scene.seed, scene.generator_version);
     }
     if scene.layout == IndoorLayout::LockerRoom && r.random_bool(0.72) {
         program.opening = 0.;
@@ -673,7 +712,7 @@ pub(crate) fn sample_entry(scene: &mut IndoorManifest) -> Result<(), String> {
         })
         .min(scene.room_size.y - 0.25),
         wall_depth,
-        program,
+        program: program.installed(),
     });
     Ok(())
 }
@@ -710,6 +749,8 @@ pub(crate) fn sample_partitions(scene: &mut IndoorManifest) {
     let Some(program) = &mut scene.program else {
         return;
     };
+    let order = (scene.generator_version >= series::INTRODUCED && !program.partitions.is_empty())
+        .then(|| series::Order::sample(scene.seed));
     let teaching_divider = program.has_teaching_suite_divider(scene.layout);
     let paired_entrances = program.two_door_divider();
     for (i, p) in program.partitions.iter_mut().enumerate() {
@@ -749,8 +790,13 @@ pub(crate) fn sample_partitions(scene: &mut IndoorManifest) {
         } else {
             DoorMechanism::Hinged
         };
-        let stock_seed = scene.seed.wrapping_add(i as u64 * 3571 + 1);
-        let mut door = DoorProgram::sample_at(stock_seed, mechanism, scene.generator_version);
+        let stock_seed = series::partition_seed(scene.seed, i, scene.generator_version);
+        let mut door = DoorProgram::from_order(
+            stock_seed,
+            mechanism,
+            scene.generator_version,
+            order.as_ref(),
+        );
         if matches!(
             mechanism,
             DoorMechanism::Sliding | DoorMechanism::Telescoping
@@ -761,7 +807,7 @@ pub(crate) fn sample_partitions(scene: &mut IndoorManifest) {
             // The leaf and any sliding track belong to the side room.
             door.swing_side = if p.axis == 0 { inward } else { -inward };
         }
-        p.door = Some(door);
+        p.door = Some(door.installed());
     }
 }
 

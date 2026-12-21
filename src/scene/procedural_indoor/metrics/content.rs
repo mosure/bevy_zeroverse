@@ -283,7 +283,8 @@ pub(super) fn record_scene(
         }
     }
     let mut edges = materials::wall::feature_edges(scene);
-    if let Some(work) = materials::art::mural::Mural::sample(scene) {
+    let [main, neighbor] = materials::art::mural::Mural::placements(scene);
+    if let Some(work) = main {
         edges.retain(|&edge| edge != work.edge);
         let ink = materials::variants::content_seed(scene.material_seed(), Surface::Art, work.slot);
         category(
@@ -293,6 +294,17 @@ pub(super) fn record_scene(
         );
         numeric.push("wall_mural_width_m", work.width as f64)?;
         numeric.push("wall_mural_height_m", (work.top - work.bottom) as f64)?;
+    }
+    numeric.push("adjoining_mural_count", f64::from(neighbor.is_some()))?;
+    if let Some(work) = neighbor {
+        let ink = materials::variants::content_seed(scene.material_seed(), Surface::Art, work.slot);
+        category(
+            categories,
+            "adjoining_mural_subject",
+            materials::art::parameters_at(ink, scene.generator_version).subject,
+        );
+        numeric.push("adjoining_mural_width_m", work.width as f64)?;
+        numeric.push("adjoining_mural_height_m", (work.top - work.bottom) as f64)?;
     }
     numeric.push("feature_wall_edges", edges.len() as f64)?;
     numeric.push("functional_programs", groups.programs.len() as f64)?;

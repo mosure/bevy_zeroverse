@@ -1,7 +1,7 @@
 //! Camera proposals are restricted to one primary room unless explicitly disabled.
 mod court_view;
 mod stair_view;
-use super::super::layout::{IndoorCamera, IndoorManifest, CAMERA_CLEARANCE};
+use super::super::layout::{CAMERA_CLEARANCE, IndoorCamera, IndoorManifest};
 use super::viewpoint::MAX_EYE_HEIGHT_M;
 use bevy::prelude::*;
 use rand::Rng;
@@ -10,6 +10,8 @@ mod kitchen;
 mod path;
 #[cfg(test)]
 mod tests;
+
+pub(super) const INDEPENDENT_ATTEMPTS: usize = 2048;
 const PERSON_FALLBACK_PROPOSALS: usize = 1536;
 
 /// Draw once over logical slots that can frame an eligible occupant. A mount
@@ -248,7 +250,7 @@ impl IndoorManifest {
         rng: &mut rand_chacha::ChaCha8Rng,
         coverage: &super::coverage::Coverage,
     ) -> Result<(), String> {
-        self.sample_slots_with_budget(first, count, rng, coverage, 2048, None)
+        self.sample_slots_with_budget(first, count, rng, coverage, INDEPENDENT_ATTEMPTS, None)
     }
 
     /// A joint rig search already has an outer retry budget. It must not pay a
@@ -333,7 +335,7 @@ impl IndoorManifest {
             // Archived rigs reserved consecutive early proposals for an opening
             // and could move the eye to frame it. Replay that proposal order.
             let frame_adjoining = self.generator_version < super::POLICY_FRAMING_VERSION
-                && attempts >= 2048
+                && attempts >= INDEPENDENT_ATTEMPTS
                 && !guide_person
                 && self.generator_version >= super::super::program::LOCAL_ACTIVITY_VERSION
                 && self
@@ -370,8 +372,8 @@ impl IndoorManifest {
                 // a shared-visibility search in disconnected neighboring zones.
                 // Retain unrestricted proposals; the requested policy and the
                 // complete clearance/content/overlap tests do not change.
-                let primary =
-                    self.camera_settings.primary_room || (attempts < 2048 && rng.random_bool(0.8));
+                let primary = self.camera_settings.primary_room
+                    || (attempts < INDEPENDENT_ATTEMPTS && rng.random_bool(0.8));
                 let mut p = Vec3::new(
                     rng.random_range(-half.x + 0.65..half.x - 0.65),
                     0.,
@@ -470,7 +472,7 @@ impl IndoorManifest {
                 // Keep both supporting levels in the proposal distribution.
                 if let Some((_, support, _)) = stair_view {
                     floor = support;
-                } else if attempts < 2048 || stairs.is_some() {
+                } else if attempts < INDEPENDENT_ATTEMPTS || stairs.is_some() {
                     if let Some(deck) = self
                         .envelope
                         .as_ref()
@@ -484,7 +486,7 @@ impl IndoorManifest {
                 }
                 let upper = self
                     .eye_height_limit(p.xz())
-                    .min(if attempts < 2048 || stairs.is_some() {
+                    .min(if attempts < INDEPENDENT_ATTEMPTS || stairs.is_some() {
                         floor + MAX_EYE_HEIGHT_M
                     } else {
                         MAX_EYE_HEIGHT_M
@@ -702,7 +704,7 @@ impl IndoorManifest {
                 let screen_person_first = require_person
                     && self.generator_version >= 432
                     && !self.camera_settings.primary_room
-                    && attempts < 2048;
+                    && attempts < INDEPENDENT_ATTEMPTS;
                 if screen_person_first && !coverage.suitable_with_subject(&camera, true, subject) {
                     rejected[4] += 1;
                     continue;
@@ -727,7 +729,7 @@ impl IndoorManifest {
                 found = Some(camera);
                 break;
             }
-            if found.is_none() && require_person && attempts >= 2048 {
+            if found.is_none() && require_person && attempts >= INDEPENDENT_ATTEMPTS {
                 found = self.person_camera_fallback(index, &people, rng, coverage);
             }
             for (total, n) in self

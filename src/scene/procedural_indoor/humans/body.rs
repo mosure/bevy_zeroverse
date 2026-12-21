@@ -458,18 +458,19 @@ fn build_impl(
                         scale,
                     );
                 } else if name.starts_with("wrist") {
+                    let which = (arm - 5) / 4;
+                    let grip = h.pose_program.as_ref().and_then(|p| p.handle(which));
                     transforms[i] = if !motion_rest
-                        && (h
-                            .worktop_contact
-                            .as_ref()
-                            .is_some_and(|c| c.palms[(arm - 5) / 4])
-                            || super::poses::lap::palm_down(h, p, (arm - 5) / 4))
+                        && (grip.is_some()
+                            || h.worktop_contact.as_ref().is_some_and(|c| c.palms[which])
+                            || super::poses::lap::palm_down(h, p, which))
                     {
                         super::rig::palm_segment(
                             bone("wrist"),
                             bone("finger3-1"),
                             (bone("finger5-1") - bone("finger2-1"))
                                 * if side == "L" { 1. } else { -1. },
+                            grip.map_or(Vec3::Y, |g| g.up),
                             p[arm + 2],
                             p[arm + 3],
                             scale,
@@ -478,7 +479,6 @@ fn build_impl(
                         let rest = bone("wrist");
                         let knuckle = bone("finger3-1");
                         let m = segment(rest, knuckle, p[arm + 2], p[arm + 3], scale);
-                        let which = (arm - 5) / 4;
                         if let Some(palm) =
                             super::poses::PalmPose::free(h, p, which).filter(|_| !motion_rest)
                         {
@@ -585,7 +585,9 @@ fn build_impl(
         .exercise_support()
         .and_then(|s| s.cycle())
         .filter(|_| !motion_rest)
-        .map(|c| saddle::Bearing::new(c.saddle, &posed, &body.faces_quads().data));
+        .map(|c| {
+            saddle::Bearing::new(c.saddle, &posed, &body.faces_quads().data, h.fitted_rider())
+        });
     if let Some(patch) = &bearing {
         let initial = resolved_joints.clone();
         let target = h
@@ -721,7 +723,7 @@ fn build_impl(
         .filter(|rig| rig.face())
         .and_then(|_| h.portrait())
         .map(|fit| eyelids::closure::fit(&vertices, fitted_eyes, fit.upper_lid_share));
-    let sources = activity_rig.map(|rig| {
+    let mut sources = activity_rig.map(|rig| {
         let base = activity_bindings(rig.fingers(), rig.face());
         match &fitted_blink {
             Some(blink) => {
@@ -732,7 +734,6 @@ fn build_impl(
             None => std::borrow::Cow::Borrowed(base),
         }
     });
-    let activity_sources = sources.as_deref();
     let mut mesh = HumanAssembly {
         fitted_surfaces: bind_activity.then(Default::default),
         facial_rig: activity_rig.filter(|rig| rig.face()).map(|_| {
@@ -1100,6 +1101,14 @@ fn build_impl(
             arm.settle_sleeve(&mut garment_positions, body, dominant, labels);
         }
     }
+    if let Some((patch, weights)) = bearing
+        .as_ref()
+        .filter(|patch| patch.rear_bearing)
+        .zip(sources.as_mut())
+    {
+        patch.hold_clothing(&garment_positions, weights.to_mut());
+    }
+    let activity_sources = sources.as_deref();
     // Bind once after clothing thickness and seated support fitting. The
     // resulting colour boundaries move with the same animation as the cloth.
     cut.fit_binding(
@@ -1360,8 +1369,7 @@ fn build_impl(
                 } else {
                     h.pose_program
                         .as_ref()
-                        .and_then(|p| p.pan_posture)
-                        .map_or(0., |p| p.heel_pitch_rad)
+                        .map_or(0., |p| p.heel_roll(usize::from(side == "R")))
                 },
                 ankle,
                 toe: head(&format!("toe2-1.{side}")),
@@ -1370,7 +1378,12 @@ fn build_impl(
                     h.exercise_support().filter(|_| !motion_rest)
                 {
                     activity.sole_heights()[usize::from(side == "R")]
-                } else if foot_support > 0. {
+                } else if foot_support > 0.
+                    || (!motion_rest
+                        && h.pose_program
+                            .as_ref()
+                            .is_some_and(|p| p.push_off_rad.is_some()))
+                {
                     foot_support
                 } else {
                     contact_height

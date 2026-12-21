@@ -8,8 +8,26 @@ pub(super) struct Plan {
     pub both: bool,
     pub reach: f64,
     pub edge: bool,
-    pub fold: bool,
+    pub reading: bool,
     pub rng: ChaCha8Rng,
+}
+
+// Fit the pose before directing the gaze. A page target has not yet
+// been written to the wearer when the final sleeves are checked.
+pub(super) fn follows_page(
+    scene: &IndoorManifest,
+    h: &IndoorHuman,
+    seat: &IndoorObject,
+    table: &IndoorObject,
+) -> bool {
+    matches!(
+        h.pose,
+        HumanPoseKind::SeatedWorking | HumanPoseKind::SeatedListening
+    ) && scene.objects.iter().any(|o| {
+        o.interaction_target == Some(seat.id)
+            && o.support == Some(table.id)
+            && matches!(o.kind, ObjectKind::Notebook | ObjectKind::Notepad)
+    })
 }
 
 pub(super) fn plan(
@@ -26,18 +44,7 @@ pub(super) fn plan(
     let meal = !study && scene.generator_version >= 499 && scene.dining_venue(table).is_some();
     // Only a book at this seat motivates a two-handed reading pose.
     // Other students, including speakers, keep independent gestures.
-    let reading = round == Round::Settled
-        && study
-        && padded
-        && matches!(
-            h.pose,
-            HumanPoseKind::SeatedWorking | HumanPoseKind::SeatedListening
-        )
-        && scene.objects.iter().any(|o| {
-            o.interaction_target == Some(seat.id)
-                && o.support == Some(table.id)
-                && matches!(o.kind, ObjectKind::Notebook | ObjectKind::Notepad)
-        });
+    let reading = round == Round::Settled && study && padded && follows_page(scene, h, seat, table);
     // Ordinary study and dining poses are fitted once while seating.
     // Only a remaining high hand beside a book merits another attempt.
     if round == Round::Settled && (meal || (study && !reading)) {
@@ -58,7 +65,8 @@ pub(super) fn plan(
         }
         *b"MealRest"
     } else if round == Round::Settled
-        && !table.neighbor
+        && (!table.neighbor
+            || (table.kind == ObjectKind::Desk && scene.generator_version >= desk::VERSION))
         && h.waiting_seat().is_none()
         && matches!(table.kind, ObjectKind::Table | ObjectKind::Desk)
     {
@@ -126,7 +134,7 @@ pub(super) fn plan(
         both: both || reading,
         reach,
         edge,
-        fold: reading || edge,
+        reading,
         rng,
     })
 }

@@ -86,3 +86,41 @@ fn lot_keeps_manufacturing_constant_across_independently_served_glasses() {
     }
     assert!(levels.len() > 12);
 }
+
+#[test]
+fn the_standing_ring_contacts_the_table_without_sharing_a_face() {
+    let mut cuts = BTreeSet::new();
+    for seed in 0..64 {
+        let mut o = audit::fixture(ObjectKind::DrinkingGlass, seed);
+        let stock = Glass::for_object(&o);
+        let key = (Surface::ContainerGlass, stock.tint.label().to_owned());
+        let old = objects::build_object_at_version(&o, None, PRESSED_GLASS - 1);
+        assert!(triangles(&old.parts[&key]).any(|t| t.iter().all(|v| v.y == 0.)));
+        let footprint = |o: &IndoorObject| {
+            let mesh = objects::build_object(o);
+            let wall = &mesh.parts[&key];
+            assert!(triangles(wall).all(|t| t.iter().any(|v| v.y > 0.)));
+            let ring = wall
+                .positions
+                .iter()
+                .filter(|p| p[1] == 0.)
+                .map(|v| [v[0].to_bits(), v[2].to_bits()])
+                .collect::<BTreeSet<_>>();
+            assert_eq!(ring.len(), stock.sides as usize);
+            let axis = wall
+                .positions
+                .iter()
+                .filter(|p| p[0] == 0. && p[2] == 0.)
+                .map(|p| p[1])
+                .reduce(f32::min)
+                .unwrap();
+            assert!(axis > 0. && axis <= 0.5 * stock.floor_m);
+            (ring, axis.to_bits())
+        };
+        let first = footprint(&o);
+        cuts.insert(first.1);
+        o.seed = o.seed.wrapping_add(76);
+        assert_eq!(first, footprint(&o));
+    }
+    assert!(cuts.len() > 16);
+}

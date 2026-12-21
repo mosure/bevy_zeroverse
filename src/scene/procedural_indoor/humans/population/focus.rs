@@ -1,8 +1,10 @@
-//! Seated attention after the furniture and other participants are in place.
+//! Attention after the furniture and other participants are in place.
 //! Solve a resting gaze in the actor's shoulder frame, before placing cameras.
-//! Nothing in this pass changes an occupant's support, bounds or body pose.
+//! Seated viewers retain their supports. Free visitors can turn in place
+//! and relax their arms where the fully dressed pose still clears the room.
 use super::*;
 
+mod standing;
 mod student;
 mod teaching;
 
@@ -196,12 +198,20 @@ pub(super) fn conversation(
     best
 }
 
-pub(super) fn attend(scene: &mut IndoorManifest) {
+pub(super) fn attend(scene: &mut IndoorManifest, columns: &PlacementStructure) {
+    let mut sight = sight::Sightlines::default();
+    if scene.generator_version >= STANDING_VIEW_VERSION {
+        standing::fit(scene, columns, &mut sight);
+    }
+    // Task eyes are a sampled intention. Wait until we know which hands
+    // still have a task before bringing the head down toward them.
+    for person in &mut scene.humans {
+        eyes::attend_to_hands(person);
+    }
     if scene.generator_version < VERSION {
         return;
     }
     let lessons = teaching::Lesson::rooms(scene);
-    let mut sight = sight::Sightlines::default();
     for i in 0..scene.humans.len() {
         let h = &scene.humans[i];
         if !h.pose.seated() || h.neighbor || h.portrait().is_none() {

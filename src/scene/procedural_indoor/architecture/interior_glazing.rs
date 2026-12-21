@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InteriorGlazing {
+    /// One height-registered finish on fitted room dividers, independent of the
+    /// entry-wall vision panels, door glass, rails and exterior windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub divider_film: Option<super::super::materials::glazing::DividerFilm>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_openings: Option<SharedOpenings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,6 +35,7 @@ impl InteriorGlazing {
     pub(crate) fn sample_for_room(seed: u64, layout: IndoorLayout) -> Self {
         let mut r = stream(seed, 3163);
         Self {
+            divider_film: None,
             shared_openings: Some(SharedOpenings::sample(seed, layout)),
             vision_panels: Some(VisionPanelStock::sample(seed)),
             sill_m: 0.028 + 1.25 * r.random_range(0.0_f32..1.).powi(2),
@@ -58,8 +63,34 @@ impl InteriorGlazing {
             .interior_glazing
             .as_ref()
     }
+    /// One installation plane for the complete run of sidelights. Protect
+    /// both faces of the shared wall, including the applied bead, glazing
+    /// and the forward lip of the fixed sash inside a shallow frame.
+    fn shared_setback(&self, version: u32) -> f32 {
+        use crate::scene::procedural_indoor::envelope::construction::SHARED_WALL_THICKNESS_M;
+        if version < FITTED_SECTIONS || self.vision_panels.is_none() {
+            return 0.06;
+        }
+        let j = &self.joinery;
+        let bead = if j.face_bead_fraction > 0. {
+            j.face_bead_depth_m
+        } else {
+            0.
+        };
+        let front = (self.frame_depth_m * 0.5 + bead).max(0.006 + j.sash_depth_m * 0.5);
+        let back = (self.frame_depth_m * 0.5).max(j.sash_depth_m * 0.5 - 0.006);
+        // A separate stream keeps the frame position independent of tint,
+        // film pattern, camera count and the number of installed lights.
+        let mut r = stream(j.identity, u64::from_le_bytes(*b"BayDepth"));
+        let t = r.random_range(0.04..0.96);
+        front + 0.004 + (SHARED_WALL_THICKNESS_M - front - back - 0.008).max(0.) * t
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.joinery.validate()?;
+        if let Some(film) = self.divider_film {
+            film.validate()?;
+        }
         if let Some(stock) = &self.vision_panels {
             stock.validate()?;
         }
@@ -178,7 +209,7 @@ pub fn shared_facade(scene: &IndoorManifest, height: f32) -> Facade {
         frame: p.map_or(Surface::Metal, |p| p.frame),
         frame_width: p.map_or(0.035, |p| p.frame_width_m),
         frame_depth: p.map_or(0.075, |p| p.frame_depth_m),
-        recess: 0.06,
+        recess: p.map_or(0.06, |p| p.shared_setback(scene.generator_version)),
         sill_projection: 0.,
         treatment: None,
         shade: Shade::None,

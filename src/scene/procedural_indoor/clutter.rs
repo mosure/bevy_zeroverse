@@ -16,7 +16,7 @@ use rand::Rng;
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
         ObjectKind::TableNapkin => napkin::Napkin::for_object(o).build(a, o.size),
-        ObjectKind::DrinkingGlass => beverages::glassware::build(a, o),
+        ObjectKind::DrinkingGlass => beverages::glassware::build(a, o, version),
         ObjectKind::Mug | ObjectKind::CoffeeCup | ObjectKind::WaterBottle | ObjectKind::SodaCan => {
             beverages::build(a, o, version)
         }

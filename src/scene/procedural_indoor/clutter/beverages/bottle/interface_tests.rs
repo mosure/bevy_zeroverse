@@ -172,3 +172,32 @@ fn water_and_both_glass_interfaces_share_one_exact_mould_section() {
     }
     assert!(wet_count > 128 && faces * 3 < old_faces);
 }
+
+#[test]
+fn rolled_bottle_bases_keep_the_original_fill_and_print() {
+    let mut changed = 0;
+    for seed in 0..128 {
+        let o = audit::fixture(ObjectKind::WaterBottle, seed);
+        let p = parameters(&o);
+        let stock = flask::Stock::sample(&o, &p);
+        let (_, label) = stock.finish();
+        let old = build_object_at_version(&o, None, PRESSED_GLASS - 1);
+        let new = build_object(&o);
+        assert!(old.parts.keys().eq(new.parts.keys()));
+        assert_eq!(new.bounds(), old.bounds());
+        for ((mat, name), g) in &new.parts {
+            let before = &old.parts[&(*mat, name.clone())];
+            if *mat == Surface::ContainerGlass && name == label {
+                changed += 1;
+                assert_eq!(g.indices.len(), before.indices.len() + 32 * 6);
+                assert!(triangles(g).all(|t| t.iter().any(|v| v.y > 0.)));
+            } else {
+                assert_eq!(g.positions, before.positions);
+                assert_eq!(g.normals, before.normals);
+                assert_eq!(g.uvs, before.uvs);
+                assert_eq!(g.indices, before.indices);
+            }
+        }
+    }
+    assert!(changed > 28);
+}

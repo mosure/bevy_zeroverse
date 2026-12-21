@@ -3,7 +3,7 @@ use crate::scene::procedural_indoor::{envelope::ray_triangle, layout::stream};
 
 fn build(wall: &Partition, version: u32) -> Assembly {
     let mut a = Assembly::default();
-    wall.build_with_finishes(3.2, &mut a, None, version, None);
+    wall.build_with_finishes(3.2, &mut a, None, &Junctions::standalone(version), None);
     a
 }
 
@@ -39,7 +39,13 @@ fn spandrel_laminates_only_reassign_the_opaque_lower_panel() {
         let label = (0..64).find_map(|seed| finish(&wall, seed, 498)).unwrap();
         let before = build(&wall, 498);
         let mut after = Assembly::default();
-        wall.build_with_finishes(3.2, &mut after, None, 498, Some(&label));
+        wall.build_with_finishes(
+            3.2,
+            &mut after,
+            None,
+            &Junctions::standalone(498),
+            Some(&label),
+        );
         let low = &after.parts[&(Surface::Plastic, label)];
         let high = &after.parts[&(Surface::Paint, "wall".into())];
         let at_door = |p: &[f32; 3]| {

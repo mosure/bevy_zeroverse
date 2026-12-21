@@ -1,15 +1,19 @@
 //! Partition construction consumes the same room-wide joinery as its neighbors.
 pub(super) mod access;
+pub(super) mod arch;
+pub(super) mod frontage;
+pub(super) mod junctions;
 pub(super) mod overlight;
 #[cfg(test)]
 mod tests;
 use super::Partition;
 use crate::scene::procedural_indoor::{
-    architecture::{details::FinishParameters, trim},
+    architecture::{details::FinishParameters, doors::FRAME_WIDTH_M, trim},
     materials::Surface,
     objects::Assembly,
 };
 use bevy::prelude::*;
+use junctions::Junctions;
 
 /// Clearance cut on both side spans around the installed jambs.
 pub(super) const JAMB_CUT: f32 = 0.022;
@@ -48,26 +52,6 @@ impl Partition {
         }
     }
 
-    /// Branches stop at the receiving wall's face. Apply the same cuts to
-    /// plaster, glazing and the fittings mounted on their finished surfaces.
-    pub(crate) fn fitted_to_junctions(&self, partitions: &[Self]) -> Self {
-        let mut fitted = self.clone();
-        for other in partitions {
-            if other.axis == self.axis
-                || self.coordinate < other.start
-                || self.coordinate > other.end
-            {
-                continue;
-            }
-            if (self.start - other.coordinate).abs() < 0.001 {
-                fitted.start += other.thickness * 0.5;
-            }
-            if (self.end - other.coordinate).abs() < 0.001 {
-                fitted.end -= other.thickness * 0.5;
-            }
-        }
-        fitted
-    }
     /// Side walls stop at the construction reveals around the installed jambs.
     pub(crate) fn spans_beside_jambs(&self) -> [(f32, f32); 2] {
         if !self.has_portal() {
@@ -103,7 +87,7 @@ impl Partition {
             height,
             a,
             None,
-            super::super::layout::GENERATOR_VERSION,
+            &Junctions::standalone(super::super::layout::GENERATOR_VERSION),
             None,
         );
     }
@@ -131,14 +115,62 @@ impl Partition {
         Some(format!("wall#finish{slot}"))
     }
 
+    fn end_seals(&self, height: f32) -> [(Vec3, Vec3); 2] {
+        [self.start + 0.003, self.end - 0.003].map(|along| {
+            (
+                self.position(along, height * 0.5),
+                self.size(0.006, height, self.thickness),
+            )
+        })
+    }
+
+    fn plaster(&self, height: f32, rail_half: f32) -> [(f32, f32); 2] {
+        [
+            (0., self.sill - rail_half),
+            (self.sill + self.glazing_height(height) + rail_half, height),
+        ]
+    }
+
+    fn lintel(&self, height: f32) -> (Vec3, Vec3) {
+        let bottom = self.door_height + FRAME_WIDTH_M * 0.5;
+        (
+            self.position(self.door_center, (height + bottom) * 0.5),
+            self.size(
+                self.door_width + 2. * JAMB_CUT,
+                height - bottom,
+                self.thickness,
+            ),
+        )
+    }
+
+    fn casing(&self) -> [(Vec3, Vec3); 3] {
+        let jamb = self.door_height - FRAME_WIDTH_M * 0.5;
+        let depth = self.thickness + 0.02;
+        let post = |side: f32| {
+            (
+                self.position(self.door_center + side * self.door_width * 0.5, jamb * 0.5),
+                self.size(FRAME_WIDTH_M, jamb, depth),
+            )
+        };
+        [
+            post(-1.),
+            post(1.),
+            (
+                self.position(self.door_center, self.door_height),
+                self.size(self.door_width + FRAME_WIDTH_M, FRAME_WIDTH_M, depth),
+            ),
+        ]
+    }
+
     pub(crate) fn build_with_finishes(
         &self,
         height: f32,
         a: &mut Assembly,
         finishes: Option<&FinishParameters>,
-        generator_version: u32,
+        joints: &Junctions,
         spandrel: Option<&str>,
     ) {
+        let generator_version = joints.version;
         let glazing = finishes.and_then(|f| f.interior_glazing.as_ref());
         let fw = glazing.map_or(0.035, |p| p.frame_width_m);
         let frame = glazing.map_or(Surface::Metal, |p| p.frame);
@@ -150,18 +182,19 @@ impl Partition {
             self.thickness * p.joinery.mullion_depth_fraction
         });
 
-        // A narrow opaque gasket closes the construction reveal at each wall
-        // junction. Adjacent caps meet with opposite normals and no shared area.
-        for along in [self.start + 0.003, self.end - 0.003] {
-            a.box_part(
-                Surface::Rubber,
-                "wall",
-                self.position(along, height * 0.5),
-                self.size(0.006, height, self.thickness),
-                0.0,
-            );
-        }
-        for (lo, hi) in self.panel_spans() {
+        let glazed = self.glazing_height(height);
+        let has_pane = glazed > 0.01;
+        let taped = !has_pane && glazing.is_some_and(|g| joints.taped(g.joinery.identity));
+        let spans = if taped {
+            self.spans_beside_jambs()
+        } else {
+            // Each side of a demountable joint contributes half the seal.
+            for (at, size) in self.end_seals(height) {
+                a.box_part(Surface::Rubber, "wall", at, size, 0.0);
+            }
+            self.panel_spans()
+        };
+        for (lo, hi) in spans {
             if hi <= lo {
                 continue;
             }
@@ -169,20 +202,27 @@ impl Partition {
             // same volume. A 4.5 mm construction reveal separates their side faces.
             let length = hi - lo;
             let center = (lo + hi) * 0.5;
-            let glazed = self.glazing_height(height);
             let top = self.sill + glazed;
             // Metal rails replace this strip of plaster. Identical thickness
             // plus overlapping extents made both surfaces compete in depth.
-            let has_pane = glazed > 0.01;
-            let rail_half = if has_pane { fw * 0.5 } else { 0.0 };
+            let band = (has_pane && generator_version >= frontage::INTRODUCED)
+                .then(|| frontage::Band::fit(self, (lo, hi), height, glazing, joints));
+            let rail_half = if let Some(b) = &band {
+                b.frame * 0.5
+            } else if has_pane {
+                fw * 0.5
+            } else {
+                0.
+            };
             // Sampling a nominal sill does not imply a window. Two bevelled
             // blocks used to leave a 6 mm groove across plain plaster. Match
             // the uninterrupted slab used by camera coverage on both faces.
             let plaster = if has_pane || generator_version < 496 {
-                [(0.0, self.sill - rail_half), (top + rail_half, height)]
+                self.plaster(height, rail_half)
             } else {
                 [(0.0, height), (height, height)]
             };
+            let square = taped || joints.supports_return(lo, hi);
             for (bottom, upper) in plaster {
                 if upper - bottom > 0.002 {
                     let (surface, label) = spandrel
@@ -195,11 +235,14 @@ impl Partition {
                         label,
                         self.position(center, (bottom + upper) * 0.5),
                         self.size(length, upper - bottom, self.thickness),
-                        0.003,
+                        if square { 0. } else { 0.003 },
                     );
                 }
             }
-            if has_pane {
+            if let Some(band) = band {
+                band.build(self, a, glazing, &frame_label);
+            } else if has_pane {
+                // Archived partitions used a single pane behind all the posts.
                 a.box_part(
                     Surface::GlassInterior,
                     "window",
@@ -262,23 +305,31 @@ impl Partition {
                     // applied skirting is plausible on a demountable partition.
                     base.depth_m = base.depth_m.min(0.022);
                     for sign in [-1., 1.] {
-                        let tf = self.face_at(center, sign);
                         // A low glazed sill leaves trim only on its solid backing.
                         let mut base = base.clone();
                         if glazed > 0.01 {
                             base.height_m = base
                                 .height_m
-                                .min(self.sill - fw * 0.5 - trim.joint_m - 0.002);
+                                .min(self.sill - rail_half - trim.joint_m - 0.002);
                         }
                         if base.height_m > 0.008 {
-                            trim::build(
-                                a,
-                                tf,
-                                Vec2::new(-length * 0.5, length * 0.5),
-                                Vec2::splat(trim.joint_m),
-                                &base,
-                                &[],
-                                false,
+                            joints.base_runs(
+                                self,
+                                sign,
+                                Vec2::new(lo, hi),
+                                base.depth_m,
+                                |left, right| {
+                                    let half = (right - left) * 0.5;
+                                    trim::build(
+                                        a,
+                                        self.face_at((left + right) * 0.5, sign),
+                                        Vec2::new(-half, half),
+                                        Vec2::splat(trim.joint_m),
+                                        &base,
+                                        &[],
+                                        false,
+                                    );
+                                },
                             );
                         }
                     }
@@ -296,41 +347,38 @@ impl Partition {
         if !self.has_portal() {
             return;
         }
+        if self.arch_rise > 0. && generator_version >= arch::INTRODUCED {
+            arch::Arch::fitted(self, glazing).build(self, height, a);
+            return;
+        }
+        if generator_version >= frontage::INTRODUCED {
+            frontage::reveals(self, height, |surface, center, size| {
+                a.box_part(surface, "wall", center, size, 0.)
+            });
+        }
         if self.arch_rise > 0. {
             super::super::envelope::construction::arched_portal(self, height, a);
             return;
         }
         if let Some(light) = self.door_overlight {
-            light.build(self, height, a, glazing);
+            light.build(self, height, a, glazing, generator_version);
         } else {
-            a.box_part(
-                Surface::Paint,
-                "wall",
-                self.position(self.door_center, (height + self.door_height) * 0.5),
-                self.size(self.door_width, height - self.door_height, self.thickness),
-                0.003,
-            );
+            let (center, size, bevel) = if generator_version >= frontage::INTRODUCED {
+                let (center, size) = self.lintel(height);
+                (center, size, 0.)
+            } else {
+                (
+                    self.position(self.door_center, (height + self.door_height) * 0.5),
+                    self.size(self.door_width, height - self.door_height, self.thickness),
+                    0.003,
+                )
+            };
+            a.box_part(Surface::Paint, "wall", center, size, bevel);
         }
         if self.door.is_none() {
-            for along in [
-                self.door_center - self.door_width * 0.5,
-                self.door_center + self.door_width * 0.5,
-            ] {
-                a.box_part(
-                    Surface::WoodEdge,
-                    "door_frame",
-                    self.position(along, (self.door_height - 0.0175) * 0.5),
-                    self.size(0.035, self.door_height - 0.0175, self.thickness + 0.02),
-                    0.002,
-                );
+            for (center, size) in self.casing() {
+                a.box_part(Surface::WoodEdge, "door_frame", center, size, 0.002);
             }
-            a.box_part(
-                Surface::WoodEdge,
-                "door_frame",
-                self.position(self.door_center, self.door_height),
-                self.size(self.door_width + 0.035, 0.035, self.thickness + 0.02),
-                0.002,
-            );
         }
     }
 }

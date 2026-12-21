@@ -1,5 +1,6 @@
 //! The placing side and the validating side use identical body envelopes. Only
 //! candidates near a person need to build that person's articulated capsules.
+mod knees;
 use super::*;
 use crate::scene::procedural_indoor::layout::IndoorObject;
 
@@ -191,11 +192,16 @@ pub(super) fn chest_ease_m(person: &IndoorHuman) -> f32 {
     })
 }
 
+pub(super) struct Worktop {
+    pub parts: Vec<(Vec3, Vec3, f32)>,
+    first_seated_leg: Option<usize>,
+}
+
 pub(super) fn worktop_capsules(
     person: &IndoorHuman,
     tf: Transform,
     shape: Option<&workstation::Shape>,
-) -> Vec<(Vec3, Vec3, f32)> {
+) -> Worktop {
     // The chest is broad across the shoulders, not equally deep front-to-back.
     // Five overlapping longitudinal capsules bound that elliptical volume and
     // let an abdomen approach a desk edge without shrinking the lateral envelope.
@@ -251,14 +257,82 @@ pub(super) fn worktop_capsules(
             ));
         }
     }
-    if person
+    let fitted = person
         .pose_program
         .as_ref()
-        .is_some_and(|p| p.chair_seat_height_m.is_some())
-    {
+        .is_some_and(|p| p.chair_seat_height_m.is_some());
+    if fitted {
         reserve_seat_fit(&mut table_capsules, first_leg);
     }
-    table_capsules
+    Worktop {
+        parts: table_capsules,
+        first_seated_leg: fitted.then_some(first_leg),
+    }
+}
+
+const DESK_CLEARANCE_VERSION: u32 = 517;
+
+/// Use the same hand envelope whether the person or the prop comes first.
+pub(super) fn reserve_thumbs(
+    version: u32,
+    h: &IndoorHuman,
+    tf: Transform,
+    body: &mut Vec<(Vec3, Vec3, f32)>,
+) {
+    if version < DESK_CLEARANCE_VERSION {
+        return;
+    }
+    if let Some(contact) = &h.worktop_contact {
+        body.extend(
+            contact
+                .thumbs(&h.joints, h.stature / 1.75)
+                .map(|(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r)),
+        );
+    }
+}
+
+/// A worktop separates the equipment from the sitter's legs. The usual
+/// segment test pads all three box axes by the capsule radius. Near the
+/// bottom edge of a keyboard that square corner can reach a knee even
+/// though the complete capsule clears the device.
+///
+/// Both endpoints are in the prop's local frame. The distance between
+/// the two bounding boxes is a *lower* bound on the true segment-to-box
+/// distance. Keep the full fitted radius, plus the usual worktop margin.
+fn clear_below(a: Vec3, b: Vec3, r: f32, size: Vec3) -> bool {
+    let top = a.max(b);
+    if top.y >= -poses::SEAT_FIT_TRAVEL_M {
+        return false;
+    }
+    let min = Vec3::new(-size.x * 0.5, 0., -size.z * 0.5);
+    let gap = (min - top).max(a.min(b) - (min + size)).max(Vec3::ZERO);
+    gap.length_squared() > (r + 0.008).powi(2)
+}
+
+pub(super) fn hits_prop(
+    scene: &IndoorManifest,
+    h: &IndoorHuman,
+    prop: &IndoorObject,
+    a: Vec3,
+    b: Vec3,
+    radius: f32,
+) -> bool {
+    if !local_box_hit(a, b, radius, prop.size) {
+        return false;
+    }
+    if scene.generator_version < DESK_CLEARANCE_VERSION || !clear_below(a, b, radius, prop.size) {
+        return true;
+    }
+    // Only resolve this corner for a seated user's own desk. Keep the
+    // broader reserves around the hands, structure and adjacent users.
+    let Some(desk) = prop.support.and_then(|i| scene.objects.get(i)) else {
+        return true;
+    };
+    !(desk.kind == ObjectKind::Desk
+        && h.chair
+            .and_then(|i| scene.objects.get(i))
+            .is_some_and(|seat| seat.interaction_target == Some(desk.id))
+        && (prop.position.y - (desk.position.y + desk.size.y)).abs() < 0.001)
 }
 
 /// Use the same broad phase during furniture adjustments and final validation.
@@ -274,23 +348,26 @@ pub(in super::super) fn near_furniture(
 
 /// The same capsule test as final placement for a simple, oriented box.
 /// A worker's actual reach differs from the broader walking skeleton.
-fn box_hits_body(h: &IndoorHuman, prop: &IndoorObject) -> bool {
+fn box_hits_body(scene: &IndoorManifest, h: &IndoorHuman, prop: &IndoorObject) -> bool {
     let tf = h.transform();
-    let capsules = if at_workstation(h, prop) {
-        worktop_capsules(h, tf, None)
+    let mut capsules = if at_workstation(h, prop) {
+        worktop_capsules(h, tf, None).parts
     } else {
         collision_capsules(h)
             .into_iter()
             .map(|(a, b, r)| (tf.transform_point(a), tf.transform_point(b), r))
             .collect()
     };
+    reserve_thumbs(scene.generator_version, h, tf, &mut capsules);
     let inverse = prop.transform().compute_affine().inverse();
     capsules.into_iter().any(|(a, b, r)| {
-        local_box_hit(
+        hits_prop(
+            scene,
+            h,
+            prop,
             inverse.transform_point3(a),
             inverse.transform_point3(b),
             r,
-            prop.size,
         )
     })
 }
@@ -298,6 +375,7 @@ fn box_hits_body(h: &IndoorHuman, prop: &IndoorObject) -> bool {
 /// A moving chair must respect the existing space around other occupants.
 /// Also test the narrow band where the padded capsule check can still hit.
 pub(super) fn chair_blocks(
+    scene: &IndoorManifest,
     person: &IndoorHuman,
     chair: &IndoorObject,
     (lo, hi): (Vec3, Vec3),
@@ -306,7 +384,7 @@ pub(super) fn chair_blocks(
     (a.cmplt(hi).all() && b.cmpgt(lo).all())
         || (person.neighbor == chair.neighbor
             && near_furniture((a, b), (lo, hi))
-            && box_hits_body(person, chair))
+            && box_hits_body(scene, person, chair))
 }
 
 /// Test a rectangular prop against people already placed in its room.
@@ -319,5 +397,26 @@ pub(crate) fn supported_prop_clear(scene: &IndoorManifest, prop: &IndoorObject) 
         .humans
         .iter()
         .filter(|h| h.neighbor == prop.neighbor)
-        .all(|h| !near_furniture(h.bounds(), bounds) || !box_hits_body(h, prop))
+        .all(|h| !near_furniture(h.bounds(), bounds) || !box_hits_body(scene, h, prop))
+}
+
+#[test]
+fn diagonal_clearance_below_a_desk_keeps_the_full_knee_reserve() {
+    let size = Vec3::new(0.457, 0.025, 0.141);
+    let radius = 0.197;
+    for side in [-1., 1.] {
+        let hip = Vec3::new(0.08, -0.224, 0.61 * side);
+        let knee = Vec3::new(-0.011, -0.195, 0.252 * side);
+        assert!(local_box_hit(hip, knee, radius, size));
+        assert!(clear_below(hip, knee, radius, size));
+        assert!(clear_below(knee, hip, radius, size));
+        // Endpoints alone would incorrectly clear a segment crossing
+        // under the middle of the device.
+        let across = knee.with_y(-0.14);
+        assert!(!clear_below(across, across.with_z(-across.z), radius, size));
+        let tangent = Vec3::new(0., -radius, 0.);
+        assert!(!clear_below(hip, tangent, radius, size));
+        assert!(!clear_below(hip, tangent - Vec3::Y * 0.007, radius, size));
+        assert!(!clear_below(hip, knee.with_y(0.01), radius, size));
+    }
 }

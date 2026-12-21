@@ -50,6 +50,9 @@ impl Clip {
         if let Some(attention) = a.table_attention {
             attention.fit(body).apply(&mut clip, h, body);
         }
+        if matches!(a.action, SupportedAction::Seated { .. }) {
+            seated::clear_fingers(&mut clip, h, body);
+        }
         if a.head_still {
             for f in &mut clip.0 {
                 f.bones[4] = Mat4::IDENTITY;
@@ -185,6 +188,9 @@ pub(crate) fn fit_pedals(a: &mut SupportedActivity, h: &IndoorHuman, j: &[Vec3])
         return true;
     };
     let center = (contacts.pedals[0] + contacts.pedals[1]) * 0.5;
+    // A fully extended knee turns around its pole very quickly. Retain a
+    // slight bend throughout the revolution, including the extension peak.
+    let reserve = if h.fitted_rider() { 0.036 } else { 0.001 };
     let feasible = |end: f32| {
         (0..2).all(|i| {
             let k = 13 + 4 * i;
@@ -194,7 +200,7 @@ pub(crate) fn fit_pedals(a: &mut SupportedActivity, h: &IndoorHuman, j: &[Vec3])
             // Squared hip-to-ankle reach is a sinusoid in crank angle. Check both
             // endpoints and each interior extremum, including when turning backwards.
             let peak = (d.y * radial.z - d.z * radial.y).atan2(d.dot(radial));
-            let limit = (upper + lower - 0.001).max(j[k].distance(j[k + 2]) + 1e-6);
+            let limit = (upper + lower - reserve).max(j[k].distance(j[k + 2]) + 1e-6);
             let minimum = (upper - lower).abs() + 0.0001;
             [0., end, peak, peak + PI]
                 .into_iter()
@@ -384,14 +390,21 @@ fn frame(
             _ => continue,
         };
         let goal = ankle + delta;
-        // Transport the fitted knee plane as the ankle travels. Re-projecting
-        // the original downhill thigh vector can reverse the knee at mid-stride.
-        let old_axis = (ankle - j[k]).normalize();
         let new_axis = (goal - j[k]).normalize();
-        let bend = (j[k + 1] - j[k])
-            .reject_from_normalized(old_axis)
-            .normalize_or(Vec3::NEG_Z);
-        let pole = Quat::from_rotation_arc(old_axis, new_axis) * bend;
+        let pole =
+            if let Some(program) = h.pose_program.as_ref().filter(|p| {
+                matches!(a.action, SupportedAction::Pedal { .. }) && p.palm_pose.is_some()
+            }) {
+                poses::pedal_pole(new_axis, side, program.foot_splay[i])
+            } else {
+                // Transport the fitted knee plane as the ankle travels. Re-projecting
+                // the original downhill thigh vector can reverse the knee at mid-stride.
+                let old_axis = (ankle - j[k]).normalize();
+                let bend = (j[k + 1] - j[k])
+                    .reject_from_normalized(old_axis)
+                    .normalize_or(Vec3::NEG_Z);
+                Quat::from_rotation_arc(old_axis, new_axis) * bend
+            };
         let (knee, foot) = poses::two_bone(
             j[k],
             goal,
@@ -407,6 +420,11 @@ fn frame(
     }
     if let Some(form) = cardio {
         form.apply(&mut f, j, a, pivot);
+        if matches!(a.action, SupportedAction::Pedal { .. }) && h.fitted_rider() {
+            // Move the spine and shoulders, but keep the loaded pelvis
+            // on the pad. The root joint itself never leaves this pivot.
+            f.bones[0] = Mat4::IDENTITY;
+        }
     }
     if let Some(flow) = a.mat_flow {
         flow.apply(&mut f, j, a, p, s, c);

@@ -95,6 +95,10 @@ impl FittedHand {
         })
     }
 
+    pub(super) fn resting_tips(&self) -> [Vec3; 5] {
+        self.fingers.each_ref().map(|finger| finger.tip)
+    }
+
     #[cfg(test)]
     pub(crate) fn anchors(&self) -> [[Vec3; 2]; 5] {
         self.fingers.each_ref().map(|f| [f.knuckle, f.middle])

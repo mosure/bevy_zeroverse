@@ -23,15 +23,31 @@ struct Seat {
     parts: Vec<(Vec3, Vec3)>,
 }
 
+// The padding for a face includes both eyes. Enclose the entire
+// world-axis bundle after rotating into a chair's or a person's axes.
+fn local_margin(from_world: Quat, gap: Vec3) -> Vec3 {
+    if gap == Vec3::ZERO {
+        gap
+    } else {
+        Mat3::from_quat(from_world).abs() * gap
+    }
+}
+
+fn person_blocks(person: &IndoorHuman, a: Vec3, b: Vec3, gap: Vec3) -> bool {
+    let frame = person.transform();
+    let inv = frame.rotation.inverse();
+    let margin = local_margin(inv, gap);
+    segment_hits_box(
+        inv * (a - frame.translation),
+        inv * (b - frame.translation),
+        person.bounds_min - margin,
+        person.bounds_max + margin,
+    )
+}
+
 impl Seat {
     fn blocks(&self, a: Vec3, b: Vec3, gap: Vec3) -> bool {
-        // Rotate the two rays or the padded bundle into chair axes.
-        // The bundle's half-width is the sum of its projected half-widths.
-        let margin = if gap == Vec3::ZERO {
-            gap
-        } else {
-            Mat3::from_quat(self.from_world).abs() * gap
-        };
+        let margin = local_margin(self.from_world, gap);
         let (a, b) = (self.from_world * a, self.from_world * b);
         self.parts
             .iter()
@@ -135,10 +151,22 @@ impl Sightlines {
                 if Some(index) == skip {
                     return false;
                 }
-                if !fitted || index < first || index >= first + scene.objects.len() {
+                if !fitted || index < first {
                     return true;
                 }
-                let o = &scene.objects[index - first];
+                let offset = index - first;
+                let Some(o) = scene.objects.get(offset) else {
+                    // A neighbour facing diagonally can occupy an empty
+                    // corner of the next desk in the broad phase. Keep the
+                    // same full body bounds, but test them in body space.
+                    return scene.generator_version < 542
+                        || person_blocks(
+                            &scene.humans[offset - scene.objects.len()],
+                            eye,
+                            world,
+                            gap,
+                        );
+                };
                 if o.kind != ObjectKind::Chair {
                     return true;
                 }
@@ -252,6 +280,43 @@ pub(super) fn self_occlusion(
 mod tests {
     use super::*;
     use crate::scene::procedural_indoor::layout::IndoorLayout;
+
+    #[test]
+    fn turning_a_seat_does_not_hide_a_page_in_an_empty_box_corner() {
+        let load = |version| {
+            IndoorManifest::furnished_fixture(version, 1156, IndoorLayout::Classroom, 0.65, 0.75)
+                .unwrap()
+        };
+        let room = load(542);
+        let reader = room.wearer(12_382_985_700_298_586_601);
+        let neighbor = room.wearer(16_386_611_721_169_705_308);
+        let page = |h: &IndoorHuman| h.pose_program.as_ref().unwrap().page_target_m();
+        let target = reader.transform().transform_point(page(reader).unwrap());
+        let eye = head(reader);
+        let (lo, hi) = neighbor.bounds();
+        assert!(segment_hits_box(eye, target, lo, hi));
+        assert!(!person_blocks(neighbor, eye, target, Vec3::ZERO));
+        // The same person still blocks a sightline through the body.
+        let frame = neighbor.transform();
+        let center = (neighbor.bounds_min + neighbor.bounds_max) * 0.5;
+        let ray = |x: f32, padding| {
+            let p = center.with_x(x);
+            person_blocks(
+                neighbor,
+                frame.transform_point(p - 2. * Vec3::Z),
+                frame.transform_point(p + 2. * Vec3::Z),
+                padding,
+            )
+        };
+        assert!(ray(center.x, Vec3::ZERO));
+        // Both eyes must clear the body, even across oblique rows.
+        let edge = neighbor.bounds_max.x + 0.09;
+        assert!(!ray(edge, Vec3::ZERO));
+        assert!(ray(edge, Vec3::new(0.08, 0.06, 0.08)));
+        let old = load(541);
+        assert_eq!(old.wearer(neighbor.seed).joints, neighbor.joints);
+        assert!(page(old.wearer(reader.seed)).is_none());
+    }
 
     #[test]
     fn a_reader_can_see_over_the_pan_but_not_through_the_chair_back() {

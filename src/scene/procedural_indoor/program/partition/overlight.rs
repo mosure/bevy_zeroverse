@@ -290,6 +290,7 @@ impl DoorOverlight {
         height: f32,
         a: &mut Assembly,
         glazing: Option<&InteriorGlazing>,
+        version: u32,
     ) {
         let (frame, frame_label) = glazing.map_or_else(
             || (Surface::Metal, "door_frame".into()),
@@ -329,6 +330,13 @@ impl DoorOverlight {
                     0.,
                     Transform::from_translation(center),
                     grain,
+                );
+            } else if part == Part::Pane {
+                w.framed_glass(
+                    a.part(stock, label),
+                    center,
+                    size,
+                    version >= super::frontage::PROFILED,
                 );
             } else {
                 a.box_part(stock, label, center, size, 0.);

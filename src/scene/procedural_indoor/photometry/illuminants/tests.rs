@@ -117,15 +117,24 @@ fn archived_source_colors_and_relighting_use_the_recorded_model() {
         architecture::sun_color(&replay),
         super::super::source_color(&replay, old_sun)
     );
-    let mounts = architecture::fixture_positions(&scene);
-    let mut changed = 0;
-    for i in 0..mounts.len() {
-        let (new, lumens) = architecture::fixture_photometry_at(&scene, i, &mounts);
-        let (old, old_lumens) = architecture::fixture_photometry_at(&replay, i, &mounts);
-        assert_eq!(lumens, old_lumens);
-        changed += usize::from(lumens > 0. && new != old);
+    // Compare color models on identical mounts, circuits and light gradients.
+    // The adjoining room has its own gradient from generator 552 onwards.
+    let mut current_color = scene.clone();
+    let mut legacy_color = replay.clone();
+    for version in [replay.generator_version, scene.generator_version] {
+        current_color.generator_version = version;
+        legacy_color.generator_version = version;
+        let mounts = architecture::fixture_positions(&current_color);
+        assert_eq!(mounts, architecture::fixture_positions(&legacy_color));
+        let mut changed = 0;
+        for i in 0..mounts.len() {
+            let (new, lumens) = architecture::fixture_photometry_at(&current_color, i, &mounts);
+            let (old, old_lumens) = architecture::fixture_photometry_at(&legacy_color, i, &mounts);
+            assert_eq!(lumens, old_lumens);
+            changed += usize::from(lumens > 0. && new != old);
+        }
+        assert!(changed > 0);
     }
-    assert!(changed > 0);
     replay
         .apply_appearance(AppearanceSettings {
             lighting_seed: Some(seed),

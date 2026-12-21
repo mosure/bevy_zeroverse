@@ -870,7 +870,7 @@ impl IndoorMaterials {
     ) {
         let [diffuse, specular] = if self.gpu_environment {
             let pixels = environment::cooperative::trace_async(scene, transport).await;
-            environment::gpu::prepare(pixels, images, &mut self.gpu_bakes)
+            environment::gpu::prepare(pixels, scene.generator_version, images, &mut self.gpu_bakes)
         } else {
             environment::build_async(scene, transport)
                 .await

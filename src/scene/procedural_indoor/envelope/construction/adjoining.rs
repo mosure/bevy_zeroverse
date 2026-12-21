@@ -1,5 +1,6 @@
 //! Exterior wall faces, jamb returns and base mouldings beyond the shared partition.
 use super::*;
+use crate::scene::procedural_indoor::layout::AdjoiningPanels;
 use architecture::{facade, trim::TrimProgram};
 
 pub(super) fn perimeter(
@@ -7,7 +8,9 @@ pub(super) fn perimeter(
     scene: &IndoorManifest,
     e: &EnvelopeProgram,
     outline: &[Vec2],
+    mural: Option<Mural>,
 ) {
+    let panels = AdjoiningPanels::sample(scene, outline);
     let elevation = scene.adjoining_elevation.as_ref();
     let windows = elevation.and_then(|p| p.windows.as_ref());
     let thickness = elevation.map_or(0.18, |_| e.wall_thickness());
@@ -30,17 +33,41 @@ pub(super) fn perimeter(
         } else {
             "wall"
         };
-        let plaster = a.part(Surface::Paint, label);
-        section.build(
-            window.map_or(&[], |w| w.facade.openings.as_slice()),
-            0.,
-            |p, n, _| wall_face(plaster, p, n),
-        );
+        let frame = polygon::wall_frame(p, q);
+        let holes = window.map_or(&[][..], |w| w.facade.openings.as_slice());
+        let mut joinery = Assembly::default();
+        let mut finish_line = 0.;
+        if let Some(board) = panels.and_then(|run| run.at(edge, outline)) {
+            finish_line = board.installed_height(scene.ceiling_height(p), scene.ceiling_height(q));
+            // Keep the cut stock in the same exterior batch as the window
+            // it surrounds. All other stock can join the main room batches.
+            let stock = if window.is_some() {
+                &mut joinery
+            } else {
+                &mut *a
+            };
+            lining_mesh::build(stock, frame, &board, p.distance(q), finish_line, holes);
+        }
+        if let Some(m) = mural.filter(|m| m.edge == edge) {
+            debug_assert!(window.is_none());
+            let ink = format!("wall#finish{}", m.slot);
+            section.build(holes, finish_line, |points, n, front| {
+                if front {
+                    paint_mural(a.part(Surface::Art, &ink), frame, &m, points, n);
+                } else {
+                    wall_face(a.part(Surface::Paint, label), points, n);
+                }
+            });
+        } else {
+            let plaster = a.part(Surface::Paint, label);
+            section.build(holes, finish_line, |points, n, _| {
+                wall_face(plaster, points, n)
+            });
+        }
         if let Some(w) = window {
-            let mut joinery = Assembly::default();
-            facade::glazing_at(&mut joinery, polygon::wall_frame(p, q), &w.facade);
+            facade::glazing_at_version(&mut joinery, frame, &w.facade, scene.generator_version);
             for ((surface, label), g) in joinery.parts {
-                a.part(surface, &format!("{label}#exterior")).append(g);
+                a.append_part(surface, format!("{label}#exterior"), g);
             }
         }
     }

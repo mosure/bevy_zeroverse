@@ -1,6 +1,8 @@
 use super::*;
 mod facing;
+mod grips;
 mod louvers;
+mod panels;
 mod passage_sets;
 mod swing;
 mod vision;
@@ -135,7 +137,11 @@ fn latch_fixings_contact_solid_stock_and_pockets_leave_a_closed_web() {
                         assert!((z * side - hz - plate.gauge_m).abs() < 2e-6);
                         continue;
                     }
-                    let handle = Fit::handle(&d.program, i, side);
+                    let Some(handle) = Fit::handle(&d.program, i, side) else {
+                        assert_eq!(mechanism, DoorMechanism::Telescoping);
+                        assert!(hit(&a, point, side, |_, l| l == labels.hardware).is_none());
+                        continue;
+                    };
                     let fixes = match handle {
                         DoorHandle::Recessed => {
                             let (z, _, label) =

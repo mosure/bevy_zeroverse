@@ -194,7 +194,18 @@ fn window_sash_travel_stays_on_the_installed_pin_and_obeys_nearby_obstacles() {
                 ..default()
             };
             let op = SashOperation::sample(&a, wall, &f, opening, pane, i).unwrap();
-            super::super::super::pane::build(&mut a, wall, &f, opening, pane, Some(op));
+            super::super::super::pane::build(
+                &mut a,
+                wall,
+                &f,
+                opening,
+                pane,
+                Some(op),
+                &mut super::super::super::section::Joint::for_version(
+                    crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+                    &f,
+                ),
+            );
             let mut geo = SceneGeometry {
                 architecture: a,
                 objects: vec![],

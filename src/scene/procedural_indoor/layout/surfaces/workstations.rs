@@ -2,7 +2,10 @@
 //! admitted against the real worktop outline and installed peers in order.
 use super::*;
 use crate::scene::procedural_indoor::{items::sizing, objects::desktop::tower};
+mod inputs;
 mod privacy;
+mod reach;
+pub(super) use reach::operator_clear;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +33,7 @@ impl OfficeFitout {
 
 struct Station<'a> {
     desk: &'a IndoorObject,
+    top: &'a [Vec2],
     seat: Option<usize>,
     sign: f32,
     center: f32,
@@ -66,7 +70,9 @@ impl Station<'_> {
         let mut o = scene.candidate(kind, pos, size, angle, r);
         o.interaction_target = target;
         let id = o.id;
-        scene.admit_supported_prop(self.desk, o).then_some(id)
+        scene
+            .admit_supported_prop_with_outline(self.desk, o, Some(self.top))
+            .then_some(id)
     }
     fn screens(
         &self,
@@ -117,7 +123,7 @@ impl Station<'_> {
                 let mut o = scene.candidate(ObjectKind::Monitor, pos, size, angle, r);
                 o.interaction_target = self.seat;
                 let id = o.id;
-                if scene.admit_monitor(desk, o, i == 1 && portrait) {
+                if scene.admit_monitor(desk, o, i == 1 && portrait, self.top) {
                     screens.push(id);
                     break;
                 }
@@ -144,62 +150,6 @@ impl Station<'_> {
                 .is_some()
             {
                 break;
-            }
-        }
-    }
-    fn inputs(&self, scene: &mut IndoorManifest, screen: usize, r: &mut ChaCha8Rng) {
-        let w = self.desk.size.x;
-        let side = if r.random_bool(0.83) { 1. } else { -1. };
-        let mut x = self.center;
-        let mut kb_width = 0.36;
-        let size = sizing::loose(ObjectKind::Keyboard, r).unwrap();
-        let yaw = r.random_range(-0.14..0.14);
-        for (dx, dz) in [
-            (0., 0.),
-            (-side * 0.06, 0.025),
-            (0.035, -0.036),
-            (-side * 0.10, -0.02),
-        ] {
-            let kx = self.center + dx;
-            if self
-                .fit(
-                    scene,
-                    ObjectKind::Keyboard,
-                    size,
-                    (Vec2::new(kx, self.front + dz), yaw),
-                    Some(screen),
-                    r,
-                )
-                .is_some()
-            {
-                x = kx;
-                kb_width = size.x;
-                break;
-            }
-        }
-        let mouse = sizing::loose(ObjectKind::Mouse, r).unwrap();
-        let gap = r.random_range(0.022..0.092);
-        let advance = r.random_range(-0.075..0.055);
-        for handed in [side, -side] {
-            for dz in [advance, 0.035, -0.061] {
-                let mx = x + handed * (kb_width * 0.5 + mouse.x * 0.5 + gap);
-                if mx.abs() + mouse.x * 0.5 < w * 0.5
-                    && self
-                        .fit(
-                            scene,
-                            ObjectKind::Mouse,
-                            mouse,
-                            (
-                                Vec2::new(mx, self.front + dz),
-                                yaw + r.random_range(-0.24..0.24),
-                            ),
-                            Some(screen),
-                            r,
-                        )
-                        .is_some()
-                {
-                    return;
-                }
             }
         }
     }
@@ -321,6 +271,8 @@ impl IndoorManifest {
                 })
             })
             .flatten();
+        // One immutable outline serves both sides, including retries.
+        let top = std::cell::OnceCell::new();
         let count = if shared { 2 } else { 1 };
         for i in 0..count {
             let seat = seats.get(i).copied();
@@ -338,6 +290,7 @@ impl IndoorManifest {
             };
             let mut pos = Station {
                 desk,
+                top: top.get_or_init(|| tables::outline(desk)),
                 seat,
                 sign,
                 center: local.map_or(0., |p| sign * p.x * 0.30).clamp(-0.13, 0.13)
@@ -363,7 +316,7 @@ impl IndoorManifest {
             ) {
                 let screens = pos.screens(self, p, &mut r);
                 if let Some(&main) = screens.first() {
-                    pos.inputs(self, main, &mut r);
+                    pos.inputs(self, main, true, &mut r);
                     let docked = screens.len() == 1
                         && r.random_bool(
                             (0.08

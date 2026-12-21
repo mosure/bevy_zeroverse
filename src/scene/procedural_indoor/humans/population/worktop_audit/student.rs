@@ -88,6 +88,107 @@ fn study_hands_population() {
 }
 
 #[test]
+fn a_blocked_reader_can_rest_one_arm_outside_either_pad() {
+    use crate::scene::procedural_indoor::objects::chairs::parameters_at;
+
+    // Same seated readers, mirrored free arms. Both previously held the
+    // free hand well above the book for lack of a path over the armrest.
+    for (seed, id, arm) in [(119, 107, 1), (200, 79, 0)] {
+        let load = |version| {
+            IndoorManifest::furnished_fixture(version, seed, IndoorLayout::Classroom, 0.65, 0.75)
+                .unwrap()
+        };
+        let before = load(540);
+        let after = load(541);
+        super::super::super::validate(&after).unwrap();
+        let previous = before.humans.iter().find(|h| h.id == id).unwrap();
+        let reader = after
+            .humans
+            .iter()
+            .find(|h| h.seed == previous.seed)
+            .unwrap();
+        assert_eq!(reader.chair, previous.chair);
+        assert!(reader
+            .pose_program
+            .as_ref()
+            .unwrap()
+            .page_target_m()
+            .is_some());
+        let chair = &after.objects[reader.chair.unwrap()];
+        let table = &after.objects[chair.interaction_target.unwrap()];
+        let top = table.position.y + table.size.y - reader.position.y;
+        let (_, pad) = parameters_at(chair, after.generator_version)
+            .arm_pad_bounds(chair, after.generator_version)
+            .unwrap();
+        let side = [-1., 1.][arm];
+        let wrist = 7 + 4 * arm;
+        let other = 5 + 4 * (1 - arm);
+        let fingers = 2. * reader.joints[wrist + 1] - reader.joints[wrist];
+        assert!(previous.joints[wrist].y > top + 0.12);
+        assert!(reader.joints[wrist].y < top - 0.08);
+        assert!(side * fingers.x > pad.x + 0.02);
+        assert_eq!(
+            &reader.joints[other..other + 4],
+            &previous.joints[other..other + 4]
+        );
+        assert_eq!(&reader.joints[13..], &previous.joints[13..]);
+        check_arm_lengths(reader);
+    }
+}
+
+#[test]
+fn a_forearm_can_turn_over_either_end_of_a_padded_seat() {
+    use crate::scene::procedural_indoor::objects::chairs::parameters_at;
+
+    // At both desks a hand used to fall on the far side of the armrest.
+    // Compare the same readers even when the room gains a separate prop.
+    for (seed, wearer, arm) in [
+        (200, 14_871_205_415_771_425_292, 0),
+        (225, 17_794_712_366_797_901_491, 1),
+        (351, 13_005_644_320_297_332_033, 1),
+    ] {
+        let load = |version| {
+            IndoorManifest::furnished_fixture(version, seed, IndoorLayout::Classroom, 0.65, 0.75)
+                .unwrap()
+        };
+        let old = load(543);
+        let room = load(544);
+        super::super::super::validate(&room).unwrap();
+        let first = &old.humans[old.wearer_index(wearer)];
+        let reader = &room.humans[room.wearer_index(wearer)];
+        assert_eq!(reader.chair, first.chair);
+        assert_eq!(reader.position, first.position);
+        assert_eq!(&reader.joints[13..], &first.joints[13..]);
+        let k = 5 + 4 * arm;
+        let other = 5 + 4 * (1 - arm);
+        assert_eq!(
+            &reader.joints[other..other + 4],
+            &first.joints[other..other + 4]
+        );
+        assert_eq!(reader.joints[k], first.joints[k]);
+        assert!(reader
+            .pose_program
+            .as_ref()
+            .unwrap()
+            .page_target_m()
+            .is_some());
+        let chair = &room.objects[reader.chair.unwrap()];
+        let (lo, hi) = parameters_at(chair, room.generator_version)
+            .arm_pad_bounds(chair, room.generator_version)
+            .unwrap();
+        let [shoulder, elbow, wrist] = [k, k + 1, k + 2].map(|j| reader.joints[j]);
+        assert!(
+            elbow.x.abs() + 0.025 < first.joints[k + 1].x.abs(),
+            "{seed} elbow {elbow:?}"
+        );
+        assert!(wrist.z < lo.z && wrist.y < hi.y, "{seed} wrist {wrist:?}");
+        let angle = (elbow - shoulder).normalize().x.abs();
+        assert!(angle < 0.65);
+        check_arm_lengths(reader);
+    }
+}
+
+#[test]
 fn a_reader_with_two_armrests_can_lower_both_hands() {
     // A change in the first occupant that fits can renumber the entire
     // class. Locate the reader by the arm supports and the actual page.

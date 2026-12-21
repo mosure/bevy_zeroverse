@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn packed_radiance_preserves_face_order_and_linear_mip_bits() {
+    let pixels: Vec<_> = (0..6 * SIZE * SIZE)
+        .map(|i| {
+            if i % 113 == 0 {
+                Vec3::new(61000., 3100., 722.)
+            } else {
+                Vec3::new(i as f32 * 0.013, (i % 59) as f32, (i % 31) as f32 * 0.77)
+            }
+        })
+        .collect();
+    for version in [highlights::VERSION - 1, highlights::VERSION] {
+        let actual = packed_source(&pixels, version);
+        let mut reference = RadianceMips::new(&pixels, SIZE);
+        if version == highlights::VERSION {
+            reference.0[0].1 = highlights::reconstruct(&pixels);
+        }
+        let expected: Vec<_> = reference
+            .0
+            .into_iter()
+            .flat_map(|(_, level)| level.into_iter().map(|p| [p.x, p.y, p.z, 0.]))
+            .collect();
+        assert!(actual == expected);
+    }
+}
+
+#[test]
 fn reflection_program_is_bounded_and_covers_every_cube_face_and_mip() {
     let p = super::super::stencil::gpu_program();
     assert_eq!(std::mem::size_of::<Tap>(), 48);
@@ -82,12 +108,8 @@ fn gpu_reflection_maps_match_cpu_quadrature() {
                 }
             })
             .collect();
-        let expected = super::super::stencil::convolve(&pixels);
-        let source: Vec<_> = RadianceMips::new(&pixels, SIZE)
-            .0
-            .into_iter()
-            .flat_map(|(_, p)| p.into_iter().map(|p| [p.x, p.y, p.z, 0.]))
-            .collect();
+        let expected = super::super::stencil::convolve(&pixels, highlights::VERSION);
+        let source = packed_source(&pixels, highlights::VERSION);
         let textures = expected.each_ref().map(|image| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,

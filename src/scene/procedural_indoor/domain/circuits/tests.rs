@@ -319,3 +319,127 @@ fn malformed_wiring_is_rejected_before_capture() {
         .unwrap_err()
         .contains("installed mounts"));
 }
+
+#[test]
+fn lamp_gradient_restarts_across_the_partition_even_in_the_deeper_return() {
+    let mut room = cafeteria();
+    let light = controls(&mut room);
+    light.ceiling_circuits = None;
+    light.active_fraction = 1.;
+    light.circuit_contrast = 0.;
+    light.fixture_gradient = Vec2::Y * 0.50;
+    let space = room.adjoining.as_mut().unwrap();
+    space.alcove = None;
+    space.side_return = Some(crate::scene::procedural_indoor::layout::AdjoiningReturn {
+        split_x_m: 0.,
+        positive_x: true,
+        extra_depth_m: 1.6,
+    });
+    let bay = room.adjoining_space();
+    let front = room.room_size.z * 0.5;
+    let flux = |scene: &IndoorManifest, x: f32, v: f32| {
+        let z = front + v * bay.depth_over(x, x);
+        architecture::fixture_photometry_at(scene, 0, &[Vec3::new(x, 2.5, z)]).1
+    };
+    for x in [-0.33, 0., 0.33].map(|f| f * room.room_size.x) {
+        let middle = flux(&room, x, 0.5);
+        assert!(middle > 0.);
+        for v in [0.1, 0.4, 0.7, 0.9] {
+            let relative = flux(&room, x, v) / middle;
+            assert!((relative - (0.5 + v)).abs() < 1e-5);
+        }
+    }
+    let here = Vec3::new(0.2, 2.5, front * 0.21);
+    let before = architecture::fixture_photometry_at(&room, 0, &[here]);
+    let center = flux(&room, 0., 0.5);
+    room.generator_version = architecture::ADJOINING_LIGHT_VERSION - 1;
+    assert!(flux(&room, 0., 0.5) > 1.49 * center);
+    assert_eq!(
+        before,
+        architecture::fixture_photometry_at(&room, 0, &[here])
+    );
+}
+
+#[test]
+fn an_adjoining_desk_can_call_for_light_without_switching_the_main_room() {
+    use crate::scene::procedural_indoor::layout::ObjectKind;
+    let mut served = 0;
+    let mut unlit = 0;
+    let mut daylight = 0;
+    for seed in 7200001..7200097 {
+        let mut room = IndoorManifest::furnished_fixture(
+            architecture::ADJOINING_LIGHT_VERSION,
+            seed,
+            IndoorLayout::Mixed,
+            0.65,
+            0.,
+        )
+        .unwrap();
+        if !room.objects.iter().any(|o| {
+            o.neighbor
+                && matches!(
+                    o.kind,
+                    ObjectKind::Chair | ObjectKind::Desk | ObjectKind::Table
+                )
+        }) {
+            continue;
+        };
+        let mounts = architecture::fixture_positions(&room);
+        let start = architecture::primary_fixture_count(&room, &mounts);
+        if start == mounts.len() {
+            continue;
+        }
+        room.target_lux = 260.;
+        let settings = controls(&mut room);
+        settings.active_fraction = 0.42;
+        settings.sun_lux = 0.;
+        let predict = |scene: &IndoorManifest| CeilingCircuits::sample(scene, &mounts, &[], 0.);
+        let earlier = room.adjoining_elevation.take();
+        let baseline = {
+            room.generator_version -= 1;
+            let plan = predict(&room);
+            room.generator_version += 1;
+            plan
+        };
+        let dark = predict(&room);
+        assert_eq!(dark, predict(&room));
+        for j in 0..start {
+            assert_eq!(baseline.for_mount(j), dark.for_mount(j));
+        }
+        let off = |plan: &CeilingCircuits| plan.for_mount(start).unwrap().dimmer == 0.;
+        if off(&baseline) {
+            if off(&dark) {
+                unlit += 1
+            } else {
+                served += 1
+            }
+        } else {
+            assert_eq!(baseline, dark);
+        }
+        room.adjoining_elevation = earlier;
+        if room
+            .adjoining_elevation
+            .as_ref()
+            .is_some_and(|e| e.windows.is_some())
+        {
+            let c = controls(&mut room);
+            c.sky_radiance = Vec3::splat(28_000.);
+            let c = &room.domain().unwrap().photometry;
+            if exposure::adjoining_daylight(&room, c) >= 0.55 * room.target_lux {
+                daylight += 1;
+                assert!(!adjoining_task(&room, c));
+            }
+        }
+        // No task furniture means no additional request, even with a
+        // completely dark bay and this same sample of the switch state.
+        for o in &mut room.objects {
+            o.neighbor = false;
+        }
+        room.adjoining_elevation = None;
+        assert!(!adjoining_task(&room, &room.domain().unwrap().photometry));
+    }
+    assert!(
+        served > 0 && unlit > 0 && daylight > 0,
+        "{served} {unlit} {daylight}"
+    );
+}

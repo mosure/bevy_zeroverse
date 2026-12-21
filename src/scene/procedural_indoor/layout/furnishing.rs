@@ -2,7 +2,7 @@
 use super::*;
 mod coat_racks;
 mod heaters;
-mod neighbor;
+pub(super) mod neighbor;
 mod perimeter;
 mod sunken;
 impl IndoorManifest {

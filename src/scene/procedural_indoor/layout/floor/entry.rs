@@ -151,10 +151,12 @@ mod tests {
 
     #[test]
     fn low_header_preserves_finished_entrance_clearance() {
+        // Later wayfinding draws can legitimately omit the suspended
+        // sign. Keep the reported low installation and vary its height.
         let room =
-            IndoorManifest::generate_with_humans(8048, IndoorLayout::Reception, 0.65, 0, 0.30)
+            IndoorManifest::furnished_fixture(520, 8048, IndoorLayout::Reception, 0.65, 0.30)
                 .unwrap();
-        validation::validate_layout(&room).unwrap();
+        validation::validate_layout_for_generator(&room, 520).unwrap();
         let sign = room
             .objects
             .iter()
@@ -172,6 +174,19 @@ mod tests {
         assert!(!too_thick.ceiling_clear(&room));
         assert!(sign.bounds().0.y > support.top + equipment::services::SUSPENDED_HEADROOM);
         assert!(mat.size.y >= 0.004);
+
+        let mut before = room.clone();
+        rewind_to_mat_placement(&mut before, mat.id);
+        before.generator_version = GENERATOR_VERSION;
+        let (thin, fitted) = propose(&before).unwrap();
+        assert_eq!(thin.size.y, mat.size.y);
+        assert!(fitted.ceiling_clear(&before));
+        before.objects[sign.id].position.y += 0.02;
+        let (full, support) = propose(&before).unwrap();
+        assert!(full.size.y > thin.size.y + 0.001);
+        assert!(support.ceiling_clear(&before));
+        before.objects[sign.id].position.y -= 0.02;
+        assert!(!support.ceiling_clear(&before));
     }
 
     #[test]

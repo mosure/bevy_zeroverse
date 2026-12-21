@@ -286,12 +286,58 @@ Placement checks the sampled body landmarks through the designated camera’s
 calibrated optics along its path. Walls, glazing and door leaves can occlude
 those landmarks. A person who moves after placement can leave the frame.
 
+From generator 554, a primary-room search can start at the person-framing
+camera if the ordinary reference search repeatedly strands it behind an
+obstruction. This helps in narrow aisles beside stairs. The sampler can
+reuse a clear view of the person and propose camera zero nearby. Compact
+mixed rigs can also use these paths when the allowed radius is less than a
+metre. Both cameras must be free room cameras. The search keeps their
+logical IDs and applies the original optics, motion, clearance, spacing,
+spread and overlap tests. Camera zero remains the reference. Handheld
+trajectories and explicit overlap mixtures keep their existing search.
+
+From generator 555, if a rig recovered this way still lacks a second view
+of the same body landmark, the sampler can move one other room camera
+partway around camera zero. Its starting distance to the reference, height,
+world-space target, lens and route shape stay fixed. The new path must
+pass the same geometry and overlap checks, including visibility of the
+landmark at the trajectory checkpoints. The original rig remains valid if
+none of the four or fewer attempts helps. This is a framing preference.
+It does not guarantee a pixel count or track a moving person through a clip.
+
 An exact connected rig with an off-primary occupant may try another eligible room
 camera if its initial choice cannot satisfy the graph. The realized assignment is
 recorded in `camera_diagnostics.person_framing_camera`. For mixed rigs of 4–24
 cameras, a peer may share the view from a different bearing. It retains its
 sampled starting distance and height relative to the person-framing camera.
 Its gaze adjustment follows `target_variation`. Zero variation keeps its pose.
+From generator 527, if the original view goes through a doorway, the last
+retry can use that opening to place the peer. It rotates and translates
+the peer’s path without stretching it. A camera with enough room can
+move toward the opening or retreat. Otherwise it can only retreat. The
+same body patch must stay visible at all five checkpoints and the graph,
+spacing and clearance tests still apply. At most one peer can change.
+From generator 531, this optional pass uses the fitted camera rolls.
+A peer can see the person through a wide lens and still contribute few
+samples. With a single such peer the sampler checks how much of the sensor
+an 18 × 8 cm patch covers in the calibrated projection. Its target is a
+quarter of the smallest projected area on the primary path, capped at the
+area of a patch one sixtieth of the short edge across. These are relative
+image units, independent of capture resolution. The penultimate proposal
+can start near the centre of the sightline and back into the aisle.
+The existing proposal budget, lens, roll, distance to the person-framing
+camera at the start, height and path length still apply. If no proposal
+passes, the original rig stands. This preference does not guarantee a
+particular number of person pixels or change the rig admission criteria.
+
+From generator 536, a candidate that sees the person at every checkpoint
+can still fail when the lens points into a door frame during the move.
+One existing retry can turn the path about its starting eye. It preserves
+the side of travel, limits the approach toward the doorway and uses half
+the second gaze adjustment to keep more of the room in view. The endpoint
+retains at least half the initial squared distance to the opening. The
+sampler checks the adjusted path, visibility and camera graph again.
+
 Camera order, calibrations and per-exposure artifact masks use logical indices.
 For a particular training split or exposure, measure support using that exposure’s
 co-visibility and semantic planes.

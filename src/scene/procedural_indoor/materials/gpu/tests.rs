@@ -72,7 +72,12 @@ fn extracted_and_staged_recipes_share_data_but_keep_their_own_visible_prefix() {
     for surface in [Surface::Chrome, Surface::Fabric] {
         Maps::prepare(&recipes[surface as usize], 0, true).insert(&mut images, &mut room);
     }
-    super::super::environment::gpu::prepare(vec![Vec3::ONE; 6 * 64 * 64], &mut images, &mut room);
+    super::super::environment::gpu::prepare(
+        vec![Vec3::ONE; 6 * 64 * 64],
+        crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+        &mut images,
+        &mut room,
+    );
 
     let extracted = room.clone();
     assert!(room.prefix(0, 0).batch.is_none());

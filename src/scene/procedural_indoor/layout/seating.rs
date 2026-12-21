@@ -198,11 +198,18 @@ fn insertion_placements(
 impl IndoorManifest {
     pub(super) fn settle_seating(&mut self) {
         let structure = PlacementStructure::new();
+        let bay = OnceCell::new();
         let chairs: Vec<_> = self
             .objects
             .iter()
             .filter(|o| {
-                !o.neighbor && o.kind == ObjectKind::Chair && o.interaction_target.is_some()
+                o.kind == ObjectKind::Chair
+                    && o.interaction_target.is_some_and(|target| {
+                        !o.neighbor
+                            || (self.generator_version >= 518
+                                && o.support.is_none()
+                                && self.objects[target].kind == ObjectKind::Desk)
+                    })
             })
             .map(|o| o.id)
             .collect();
@@ -305,6 +312,17 @@ impl IndoorManifest {
             // Bounded backtracking retains a sampled insertion depth, never
             // forces a collision or changes the person's body dimensions to make it fit.
             let fit = SeatFit::new(id, table.id);
+            // A bay has a different outline and a reserved passage. Reuse
+            // that space for all proposals, retaining its stricter furniture
+            // margins even when the main room allows an under-desk fit.
+            let clear_chair = |scene: &IndoorManifest, moved: &IndoorObject| {
+                if moved.neighbor {
+                    bay.get_or_init(|| furnishing::neighbor::Bay::sample(scene).0)
+                        .chair_clear(scene, moved)
+                } else {
+                    scene.placement_clear_fitting(moved, 0.014, false, &structure, Some(&fit))
+                }
+            };
             let clear_person = |scene: &IndoorManifest, h: &humans::IndoorHuman| {
                 humans::placement_clear_at_seat(scene, h, &structure, Some(&fit))
             };
@@ -326,7 +344,7 @@ impl IndoorManifest {
                 if settings
                     .iter()
                     .any(|&i| !self.chair_item_in_reach(&self.objects[i], &moved))
-                    || !self.placement_clear_fitting(&moved, 0.014, false, &structure, Some(&fit))
+                    || !clear_chair(self, &moved)
                 {
                     continue;
                 }

@@ -105,6 +105,7 @@ impl HandBones {
         let ulnar = across.reject_from_normalized(fwd).normalize_or(Vec3::X);
         let palm_axis = joints[8 + arm * 4] - joints[7 + arm * 4];
         let rest = Rest::at(h, joints, arm, supported);
+        let grip = h.pose_program.as_ref().and_then(|p| p.handle(arm));
         let normal = wrist.transform_vector3(dorsal).normalize_or_zero();
         for (f, digit) in self.digits.iter().enumerate() {
             // The shaped rest mesh is already fanned and flexed. Guide
@@ -121,6 +122,11 @@ impl HandBones {
                 } else {
                     a - heads[digit[1]]
                 };
+                if let Some(grip) = grip {
+                    let (aim, weight) = grip.direction(f, j, parent.transform_point3(a));
+                    transforms[i] = rig::point_finger(parent, a, direction, aim, weight);
+                    continue;
+                }
                 if supported {
                     let end = a + direction * if j == 2 { 0.65 } else { 1. };
                     let fan = resting.map(|(r, (aim, _))| (aim, 0.94 - 0.44 * r.spread));

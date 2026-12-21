@@ -3,13 +3,17 @@
 //! need only rule out one reach.
 use super::*;
 use crate::scene::procedural_indoor::humans::{
-    contact::WorktopContact, population::desk::desk_target,
+    activity::SEATED_DRAPE_VERSION, contact::WorktopContact, population::desk::desk_target,
 };
 
 pub(super) mod corner;
+mod desk;
+mod idle;
 mod intent;
 mod padded;
+mod relaxed;
 mod sleeves;
+pub(super) use sleeves::slide_along_lap;
 #[cfg(test)]
 mod tests;
 
@@ -42,11 +46,43 @@ pub(super) fn finish(
     });
     let chest = Clearance::for_seat(h, pad, back.map(|b| b.sides))?;
     let table = station.map(|t| SeatFit::new(chair, t));
-    let resting = table
-        .as_ref()
-        .and_then(|fit| relax(scene, h, columns, fit, &chest, Round::Settled));
+    let resting = match table.as_ref() {
+        Some(fit) => relax(scene, h, columns, fit, &chest, Round::Settled),
+        None if scene.generator_version >= idle::VERSION
+            && !waiting
+            && seat.interaction_target.is_none() =>
+        {
+            idle::rest(scene, h, columns, seat, &chest)
+        }
+        None => None,
+    };
+    // Give either unplanted arm a chance at a reachable control, even
+    // when the other hand already has a comfortable supported pose.
+    let reaching = station.zip(table.as_ref()).and_then(|(id, fit)| {
+        desk::controls(
+            scene,
+            &scene.objects[id],
+            resting.as_ref().unwrap_or(h),
+            columns,
+            fit,
+            &chest,
+        )
+    });
+    let resting = reaching.or(resting);
     let wearer = resting.as_ref().unwrap_or(h);
-    let Some(limits) = sleeves::limits(wearer, chest, station.is_some(), waiting) else {
+    let Some(limits) = sleeves::limits(
+        wearer,
+        chest,
+        station.is_some(),
+        waiting,
+        scene.generator_version,
+        || {
+            station.is_some_and(|t| {
+                let desk = &scene.objects[t];
+                scene.has_study_places(desk) && intent::follows_page(scene, wearer, seat, desk)
+            })
+        },
+    ) else {
         return resting;
     };
     relieve(scene, wearer, columns, table.as_ref(), chest, Some(limits)).or(resting)
@@ -64,10 +100,14 @@ pub(super) fn relax(
     let table = scene.objects.get(seat.interaction_target?)?;
     h.pose_program.as_ref()?.free_hands?;
     let height = table.position.y + table.size.y - h.position.y;
+    let station = round == Round::Settled
+        && table.kind == ObjectKind::Desk
+        && scene.generator_version >= desk::VERSION;
+    let short = station && desk::short_pair(h, table, chest.scale);
     let raised = [0, 1].map(|arm| {
         !h.worktop_contact.as_ref().is_some_and(|w| w.palms[arm])
             && !poses::lap::palm_down(h, &h.joints, arm)
-            && h.joints[7 + 4 * arm].y > height + 0.08 * chest.scale
+            && (short || h.joints[7 + 4 * arm].y > height + 0.08 * chest.scale)
     });
     if !raised.contains(&true) {
         return None;
@@ -77,27 +117,26 @@ pub(super) fn relax(
         both,
         reach,
         edge,
-        fold,
+        reading,
         mut rng,
     } = intent::plan(scene, h, seat, table, raised, chest.pad.is_some(), round)?;
     let mut next: Option<IndoorHuman> = None;
     let mut trial = h.clone();
     let worktop = std::cell::OnceCell::new();
-    // Only try the tighter poses after outright failure of the natural
-    // reaches. A near-edge palm fits beside some laptops. A folded
-    // forearm can relax in front of the worktop without touching it.
-    let pad_end = if chest.pad.is_some() { 9 } else { 6 };
-    let edge_end = pad_end + if edge { 4 } else { 0 };
-    let trials = edge_end + if fold { padded::FOLDED_POSES } else { 0 };
+    // A reader may leave one arm beside the chair. Preserve the ordinary
+    // reaches, the other hand and the existing seat-local choice of side.
+    let mut outside = reading && scene.generator_version >= 541;
     for arm in [lead, 1 - lead] {
         if !raised[arm] {
             continue;
         }
         let desk_first = rng.random_bool(reach);
-        // The first four trials alternate between the lap and the
-        // desk. Then try a deep knee bay and a tight one. A chair
-        // with arms offers one more place to lower the forearm.
-        for pass in 0..trials {
+        let free = (outside && chest.pad.is_some()).then_some(h.seed);
+        let poses = reaches(desk_first, chest.pad.is_some(), edge, edge || reading).chain(
+            free.into_iter()
+                .flat_map(|seed| relaxed::offers(seed, arm, scene.generator_version)),
+        );
+        for (pass, pose) in poses.enumerate() {
             if pass != 0 || arm != lead && next.is_none() {
                 // Only the joints, pose and contact can be changed below.
                 // Keep the settled arm and reuse the joint allocation.
@@ -106,25 +145,39 @@ pub(super) fn relax(
                 trial.pose_program.clone_from(&base.pose_program);
                 trial.worktop_contact.clone_from(&base.worktop_contact);
             }
-            let ok = if pass < 4 && (pass % 2 == 0) == desk_first {
-                let contact = worktop.get_or_init(|| WorktopContact::new(h, table));
-                plant(&mut trial, arm, chest, contact, pass >= 2, &mut rng)
-            } else if pass < 6 {
-                over_thigh(&mut trial, arm, chest, pass, &mut rng)
-            } else if pass < pad_end {
-                padded::over_pad(&mut trial, arm, chest, pass - 6)
-            } else if pass < edge_end {
-                let contact = worktop.get_or_init(|| WorktopContact::new(h, table));
-                near_edge(&mut trial, arm, chest, contact, pass - pad_end)
-            } else {
-                padded::fold_in(&mut trial, arm, chest, height, pass - edge_end)
+            let ok = match pose {
+                Reach::Palm { wide } => {
+                    let contact = worktop.get_or_init(|| WorktopContact::new(h, table));
+                    plant(&mut trial, arm, chest, contact, wide, &mut rng)
+                }
+                Reach::Lap(i) => over_thigh(&mut trial, arm, chest, i, &mut rng),
+                Reach::Pad(i) => padded::over_pad(&mut trial, arm, chest, i),
+                Reach::Edge(i) => {
+                    let contact = worktop.get_or_init(|| WorktopContact::new(h, table));
+                    near_edge(&mut trial, arm, chest, contact, i)
+                }
+                Reach::Fold(i) => padded::fold_in(&mut trial, arm, chest, height, i),
+                Reach::Supported(i) => relaxed::supported(&mut trial, arm, chest, height, i),
+                Reach::Drape { pass, angle } => relaxed::drape(&mut trial, arm, chest, pass, angle),
+                Reach::Beside(i) => relaxed::beside(&mut trial, arm, chest, i),
             };
             if ok {
+                let hanging = matches!(pose, Reach::Beside(_) | Reach::Drape { .. });
+                if (hanging || matches!(pose, Reach::Supported(_)))
+                    && scene.generator_version >= relaxed::SLEEVE_FIT_VERSION
+                    && relaxed::strained(&trial, arm, *chest, scene.generator_version)
+                {
+                    continue;
+                }
+                if hanging && scene.generator_version >= SEATED_DRAPE_VERSION {
+                    relaxed::resting_hand(&mut trial, arm);
+                }
                 update_bounds(&mut trial);
                 if placement_clear_at_seat(scene, &trial, columns, Some(fit)) {
                     if !both || arm != lead || !raised[1 - lead] {
                         return Some(trial);
                     }
+                    outside &= !hanging && !matches!(pose, Reach::Supported(_));
                     next = Some(trial.clone());
                     break;
                 }
@@ -132,6 +185,34 @@ pub(super) fn relax(
         }
     }
     next
+}
+
+enum Reach {
+    Palm { wide: bool },
+    Lap(usize),
+    Pad(usize),
+    Edge(usize),
+    Fold(usize),
+    Beside(usize),
+    Supported(usize),
+    Drape { pass: usize, angle: Option<f32> },
+}
+
+/// Alternate between the lap and desk before trying a deep or shallow
+/// knee bay. A padded chair offers another support. Save the close edge
+/// and the folded forearm for seats that ruled out the natural reaches.
+fn reaches(desk_first: bool, pad: bool, edge: bool, fold: bool) -> impl Iterator<Item = Reach> {
+    let ordinary = (0..6).map(move |i| {
+        if i < 4 && (i % 2 == 0) == desk_first {
+            Reach::Palm { wide: i >= 2 }
+        } else {
+            Reach::Lap(i)
+        }
+    });
+    ordinary
+        .chain((0..if pad { 3 } else { 0 }).map(Reach::Pad))
+        .chain((0..if edge { 4 } else { 0 }).map(Reach::Edge))
+        .chain((0..if fold { padded::FOLDED_POSES } else { 0 }).map(Reach::Fold))
 }
 
 fn plant(

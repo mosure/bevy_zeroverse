@@ -1,5 +1,8 @@
 //! Installation-coherent glazing with metric privacy fields and filtered
 //! roughness. Opaque ceramic frit is geometry, so all annotation policies agree.
+mod divider;
+pub use divider::{DividerFilm, DividerPattern};
+
 use super::*;
 use crate::scene::procedural_indoor::{
     architecture::facade::WindowOpening, layout::stream, IndoorQuality,
@@ -129,12 +132,12 @@ fn roughness_image(
     const SIZE: u32 = 128;
     // Only dots vary across X. Evaluate each distinct row once. Exterior maps
     // keep their full width for the same GPU mip selection at grazing angles.
-    let mut cols = if program.treatment == 4 { SIZE } else { 1 };
+    let cols = if program.treatment == 4 { SIZE } else { 1 };
     let width = match footprint {
         MapFootprint::Opening => SIZE,
         MapFootprint::VerticalStrip => cols,
     };
-    let mut moments: Vec<f32> = (0..cols * SIZE)
+    let moments: Vec<f32> = (0..cols * SIZE)
         .map(|i| {
             let p = Vec2::new((i % cols) as f32, (i / cols) as f32);
             [
@@ -154,6 +157,19 @@ fn roughness_image(
                 * 0.25
         })
         .collect();
+    filtered_map::<SIZE>(width, cols, moments, |m| [255, roughness_texel(m), 0, 255])
+}
+
+/// Box filter in the physical domain. Quantize only after each mip is
+/// computed so distant markings converge to their average coverage.
+fn filtered_map<const SIZE: u32>(
+    width: u32,
+    mut cols: u32,
+    mut moments: Vec<f32>,
+    encode: impl Fn(f32) -> [u8; 4],
+) -> Image {
+    debug_assert!(SIZE.is_power_of_two() && (width == 1 || width == SIZE));
+    debug_assert_eq!(moments.len(), (cols * SIZE) as usize);
     let texels = if width == 1 {
         2 * SIZE - 1
     } else {
@@ -164,7 +180,7 @@ fn roughness_image(
     let mut n = SIZE;
     loop {
         for &m in &moments {
-            let texel = [255, roughness_texel(m), 0, 255];
+            let texel = encode(m);
             for _ in 0..mip_width / cols {
                 bytes.extend_from_slice(&texel);
             }
@@ -284,6 +300,10 @@ pub(super) fn build(
             _ => {}
         }
         result.insert(program.identity, materials.add(material));
+    }
+    if let Some(film) = InteriorGlazing::for_scene(scene).and_then(|g| g.divider_film) {
+        let material = film.material(scene.material_seed(), quality, images);
+        result.insert(film.identity, materials.add(material));
     }
     result
 }

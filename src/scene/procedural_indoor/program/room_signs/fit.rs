@@ -1,3 +1,4 @@
+use super::super::partition::{frontage, junctions::Junctions};
 use super::*;
 use crate::scene::procedural_indoor::{architecture::doors::DoorMechanism, layout::stream};
 use rand::Rng;
@@ -83,12 +84,18 @@ fn serves(program: &IndoorProgram, wall: &Partition, zone: usize) -> Option<f32>
 /// The frontages use ten-millimetre glass set back inside the framing.
 fn backing(
     wall: &Partition,
-    height: f32,
-    fw: f32,
+    joints: &Junctions,
+    scene: &IndoorManifest,
+    program: &IndoorProgram,
     along: f32,
     y: f32,
     size: Vec3,
 ) -> Option<(Mount, f32)> {
+    let height = scene.room_size.y;
+    let glazing = program
+        .finishes
+        .as_ref()
+        .and_then(|f| f.interior_glazing.as_ref());
     let side = usize::from(along > wall.door_center);
     let (lo, hi) = wall.panel_spans()[side];
     let half = size.truncate() * 0.5 + Vec2::splat(0.012);
@@ -97,6 +104,18 @@ fn backing(
     }
     let glazed = wall.glazing_height(height);
     let top = wall.sill + glazed;
+    if scene.generator_version >= frontage::INTRODUCED && glazed > 0.01 {
+        let band = frontage::Band::fit(wall, (lo, hi), height, glazing, joints);
+        let plate = Rect::from_center_size(Vec2::new(along, y), half * 2.);
+        if plate.max.y < wall.sill - band.frame * 0.5 || plate.min.y > top + band.frame * 0.5 {
+            return Some((Mount::Wall, wall.thickness * 0.5));
+        }
+        return band.supports(plate).then_some((
+            Mount::Glass,
+            super::super::partition::PANE_THICKNESS_M * 0.5,
+        ));
+    }
+    let fw = glazing.map_or(0.035, |g| g.frame_width_m);
     if glazed <= 0.01 || y + half.y < wall.sill - fw * 0.5 || y - half.y > top + fw * 0.5 {
         return Some((Mount::Wall, wall.thickness * 0.5));
     }
@@ -116,14 +135,6 @@ fn backing(
         ));
     }
     None
-}
-
-fn frame_width(program: &IndoorProgram) -> f32 {
-    program
-        .finishes
-        .as_ref()
-        .and_then(|f| f.interior_glazing.as_ref())
-        .map_or(0.035, |g| g.frame_width_m)
 }
 
 fn clear(scene: &IndoorManifest, sign: &RoomSign) -> bool {
@@ -159,7 +170,7 @@ pub(super) fn sample(scene: &IndoorManifest) -> Vec<RoomSign> {
         if !r.random_bool(0.94) || signs.len() == CAPACITY {
             continue;
         }
-        let wall = wall.fitted_to_junctions(&p.partitions);
+        let (wall, joints) = wall.fitted_to_junctions(&p.partitions, scene.generator_version);
         let door = wall.door.as_ref().unwrap();
         let side = if door.mechanism == DoorMechanism::Paired {
             if r.random_bool(0.5) {
@@ -186,9 +197,7 @@ pub(super) fn sample(scene: &IndoorManifest) -> Vec<RoomSign> {
             let along = wall.door_center + face * (wall.door_width * 0.5 + gap + size.x * 0.5);
             let at = wall.position(along, 0.) + normal * 0.24;
             let y = height + scene.floor_height(at.xz());
-            let Some((mount, offset)) =
-                backing(&wall, scene.room_size.y, frame_width(p), along, y, size)
-            else {
+            let Some((mount, offset)) = backing(&wall, &joints, scene, p, along, y, size) else {
                 continue;
             };
             let sign = RoomSign {
@@ -219,7 +228,7 @@ pub(super) fn valid(program: &IndoorProgram, scene: &IndoorManifest, s: &RoomSig
     let Some(schedule) = Schedule::sample(scene.seed) else {
         return false;
     };
-    let wall = wall.fitted_to_junctions(&program.partitions);
+    let (wall, joints) = wall.fitted_to_junctions(&program.partitions, scene.generator_version);
     let normal = if wall.axis == 0 { Vec3::X } else { Vec3::Z } * n;
     if s.normal != normal
         || !s.contact.is_finite()
@@ -240,15 +249,7 @@ pub(super) fn valid(program: &IndoorProgram, scene: &IndoorManifest, s: &RoomSig
     !parked
         && (0.119..=0.231).contains(&ledge)
         && (installed_height - schedule.height).abs() <= 0.026
-        && backing(
-            &wall,
-            scene.room_size.y,
-            frame_width(program),
-            along,
-            y,
-            s.size,
-        )
-        .is_some_and(|(m, d)| {
+        && backing(&wall, &joints, scene, program, along, y, s.size).is_some_and(|(m, d)| {
             m == s.mount && (s.contact - (wall.position(along, y) + normal * d)).length() < 0.0001
         })
         && clear(scene, s)

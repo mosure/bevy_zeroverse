@@ -6,12 +6,14 @@ mod footwork;
 mod pace;
 mod sole;
 mod steps;
+mod timing;
 pub use balance::WalkingBalance;
 pub use footwork::Footwork;
 pub(super) use pace::FittedSwing;
 pub use pace::PaceResponse;
 pub(super) use steps::Walk;
 pub use steps::{StrideResponse, WalkingCarriage, WalkingForm};
+pub(super) use timing::pace_route;
 pub(super) struct Gait {
     pub root: Vec3,
     pub yaw: Quat,

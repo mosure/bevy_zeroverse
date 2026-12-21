@@ -198,6 +198,21 @@ pub(super) fn wall(
     finish_wall(a, scene, edge, holes, trim, surface, None);
 }
 
+fn paint_mural(g: &mut Geometry, tf: Transform, m: &Mural, p: &[Vec3], n: Vec3) {
+    // Replace only the existing inside finish. Span every triangle
+    // and every cut with one physical chart, keeping exact normals,
+    // silhouettes, depth, trim, reveals and the exterior paint.
+    let first = g.positions.len();
+    wall_face(g, p, n);
+    let across = tf.rotation * Vec3::X;
+    for (point, uv) in g.positions[first..].iter().zip(&mut g.uvs[first..]) {
+        let pos = Vec3::from_array(*point) - tf.translation;
+        *uv = [
+            0.5 + pos.dot(across) / m.width,
+            (m.top - pos.y) / (m.top - m.bottom),
+        ];
+    }
+}
 fn finish_wall(
     a: &mut Assembly,
     scene: &IndoorManifest,
@@ -247,20 +262,7 @@ fn finish_wall(
     let picture = mural.map(|m| (m, format!("wall#finish{}", m.slot)));
     section.build_with_heads(holes, finish_line, arch_rise, |p, n, front| {
         if let (true, Some((m, label))) = (front, &picture) {
-            // Replace only the existing inside finish. Span every triangle
-            // and every cut with one physical chart, keeping exact normals,
-            // silhouettes, depth, trim, reveals and the exterior paint.
-            let g = a.part(Surface::Art, label);
-            let first = g.positions.len();
-            wall_face(g, p, n);
-            let across = tf.rotation * Vec3::X;
-            for (point, uv) in g.positions[first..].iter().zip(&mut g.uvs[first..]) {
-                let pos = Vec3::from_array(*point) - tf.translation;
-                *uv = [
-                    0.5 + pos.dot(across) / m.width,
-                    (m.top - pos.y) / (m.top - m.bottom),
-                ];
-            }
+            paint_mural(a.part(Surface::Art, label), tf, m, p, n);
             return;
         }
         wall_face(
@@ -478,7 +480,7 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
         );
     }
     let feature_edges = super::super::materials::wall::feature_edges(scene);
-    let mural = Mural::sample(scene);
+    let [mural, adjoining_mural] = Mural::placements(scene);
     let courtyard_finish = e.courtyard.map(|_| {
         use rand::Rng;
         let mut finish = super::super::layout::stream(scene.material_seed(), 0x5941524457414C4C);
@@ -526,7 +528,7 @@ pub(crate) async fn build_with_yields<F: std::future::Future<Output = ()>>(
         }
     }
     yield_if_due().await;
-    shared_and_neighbor(&mut a, scene, e);
+    shared_and_neighbor(&mut a, scene, e, adjoining_mural);
     // Partition tops are cut by the same analytic roof plane, not scaled: door
     // dimensions and all metric material coordinates are preserved.
     let mut partitions = Assembly {
@@ -699,7 +701,12 @@ pub fn arched_portal(p: &super::super::program::Partition, height: f32, a: &mut 
     }
 }
 
-fn shared_and_neighbor(a: &mut Assembly, scene: &IndoorManifest, e: &EnvelopeProgram) {
+fn shared_and_neighbor(
+    a: &mut Assembly,
+    scene: &IndoorManifest,
+    e: &EnvelopeProgram,
+    mural: Option<Mural>,
+) {
     use architecture::facade::WindowOpening;
     let size = scene.room_size;
     let hz = size.z * 0.5;
@@ -732,7 +739,12 @@ fn shared_and_neighbor(a: &mut Assembly, scene: &IndoorManifest, e: &EnvelopePro
         cornice(a, scene, edge, &openings);
     }
     let mut glass = Assembly::default();
-    architecture::facade::glazing_at(&mut glass, e.wall_transform(edge), &f);
+    architecture::facade::glazing_at_version(
+        &mut glass,
+        e.wall_transform(edge),
+        &f,
+        scene.generator_version,
+    );
     for ((surface, label), g) in glass.parts {
         let surface = if surface == Surface::Glass {
             Surface::GlassInterior
@@ -742,7 +754,7 @@ fn shared_and_neighbor(a: &mut Assembly, scene: &IndoorManifest, e: &EnvelopePro
         a.part(surface, &label).append(g);
     }
     if let Some(door) = &scene.entry_door {
-        door.build(a, true);
+        door.build_for(a, true, scene.generator_version);
     } else {
         for x in [scene.door_x - 0.55, scene.door_x + 0.55] {
             a.box_part(
@@ -783,7 +795,7 @@ fn shared_and_neighbor(a: &mut Assembly, scene: &IndoorManifest, e: &EnvelopePro
         |p| e.ceiling_height(size, p) + 0.14,
         0.14,
     );
-    adjoining::perimeter(a, scene, e, &poly);
+    adjoining::perimeter(a, scene, e, &poly, mural);
 }
 
 /// Cut partition tops to the same analytic roof used for placement and cameras.

@@ -103,12 +103,13 @@ pub fn build(scene: &IndoorManifest, a: &mut Assembly) {
             .then(|| super::program::hallway::WallGuard::sample(scene.seed))
             .flatten();
         for partition in &program.partitions {
-            let fitted = partition.fitted_to_junctions(&program.partitions);
+            let (fitted, joints) =
+                partition.fitted_to_junctions(&program.partitions, scene.generator_version);
             fitted.build_with_finishes(
                 scene.room_size.y,
                 a,
                 program.finishes.as_ref(),
-                scene.generator_version,
+                &joints,
                 spandrel.as_deref(),
             );
             if let Some(guard) = &wall_guard {
@@ -123,7 +124,7 @@ pub fn build(scene: &IndoorManifest, a: &mut Assembly) {
             sign.build(a, tile);
         }
         for door in scene.door_installations().into_iter().filter(|d| d.id != 0) {
-            door.build(a, true);
+            door.build_for(a, true, scene.generator_version);
         }
         return;
     }

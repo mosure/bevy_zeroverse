@@ -2,8 +2,8 @@
 //! Visibility uses first-surface proxy ray casts. It is a proposal constraint,
 //! not a guarantee about rendered pixels; the depth audit measures actual overlap.
 use super::coverage::{Coverage, VisibilityView};
-use super::diversity::{geometry, Track};
-use crate::scene::procedural_indoor::layout::{stream, IndoorCamera, IndoorManifest};
+use super::diversity::{Track, geometry};
+use crate::scene::procedural_indoor::layout::{IndoorCamera, IndoorManifest, stream};
 use bevy::prelude::*;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ pub(super) use admission::EdgeRule;
 mod connected;
 pub(super) use connected::SpanningTree;
 mod recovery;
+pub(super) mod subject;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -352,29 +353,34 @@ impl IndoorManifest {
                 ));
             }
         }
-        if super::coherence::CameraCoherencePolicy::new(&self.camera_settings, count).is_some()
+        let subject = if super::coherence::CameraCoherencePolicy::new(&self.camera_settings, count)
+            .is_some()
             && (1..count).any(|i| !self.camera_settings.ceiling_mounted(self.seed, i))
         {
-            if self.sample_camera_placement_with_peers(count, true).is_ok() {
+            if let Ok(subject) = self.sample_camera_placement_with_peers(count, true) {
                 self.camera_diagnostics.peer_search_succeeded = true;
-                super::roll::fit_to_rig(self);
+                super::roll::fit_to_rig(self, subject);
                 return Ok(());
             }
             let failed = self.camera_diagnostics.clone();
-            self.sample_camera_placement(count)?;
+            let subject = self.sample_camera_placement(count)?;
             self.camera_diagnostics.peer_search_fallbacks = 1;
             self.camera_diagnostics.peer_search_discarded_proposals = failed.peer_proposals;
             self.camera_diagnostics
                 .peer_search_discarded_reference_proposals = failed.reference_proposals;
+            subject
         } else {
-            self.sample_camera_placement(count)?;
-        }
-        super::roll::fit_to_rig(self);
+            self.sample_camera_placement(count)?
+        };
+        super::roll::fit_to_rig(self, subject);
         super::coherence::refine(self);
         Ok(())
     }
 
-    pub(super) fn sample_camera_placement(&mut self, count: usize) -> Result<(), String> {
+    pub(super) fn sample_camera_placement(
+        &mut self,
+        count: usize,
+    ) -> Result<Option<usize>, String> {
         self.sample_camera_placement_with_peers(count, false)
     }
 
@@ -382,7 +388,7 @@ impl IndoorManifest {
         &mut self,
         count: usize,
         peers: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Option<usize>, String> {
         self.camera_diagnostics = super::diagnostics::CameraSamplingDiagnostics {
             person_framing_camera: (self.generator_version >= 431)
                 .then(|| super::sampling::person_slot(self, count))
@@ -402,21 +408,22 @@ impl IndoorManifest {
             super::ceiling::sample(self, count, peers)
         } else {
             self.sample_camera_set(count, true, self.seed, peers)
+                .map(|()| None)
         };
-        // Preserve the ordinary seeded result, including the fallback from
-        // peer-aware placement. Only an exhausted search can use this budget.
-        if let Err(error) = placement {
-            if peers || !self.recover_moving_group(count) {
-                return Err(error);
-            }
-        }
+        // Preserve any subject selected by the mixed solver through roll fitting.
+        // Only after ordinary placement fails may the room-only path search run.
+        let subject = match placement {
+            Ok(subject) => subject,
+            Err(_) if !peers && self.recover_moving_group(count) => None,
+            Err(error) => return Err(error),
+        };
         if self.camera_settings.principal_point_jitter != Vec2::ZERO {
             let coverage = Coverage::new(self);
             for camera in &mut self.cameras {
                 camera.principal_point_offset = Some(coverage.optical_center(camera));
             }
         }
-        Ok(())
+        Ok(subject)
     }
 
     fn sample_camera_set(
@@ -484,6 +491,10 @@ impl IndoorManifest {
         // The scene, calibration and trajectory rules for it never change
         // between anchors. Easy rigs pay no allocation or additional rays.
         let mut person_views = Vec::<IndoorCamera>::new();
+        // Reverse the first edge only for an isolated person slot. Preserve
+        // explicit overlap strata, handheld paths and the peer-coherent pass.
+        let subject_slot = subject::peer_slot(self)
+            .filter(|slot| !peers && count >= 4 && placement_order.first() == Some(slot));
         let viewpoint = super::viewpoint::ViewpointProgram::sample(self.seed);
         for group in 0..if peers { 2 } else { GROUP_ATTEMPTS } {
             if peers
@@ -493,14 +504,30 @@ impl IndoorManifest {
                 break;
             }
             self.cameras.clear();
-            if self
-                .sample_independent_cameras(1, &mut rng, &coverage)
-                .is_err()
-            {
-                // One exhausted anchor must not abort the bounded group search.
-                // Settings were validated before entering this loop.
-                continue;
-            }
+            let mut remaining = super::sampling::INDEPENDENT_ATTEMPTS;
+            let pair = subject_slot
+                .filter(|_| group >= 8 && group.is_multiple_of(2) && most_placed <= 1)
+                .and_then(|slot| {
+                    let before = self.camera_diagnostics.reference_proposals;
+                    let result =
+                        subject::pair(self, &coverage, &policy, slot, group, &person_views);
+                    remaining -= self.camera_diagnostics.reference_proposals - before;
+                    result
+                });
+            let from_subject = pair.is_some();
+            let (pair_views, person_summary) = if let Some(pair) = pair {
+                self.cameras.extend([pair.reference, pair.person]);
+                (Some(pair.views), Some(pair.summary))
+            } else {
+                if self
+                    .sample_slots_with_budget(0, 1, &mut rng, &coverage, remaining, None)
+                    .is_err()
+                {
+                    // One exhausted anchor must not abort the bounded group search.
+                    continue;
+                }
+                (None, None)
+            };
             let reference = self.cameras[0].clone();
             let (lo, hi) = if self.camera_settings.primary_room {
                 self.primary_room_bounds()
@@ -529,8 +556,10 @@ impl IndoorManifest {
                 .distance(reference.end)
                 .max(reference.path_length() * 0.5)
                 .max(0.001);
-            let mut tracks = vec![Track::new(&reference)];
-            let views = checkpoint_views(&coverage, &reference, self.camera_aspect_ratio);
+            let mut tracks: Vec<_> = self.cameras.iter().map(Track::new).collect();
+            let views = pair_views.unwrap_or_else(|| {
+                checkpoint_views(&coverage, &reference, self.camera_aspect_ratio)
+            });
             let adjoining = self.generator_version >= 431
                 && self.generator_version < super::POLICY_FRAMING_VERSION
                 && self.program.as_ref().is_some_and(|p| p.zones.len() > 1)
@@ -542,6 +571,7 @@ impl IndoorManifest {
             };
             let mut aim_pool = super::program::AimPool::default();
             let mut summaries = vec![super::program::ViewSummary::new(&views[0], self)];
+            summaries.extend(person_summary);
             // When most proposed paths hit an obstacle, a single legal peer
             // already identifies usable floor space. Split the remaining
             // attempts between that corridor and fresh origins. Keep the
@@ -559,7 +589,7 @@ impl IndoorManifest {
                 && self.camera_settings.handheld.is_none()
                 && self.camera_diagnostics.person_framing_camera.is_some()
                 && policy.trajectory_variation > 0.;
-            for &camera_index in &placement_order {
+            for &camera_index in &placement_order[self.cameras.len() - 1..] {
                 let target = targets.get(camera_index - 1);
                 let mut found = None;
                 let mut first_valid = None;
@@ -578,15 +608,27 @@ impl IndoorManifest {
                         break;
                     }
 
-                    let mut candidate = if ((count > 4 && self.cameras.len() >= 4)
-                        || ((crowded || retrying_small_rig) && self.cameras.len() >= 2))
-                        && attempt
-                            >= if crowded {
-                                VIEW_ATTEMPTS / 4
-                            } else {
-                                VIEW_ATTEMPTS / 2
-                            }
-                        && rng.random_bool(0.5)
+                    // Share the successful corridor, not the peer's optics.
+                    // Keep independent attempts throughout and reserve the last
+                    // quarter for the usual local and room-wide proposals.
+                    let guided = from_subject
+                        && attempt.is_multiple_of(2)
+                        && attempt < VIEW_ATTEMPTS * 3 / 4;
+                    // Repeated clear views that never connected to the old
+                    // anchors indicate a narrow sightline. For a fresh pair
+                    // keep the usual visible-region and level-gaze draws.
+                    let converge =
+                        guided && !person_views.is_empty() && policy.target_variation > 0.;
+                    let mut candidate = if guided
+                        || ((count > 4 && self.cameras.len() >= 4)
+                            || ((crowded || retrying_small_rig) && self.cameras.len() >= 2))
+                            && attempt
+                                >= if crowded {
+                                    VIEW_ATTEMPTS / 4
+                                } else {
+                                    VIEW_ATTEMPTS / 2
+                                }
+                            && rng.random_bool(0.5)
                     {
                         let template = &self.cameras[rng.random_range(1..self.cameras.len())];
                         let local_policy = MultiViewSettings {
@@ -602,25 +644,29 @@ impl IndoorManifest {
                             &self.camera_settings,
                             &mut rng,
                         );
-                        // A sloping roof leaves a different usable height at
-                        // each origin. Sample that interval directly instead of
-                        // repeatedly proposing above the local ceiling. Move
-                        // the entire path; all swept and rig checks still apply.
-                        let low = self.floor_height(camera.start.xz()) + 0.70;
-                        let high = (self.ceiling_height(camera.start.xz())
-                            - self.program.as_ref().map_or(0.5, |p| p.light_drop)
-                            - 0.04
-                            - super::super::layout::CAMERA_CLEARANCE)
-                            .min(3.25);
-                        if low > high {
-                            continue;
-                        }
-                        let offset = Vec3::Y * (rng.random_range(low..=high) - camera.start.y);
-                        camera.start += offset;
-                        camera.end += offset;
-                        if let Some(motion) = &mut camera.motion {
-                            for point in motion.control.iter_mut().chain(&mut motion.route) {
-                                *point += offset;
+                        if converge {
+                            subject::follow_sightline(&mut camera, template, &policy, &mut rng);
+                        } else if !guided {
+                            // A sloping roof leaves a different usable height at
+                            // each origin. Sample that interval directly instead of
+                            // repeatedly proposing above the local ceiling. Move
+                            // the entire path; all swept and rig checks still apply.
+                            let low = self.floor_height(camera.start.xz()) + 0.70;
+                            let high = (self.ceiling_height(camera.start.xz())
+                                - self.program.as_ref().map_or(0.5, |p| p.light_drop)
+                                - 0.04
+                                - super::super::layout::CAMERA_CLEARANCE)
+                                .min(3.25);
+                            if low > high {
+                                continue;
+                            }
+                            let offset = Vec3::Y * (rng.random_range(low..=high) - camera.start.y);
+                            camera.start += offset;
+                            camera.end += offset;
+                            if let Some(motion) = &mut camera.motion {
+                                for point in motion.control.iter_mut().chain(&mut motion.route) {
+                                    *point += offset;
+                                }
                             }
                         }
                         camera
@@ -682,7 +728,9 @@ impl IndoorManifest {
                     // Shared-surface retargeting would undo the independent
                     // heading requested for a low/negative pair. Keep the same
                     // oracle below, but propose from the requested stratum.
-                    if target.is_none_or(|t| t.class == super::mixture::OverlapClass::High) {
+                    if !converge
+                        && target.is_none_or(|t| t.class == super::mixture::OverlapClass::High)
+                    {
                         aim_pool.retarget(
                             self,
                             &mut candidate,
@@ -692,7 +740,7 @@ impl IndoorManifest {
                             &mut rng,
                         );
                     }
-                    if policy.target_variation > 0. {
+                    if !converge && policy.target_variation > 0. {
                         viewpoint.level_gaze(&mut candidate, &mut rng);
                     }
                     let require_person = super::sampling::requires_person(self, camera_index);
@@ -754,12 +802,12 @@ impl IndoorManifest {
                         continue;
                     }
                     let track = Track::new(&candidate);
-                    let rejection = if !super::rig::accepts_geometry(
+                    // Existing pairs have passed this exact policy. Only the
+                    // incoming track adds edges. Check spread on the last view.
+                    let rejection = if !super::diversity::accepts_extension(
                         &policy,
-                        None,
-                        &self.cameras,
                         &tracks,
-                        Some((&candidate, &track)),
+                        &track,
                         self.cameras.len() + 1 == count,
                     ) {
                         Some(1)
@@ -783,7 +831,10 @@ impl IndoorManifest {
                     }
                     // Replayed candidates undergo the full trajectory, framing,
                     // baseline, spread and pair checks for the current anchor.
-                    if retry_person && !replay && person_views.len() < VIEW_ATTEMPTS / 4 {
+                    if (retry_person || subject_slot == Some(camera_index))
+                        && !replay
+                        && person_views.len() < VIEW_ATTEMPTS / 4
+                    {
                         person_views.push(candidate.clone());
                     }
                     let candidate_views = qualifying_peer_views(
@@ -847,6 +898,9 @@ impl IndoorManifest {
             if self.cameras.len() == count {
                 if !placement_order.is_sorted() {
                     restore_camera_order(&mut self.cameras, &placement_order);
+                }
+                if let Some(slot) = subject_slot.filter(|_| from_subject) {
+                    subject::sidestep(self, slot, &coverage, &policy, &views);
                 }
                 return Ok(());
             }
@@ -1124,10 +1178,12 @@ mod tests {
         assert_eq!(scene.camera_diagnostics.person_framing_camera, Some(1));
         assert_eq!(scene.cameras.len(), 3);
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(scene
-            .camera_overlap()
-            .iter()
-            .all(|p| policy.accepts(&p.samples)));
+        assert!(
+            scene
+                .camera_overlap()
+                .iter()
+                .all(|p| policy.accepts(&p.samples))
+        );
         let coverage = Coverage::new(&scene);
         for (i, camera) in scene.cameras.iter().enumerate() {
             assert!(scene.camera_curve_clear(camera));
@@ -1237,10 +1293,12 @@ mod tests {
         assert!(scene.cameras[2].fisheye.is_some());
         let policy = settings.multiview.as_ref().unwrap();
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(scene
-            .camera_overlap()
-            .iter()
-            .all(|p| policy.accepts(&p.samples)));
+        assert!(
+            scene
+                .camera_overlap()
+                .iter()
+                .all(|p| policy.accepts(&p.samples))
+        );
         let coverage = Coverage::new(&scene);
         for (slot, camera) in scene.cameras.iter().enumerate() {
             assert_eq!(
@@ -1275,10 +1333,12 @@ mod tests {
         assert_eq!(scene.cameras.len(), 8);
         let policy = settings.multiview.as_ref().unwrap();
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(scene
-            .camera_overlap()
-            .iter()
-            .all(|p| policy.accepts(&p.samples)));
+        assert!(
+            scene
+                .camera_overlap()
+                .iter()
+                .all(|p| policy.accepts(&p.samples))
+        );
         let coverage = Coverage::new(&scene);
         for (index, camera) in scene.cameras.iter().enumerate() {
             assert!(settings.accepts_motion(scene.seed, index, camera));
@@ -1300,10 +1360,12 @@ mod tests {
         assert_eq!(scene.cameras.len(), 8);
         let policy = scene.camera_settings.multiview.as_ref().unwrap();
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(scene
-            .camera_overlap()
-            .iter()
-            .all(|p| policy.accepts(&p.samples)));
+        assert!(
+            scene
+                .camera_overlap()
+                .iter()
+                .all(|p| policy.accepts(&p.samples))
+        );
     }
 
     #[test]
@@ -1319,10 +1381,12 @@ mod tests {
         assert_eq!(scene.humans, original.humans);
         assert_eq!(scene.cameras.len(), 4);
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(scene
-            .camera_overlap()
-            .iter()
-            .all(|p| policy.accepts(&p.samples)));
+        assert!(
+            scene
+                .camera_overlap()
+                .iter()
+                .all(|p| policy.accepts(&p.samples))
+        );
         let coverage = Coverage::new(&scene);
         for (index, camera) in scene.cameras.iter().enumerate() {
             assert!(scene.camera_clear(camera.start));
@@ -1373,10 +1437,12 @@ mod tests {
         let policy = scene.camera_settings.multiview.as_ref().unwrap();
         assert_eq!(scene.cameras.len(), views);
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(scene
-            .camera_overlap()
-            .iter()
-            .all(|p| policy.accepts(&p.samples)));
+        assert!(
+            scene
+                .camera_overlap()
+                .iter()
+                .all(|p| policy.accepts(&p.samples))
+        );
         let coverage = Coverage::new(&scene);
         for (index, camera) in scene.cameras.iter().enumerate() {
             assert!(scene.camera_clear(camera.start));
@@ -1480,10 +1546,12 @@ mod tests {
         validate_layout(&scene).unwrap();
         let policy = scene.camera_settings.multiview.as_ref().unwrap();
         assert!(scene.camera_group_geometry().unwrap().accepts(policy));
-        assert!(scene
-            .camera_overlap()
-            .iter()
-            .all(|p| policy.accepts(&p.samples)));
+        assert!(
+            scene
+                .camera_overlap()
+                .iter()
+                .all(|p| policy.accepts(&p.samples))
+        );
         let cameras = scene.cameras.clone();
         scene
             .resample_cameras(4, CameraSettings::default(), 4. / 3.)
@@ -1499,10 +1567,12 @@ mod tests {
     #[test]
     fn policy_validation_and_legacy_json() {
         assert!(CameraSettings::parse("{}").unwrap().multiview.is_some());
-        assert!(CameraSettings::parse(r#"{"multiview":null}"#)
-            .unwrap()
-            .multiview
-            .is_none());
+        assert!(
+            CameraSettings::parse(r#"{"multiview":null}"#)
+                .unwrap()
+                .multiview
+                .is_none()
+        );
         for json in [
             r#"{"multiview":{"min_overlap":1.01}}"#,
             r#"{"multiview":{"min_overlap":-0.1}}"#,
@@ -1585,17 +1655,23 @@ mod tests {
             }),
             ..default()
         };
-        assert!(scene
-            .resample_cameras(2, settings, 1.0)
-            .unwrap_err()
-            .contains("no unconstrained fallback"));
+        assert!(
+            scene
+                .resample_cameras(2, settings, 1.0)
+                .unwrap_err()
+                .contains("no unconstrained fallback")
+        );
         assert_eq!(scene, original);
-        assert!(scene
-            .resample_cameras(257, CameraSettings::default(), 1.0)
-            .is_err());
-        assert!(scene
-            .resample_cameras(2, CameraSettings::default(), f32::NAN)
-            .is_err());
+        assert!(
+            scene
+                .resample_cameras(257, CameraSettings::default(), 1.0)
+                .is_err()
+        );
+        assert!(
+            scene
+                .resample_cameras(2, CameraSettings::default(), f32::NAN)
+                .is_err()
+        );
     }
 
     #[test]

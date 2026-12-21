@@ -9,10 +9,14 @@ struct Bounds {
 }
 impl Bounds {
     fn collider(c: &Collider) -> Self {
-        let rotation = Mat3::from_quat(c.inverse.inverse());
-        let extent = rotation.x_axis.abs() * c.half.x
-            + rotation.y_axis.abs() * c.half.y
-            + rotation.z_axis.abs() * c.half.z;
+        let extent = if matches!(c.shape, ColliderShape::AxisAlignedBox) {
+            c.half
+        } else {
+            let rotation = Mat3::from_quat(c.inverse.inverse());
+            rotation.x_axis.abs() * c.half.x
+                + rotation.y_axis.abs() * c.half.y
+                + rotation.z_axis.abs() * c.half.z
+        };
         // Only the broad phase expands. Cover rotation/slab roundoff, including
         // thin boxes and rays on a face; never change narrow-phase clearances.
         let padding = (c.center.abs() + extent + Vec3::ONE) * 0.0001;
@@ -363,6 +367,70 @@ mod tests {
                 Some((0, 0.5))
             );
         }
+    }
+
+    #[test]
+    fn axis_aligned_stock_keeps_exact_optical_distances_and_ids() {
+        use crate::scene::procedural_indoor::{
+            cameras::coverage::Coverage,
+            layout::{IndoorLayout, IndoorManifest, stream},
+        };
+        let mut rng = stream(8313, 440);
+        let mut counts = [0; 2];
+        let mut hits = 0;
+        for seed in [7200007, 7200035, 7200093, 7200140, 7201463, 7202817] {
+            let kind = if seed == 7202817 {
+                IndoorLayout::Hallway
+            } else {
+                IndoorLayout::Mixed
+            };
+            let room = IndoorManifest::generate_with_humans(seed, kind, 0.65, 0, 0.45).unwrap();
+            let mut coverage = Coverage::for_ceiling_search(&room);
+            let mut rays = Vec::new();
+            for c in &coverage.colliders {
+                if !matches!(c.shape, ColliderShape::AxisAlignedBox | ColliderShape::Box) {
+                    continue;
+                }
+                if matches!(c.shape, ColliderShape::Box) {
+                    assert_ne!(c.inverse, Quat::IDENTITY);
+                    counts[0] += 1;
+                    continue;
+                }
+                assert_eq!(c.inverse, Quat::IDENTITY);
+                counts[1] += 1;
+                for v in [
+                    Vec3::X,
+                    -Vec3::Z,
+                    Vec3::new(rng.random_range(-1.0..1.), 0.15, -1.).normalize(),
+                ] {
+                    rays.push((c.center - v * 2., v));
+                    rays.push((c.center + c.half - v * 0.35, v));
+                }
+            }
+            let query = |cov: &Coverage| {
+                let index = cov.index.as_ref().unwrap();
+                rays.iter()
+                    .map(|&(p, v)| index.closest(&cov.colliders, p, v, 50., false))
+                    .collect::<Vec<_>>()
+            };
+            let fast = query(&coverage);
+            for c in &mut coverage.colliders {
+                if matches!(c.shape, ColliderShape::AxisAlignedBox) {
+                    c.shape = ColliderShape::Box;
+                }
+            }
+            coverage.index = Some(Index::new(&coverage.colliders));
+            let reference = query(&coverage);
+            for (i, (a, b)) in fast.into_iter().zip(reference).enumerate() {
+                assert_eq!(a, b, "{seed} ray {i}");
+                hits += usize::from(a.is_some());
+            }
+        }
+        eprintln!(
+            "oriented={} aligned={} exact hits={hits}",
+            counts[0], counts[1]
+        );
+        assert!(counts[0] > 0 && counts[1] > 100 && hits > 200);
     }
 
     #[test]

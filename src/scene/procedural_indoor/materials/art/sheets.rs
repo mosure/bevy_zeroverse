@@ -198,7 +198,7 @@ pub(in crate::scene::procedural_indoor) fn formats(s: &IndoorManifest) -> [Forma
             }
         }
         panels(s, record);
-        if let Some(mural) = super::mural::Mural::sample(s) {
+        for mural in super::mural::Mural::placements(s).into_iter().flatten() {
             targets[mural.slot] = Format::Plaster(mural.aspect());
         }
     }

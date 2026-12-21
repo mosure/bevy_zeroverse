@@ -1,5 +1,5 @@
-//! A fitted collar and a high chair back can both lie inside the box
-//! enclosing a turning head. Refine that one disputed box using the same
+//! A curved chair back can lie inside the box enclosing a turning head
+//! or a gesturing sleeve. Refine a disputed box using the same
 //! triangles and blend palette as the optical and annotation meshes.
 use super::*;
 
@@ -15,15 +15,15 @@ const CELLS: usize = HEIGHT * WIDTH * DEPTH;
 struct Influence {
     mask: u32,
     travel: f32,
-    // Largest torso and head fractions on any corner of this patch.
+    // Largest torso and joint fractions on any corner of this patch.
     torso: u8,
-    head: u8,
+    share: u8,
 }
 impl Influence {
     fn add(&mut self, other: Self) {
         self.mask |= other.mask;
         self.torso = self.torso.max(other.torso);
-        self.head = self.head.max(other.head);
+        self.share = self.share.max(other.share);
         self.travel = self.travel.max(other.travel);
     }
 }
@@ -34,13 +34,26 @@ struct Region {
     source: Bounds,
 }
 
-pub(crate) struct HeadRegions(Vec<Region>);
+pub(crate) struct JointRegions {
+    joint: usize,
+    cells: Vec<Region>,
+}
 
 impl Skin {
     /// Collect once per disputed sitter. A region includes each *entire*
     /// triangle, including adjacent torso vertices and hair bound to the back.
     /// Cell boundaries only affect tightness, never coverage.
-    pub(crate) fn head_regions(&self, body: &HumanAssembly) -> HeadRegions {
+    pub(crate) fn joint_regions(&self, body: &HumanAssembly, joint: usize) -> JointRegions {
+        debug_assert!(matches!(joint, 4 | 5 | 9));
+        let bit = 1u32 << joint;
+        let origin = body.local_joints[joint];
+        // Cover the nape and ends of long hair or center on the upper arm.
+        // A large outer cell on either side can enclose a curved backrest.
+        let offset = if joint == 4 {
+            Vec3::new(0., 0.17, -0.09)
+        } else {
+            (origin - body.local_joints[joint + 1]) * 0.5
+        };
         let mut regions = vec![
             Region {
                 influence: Influence::default(),
@@ -61,7 +74,9 @@ impl Skin {
                     let i = usize::from(index);
                     if i >= facial::START {
                         f.mask |= HEAD;
-                        f.head = 255;
+                        if joint == 4 {
+                            f.share = 255;
+                        }
                         if let Some(rig) = body.facial_rig.as_deref() {
                             f.travel = f.travel.max(rig.travel(i - facial::START, source));
                         }
@@ -70,8 +85,8 @@ impl Skin {
                         if i == 2 {
                             f.torso = weight;
                         }
-                        if i == 4 {
-                            f.head = f.head.max(weight);
+                        if i == joint {
+                            f.share = f.share.max(weight);
                         }
                     }
                 }
@@ -81,7 +96,7 @@ impl Skin {
         for (surface, slots) in &self.parts {
             if !slots
                 .iter()
-                .any(|&s| palette[usize::from(s)].mask & HEAD != 0)
+                .any(|&s| palette[usize::from(s)].mask & bit != 0)
             {
                 continue;
             }
@@ -91,20 +106,20 @@ impl Skin {
                 for &i in tri {
                     f.add(palette[usize::from(slots[i as usize])]);
                 }
-                if f.mask & HEAD == 0 {
+                if f.mask & bit == 0 {
                     continue;
                 }
                 if f.mask & DIGIT != 0 {
-                    return HeadRegions(Vec::new());
+                    return JointRegions {
+                        joint,
+                        cells: Vec::new(),
+                    };
                 }
                 let points = tri.map(|i| Vec3::from(g.positions[i as usize]));
-                let mid = points.into_iter().sum::<Vec3>() / 3. - body.local_joints[4];
-                // Include the nape and the ends of a fall below the shoulders.
-                // Restricting the grid to the skull leaves the entire fall in
-                // one box, spanning both sides of a curved backrest.
+                let mid = points.into_iter().sum::<Vec3>() / 3. - origin + offset;
                 let band = |v: f32, n: usize| ((v / 0.04 + n as f32 * 0.5) as usize).min(n - 1);
-                let group = (band(mid.y + 0.17, HEIGHT) * WIDTH + band(mid.x, WIDTH)) * DEPTH
-                    + band(mid.z - 0.09, DEPTH);
+                let group =
+                    (band(mid.y, HEIGHT) * WIDTH + band(mid.x, WIDTH)) * DEPTH + band(mid.z, DEPTH);
                 let region = &mut regions[group];
                 region.influence.add(f);
                 for p in points {
@@ -113,26 +128,27 @@ impl Skin {
                 }
             }
         }
-        HeadRegions(
-            regions
+        JointRegions {
+            joint,
+            cells: regions
                 .into_iter()
                 .filter(|r| r.influence.mask != 0)
                 .collect(),
-        )
+        }
     }
 }
 
-impl HeadRegions {
+impl JointRegions {
     /// Skin weights, pose interpolation and the triangle's barycentric
     /// coordinates are all convex. Sweep the contributing bones, padding
     /// for the independently timed mouth, eyes and brows. Pre-animated face
     /// clips retain the original whole-box check.
     pub(crate) fn clear(&self, clip: &Clip, mut blocked: impl FnMut(Bounds) -> bool) -> bool {
-        if self.0.is_empty() || clip.0.iter().any(|f| f.face.is_some()) {
+        if self.cells.is_empty() || clip.0.iter().any(|f| f.face.is_some()) {
             return false;
         }
         let moving = clip.moving_bones();
-        self.0.iter().all(|r| {
+        self.cells.iter().all(|r| {
             let (lo, hi) = r.source;
             let center = (hi + lo) * 0.5;
             let half = (hi - lo) * 0.5;
@@ -141,14 +157,14 @@ impl HeadRegions {
             // Long hair on the back is almost entirely supported by
             // the torso. Sweeping those ends as rigidly head-bound can
             // project them well past the backrest. All two-bone blends
-            // lie between the lightest and heaviest head influence.
-            if bones == HEAD | TORSO {
+            // lie between the lightest and heaviest joint influence.
+            if bones == (1 << self.joint) | TORSO {
                 let low = 255 - r.influence.torso;
-                let high = r.influence.head;
+                let high = r.influence.share;
                 for k in &clip.0 {
                     let mix = |weight: u8| {
                         let w = f32::from(weight) / 255.;
-                        k.bones[4] * w + k.bones[2] * (1. - w)
+                        k.bones[self.joint] * w + k.bones[2] * (1. - w)
                     };
                     include_box(&mut bb, mix(low), center, half);
                     if high != low {
@@ -156,6 +172,22 @@ impl HeadRegions {
                     }
                 }
                 bones = 0;
+            } else if self.joint != 4 && r.influence.share < 255 {
+                // A trace of sleeve weight can extend onto the back of
+                // the shirt. Let the remaining bones vary freely. Their
+                // hull and its blend at the largest sleeve weight enclose
+                // every intermediate blend, including stitched triangles.
+                let w = f32::from(r.influence.share) / 255.;
+                bones &= !(1 << self.joint);
+                let mut others = bones;
+                while others != 0 {
+                    let i = others.trailing_zeros() as usize;
+                    others &= others - 1;
+                    for k in &clip.0 {
+                        let mix = k.bones[self.joint] * w + k.bones[i] * (1. - w);
+                        include_box(&mut bb, mix, center, half);
+                    }
+                }
             }
             while bones != 0 {
                 let i = bones.trailing_zeros() as usize;
@@ -178,6 +210,14 @@ mod tests {
 
     #[test]
     fn fitted_hair_neck_and_speaking_face_remain_in_swept_regions() {
+        check_regions(4);
+    }
+    #[test]
+    fn gesturing_sleeves_and_shoulders_remain_in_swept_regions() {
+        check_regions(5);
+        check_regions(9);
+    }
+    fn check_regions(joint: usize) {
         let mut p = sample_person(
             241,
             1,
@@ -192,7 +232,14 @@ mod tests {
         let rig = body.facial_rig.as_mut().unwrap();
         rig.take_seconds = Some(8.);
         let mut a = SupportedActivity::sample(&p, 1.).unwrap();
-        a.seated_gesture = Some(SeatedGesture::Nod);
+        a.seated_gesture = Some(if joint == 4 {
+            SeatedGesture::Nod
+        } else {
+            a.action = SupportedAction::Seated {
+                hands: [SeatedHandMotion::Arm; 2],
+            };
+            SeatedGesture::Explain
+        });
         a.table_attention = Some(TableAttention {
             yaw_rad: -0.77,
             pitch_rad: -0.18,
@@ -208,7 +255,7 @@ mod tests {
         let clip = Clip::new(&a, &p, &body);
         let face = facial::Timeline::new(&a, &body).unwrap();
         let skin = body.activity_skin.as_ref().unwrap();
-        let regions = skin.head_regions(&body);
+        let regions = skin.joint_regions(&body, joint);
         let mut boxes = Vec::new();
         assert!(regions.clear(&clip, |b| {
             boxes.push(b);
@@ -226,10 +273,11 @@ mod tests {
                 for tri in g.indices.as_chunks::<3>().0.iter().step_by(23) {
                     if !tri.iter().any(|&id| {
                         let b = skin.palette[usize::from(slots[id as usize])];
-                        b.bones
-                            .iter()
-                            .zip(b.weights)
-                            .any(|(&i, w)| w != 0 && (i == 4 || usize::from(i) >= facial::START))
+                        b.bones.iter().zip(b.weights).any(|(&i, w)| {
+                            w != 0
+                                && (usize::from(i) == joint
+                                    || joint == 4 && usize::from(i) >= facial::START)
+                        })
                     }) {
                         continue;
                     }
@@ -243,14 +291,17 @@ mod tests {
                             .all(|&v| v.cmpge(lo).all() && v.cmple(hi).all())),
                         "{surface:?} {points:?}"
                     );
-                    if *surface == HumanSurface::Hair {
+                    if joint != 4 || *surface == HumanSurface::Hair {
                         contact = Some(points[0]);
                     }
                     checked += 1;
                 }
             }
         }
-        assert!(checked > 500);
+        assert!(
+            checked > if joint == 4 { 500 } else { 50 },
+            "{joint}: {checked}"
+        );
         let p = contact.unwrap();
         assert!(!regions.clear(&clip, |(lo, hi)| p.cmpge(lo).all() && p.cmple(hi).all()));
     }

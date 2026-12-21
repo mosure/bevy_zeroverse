@@ -35,7 +35,7 @@ impl IndoorManifest {
         let runs = wall_runs::courses(
             self,
             walls,
-            1.80 + 0.35 * install.level + size.y * 0.5,
+            install.nominal_height(self, install.level) + size.y * 0.5,
             size.y * 0.5 + 0.02,
             size.x * 0.5 + 0.10,
         );
@@ -186,6 +186,16 @@ impl Installation {
         })
     }
 
+    /// Keep a sports hall PA above the players. Use the same elevation
+    /// to look up usable wall runs and to fit to the local floor and roof.
+    fn nominal_height(&self, scene: &IndoorManifest, level: f32) -> f32 {
+        if self.model.kind == ObjectKind::Speaker && scene.layout == IndoorLayout::Gymnasium {
+            2.95 + level * (scene.room_size.y * 0.70 - 2.95).clamp(0., 2.4)
+        } else {
+            1.80 + level * 0.35
+        }
+    }
+
     fn at(
         &self,
         scene: &IndoorManifest,
@@ -199,6 +209,10 @@ impl Installation {
         o.position = frame.transform_point(Vec3::new(along, 0., self.offset));
         let floor = scene.floor_height(o.position.xz());
         let roof = scene.ceiling_height(o.position.xz());
+        if o.kind == ObjectKind::Speaker && scene.layout == IndoorLayout::Gymnasium {
+            o.position.y = floor + self.nominal_height(scene, level);
+            return (o.position.y + o.size.y <= roof - 0.28).then_some(o);
+        }
         let rise = ((roof - floor - 2.80) * 0.32).clamp(0., 0.65);
         let high = (floor + 2.15 + rise).min(roof - o.size.y - 0.28);
         let low = (floor + 1.80).min(high - 0.05).max(floor + 1.55);

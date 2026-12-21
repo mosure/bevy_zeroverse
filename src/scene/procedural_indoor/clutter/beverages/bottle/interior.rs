@@ -16,9 +16,20 @@ pub(super) fn shell(
     let r = m.body_m;
     let h = o.size.y;
     let lining = (surface == Surface::ContainerGlass).then(|| Lining::new(&outer, r, h, p));
+    let foot = outer[0].0;
+    // Apply the die after taking the bore. The solid heel can thicken
+    // below the wall without introducing a new station in the liquid.
+    let base = lining
+        .as_ref()
+        .and_then(|_| standing_ring::Ring::new(o, version));
+    let bottom = if let Some(ring) = base {
+        outer.insert(1, ring.heel(foot, outer[1]));
+        ring.underside(foot, h * FLOOR)
+    } else {
+        [(0., h * 0.010), (r * 0.64, h * 0.006), (foot, 0.)]
+    };
     let round = outline(32);
     let g = a.part(surface, label);
-    let foot = outer[0].0;
     // Reserve only the dry section here. The wet wall owns a separate
     // material, as does the middle run of each printed bottle.
     let mut rings = 3 + outer.len();
@@ -52,12 +63,7 @@ pub(super) fn shell(
             Transform::IDENTITY,
         );
     }
-    round.sweep(
-        g,
-        &[(0., h * 0.010), (r * 0.64, h * 0.006), (foot, 0.)],
-        ProfileJoints::Smooth,
-        Transform::IDENTITY,
-    );
+    round.sweep(g, &bottom, ProfileJoints::Smooth, Transform::IDENTITY);
     if let Some(Lining { inner, dry, gauge }) = lining {
         let end = inner.len() - 1;
         round.sweep_range(
@@ -108,6 +114,8 @@ pub(super) fn shell(
     }
 }
 
+const FLOOR: f32 = 0.019;
+
 struct Lining {
     inner: Vec<(f32, f32)>,
     dry: usize,
@@ -117,7 +125,7 @@ struct Lining {
 impl Lining {
     fn new(outer: &[(f32, f32)], r: f32, h: f32, p: &BeverageProgram) -> Self {
         let foot = outer[0].0;
-        let floor = 0.019 * h;
+        let floor = FLOOR * h;
         let gauge = (r * 0.035).min(0.0014);
         let mut inner = Vec::with_capacity(outer.len() + 2);
         inner.extend([(0., floor), (foot - gauge, floor)]);

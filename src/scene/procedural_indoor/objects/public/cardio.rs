@@ -18,6 +18,10 @@ pub(crate) struct CycleFit {
     radius: f32,
     saddle_height: f32,
     saddle_setback: f32,
+    /// Fixed axis shared by the frame, crank, pedal targets, swept
+    /// bounds and pose sampler. Older builds used the chassis length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crank_center: Option<Vec3>,
     bar_span: f32,
     crank_angle: f32,
     readout: Option<Readout>,
@@ -47,9 +51,28 @@ pub(crate) fn cycle_variant(lot: u64) -> u32 {
     stream(lot, u64::from_le_bytes(*b"CycleSKU")).random_range(3..=5)
 }
 
+pub(crate) const HANDLE_VERSION: u32 = 548;
+pub(crate) const HANDLE_RADIUS_M: f32 = 0.016;
+const HANDLE_HALF_M: f32 = 0.061;
+
+/// Angle from the horizontal towards the outer end of a grip. The
+/// two ends belong to one model, even when the saddle is adjusted.
+pub(crate) fn handle_rise(o: &IndoorObject) -> f32 {
+    let mut model = stream(
+        o.finish_seed.unwrap_or(o.seed),
+        u64::from_le_bytes(*b"FoamGrip"),
+    );
+    model.random_range(match o.variant {
+        4 => 0.144..0.322,
+        5 => 0.018..0.096,
+        _ => 0.053..0.217,
+    })
+}
+
 impl CycleFit {
     pub(crate) fn crank(&self, size: Vec3) -> Vec3 {
-        Vec3::new(0., 0.292, -0.044 * size.z)
+        self.crank_center
+            .unwrap_or_else(|| Vec3::new(0., 0.292, -0.044 * size.z))
     }
     pub(crate) fn wheel(&self, s: Vec3) -> Vec3 {
         let end = if self.rear_drive { -1. } else { 1. };
@@ -88,7 +111,7 @@ impl CycleFit {
     }
     /// Saddle top, and the pedal tops and grip centres in rider left/right
     /// order. These are in the equipment's +Z-forward metric frame.
-    pub(crate) fn contacts(&self, size: Vec3) -> (Vec3, [Vec3; 2], [Vec3; 2]) {
+    pub(crate) fn contacts(&self, size: Vec3, version: u32) -> (Vec3, [Vec3; 2], [Vec3; 2]) {
         let seat = Vec3::new(
             0.,
             self.saddle_height + 0.016 + 0.043 * 0.5,
@@ -97,7 +120,35 @@ impl CycleFit {
         let pedals =
             [1., -1.].map(|side| self.pedal_end(size, side) + Vec3::new(side * 0.038, 0.014, 0.));
         let grips = [1., -1.].map(|side| {
-            self.bars(size) + Vec3::X * (side * self.bar_span * 0.5) + self.grip_offset(side) * 0.76
+            let mut center = self.bars(size)
+                + Vec3::X * (side * self.bar_span * 0.5)
+                + self.grip_offset(side) * 0.76;
+            if version >= HANDLE_VERSION {
+                // Leave space for the inboard thumb and display. On a
+                // narrow chassis the cap still fits inside the footprint.
+                let limit = (0.5 * size.x - HANDLE_HALF_M - 0.007).max(0.);
+                center.x = side * (center.x.abs() + 0.026).max(0.161).min(limit);
+                // The inline stem can be lower than the ends of a
+                // swept bar. Give the knees room below a low grip.
+                center.y += 0.14 * ((0.428 - (center.y - seat.y)) / 0.21).clamp(0., 1.);
+                let cap = if self.form == CycleForm::StepThrough {
+                    0.036
+                } else {
+                    0.030
+                };
+                center.y = center.y.min(size.y - cap);
+                if self.form == CycleForm::StepThrough {
+                    // A swept bar starts farther forward than the grip.
+                    // Keep the thumb ahead of a tall rider's raised knee,
+                    // with room to wrap the hand around the sleeve.
+                    center.z += 0.08 * size.z + 0.105;
+                } else {
+                    // A short return on the drop ends keeps small riders
+                    // from having to slide off the back of the cushion.
+                    center.z -= 0.010;
+                }
+            }
+            center
         });
         (seat, pedals, grips)
     }
@@ -132,13 +183,28 @@ impl BeltFit {
     }
 }
 
+// Each model has a range of stem heights above its original chassis.
+// Sample separately so saddle, wheel, cranks and finish retain their draws.
+pub(crate) fn extra_stem(o: &IndoorObject, version: u32) -> f32 {
+    if version >= HANDLE_VERSION && o.kind == ObjectKind::StationaryBike {
+        let mut r = stream(o.seed, u64::from_le_bytes(*b"DockStem"));
+        let nominal = if o.variant == 4 { 0.054 } else { 0.066 };
+        nominal + r.random_range(-0.009..0.009)
+    } else {
+        0.
+    }
+}
 pub(crate) fn parameters(o: &IndoorObject) -> Equipment {
+    installed(o, bevy_zeroverse_capture::GENERATOR_VERSION)
+}
+pub(crate) fn installed(o: &IndoorObject, version: u32) -> Equipment {
     let mut shape = stream(o.seed, u64::from_le_bytes(*b"CardioFt"));
     let mut finish = stream(
         o.finish_seed.unwrap_or(o.seed),
         u64::from_le_bytes(*b"FrameLot"),
     );
     let frame = [Surface::Metal, Surface::Accent, Surface::Paint][finish.random_range(0..3)];
+    let fitted = version >= HANDLE_VERSION;
     match o.kind {
         ObjectKind::StationaryBike => Equipment::Cycle(CycleFit {
             form: match o.variant {
@@ -148,8 +214,14 @@ pub(crate) fn parameters(o: &IndoorObject) -> Equipment {
             },
             rear_drive: finish.random_bool(0.42),
             radius: finish.random_range(0.175..0.238),
-            saddle_height: o.size.y * shape.random_range(0.68..0.78),
-            saddle_setback: o.size.z * shape.random_range(0.13..0.20),
+            saddle_height: (o.size.y - extra_stem(o, version)).max(1.08_f32.min(o.size.y))
+                * shape.random_range(0.68..0.78)
+                - if fitted { 0.061 } else { 0. },
+            saddle_setback: o.size.z * shape.random_range(0.13..0.20)
+                - if fitted { 0.031 } else { 0. },
+            // Leave ankle travel at bottom dead centre and room between
+            // the saddle post and the inside thigh at top dead centre.
+            crank_center: fitted.then_some(Vec3::new(0., 0.31, 0.06 - 0.044 * o.size.z)),
             bar_span: o.size.x * finish.random_range(0.63..0.89),
             crank_angle: shape.random_range(0.0..std::f32::consts::TAU),
             readout: finish
@@ -171,19 +243,19 @@ pub(crate) fn parameters(o: &IndoorObject) -> Equipment {
 }
 
 pub(crate) const BELT_ROLLER_RADIUS: f32 = 0.047;
-pub(crate) fn driven_station(a: &mut Assembly, o: &IndoorObject) {
-    match parameters(o) {
-        Equipment::Cycle(fit) => cycle::build(a, o, fit, true),
+pub(crate) fn driven_station(a: &mut Assembly, o: &IndoorObject, version: u32) {
+    match installed(o, version) {
+        Equipment::Cycle(fit) => cycle::build(a, o, fit, true, version),
         Equipment::Treadmill(fit) => treadmill::build(a, o, fit, true),
     }
 }
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
-    match parameters(o) {
+    match installed(o, version) {
         Equipment::Cycle(mut fit) => {
             if version < 349 {
                 fit.form = CycleForm::Flywheel;
             }
-            cycle::build(a, o, fit, false);
+            cycle::build(a, o, fit, false, version);
         }
         Equipment::Treadmill(fit) => treadmill::build(a, o, fit, false),
     }

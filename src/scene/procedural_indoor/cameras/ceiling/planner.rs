@@ -23,11 +23,17 @@ struct Candidate {
     score: f32,
 }
 
-pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> Result<(), String> {
+/// Return the logical camera framing the side room when the optional
+/// peer pass must run on the final, rolled rig.
+pub(crate) fn sample(
+    scene: &mut IndoorManifest,
+    count: usize,
+    peers: bool,
+) -> Result<Option<usize>, String> {
     scene.camera_settings.validate()?;
     scene.cameras.clear();
     if count == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let mounting = scene
         .camera_settings
@@ -612,7 +618,7 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
                         &order,
                         contract,
                     ) {
-                        return Ok(());
+                        return Ok(None);
                     }
                     scene.cameras = prefix;
                 }
@@ -650,7 +656,13 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
             summaries.push(candidate.summary);
         }
         if scene.cameras.len() == count {
-            if constrained_occupant {
+            // The search bank has provisional roll. Its content grid can reject
+            // a clear view through a narrow opening, or accept one that the
+            // requested roll would crop. Use the calibrated bank when available.
+            let defer = constrained_occupant
+                && scene.generator_version >= super::occupant::DETAIL_VERSION
+                && scene.camera_settings.roll.support_degrees() > 0.;
+            if constrained_occupant && !defer {
                 if let Some(subject) = order
                     .iter()
                     .position(|&i| Some(i) == scene.camera_diagnostics.person_framing_camera)
@@ -664,7 +676,10 @@ pub(crate) fn sample(scene: &mut IndoorManifest, count: usize, peers: bool) -> R
                 .collect();
             ordered.sort_by_key(|(_, index)| **index);
             scene.cameras = ordered.into_iter().map(|(camera, _)| camera).collect();
-            return Ok(());
+            return Ok(scene
+                .camera_diagnostics
+                .person_framing_camera
+                .filter(|_| defer));
         }
         most = most.max(scene.cameras.len());
         scene.camera_diagnostics.group_restarts += 1;

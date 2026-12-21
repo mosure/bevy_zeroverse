@@ -6,7 +6,9 @@ pub(super) mod contact_tests;
 pub(super) mod lap;
 mod palm;
 mod pan;
+mod step;
 pub use palm::PalmPose;
+pub(super) use step::RestLane;
 
 /// Resting contact on the writing side of a chair, in metres in
 /// the occupant's frame. The other arm can gesture independently.
@@ -74,12 +76,13 @@ impl WaitingSeat {
     }
 }
 
-/// Fixation in the initial study space. All points are in the seated
+/// Fixation in the initial study space. All points are in the
 /// actor's local frame, in metres, independent of any camera or scene IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StudyTarget {
     Page(Vec3),
+    /// A writing board, display panel or print, including a standing viewer.
     Board(Vec3),
     Presenter(Vec3),
 }
@@ -99,6 +102,9 @@ impl StudyTarget {
                     pose,
                     HumanPoseKind::SeatedListening | HumanPoseKind::SeatedWorking
                 ) && (0.20..=1.6).contains(&distance)
+            }
+            Self::Board(_) if pose == HumanPoseKind::StandingReading => {
+                (0.85..=8.2).contains(&distance)
             }
             Self::Board(_) | Self::Presenter(_) => {
                 pose == HumanPoseKind::SeatedListening && (0.85..=24.2).contains(&distance)
@@ -155,6 +161,10 @@ pub struct PoseProgram {
     /// Lower the standing pelvis for a knee-bent athletic ready stance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_drop_m: Option<f32>,
+    /// Rear heel lift during double support for the still walking pose.
+    /// The leading shoe remains flat. Programmed travel refits both feet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_off_rad: Option<f32>,
     pub lean: Vec2,
     pub torso_twist: f32,
     pub weight_shift: f32,
@@ -183,7 +193,8 @@ pub struct PoseProgram {
     /// Thumb opposition and knuckle spread of each unsupported hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_hands: Option<[HandPosture; 2]>,
-    /// Elbow-relative presentation of unoccupied hands. Omitted on older poses.
+    /// Elbow-relative presentation of an unoccupied hand. On a cycle, a
+    /// supported palm records the grip roll and opening. Omitted on older poses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palm_pose: Option<[PalmPose; 2]>,
     /// Finger spacing over a thigh or work surface, from close to relaxed.
@@ -291,6 +302,7 @@ impl PoseProgram {
             stool_support: None,
             waiting_seat: None,
             exercise: None,
+            push_off_rad: None,
             ready_drop_m: (pose == HumanPoseKind::CourtPractice)
                 .then(|| rng.random_range(0.06..0.14)),
             lean: Vec2::new(
@@ -466,7 +478,12 @@ impl PoseProgram {
         }
         if let Some(mount) = cycle {
             let forward = (0.043 + (self.lean.y.abs() - 0.60) * 0.05) * s;
-            pelvis = mount.saddle + Vec3::new(self.weight_shift, 0.14 * s, -forward);
+            let shift = if self.palm_pose.is_some() {
+                exercise::PELVIS_SETBACK_M
+            } else {
+                0.
+            };
+            pelvis = mount.saddle + Vec3::new(self.weight_shift, 0.14 * s, shift - forward);
         } else if let Some(support) = &self.exercise {
             pelvis.y += support.sole_heights()[0];
         }
@@ -494,24 +511,38 @@ impl PoseProgram {
                 + torso
                     * direction
                     * (self.limb_proportions.reference_arm_length_m() * s * self.arm_reach[i]);
-            let goal = cycle.map_or(goal, |m| m.wrist(i, s));
+            let grip = self.handle(i);
+            let (goal, lateral) = match (cycle, grip) {
+                (Some(m), Some(g)) => (g.wrist(s), g.elbow_pole(self.lean.y, m.saddle.y, s)),
+                (Some(m), None) => (m.wrist(i, s), 0.25),
+                (None, _) => (goal, 0.25),
+            };
             let (elbow, wrist) = two_bone(
                 shoulder,
                 goal,
-                // Gravity-biased elbow swivel keeps the upper arm near the
-                // torso. A predominantly lateral pole creates abducted elbows
-                // even when the sampled wrist target is a resting gesture.
-                torso * Vec3::new(side * 0.25, -1.0, self.elbow_pole[i] * 0.25),
+                // A mostly downward pole keeps resting elbows near the torso.
+                torso * Vec3::new(side * lateral, -1., self.elbow_pole[i] * 0.25),
                 upper,
                 forearm,
             );
-            let hand_dir = cycle.map_or(wrist - elbow, |m| m.grips[i] + Vec3::Y * 0.014 - wrist);
+            let hand_dir = if let Some(grip) = grip {
+                grip.knuckle() - wrist
+            } else {
+                cycle.map_or(wrist - elbow, |m| m.grips[i] + Vec3::Y * 0.014 - wrist)
+            };
             let hand = wrist + hand_dir.normalize_or(Vec3::NEG_Y) * 0.075 * s;
             joints.extend([shoulder, elbow, wrist, hand]);
         }
         for (i, side) in [-1.0, 1.0].into_iter().enumerate() {
             let hip = pelvis + Vec3::new(side * hip_half_span, 0.0, 0.0);
             let stride = side * self.stride * self.phase.sin();
+            let (lift, toe_offset) =
+                if let Some(pitch) = self.push_off_rad.filter(|_| stride > 0. && !seated) {
+                    let rolled = Quat::from_rotation_x(-pitch) * foot;
+                    (foot.y - rolled.y, rolled)
+                } else {
+                    (lift, toe_offset)
+                };
             let goal = Vec3::new(
                 side * self.stance * 0.5,
                 0.105 + lift,
@@ -530,9 +561,17 @@ impl PoseProgram {
                 (Some(support), None) => goal + Vec3::Y * support.sole_heights()[i],
                 _ => goal,
             };
-            let lateral = if cycle.is_some() { 0.43 } else { 0.12 };
-            let (knee, ankle) =
-                two_bone(hip, goal, Vec3::new(side * lateral, 0.0, -1.0), thigh, shin);
+            let pole = if cycle.is_some() && self.palm_pose.is_some() {
+                pedal_pole(
+                    (goal - hip).normalize_or(Vec3::NEG_Y),
+                    side,
+                    self.foot_splay[i],
+                )
+            } else {
+                let lateral = if cycle.is_some() { 0.43 } else { 0.12 };
+                Vec3::new(side * lateral, 0., -1.)
+            };
+            let (knee, ankle) = two_bone(hip, goal, pole, thigh, shin);
             let toe = ankle + Quat::from_rotation_y(-side * self.foot_splay[i]) * toe_offset;
             joints.extend([hip, knee, ankle, toe]);
         }
@@ -547,6 +586,15 @@ impl PoseProgram {
         joints
     }
 }
+/// Bend forwards in the bike's plane. A fixed pole in body space
+/// splays both knees out towards the elbows as the cranks rise.
+/// Measure the outward bend relative to each ankle axis instead.
+pub(super) fn pedal_pole(axis: Vec3, side: f32, toe: f32) -> Vec3 {
+    let forward = Vec3::X.cross(axis).normalize_or(Vec3::NEG_Z);
+    let outward = axis.cross(forward);
+    forward + outward * (side * (0.063 + toe))
+}
+
 /// Clamps unreachable goals to the limb's feasible annulus, retaining both bone
 /// lengths. Pole projection controls swivel without discontinuous Euler angles.
 pub(super) fn two_bone(

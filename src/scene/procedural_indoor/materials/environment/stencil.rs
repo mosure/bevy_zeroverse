@@ -286,13 +286,14 @@ async fn filter_async(source: &RadianceMips, level: &Level, specular: bool, byte
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
-pub(super) async fn convolve_async(pixels: &[Vec3]) -> [Image; 2] {
-    let source = RadianceMips::new(pixels, SIZE);
+pub(super) async fn convolve_async(pixels: &[Vec3], version: u32) -> [Image; 2] {
+    let source = RadianceMips::room(pixels, version);
+    let sharp = &source.0[0].1;
     let stencil = Stencil::production();
     let mut diffuse = Vec::with_capacity(6 * 16 * 16 * 8);
     let mut specular = Vec::new();
     for (face, kernel) in stencil.faces.iter().enumerate() {
-        for &value in &pixels[face * (SIZE * SIZE) as usize..(face + 1) * (SIZE * SIZE) as usize] {
+        for &value in &sharp[face * (SIZE * SIZE) as usize..(face + 1) * (SIZE * SIZE) as usize] {
             encode(&mut specular, value);
         }
         for level in &kernel.specular {
@@ -304,14 +305,15 @@ pub(super) async fn convolve_async(pixels: &[Vec3]) -> [Image; 2] {
     [cube(diffuse, 16, 1), cube(specular, SIZE, SIZE.ilog2() + 1)]
 }
 
-pub(super) fn convolve(pixels: &[Vec3]) -> [Image; 2] {
-    let source = RadianceMips::new(pixels, SIZE);
+pub(super) fn convolve(pixels: &[Vec3], version: u32) -> [Image; 2] {
+    let source = RadianceMips::room(pixels, version);
+    let sharp = &source.0[0].1;
     let stencil = Stencil::production();
     let levels = SIZE.ilog2() + 1;
     let render_face = |face: usize, kernel: &Face| {
         let mut specular = Vec::with_capacity((SIZE * SIZE * 8 * 4 / 3 + 8) as usize);
         let mut diffuse = Vec::with_capacity(16 * 16 * 8);
-        for &value in &pixels[face * (SIZE * SIZE) as usize..(face + 1) * (SIZE * SIZE) as usize] {
+        for &value in &sharp[face * (SIZE * SIZE) as usize..(face + 1) * (SIZE * SIZE) as usize] {
             encode(&mut specular, value);
         }
         for level in &kernel.specular {
@@ -358,8 +360,8 @@ mod tests {
                 )
             })
             .collect();
-        let expected = convolve(&pixels);
-        let actual = bevy::tasks::block_on(convolve_async(&pixels));
+        let expected = convolve(&pixels, highlights::VERSION);
+        let actual = bevy::tasks::block_on(convolve_async(&pixels, highlights::VERSION));
         for (expected, actual) in expected.into_iter().zip(actual) {
             assert_eq!(expected.texture_descriptor, actual.texture_descriptor);
             assert_eq!(expected.data, actual.data);

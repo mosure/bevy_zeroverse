@@ -1,6 +1,9 @@
 //! One hinged sash owns its pane, seals, frame and handle. Static open states
 //! leave a real gap; the renderer and every annotation see the same geometry.
-use super::*;
+use super::{
+    section::{Joint, Run},
+    *,
+};
 mod hardware;
 mod operation;
 use crate::scene::procedural_indoor::geometry::Geometry;
@@ -121,6 +124,7 @@ pub(super) fn build(
     opening: &WindowOpening,
     pane: PaneInstallation,
     motion: Option<SashOperation>,
+    joint: &mut Joint,
 ) {
     let stock = f.joinery.as_ref().and_then(|j| j.sash_stock.as_ref());
     let (min, max) = pane.bounds(stock.is_some());
@@ -190,32 +194,33 @@ pub(super) fn build(
     }
     let moving = leaf.as_mut().unwrap_or(&mut *a);
     let rotation = tf.rotation * hinge.rotation;
-    let mut block = |surface, label: &str, p: Vec3, size: Vec3, bevel| {
-        moving.part(surface, label).cuboid(
-            size,
-            bevel,
-            Transform::from_translation(tf.transform_point(local(p))).with_rotation(rotation),
-        );
-    };
-    // Real sash profiles and captured rubber edges, with noncoincident joints.
+    // Only the members of this leaf meet. The operating gap around
+    // the complete sash, its seal and its hinge axis come from pane.bounds.
+    let rail = moving.part(f.frame, &frame_label);
+    let at = |p| Transform::from_translation(tf.transform_point(local(p))).with_rotation(rotation);
     for x in [min.x + sash * 0.5, max.x - sash * 0.5] {
-        block(
-            f.frame,
-            &frame_label,
-            Vec3::new(x, (min.y + max.y) * 0.5, 0.006),
-            Vec3::new(sash, height - 0.004, sash_depth),
+        joint.cut(
+            rail,
+            Run::Post,
+            Vec3::new(sash, height, sash_depth),
+            at(Vec3::new(x, (min.y + max.y) * 0.5, 0.006)),
             0.001,
+            0.004,
         );
     }
     for y in [min.y + sash * 0.5, max.y - sash * 0.5] {
-        block(
-            f.frame,
-            &frame_label,
-            Vec3::new((min.x + max.x) * 0.5, y, 0.006),
-            Vec3::new(max.x - min.x - 2. * sash - 0.002, sash, sash_depth),
+        joint.cut(
+            rail,
+            Run::Rail,
+            Vec3::new(max.x - min.x - 2. * sash, sash, sash_depth),
+            at(Vec3::new((min.x + max.x) * 0.5, y, 0.006)),
             0.001,
+            0.002,
         );
     }
+    let mut block = |surface, label: &str, p: Vec3, size: Vec3, bevel| {
+        moving.part(surface, label).cuboid(size, bevel, at(p));
+    };
     // Visible compressible beads capture the pane edge. Only their back face
     // meets the glazing; their front face is 2 mm forward, avoiding z fighting.
     for x in [lo.x + bead * 0.5, hi.x - bead * 0.5] {

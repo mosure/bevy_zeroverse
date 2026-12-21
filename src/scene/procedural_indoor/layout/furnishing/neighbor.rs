@@ -3,13 +3,20 @@
 use super::*;
 use std::f32::consts::PI;
 
-struct Bay {
+pub(in super::super) struct Bay {
     outline: Vec<Vec2>,
     exterior_length: f32,
     passage_z: f32,
 }
 
 impl Bay {
+    // A late seat adjustment needs the same reserved walkway as the
+    // initial fit, including on L-shaped returns off the main space.
+    pub(in super::super) fn sample(scene: &IndoorManifest) -> (Self, ChaCha8Rng) {
+        let mut rng = stream(scene.seed, 0x4241_5955_5345);
+        (Self::new(scene, rng.random_range(0.82..1.18)), rng)
+    }
+
     fn new(scene: &IndoorManifest, passage: f32) -> Self {
         let outline = scene.adjoining_space().footprint(scene.room_size);
         let exterior_length = super::super::super::envelope::polygon::edges(&outline)
@@ -77,12 +84,44 @@ impl Bay {
                 !lo.xz().cmplt(b.xz() + 0.025).all() || !hi.xz().cmpgt(a.xz() - 0.025).all()
             })
     }
+
+    pub(in super::super) fn chair_clear(
+        &self,
+        scene: &IndoorManifest,
+        chair: &IndoorObject,
+    ) -> bool {
+        debug_assert!(chair.neighbor && chair.kind == ObjectKind::Chair);
+        let Some(desk) = chair
+            .interaction_target
+            .and_then(|id| scene.objects.get(id))
+        else {
+            return false;
+        };
+        let toward = (desk.position - chair.position).normalize_or_zero();
+        desk.neighbor
+            && desk.kind == ObjectKind::Desk
+            && (chair.transform().rotation * Vec3::NEG_Z).dot(toward) > 0.65
+            && self.fits(
+                scene,
+                chair,
+                scene
+                    .objects
+                    .iter()
+                    .filter(|o| o.neighbor && o.id != chair.id),
+            )
+    }
 }
 
 impl IndoorManifest {
+    pub(in crate::scene::procedural_indoor) fn adjoining_chair_clear(
+        &self,
+        chair: &IndoorObject,
+    ) -> bool {
+        Bay::sample(self).0.chair_clear(self, chair)
+    }
+
     pub(in crate::scene::procedural_indoor::layout) fn furnish_neighbor(&mut self) {
-        let mut use_rng = stream(self.seed, 0x4241_5955_5345);
-        let bay = Bay::new(self, use_rng.random_range(0.82..1.18));
+        let (bay, mut use_rng) = Bay::sample(self);
         let start = self.objects.len();
         let use_draw = use_rng.random::<f32>();
         if use_draw >= 0.91 {
@@ -237,6 +276,29 @@ mod tests {
     use super::*;
     use crate::scene::procedural_indoor::validation::validate_layout;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_seated_neighbor_can_reach_the_desktop_without_spilling_into_the_passage() {
+        let room =
+            IndoorManifest::generate_with_humans(5_021_032, IndoorLayout::Mixed, 0.65, 0, 0.45)
+                .unwrap();
+        validate_layout(&room).unwrap();
+        let worker = room
+            .humans
+            .iter()
+            .find(|h| h.neighbor && h.chair.is_some())
+            .unwrap();
+        let seat = &room.objects[worker.chair.unwrap()];
+        let desk = &room.objects[seat.interaction_target.unwrap()];
+        let contact = worker.worktop_contact.as_ref().unwrap();
+        assert_eq!(contact.table, desk.id);
+        assert!(contact.palms.into_iter().any(|down| down));
+        assert!(room.adjoining_chair_clear(seat));
+        let (lo, hi) = seat.bounds();
+        let (a, b) = desk.bounds();
+        assert!(lo.z >= Bay::sample(&room).0.passage_z);
+        assert!(!lo.xz().cmplt(b.xz() + 0.025).all() || !hi.xz().cmpgt(a.xz() - 0.025).all());
+    }
 
     #[test]
     fn adjacent_spaces_vary_across_office_and_public_programs_and_keep_a_passage() {

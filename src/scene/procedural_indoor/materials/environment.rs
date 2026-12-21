@@ -7,6 +7,7 @@ use std::f32::consts::{PI, TAU};
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) mod cooperative;
 pub(crate) mod gpu;
+mod highlights;
 mod kernel;
 #[cfg(test)]
 mod round4_replay;
@@ -34,19 +35,19 @@ pub(super) fn insert_many(
     if gpu {
         sources
             .into_iter()
-            .map(|pixels| gpu::prepare(pixels, images, requests))
+            .map(|pixels| gpu::prepare(pixels, scene.generator_version, images, requests))
             .collect()
     } else {
         #[cfg(not(target_arch = "wasm32"))]
         let maps = crate::scene::procedural_indoor::preparation::workers::pool().scope(|scope| {
             for pixels in sources {
-                scope.spawn(async move { convolve(&pixels, SIZE) });
+                scope.spawn(async move { convolve_room(&pixels, SIZE, scene.generator_version) });
             }
         });
         #[cfg(target_arch = "wasm32")]
         let maps: Vec<_> = sources
             .into_iter()
-            .map(|pixels| convolve(&pixels, SIZE))
+            .map(|pixels| convolve_room(&pixels, SIZE, scene.generator_version))
             .collect();
         maps.into_iter()
             .map(|maps| maps.map(|image| images.add(image)))
@@ -89,7 +90,11 @@ fn trace_many(trace: &ProbeTrace<'_>, origins: &[Vec3]) -> Vec<Vec<Vec3>> {
 
 #[cfg(test)]
 pub(super) fn build_at(scene: &IndoorManifest, transport: &BakeScene, origin: Vec3) -> [Image; 2] {
-    convolve(&trace_at(scene, transport, origin), SIZE)
+    convolve_room(
+        &trace_at(scene, transport, origin),
+        SIZE,
+        scene.generator_version,
+    )
 }
 
 #[cfg(test)]
@@ -254,6 +259,27 @@ fn hammersley(i: u32) -> Vec2 {
 }
 struct RadianceMips(Vec<(u32, Vec<Vec3>)>);
 impl RadianceMips {
+    fn room(pixels: &[Vec3], version: u32) -> Self {
+        let taps = &ConvolutionKernel::production().taps;
+        let mut levels = Vec::with_capacity(taps.len());
+        let sharp = if version >= highlights::VERSION {
+            highlights::reconstruct(pixels)
+        } else {
+            pixels.to_vec()
+        };
+        levels.push((SIZE, sharp));
+        // The lower frequencies integrate the original linear source, even
+        // when the sharpest level has isolated highlights reconstructed.
+        for (level, tap) in taps[..taps.len() - 1].iter().enumerate() {
+            let raw = if level == 0 { pixels } else { &levels[level].1 };
+            let reduced = tap.reduce(raw);
+            levels.push((tap.size / 2, reduced));
+        }
+        Self(levels)
+    }
+
+    // Arbitrary sizes and the replay oracle retain the direct integration.
+    // Keep it independent of the production tap cache.
     fn new(pixels: &[Vec3], size: u32) -> Self {
         let mut levels = vec![(size, pixels.to_vec())];
         while levels.last().unwrap().0 > 1 {
@@ -291,9 +317,14 @@ impl RadianceMips {
         a.lerp(kernel.taps[j].sample(pixels, direction), lod.fract())
     }
 }
+#[cfg(test)]
 fn convolve(pixels: &[Vec3], size: u32) -> [Image; 2] {
+    convolve_room(pixels, size, highlights::VERSION - 1)
+}
+
+fn convolve_room(pixels: &[Vec3], size: u32, version: u32) -> [Image; 2] {
     if size == SIZE {
-        return stencil::convolve(pixels);
+        return stencil::convolve(pixels, version);
     }
     let source = RadianceMips::new(pixels, size);
     // Only the source radiance changes between rooms. Integer cube-edge taps and

@@ -41,6 +41,11 @@ impl Solver {
             })
             .collect()
     }
+    pub(super) fn supports_slot(&self, slot: usize) -> bool {
+        self.visibility
+            .iter()
+            .any(|(&[_, index, _], &accepted)| index == slot && accepted)
+    }
     fn cached_visibility(
         &mut self,
         key: [usize; 3],

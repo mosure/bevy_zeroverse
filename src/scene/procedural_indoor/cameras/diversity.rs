@@ -113,6 +113,22 @@ pub(super) fn geometry(tracks: &[Track], extra: Option<&Track>) -> Option<Camera
     Some(result)
 }
 
+/// Check the entire group after moving one admitted camera. Reference
+/// distance, pair separation, relative motion and spread all still apply.
+pub(super) fn accepts_replacement(
+    cameras: &[IndoorCamera],
+    i: usize,
+    c: &IndoorCamera,
+    policy: &MultiViewSettings,
+) -> bool {
+    let tracks: Vec<_> = cameras
+        .iter()
+        .enumerate()
+        .map(|(j, other)| Track::new(if i == j { c } else { other }))
+        .collect();
+    geometry(&tracks, None).is_none_or(|g| g.accepts(policy))
+}
+
 /// Extend a prefix already admitted under this exact metric policy. Each old
 /// pair is certified, including after backtracking. Only candidate edges are
 /// new; group covariance is a constraint only on a complete rig.

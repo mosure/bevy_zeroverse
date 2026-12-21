@@ -138,7 +138,9 @@ impl Section {
                 if i > 0 {
                     // A suite divider butts into the room-side face of the
                     // continuous frontage.
-                    let face = boundary + (outer - boundary).signum() * (thickness * 0.5 + 0.002);
+                    let face = boundary
+                        + (outer - boundary).signum()
+                            * (thickness * 0.5 + partition::junctions::HALL_CLEARANCE);
                     let span = (outer.min(face), outer.max(face));
                     p.partitions.push(if access.random_bool(peer_probability) {
                         Partition::sample_frontage(&mut r, along, front, span, thickness, sill, 0.)
