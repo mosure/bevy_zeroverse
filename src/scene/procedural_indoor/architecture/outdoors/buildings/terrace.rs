@@ -128,6 +128,32 @@ fn bays(
     }
 }
 
+/// Use the same tenancy treatment on the edge of the block. Pull the
+/// awning back from radial party walls and clear the curb at its tip.
+pub(super) fn shop(
+    a: &mut Assembly,
+    face: &Face,
+    seed: u64,
+    masonry: Surface,
+    span: Vec2,
+    paving: f32,
+    tangent: f32,
+) {
+    let mut stock = Stock::sample(seed, masonry);
+    let mut front = shopfront::Front::for_lot(seed, seed, 0, span.y, span.x, paving);
+    front.keep_inside(tangent);
+    stock.front = Some(front);
+    bays(
+        a,
+        face,
+        span,
+        1,
+        true,
+        &stock,
+        &mut stream(seed, u64::from_le_bytes(*b"SkyStore")),
+    );
+}
+
 pub(in super::super) fn build(a: &mut Assembly, row: &Terrace, version: u32) {
     let apron = crate::scene::procedural_indoor::architecture::outdoors::ground::paving_label(
         version,
@@ -184,6 +210,7 @@ pub(in super::super) fn build(a: &mut Assembly, row: &Terrace, version: u32) {
             };
             if let Some(neighbor) = previous {
                 let seam = Face {
+                    stitched: version >= elevation::VERSION,
                     origin: outer_front + axis * (x - plot * 0.5),
                     axis,
                     normal,
@@ -201,6 +228,7 @@ pub(in super::super) fn build(a: &mut Assembly, row: &Terrace, version: u32) {
             stock.screens = gallery::Screens::sample(row.seed);
         }
         let face = Face {
+            stitched: version >= elevation::VERSION,
             origin: outer_front + axis * x - normal * setback,
             axis,
             normal,
@@ -222,6 +250,7 @@ pub(in super::super) fn build(a: &mut Assembly, row: &Terrace, version: u32) {
             0.,
         );
         let rear = Face {
+            stitched: version >= elevation::VERSION,
             origin: face.origin - normal * depth,
             axis: -axis,
             normal: -normal,
@@ -236,6 +265,7 @@ pub(in super::super) fn build(a: &mut Assembly, row: &Terrace, version: u32) {
         for (sign, exposed) in [(-1., idx == 0), (1., idx + 1 == count)] {
             let x = sign * half;
             let side = Face {
+                stitched: version >= elevation::VERSION,
                 origin: point(x, 0., depth * 0.5),
                 axis: -normal,
                 normal: axis * sign,

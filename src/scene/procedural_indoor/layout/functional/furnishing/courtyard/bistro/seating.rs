@@ -3,29 +3,8 @@
 //! wear, shape details, movement, and the swept clearance of its occupant.
 use super::*;
 
-#[derive(Clone, Copy)]
-pub(super) struct Frame {
-    back: u8,
-    base: u8,
-    arms: bool,
-}
-
-impl Frame {
-    pub(super) fn of(o: &IndoorObject) -> Self {
-        let p = chairs::parameters(o);
-        Self {
-            back: p.back_construction,
-            base: p.base_style,
-            arms: p.armrests,
-        }
-    }
-
-    fn distance(self, other: Self) -> u8 {
-        3 * u8::from(self.back != other.back)
-            + 2 * u8::from(self.base != other.base)
-            + u8::from(self.arms != other.arms)
-    }
-}
+use super::super::super::chair_stock::closest;
+pub(super) use super::super::super::chair_stock::Frame;
 
 pub(super) struct Order {
     common_height: f32,
@@ -52,7 +31,13 @@ impl Order {
         individual * self.spread + self.common_height * (1. - self.spread)
     }
 
-    pub(super) fn select(&self, o: &mut IndoorObject, exposed: bool, reference: Option<Frame>) {
+    pub(super) fn select(
+        &self,
+        o: &mut IndoorObject,
+        exposed: bool,
+        reference: Option<Frame>,
+        version: u32,
+    ) {
         let mut r = stream(o.seed, u64::from_le_bytes(*b"YardSeat"));
         let matching = self.spread < 1. && r.random_bool(0.91);
         let target = reference.filter(|_| matching);
@@ -62,20 +47,10 @@ impl Order {
         // Match the prominent silhouette before the small fittings. Even
         // when a match is unavailable, prefer a weatherproof pan. Selection
         // happens before admission so all later consumers see the same seat.
-        let mut best = (u8::MAX, o.seed);
-        for _ in 0..=8 {
-            if chairs::bare_seat(o) {
-                let error = target.map_or(0, |frame| frame.distance(Frame::of(o)));
-                if error == 0 {
-                    return;
-                }
-                if error < best.0 {
-                    best = (error, o.seed);
-                }
-            }
-            o.seed = r.random();
-        }
-        o.seed = best.1;
+        closest(o, &mut r, |seat| {
+            chairs::bare_seat(seat)
+                .then(|| target.map_or(0, |frame| frame.distance(Frame::at(seat, version))))
+        });
     }
 }
 

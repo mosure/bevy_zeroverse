@@ -86,7 +86,8 @@ with the following filters.
   only report the profiles present in their version.
 - `objects::fitting_tests::optical::vessel_ -- --ignored --test-threads=1`
   checks calibrated color, semantic and linear depth captures from
-  seeds 467040, 467052 and 467072. Set `ZV_POTTERY_BOWLS`,
+  [seeds 467041, 467052 and 467349 at generator 564](fitted_products_and_camera_admission.md#inspection-views-at-generator-564).
+  Set `ZV_POTTERY_BOWLS`,
   `ZV_POTTERY_FLASKS` and `ZV_POTTERY_OVALS` to separate PNG paths to
   retain the RGB views.
 

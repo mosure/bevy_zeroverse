@@ -2,10 +2,14 @@
 use super::*;
 use crate::scene::procedural_indoor::{layout::stream, preparation::AssetStore};
 use rand::Rng;
+pub(crate) mod cladding;
 pub(crate) mod foliage;
+pub(crate) mod glazing;
 pub(crate) mod ground;
 pub(crate) mod orchard;
 pub(crate) mod recess;
+pub(crate) mod roofing;
+pub(crate) mod solar;
 
 pub(crate) const FIRST: usize = 200;
 pub(crate) const COUNT: usize = 6;
@@ -24,11 +28,40 @@ const SURFACES: [Surface; 8] = [
     Surface::FabricAlt,
 ];
 
+pub(super) fn independent_finish(surface: Surface, slot: usize) -> bool {
+    (surface, slot) == solar::KEY
+        || (surface, slot) == glazing::KEY
+        || cladding::supports(surface, slot)
+        || roofing::supports(surface, slot)
+}
+
+/// Filter the relief into roughness before packing. Only use this for
+/// dielectrics with zero metallic factor and no ambient occlusion map.
+/// StandardMaterial reads R for an RG texture. Solari reads G, even on
+/// RG textures. Keep the same roughness in both channels at every mip.
+fn dielectric_sheet<const SIDE: usize>(
+    images: &mut impl AssetStore<Image>,
+    period: Vec2,
+    sample: impl Fn(Vec2) -> (Vec3, f32, f32),
+) -> StandardMaterial {
+    let raw = sheet::metric_maps::<SIDE>(period, sample);
+    let [color, normals, mut roughness] = filter::images(raw, SIDE as u32);
+    let data = roughness.data.as_mut().unwrap();
+    for i in 0..data.len() / 4 {
+        let r = data[i * 4 + 1];
+        data[i * 2..i * 2 + 2].fill(r);
+    }
+    data.truncate(data.len() / 2);
+    roughness.texture_descriptor.format = TextureFormat::Rg8Unorm;
+    sheet::material_from_maps(images, period, 0., 1., [color, normals, roughness])
+}
+
 pub(crate) fn supports(surface: Surface, slot: usize) -> bool {
     (SURFACES.contains(&surface) && (FIRST..FIRST + COUNT).contains(&slot))
         || recess::supports(surface, slot)
         || foliage::supports(surface, slot)
         || orchard::supports(surface, slot)
+        || independent_finish(surface, slot)
         || (surface == Surface::LeafLight
             && (PETAL_FIRST..PETAL_FIRST + PETAL_HUES.len()).contains(&slot))
         || (surface == Surface::FabricAlt
@@ -175,6 +208,35 @@ pub(super) fn build(
     used: Option<&std::collections::BTreeSet<(Surface, usize)>>,
 ) -> std::collections::BTreeMap<(Surface, usize), Handle<StandardMaterial>> {
     let mut result = std::collections::BTreeMap::new();
+    use super::super::architecture::outdoors;
+    if scene.generator_version >= outdoors::ELEVATION_VERSION {
+        cladding::install(scene.material_seed(), images, materials, used, &mut result);
+        let (laminate, panes, roofs) = used.map_or_else(
+            || outdoors::street_finishes(scene),
+            |keys| {
+                (
+                    keys.contains(&solar::KEY),
+                    keys.contains(&glazing::KEY),
+                    keys.iter().any(|&(s, k)| roofing::supports(s, k)),
+                )
+            },
+        );
+        if roofs {
+            roofing::install(scene.material_seed(), images, materials, used, &mut result);
+        }
+        if laminate {
+            result.insert(
+                solar::KEY,
+                materials.add(solar::laminate(scene.material_seed(), images)),
+            );
+        }
+        if panes {
+            result.insert(
+                glazing::KEY,
+                materials.add(glazing::material(scene, images)),
+            );
+        }
+    }
     if scene.generator_version >= recess::VERSION {
         recess::evening::install(scene, base, images, materials, used, &mut result);
         recess::install(

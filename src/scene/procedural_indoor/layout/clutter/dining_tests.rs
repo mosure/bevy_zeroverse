@@ -11,6 +11,55 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 #[test]
+fn place_settings_share_space_with_one_optional_centerpiece() {
+    use super::super::dining_places::VISITS_VERSION;
+    let mut counts = [0; 4];
+    let mut former_doubles = 0;
+    for i in 0..36 {
+        let layout = [
+            IndoorLayout::Cafeteria,
+            IndoorLayout::Cafe,
+            IndoorLayout::Restaurant,
+        ][i % 3];
+        let density = [0.30, 0.65, 0.85, 1.][i / 3 % 4];
+        for version in [VISITS_VERSION - 1, VISITS_VERSION] {
+            let room = IndoorManifest::furnished_fixture(
+                version,
+                8_330_000 + i as u64,
+                layout,
+                density,
+                0.,
+            )
+            .unwrap();
+            validation::validate_layout_for_generator(&room, version).unwrap();
+            for table in room.objects.iter().filter(|o| room.is_dining_table(o)) {
+                let plan = composition::parameters(&room, table);
+                let budget = SurfaceBudget::on_table(&room, table, &plan);
+                let plants = budget.count(ObjectKind::Plant);
+                let vases = budget.count(ObjectKind::Vase);
+                if version < VISITS_VERSION {
+                    former_doubles += usize::from(plants + vases > 1);
+                    continue;
+                }
+                assert!(plants + vases <= 1);
+                if !room.clutter.active(table.seed) {
+                    assert_eq!(plants + vases + budget.drinks, 0);
+                    counts[0] += 1;
+                } else {
+                    counts[1] += plants;
+                    counts[2] += vases;
+                    counts[3] += usize::from(plants + vases == 0);
+                }
+            }
+        }
+    }
+    assert!(
+        former_doubles > 0 && counts.into_iter().all(|n| n > 2),
+        "{counts:?}"
+    );
+}
+
+#[test]
 fn dining_service_reuses_the_same_tabletop_clearance_decisions() {
     let mut decisions = [0; 2];
     for seed in 71800..71808 {
@@ -262,7 +311,10 @@ fn dining_service_uses_actual_seats_supports_and_semantic_meshes() {
 
 #[test]
 fn glassware_is_admitted_on_dining_tops_with_real_footprints_and_shared_stock() {
+    use crate::scene::procedural_indoor::clutter::beverages::glassware::{Glass, Stock};
+
     let mut glasses = 0;
+    let mut stored = 0;
     let mut empty_rooms = 0;
     let mut shared = 0;
     for profile in [
@@ -284,9 +336,21 @@ fn glassware_is_admitted_on_dining_tops_with_real_footprints_and_shared_stock() 
                 assert!(scene.prop_clear(o, table, 0.012));
                 assert!(!o.solid && o.size.x == o.size.z);
                 if table.kind == ObjectKind::ServiceCounter {
-                    use crate::scene::procedural_indoor::clutter::beverages::glassware::Glass;
                     assert_eq!(profile, IndoorLayout::Restaurant);
                     assert!(Glass::for_object(o).water_depth_fraction.is_none());
+                    continue;
+                }
+                // Clean stock put away above the counter is not a served drink.
+                // Check its lot and dry flag without inflating the diner counts.
+                if table.kind == ObjectKind::WallShelf {
+                    assert!(scene.working_shelf(table));
+                    let stock = Stock::catalog(o.finish_seed.unwrap());
+                    assert_eq!(o.size, stock.size);
+                    let mut expected = o.clone();
+                    stock.store(&mut expected);
+                    assert_eq!(o.variant, expected.variant);
+                    assert!(Glass::for_object(o).water_depth_fraction.is_none());
+                    stored += 1;
                     continue;
                 }
                 glasses += 1;
@@ -313,8 +377,8 @@ fn glassware_is_admitted_on_dining_tops_with_real_footprints_and_shared_stock() 
         }
     }
     assert!(
-        glasses > 25 && empty_rooms > 0 && shared > 4,
-        "{glasses} {empty_rooms} {shared}"
+        glasses > 25 && empty_rooms > 0 && shared > 4 && stored > 0,
+        "{glasses} {empty_rooms} {shared} {stored}"
     );
 }
 

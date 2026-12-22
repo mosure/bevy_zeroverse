@@ -98,7 +98,11 @@ fn shelf_contents_replay_and_break_rows_without_clipping_shelves_or_each_other()
                     let f = item.footprint();
                     assert!(f.inside(bounds.0, bounds.1, 0.00799));
                     let mut a = objects::Assembly::default();
-                    contents::build(&mut a, std::slice::from_ref(item));
+                    contents::build(
+                        &mut a,
+                        std::slice::from_ref(item),
+                        bevy_zeroverse_capture::GENERATOR_VERSION,
+                    );
                     let (lo, hi) = a.bounds();
                     assert!(lo.xz().cmpge(bounds.0).all() && hi.xz().cmple(bounds.1).all());
                     assert!(lo.y >= y - 1e-6 && lo.y < y + 0.003);

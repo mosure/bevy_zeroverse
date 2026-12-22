@@ -188,8 +188,11 @@ of the canopy reserve above the pot. Side coverage averages the two axes.
 | Bamboo | 13.0% | 35.2% | 2.8% | 12.4% |
 | Snake plant | 8.9% | 12.8% | 22.4% | 22.7% |
 
-The second check uses two calibrated views each of bamboo on a conference
-table and a snake plant on a cabinet in Mixed seed 450130. It checks RGB
+The second check originally used two calibrated views each of bamboo on a
+conference table and a snake plant on a cabinet in Mixed seed 450130.
+[Generator 564](fitted_products_and_camera_admission.md#inspection-views-at-generator-564)
+uses Mixed seed 450166 with bamboo on a coffee table and a snake plant
+on a cabinet. It checks RGB
 finiteness, plant labels and the 95th percentile of depth error against the
 closest plant surface. A separate count requires more than 50 sampled rays
 per view to match a leaf within 1 mm. A stem in front of a leaf can explain

@@ -132,8 +132,9 @@ fn thermostats_require_wall_backing_a_freestanding_operator_and_clear_of_heat_so
 
 #[test]
 fn reception_entry_mat_supports_the_thermostat_operator() {
-    let mut scene =
-        IndoorManifest::generate_with_humans(10, IndoorLayout::Reception, 0.65, 0, 0.).unwrap();
+    // This regression requires the original mat extending to the left jamb.
+    // The current furnishings can leave that spot on the bare floor.
+    let mut scene = IndoorManifest::furnished_557(10, IndoorLayout::Reception, 0.65, 0.);
     // The ordinary wall sampler can choose another accessible wall. Exercise
     // the same mat and jamb explicitly, including the installed light switch.
     let door = scene.entry_door.as_ref().unwrap();
@@ -156,7 +157,8 @@ fn reception_entry_mat_supports_the_thermostat_operator() {
     assert!((0.002..0.010).contains(&(mat.top - mat.bottom)));
     let structure = scene.camera_obstacles();
     assert!(scene.thermostat_accessible(&o, &structure));
-    crate::scene::procedural_indoor::validation::validate_layout(&scene).unwrap();
+    crate::scene::procedural_indoor::validation::validate_layout_for_generator(&scene, 557)
+        .unwrap();
 
     // A sharp height change between the operator's feet still fails.
     let mat = &mut scene.rug_supports[i];

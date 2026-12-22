@@ -142,9 +142,10 @@ impl IndoorManifest {
                 + usize::from(use_rng.random_bool((amount * amount * space * 0.35) as f64));
             let pattern = SurfacePattern::sample(&mut use_rng);
             let table = table.clone();
+            let mut titles = literature::collection::LowerShelf::default();
             for slot in 0..count {
                 let mut r = stream(table.seed, 0x5348_454c_4649_544d + slot as u64);
-                self.place_shelf_item(&table, deck, pattern, &mut r);
+                self.place_shelf_item(&table, deck, pattern, &mut titles, slot + 1 < count, &mut r);
             }
         }
     }
@@ -154,6 +155,8 @@ impl IndoorManifest {
         table: &IndoorObject,
         deck: tables::LoungeShelf,
         pattern: SurfacePattern,
+        titles: &mut literature::collection::LowerShelf,
+        more_slots: bool,
         r: &mut ChaCha8Rng,
     ) {
         let box_chance = match self.layout {
@@ -200,6 +203,7 @@ impl IndoorManifest {
         }
         item.solid = false;
         item.support = Some(table.id);
+        titles.reserve(&self.objects, &mut item, self.generator_version, more_slots);
         let tf = table.transform();
         for _ in 0..6 {
             let yaw = pattern.yaw(r);

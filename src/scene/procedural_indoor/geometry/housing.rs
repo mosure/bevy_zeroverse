@@ -69,6 +69,27 @@ impl Geometry {
         });
     }
 
+    /// One image per package even when this mesh batches several different
+    /// silhouettes. Side charts are metric up to this point. Park the small
+    /// end faces on a margin without collapsing their tangent coordinates.
+    pub(crate) fn printed_housing(&mut self, rings: &[(f32, Vec2)], exponent: f32, tf: Transform) {
+        if rings.len() < 2 {
+            return;
+        }
+        let start = self.uvs.len();
+        self.housing(rings, exponent, tf);
+        let sides = self.uvs.len() - start - 2 * (N + 1);
+        let (wrap, caps) = self.uvs[start..].split_at_mut(sides);
+        let extent = wrap.iter().fold(Vec2::ZERO, |v, &uv| v.max(Vec2::from(uv)));
+        let scale = extent.max(Vec2::splat(1e-6)).recip();
+        for uv in wrap {
+            *uv = (Vec2::from(*uv) * scale).to_array();
+        }
+        for uv in caps {
+            *uv = [0.48 + uv[0] * 0.10, 0.02 + uv[1] * 0.10];
+        }
+    }
+
     /// Closed loft with an independently finished top face, e.g. a handset display.
     pub(crate) fn housing_with_top(
         &mut self,

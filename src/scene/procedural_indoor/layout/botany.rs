@@ -1,6 +1,7 @@
 //! Seeded greenery programs fitted to real windows, supports and accepted furniture.
 //! Placement never relaxes portal, ceiling, support or circulation constraints.
 use super::*;
+mod edges;
 mod surfaces;
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -160,6 +161,15 @@ impl IndoorManifest {
     pub(super) fn furnish_botany(&mut self) {
         let program = BotanyProgram::sample(self.seed);
         let mut rng = stream(self.seed, 6261);
+        let budget = (self.room_size.x * self.room_size.z).sqrt()
+            * program.abundance
+            * (0.45 + self.density * 0.60);
+        let budget = budget.round().clamp(0., 12.) as usize;
+
+        if budget == 0 {
+            return;
+        }
+        let structure = PlacementStructure::new();
         let aisles = AisleReserve::sample(self);
         let anchors: Vec<_> = self
             .objects
@@ -197,10 +207,7 @@ impl IndoorManifest {
                 }
             }
         }
-        let budget = (self.room_size.x * self.room_size.z).sqrt()
-            * program.abundance
-            * (0.45 + self.density * 0.60);
-        let budget = budget.round().clamp(0., 12.) as usize;
+        let start = self.objects.len();
         let mut cluster: Option<Vec3> = None;
         for _ in 0..budget {
             let variant = program.species(&mut rng);
@@ -243,14 +250,21 @@ impl IndoorManifest {
                 let mut plant =
                     self.floor_candidate(ObjectKind::Plant, position, size, yaw, &mut rng);
                 plant.variant = variant;
-                if !aisles.clear(&plant) || !self.placement_clear(&plant, 0.06) {
+                if !aisles.clear(&plant)
+                    || !self.placement_clear_with_structure(&plant, 0.06, false, &structure)
+                {
                     self.rejected_placements += 1;
                     continue;
                 }
+                cluster = Some(plant.position.with_y(0.));
                 self.objects.push(plant);
-                cluster = Some(position);
                 break;
             }
+        }
+        // Finish the original planting draw before refining placement. Moving
+        // one member must not resample the rest of a cluster or its species.
+        if self.generator_version >= edges::VERSION {
+            edges::settle(self, start, &aisles, &structure);
         }
     }
 }

@@ -10,67 +10,151 @@ use crate::{
                 aim, capture, labeled_depth_errors, load, save_color_gallery,
                 visible_labeled_depth_errors, SAMPLER,
             },
+            objects::storage,
         },
         ZeroverseSceneType,
     },
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Subject {
+    BoundFiles,
+    MixedShelf,
+    WallCase,
+    PrintedSpines,
+    Holder { files: bool },
+}
+
+impl Subject {
+    fn room(self) -> (u64, IndoorLayout, f32, f32) {
+        match self {
+            Self::BoundFiles => (467027, IndoorLayout::Coworking, 0.32, 0.),
+            Self::MixedShelf => (467131, IndoorLayout::Breakroom, 0.90, 0.85),
+            Self::WallCase => (467234, IndoorLayout::Training, 0.65, 0.6),
+            Self::PrintedSpines => (467026, IndoorLayout::Mixed, 0.90, 0.6),
+            Self::Holder { files } => (
+                5_020_309 - u64::from(files),
+                IndoorLayout::Mixed,
+                0.65,
+                0.45,
+            ),
+        }
+    }
+
+    // Object order changes as rooms evolve. Find the subject in the actual
+    // manifest and aim at the best populated compartment of the requested kind.
+    fn locate(self, room: &IndoorManifest) -> (&IndoorObject, Vec3) {
+        let mut best = None;
+        let version = room.generator_version;
+        for o in room.objects.iter().filter(|o| !o.neighbor) {
+            let (inside, case) = match self {
+                Self::Holder { files } => {
+                    if shelf_set::installed(o, version)
+                        && shelf_set::ShelfSet::sample(o).files == files
+                    {
+                        return (o, Vec3::Y * (o.size.y * 0.5));
+                    }
+                    continue;
+                }
+                Self::MixedShelf | Self::WallCase => {
+                    if o.kind != ObjectKind::Cabinet
+                        || (self == Self::WallCase && !storage::wall_unit(o))
+                    {
+                        continue;
+                    }
+                    let p = storage::parameters(o);
+                    if p.front != 3 {
+                        continue;
+                    }
+                    storage::cabinet::content_program(o, &p)
+                }
+                _ if o.kind == ObjectKind::Bookcase => (o.clone(), parameters_at(o, version)),
+                _ => continue,
+            };
+            let mut inventory = contents::Inventory::new(&inside, &case, version);
+            for (i, bay) in case.bays.iter().enumerate() {
+                for level in 0..bay.levels.len() - 1 {
+                    let row = inventory.shelf(i, level);
+                    if self == Self::MixedShelf && row.iter().all(|v| v.kind == ObjectKind::Books) {
+                        continue;
+                    }
+                    let mut focus = Vec3::ZERO;
+                    let mut count = 0;
+                    for v in row
+                        .iter()
+                        .filter(|v| v.kind == ObjectKind::Books && v.upright)
+                    {
+                        if (self == Self::BoundFiles && v.file.is_none())
+                            || (self == Self::PrintedSpines && v.jacket_slot.is_none())
+                        {
+                            continue;
+                        }
+                        let rotation = Quat::from_rotation_y(v.yaw) * Quat::from_rotation_z(v.lean);
+                        focus +=
+                            v.position + rotation * Vec3::new(0., v.size.y * 0.5, v.size.z * 0.5);
+                        count += 1;
+                    }
+                    if count > best.map_or(0, |(n, _, _)| n) {
+                        best = Some((count, o, focus / count as f32));
+                    }
+                }
+            }
+        }
+        let (_, o, focus) = best.unwrap_or_else(|| panic!("no {self:?} in seed {}", room.seed));
+        (o, focus)
+    }
+}
+
+#[test]
+fn shelf_capture_subjects_are_present_before_rendering() {
+    for subject in [
+        Subject::BoundFiles,
+        Subject::MixedShelf,
+        Subject::WallCase,
+        Subject::PrintedSpines,
+        Subject::Holder { files: false },
+        Subject::Holder { files: true },
+    ] {
+        let (seed, layout, density, people) = subject.room();
+        let room = IndoorManifest::generate_with_humans(seed, layout, density, 0, people).unwrap();
+        if subject == Subject::WallCase {
+            assert!(!room.humans.is_empty());
+        }
+        let (o, focus) = subject.locate(&room);
+        let mesh = build_manifest_object(&room, o);
+        let (lo, hi) = mesh.bounds();
+        assert!(focus.cmpge(lo).all() && focus.cmple(hi).all());
+        assert!(mesh.parts.keys().any(|(surface, tag)| {
+            part_label(tag) == "books"
+                && (subject != Subject::PrintedSpines || *surface == Surface::PrintedPaper)
+        }));
+    }
+}
+
 #[test]
 #[ignore = "native calibrated color, depth and semantic capture"]
 fn a_shared_shelf_and_bound_files_align_in_coworking_views() {
-    inspect(
-        467024,
-        IndoorLayout::Mixed,
-        0.32,
-        0.,
-        10,
-        Vec3::new(0.20, 0.95, 0.12),
-        "ZV_COWORKING_FILES",
-    );
+    inspect(Subject::BoundFiles, "ZV_COWORKING_FILES");
 }
 
 #[test]
 #[ignore = "native calibrated color, depth and semantic capture"]
 fn an_open_cabinet_and_mixed_shelf_align_in_the_breakroom() {
-    inspect(
-        467075,
-        IndoorLayout::Mixed,
-        0.90,
-        0.85,
-        7,
-        Vec3::new(-0.39, 0.44, 0.12),
-        "ZV_OPEN_CABINET",
-    );
+    inspect(Subject::MixedShelf, "ZV_OPEN_CABINET");
 }
 
 #[test]
 #[ignore = "native calibrated color, depth and semantic capture"]
 fn a_wall_case_in_an_occupied_training_room_has_visible_shelf_contents() {
-    inspect(
-        467234,
-        IndoorLayout::Training,
-        0.65,
-        0.6,
-        35,
-        Vec3::new(0.37, 0.19, 0.025),
-        "ZV_TRAINING_STORAGE",
-    );
+    inspect(Subject::WallCase, "ZV_TRAINING_STORAGE");
 }
 
-fn inspect(
-    seed: u64,
-    layout: IndoorLayout,
-    density: f32,
-    people: f32,
-    id: usize,
-    detail: Vec3,
-    output: &str,
-) {
+fn inspect(subject: Subject, output: &str) {
     let _session = SAMPLER.lock().unwrap();
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
-    let (mut app, room) = load_shelf(seed, layout, density, people, 3, &modes);
-    let o = &room.objects[id];
-    assert!(matches!(o.kind, ObjectKind::Bookcase | ObjectKind::Cabinet) && !o.neighbor);
+    let (mut app, room) = load_shelf(subject, 3, &modes);
+    let seed = room.seed;
+    let (o, detail) = subject.locate(&room);
     let tf = o.transform();
     let center = Vec3::new(0., o.size.y * 0.5, o.size.z * 0.32);
     let shots = [
@@ -130,14 +214,8 @@ fn inspect(
     }
 }
 
-fn load_shelf(
-    seed: u64,
-    layout: IndoorLayout,
-    density: f32,
-    people: f32,
-    count: usize,
-    modes: &[RenderMode],
-) -> (App, IndoorManifest) {
+fn load_shelf(subject: Subject, count: usize, modes: &[RenderMode]) -> (App, IndoorManifest) {
+    let (seed, layout, density, people) = subject.room();
     load(BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
         indoor_layout: layout,
@@ -173,15 +251,15 @@ fn load_shelf(
 fn printed_spines_align_with_exported_depth_from_opposite_angles() {
     let _session = SAMPLER.lock().unwrap();
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
-    let (mut app, room) = load_shelf(467026, IndoorLayout::Mixed, 0.90, 0.6, 2, &modes);
-    let o = &room.objects[10];
-    assert_eq!(o.kind, ObjectKind::Bookcase);
+    let (mut app, room) = load_shelf(Subject::PrintedSpines, 2, &modes);
+    let (o, detail) = Subject::PrintedSpines.locate(&room);
     let tf = o.transform();
-    let shots = [
-        (Vec3::new(0.13, 0.87, 0.54), Vec3::new(0.32, 0.805, 0.06)),
-        (Vec3::new(0.49, 1.75, 0.54), Vec3::new(0.36, 1.70, 0.06)),
-    ]
-    .map(|(eye, target)| (tf.transform_point(eye), tf.transform_point(target)));
+    let shots = [-0.145, 0.145].map(|x| {
+        (
+            tf.transform_point(detail + Vec3::new(x, 0.02, 0.39)),
+            tf.transform_point(detail),
+        )
+    });
     aim(&mut app, &shots, 42.);
     let sample = capture(&mut app, vec![], modes);
     assert_eq!(sample.views.len(), 2);
@@ -198,7 +276,7 @@ fn printed_spines_align_with_exported_depth_from_opposite_angles() {
         assert!(all.len() > 1000);
         let p95 = all[all.len() * 19 / 20];
         assert!(p95 < 0.001, "view {i}: p95={p95}");
-        // The top row includes indexed volumes in front of printed bindings.
+        // Indexed volumes may sit in front of printed bindings.
         // Sample more densely to keep >1,000 genuinely visible jacket hits.
         let errors = visible_labeled_depth_errors(view, &jackets, label, &other, 3);
         let hits = errors.partition_point(|&e| e < 0.0001);
@@ -216,22 +294,17 @@ fn printed_spines_align_with_exported_depth_from_opposite_angles() {
 fn freestanding_books_and_files_register_with_their_own_mesh_from_both_sides() {
     let _session = SAMPLER.lock().unwrap();
     let label = SemanticLabel::Books.color().to_linear().to_f32_array();
-    for (seed, files, output) in [
-        (5_020_309, false, "ZV_FREESTANDING_VOLUMES"),
-        (5_020_308, true, "ZV_FREESTANDING_FILES"),
+    for (files, output) in [
+        (false, "ZV_FREESTANDING_VOLUMES"),
+        (true, "ZV_FREESTANDING_FILES"),
     ] {
         let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
-        let (mut app, room) = load_shelf(seed, IndoorLayout::Mixed, 0.65, 0.45, 2, &modes);
-        let o = room
-            .objects
-            .iter()
-            .find(|o| {
-                shelf_set::installed(o, room.generator_version)
-                    && shelf_set::ShelfSet::sample(o).files == files
-            })
-            .expect("expected a fitted holder");
+        let subject = Subject::Holder { files };
+        let (mut app, room) = load_shelf(subject, 2, &modes);
+        let seed = room.seed;
+        let (o, detail) = subject.locate(&room);
         let tf = o.transform();
-        let center = tf.transform_point(Vec3::Y * (o.size.y * 0.5));
+        let center = tf.transform_point(detail);
         let shots =
             [-0.19, 0.19].map(|x| (center + tf.rotation * Vec3::new(x, 0.14, 0.56), center));
         aim(&mut app, &shots, 50.);

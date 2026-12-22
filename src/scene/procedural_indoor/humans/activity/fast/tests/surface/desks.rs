@@ -585,9 +585,19 @@ fn tight_office_chairs_do_not_pin_a_hand_inside_the_wearer() {
         // A deeper cushion fit lowers the real elbow below its estimate.
         (Coworking, 93004, 14_238_782_600_437_751_591, 0.65, 0.85),
     ] {
-        let scene =
+        let original = IndoorManifest::furnished_557(seed, layout, density, population);
+        check_fitted_wearer(&original, person);
+        // A new lunch group or an occupied sofa can change who sits
+        // at the desk. Check every live chair as well as the named fit.
+        let room =
             IndoorManifest::generate_with_humans(seed, layout, density, 0, population).unwrap();
-        check_fitted_wearer(&scene, person);
+        for h in &room.humans {
+            if h.chair
+                .is_some_and(|id| room.objects[id].kind == ObjectKind::Chair)
+            {
+                check_fitted_wearer(&room, h.seed);
+            }
+        }
     }
     // Resolving the actual knee travel in 535 changes which person
     // fits first. Keep both original close fits and check every sitter
@@ -716,6 +726,78 @@ fn a_settling_palm_keeps_its_sleeve_outside_the_shirt() {
     check_fitted_wearer(&room, wearer);
 }
 
+/// A conversational seat has a table link but no supported reach. In the
+/// open office the short listener's inside sleeve used to cross the shirt.
+#[test]
+fn coffee_table_gestures_clear_the_clothes_and_chair_throughout_the_clip() {
+    use crate::scene::procedural_indoor::program::SOCIAL_SPACE_VERSION;
+    for (seed, layout, density, people, wearers) in [
+        (
+            258,
+            IndoorLayout::Mixed,
+            0.7,
+            0.7,
+            &[17_200_322_007_066_281_589][..],
+        ),
+        (
+            7_531_680,
+            IndoorLayout::Lounge,
+            0.65,
+            0.45,
+            &[13_795_126_144_308_181_016, 525_424_843_092_580_510],
+        ),
+        // A turned listener in a loose cardigan on a deep sofa cushion.
+        (
+            7_501_751,
+            IndoorLayout::Coworking,
+            0.65,
+            0.45,
+            &[6_940_112_289_693_694_129],
+        ),
+    ] {
+        let mut room =
+            IndoorManifest::furnished_fixture(SOCIAL_SPACE_VERSION, seed, layout, density, people)
+                .unwrap();
+        for &wearer in wearers {
+            check_fitted_wearer(&room, wearer);
+        }
+        let geometry = prepare_seated_motion(&mut room, true);
+        for &wearer in wearers {
+            let i = room.wearer_index(wearer);
+            let h = &room.humans[i];
+            let seat = &room.objects[h.chair.unwrap()];
+            assert!(
+                seat.kind == ObjectKind::Sofa
+                    || seat
+                        .interaction_target
+                        .is_some_and(|t| room.objects[t].kind == ObjectKind::CoffeeTable)
+            );
+            assert!(h.worktop_contact.is_none());
+            let body = &geometry.humans[i];
+            let clip = body.fast_clip.as_ref().unwrap();
+            let activity = room
+                .supported_activities
+                .iter()
+                .find(|a| a.actor_id == h.id)
+                .unwrap();
+            let ribs = contact::RibCage::dressed_arms(body);
+            let pads = Pads::new(&room, h);
+            for step in 0..=24 {
+                let f = clip.at(activity.phase(step as f32 / 24.));
+                let depth = ribs.depth(body, &f)[1];
+                assert!(depth < 0.005, "{seed} {wearer} step {step} torso {depth}");
+                if let Some(pad) = &pads {
+                    let overlap = pad.measure(body, &f);
+                    assert!(
+                        overlap.iter().all(|&d| d < 0.003),
+                        "{seed} {wearer} step {step} chair {overlap:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn check_fitted_wearer(scene: &IndoorManifest, person: u64) {
     let seed = scene.seed;
     let h = scene.wearer(person);
@@ -839,7 +921,7 @@ fn a_listener_at_an_oblique_edge_keeps_the_cuff_out_of_the_shirt() {
         (IndoorLayout::Mixed, 5_020_682, 624_677_312_083_160_698),
         (IndoorLayout::Mixed, 5_020_718, 9_413_971_967_263_503_277),
     ] {
-        let mut scene = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.45).unwrap();
+        let mut scene = IndoorManifest::furnished_557(seed, layout, 0.65, 0.45);
         check_fitted_wearer(&scene, wearer);
         let geometry = prepare_seated_motion(&mut scene, true);
         let actor = scene.wearer(wearer);

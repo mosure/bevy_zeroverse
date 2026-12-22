@@ -12,7 +12,7 @@ fn patio_and_courtyard_grade_reaches_the_sky_along_both_lot_axes() {
         let mut aspects = [false; 2];
         for seed in 0..32 {
             let s = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.).unwrap();
-            let d = District::sample(seed);
+            let d = District::sample(&s);
             let mut a = Assembly::default();
             grade(&mut a, &s, &window_openings(&s), &d);
             aspects[usize::from(s.room_size.x > s.room_size.z)] = true;
@@ -41,11 +41,11 @@ fn terrace_ground_shares_every_internal_mesh_edge_including_paving_returns() {
     for seed in [3568, 415].into_iter().chain(0..192) {
         let s = scene(seed);
         let mut plots = Vec::new();
-        surrounds(&s, &window_openings(&s), &District::sample(seed), |r, c| {
+        surrounds(&s, &window_openings(&s), &District::sample(&s), |r, c| {
             plots.push((r, c))
         });
         let mut skin = Geometry::default();
-        skin::append(&mut skin, &plots);
+        skin::append(&mut skin, &plots, None);
         stepped += usize::from(plots.len() > 4);
         let mut area = 0.;
         let mut perimeter = 0.;
@@ -306,7 +306,7 @@ fn forecourts_follow_openings_and_leave_prior_manifests_untouched() {
     let mut without = 0;
     for seed in 58100..58228 {
         let mut s = scene(seed);
-        let d = District::sample(seed);
+        let d = District::sample(&s);
         let w = window_openings(&s);
         let mut count = 0;
         surrounds(&s, &w, &d, |r, c| {
@@ -387,7 +387,7 @@ fn planted_soft_edges_stay_in_the_parcel_and_support_all_roots() {
 #[test]
 fn site_grade_has_a_continuous_metric_chart_and_distinct_legacy_finish() {
     let mut scene = scene(618);
-    let district = District::sample(scene.seed);
+    let district = District::sample(&scene);
     let cover = Cover::site(scene.seed, district.building_fraction);
     let key = (cover.surface(), cover.label("floor"));
     let mut a = Assembly::default();

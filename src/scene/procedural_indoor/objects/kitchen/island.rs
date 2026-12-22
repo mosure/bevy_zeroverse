@@ -69,7 +69,7 @@ pub fn island_parameters(o: &IndoorObject) -> Option<IslandProgram> {
     })
 }
 
-pub(super) fn build(a: &mut Assembly, o: &IndoorObject, finish: &KitchenProgram) {
+pub(super) fn build(a: &mut Assembly, o: &IndoorObject, finish: &KitchenProgram, version: u32) {
     let p = island_parameters(o).expect("island construction requires island installation");
     let w = o.size.x - 2. * p.end_overhang;
     let d = o.size.z - p.front_overhang - p.rear_overhang;
@@ -216,7 +216,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, finish: &KitchenProgram)
                         Vec2::new(bay - 0.006, rh - 0.006),
                         tf,
                         &panel_finish,
-                        "cabinet",
+                        version,
                     );
                     if drawer {
                         cabinet::drawer_tray(a, bay - 0.006, rh - 0.006, d, tf, "cabinet");

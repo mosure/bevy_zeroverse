@@ -2,7 +2,8 @@
 //! around the chair rather than its room label to vary the amount of gesture.
 use super::*;
 use crate::scene::procedural_indoor::{
-    humans::expression::Expression, layout::IndoorObject,
+    humans::{expression::Expression, population::waiting},
+    layout::IndoorObject,
     objects::equipment::wires::segment_distance_squared,
 };
 
@@ -33,6 +34,73 @@ enum Rest {
     Lap(usize),
     Pad(usize),
     Beside(usize),
+}
+
+/// A fixed booth cannot slide away from the table. Clearing a tucked
+/// sleeve can leave a free hand suspended. Keep good contacts, then try
+/// each remaining hand separately once both neighbours have settled.
+pub(super) fn booth(
+    scene: &IndoorManifest,
+    h: &IndoorHuman,
+    columns: &PlacementStructure,
+    seat: &IndoorObject,
+    chest: &Clearance,
+) -> Option<IndoorHuman> {
+    let place = h.waiting_seat()?;
+    let table = seat.interaction_target?;
+    if h.worktop_contact.is_some() || scene.objects[table].kind != ObjectKind::Table {
+        return None;
+    }
+    // A palm can face down while hovering to the side of a thigh.
+    // Keep contacts within the pose solver's lap height plus the actual
+    // travel available when the trousers and skin are fitted.
+    let reach =
+        poses::lap::height(0., chest.scale * h.build.sqrt(), chest.scale) + poses::LAP_FIT_TRAVEL_M;
+    let supported = |person: &IndoorHuman, arm: usize| {
+        let k = 4 * arm;
+        let [wrist, palm, hip, knee] = [7, 8, 13, 14].map(|idx| person.joints[k + idx]);
+        poses::lap::palm_down(person, &person.joints, arm)
+            && segment_distance_squared(wrist, palm, hip, knee) <= f64::from(reach * reach)
+    };
+    let wrists = [h.joints[7].y, h.joints[11].y];
+    let keep = [0, 1].map(|arm| {
+        supported(h, arm)
+            || (h.pose == HumanPoseKind::SeatedTalking
+                && wrists[arm] >= wrists[1 - arm]
+                && wrists[arm] - chest.pelvis.y > 0.19 * chest.scale)
+    });
+    if keep == [true; 2] {
+        return None;
+    }
+    let support = SeatFit::new(seat.id, table);
+    let mut fitted: Option<IndoorHuman> = None;
+    let mut trial = h.clone();
+    for (arm, keep) in keep.into_iter().enumerate() {
+        if keep {
+            continue;
+        }
+        let base = fitted.as_ref().unwrap_or(h);
+        let mut r = stream(h.seed, u64::from_le_bytes(*b"BoothLap") ^ arm as u64);
+        for pass in [2, 5, 0, 3] {
+            trial.clone_from(base);
+            if !over_thigh(&mut trial, arm, chest, pass, &mut r)
+                || !supported(&trial, arm)
+                || relaxed::strained(&trial, arm, *chest, scene.generator_version)
+                || chest.crowded(&trial.joints, arm, Allowance::loose(1.13))
+                || !arm_gap(&trial, chest.scale)
+            {
+                continue;
+            }
+            update_bounds(&mut trial);
+            if waiting::valid(scene, seat, &trial, place)
+                && placement_clear_at_seat(scene, &trial, columns, Some(&support))
+            {
+                fitted = Some(trial.clone());
+                break;
+            }
+        }
+    }
+    fitted
 }
 
 pub(super) fn rest(

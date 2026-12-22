@@ -75,7 +75,7 @@ fn an_oblique_pair_uses_the_real_edge_and_keeps_the_laptop_operator() {
 #[test]
 fn long_meeting_tables_keep_belongings_near_people_and_allow_some_shared_items() {
     let (mut total, mut front, mut relaxed, mut work, mut spare) = (0, 0, 0, 0, 0);
-    for seed in 5052011..5052075 {
+    for seed in 5052011..5052139 {
         let s = IndoorManifest::generate_with_clutter(
             seed,
             IndoorLayout::Conference,

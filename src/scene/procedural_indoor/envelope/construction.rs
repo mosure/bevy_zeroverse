@@ -14,7 +14,7 @@ use crate::scene::procedural_indoor::{
     architecture,
     geometry::Geometry,
     layout::AdjoiningFloor,
-    materials::{art::mural::Mural, Surface},
+    materials::{art::mural::Mural, wall::paint::Field, Surface},
     objects::Assembly,
 };
 pub(crate) const SHARED_WALL_THICKNESS_M: f32 = 0.18;
@@ -260,13 +260,18 @@ fn finish_wall(
     }
     let arch_rise = e.open_frontage(edge).and_then(|f| f.arch_rise_m);
     let picture = mural.map(|m| (m, format!("wall#finish{}", m.slot)));
-    section.build_with_heads(holes, finish_line, arch_rise, |p, n, front| {
-        if let (true, Some((m, label))) = (front, &picture) {
+    let field = if surface == Surface::Accent && picture.is_none() {
+        Field::for_wall(scene, edge)
+    } else {
+        Field::Whole
+    };
+    section.build_with_heads(holes, finish_line, arch_rise, field, |p, n, finished| {
+        if let (true, Some((m, label))) = (finished, &picture) {
             paint_mural(a.part(Surface::Art, label), tf, m, p, n);
             return;
         }
         wall_face(
-            a.part(if front { surface } else { Surface::Paint }, "wall"),
+            a.part(if finished { surface } else { Surface::Paint }, "wall"),
             p,
             n,
         );

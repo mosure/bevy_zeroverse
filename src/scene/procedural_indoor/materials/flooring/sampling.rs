@@ -178,7 +178,7 @@ pub(in super::super) fn sports_timber(r: &mut MaterialRecipe) {
     }
 }
 
-pub(in super::super) fn expand(r: &mut MaterialRecipe, style: u32) {
+pub(in super::super) fn expand(r: &mut MaterialRecipe, style: u32, version: u32) {
     debug_assert_eq!(r.surface, Surface::Floor);
     let mut product = stream(r.seed, 0x464c50524f445543);
     let mut pigment = stream(r.seed, 0x464c5049474d454e);
@@ -206,7 +206,7 @@ pub(in super::super) fn expand(r: &mut MaterialRecipe, style: u32) {
         }
         1 => {
             let c = r.carpet.as_mut().unwrap();
-            c.dye = Some(CarpetDye::sample(r.seed));
+            c.dye = Some(CarpetDye::sample_at_version(r.seed, version));
             c.contrast = pigment.random_range(0.08..0.72);
             c.line_width = product.random_range(0.035..0.34);
             c.palette = super::pigment::yarns(&mut pigment);

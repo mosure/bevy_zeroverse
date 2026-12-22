@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 mod artwork;
 mod copy;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -50,7 +51,7 @@ pub(crate) enum Posting {
 }
 
 impl Posting {
-    pub(crate) fn for_sheet(note: &Pinup) -> Self {
+    fn for_sheet(note: &Pinup) -> Self {
         let mut r = stream(note.seed, u64::from_le_bytes(*b"PrintJob"));
         let small = note.size.min_element() < 0.113 || note.size.element_product() < 0.020;
         let n = r.random_range(0..100);
@@ -69,13 +70,95 @@ impl Posting {
             _ => Self::MonthPlanner,
         }
     }
+
+    /// All monthly planners show the room's current month. Keep one copy
+    /// on a board. Decide before selecting atlas pages so a partial upload
+    /// and the full room always see the same printed matter.
+    pub(crate) fn for_board(notes: &[Pinup], version: u32) -> Vec<Self> {
+        let mut has_calendar = false;
+        notes
+            .iter()
+            .map(|note| {
+                let kind = Self::for_sheet(note);
+                if kind != Self::MonthPlanner || version < pinups::ARRANGEMENT_VERSION {
+                    return kind;
+                }
+                if !has_calendar {
+                    has_calendar = true;
+                    return kind;
+                }
+                if note.seed & 1 == 0 {
+                    Self::EventPoster
+                } else {
+                    Self::Announcement
+                }
+            })
+            .collect()
+    }
 }
 
-fn atlas(scene: &IndoorManifest, notes: &[Pinup]) -> Image {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Edition {
+    kind: Posting,
+    topic: Option<copy::Topic>,
+    task: Option<tasks::Task>,
+    ink_top: i32,
+}
+
+/// A request for a later texture page must see the same choices as a full
+/// bake. Reserve topics before filtering pages, without painting unused tiles.
+fn editions(
+    scene: &IndoorManifest,
+    board: &IndoorObject,
+    count: usize,
+    notes: &[Pinup],
+) -> Vec<Edition> {
+    let style = pinups::Arrangement::for_board(board, count, scene.generator_version);
+    let seed = board.seed ^ scene.material_seed();
+    let mut next = copy::topics(scene.layout, stream(seed, u64::from_le_bytes(*b"BoardAds")));
+    let mut plan = (style == pinups::Arrangement::TaskGroups).then(|| tasks::assignments(seed));
+    Posting::for_board(notes, scene.generator_version)
+        .into_iter()
+        .zip(notes)
+        .map(|(kind, note)| {
+            let printed = matches!(
+                kind,
+                Posting::Announcement | Posting::EventPoster | Posting::WeeklyRota
+            );
+            Edition {
+                kind,
+                ink_top: if scene.generator_version >= pinups::PIN_STRIP_VERSION {
+                    let height = (TILE - 2 * GUTTER) as f32;
+                    (note.pin_strip_fraction() * height).ceil() as i32 + 2
+                } else {
+                    0
+                },
+                topic: (printed && scene.generator_version >= pinups::ARRANGEMENT_VERSION)
+                    .then(&mut next),
+                task: if kind == Posting::Reminder {
+                    plan.as_mut().and_then(|draw| draw())
+                } else {
+                    None
+                },
+            }
+        })
+        .collect()
+}
+
+fn atlas(scene: &IndoorManifest, notes: &[Pinup], editions: &[Edition]) -> Image {
+    debug_assert_eq!(notes.len(), editions.len());
     let mut c = Canvas::new([240, 237, 224]);
     let month = artwork::Month::for_room(scene.seed);
-    for (i, n) in notes.iter().enumerate() {
-        artwork::draw(&mut c, i, n, scene.layout, scene.material_seed(), month);
+    for (i, (n, &edition)) in notes.iter().zip(editions).enumerate() {
+        artwork::draw(
+            &mut c,
+            i,
+            n,
+            edition,
+            scene.layout,
+            scene.material_seed(),
+            month,
+        );
     }
     texture(c.0, 256, MapType::Color)
 }
@@ -110,13 +193,14 @@ pub(crate) fn install(
         }
         let p = equipment::parameters_at(o, scene.generator_version);
         let sheets = pinups::placements_at(o, &p, scene.generator_version);
-        for (page, notes) in sheets.chunks(TILES).enumerate() {
+        let print = editions(scene, o, p.note_count, &sheets);
+        for (page, (notes, tiles)) in sheets.chunks(TILES).zip(print.chunks(TILES)).enumerate() {
             let key = (paper, first + page);
             if sel.is_none_or(|s| s.finishes.contains(&key)) {
                 variants.insert(
                     key,
                     mats.add(StandardMaterial {
-                        base_color_texture: Some(images.add(atlas(scene, notes))),
+                        base_color_texture: Some(images.add(atlas(scene, notes, tiles))),
                         perceptual_roughness: 0.88,
                         reflectance: 0.32,
                         ..default()

@@ -211,11 +211,6 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
     match o.kind {
         ObjectKind::Refrigerator => {
             for (i, &y) in product.shelf_levels_m.iter().enumerate() {
-                let top = product
-                    .shelf_levels_m
-                    .get(i + 1)
-                    .copied()
-                    .unwrap_or(product.shelf_top_m);
                 a.box_part(
                     Surface::ContainerGlass,
                     label,
@@ -224,18 +219,8 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
                     0.001,
                 );
                 if p.contents {
-                    let items = contents::shelf_contents(
-                        o,
-                        i as u32,
-                        (
-                            Vec2::new(-w * 0.45, z - d * 0.42),
-                            Vec2::new(w * 0.45, z + d * 0.42),
-                        ),
-                        y + 0.007,
-                        top - y - 0.020,
-                        version,
-                    );
-                    contents::build(a, &items);
+                    let items = contents::cold_shelf(o, p, &product, i, version);
+                    contents::build(a, &items, version);
                 }
             }
             for door in refrigerator_doors(o, p) {

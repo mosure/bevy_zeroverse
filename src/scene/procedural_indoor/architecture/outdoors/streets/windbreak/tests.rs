@@ -93,7 +93,7 @@ fn courtyard_windbreaks_respect_access_sky_and_district_stock() {
         .flat_map(|l| (0..256).map(move |s| (l, s)))
     {
         let mut scene = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.).unwrap();
-        let district = District::sample(seed);
+        let district = District::sample(&scene);
         let ExteriorPlan {
             sites,
             windows,
@@ -113,7 +113,7 @@ fn courtyard_windbreaks_respect_access_sky_and_district_stock() {
         ground::measure(&scene, &windows, &district, &sites, &mut doors, &mut out);
         let paths = access::plan(&sides, &sites, &rows, &doors);
         let apron = ground::forecourts(&scene, &windows, &district);
-        let landscape = plan(&scene, &windows, &sites, &rows, &paths);
+        let landscape = plan(&scene, &district, &windows, &sites, &rows, &paths);
         let belts = &landscape.trees;
         let exposed = scene
             .envelope
@@ -121,7 +121,10 @@ fn courtyard_windbreaks_respect_access_sky_and_district_stock() {
             .and_then(|e| e.courtyard)
             .is_some_and(|r| r.open_edges(scene.room_size).contains(&true));
         if !exposed {
-            assert_eq!(plan(&scene, &[], &sites, &rows, &paths), Plan::default());
+            assert_eq!(
+                plan(&scene, &district, &[], &sites, &rows, &paths),
+                Plan::default()
+            );
             assert!(belts.len() <= 2);
             for b in belts {
                 assert!(
@@ -131,14 +134,18 @@ fn courtyard_windbreaks_respect_access_sky_and_district_stock() {
             }
         }
         scene.world_yaw = 1.38;
-        assert_eq!(landscape, plan(&scene, &windows, &sites, &rows, &paths));
+        assert_eq!(
+            landscape,
+            plan(&scene, &district, &windows, &sites, &rows, &paths)
+        );
         scene.generator_version = OPEN_EDGE_VERSION - 1;
         assert_eq!(
-            plan(&scene, &windows, &sites, &rows, &paths),
+            plan(&scene, &district, &windows, &sites, &rows, &paths),
             Plan::default()
         );
         scene.generator_version = OPEN_EDGE_VERSION;
-        let limit = 0.965 * background::radius(&scene);
+        let limit =
+            0.965 * crate::scene::procedural_indoor::architecture::background::radius(&scene);
         let boundaries = &landscape.boundaries;
         assert!(boundaries.len() <= 3);
         enclosed[usize::from(exposed)] += usize::from(!boundaries.is_empty());

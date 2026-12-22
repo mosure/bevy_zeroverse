@@ -296,9 +296,14 @@ impl IndoorManifest {
         } else {
             rng.random_range(0.83..1.44)
         };
-        let yaw_jitter = if rng.random_bool(0.24) { 1.20 } else { 0.48 };
-        let delta = rng.random_range(-yaw_jitter..yaw_jitter);
         let collection = surface.map(|id| &self.objects[id]);
+        let mut yaw_jitter = if rng.random_bool(0.24) { 1.20 } else { 0.48 };
+        let social = self.generator_version >= super::super::program::SOCIAL_SPACE_VERSION
+            && collection.is_some_and(|o| o.kind == ObjectKind::CoffeeTable);
+        if social {
+            yaw_jitter *= 0.62;
+        }
+        let delta = rng.random_range(-yaw_jitter..yaw_jitter);
         let mut chair = self.chair_product(pos, yaw + delta, height, family, collection, rng);
         if collection.is_some_and(|top| {
             !super::super::objects::chairs::working_floor_fits(&chair, top, self.generator_version)
@@ -307,11 +312,12 @@ impl IndoorManifest {
             return;
         }
         chair.interaction_target = surface;
+        let structure = PlacementStructure::new();
         // Tight conference rows allow less swivel than an open workstation.
         // Preserve every planned seat, choosing the widest collision-free angle.
         for fraction in [1.0, 0.5, 0.2, 0.0] {
             chair.yaw = yaw + delta * fraction;
-            if self.placement_clear(&chair, 0.06) {
+            if self.placement_clear_with_structure(&chair, 0.06, false, &structure) {
                 if self.generator_version >= super::super::objects::chairs::OCCUPIED_LOUNGE
                     && chair.variant == 8
                 {
@@ -320,10 +326,23 @@ impl IndoorManifest {
                             ObjectKind::Desk => {
                                 super::super::objects::seating::fit_work_chair(&mut chair)
                             }
-                            ObjectKind::CoffeeTable => self.make_foot_room(&mut chair, top),
+                            ObjectKind::CoffeeTable => {
+                                self.make_foot_room(&mut chair, top, &structure)
+                            }
                             _ => {}
                         }
                     }
+                }
+                if social
+                    && collection.is_some_and(|top| {
+                        self.program.as_ref().is_some_and(|p| {
+                            p.containing_zone(top.position.xz())
+                                != p.containing_zone(chair.position.xz())
+                        })
+                    })
+                {
+                    self.rejected_placements += 1;
+                    return;
                 }
                 self.objects.push(chair);
                 return;
@@ -335,7 +354,12 @@ impl IndoorManifest {
     // At a low table a solid front leaves no room to tuck the shoes.
     // Keep the angle of the armchair. When a wall or an aisle prevents
     // the full setback, use a shorter cushion inside the proven footprint.
-    fn make_foot_room(&self, chair: &mut IndoorObject, table: &IndoorObject) {
+    fn make_foot_room(
+        &self,
+        chair: &mut IndoorObject,
+        table: &IndoorObject,
+        structure: &PlacementStructure,
+    ) {
         let away = chair.transform().rotation * Vec3::Z;
         let front = chair.position - away * (0.5 * chair.size.z);
         let local = table.transform().rotation.inverse() * (front - table.position);
@@ -350,7 +374,7 @@ impl IndoorManifest {
         let origin = chair.position;
         for shift in [shortage, shortage * 0.5] {
             chair.position = origin + shift * away;
-            if self.placement_clear(chair, 0.06) {
+            if self.placement_clear_with_structure(chair, 0.06, false, structure) {
                 if shift < shortage {
                     super::super::objects::seating::fit_work_chair(chair);
                 }

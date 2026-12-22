@@ -13,7 +13,7 @@ struct PartPlan {
     label: SemanticLabel,
     surface: Option<Surface>,
     human_surface: Option<humans::HumanSurface>,
-    ovoxel_excluded: bool,
+    exterior: bool,
     motion: Option<super::super::motion::AnimatedPart>,
     drive: Option<humans::activity::equipment::DrivePart>,
     bounds: Option<(Vec3, Vec3)>,
@@ -58,7 +58,7 @@ impl GroupPlan {
                     label: part.label,
                     surface: part.surface,
                     human_surface: part.human_surface,
-                    ovoxel_excluded: part.ovoxel_excluded,
+                    exterior: part.exterior,
                     motion: part.motion,
                     drive: part.drive,
                     bounds: part.bounds,
@@ -185,7 +185,7 @@ async fn plan(
                         .expect("indoor semantic vocabulary"),
                     surface: Some(surface),
                     human_surface: None,
-                    ovoxel_excluded: label.split('#').any(|tag| tag == "exterior"),
+                    exterior: label.split('#').any(|tag| tag == "exterior"),
                     binding: Binding::Surface(surface, label),
                 }
             })
@@ -283,7 +283,7 @@ async fn plan(
                 label: SemanticLabel::Person,
                 surface: None,
                 human_surface: Some(surface),
-                ovoxel_excluded: false,
+                exterior: false,
                 motion: None,
                 drive: None,
                 bounds: bounds_by_surface.get(&surface).copied(),
@@ -342,7 +342,7 @@ mod tests {
                         .expect("indoor semantic vocabulary"),
                     surface: Some(surface),
                     human_surface: None,
-                    ovoxel_excluded: label.split('#').any(|tag| tag == "exterior"),
+                    exterior: label.split('#').any(|tag| tag == "exterior"),
                 })
                 .collect();
             groups.push(Group {
@@ -414,7 +414,7 @@ mod tests {
                         label: SemanticLabel::Person,
                         surface: None,
                         human_surface: Some(surface),
-                        ovoxel_excluded: false,
+                        exterior: false,
                         motion: None,
                         drive: None,
                         bounds: None,
@@ -627,7 +627,7 @@ mod tests {
                 assert_eq!(actual.label, expected.label);
                 assert_eq!(actual.surface, expected.surface);
                 assert_eq!(actual.human_surface, expected.human_surface);
-                assert_eq!(actual.ovoxel_excluded, expected.ovoxel_excluded);
+                assert_eq!(actual.exterior, expected.exterior);
                 if actual.human_surface.is_none() {
                     assert_eq!(actual.material.id(), expected.material.id());
                 }

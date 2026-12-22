@@ -92,6 +92,17 @@ fn face(h: &IndoorHuman) -> (Vec3, Vec3) {
     (head, front)
 }
 
+fn same_group(
+    support: &crate::scene::procedural_indoor::layout::IndoorObject,
+    scene: &IndoorManifest,
+    peer: &IndoorHuman,
+) -> bool {
+    use crate::scene::procedural_indoor::objects::seating::places::has_table;
+    peer.conversation_support(scene).is_some_and(|other| {
+        support.id == other.id || has_table(support, other) || has_table(other, support)
+    })
+}
+
 /// Recover the listener's recorded, sight-tested focus in a furnished room.
 /// Only a face at the end of that fixation can supply conversation timing.
 /// Do not run another visibility query or reselect the closest occupied seat.
@@ -109,7 +120,7 @@ pub(in super::super) fn focused_tablemate(
     }
     let pose = h.pose_program.as_ref()?;
     let distance = pose.seated_focus_m?;
-    let table = h.meeting_table(scene)?.id;
+    let group = h.conversation_support(scene)?;
     let focus = Focus::new(h)?;
     let rotation = focus.base * Quat::from_euler(EulerRot::YXZ, h.head_yaw, pose.head_pitch, 0.);
     let eyes = focus.pivot
@@ -122,7 +133,7 @@ pub(in super::super) fn focused_tablemate(
     let mut peers = scene.humans.iter().filter(|p| {
         p.id != h.id
             && !p.neighbor
-            && p.meeting_table(scene).is_some_and(|t| t.id == table)
+            && same_group(group, scene, p)
             && face(p).0.distance_squared(target) < 0.095_f32.powi(2)
     });
     let id = peers.next()?.id;
@@ -134,7 +145,7 @@ pub(super) fn conversation(
     h: &IndoorHuman,
     sight: &mut sight::Sightlines,
 ) -> Option<(usize, Look)> {
-    let table = h.meeting_table(scene)?.id;
+    let group = h.conversation_support(scene)?;
 
     // Keep some people disengaged or taking in the rest of the room.
     let probability = match h.pose {
@@ -149,10 +160,7 @@ pub(super) fn conversation(
     let mut best = None;
     let mut best_rank = (f32::INFINITY, usize::MAX);
     for peer in &scene.humans {
-        if peer.id == h.id
-            || peer.neighbor
-            || peer.meeting_table(scene).is_none_or(|at| at.id != table)
-        {
+        if peer.id == h.id || peer.neighbor || !same_group(group, scene, peer) {
             continue;
         }
         let (head, front) = face(peer);
@@ -260,6 +268,54 @@ mod tests {
             assert!(neck(aim, Vec3::Z).is_none());
             assert!(neck(aim, Vec3::new(0., -1., -0.27)).is_none());
         }
+    }
+
+    #[test]
+    fn a_low_table_can_link_separate_seats_only_when_they_share_a_view() {
+        use crate::scene::procedural_indoor::program::SOCIAL_SPACE_VERSION;
+        let mut room = IndoorManifest::furnished_fixture(
+            SOCIAL_SPACE_VERSION,
+            7_531_680,
+            IndoorLayout::Lounge,
+            0.65,
+            0.45,
+        )
+        .unwrap();
+        let (person, peer) = room
+            .humans
+            .iter()
+            .find_map(|h| {
+                let seat = h.conversation_support(&room)?;
+                if seat.kind != ObjectKind::Sofa {
+                    return None;
+                }
+                let peer = focused_tablemate(&room, h)?;
+                Some((
+                    h.clone(),
+                    room.humans.iter().find(|p| p.id == peer)?.clone(),
+                ))
+            })
+            .expect("a seated pair at the low table");
+        assert_eq!(focused_tablemate(&room, &peer), Some(person.id));
+        let table = peer.conversation_support(&room).unwrap().id;
+        assert_eq!(room.objects[table].kind, ObjectKind::CoffeeTable);
+        assert!(person.meeting_table(&room).is_none() && peer.meeting_table(&room).is_none());
+        let sees = |scene: &IndoorManifest| {
+            conversation(scene, &person, &mut sight::Sightlines::default())
+                .is_some_and(|(id, _)| id == peer.id)
+        };
+        assert!(sees(&room));
+        // The same angular alignment on another floor is not a shared group.
+        room.objects[table].position.y += 0.4;
+        assert_eq!(focused_tablemate(&room, &person), None);
+        room.objects[table].position.y -= 0.4;
+        let mut screen = room.objects[table].clone();
+        screen.id = room.objects.len();
+        screen.size = Vec3::new(0.35, 2., 0.35);
+        screen.position =
+            ((sight::head(&person) + sight::head(&peer)) * 0.5).with_y(person.position.y);
+        room.objects.push(screen);
+        assert!(!sees(&room));
     }
 
     #[test]

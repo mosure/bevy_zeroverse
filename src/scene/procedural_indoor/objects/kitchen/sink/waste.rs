@@ -20,6 +20,10 @@ pub struct WasteFitting {
 }
 
 impl WasteFitting {
+    pub(super) fn outlet_depth(&self, radius: f32) -> f32 {
+        self.depth_ratio * radius + radius * 0.09
+    }
+
     pub(super) fn sample(seed: u64, index: u32) -> Self {
         let mut r = stream(seed, 0x5741_5354_4500 + u64::from(index));
         let strainer = match r.random_range(0..10) {
@@ -85,7 +89,7 @@ impl WasteFitting {
                     (r, -p.wall_m),
                     (r * 0.86, -p.wall_m - r * 0.06),
                     (r * 0.75, -p.wall_m - r * 0.24),
-                    (r * 0.67, -depth - r * 0.09),
+                    (r * 0.67, -self.outlet_depth(r)),
                 ],
             ),
         ] {

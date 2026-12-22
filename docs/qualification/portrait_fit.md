@@ -417,14 +417,24 @@ at least one wrist over 10 cm between sampled poses. With the general
 dynamic preset, 25 of 33 table occupants were active and 16 of those
 moved a wrist over 10 cm. The two policies can select different occupants.
 
-The native replay in room 106 follows participant 182 for eight
-exposures. One wrist stays on the table while the other arm gestures.
-The exported joints must follow the skinned pose within 1 mm. Returning
-to the first exposure must restore the original RGB, depth, semantic
-labels and joint record. A separate comparison in room 93003 uses the
-portable render settings, locks the observing camera and changes the
-requested count from one to four. Each of three exposures matched on
-19,200 depth and semantic pixels with zero peak RGB difference.
+The supported-hand replay uses Mixed rooms 5 and 2 at generator 564.
+In room 5, participant 216 rests the right palm on the table. In room
+2, participant 59 rests the left. During a gesture the free wrist must
+travel more than 8 cm from its fitted pose while the planted wrist and
+palm stay still. The ordinary CPU test checks both sides.
+
+The native optical replay captures eight exposures and returns to the
+first. A monitor can hide the planted hand even when the face is visible,
+so the camera checks the sightline to the hand as well. Each exposure
+must show at least 12 person pixels whose depth unprojects within 5 cm
+of the exported palm. The exported joints must follow the skinned pose
+within 1 mm. Rewinding must restore RGB, depth, semantic labels and the
+joint record exactly.
+
+A separate comparison in room 93003 uses the portable render settings,
+locks the observing camera and changes the requested count from one to
+four. Each of three exposures matched on 19,200 depth and semantic
+pixels with zero peak RGB difference.
 
 ## Standing exercises
 
@@ -556,6 +566,7 @@ zeroverse_human_tests() {
 zeroverse_human_tests humans:: human:: human_motion::
 zeroverse_human_tests lash_root_pigment_preserves settling_the_sleeves_cannot easing_the_chair_back
 zeroverse_human_tests isolated_breakroom_anchor crowded_breakroom
+zeroverse_human_tests fitted_table_gestures_leave_either_supported_hand_in_place
 zeroverse_human_tests --ignored seated_bound_audit seated_worktop_census fitted_screen_attention
 zeroverse_human_tests upright_sitter missing_pan_data perched_shoes_roll sideways_and_failed_reaches
 zeroverse_human_tests --ignored dressed_thighs_clear_the_front_of_installed_seats
@@ -610,6 +621,8 @@ ZEROVERSE_PAN_PNG="$out/seat-19.png" \
 ZEROVERSE_SEAT_COWORKING=1 ZEROVERSE_PAN_PNG="$out/seat-156.png" \
   zeroverse_human_tests --ignored seated_legs_and_shoes_seen
 ZEROVERSE_REACH_PNG="$out/reach.png" \
+  zeroverse_human_tests --ignored a_supported_palm_stays_on_the_table
+ZEROVERSE_REACH_SEED=2 ZEROVERSE_REACH_PNG="$out/reach-left.png" \
   zeroverse_human_tests --ignored a_supported_palm_stays_on_the_table
 for seed in 93006 93009
 do

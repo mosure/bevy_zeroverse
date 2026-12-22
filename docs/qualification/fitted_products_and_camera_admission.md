@@ -50,8 +50,8 @@ The medians use all 1,128 pairs in each group. At a stricter distance of 0.05,
 flat benches went from 4 to 47 representatives and inclined benches from 9 to
 45. The headphone and stapler groups still reached 48 in both versions.
 
-The close-ups use Conference 465132 and FitnessRoom 465186 with intentional
-inspection poses. Five 512 × 352 views on software Vulkan compare semantic
+The original close-ups used Conference 465132 and FitnessRoom 465186 with intentional
+inspection poses. Five 512 × 352 views on software Vulkan compared semantic
 hits and linear depth to rays through the finished triangles. The 95th
 percentile stayed below 0.001 mm in each view across 4,598 checked pixels.
 These views test surfaces and annotation alignment. They do not measure the
@@ -90,6 +90,42 @@ fresh seeds described below.
 Eight additional native software Vulkan views checked semantic coverage and
 depth against the tabletop and floor palms in 443000 and 443006, and the
 bamboo and sword plants in 450130.
+
+## Inspection views at generator 564
+
+The measurements above refer to the original rooms. Layout changes can
+replace an object at the same index, even when the seed and the number of
+plants stay the same. For example, two of the three plants formerly used
+to check small woody crowns were birds of paradise at generator 564.
+
+The CPU suite now selects the same installed subjects as the optical
+tests. It checks the form of the product where the test targets a specific
+construction, such as an inclined bench or a bottle with a sport valve.
+The two fan palms and the two upright plants are selected by species and
+support. Each of their two views must show over 50 leaf hits within 1 mm of
+the recorded depth. The depth comparison still uses the entire plant,
+including stems and the pot.
+
+| Subject | Seeds for the current tests | Optional PNG destinations |
+|---|---|---|
+| Fan palm on a side table and on the floor | 443040, 443006 | `ZV_PALM_TABLE`, `ZV_PALM_FLOOR` |
+| Bamboo on a coffee table and snake plant on a cabinet | 450166 | `ZV_UPRIGHT` |
+| Floor and desktop computers with room audio | 466166, 466222 | `ZV_OFFICE_EQUIPMENT`, `ZV_COWORKING_EQUIPMENT` |
+| Backpack and satchel | 466239 | `ZV_LUGGAGE` |
+| Bottle lids and printed ribs | 467118, 467084, 466181 | `ZV_BOTTLES`, `ZV_BOTTLES_CUP`, `ZV_BOTTLES_SPORT` |
+| Bowls, flasks and vases | 467041, 467052, 467349 | `ZV_POTTERY_BOWLS`, `ZV_POTTERY_FLASKS`, `ZV_POTTERY_OVALS` |
+| Woody crowns in a studio, office and lounge | 467036, 467044, 467142 | `ZV_WOODY_STUDIO`, `ZV_WOODY_OFFICE`, `ZV_WOODY_LOUNGE` |
+
+The native software Vulkan replay covered 25 tests, with one test per
+process. The 69 views yielded 80,979 interior ray hits. The largest
+per-view 95th percentile depth error was 0.00281 mm rounded up. Widening
+the view to include both earcups of the flat headphones changed the
+five-view desk and bench sample to 4,265 hits. Each of those views still
+had a 95th percentile below 0.001 mm.
+
+The inspection cameras aim at the subjects after loading each room.
+These checks measure visible surfaces and camera alignment. Use randomly
+placed cameras for estimates of how often a subject is visible.
 
 ## Visibility checks
 
@@ -130,7 +166,8 @@ require a native Vulkan adapter and can use a software driver.
 
 ```sh
 cargo test --locked -p bevy_zeroverse --features human_motion --lib -- \
-  fitting_tests tilted_compact_signage the_closed_driver ray_counts_follow \
+  fitting_tests fan_closeups_cover upright_closeups_cover \
+  tilted_compact_signage the_closed_driver ray_counts_follow \
   final_visibility_follows finished_and_visibility_stairs
 cargo test --locked -p bevy_zeroverse --features human_motion --lib -- \
   --ignored --test-threads=1 fitting_tests::optical \

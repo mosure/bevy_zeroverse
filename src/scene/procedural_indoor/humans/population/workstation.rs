@@ -1,9 +1,11 @@
 //! Place an existing standing occupant at a usable length of installed worktop.
 use super::*;
-use crate::scene::procedural_indoor::{layout::IndoorObject, objects::kitchen};
+use crate::scene::procedural_indoor::{
+    layout::IndoorObject, objects::kitchen, program::SOCIAL_SPACE_VERSION,
+};
 
 pub(super) fn installed_counters(scene: &IndoorManifest) -> Vec<usize> {
-    scene
+    let mut counters: Vec<_> = scene
         .assembly_diagnostics
         .kitchens
         .iter()
@@ -14,7 +16,19 @@ pub(super) fn installed_counters(scene: &IndoorManifest) -> Vec<usize> {
                 .get(id)
                 .is_some_and(|o| o.kind == ObjectKind::KitchenCounter && !o.neighbor)
         })
-        .collect()
+        .collect();
+    // A staff counter may be the entire installation. Do not fabricate a
+    // full kitchen assembly (sink, work triangle, etc.) for that case.
+    if scene.generator_version >= SOCIAL_SPACE_VERSION {
+        if let Some(counter) = scene
+            .objects
+            .iter()
+            .find(|o| o.kind == ObjectKind::KitchenCounter && !o.neighbor && kitchen::staff_unit(o))
+        {
+            counters.push(counter.id);
+        }
+    }
+    counters
 }
 
 fn hands_over(person: &IndoorHuman, counter: &IndoorObject) -> bool {
@@ -35,11 +49,12 @@ pub(in super::super) fn valid_relationship(scene: &IndoorManifest, person: &Indo
             scene.objects.get(id).is_some_and(|counter| {
                 counter.kind == ObjectKind::KitchenCounter
                     && counter.neighbor == person.neighbor
-                    && scene
-                        .assembly_diagnostics
-                        .kitchens
-                        .iter()
-                        .any(|k| k.units.contains(&id))
+                    && (kitchen::staff_unit(counter)
+                        || scene
+                            .assembly_diagnostics
+                            .kitchens
+                            .iter()
+                            .any(|k| k.units.contains(&id)))
                     && hands_over(person, counter)
             })
         }
@@ -49,7 +64,7 @@ pub(in super::super) fn valid_relationship(scene: &IndoorManifest, person: &Indo
 }
 
 pub(super) fn stage(scene: &mut IndoorManifest, first: usize) {
-    let counters = installed_counters(scene);
+    let mut counters = installed_counters(scene);
     if counters.is_empty() {
         return;
     }
@@ -58,7 +73,17 @@ pub(super) fn stage(scene: &mut IndoorManifest, first: usize) {
         let mut rng = stream(scene.seed, 0x5052_4550_574f_524b ^ (index - first) as u64);
         if rng.random_bool(occupancy) {
             if let Some(worker) = fit(scene, &counters, &scene.humans[index], &mut rng) {
+                // A tea point has one working place. Keep the other standing
+                // occupants available to the rest of the room.
+                if let Some(id) = worker.workstation {
+                    if kitchen::staff_unit(&scene.objects[id]) {
+                        counters.retain(|&other| other != id);
+                    }
+                }
                 scene.humans[index] = worker;
+                if counters.is_empty() {
+                    break;
+                }
             }
         }
     }
@@ -70,6 +95,20 @@ fn fit(
     original: &IndoorHuman,
     rng: &mut ChaCha8Rng,
 ) -> Option<IndoorHuman> {
+    // The common single-counter case can rule out a different room before
+    // copying a person or solving their pose. Keep multi-counter order intact.
+    let shares_zone = |counter: &IndoorObject| {
+        !kitchen::staff_unit(counter)
+            || scene.program.as_ref().is_none_or(|program| {
+                program.containing_zone(original.position.xz())
+                    == program.containing_zone(counter.position.xz())
+            })
+    };
+    if let [id] = counters {
+        if !shares_zone(&scene.objects[*id]) {
+            return None;
+        }
+    }
     // Retain the admitted actor's phenotype, clothing and ordinary fallback position.
     let mut person = original.clone();
     person.pose = HumanPoseKind::StandingPreparing;
@@ -83,6 +122,9 @@ fn fit(
     let id_start = rng.random_range(0..counters.len());
     for attempt in 0..10 {
         let counter = &scene.objects[counters[(id_start + attempt) % counters.len()]];
+        if counters.len() > 1 && !shares_zone(counter) {
+            continue;
+        }
         let (low, high) = kitchen::counter_top_bounds(counter);
         let side = if kitchen::is_island(counter) && rng.random_bool(0.5) {
             -1.

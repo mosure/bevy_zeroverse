@@ -44,13 +44,29 @@ pub(super) fn finish(
     let station = seat.interaction_target.filter(|&i| {
         !waiting && matches!(scene.objects[i].kind, ObjectKind::Table | ObjectKind::Desk)
     });
+    // A coffee table links the conversation, but cannot support the
+    // elbows. Let the hands rest on a thigh or armrest as in a loose
+    // chair, and keep the final sleeve check for the constrained seat.
+    let low_table = scene.generator_version
+        >= crate::scene::procedural_indoor::program::SOCIAL_SPACE_VERSION
+        && seat
+            .interaction_target
+            .is_some_and(|id| scene.objects[id].kind == ObjectKind::CoffeeTable);
     let chest = Clearance::for_seat(h, pad, back.map(|b| b.sides))?;
     let table = station.map(|t| SeatFit::new(chair, t));
     let resting = match table.as_ref() {
         Some(fit) => relax(scene, h, columns, fit, &chest, Round::Settled),
+        None if waiting
+            && seat.kind == ObjectKind::Banquette
+            && seat.interaction_target.is_some()
+            && scene.generator_version
+                >= crate::scene::procedural_indoor::layout::dining_places::VISITS_VERSION =>
+        {
+            idle::booth(scene, h, columns, seat, &chest)
+        }
         None if scene.generator_version >= idle::VERSION
             && !waiting
-            && seat.interaction_target.is_none() =>
+            && (seat.interaction_target.is_none() || low_table) =>
         {
             idle::rest(scene, h, columns, seat, &chest)
         }
@@ -73,8 +89,8 @@ pub(super) fn finish(
     let Some(limits) = sleeves::limits(
         wearer,
         chest,
-        station.is_some(),
-        waiting,
+        station.is_some() || low_table,
+        waiting.then_some(seat.kind),
         scene.generator_version,
         || {
             station.is_some_and(|t| {

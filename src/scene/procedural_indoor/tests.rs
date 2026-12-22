@@ -195,6 +195,30 @@ fn procedural_texture_uploads_have_complete_mips_and_correct_color_spaces() {
                     .all(|(_, m)| { m.base_color_texture.as_ref().is_none_or(|v| v.id() != id) }));
                 1
             }
+            TextureFormat::Rg8Unorm => {
+                // Coated roofs and masonry use a linear roughness map. The
+                // raster and ray paths read different channels, so every
+                // mip must carry the same value in both and no metal.
+                let mut referenced = false;
+                for (_, mat) in materials.iter() {
+                    if mat
+                        .metallic_roughness_texture
+                        .as_ref()
+                        .is_some_and(|m| m.id() == id)
+                    {
+                        assert_eq!(mat.metallic, 0.);
+                        assert_eq!(mat.perceptual_roughness, 1.);
+                        referenced = true;
+                    }
+                    assert!(mat.base_color_texture.as_ref().is_none_or(|m| m.id() != id));
+                    assert!(mat.normal_map_texture.as_ref().is_none_or(|m| m.id() != id));
+                    assert!(mat.occlusion_texture.as_ref().is_none_or(|m| m.id() != id));
+                }
+                assert!(referenced);
+                let (texels, extra) = image.data.as_deref().unwrap().as_chunks::<2>();
+                assert!(extra.is_empty() && texels.iter().all(|[r, g]| r == g));
+                2
+            }
             TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => 4,
             TextureFormat::Rgba16Float => 8,
             format => panic!("unexpected procedural texture format {format:?}"),

@@ -11,6 +11,7 @@ use surfaces::accents::top_bounds;
 mod nearby;
 #[cfg(test)]
 mod tests;
+mod working;
 
 const EDGE: f32 = 0.016;
 
@@ -148,7 +149,8 @@ impl IndoorManifest {
             let program = items::parameters(self, support);
             let mut r = stream(support.seed, u64::from_le_bytes(*b"TopStock"));
             let load = (use_level * program.occupancy).sqrt();
-            if r.random::<f32>() >= (load * preference).min(0.94) {
+            let working = self.working_shelf(support);
+            if !working && r.random::<f32>() >= (load * preference).min(0.94) {
                 continue;
             }
             let height = self.access_height(support);
@@ -172,10 +174,29 @@ impl IndoorManifest {
                 alignment: program.alignment,
                 first_prop: self.objects.len(),
             };
+            let depth = hi.y - lo.y - 2. * EDGE;
             let mut stock = Stock::choose(&program, height, &mut r);
             let slots = 1 + (load * (hi.x - lo.x) * r.random_range(0.48..2.1)).min(2.) as usize;
-            let depth = hi.y - lo.y - 2. * EDGE;
-            let supply = nearby::supply(self, support, height, depth, slots);
+            let supply = if working {
+                match working::pick(self, support, &program, height, depth, &mut r) {
+                    working::Use::Pantry => {
+                        if ledge.pantry(self, structure, depth, &mut r) {
+                            continue;
+                        }
+                        stock = Stock::Box;
+                        None
+                    }
+                    // A monitor speaker or organiser serves the whole
+                    // ledge. Do not repeat it as a row of identical stock.
+                    working::Use::Single(kind) => Some((0, kind)),
+                    working::Use::Run(s) => {
+                        stock = s;
+                        None
+                    }
+                }
+            } else {
+                nearby::supply(self, support, height, depth, slots)
+            };
             for slot in 0..slots {
                 if slot > 0 && r.random::<f32>() > program.clustering {
                     stock = Stock::choose(&program, height, &mut r);
@@ -217,10 +238,23 @@ impl Ledge {
     // both containers have the same construction. Their closure, wear and
     // individual placement still come from their own seeds.
     fn companion(&self, room: &IndoorManifest, o: &mut IndoorObject) -> Option<(f32, f32)> {
-        if o.kind != ObjectKind::StorageBox || room.objects.len() == self.first_prop {
+        if room.objects.len() == self.first_prop {
             return None;
         }
         let previous = room.objects.last()?;
+        let support = &room.objects[self.support_id];
+        if support.kind == ObjectKind::WallShelf
+            && working::tableware(o.kind)
+            && working::tableware(previous.kind)
+            && room.generator_version >= working::VERSION
+        {
+            let z =
+                (previous.position - support.position).dot(support.transform().rotation * Vec3::Z);
+            return Some((previous.yaw - support.yaw, z));
+        }
+        if o.kind != ObjectKind::StorageBox {
+            return None;
+        }
         let mut r = stream(o.seed, u64::from_le_bytes(*b"BoxPairs"));
         if previous.kind != o.kind || r.random::<f32>() > 0.32 + self.alignment * 0.60 {
             return None;
@@ -233,7 +267,6 @@ impl Ledge {
         }
         o.size = previous.size;
         o.finish_seed = Some(previous.finish_seed.unwrap_or(previous.seed));
-        let support = &room.objects[self.support_id];
         let z = (previous.position - support.position).dot(support.transform().rotation * Vec3::Z);
         Some((previous.yaw - support.yaw, z))
     }
@@ -267,7 +300,12 @@ impl Ledge {
             if spare < 0. {
                 continue;
             }
-            let Some(x) = site(&self.gaps, half.x, r) else {
+            let adjacent = if attempt < 2 && paired.is_some() && working::tableware(o.kind) {
+                self.beside_last(room, half.x, r)
+            } else {
+                None
+            };
+            let Some(x) = adjacent.or_else(|| site(&self.gaps, half.x, r)) else {
                 continue;
             };
             let z = match (attempt, paired) {
@@ -280,26 +318,34 @@ impl Ledge {
                 .transform()
                 .transform_point(Vec3::new(x, support.size.y, z));
             o.yaw = support.yaw + yaw;
-            let (a, b) = o.bounds();
-            let overlaps =
-                |(min, max): (Vec3, Vec3)| a.cmplt(max + EDGE).all() && b.cmpgt(min - EDGE).all();
-            if room
-                .humans
-                .iter()
-                .any(|h| !h.neighbor && overlaps(h.bounds()))
-                || structure
-                    .get_or_init(|| room.camera_obstacles())
-                    .iter()
-                    .copied()
-                    .any(overlaps)
-                || !room.ornament_clear(o, support)
-            {
+            if !self.clear(room, structure, o) {
                 continue;
             }
             reserve(&mut self.gaps, x, half.x + EDGE);
             return true;
         }
         false
+    }
+
+    fn clear(
+        &self,
+        room: &IndoorManifest,
+        structure: &PlacementStructure,
+        o: &IndoorObject,
+    ) -> bool {
+        let (a, b) = o.bounds();
+        let overlaps =
+            |(min, max): (Vec3, Vec3)| a.cmplt(max + EDGE).all() && b.cmpgt(min - EDGE).all();
+        !room
+            .humans
+            .iter()
+            .any(|h| !h.neighbor && overlaps(h.bounds()))
+            && !structure
+                .get_or_init(|| room.camera_obstacles())
+                .iter()
+                .copied()
+                .any(overlaps)
+            && room.ornament_clear(o, &room.objects[self.support_id])
     }
 }
 

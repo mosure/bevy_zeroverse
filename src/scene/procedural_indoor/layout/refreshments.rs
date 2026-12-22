@@ -97,7 +97,15 @@ impl IndoorManifest {
                 break;
             }
             let seed = r.random();
+            // A closed microwave fits on a shallow tea counter. Sample it that
+            // way before testing the footprint, leaving room for other items.
+            let staff_oven = kind == ObjectKind::Microwave && objects::kitchen::staff_unit(support);
             let size = match kind {
+                ObjectKind::Microwave if staff_oven => objects::kitchen::dimensions_for_variant(
+                    kind,
+                    seed,
+                    objects::kitchen::STAFF_CLOSED,
+                ),
                 ObjectKind::CoffeeMaker => objects::hospitality::coffee::dimensions(seed),
                 ObjectKind::DrinkDispenser => objects::public::dimensions(kind, seed),
                 ObjectKind::Kettle => Vec3::new(
@@ -118,7 +126,10 @@ impl IndoorManifest {
             };
             let appliance = matches!(
                 kind,
-                ObjectKind::CoffeeMaker | ObjectKind::DrinkDispenser | ObjectKind::Kettle
+                ObjectKind::CoffeeMaker
+                    | ObjectKind::DrinkDispenser
+                    | ObjectKind::Kettle
+                    | ObjectKind::Microwave
             );
             // Barista equipment faces the staff aisle, self-service taps face
             // guests; kitchen equipment faces the accessible cabinet front.
@@ -161,6 +172,9 @@ impl IndoorManifest {
                         0.
                     };
                 let mut o = self.candidate(kind, position, size, facing, &mut r);
+                if staff_oven {
+                    o.variant = objects::kitchen::STAFF_CLOSED;
+                }
                 o.seed = seed;
                 o.support = Some(support.id);
                 o.solid = false;

@@ -1,5 +1,7 @@
 use super::*;
 use crate::scene::procedural_indoor::layout::ObjectKind;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod optical;
 mod pots;
 mod quality;
 #[test]

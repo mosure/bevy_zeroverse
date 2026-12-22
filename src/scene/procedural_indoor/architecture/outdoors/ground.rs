@@ -160,7 +160,8 @@ pub(super) fn grade(
     scene: &IndoorManifest,
     windows: &[WindowView],
     d: &District,
-) {
+) -> Vec<[Vec3; 2]> {
+    let mut foundation = Vec::new();
     let (surface, ground_label) = if scene.generator_version >= VERSION {
         let cover = Cover::site(scene.seed, d.building_fraction);
         (cover.surface(), cover.label("floor"))
@@ -176,7 +177,12 @@ pub(super) fn grade(
     let mut plots = Vec::with_capacity(6);
     surrounds(scene, windows, d, |r, court| plots.push((r, court)));
     if scene.generator_version >= OPEN_EDGE_VERSION {
-        skin::append(a.part(surface, &ground_label), &plots);
+        let raised = d.elevation.storeys != 0;
+        skin::append(
+            a.part(surface, &ground_label),
+            &plots,
+            raised.then_some(&mut foundation),
+        );
     }
     for (r, court) in plots {
         if scene.generator_version < OPEN_EDGE_VERSION {
@@ -214,6 +220,7 @@ pub(super) fn grade(
             );
         }
     }
+    foundation
 }
 
 pub(super) fn paving_label(version: u32, surface: Surface, name: &str, seed: u64) -> String {

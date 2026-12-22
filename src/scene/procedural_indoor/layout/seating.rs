@@ -38,8 +38,11 @@ impl SeatFit {
         right.iter().chain(left)
     }
 
-    pub(crate) fn worktop(&self, id: usize) -> Option<&OnceCell<tables::Clearance>> {
-        (id == self.table_id).then_some(&self.solid)
+    pub(crate) fn worktop(&self, table: &IndoorObject, version: u32) -> Option<&tables::Clearance> {
+        (table.id == self.table_id).then(|| {
+            self.solid
+                .get_or_init(|| tables::Clearance::at_version(table, version))
+        })
     }
 }
 
@@ -230,7 +233,13 @@ impl IndoorManifest {
                 .inverse()
                 .transform_point3(chair.position)
                 .xz();
-            let outline = tables::outline(&table);
+            // The insertion direction, supporting palms and subsequent
+            // collision trials all use the same table in local coordinates.
+            let fit = SeatFit::new(id, table.id);
+            let outline = fit
+                .worktop(&table, self.generator_version)
+                .unwrap()
+                .outline();
             let nearest = outline
                 .iter()
                 .enumerate()
@@ -311,7 +320,6 @@ impl IndoorManifest {
             }
             // Bounded backtracking retains a sampled insertion depth, never
             // forces a collision or changes the person's body dimensions to make it fit.
-            let fit = SeatFit::new(id, table.id);
             // A bay has a different outline and a reserved passage. Reuse
             // that space for all proposals, retaining its stricter furniture
             // margins even when the main room allows an under-desk fit.
@@ -520,7 +528,13 @@ mod tests {
                     continue;
                 }
                 let fit = SeatFit::new(id, table_id);
-                assert!(fit.worktop(chair.id).is_none());
+                assert!(fit.worktop(chair, room.generator_version).is_none());
+                assert_eq!(
+                    fit.worktop(table, room.generator_version)
+                        .unwrap()
+                        .outline(),
+                    tables::outline(table)
+                );
                 // Move the chair through the table, not just through valid poses.
                 for t in [0., 0.2, 0.45, 1.0, 0.] {
                     let mut moved = chair.clone();

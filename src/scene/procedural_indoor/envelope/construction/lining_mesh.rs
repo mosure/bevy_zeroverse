@@ -77,7 +77,15 @@ impl Skin {
         g.indices.extend([start, start + 1, start + 2]);
     }
 
-    fn strip(&mut self, x: [f32; 2], z: [f32; 2], y: [f32; 2], offset: Vec2, joint: bool) {
+    fn strip(
+        &mut self,
+        x: [f32; 2],
+        z: [f32; 2],
+        y: [f32; 2],
+        offset: Vec2,
+        joint: bool,
+        relief: f32,
+    ) {
         if y[1] <= y[0] {
             return;
         }
@@ -94,10 +102,12 @@ impl Skin {
                 joint,
             );
         };
-        if z == [0., 0.] {
+        if z == [0., 0.] && relief == 0. {
             band(y[0], y[1], 1., 1.);
         } else {
-            let end = ((y[1] - y[0]) * 0.5).min((-z[0]).max(-z[1]) * 1.5);
+            // Rib faces and their bevels end on the same rows, even where
+            // the front of the material is flat. Keep matching raster edges.
+            let end = ((y[1] - y[0]) * 0.5).min((-z[0]).max(-z[1]).max(relief) * 1.5);
             band(y[0], y[0] + end, 0., 1.);
             if y[1] - end > y[0] + end {
                 band(y[0] + end, y[1] - end, 1., 1.);
@@ -137,6 +147,10 @@ pub(super) fn build(
     };
     let pitch = s.module_width_m;
     let origin = s.phase * pitch;
+    let relief = if s.is_ribbed() { s.joint_depth_m } else { 0. };
+    // Strips arrive in horizontal order. Advance through the jambs once
+    // instead of rescanning every bay for each side of each narrow rib.
+    let mut bay = 0;
     let mut strip = |l: f32, r: f32, zl: f32, zr: f32, joint: bool| {
         if r <= l {
             return;
@@ -145,7 +159,13 @@ pub(super) fn build(
         // Match each cut of a panel through openings without continuing the same
         // patch of veneer/weave into its neighbour. Units remain metres.
         let offset = Vec2::new(module * 0.7548777, module * 0.5698403);
-        for xs in jambs.windows(2) {
+        while bay + 1 < jambs.len() && jambs[bay + 1] <= l {
+            bay += 1;
+        }
+        for xs in jambs[bay..].windows(2) {
+            if xs[0] >= r {
+                break;
+            }
             let x = [l.max(xs[0]), r.min(xs[1])];
             if x[1] <= x[0] {
                 continue;
@@ -155,11 +175,11 @@ pub(super) fn build(
             let mut bottom = 0_f32;
             for h in &holes {
                 if middle > h.min.x && middle < h.max.x {
-                    skin.strip(x, z, [bottom, h.min.y.min(height)], offset, joint);
+                    skin.strip(x, z, [bottom, h.min.y.min(height)], offset, joint, relief);
                     bottom = bottom.max(h.max.y);
                 }
             }
-            skin.strip(x, z, [bottom, height], offset, joint);
+            skin.strip(x, z, [bottom, height], offset, joint, relief);
         }
     };
     let half = s.joint_width_m * 0.5;
@@ -181,7 +201,7 @@ pub(super) fn build(
     strip(last, right, 0., 0., false);
     let label = format!("wall#finish{}", s.finish_slot);
     a.append_part(s.stock.surface(), label, skin.board);
-    let backing = if s.stock == super::super::lining::LiningStock::AcousticFabric {
+    let backing = if s.stock == super::super::lining::LiningStock::AcousticFabric || s.is_ribbed() {
         Surface::Rubber
     } else {
         Surface::Paint
@@ -235,13 +255,31 @@ mod tests {
             phase: 0.17,
             bond_offset: 0.5,
         };
-        for (angle, courses) in [
-            (0., None),
-            (1.13, None),
-            (0., Some(bond)),
-            (2.68, Some(bond)),
+        let rib = WallLining {
+            module_width_m: 0.163,
+            joint_width_m: 0.026,
+            joint_depth_m: 0.013,
+            ..s
+        };
+        let stacked = WallLining {
+            courses: Some(bond),
+            ..s
+        };
+        for (angle, s) in [
+            (0., s),
+            (1.13, s),
+            (0., stacked),
+            (2.68, stacked),
+            (0.84, rib),
+            (
+                2.32,
+                WallLining {
+                    stock: LiningStock::AcousticFabric,
+                    ..rib
+                },
+            ),
         ] {
-            let s = WallLining { courses, ..s };
+            let courses = s.courses;
             let tf = Transform::from_xyz(7., 0., -5.).with_rotation(Quat::from_rotation_y(angle));
             let n = tf.rotation * Vec3::Z;
             let mut a = Assembly::default();
@@ -279,11 +317,13 @@ mod tests {
                         .any(|h| pt.cmpgt(h.min).all() && pt.cmplt(h.max).all());
                     let hits = hit(x, y);
                     assert_eq!(hits.len(), usize::from(!empty));
-                    assert!(hits.iter().all(|t| (0.14999..=0.15501).contains(t)));
+                    assert!(hits
+                        .iter()
+                        .all(|t| (0.14999..=0.15001 + s.joint_depth_m).contains(t)));
                 }
             }
             let seam = (s.phase + courses.map_or(0., |c| c.bond_offset)) * s.module_width_m;
-            assert!((hit(seam, 0.70)[0] - 0.155).abs() < 1e-5);
+            assert!((hit(seam, 0.70)[0] - 0.15 - s.joint_depth_m).abs() < 1e-5);
             assert!((hit(seam + 0.04, 0.70)[0] - 0.15).abs() < 1e-5);
             if let Some(c) = courses {
                 let joint = (c.phase + 1.) * c.height_m;

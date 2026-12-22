@@ -164,10 +164,13 @@ impl Assembly {
             let backlit =
                 super::materials::window_textile::receives_transmitted_shadows(surface, &semantic);
             let sky = semantic == SemanticLabel::Sky;
+            let exterior = label.split('#').any(|tag| tag == "exterior");
+            let material = materials.for_part(surface, &label);
+            let tag = materials.shading_tag(sky, exterior, &material);
             let mut entity = commands.spawn((
                 Name::new(format!("{label}/{surface:?}")),
                 Mesh3d(meshes.add(geometry.into_mesh())),
-                MeshMaterial3d(materials.for_part(surface, &label)),
+                MeshMaterial3d(material),
                 semantic,
                 IndoorSurface(surface),
                 OvoxelTracked,
@@ -176,11 +179,11 @@ impl Assembly {
             if backlit {
                 entity.insert(bevy::light::TransmittedShadowReceiver);
             }
-            if sky {
-                entity.insert(super::architecture::background::SKY_TAG);
-            }
-            if label.split('#').any(|tag| tag == "exterior") {
+            if exterior {
                 entity.insert(OvoxelExcluded);
+            }
+            if let Some(tag) = tag {
+                entity.insert(tag);
             }
             if matches!(
                 surface,
@@ -436,6 +439,9 @@ fn build_product(
             .filter(|(_, label)| super::motion::tag(label) == Some(id))
             .cloned()
             .collect();
+    }
+    if o.kind == ObjectKind::Books && version >= literature::collection::VERSION {
+        literature::collection::order_moving_parts(&mut a);
     }
     a
 }

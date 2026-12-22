@@ -120,6 +120,34 @@ support relationships, camera paths and optional world rotation.
 - Furniture placement blends activity priors over continuously sampled functional
   zones, partitions, spacing, object proportions and coordinated finishes.
   Supporting surfaces and circulation space constrain placement.
+- From generator 558, a staff break area can combine a wall counter, a sink or
+  refrigerator, dining tables and informal seating. The counter needs a solid
+  wall run and a clear approach. Smaller spaces can keep just the counter.
+  Lounges and coworking spaces sometimes share these facilities.
+- From generator 561, some cafeterias mix communal tables with smaller groups
+  of two to four seats. These tables can turn to fit narrow bays. They keep
+  clear of whole rows, staff access, queues and circulation routes. Each needs
+  a usable chair on both sides. Quieter venues can keep the open space.
+- From generator 563, diners sometimes arrive in pairs. Restaurants favour
+  sharing a table more than cafés. A pair can take two nearby seats in the
+  same dining area without changing the attendance draw or displacing a
+  laptop user. If the first seats don't fit, a companion can take a spare
+  place near a diner who is already seated. A booth stays fixed while its
+  occupants shift along the cushions to clear the table and one another.
+  The venue influences flowers, potted plants and dispensers.
+  Individual tables can stay bare, have drinks near the seats, or serve meals.
+  The table clutter settings still control activation and amount.
+- From generator 564, cafés, cafeterias and restaurants can furnish several
+  tables from the same batch of chairs, add a second finish or mix in
+  replacements. Seats at a table can share a back design, base and upholstery
+  while retaining individual dimensions and wear. High stools and lecture
+  seating keep their own fitting rules.
+- Coffee tables can have loose seats, a sofa, or both. A laptop on a low table
+  faces a nearby seat, while typing poses require a working-height surface.
+  A sofa can seat several people. Each person's `chair` identifies the sofa
+  and `pose_program.waiting_seat.bay` identifies their place on the upholstery.
+  Chaise extensions and obstructed cushions stay out of the seat draw.
+  Conversation partners must share a clear sightline.
 - Auditorium seats tip up about a rear bearing between two floor-mounted
   supports. Folded seats are excluded from seated-human placement. Portable
   classroom chairs have a bent-tube frame and a contoured writing tablet on
@@ -163,6 +191,14 @@ support relationships, camera paths and optional world rotation.
   modular upholstered seating are included. Builders also cover shelving/books,
   potted plants, bins, whiteboards, displays, computers, clocks, rugs, lighting,
   storage and tabletop drinks, stationery, microphones and phones.
+  Starting with generator 562, floor planting favours walls, columns and
+  furniture for low pots. Taller plants can still mark freestanding islands.
+  The room samples its full set of plants first. Nearby pots can follow one
+  another along the same wall, including angled walls. A move must preserve
+  usable aisles, doors, access to fixtures and support under the canopy.
+  Each pot stays in its own zone and on its original floor level. If the
+  perimeter is busy, the sampler tries up to six nearby wall recesses or furniture ends
+  before falling back to the original valid location.
   Supported belongings use area-aware count/coverage budgets, unequal task
   clusters, independent headings and a scattered component. Loose belongings
   avoid a sampled work patch; exact support outlines and inter-object clearance
@@ -216,10 +252,30 @@ support relationships, camera paths and optional world rotation.
   between post-mounted edge clips or continuous channels. Metal jaws and rubber
   gaskets grip both faces. Channel ends follow the stair rake. Each installation
   records the hardware dimensions, finish and clip heights or channel setback.
-  Opaque perimeter walls can carry
-  veneer, acoustic fabric or ceramic slab linings. The manifest records their
-  installed height, module pitch, recessed joints and finish. Panels end at the
-  actual openings and share the wall semantic class.
+  Opaque perimeter walls can carry veneer, acoustic fabric, ceramic slab, brick
+  or concrete block linings. The manifest records their installed height,
+  module pitch, recessed joints and finish. Panels end at the actual openings
+  and share the wall semantic class.
+  From generator 568, one eligible wall can carry closely spaced upright
+  veneer or fabric ribs. The gaps expose a recessed backing. Ribs follow
+  the roof and stop at openings. Pitch increases on long walls to bound the
+  mesh size. Look for `Ribbed` in `wall_lining_arrangement` or call
+  `WallLining::is_ribbed()` on the recorded lining.
+  From generator 574, pitch sets the range of gap widths and the gap
+  limits recess depth. Both dimensions vary even on wide battens. The
+  manifest stores the resulting profile in metres.
+
+  From generator 565, a painted feature wall may have a low dado, an upper
+  colour, a broad stripe, a vertical bay or an arch on uninterrupted plaster.
+  Some rooms keep whole-wall finishes. A common height can tie two walls
+  together, and nearby window sills or heads can set the paint line.
+  The design uses the room seed. It can use plain paint or textured stock.
+  Openings, lining and ceiling shape limit the available area, and a mural
+  takes precedence. The renderer divides the inside face along paint edges,
+  preserving the wall label and the original surface depth. The
+  `wall_paint_layout` metric counts designs on the finished walls after
+  mural placement. The `paint_*` dimensions are measured in metres.
+
   Interior columns can be cast concrete, painted plaster, timber veneer or sheet
   metal. Wrapped shafts can have recessed horizontal joints and a separate base.
   Their texture coordinates follow the perimeter in metres and their tops follow
@@ -253,6 +309,14 @@ support relationships, camera paths and optional world rotation.
   Material manifests record the installation and pattern registration. Mineral
   floors can use matching or contrasting grout. Mesh parts remain batched by
   material and semantic class within each instance, with bounded texture slots.
+- From generator 560, carpet dye lines can form staggered courses, diagonal
+  latticework, chevrons or paired stripes. The main floor also varies across
+  the room. Brushed pile, timber tones and polished or scuffed areas can
+  continue across stock repeats. Wear near entrances follows actual openings.
+  The renderer samples a single 128² or 256² mipmapped finish per room in
+  metric coordinates. It shares the stock normal and packed occlusion maps.
+  Stair treads and independently refitted floors keep their own finishes.
+  These optical changes leave the mesh and geometric annotations unchanged.
 - Daylight, overcast and evening vary sun direction/intensity, luminaire output,
   exposure and color temperature. Shadowed lights, transmission, a generated
   environment reflection proxy, native SSAO, FXAA and restrained bloom serve RGB.
@@ -278,6 +342,26 @@ support relationships, camera paths and optional world rotation.
   Underfilled lounges complete accepted sofa groups with front or side tables and
   reading lamps after service furnishing. These bounded recovery proposals retain
   the same furnishing minimum, floor/step support and collision checks.
+- From generator 566, wall clock heights refer to dial centres above the
+  local floor. A second clock is more likely across a partition or facing
+  the opposite audience in a large room. Spacing also depends on dial size.
+- From generator 571, a noticeboard can be empty, collect loose postings,
+  display rows of flyers or group handwritten tasks into columns. Papers
+  step down in format to clear the frame and divider. Each board has at most
+  one calendar. Posters, announcements and schedules draw different topics
+  from a shared pool, even when only some texture pages are requested.
+  From generator 572, each sheet reserves a clear strip for the pin heads.
+  `noticeboard_arrangement` describes the intended layout and
+  `noticeboard_note_count` counts the sheets that fit.
+- From generator 567, some wall shelves carry supplies for nearby activities.
+  A tea station can have clean cups, glasses, plates or bowls even in an office.
+  A ledge near desks might hold files or a small speaker. Height, depth and
+  free space limit what fits. Stored cups are empty. From generator 570,
+  matching stored bowls and plates share a profile within each finish.
+  From generator 573, some dry mug sets rest on their rims. Handles can
+  line up or turn toward the aisle when the whole row still fits. The
+  metrics report `shelf_mug_contact` and `shelf_mug_handle_forward`, where
+  +1 faces the aisle, 0 follows the shelf and −1 faces the wall.
 - Bookcases and open cabinets hold upright rows, supported leaning rows and
   horizontal stacks. Storage units placed along an activity-zone edge face
   their openings into that zone. Leaning books rest on the shelf and bear against the next
@@ -290,7 +374,16 @@ support relationships, camera paths and optional world rotation.
   vary by edition, and some prints have spot varnish registered to the ink.
   The artwork uses the binding surface in RGB and surface annotations. Dataset
   metrics count binding types, back covers facing up, and head-to-tail placement
-  within loose stacks. Books retain the books semantic label, and bookends belong
+  within loose stacks. From generator 569, neighbouring groups on a support
+  coordinate jacket choices before reusing a title. Matching sets can still
+  repeat. From generator 575, the tabletop gets first choice. Books for
+  the shelf underneath reserve their titles before checking seat clearance.
+  If a person blocks a stack, the remaining books keep their covers.
+  From generator 576, the room's eight book editions also check for
+  repeated wording. A later duplicate gets a different title on both
+  spine and front. This check uses the material seed even when only one
+  jacket is requested. The renderer still builds only the requested maps.
+  Books retain the books semantic label, and bookends belong
   to the shelving that supports them. Open-frame
   bookcases have recessed decks bearing on side rails, with a diagonal brace,
   alternating bay braces or horizontal stretchers behind the rear posts.
@@ -340,6 +433,44 @@ width and height of each aperture. Buildings and their sidewalks must fit
 outside the near plots and below the finite sky. Open greens and views through
 clerestories are part of the distribution. The layout depends on the permanent
 openings and the seed, so moving or adding cameras preserves the neighborhood.
+
+From generator 559, a windowed room can overlook the street from one to three
+storeys up. Offices and circulation spaces have a higher chance of an upper
+floor than shops. Either can still occur at street level. Open frontages and
+courtyards stay on grade. Only the surrounding site moves. The occupied floor
+remains at local Y = 0, including across the doorway into the adjoining room.
+The site follows the stepped outline of that room down to the street.
+
+Higher sightlines expose rooflights, mechanical equipment and solar arrays.
+Folded roof edges meet the gable face or shed wall along shared seams.
+On visible pitched roofs, metal seams follow the slope and tile courses
+overlap downhill. Their relief and roughness are filtered together as the
+roof recedes. The ridges in these finishes do not change geometric depth.
+Chimney stacks and roof plant break up the more distant rooflines.
+Some neighbouring facades use staggered brickwork or larger concrete
+blocks. Joint depth, bond, unit dimensions and mortar colour vary by site.
+The distant walls share filtered colour, relief and roughness maps across
+their tints so the number of brick courses adds no geometry.
+The distant street mixes recessed windows, balconies, shaded shopfronts and
+trees. Some stretches open onto planted retaining walls or lower buildings
+with roof gardens. Low shrubs grow in patches between the taller trees.
+Denser streets are more likely to stay built up.
+Some ground-floor sites also face a continuous street. In the metrics,
+`exterior_storeys_below_room` counts complete storeys,
+`exterior_floor_above_grade_m` includes the threshold above the pavement,
+and `exterior_perimeter_street` records whether the distant row was built.
+`exterior_planted_plot_fraction` gives the share of that row's lots set aside
+for planting, including roof gardens. It is zero when there is no row.
+`exterior_solar_probability` gives the local probability of selecting a
+solar array before checking roof space and pitch. Some streets have none.
+At dusk, some bays show a broad ceiling light or a smaller pool of light
+lower on the wall. Curtains, shades and frames break up the glow.
+These distant windows use shared textures and add no light or shadow passes.
+In bright rooms looking onto a darker street, the exterior surfaces receive
+less of the room's indirect light. Direct sunlight and interior lighting
+are unchanged.
+Sealed windows on distant buildings are opaque backings with a window label.
+Through-glass annotations can see them through the room's transparent glazing.
 
 An open garden can stay low or support a larger tree above its understory.
 Broadleaf crowns spread, fork upwards or flatten near the top. Woodland
@@ -522,6 +653,53 @@ python crates/ffi/python/test_indoor.py
 python scripts/test_indoor_report.py
 ```
 
+For a quick check of interior details, the first command exercises wall seams,
+stored cups, book reservations and sparse texture requests on the CPU. It also
+checks that the inspection cameras have subjects in all six storage fixtures.
+The next two render posted sheets from two directions and compare their
+print, semantic label, normal and metric depth. They use the same fixture
+search in an open office and a classroom.
+
+```sh
+cargo test -p bevy_zeroverse --lib --features human_motion -- --test-threads=1 \
+  opposing_edges_match_exactly put_away_mugs a_blocked_lower_stack \
+  choosing_other_prints two_weather_data_spines sparse_book_orders shelf_capture_subjects
+cargo test -p bevy_zeroverse --lib furnished_noticeboard_print -- --ignored
+NOTICE_CLASSROOM=1 cargo test -p bevy_zeroverse --lib furnished_noticeboard_print -- --ignored
+```
+
+For the native storage checks, the cameras aim at the contents of an installed
+compartment. With generator 576, the bound files are in Coworking 467027,
+the open cabinet with a vase and books is in Breakroom 467131, and the wall
+cabinet is in Training 467234. The two book cover views look at the same
+printed row from opposite angles. Run the render tests one at a time to share
+the headless sampler.
+
+```sh
+cargo test -p bevy_zeroverse --lib --features human_motion \
+  storage::bookcase::tests::optical -- --ignored --nocapture --test-threads=1
+```
+
+For a visual check with generator 576, choose Mixed, seed 64 and furnishing
+density 0.65. In this studio, compare human densities 0 and 0.25. A seated
+person needs the space in front of the coffee table's lower shelf. The
+lower stack disappears, but the top book keeps its *Social Spaces* cover.
+In Mixed room 7500557 at the same furnishing density with no people,
+look for *Ocean Science* and *Weather Data* on either side of *Alpine Routes*.
+
+To review the view through windows, the first command below writes a CPU
+preview and report for 64 furnished rooms to `out/exterior_diversity`.
+The next two measure exterior mesh construction and material preparation on
+the same 192 sites. The last one uses a native renderer to check depth and
+semantic labels at the edge of an oblique window opening in room 7652369.
+
+```sh
+cargo test -p bevy_zeroverse --lib exterior_population_qualification -- --ignored
+cargo test -p bevy_zeroverse --lib compare_exterior_assembly_at_the_same_apertures -- --ignored --nocapture
+cargo test -p bevy_zeroverse --lib installed_facade_sheets_fit_the_site_budget -- --ignored --nocapture
+cargo test -p bevy_zeroverse --lib through_glass_returns_the_near_jamb -- --ignored
+```
+
 Native GPU tests need a working display/adapter. The capture test exercises an
 empty asset root, odd image dimensions, rotated scenes, all five modalities, real
 OBBs, asset residency and switches back to Cornell/simple rooms. Legacy semantic
@@ -565,8 +743,9 @@ building grammar: curved exterior walls, arbitrary multi-storey connectivity,
 structural analysis and building-code compliance are not implemented. The
 adjoining room and mezzanine decks remain rectangular. ARDY does not synthesize
 stair climbing; unsupported level transitions are excluded from motion planning.
-Material, clutter and AnnyBody garment surfaces still look synthetic. Outdoor
-trees are not implemented in this scene. The existing human mode remains.
+Material, clutter and AnnyBody garment surfaces can still look synthetic.
+Exterior trees are generated in the garden parcels and distant street
+described above. The distant scenery is designed to be seen from the room.
 
 Native Auto uses multi-bounce diffuse transport computed from the generated
 triangles on the GPU, with an independent CPU oracle. The filtered probe volume

@@ -19,11 +19,11 @@ impl IndoorManifest {
 /// Name, room seed, wearer seed and hair style. Exercise the same exact
 /// chair fits in the contact tests and the optional camera captures.
 pub(super) const BACKRESTS: [(&str, u64, u64, u8); 5] = [
-    ("default", 93026, 6_407_001_125_913_429_829, 10),
+    ("default", 93024, 4_742_913_179_242_558_952, 10),
     ("arm", 93001, 3_221_895_657_188_412_785, 12),
     ("elbow", 93006, 17_767_368_078_101_566_181, 14),
     ("low", 93002, 13_447_748_993_786_387_814, 10),
-    ("high", 93010, 12_275_675_294_411_049_701, 9),
+    ("high", 93010, 15_427_975_080_255_625_928, 9),
 ];
 
 // A new desk layout or an extra laptop can replace the population of a

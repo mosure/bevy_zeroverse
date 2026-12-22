@@ -27,10 +27,11 @@ pub(super) fn glass(
 
 pub(super) fn cup(
     o: &IndoorObject,
-    version: u32,
+    scene: &IndoorManifest,
     categories: &mut Categories,
     numeric: &mut NumericCollector,
 ) -> io::Result<()> {
+    let version = scene.generator_version;
     let p = beverages::parameters_at(o, version);
     let f = CupForm::sample_at(o, &p, version);
     if o.kind == ObjectKind::Mug {
@@ -45,6 +46,26 @@ pub(super) fn cup(
             "Mug_construction",
             format!("{profile}-{support}"),
         );
+        if let Some(shelf) = o
+            .support
+            .and_then(|id| scene.objects.get(id))
+            .filter(|s| s.kind == ObjectKind::WallShelf)
+        {
+            let contact = if f.rim_down {
+                "rim"
+            } else if f.saucer.is_some() {
+                "saucer"
+            } else {
+                "foot"
+            };
+            category(categories, "shelf_mug_contact", contact);
+            // +Z points out of the ledge. The cup form measures heading
+            // from local +X towards +Z, opposite the object's Y rotation.
+            numeric.push(
+                "shelf_mug_handle_forward",
+                f64::from((f.yaw_rad - (o.yaw - shelf.yaw)).sin()),
+            )?;
+        }
     } else {
         let jacket = match &f.sleeve {
             Some(s) if s.printed => "printed",

@@ -18,7 +18,11 @@ const BACKED_LABELS: u32 = 506;
 // Glass needs a two-sided film. Solid supermarket packaging keeps back
 // face culling even when it carries exactly the same artwork.
 const FILM: usize = 2510;
+pub(crate) const STOCK_PRINT_VERSION: u32 = 558;
 pub(crate) const LOTS: usize = 6;
+pub(crate) fn bottle_film(lot: usize) -> usize {
+    FILM + lot % LOTS
+}
 pub(crate) fn retail_finish(lot: usize) -> usize {
     FIRST + lot % LOTS
 }
@@ -58,7 +62,7 @@ impl Print {
     }
     pub fn at_version(mut self, version: u32) -> Self {
         if self.bottle && version >= BACKED_LABELS {
-            self.slot = FILM + self.slot - FIRST;
+            self.slot = bottle_film(self.slot - FIRST);
         }
         self
     }
@@ -153,6 +157,19 @@ pub(super) fn install(
             );
         }
         use crate::scene::procedural_indoor::objects::{containers::bins, public::dispenser};
+        if scene.generator_version >= STOCK_PRINT_VERSION {
+            // Unfiltered catalogue views have no part list. Ask the same shelf
+            // recipes for their actual lots. Normal capture uses the keys above.
+            for o in &scene.objects {
+                crate::scene::procedural_indoor::objects::kitchen::contents::visit_prints(
+                    o,
+                    scene.generator_version,
+                    |key| {
+                        keys.insert(key);
+                    },
+                );
+            }
+        }
         if scene.generator_version >= dispenser::VERSION {
             for o in scene
                 .objects

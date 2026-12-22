@@ -124,7 +124,9 @@ Vulkan runs used lossless RGB, semantics and linear depth at 512 × 352,
 rays and 95th percentile error below 1 mm. Rays use a five-pixel stride
 and require a matching semantic class in the four adjacent pixels. Only
 faces carrying the clothes label are compared for the display and rack checks. The peg
-stand view frames the post and crown.
+stand view frames the post and crown. The table records the original run.
+[Generator 564](fitted_products_and_camera_admission.md#inspection-views-at-generator-564)
+uses coworking room 466239 for the backpack and satchel.
 
 | Room seed | Target | Output variable | Matched pixels | 95th percentile depth error in mm |
 |---|---|---|---:|---:|

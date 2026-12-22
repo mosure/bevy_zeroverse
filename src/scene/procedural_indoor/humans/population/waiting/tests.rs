@@ -1,3 +1,4 @@
+mod sofa;
 use super::*;
 use crate::scene::procedural_indoor::{geometry::Geometry, humans, objects};
 
@@ -179,6 +180,162 @@ fn courtyard_visitors_rest_on_real_park_benches_without_blocking_the_path() {
     assert!(visitors >= 16 && contacts >= 8 && occupied[2] > 0 && occupied[1] + occupied[3] > 0);
 }
 
+fn check_seat_contact(
+    scene: &IndoorManifest,
+    h: &IndoorHuman,
+    mesh: &humans::HumanAssembly,
+    bank: &IndoorObject,
+    place: poses::WaitingSeat,
+) -> f32 {
+    let seed = scene.seed;
+    let seat = objects::build_manifest_object(scene, bank);
+    let local = bank.transform().compute_affine().inverse() * h.transform().compute_affine();
+    let mut closest = f32::INFINITY;
+    for x in [-0.10, -0.05, 0., 0.05, 0.10] {
+        for z in [-0.11, -0.05, 0., 0.05, 0.09] {
+            let q = h.joints[0].xz() + Vec2::new(x, z);
+            let bank_xz = local.transform_point3(Vec3::new(q.x, 0., q.y)).xz();
+            let top = seat
+                .parts
+                .values()
+                .flat_map(|g| vertical_hits(g, bank_xz))
+                .filter(|y| (y - place.seat_height_m).abs() < 0.045)
+                .max_by(f32::total_cmp);
+            let pants = vertical_hits(&mesh.parts[&HumanSurface::Trousers], q)
+                .filter(|y| *y > place.seat_height_m - 0.20)
+                .min_by(f32::total_cmp);
+            if let Some((pants, top)) = pants.zip(top) {
+                closest = closest.min(pants - top);
+            }
+        }
+    }
+    let sole = mesh.parts[&HumanSurface::Sole]
+        .positions
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::INFINITY, f32::min);
+    assert!(sole.abs() < 0.003, "{seed} sole {sole}");
+    for (hip, knee, ankle) in [(13, 14, 15), (17, 18, 19)] {
+        let j = &mesh.local_joints;
+        let original = &h.joints;
+        for (a, b) in [(hip, knee), (knee, ankle)] {
+            assert!((j[a].distance(j[b]) - original[a].distance(original[b])).abs() < 0.001);
+        }
+        assert!(j[ankle].xz().distance(original[ankle].xz()) < 0.001);
+    }
+    closest
+}
+
+#[test]
+fn booth_diners_sit_on_the_cushion_with_room_for_shoes_and_sleeves() {
+    use crate::{
+        human_motion::{HumanMotionConfig, HumanMotionEngine},
+        scene::procedural_indoor::{
+            humans::activity::{fast, Clip},
+            objects::chairs::DINING_FRAMES_VERSION,
+        },
+    };
+    let policy = HumanMotionConfig {
+        engine: HumanMotionEngine::Procedural,
+        fraction: 1.,
+        max_actors: 16,
+        locomotion_fraction: 0.,
+        ..default()
+    };
+    let (mut resting, mut gestured, mut animated) = (0, 0, 0);
+    let mut total = 0;
+    for layout in [IndoorLayout::Cafe, IndoorLayout::Restaurant] {
+        let mut fitted = 0;
+        for seed in 8_330_000..8_330_064 {
+            let mut room =
+                IndoorManifest::furnished_fixture(DINING_FRAMES_VERSION, seed, layout, 0.65, 1.)
+                    .unwrap();
+            fast::select(&mut room, &policy);
+            humans::validate(&room).unwrap();
+            for h in &room.humans {
+                let Some(place) = h.waiting_seat() else {
+                    continue;
+                };
+                let bank = &room.objects[h.chair.unwrap()];
+                if bank.kind != ObjectKind::Banquette {
+                    continue;
+                }
+                // A waiting bench by the entrance can also be a banquette.
+                let Some(id) = bank.interaction_target else {
+                    continue;
+                };
+                let table = &room.objects[id];
+                assert_eq!(table.kind, ObjectKind::Table);
+                assert!(valid(&room, bank, h, place));
+                resting += (0..2)
+                    .filter(|&arm| poses::lap::palm_down(h, &h.joints, arm))
+                    .count();
+                let mesh = humans::build_human(h);
+                let contact = check_seat_contact(&room, h, &mesh, bank, place);
+                assert!(contact.abs() < 0.025, "{layout:?} {seed} contact {contact}");
+                let local =
+                    table.transform().compute_affine().inverse() * h.transform().compute_affine();
+                let geometry =
+                    objects::tables::Clearance::at_version(table, room.generator_version);
+                for (surface, geometry_part) in &mesh.parts {
+                    for v in &geometry_part.positions {
+                        let p = local.transform_point3(Vec3::from(*v));
+                        if p.y <= table.size.y {
+                            assert!(
+                                !geometry.hits_capsule(p, p, 0.),
+                                "{layout:?} {seed} diner {} {surface:?} into table {} at {p:?}",
+                                h.id,
+                                table.id
+                            );
+                        }
+                    }
+                }
+                if let Some(activity) = room
+                    .supported_activities
+                    .iter()
+                    .find(|a| a.actor_id == h.id)
+                {
+                    let clip = Clip::new(activity, h, &mesh);
+                    let start = clip.at(activity.phase(0.));
+                    let mut travel = 0_f32;
+                    for step in 0..=24 {
+                        let frame = clip.at(activity.phase(step as f32 / 24.));
+                        for k in [0, 13, 14, 15, 16, 17, 18, 19, 20] {
+                            assert!(
+                                mesh.local_joints[k].distance(frame.joints[k]) < 1e-5,
+                                "{layout:?} {seed} lost seat support at joint {k}"
+                            );
+                        }
+                        for i in [7, 11] {
+                            let [elbow, wrist, palm] =
+                                [i - 1, i, i + 1].map(|k| local.transform_point3(frame.joints[k]));
+                            assert!(
+                                !geometry.hits_capsule(elbow, wrist, 0.018)
+                                    && !geometry.hits_capsule(wrist, palm, 0.016),
+                                "{layout:?} {seed} diner {} arm {i} meets table {id} at {step}",
+                                h.id
+                            );
+                            travel = travel.max(frame.joints[i].distance(start.joints[i]));
+                        }
+                    }
+                    animated += 1;
+                    gestured += usize::from(travel > 0.05);
+                }
+                fitted += 1;
+            }
+            if fitted >= 12 {
+                break;
+            }
+        }
+        assert!(fitted >= 10, "only {fitted} diners in {layout:?}");
+        total += fitted;
+    }
+    eprintln!(
+        "checked {total} booth diners, {resting} resting palms, {gestured}/{animated} gestured"
+    );
+    assert!(resting > total / 2 && resting < 2 * total && animated >= 12 && gestured >= 4);
+}
+
 #[test]
 fn waiting_passengers_bear_on_the_rendered_seat_with_grounded_shoes() {
     let mut count = 0;
@@ -203,44 +360,9 @@ fn waiting_passengers_bear_on_the_rendered_seat_with_grounded_shoes() {
                 continue;
             }
             let mesh = humans::build_human(h);
-            let seat = objects::build_manifest_object(&scene, bank);
+            let closest = check_seat_contact(&scene, h, &mesh, bank, place);
             let local =
                 bank.transform().compute_affine().inverse() * h.transform().compute_affine();
-            let mut closest = f32::INFINITY;
-            for x in [-0.10, -0.05, 0., 0.05, 0.10] {
-                for z in [-0.11, -0.05, 0., 0.05, 0.09] {
-                    let q = h.joints[0].xz() + Vec2::new(x, z);
-                    let bank_xz = local.transform_point3(Vec3::new(q.x, 0., q.y)).xz();
-                    let top = seat
-                        .parts
-                        .values()
-                        .flat_map(|g| vertical_hits(g, bank_xz))
-                        .filter(|y| (y - place.seat_height_m).abs() < 0.045)
-                        .max_by(f32::total_cmp);
-                    let pants = vertical_hits(&mesh.parts[&HumanSurface::Trousers], q)
-                        .filter(|y| *y > place.seat_height_m - 0.20)
-                        .min_by(f32::total_cmp);
-                    if let Some((pants, top)) = pants.zip(top) {
-                        closest = closest.min(pants - top);
-                    }
-                }
-            }
-            let sole = mesh.parts[&HumanSurface::Sole]
-                .positions
-                .iter()
-                .map(|p| p[1])
-                .fold(f32::INFINITY, f32::min);
-            assert!(sole.abs() < 0.003, "{seed} sole {sole}");
-            for (hip, knee, ankle) in [(13, 14, 15), (17, 18, 19)] {
-                let j = &mesh.local_joints;
-                let original = &h.joints;
-                for (a, b) in [(hip, knee), (knee, ankle)] {
-                    assert!(
-                        (j[a].distance(j[b]) - original[a].distance(original[b])).abs() < 0.001
-                    );
-                }
-                assert!(j[ankle].xz().distance(original[ankle].xz()) < 0.001);
-            }
             if bank.kind == ObjectKind::BeamSeating {
                 let stock = BeamSeating::for_object(bank);
                 let arms = [place.bay, place.bay + 1].map(|index| stock.arm_x(bank, index));

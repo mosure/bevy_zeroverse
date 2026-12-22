@@ -51,7 +51,7 @@ fn fitting_to_a_near_desk_keeps_both_hands_clear_of_the_trousers() {
         (IndoorLayout::Coworking, 552, 19),
         (IndoorLayout::Coworking, 555, 2),
     ] {
-        let room = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.75).unwrap();
+        let room = IndoorManifest::furnished_557(seed, layout, 0.65, 0.75);
         assert!(room.objects[seat].interaction_target.is_some());
         let person = room
             .humans

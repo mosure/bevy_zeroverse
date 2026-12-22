@@ -118,7 +118,7 @@ Set the indicated environment variable to a PNG destination for a gallery.
 | --- | ---: | --- |
 | `::optical::woody_studio` | 467036 | `ZV_WOODY_STUDIO` |
 | `::optical::woody_office` | 467044 | `ZV_WOODY_OFFICE` |
-| `::optical::woody_lounge` | 467200 | `ZV_WOODY_LOUNGE` |
+| `::optical::woody_lounge` | 467142 | `ZV_WOODY_LOUNGE` |
 
 The tests capture RGB, semantic labels and linear depth at 512 × 352
 with 2× supersampling. Rays from the reported calibration must match the
@@ -126,7 +126,10 @@ installed plant mesh. A second check counts rays hitting actual foliage
 within 0.15 mm of the recorded depth. This prevents the pot or trunk alone
 from satisfying the visibility check.
 
-The native software Vulkan run checked 10,741 labeled plant samples over
+The original native software Vulkan run used lounge 467200. The
+[generator 564 fixture](fitted_products_and_camera_admission.md#inspection-views-at-generator-564)
+selects supported woody plants in lounge 467142.
+The original run checked 10,741 labeled plant samples over
 nine views. The largest per-view 95th percentile depth error was 0.00242 mm
 rounded up. Of the sampled rays, 8,512 matched visible foliage within
 0.15 mm, with at least 168 per view. Hardware GPU performance and browser

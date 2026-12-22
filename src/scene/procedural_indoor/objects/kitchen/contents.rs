@@ -158,10 +158,119 @@ impl ShelfStock {
     }
 }
 
-pub(crate) fn build(a: &mut Assembly, items: &[StoredItem]) {
+pub(super) fn cold_shelf(
+    o: &IndoorObject,
+    p: &KitchenProgram,
+    product: &appliances::program::ApplianceProgram,
+    level: usize,
+    version: u32,
+) -> Vec<StoredItem> {
+    let (depth, z) = body(o, p);
+    let half = (o.size.x - 0.018) * 0.45;
+    let y = product.shelf_levels_m[level];
+    let top = product
+        .shelf_levels_m
+        .get(level + 1)
+        .copied()
+        .unwrap_or(product.shelf_top_m);
+    shelf_contents(
+        o,
+        level as u32,
+        (
+            Vec2::new(-half, z - depth * 0.42),
+            Vec2::new(half, z + depth * 0.42),
+        ),
+        y + 0.007,
+        top - y - 0.020,
+        version,
+    )
+}
+
+pub(super) fn case_shelf(
+    o: &IndoorObject,
+    level: u32,
+    size: Vec3,
+    y: f32,
+    z: f32,
+    count: u32,
+    version: u32,
+) -> Vec<StoredItem> {
+    let Vec3 { x: w, y: h, z: d } = size;
+    shelf_contents(
+        o,
+        level,
+        (
+            Vec2::new(-w * 0.5 + 0.025, z - d * 0.5 + 0.025),
+            Vec2::new(w * 0.5 - 0.025, z + d * 0.5 - 0.025),
+        ),
+        y,
+        (h - 0.05) / count as f32 - 0.018,
+        version,
+    )
+}
+
+/// For material-only previews, resolve just the stocked shelves without
+/// constructing any triangles. Normal generation already has the mesh keys.
+pub(crate) fn visit_prints(
+    o: &IndoorObject,
+    version: u32,
+    mut visit: impl FnMut((Surface, usize)),
+) {
+    use super::super::services::cart::{
+        self,
+        stock::{CartJob, ShelfLoad},
+    };
+    let mut read = |items: Vec<StoredItem>| {
+        for item in items {
+            if let StoredProgram::Package(p) = item.construction {
+                if let Some(key) = p.print(item.finish_seed) {
+                    visit(key);
+                }
+            }
+        }
+    };
+    match o.kind {
+        ObjectKind::Refrigerator | ObjectKind::Pantry => {
+            let p = parameters(o);
+            if !p.contents {
+                return;
+            }
+            if o.kind == ObjectKind::Refrigerator {
+                let product = appliances::program::parameters(o);
+                for level in 0..product.shelf_levels_m.len() {
+                    read(cold_shelf(o, &p, &product, level, version));
+                }
+            } else {
+                let (d, z) = body(o, &p);
+                let (size, toe) = cabinet::case_size(o, d);
+                for (level, y) in cabinet::levels(toe, size.y, p.shelves) {
+                    read(case_shelf(o, level, size, y, z, p.shelves, version));
+                }
+            }
+        }
+        ObjectKind::MobileCart
+            if matches!(
+                CartJob::read(o, version),
+                CartJob::Beverage | CartJob::TableService
+            ) =>
+        {
+            let p = cart::parameters_at(o, version);
+            for level in 0..p.shelf_tops.len().saturating_sub(1) {
+                if let ShelfLoad::Service(items) = ShelfLoad::sample(o, &p, level, version) {
+                    read(items);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn build(a: &mut Assembly, items: &[StoredItem], version: u32) {
     for item in items {
         match &item.construction {
-            StoredProgram::Package(p) => packaging::build(a, item.transform(), p, item.finish_seed),
+            StoredProgram::Package(p) => {
+                packaging::build(a, item.transform(), p, item.finish_seed, version)
+            }
             StoredProgram::Dish(p) => dishware::build(a, item.transform(), p, item.finish_seed),
         }
     }

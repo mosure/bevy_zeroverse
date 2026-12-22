@@ -2,6 +2,7 @@
 use super::*;
 
 mod catalogue;
+pub(crate) use catalogue::{Correction, Proofs};
 
 type Ink = [u8; 3];
 
@@ -34,12 +35,11 @@ fn neutral(r: &mut impl Rng) -> [Ink; 5] {
     [ground, type_ink, accent, cream, carbon]
 }
 
-pub(super) fn print(seed: u64, notebook: bool, version: u32) -> (Vec<u8>, Ink) {
-    let mut r = stream(seed, u64::from_le_bytes(*b"BookInks"));
-    let [ground, type_ink, accent, cream, carbon] = neutral(&mut r);
-    let [ground, type_ink, accent] = catalogue::inks(seed, version, [ground, type_ink, accent]);
-    let second = tint(accent, type_ink, r.random_range(0.30..0.75));
-    let mut c = Canvas::new(ground);
+// Share the exact draw order between the inexpensive title proof and
+// the finished jacket. Layout, stock and ornament follow these draws.
+fn heading(r: &mut impl Rng, notebook: bool) -> ([Ink; 5], f32, Title) {
+    let inks = neutral(r);
+    let tint = r.random_range(0.30..0.75);
     let (first, second_word) = if notebook {
         [
             ("FIELD", "NOTES"),
@@ -83,7 +83,24 @@ pub(super) fn print(seed: u64, notebook: bool, version: u32) -> (Vec<u8>, Ink) {
         )
     };
 
-    let [first, second_word] = catalogue::title(seed, version, notebook, [first, second_word]);
+    (inks, tint, [first, second_word])
+}
+
+pub(super) fn print(
+    seed: u64,
+    notebook: bool,
+    version: u32,
+    correction: Option<Correction>,
+) -> (Vec<u8>, Ink) {
+    let mut r = stream(seed, u64::from_le_bytes(*b"BookInks"));
+    let ([ground, type_ink, accent, cream, carbon], strength, original) = heading(&mut r, notebook);
+    let [ground, type_ink, accent] = catalogue::inks(seed, version, [ground, type_ink, accent]);
+    let second = tint(accent, type_ink, strength);
+    let mut c = Canvas::new(ground);
+    let [first, second_word] = correction.map_or_else(
+        || catalogue::title(seed, version, notebook, original),
+        Correction::title,
+    );
     let title_high = r.random_bool(0.57);
     let (art_y, title_y) = if title_high {
         (r.random_range(77..125), r.random_range(12..32))

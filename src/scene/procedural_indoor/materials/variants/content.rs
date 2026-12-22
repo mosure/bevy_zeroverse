@@ -18,6 +18,7 @@ impl Prepared {
             seed,
             version,
             format,
+            correction,
         } = input;
         match surface {
             Surface::Screen | Surface::PhoneScreen | Surface::Television => {
@@ -37,7 +38,9 @@ impl Prepared {
                 }),
             ),
             Surface::PrintedPaper if (paper::jacket::FIRST..paper::jacket::END).contains(&slot) => {
-                Self::Jacket(Box::new(paper::jacket::prepare(seed, slot, version)))
+                Self::Jacket(Box::new(paper::jacket::prepare(
+                    seed, slot, version, correction,
+                )))
             }
             Surface::PrintedPaper => Self::Paper(seed, Box::new(paper::prepare_slot(seed, slot))),
             _ => unreachable!("content jobs only synthesize supported surfaces"),
@@ -60,6 +63,7 @@ struct Input {
     seed: u64,
     version: u32,
     format: Format,
+    correction: Option<paper::jacket::Correction>,
 }
 
 pub(super) struct Job {
@@ -89,6 +93,7 @@ pub(super) fn queue(
     formats: &[Format; CONTENT_COUNT],
     wants: impl Fn(Surface, usize) -> bool + Copy,
 ) -> BTreeMap<(Surface, usize), Job> {
+    let mut proofs = paper::jacket::Proofs::new(seed, version);
     let inputs: Vec<_> = [
         Surface::Screen,
         Surface::PhoneScreen,
@@ -101,16 +106,22 @@ pub(super) fn queue(
     .flat_map(|surface| {
         (0..count(surface))
             .filter(move |&slot| wants(surface, slot))
-            .map(move |slot| Input {
-                key: (surface, slot),
-                seed: content_seed(seed, surface, slot),
-                version,
-                format: if surface == Surface::Art {
-                    formats[slot]
-                } else {
-                    Format::Print(1.)
-                },
-            })
+            .map(move |slot| (surface, slot))
+    })
+    .map(|(surface, slot)| Input {
+        key: (surface, slot),
+        seed: content_seed(seed, surface, slot),
+        version,
+        correction: if surface == Surface::PrintedPaper {
+            proofs.correction(slot)
+        } else {
+            None
+        },
+        format: if surface == Surface::Art {
+            formats[slot]
+        } else {
+            Format::Print(1.)
+        },
     })
     .collect();
     #[cfg(not(target_arch = "wasm32"))]
@@ -187,6 +198,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sparse_book_orders_keep_the_same_corrected_lettering_and_maps() {
+        let seed = 7_500_557;
+        let later = paper::jacket::FIRST + 7;
+        let book = (Surface::PrintedPaper, later);
+        let order = |version, all| {
+            let mut batch = queue(
+                seed,
+                version,
+                &[Format::Print(1.); CONTENT_COUNT],
+                |surface, slot| {
+                    surface == book.0
+                        && (slot == later || (all && (paper::jacket::FIRST..later).contains(&slot)))
+                },
+            );
+            assert_eq!(
+                batch.len(),
+                if all { paper::jacket::BOOK_EDITIONS } else { 1 }
+            );
+            let mut images = Assets::<Image>::default();
+            let mut material = StandardMaterial::default();
+            bevy::tasks::block_on(
+                batch
+                    .remove(&book)
+                    .unwrap()
+                    .apply(&mut material, &mut images),
+            );
+            (material, images)
+        };
+        let (old, old_images) = order(575, false);
+        let (dense, dense_images) = order(576, true);
+        let (sparse, sparse_images) = order(576, false);
+        assert_materials_equal(&dense, &dense_images, &sparse, &sparse_images);
+        let before = old_images
+            .get(old.base_color_texture.as_ref().unwrap())
+            .unwrap();
+        let after = dense_images
+            .get(dense.base_color_texture.as_ref().unwrap())
+            .unwrap();
+        assert_eq!(before.texture_descriptor, after.texture_descriptor);
+        assert!(before.data != after.data);
+    }
+
+    #[test]
     fn queued_content_preserves_selection_seed_binding_and_all_pbr_values() {
         for (seed, version) in [
             (202, 475),
@@ -238,7 +292,9 @@ mod tests {
                     Surface::PrintedPaper
                         if (paper::jacket::FIRST..paper::jacket::END).contains(&slot) =>
                     {
-                        paper::jacket::prepare(content_seed, slot, version).apply(&mut a, &mut ia)
+                        let correction = paper::jacket::Proofs::new(seed, version).correction(slot);
+                        paper::jacket::prepare(content_seed, slot, version, correction)
+                            .apply(&mut a, &mut ia)
                     }
                     Surface::PrintedPaper if slot >= COUNT => paper::apply_prepared(
                         content_seed,

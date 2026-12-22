@@ -82,6 +82,75 @@ fn rotation_only_translation_only_and_parked_props_honor_their_limits() {
 }
 
 #[test]
+fn put_away_mugs_slide_on_their_rim_or_foot_and_stay_on_the_cut_shelf() {
+    use crate::scene::procedural_indoor::{
+        clutter::beverages::{self, cups},
+        objects::equipment::wall_shelf::ShelfDeck,
+    };
+
+    let (mut scene, mut g) = room();
+    scene.indoor_motion = Some(IndoorMotionReport::new(IndoorMotionConfig {
+        prop_fraction: 1.,
+        max_mechanisms: 64,
+        ..dynamic()
+    }));
+    for seed in 0..36 {
+        let mut shelf = fixture(ObjectKind::WallShelf, seed);
+        shelf.position = Vec3::new(
+            (seed % 6) as f32 * 2. - 5.,
+            1.3,
+            (seed / 6) as f32 * 2. - 5.,
+        );
+        shelf.size = Vec3::new(1.18, 0.21, 0.32);
+        shelf.yaw = 0.37;
+        let mut mug = fixture(ObjectKind::Mug, seed + 57);
+        mug.support = Some(scene.objects.len());
+        mug.size = Vec3::new(0.122, 0.103, 0.113);
+        mug.position = shelf.transform().transform_point(Vec3::Y * shelf.size.y);
+        cups::store(&mut mug, seed);
+        mug.yaw = shelf.yaw + cups::shelf_heading(&mug, 0.4, scene.generator_version).unwrap_or(0.);
+        add(&mut scene, &mut g, shelf);
+        add(&mut scene, &mut g, mug);
+    }
+    prepare(&mut scene, &mut g);
+    let mut moved = [0; 2];
+    for m in &scene.indoor_motion.as_ref().unwrap().mechanisms {
+        if m.rejection.is_some() || m.kind != MotionKind::Prop {
+            continue;
+        }
+        let id = m.object_id.unwrap();
+        let mug = &scene.objects[id];
+        let shelf = &scene.objects[mug.support.unwrap()];
+        let deck = ShelfDeck::sample(shelf);
+        let form = cups::CupForm::sample(mug, &beverages::parameters(mug));
+        moved[usize::from(form.rim_down)] += 1;
+        let inverse = shelf.transform().compute_affine().inverse();
+        let joint = &g.objects[id].joints[m.joint];
+        for step in (0..=12).rev() {
+            let t = step as f32 / 12.;
+            let rendered = mug
+                .transform()
+                .mul_transform(joint.transform(joint.amount(t)));
+            let reported = m
+                .rigid_transform_at(t)
+                .unwrap()
+                .mul_transform(mug.transform());
+            let mut low = f32::INFINITY;
+            for p in g.objects[id].parts.values().flat_map(|g| &g.positions) {
+                let v = Vec3::from_array(*p);
+                let world = rendered.transform_point(v);
+                assert!(world.distance(reported.transform_point(v)) < 0.00002);
+                let local = inverse.transform_point3(world);
+                low = low.min(local.y);
+                assert!(deck.supports(shelf, local.xz(), Vec2::ZERO, 0., 0.));
+            }
+            assert!((low - shelf.size.y).abs() < 0.00002);
+        }
+    }
+    assert!(moved[0] > 4 && moved[1] > 1, "{moved:?}");
+}
+
+#[test]
 fn furnished_tabletop_meshes_track_the_support_through_slides_returns_and_rewind() {
     use IndoorLayout::{Cafe, Cafeteria, Conference, OpenOffice};
     let mut props = 0;

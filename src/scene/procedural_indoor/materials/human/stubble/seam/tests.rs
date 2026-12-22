@@ -102,7 +102,9 @@ fn survey(seeds: impl Iterator<Item = u64>) {
 
 #[test]
 fn cheek_pigment_meets_the_actual_groom_boundary() {
-    survey([549].into_iter());
+    // Sample several rooms so a seating change cannot remove the only
+    // wearer whose groom crosses a high-contrast cheek texel.
+    survey(547..552);
 }
 
 #[test]

@@ -3,10 +3,25 @@ use super::{artwork::Month, IndoorLayout};
 use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 
-// These are paired headings and subjects. A room may post both community and activity-specific notices.
-pub(super) fn subject(layout: IndoorLayout, r: &mut ChaCha8Rng) -> (&'static str, &'static str) {
+pub(super) type Topic = (&'static str, &'static str);
+
+// First six in each list are the original catalogue for older rooms.
+const NEIGHBOURHOOD: [Topic; 10] = [
+    ("COMMUNITY", "WEEKEND WALK"),
+    ("MEET UP", "LUNCH CLUB"),
+    ("VOLUNTEERS", "CLEAN UP DAY"),
+    ("SWAP DAY", "BOOKS AND RECORDS"),
+    ("OPEN AFTERNOON", "COMMUNITY GARDEN"),
+    ("LOST AND FOUND", "COLLECTION HOURS"),
+    ("POP UP SHOP", "MAKERS MARKET"),
+    ("FUNDRAISER", "WINTER COATS"),
+    ("BRING AND FIX", "REPAIR CAFE"),
+    ("NEW ROUTE", "TOWN SHUTTLE"),
+];
+
+fn local(layout: IndoorLayout) -> &'static [Topic; 10] {
     use IndoorLayout::*;
-    let local: &[(&str, &str)] = match layout {
+    match layout {
         Classroom | LectureHall | Training | Library => &[
             ("OPEN STUDIO", "STUDY GROUP"),
             ("BOOK CLUB", "READING HOUR"),
@@ -14,6 +29,10 @@ pub(super) fn subject(layout: IndoorLayout, r: &mut ChaCha8Rng) -> (&'static str
             ("NOTICE", "LIBRARY HOURS"),
             ("DROP IN", "WRITING CIRCLE"),
             ("SIGN UP", "FIELD TRIP"),
+            ("CAMPUS NEWS", "PHOTO CONTEST"),
+            ("OPEN LAB", "SCIENCE WEEK"),
+            ("PEER SUPPORT", "DROP IN TUTORING"),
+            ("READING LIST", "SHORT STORIES"),
         ],
         Studio | Gallery | Showroom | RehearsalRoom => &[
             ("OPEN HOUSE", "STUDIO TOUR"),
@@ -22,6 +41,10 @@ pub(super) fn subject(layout: IndoorLayout, r: &mut ChaCha8Rng) -> (&'static str
             ("OPEN CALL", "LOCAL ARTISTS"),
             ("WORKSHOP", "LIFE DRAWING"),
             ("LISTENING CLUB", "NEW RECORDS"),
+            ("STAGE CREW", "LIGHTING CALL"),
+            ("NEW WORK", "PRINT EXCHANGE"),
+            ("BOOKINGS", "PORTRAIT DAY"),
+            ("PANEL TALK", "SOUND AND COLOUR"),
         ],
         FitnessRoom | Gymnasium | CyclingStudio | YogaStudio | LockerRoom => &[
             ("OPEN CLASS", "GROUP FITNESS"),
@@ -30,6 +53,10 @@ pub(super) fn subject(layout: IndoorLayout, r: &mut ChaCha8Rng) -> (&'static str
             ("CLUB WALK", "RIVERSIDE TRAIL"),
             ("WORKSHOP", "BIKE REPAIR"),
             ("OPEN COURT", "DOUBLES NIGHT"),
+            ("TOURNAMENT", "JUNIOR LEAGUE"),
+            ("WARM UP", "STRETCH CLASS"),
+            ("SIGN IN", "CHARITY RUN"),
+            ("STAFF CLINIC", "FIRST AID"),
         ],
         Cafe | Cafeteria | Restaurant | Kitchen | Kitchenette | GroceryStore => &[
             ("LOCAL MARKET", "FRESH PRODUCE"),
@@ -38,6 +65,10 @@ pub(super) fn subject(layout: IndoorLayout, r: &mut ChaCha8Rng) -> (&'static str
             ("MARKET DAY", "LOCAL GROWERS"),
             ("WORKSHOP", "BREAD MAKING"),
             ("LUNCH CLUB", "SEASONAL MENU"),
+            ("TODAY ONLY", "COFFEE TASTING"),
+            ("PANTRY DRIVE", "CANNED GOODS"),
+            ("BAKE SALE", "FRESH PASTRIES"),
+            ("DROP IN", "GROWER TALK"),
         ],
         _ => &[
             ("OPEN HOUSE", "MEET THE TEAM"),
@@ -46,20 +77,39 @@ pub(super) fn subject(layout: IndoorLayout, r: &mut ChaCha8Rng) -> (&'static str
             ("LUNCH AND LEARN", "LIGHTING DESIGN"),
             ("DROP IN", "IT HELP DESK"),
             ("SKILLS EXCHANGE", "MEET A MENTOR"),
+            ("OPEN CALL", "PROJECT PITCHES"),
+            ("STUDIO VISIT", "PRINT WORKS"),
+            ("SHOW AND TELL", "NEW PROTOTYPES"),
+            ("IDEAS BOARD", "STAFF SURVEY"),
         ],
-    };
-    if r.random_bool(0.24) {
-        let community = [
-            ("COMMUNITY", "WEEKEND WALK"),
-            ("MEET UP", "LUNCH CLUB"),
-            ("VOLUNTEERS", "CLEAN UP DAY"),
-            ("SWAP DAY", "BOOKS AND RECORDS"),
-            ("OPEN AFTERNOON", "COMMUNITY GARDEN"),
-            ("LOST AND FOUND", "COLLECTION HOURS"),
-        ];
-        return community[r.random_range(0..community.len())];
     }
-    local[r.random_range(0..local.len())]
+}
+
+pub(super) fn legacy_topic(layout: IndoorLayout, r: &mut ChaCha8Rng) -> Topic {
+    let source = if r.random_bool(0.24) {
+        &NEIGHBOURHOOD
+    } else {
+        local(layout)
+    };
+    source[r.random_range(0..6_usize)]
+}
+
+/// One small partial shuffle per physical board. The second stock of flyers
+/// stays available even in a room devoted to a single activity.
+pub(super) fn topics(layout: IndoorLayout, mut r: ChaCha8Rng) -> impl FnMut() -> Topic {
+    let mut stock = [*local(layout), NEIGHBOURHOOD];
+    let mut left = [10, 10];
+    const { assert!(super::pinups::MAX_POSTINGS <= 20) }
+    move || {
+        let mut source = usize::from(r.random_bool(0.24));
+        if left[source] == 0 {
+            source = 1 - source;
+        }
+        let pick = r.random_range(0..left[source]);
+        left[source] -= 1;
+        stock[source].swap(pick, left[source]);
+        stock[source][left[source]]
+    }
 }
 
 fn pick<'a>(words: &[&'a str], r: &mut ChaCha8Rng) -> &'a str {

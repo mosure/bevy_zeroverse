@@ -11,6 +11,68 @@ fn top_at(a: &Assembly, q: Vec2) -> Option<f32> {
     top_surface_at(a, q).map(|hit| hit.0)
 }
 
+#[test]
+fn put_away_mugs_rest_on_their_foot_or_rim_without_moving_the_handle_axis() {
+    let mut inverted = 0;
+    for seed in 0..192 {
+        let mut o = audit::fixture(ObjectKind::Mug, seed);
+        o.size = crate::scene::procedural_indoor::items::sizing::loose(
+            ObjectKind::Mug,
+            &mut stream(seed, 22),
+        )
+        .unwrap();
+        let loose = CupForm::sample(&o, &parameters(&o));
+        assert!(!loose.rim_down);
+        store(&mut o, seed * 13);
+        let p = parameters(&o);
+        let now = CupForm::sample_at(&o, &p, PUT_AWAY);
+        let old = CupForm::sample_at(&o, &p, PUT_AWAY - 1);
+        assert!(!old.rim_down && p.empty && now.brew.is_none() && now.saucer.is_none());
+        assert_eq!(now.handle_reach_m, old.handle_reach_m);
+        assert_eq!(now.yaw_rad, old.yaw_rad);
+        assert_eq!(now.center_m, old.center_m);
+        let a = build_object_at_version(&o, None, PUT_AWAY);
+        let b = build_object_at_version(&o, None, PUT_AWAY - 1);
+        let check = audit::check(&o, &a).unwrap();
+        assert!(check.max_envelope_overrun_m < 2e-6, "{seed}: {check:?}");
+        let (lo, hi) = a.bounds();
+        assert!(lo.y.abs() < 2e-6 && (hi.y - o.size.y).abs() < 2e-6);
+        let level = top_at(&a, now.center_m).unwrap();
+        if now.rim_down {
+            inverted += 1;
+            assert!(level > o.size.y * 0.90);
+        } else {
+            assert!(level < o.size.y * 0.2);
+        }
+        let mut contacts = 0;
+        for (key, g) in &a.parts {
+            let old_mesh = &b.parts[key];
+            assert_eq!(g.indices, old_mesh.indices);
+            for (q, prev) in g.positions.iter().zip(&old_mesh.positions) {
+                let point = Vec3::from_array(*q);
+                let expected = if now.rim_down {
+                    o.size.y - prev[1]
+                } else {
+                    prev[1]
+                };
+                assert!((point.y - expected).abs() < 2e-6);
+                if point.y.abs() < 1e-6 {
+                    let radius = point.xz().distance(now.center_m);
+                    let expected_radius = if now.rim_down {
+                        now.body_radius_m * p.taper
+                    } else {
+                        0.78 * now.body_radius_m
+                    };
+                    assert!((expected_radius - radius).abs() <= now.wall_m + 1e-6);
+                    contacts += 1;
+                }
+            }
+        }
+        assert!(contacts >= now.sides as usize);
+    }
+    assert!((26..76).contains(&inverted), "rim_down={inverted}");
+}
+
 fn horizontal_slice(a: &Assembly, y: f32) -> Vec<[Vec2; 2]> {
     a.parts
         .values()

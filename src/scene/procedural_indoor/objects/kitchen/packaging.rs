@@ -1,5 +1,6 @@
 //! Seeded food packages shared by pantry and refrigerator shelf admission/build.
 use super::*;
+use crate::scene::procedural_indoor::materials::package_print;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PackageProgram {
@@ -67,6 +68,34 @@ pub fn parameters(size: Vec3, style: u8, seed: u64) -> PackageProgram {
     }
 }
 impl PackageProgram {
+    fn wrap(&self) -> Option<(f32, f32)> {
+        let band = self.label_band.filter(|_| matches!(self.style, 1..=3))?;
+        let h = if self.style == 2 {
+            self.body.y
+        } else {
+            self.body.y - self.lid
+        };
+        let hi = (band.y * h).min(h * self.shoulder - 0.002);
+        let lo = (band.x * h).max(h * 0.15 + 0.0005);
+        (hi > lo + 0.003).then_some((lo, hi))
+    }
+
+    pub(super) fn print(&self, seed: u64) -> Option<(Surface, usize)> {
+        self.label_band?;
+        let lot = (seed % package_print::LOTS as u64) as usize;
+        if matches!(self.style, 1..=3) {
+            self.wrap()?;
+            // Paper seen through the unlabelled shoulder must still occlude
+            // objects behind the bottle. Cans never expose the inside face.
+            Some(match self.style {
+                2 => (Surface::Metal, package_print::retail_finish(lot)),
+                _ => (Surface::Plastic, package_print::bottle_film(lot)),
+            })
+        } else {
+            Some((self.finish, package_print::chilled_finish(lot)))
+        }
+    }
+
     pub(crate) fn half_extents(&self, yaw: f32) -> Vec2 {
         if matches!(self.style, 1..=3) {
             Vec2::splat(self.body.x.min(self.body.z) * 0.5 + 0.00025)
@@ -75,7 +104,7 @@ impl PackageProgram {
         }
     }
 }
-pub(crate) fn build(a: &mut Assembly, tf: Transform, p: &PackageProgram, seed: u64) {
+pub(crate) fn build(a: &mut Assembly, tf: Transform, p: &PackageProgram, seed: u64, version: u32) {
     let s = p.body;
     let l = if p.style == 3 {
         "drink_container"
@@ -87,17 +116,31 @@ pub(crate) fn build(a: &mut Assembly, tf: Transform, p: &PackageProgram, seed: u
         format!("{l}#finish{slot}")
     };
     let radius = s.x.min(s.z) * 0.5;
+    let print = (version >= package_print::STOCK_PRINT_VERSION)
+        .then(|| p.print(seed))
+        .flatten();
+    // Print the existing carton/pouch/tub shell. Map one continuous image
+    // around its perimeter and park the end caps on the unprinted margin.
+    let housing = |a: &mut Assembly, rings: &[(f32, Vec2)], exponent| {
+        let Some((surface, slot)) = print else {
+            a.part(p.finish, &key(p.finish))
+                .housing(rings, exponent, tf);
+            return;
+        };
+        let body = a.part(surface, &format!("{l}#finish{slot}#uv_local"));
+        body.printed_housing(rings, exponent, tf);
+    };
     match p.style {
         0 => {
             // Gable carton: the narrow top ridge retains finite thickness.
-            a.part(p.finish, &key(p.finish)).housing(
+            housing(
+                a,
                 &[
                     (0., s.xz() * 0.5),
                     (s.y * 0.77, s.xz() * 0.5),
                     (s.y, s.xz() * Vec2::new(0.49, 0.035)),
                 ],
                 9.,
-                tf,
             );
         }
         1 | 3 => {
@@ -165,7 +208,8 @@ pub(crate) fn build(a: &mut Assembly, tf: Transform, p: &PackageProgram, seed: u
             );
         }
         4 => {
-            a.part(p.finish, &key(p.finish)).housing(
+            housing(
+                a,
                 &[
                     (0., s.xz() * Vec2::new(0.45, 0.32)),
                     (s.y * 0.2, s.xz() * 0.5),
@@ -173,14 +217,13 @@ pub(crate) fn build(a: &mut Assembly, tf: Transform, p: &PackageProgram, seed: u
                     (s.y, s.xz() * Vec2::new(0.48, 0.055)),
                 ],
                 p.roundness,
-                tf,
             );
         }
         _ => {
-            a.part(p.finish, &key(p.finish)).housing(
+            housing(
+                a,
                 &[(0., s.xz() * 0.5 * p.foot), (s.y - p.lid, s.xz() * 0.48)],
                 p.roundness,
-                tf,
             );
             a.part(p.cap, &key(p.cap)).housing(
                 &[(s.y - p.lid + 0.0004, s.xz() * 0.5), (s.y, s.xz() * 0.495)],
@@ -189,28 +232,28 @@ pub(crate) fn build(a: &mut Assembly, tf: Transform, p: &PackageProgram, seed: u
             );
         }
     }
-    if let Some(band) = p.label_band.filter(|_| matches!(p.style, 1..=3)) {
-        let slot = super::super::super::materials::variants::object_slot(
-            Surface::PrintedPaper,
-            seed,
-            None,
-        );
+    if let Some((lo, hi)) = p.wrap() {
+        let (surface, slot) = print.unwrap_or_else(|| {
+            (
+                Surface::PrintedPaper,
+                super::super::super::materials::variants::object_slot(
+                    Surface::PrintedPaper,
+                    seed,
+                    None,
+                ),
+            )
+        });
         let label = format!("{l}#finish{slot}#uv_local");
-        let h = if p.style == 2 { s.y } else { s.y - p.lid };
-        let hi = (band.y * h).min(h * p.shoulder - 0.002);
-        let lo = (band.x * h).max(h * 0.15 + 0.0005);
-        if hi > lo + 0.003 {
-            let mut wrap = Geometry::default();
-            wrap.lathe(&[(radius + 0.00025, lo), (radius + 0.00025, hi)], 32, tf);
-            // Each physical label has its own unwrapped image. Parent X/Z
-            // projection would erase the label's vertical dimension, and a
-            // shared finish may be used by several differently sized packages.
-            for uv in &mut wrap.uvs {
-                uv[0] /= TAU * (radius + 0.00025);
-                // Lathe V is distance along this band's two-point profile.
-                uv[1] /= hi - lo;
-            }
-            a.part(Surface::PrintedPaper, &label).append(wrap);
+        let mut wrap = Geometry::default();
+        wrap.lathe(&[(radius + 0.00025, lo), (radius + 0.00025, hi)], 32, tf);
+        // Each physical label has its own unwrapped image. Parent X/Z
+        // projection would erase the label's vertical dimension, and a
+        // shared finish may be used by several differently sized packages.
+        for uv in &mut wrap.uvs {
+            uv[0] /= TAU * (radius + 0.00025);
+            // Lathe V is distance along this band's two-point profile.
+            uv[1] /= hi - lo;
         }
+        a.part(surface, &label).append(wrap);
     }
 }

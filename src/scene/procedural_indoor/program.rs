@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) const LOCAL_ACTIVITY_VERSION: u32 = 430;
 /// Supply places belong to actual seats. Study fixations require that association.
 pub(crate) const STUDY_PLACES_VERSION: u32 = 497;
+/// Staff kitchens and low-table groups are fitted to the local activity.
+pub(crate) const SOCIAL_SPACE_VERSION: u32 = 558;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Zone {

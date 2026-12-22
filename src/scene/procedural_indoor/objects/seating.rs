@@ -2,6 +2,7 @@
 use super::*;
 pub(crate) mod foundation;
 pub(crate) mod pillows;
+pub(crate) mod places;
 pub mod recliner;
 mod structure;
 pub(crate) mod tailoring;

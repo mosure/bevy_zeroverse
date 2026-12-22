@@ -5,9 +5,7 @@ use crate::scene::procedural_indoor::{
 
 #[test]
 fn a_reader_can_operate_the_pair_of_displays() {
-    let room = IndoorManifest::generate_with_humans(5_021_440, IndoorLayout::Mixed, 0.65, 0, 0.45)
-        .unwrap();
-    validate_layout(&room).unwrap();
+    let room = IndoorManifest::furnished_557(5_021_440, IndoorLayout::Mixed, 0.65, 0.45);
     let desk = room
         .objects
         .iter()
@@ -144,9 +142,7 @@ fn tapered_worktops_leave_each_operator_a_real_support_margin() {
 
 #[test]
 fn a_shallow_library_desk_can_fit_a_keyboard_along_its_taper() {
-    let room = IndoorManifest::generate_with_humans(5_020_314, IndoorLayout::Mixed, 0.65, 0, 0.45)
-        .unwrap();
-    validate_layout(&room).unwrap();
+    let room = IndoorManifest::furnished_557(5_020_314, IndoorLayout::Mixed, 0.65, 0.45);
     let display = room
         .objects
         .iter()

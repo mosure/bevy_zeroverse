@@ -34,21 +34,9 @@ pub(super) fn supports(surface: Surface, i: usize) -> bool {
             || (surface == Surface::Terracotta && (i - FIRST) % PER_LOT != MORTAR))
 }
 
-fn stock(
-    seed: u64,
-    surface: Surface,
-    lot: usize,
-    mortar: bool,
-    images: &mut impl AssetStore<Image>,
-) -> StandardMaterial {
-    let mut r = stream(
-        seed,
-        u64::from_le_bytes(*b"ClayFace")
-            ^ slot(lot, if mortar { MORTAR } else { 0 }) as u64
-            ^ ((surface as u64) << 24),
-    );
-    let fired = surface == Surface::Terracotta;
-    let pigment = if fired {
+/// Interior units and distant sheets draw from the same mineral palette.
+pub(super) fn pigment(r: &mut impl Rng, fired: bool, mortar: bool) -> Vec3 {
+    if fired {
         let (a, b) = match r.random_range(0..10) {
             0..=4 => (Vec3::new(0.43, 0.22, 0.15), Vec3::new(0.77, 0.47, 0.30)),
             5..=7 => (Vec3::new(0.57, 0.40, 0.28), Vec3::new(0.84, 0.72, 0.53)),
@@ -63,7 +51,24 @@ fn stock(
         };
         let warm = r.random_range(-0.015..0.055);
         Vec3::new(v + warm, v, v - warm * 0.8)
-    };
+    }
+}
+
+fn stock(
+    seed: u64,
+    surface: Surface,
+    lot: usize,
+    mortar: bool,
+    images: &mut impl AssetStore<Image>,
+) -> StandardMaterial {
+    let mut r = stream(
+        seed,
+        u64::from_le_bytes(*b"ClayFace")
+            ^ slot(lot, if mortar { MORTAR } else { 0 }) as u64
+            ^ ((surface as u64) << 24),
+    );
+    let fired = surface == Surface::Terracotta;
+    let pigment = pigment(&mut r, fired, mortar);
     let period = r.random_range(0.125..0.228);
     let pitch = Vec2::new(
         period * if fired { r.random_range(1.1..1.7) } else { 1. },

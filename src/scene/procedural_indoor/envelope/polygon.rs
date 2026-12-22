@@ -278,7 +278,7 @@ pub fn triangles(poly: &[Vec2]) -> Vec<[Vec2; 3]> {
 // f32 can introduce a one-ULP backtracking edge (seed 106), so restore that
 // invariant with sign predicates, not a distance/area epsilon. This helper is
 // deliberately confined to convex clipping, never to a concave footprint.
-fn convex_hull(mut points: Vec<Vec2>) -> Vec<Vec2> {
+pub(super) fn convex_hull(mut points: Vec<Vec2>) -> Vec<Vec2> {
     points.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
     points.dedup();
     if points.len() < 3 {

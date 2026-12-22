@@ -93,7 +93,11 @@ fn cart_service_cargo_is_grounded_inside_clear_bays_with_reproducible_finishes()
                         .iter()
                         .all(|other| !footprint.overlaps(other.footprint(), 0.00799)));
                     let mut built = Assembly::default();
-                    contents::build(&mut built, std::slice::from_ref(item));
+                    contents::build(
+                        &mut built,
+                        std::slice::from_ref(item),
+                        bevy_zeroverse_capture::GENERATOR_VERSION,
+                    );
                     let (bottom, top) = built.bounds();
                     assert!((bottom.y - lo.y).abs() < 1e-5 && top.y < hi.y);
                     assert!(bottom
@@ -138,10 +142,6 @@ fn cart_stock_follows_rigid_motion_and_archives_keep_utility_geometry() {
             assert_eq!(mesh.indices, restored.indices);
             assert_eq!(mesh.uvs, restored.uvs);
         }
-        let still = build_object(&cart);
-        let moving = build_object_at_version(&cart, Some(&policy), INTRODUCED);
-        assert_eq!(moving.joints.len(), 1);
-        assert_eq!(moving.joints[0].parts.len(), still.parts.len());
         let vertices = |a: &Assembly| {
             let mut v: Vec<_> = a
                 .parts
@@ -152,6 +152,14 @@ fn cart_stock_follows_rigid_motion_and_archives_keep_utility_geometry() {
             v.sort_unstable();
             v
         };
-        assert_eq!(vertices(&still), vertices(&moving));
+        // The current stock can have more print surfaces than the original
+        // service cart. Compare rest and motion within each archived recipe.
+        for version in [INTRODUCED, bevy_zeroverse_capture::GENERATOR_VERSION] {
+            let still = build_object_at_version(&cart, None, version);
+            let moving = build_object_at_version(&cart, Some(&policy), version);
+            assert_eq!(moving.joints.len(), 1);
+            assert_eq!(moving.joints[0].parts.len(), still.parts.len());
+            assert_eq!(vertices(&still), vertices(&moving));
+        }
     }
 }

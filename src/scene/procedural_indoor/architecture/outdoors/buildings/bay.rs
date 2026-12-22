@@ -5,6 +5,7 @@ use super::*;
 use crate::scene::procedural_indoor::geometry::Geometry;
 
 pub(super) struct Face {
+    pub stitched: bool,
     pub origin: Vec3,
     pub axis: Vec3,
     pub normal: Vec3,
@@ -21,6 +22,29 @@ impl Face {
         );
     }
     fn surround(&self, g: &mut Geometry, lo: Vec2, hi: Vec2, hole: &Aperture, depth: f32) {
+        if self.stitched {
+            // Full-height jamb strips used to meet shorter reveal edges
+            // halfway along a triangle (a T-junction). After projection,
+            // raster snapping could expose the next building through a
+            // single pixel. Join corresponding corners, retaining eight
+            // triangles and one continuous, metric UV chart.
+            let ring = |a: Vec2, b: Vec2| {
+                [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)].map(|uv| self.point(uv, depth))
+            };
+            let outside = ring(lo, hi);
+            let inside = ring(hole.lo, hole.hi);
+            let u = self.axis;
+            let v = self.normal.cross(u);
+            for i in 0..4 {
+                let j = (i + 1) % 4;
+                g.planar_quad(
+                    [outside[i], outside[j], inside[j], inside[i]],
+                    self.normal,
+                    |points, _| points.map(|p| [p.dot(u), p.dot(v)]),
+                );
+            }
+            return;
+        }
         self.panel(g, lo, Vec2::new(hole.lo.x, hi.y), depth);
         self.panel(g, Vec2::new(hole.hi.x, lo.y), hi, depth);
         self.panel(
@@ -130,6 +154,33 @@ impl Aperture {
     }
     pub fn pane(&self, face: &Face, g: &mut Geometry, depth: f32) {
         face.panel(g, self.lo, self.hi, depth);
+    }
+
+    pub(super) fn sealed_pane(
+        &self,
+        face: &Face,
+        a: &mut Assembly,
+        depth: f32,
+        [lo, hi]: [Vec2; 2],
+        door: bool,
+    ) {
+        let corners = [
+            self.lo,
+            Vec2::new(self.hi.x, self.lo.y),
+            self.hi,
+            Vec2::new(self.lo.x, self.hi.y),
+        ];
+        let mut points = corners.map(|p| face.point(p, depth));
+        let mut uv = [[lo.x, hi.y], hi.to_array(), [hi.x, lo.y], lo.to_array()];
+        if face.axis.cross(Vec3::Y).dot(face.normal) < 0. {
+            points.reverse();
+            uv.reverse();
+        }
+        a.part(
+            Surface::Glass,
+            if door { glazing::DOOR } else { glazing::WINDOW },
+        )
+        .vertex_quad(points, [face.normal; 4], uv);
     }
 
     /// The shared architectural glass material describes an 8 mm plate. Bury

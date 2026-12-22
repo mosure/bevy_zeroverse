@@ -14,6 +14,7 @@ pub(crate) fn gallery_wing(a: &mut Assembly, w: &Wing) {
     let mut stock = Stock::sample(w.stock, masonry);
     stock.screens = Screens::sample(w.stock);
     let front = Face {
+        stitched: w.stitched,
         origin: w.origin,
         normal: w.normal,
         axis: Vec3::Y.cross(w.normal),
@@ -55,6 +56,7 @@ pub(crate) fn gallery_wing(a: &mut Assembly, w: &Wing) {
     coping(a, &front, half);
     for sign in [-1., 1.] {
         let side = Face {
+            stitched: w.stitched,
             origin: front.point(Vec2::new(half * sign, 0.), w.depth * 0.5),
             axis: -front.normal * sign,
             normal: front.axis * sign,
@@ -71,6 +73,7 @@ pub(crate) fn gallery_wing(a: &mut Assembly, w: &Wing) {
         coping(a, &side, w.depth * 0.5);
     }
     let rear = Face {
+        stitched: w.stitched,
         origin: w.origin - front.normal * w.depth,
         axis: -front.axis,
         normal: -front.normal,

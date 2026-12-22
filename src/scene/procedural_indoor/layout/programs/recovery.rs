@@ -1,6 +1,6 @@
 //! Complete accepted activity areas when ordinary workstation repair exhausts.
 use super::*;
-use crate::scene::procedural_indoor::objects::standing_lamp;
+use crate::scene::procedural_indoor::objects::{seating, standing_lamp};
 use rand::seq::SliceRandom;
 
 fn side_along(r: &mut ChaCha8Rng) -> [f32; 7] {
@@ -511,6 +511,12 @@ impl IndoorManifest {
                                         0.,
                                         along * sofa.size.z * 0.5,
                                     );
+                            if kind == ObjectKind::CoffeeTable
+                                && self.generator_version >= SOCIAL_SPACE_VERSION
+                                && (self.floor_height(p.xz()) - sofa.position.y).abs() > 0.01
+                            {
+                                continue;
+                            }
                             if self.add(kind, p, size, yaw, &mut rng).is_some() {
                                 break 'candidates;
                             }
@@ -533,18 +539,11 @@ impl IndoorManifest {
             // when the already-complete group is skipped on a later check.
             let mut rng = stream(sofa.seed, 6130);
             let rotation = Quat::from_rotation_y(sofa.yaw);
-            if self.objects.iter().any(|o| {
-                if o.neighbor
-                    || o.kind != ObjectKind::CoffeeTable
-                    || (o.position.y - sofa.position.y).abs() > 0.01
-                {
-                    return false;
-                }
-                let local = rotation.inverse() * (o.position - sofa.position);
-                local.x.abs() < (sofa.size.x + o.size.x) * 0.5
-                    && local.z < -sofa.size.z * 0.5
-                    && local.z > -sofa.size.z * 0.5 - o.size.z - 1.0
-            }) {
+            if self
+                .objects
+                .iter()
+                .any(|o| seating::places::has_table(&sofa, o))
+            {
                 continue;
             }
             // Search in sofa coordinates: negative Z is the front of the seat.
@@ -575,6 +574,11 @@ impl IndoorManifest {
                                     0.0,
                                     -(sofa.size.z + size.z) * 0.5 - gap,
                                 );
+                        if self.generator_version >= SOCIAL_SPACE_VERSION
+                            && (self.floor_height(p.xz()) - sofa.position.y).abs() > 0.01
+                        {
+                            continue;
+                        }
                         if self
                             .add(ObjectKind::CoffeeTable, p, size, yaw, &mut rng)
                             .is_some()

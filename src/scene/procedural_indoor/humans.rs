@@ -203,7 +203,7 @@ impl IndoorHuman {
     /// A desk can support a resting forearm and a compact reply, but does
     /// not create a shared conversation or a gaze target across a monitor.
     pub(crate) fn elbow_gestures(&self, scene: &IndoorManifest) -> bool {
-        self.meeting_table(scene).is_some()
+        self.conversation_support(scene).is_some()
             || (scene.generator_version >= population::desk::VERSION
                 && self.pose.seated()
                 && self.exercise_support().is_none()
@@ -218,16 +218,30 @@ impl IndoorHuman {
         &self,
         scene: &'a IndoorManifest,
     ) -> Option<&'a super::layout::IndoorObject> {
+        self.conversation_support(scene)
+            .filter(|o| o.kind == ObjectKind::Table)
+    }
+
+    /// A low table or a shared sofa supports conversation without supporting
+    /// a meal or a keyboard. Keep the latter uses specific to working height.
+    fn conversation_support<'a>(
+        &self,
+        scene: &'a IndoorManifest,
+    ) -> Option<&'a super::layout::IndoorObject> {
         if scene.generator_version < poses::table::VERSION
             || !self.pose.seated()
             || self.exercise_support().is_some()
         {
             return None;
         }
-        let table = scene
-            .objects
-            .get(scene.objects.get(self.chair?)?.interaction_target?)?;
-        (table.kind == ObjectKind::Table).then_some(table)
+        let seat = scene.objects.get(self.chair?)?;
+        let casual = scene.generator_version >= super::program::SOCIAL_SPACE_VERSION;
+        if casual && seat.kind == ObjectKind::Sofa {
+            return Some(seat);
+        }
+        let table = scene.objects.get(seat.interaction_target?)?;
+        (table.kind == ObjectKind::Table || (casual && table.kind == ObjectKind::CoffeeTable))
+            .then_some(table)
     }
 
     pub(crate) fn fitted_pan_height(&self) -> Option<f32> {
@@ -1294,8 +1308,23 @@ pub(super) fn fit_worktop(
     proposal: u64,
     version: u32,
 ) {
+    fit_worktop_at(h, table, proposal, version, None);
+}
+
+fn fit_worktop_at(
+    h: &mut IndoorHuman,
+    table: &super::layout::IndoorObject,
+    proposal: u64,
+    version: u32,
+    fit: Option<&super::layout::SeatFit>,
+) {
     if worktop_pose(h, table, proposal, version) {
-        contact::plan(h, table, proposal);
+        contact::plan(
+            h,
+            table,
+            proposal,
+            fit.and_then(|f| f.worktop(table, version)),
+        );
     }
     if h.pose.seated() && h.pose_program.is_some() {
         update_bounds(h);
@@ -1666,7 +1695,9 @@ fn placement_clear_for_pose(
         .iter()
         .filter(|other| other.id != person.id)
         .any(|other| {
-            let (a, b) = other.bounds();
+            let Some((a, b)) = clearance::person_near(other, (lo, hi)) else {
+                return false;
+            };
             lo.cmplt(b).all()
                 && hi.cmpgt(a).all()
                 && (scene.generator_version < population::ATTENDANCE_VERSION
@@ -1704,12 +1735,11 @@ fn placement_clear_for_pose(
     if clearance::intersects_columns(&capsules, columns) {
         return false;
     }
+    let station = person.exercise_support().map(|s| s.station());
     for object in super::layout::SeatFit::visit(&scene.objects, fit) {
         if object.neighbor != person.neighbor
             || person.chair == Some(object.id)
-            || person
-                .exercise_support()
-                .is_some_and(|s| s.station() == object.id)
+            || station == Some(object.id)
         {
             continue;
         }
@@ -1740,10 +1770,9 @@ fn placement_clear_for_pose(
             }
             continue;
         }
-        let (ol, oh) = object.bounds();
-        if !near_furniture((lo, hi), (ol, oh)) {
+        let Some((ol, oh)) = clearance::fixture_near(object, (lo, hi)) else {
             continue;
-        }
+        };
         // Shelf and seat belongings reserve space for the dressed occupant.
         // Keep that same clearance if a conversation or a late arm fit
         // changes the envelope after the shelf was stocked.
@@ -1793,10 +1822,14 @@ fn placement_clear_for_pose(
             ObjectKind::Table | ObjectKind::Desk | ObjectKind::CoffeeTable
         )
         .then(|| {
-            fit.and_then(|f| f.worktop(object.id))
-                .unwrap_or(&scratch)
-                .get_or_init(|| {
-                    super::objects::tables::Clearance::at_version(object, scene.generator_version)
+            fit.and_then(|f| f.worktop(object, scene.generator_version))
+                .unwrap_or_else(|| {
+                    scratch.get_or_init(|| {
+                        super::objects::tables::Clearance::at_version(
+                            object,
+                            scene.generator_version,
+                        )
+                    })
                 })
         });
         if person.pose.seated() && scene.generator_version >= footwear::SOLE_CLEARANCE_VERSION {

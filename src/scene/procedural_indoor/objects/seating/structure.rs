@@ -37,7 +37,7 @@ pub(super) fn u_support(
 }
 
 impl SofaProgram {
-    fn arm_stock(&self, o: &IndoorObject) -> (f32, f32) {
+    pub(super) fn arm_stock(&self, o: &IndoorObject) -> (f32, f32) {
         let top =
             (self.seat_height + self.arm_rise_m + if self.arm_style == 4 { 0.12 } else { 0. })
                 .min(o.size.y - 0.08);

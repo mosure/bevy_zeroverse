@@ -19,6 +19,8 @@ pub struct IndoorMaterials {
     pub(super) object_emitters:
         std::collections::BTreeMap<(usize, usize), Handle<StandardMaterial>>,
     pub(super) sky: Handle<StandardMaterial>,
+    exterior_light: Option<bevy::mesh::MeshTag>,
+    installed_floor: Option<flooring::patina::InstalledFloor>,
     pub(crate) sky_field: super::super::sky::SkyField,
     pub(crate) variants: std::collections::BTreeMap<(Surface, usize), Handle<StandardMaterial>>,
     pub environment: EnvironmentMapLight,
@@ -34,6 +36,18 @@ pub(crate) struct MaterialSelection {
 }
 
 impl MaterialSelection {
+    pub(in super::super) fn select_part(&mut self, surface: Surface, label: &str) {
+        self.surfaces.insert(surface);
+        if let Some(slot) = finish_slot(surface, label).filter(|&s| registered_finish(surface, s)) {
+            self.select_finish(surface, slot);
+        } else {
+            self.direct_surfaces.insert(surface);
+        }
+        if surface == Surface::Floor && label == "floor" {
+            self.finishes.insert(flooring::patina::FINISH);
+        }
+    }
+
     pub(in super::super) fn select_finish(&mut self, surface: Surface, slot: usize) {
         self.finishes.insert((surface, slot));
         if let Some(stock) = garment_stock::parent(surface, slot)
@@ -80,6 +94,9 @@ impl MaterialSelection {
                 && (surface, slot) == (Surface::Plastic, paper::packing::FILM))
                 || (scene.generator_version >= exterior::ground::VERSION
                     && exterior::ground::supports(surface, slot))
+                || (scene.generator_version
+                    >= super::super::architecture::outdoors::ELEVATION_VERSION
+                    && exterior::independent_finish(surface, slot))
                 || sport::supports(surface, slot)
                 || art::studies::supports(surface, slot)
                 || canvas_stock::supports(surface, slot)
@@ -148,6 +165,26 @@ impl MaterialSelection {
 }
 
 impl IndoorMaterials {
+    /// Both direct and staged meshes must use the same optical coordinates.
+    /// The sky is also exterior geometry, but samples a directional map.
+    pub(in super::super) fn shading_tag(
+        &self,
+        sky: bool,
+        exterior: bool,
+        material: &Handle<StandardMaterial>,
+    ) -> Option<bevy::mesh::MeshTag> {
+        if sky {
+            Some(super::super::architecture::background::SKY_TAG)
+        } else if exterior {
+            self.exterior_light.clone()
+        } else {
+            self.installed_floor
+                .as_ref()
+                .filter(|floor| floor.material == *material)
+                .map(|floor| floor.tag.clone())
+        }
+    }
+
     pub(crate) fn ceiling_emitter(&self, index: usize) -> Option<&Handle<StandardMaterial>> {
         self.light_variants.get(index)
     }
@@ -171,14 +208,7 @@ impl IndoorMaterials {
             direct_surfaces: Default::default(),
         };
         for (surface, label) in parts {
-            selection.surfaces.insert(surface);
-            if let Some(slot) =
-                finish_slot(surface, label).filter(|&slot| registered_finish(surface, slot))
-            {
-                selection.select_finish(surface, slot);
-            } else {
-                selection.direct_surfaces.insert(surface);
-            }
+            selection.select_part(surface, label);
         }
         let mut result = Self::build_with_selection(
             scene,
@@ -203,6 +233,13 @@ impl IndoorMaterials {
     }
 
     pub fn for_part(&self, surface: Surface, label: &str) -> Handle<StandardMaterial> {
+        // Only this chart is in the main installation's metric UV frame.
+        // Refit bays, risers and upper decks can all use the same stock.
+        if surface == Surface::Floor && label == "floor" {
+            if let Some(floor) = &self.installed_floor {
+                return floor.material.clone();
+            }
+        }
         if let Some(handle) = label
             .rsplit_once("#glazing")
             .and_then(|(_, key)| key.split('#').next()?.parse::<u64>().ok())
@@ -415,6 +452,7 @@ impl IndoorMaterials {
         let cooperative = schedule != gpu::MapSchedule::Inline;
         let fixture_positions = super::super::architecture::fixture_positions(scene);
         let mut handles = Vec::new();
+        let mut installed_floor = None;
         let mut gpu_bakes = gpu::Requests::default();
         for ((surface, rgb, roughness, metallic, period), maps) in
             definitions.into_iter().zip(prepared)
@@ -572,6 +610,12 @@ impl IndoorMaterials {
                 _ => (),
             }
             response::conformal_coat(&mut mat);
+            if surface == Surface::Floor
+                && mat.occlusion_texture.is_some()
+                && selection.is_none_or(|s| s.finishes.contains(&flooring::patina::FINISH))
+            {
+                installed_floor = flooring::patina::install(scene, &mat, images, materials);
+            }
             handles.push(materials.add(mat));
             if cooperative {
                 super::super::preparation::cooperate().await;
@@ -791,6 +835,8 @@ impl IndoorMaterials {
             glazing: glazing::build(scene, quality, images, materials),
             reflections: Vec::new(),
             sky: materials.add(sky_material),
+            exterior_light: super::super::shading::exterior::daylight(scene),
+            installed_floor,
             sky_field,
             handles,
             gpu_bakes,

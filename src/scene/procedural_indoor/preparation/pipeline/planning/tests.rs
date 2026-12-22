@@ -140,10 +140,34 @@ fn occupied_landscape_triples_keep_the_fitted_room_and_all_camera_gates() {
             let room = plan.manifest();
             assert_eq!(room.seed, seed);
             assert_eq!(room.cameras.len(), 3);
-            assert!(matches!(
-                room.camera_diagnostics.person_framing_camera,
-                Some(1 | 2)
-            ));
+            // With all occupants in adjoining bays, the primary-only
+            // request must not fabricate a person role. Keep the original
+            // occupied workshop as an explicit framing regression too.
+            if seed == 5007 {
+                use crate::scene::procedural_indoor::{layout::IndoorLayout, validation};
+                assert!(room.camera_settings.primary_room);
+                assert!(room.humans.iter().any(|h| !h.neighbor));
+                assert!(room
+                    .humans
+                    .iter()
+                    .all(|h| h.neighbor || !room.in_primary_room(h.position, 0.)));
+                assert_eq!(room.camera_diagnostics.person_framing_camera, None);
+                let mut occupied =
+                    IndoorManifest::furnished_557(seed, IndoorLayout::Mixed, 0.65, 0.25);
+                occupied
+                    .resample_cameras(3, room.camera_settings.clone(), width / height)
+                    .unwrap();
+                assert!(matches!(
+                    occupied.camera_diagnostics.person_framing_camera,
+                    Some(1 | 2)
+                ));
+                validation::validate_layout_for_generator(&occupied, 557).unwrap();
+            } else {
+                assert!(matches!(
+                    room.camera_diagnostics.person_framing_camera,
+                    Some(1 | 2)
+                ));
+            }
             validate_layout(room).unwrap();
             let policy = room.camera_settings.multiview.as_ref().unwrap();
             assert!(room.camera_group_geometry().unwrap().accepts(policy));

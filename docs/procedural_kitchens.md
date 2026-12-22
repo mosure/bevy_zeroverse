@@ -1,9 +1,15 @@
 # Procedural kitchens and kitchenettes
 
-`Kitchen` and `Kitchenette` are opt-in indoor activity profiles. They compose
-seeded kitchen stations, storage, supported accessories and optional dining
-areas inside the existing polygonal architectural envelope. The existing
-`Mixed` sampling distribution is unchanged.
+Choose `Kitchen` or `Kitchenette` for a dedicated kitchen. Both profiles
+also occur in `Mixed`. They combine fitted stations, storage, supported
+accessories and optional dining areas within the room envelope.
+
+From generator 558, break areas, lounges and coworking spaces can also
+include a small refreshment counter. A sink and refrigerator are optional.
+The units need a continuous wall, a level floor and room to approach the
+counter. These installations use the existing object types and support
+links. Count them from the room objects when auditing refreshments across
+profiles. The kitchen assembly metrics describe dedicated kitchens.
 
 ## Use
 
@@ -114,9 +120,11 @@ test records fixed-envelope shape coverage and generates inputs for the
 `review_objects` PBR/normal/semantic gallery; its outputs live under `out/refreshments`.
 
 Worktop items use the normal support and peer-clearance checks. Bread on a board
-has a nested support relationship. Internal contents use shelf/basin/holder
-coordinates; cabinet fronts and glass panes contain actual apertures. A
-triangle-level sink ray test detects a concealed panel closing the bowl.
+has a nested support relationship. Internal contents use shelf, basin or holder
+coordinates. In framed doors, the edges of solid panels and individual glass
+panes sit behind the frame so that closed joints do not show the shelves
+through gaps. In open sink cabinets the drains lead to a shared trap and a
+waste pipe at the back. The pipes stay fixed as the doors move.
 
 Serving bowls, cupboard stock and microwave dishes share a hollow bowl
 construction. Shape varies from shallow, flared dishes to deep bowls with a

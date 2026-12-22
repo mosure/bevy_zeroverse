@@ -150,7 +150,7 @@ impl ShelfLoad {
                     );
                 }
             }
-            Self::Service(items) => contents::build(a, &items),
+            Self::Service(items) => contents::build(a, &items, version),
             Self::Returns(shelf) => shelf.books(version, |book| book.build(a, version)),
         }
     }

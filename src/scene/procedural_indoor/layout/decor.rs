@@ -1,6 +1,7 @@
 //! Wall displays and supported clutter use free-space rejection, not fixed anchors.
 use super::super::architecture::facade::{self, FacadeSide};
 use super::*;
+mod clocks;
 mod displays;
 pub use displays::TelevisionMount;
 mod electrical;
@@ -244,6 +245,9 @@ impl IndoorManifest {
     ) -> Option<f32> {
         let floor = self.floor_height(anchor.xz());
         let roof = self.ceiling_height(anchor.xz());
+        if kind == ObjectKind::Clock && self.generator_version >= clocks::VERSION {
+            return clocks::mount(floor, roof, size, rng);
+        }
         Some(if kind == ObjectKind::WallArt {
             let lo = (floor + 1.15).max(floor + 0.25 + size.y * 0.5);
             let hi = (floor + 2.05).min(roof - 0.25 - size.y * 0.5);
@@ -327,6 +331,12 @@ impl IndoorManifest {
                 ) {
                     continue;
                 }
+            }
+            if kind == ObjectKind::Clock
+                && self.generator_version >= clocks::VERSION
+                && !clocks::serves_new_space(self, &object)
+            {
+                continue;
             }
             occupied.push(object.bounds());
             self.objects.push(object);

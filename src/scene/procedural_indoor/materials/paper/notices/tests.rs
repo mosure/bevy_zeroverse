@@ -5,6 +5,7 @@ use crate::scene::procedural_indoor::{
 };
 use std::collections::BTreeSet;
 
+mod hardware;
 #[cfg(not(target_arch = "wasm32"))]
 mod optical;
 
@@ -76,7 +77,7 @@ fn printed_noticeboards_preserve_sheet_placement_pins_and_bounds_with_four_print
             0.54 + 0.008 * (seed % 60) as f32,
             0.05,
         );
-        let notes = pinups::placements(&o);
+        let notes = pinups::placements_at(&o, &equipment::parameters_at(&o, VERSION), VERSION);
         let p = equipment::parameters_at(&o, VERSION - 1);
         let old_notes = pinups::placements_at(&o, &p, VERSION - 1);
         assert_eq!(
@@ -141,12 +142,96 @@ fn printed_noticeboards_preserve_sheet_placement_pins_and_bounds_with_four_print
 }
 
 #[test]
+fn full_boards_mix_independent_topics_and_keep_the_original_per_sheet_draws_on_replay() {
+    let mut distinct = BTreeSet::new();
+    for &layout in IndoorLayout::PROFILES.iter() {
+        for seed in [4, 890, 1198] {
+            let draw = || {
+                let mut next = copy::topics(layout, stream(seed, 15));
+                (0..pinups::MAX_POSTINGS)
+                    .map(|_| next())
+                    .collect::<Vec<_>>()
+            };
+            let all = draw();
+            assert_eq!(all, draw());
+            let pairs: BTreeSet<_> = all.iter().copied().collect();
+            assert_eq!(pairs.len(), pinups::MAX_POSTINGS);
+            let subjects: BTreeSet<_> = all.iter().map(|(_, title)| title).collect();
+            assert_eq!(subjects.len(), pinups::MAX_POSTINGS);
+            distinct.extend(pairs);
+        }
+    }
+    assert!(distinct.len() >= 58, "{distinct:?}");
+    let old: BTreeSet<_> = (0..1024)
+        .map(|s| copy::legacy_topic(IndoorLayout::Classroom, &mut stream(s, 78)))
+        .collect();
+    assert_eq!(old.len(), 12);
+    assert!(old.contains(&("BOOK CLUB", "READING HOUR")));
+    assert!(old.contains(&("MEET UP", "LUNCH CLUB")));
+    assert!(!old.contains(&("CAMPUS NEWS", "PHOTO CONTEST")));
+}
+
+#[test]
+fn task_columns_share_a_project_while_replay_and_loose_slips_keep_freeform_copy() {
+    let mut scene =
+        IndoorManifest::generate_with_humans(42, IndoorLayout::OpenOffice, 0.65, 0, 0.).unwrap();
+    let mut status = [0; 2];
+    let mut agenda = BTreeSet::new();
+    let mut colors = BTreeSet::new();
+    let mut projects = 0;
+    for seed in 0..512 {
+        let mut o = audit::fixture(ObjectKind::NoticeBoard, seed);
+        o.size = Vec3::new(1.72, 1.14, 0.05);
+        scene.generator_version = pinups::ARRANGEMENT_VERSION;
+        let p = equipment::parameters_at(&o, scene.generator_version);
+        let count = p.note_count;
+        let notes = pinups::placements_at(&o, &p, scene.generator_version);
+        let style = pinups::Arrangement::for_board(&o, count, scene.generator_version);
+        let print = editions(&scene, &o, count, &notes);
+        assert_eq!(print, editions(&scene, &o, count, &notes));
+        let mut used = BTreeSet::new();
+        for item in print {
+            if let Some(task) = item.task {
+                assert_eq!(style, pinups::Arrangement::TaskGroups);
+                assert_eq!(item.kind, Posting::Reminder);
+                assert!(item.topic.is_none());
+                assert!(used.insert(task.action));
+                agenda.insert(task.action);
+                colors.insert(task.color);
+                status[usize::from(task.done)] += 1;
+            }
+        }
+        projects += usize::from(!used.is_empty());
+        scene.generator_version -= 1;
+        for (item, note) in editions(&scene, &o, count, &notes).iter().zip(&notes) {
+            assert_eq!(item.kind, Posting::for_sheet(note));
+            assert!(item.topic.is_none() && item.task.is_none());
+        }
+    }
+    eprintln!("project boards={projects} tasks by state={status:?}");
+    assert!(projects > 32 && status.into_iter().all(|n| n >= 50));
+    assert_eq!((colors.len(), agenda.len()), (6, 24));
+}
+
+#[test]
 fn print_atlases_isolate_sheets_filter_ink_and_only_allocate_demanded_pages() {
     let mut scene =
         IndoorManifest::generate_with_humans(42, IndoorLayout::OpenOffice, 0.65, 0, 0.).unwrap();
-    let mut board = (0..96)
-        .map(|seed| audit::fixture(ObjectKind::NoticeBoard, seed))
-        .find(|o| pinups::placements(o).len() >= 6)
+    // The second page must depend on the first even when the first
+    // texture isn't requested. Find two raw month draws across that cut.
+    let mut board = (0..1024)
+        .map(|seed| {
+            let mut o = audit::fixture(ObjectKind::NoticeBoard, seed);
+            o.size = Vec3::new(1.72, 1.14, 0.05);
+            o
+        })
+        .find(|o| {
+            let notes = pinups::placements(o);
+            let plans = Posting::for_board(&notes, pinups::ARRANGEMENT_VERSION - 1);
+            plans.len() >= 6
+                && plans[..TILES].contains(&Posting::MonthPlanner)
+                && plans[TILES..plans.len().min(TILES * 2)].contains(&Posting::MonthPlanner)
+        })
         .unwrap();
     board.id = 0;
     let notes = pinups::placements(&board);
@@ -181,9 +266,28 @@ fn print_atlases_isolate_sheets_filter_ink_and_only_allocate_demanded_pages() {
     assert_eq!(img.texture_descriptor.mip_level_count, 9);
     assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
     let bytes = img.data.as_ref().unwrap();
+    let forms = Posting::for_board(&notes, scene.generator_version);
+    assert!(forms[..TILES].contains(&Posting::MonthPlanner));
+    assert!(!forms[TILES..].contains(&Posting::MonthPlanner));
+    let count = equipment::parameters(&board).note_count;
+    let edition = editions(&scene, &board, count, &notes);
+    assert_eq!(edition, editions(&scene, &board, count, &notes));
+    let assigned: Vec<_> = edition.iter().filter_map(|job| job.topic).collect();
+    assert_eq!(
+        assigned.len(),
+        assigned.iter().collect::<BTreeSet<_>>().len()
+    );
+    assert!(edition[TILES..].iter().any(|job| job.topic.is_some()));
+    let (all_images, all_mats, all_variants) = bake(&scene, None);
+    let all_mat = all_mats.get(&all_variants[&wanted]).unwrap();
+    let full = all_images
+        .get(all_mat.base_color_texture.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(bytes, full.data.as_ref().unwrap());
+    let page = 4..notes.len().min(8);
     assert_eq!(
         bytes,
-        atlas(&scene, &notes[4..notes.len().min(8)])
+        atlas(&scene, &notes[page.clone()], &edition[page.clone()])
             .data
             .as_ref()
             .unwrap()
@@ -193,7 +297,7 @@ fn print_atlases_isolate_sheets_filter_ink_and_only_allocate_demanded_pages() {
     let mut other_note = changed[0].clone();
     other_note.seed ^= 43876;
     changed[0] = other_note;
-    let edited = atlas(&scene, &changed).data.unwrap();
+    let edited = atlas(&scene, &changed, &edition[page]).data.unwrap();
     let mut differences = 0;
     for y in 0..256 {
         for x in 0..256 {
@@ -257,6 +361,18 @@ fn installed_notices_in_work_and_teaching_rooms_pass_layout_and_geometry_validat
 #[test]
 #[ignore = "matched complete furnished-room CPU preparation with and without printed sheets"]
 fn measure_furnished_noticeboard_preparation() {
+    measure_versions([VERSION - 1, VERSION]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "matched furnished rooms before and after coordinated postings"]
+fn measure_furnished_board_layout_and_printing() {
+    measure_versions([pinups::ARRANGEMENT_VERSION - 1, pinups::PIN_STRIP_VERSION]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_versions(versions: [u32; 2]) {
     use crate::scene::procedural_indoor::preparation::{PreparedIndoor, StagedAssets};
     use std::{hint::black_box, time::Instant};
     crate::headless::setup_globals(None);
@@ -282,7 +398,7 @@ fn measure_furnished_noticeboard_preparation() {
             let t = Instant::now();
             for room in &rooms {
                 let mut room = room.clone();
-                room.generator_version = VERSION - 1 + arm as u32;
+                room.generator_version = versions[arm];
                 let images = Assets::<Image>::default();
                 let mats = Assets::<StandardMaterial>::default();
                 let meshes = Assets::<Mesh>::default();

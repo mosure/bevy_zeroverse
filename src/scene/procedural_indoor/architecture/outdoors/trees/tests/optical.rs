@@ -18,7 +18,8 @@ fn real_window_plant_pixels_follow_the_same_three_dimensional_crown() {
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
     let out = std::env::var_os("ZEROVERSE_TREE_AUDIT_DIR").map(std::path::PathBuf::from);
     let mut window_hits = 0;
-    for &(seed, index) in WINDOW_SITES {
+    let mut upstairs = 0;
+    for &(seed, form) in WINDOW_SITES {
         let (mut app, room) = load(BevyZeroverseConfig {
             scene_type: ZeroverseSceneType::ProceduralIndoor, indoor_layout: IndoorLayout::Mixed,
             indoor_seed: Some(seed), indoor_density: 0.65, indoor_human_density: 0.,
@@ -30,27 +31,20 @@ fn real_window_plant_pixels_follow_the_same_three_dimensional_crown() {
             rotation_augmentation: false, headless: true, editor: false, gizmos: false,
             keybinds: false, image_copiers: true, ..default()
         });
-        let plan = ExteriorPlan::new(&room, &District::sample(seed));
-        assert!(sites(&room, &plan.sites).contains(&index));
-        let tree = garden_stock(&room, &plan.sites[index], true)
-            .1
-            .unwrap()
-            .canopy;
-        let w = plan
-            .windows
-            .iter()
-            .filter(|w| {
-                w.width >= 1.
-                    && w.sill < 2.2
-                    && w.head - w.sill > 0.8
-                    && w.normal.dot((tree.root.xz() - w.center).normalize()) > 0.85
-            })
-            .min_by(|a, b| {
-                a.center
-                    .distance_squared(tree.root.xz())
-                    .total_cmp(&b.center.distance_squared(tree.root.xz()))
-            })
-            .unwrap();
+        let district = District::sample(&room);
+        let plan = ExteriorPlan::new(&room, &district);
+        let (mut tree, w) = sites(&room, &plan.sites)
+            .into_iter()
+            .map(|index| &plan.sites[index])
+            .filter(|p| p.kind == 1)
+            .filter_map(|p| garden_stock(&room, p, true).1.map(|t| t.canopy))
+            .filter(|t| t.habit == form)
+            .find_map(|t| facing_window(&plan.windows, t.root.xz()).map(|w| (t, w)))
+            .unwrap_or_else(|| panic!("no facing window for {form:?} at seed {seed}"));
+        // The planting plan is in street coordinates. The through-window
+        // camera and reconstructed plant depths use the occupied room datum.
+        tree.root.y -= district.elevation.rise;
+        upstairs += usize::from(district.elevation.storeys > 0);
         let n = w.normal.extend(0.).xzy();
         let t = w.normal.perp().extend(0.).xzy();
         let at = w.center.extend(w.sill + (w.head - w.sill) * 0.47).xzy();
@@ -94,6 +88,7 @@ fn real_window_plant_pixels_follow_the_same_three_dimensional_crown() {
             }
         }
     }
+    assert!((1..WINDOW_SITES.len()).contains(&upstairs));
     assert!(
         window_hits >= 2,
         "only {window_hits} visible crowns through actual glazing"

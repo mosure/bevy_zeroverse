@@ -16,9 +16,11 @@ pub(crate) struct Occupancy {
     warm: bool,
 }
 
-fn evening(scene: &IndoorManifest) -> bool {
+pub(in super::super) fn active(scene: &IndoorManifest) -> bool {
     scene.generator_version >= VERSION
-        && scene.layout == IndoorLayout::Courtyard
+        && (scene.layout == IndoorLayout::Courtyard
+            || scene.generator_version
+                >= crate::scene::procedural_indoor::architecture::outdoors::ELEVATION_VERSION)
         && scene
             .domain()
             .is_some_and(|d| d.photometry.mood() == LightingMood::Evening)
@@ -28,7 +30,7 @@ impl Occupancy {
     /// A shared business or residence has similar working hours and lamps.
     /// Each storey still makes its own choice independently of its bay count.
     pub(crate) fn sample(scene: &IndoorManifest, parcel: u64) -> Option<Self> {
-        if !evening(scene) {
+        if !active(scene) {
             return None;
         }
         let mut r = stream(parcel, u64::from_le_bytes(*b"ShopTime"));
@@ -90,7 +92,7 @@ pub(in super::super) fn install(
     used: Option<&BTreeSet<(Surface, usize)>>,
     result: &mut BTreeMap<(Surface, usize), Handle<StandardMaterial>>,
 ) {
-    if !evening(scene) {
+    if !active(scene) {
         return;
     }
     let mut map = None;
@@ -161,7 +163,7 @@ mod tests {
                     continue;
                 };
                 if supports(*surface, slot) {
-                    assert!(evening(&scene) && registered_finish(*surface, slot));
+                    assert!(active(&scene) && registered_finish(*surface, slot));
                     assert!(key.starts_with("wall#"));
                     assert_eq!(*surface, Surface::Paint);
                     for uv in &g.uvs {
@@ -177,7 +179,7 @@ mod tests {
                     d += g.indices.len() / 6;
                 }
             }
-            if evening(&scene) && l + d > 0 {
+            if active(&scene) && l + d > 0 {
                 lit += l;
                 // One back wall and two side walls per room.
                 assert_eq!((l + d) % 3, 0);
@@ -196,7 +198,7 @@ mod tests {
         let mut scene =
             IndoorManifest::generate_with_humans(190, IndoorLayout::Courtyard, 0.65, 0, 0.)
                 .unwrap();
-        assert!(evening(&scene));
+        assert!(active(&scene));
         let mut images = Assets::default();
         let mut materials = Assets::default();
         let paint = materials.add(StandardMaterial::default());

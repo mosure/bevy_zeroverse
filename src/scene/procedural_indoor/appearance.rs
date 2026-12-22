@@ -119,6 +119,7 @@ impl IndoorManifest {
                 &mut program.materials,
                 self.floor_style,
                 self.layout,
+                self.generator_version,
             );
             if let Some(stock) = program
                 .finishes

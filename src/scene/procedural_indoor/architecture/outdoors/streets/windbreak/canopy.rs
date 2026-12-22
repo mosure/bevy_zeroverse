@@ -7,7 +7,7 @@ use std::f32::consts::{PI, TAU};
 
 /// A spray flares from a wood joint. The two triangles stay coplanar
 /// and keep the same winding as the crown's aspect and twist change.
-pub(super) fn spray(g: &mut Geometry, root: Vec3, dir: Vec3, side: Vec3) {
+pub(in super::super::super) fn spray(g: &mut Geometry, root: Vec3, dir: Vec3, side: Vec3) {
     let n = side.cross(dir).normalize();
     g.vertex_quad(
         [
@@ -73,7 +73,7 @@ fn rosette(a: &mut Assembly, center: Vec3, radii: Vec3, light: f64, r: &mut impl
     }
 }
 
-pub(super) fn build(
+pub(in super::super::super) fn build(
     a: &mut Assembly,
     base: Vec3,
     habit: Habit,

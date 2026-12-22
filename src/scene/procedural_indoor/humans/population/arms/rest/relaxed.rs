@@ -356,6 +356,6 @@ pub(super) fn strained(h: &IndoorHuman, arm: usize, chest: Clearance, version: u
     if shoulder.y - elbow.y < 0.56 * upper && elbow.y - wrist.y > 0.73 * lower {
         return true;
     }
-    sleeves::limits(h, chest, false, false, version, || true)
+    sleeves::limits(h, chest, false, None, version, || true)
         .is_some_and(|limits| limits[arm].is_some())
 }

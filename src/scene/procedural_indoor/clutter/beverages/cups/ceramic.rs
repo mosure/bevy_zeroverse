@@ -2,6 +2,54 @@
 use super::*;
 
 pub(crate) const CERAMIC_FIT: u32 = 500;
+pub(crate) const PUT_AWAY: u32 = 573;
+pub(super) const FORM_STREAM: u64 = u64::from_le_bytes(*b"CupBuild");
+// Mugs put away on a pantry shelf are empty and have no saucer.
+const STORED_MUG: u32 = 1 << 8;
+
+pub(super) fn handle_heading(r: &mut impl Rng) -> f32 {
+    r.random_range(-0.40..0.40) + if r.random_bool(0.5) { PI } else { 0. }
+}
+
+pub(super) fn rim_down(lot: u64) -> bool {
+    stream(lot, u64::from_le_bytes(*b"CupDrain")).random_bool(0.26)
+}
+
+/// A neat set keeps the line chosen when the shelf was stocked. Else
+/// sample which way each handle points, favouring the accessible side.
+/// Return yaw relative to the shelf, whose front is local +Z.
+pub(crate) fn shelf_heading(o: &IndoorObject, alignment: f32, version: u32) -> Option<f32> {
+    let lot = stored_lot(o, version)?;
+    if version < PUT_AWAY
+        || stream(lot, u64::from_le_bytes(*b"CupOrder")).random::<f32>() < 0.18 + 0.34 * alignment
+    {
+        return None;
+    }
+    let mut r = stream(o.seed, u64::from_le_bytes(*b"CupPlace"));
+    let angle = r.random_range(-0.48..1.46);
+    let target = if r.random_bool(0.5) {
+        angle
+    } else {
+        PI - angle
+    };
+    let built = handle_heading(&mut stream(lot, FORM_STREAM));
+    Some((built - target + PI).rem_euclid(TAU) - PI)
+}
+
+pub(crate) fn store(o: &mut IndoorObject, lot: u64) {
+    debug_assert_eq!(o.kind, ObjectKind::Mug);
+    o.variant = STORED_MUG;
+    o.finish_seed = Some(lot);
+    fit_height(o);
+}
+
+pub(in super::super) fn stored_lot(o: &IndoorObject, version: u32) -> Option<u64> {
+    if version >= 567 && o.kind == ObjectKind::Mug && o.variant == STORED_MUG {
+        o.finish_seed
+    } else {
+        None
+    }
+}
 
 pub(in super::super) fn ceramic_profile(
     o: &IndoorObject,

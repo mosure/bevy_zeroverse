@@ -97,7 +97,10 @@ mod tests {
         let mut beside = 0;
         let mut ordinary = 0;
         let mut free_yaw = 0;
-        for seed in 400..560 {
+        // Only a small fraction of rooms admit a freestanding bag. Cover
+        // more independent layouts at the same minimum rate per room.
+        const ROOMS: u64 = 320;
+        for seed in 400..400 + ROOMS {
             let room =
                 IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.25)
                     .unwrap();
@@ -122,7 +125,11 @@ mod tests {
                 }
             }
         }
-        assert!(beside > 3 && ordinary > 3 && free_yaw > 3);
+        let minimum = ROOMS as usize / 40;
+        assert!(
+            beside >= minimum && ordinary >= minimum && free_yaw >= minimum,
+            "{ROOMS} rooms, {beside} beside seats, {ordinary} freestanding, {free_yaw} oblique"
+        );
     }
 
     #[test]

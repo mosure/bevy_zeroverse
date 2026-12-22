@@ -5,8 +5,9 @@ mod bay;
 mod bay_tests;
 mod interior;
 mod roofs;
+pub(super) mod skyline;
 pub(super) mod terrace;
-use crate::scene::procedural_indoor::materials::exterior::label as finish;
+use crate::scene::procedural_indoor::materials::exterior::{cladding, glazing, label as finish};
 
 /// Cheap threshold query for dataset metrics. The entrance and mesh use the
 /// same bay grid, rebate clearance and full-depth wing of the ground storey.
@@ -36,6 +37,8 @@ pub(super) fn build(
     viewed_side: Option<usize>,
 ) -> Option<streets::Entrance> {
     let mut entrance = None;
+    let cap = finish(b.wall, "other_structure", p.seed);
+    let facing = b.detailed_fronts.then(|| cladding::facade(b.wall, p.seed));
     let left = p.size.x * b.split;
     let right = p.size.x - left;
     let primary = if b.split < 1. {
@@ -61,6 +64,11 @@ pub(super) fn build(
         .zip(&mut doors)
     {
         let mut top = (origin, footprint);
+        // Keep the same three-storey detail budget on the floors closest
+        // to the occupied room, including the flanking storeys when present.
+        let first = (((b.site.rise + 1.5) / b.pitch) as usize)
+            .saturating_sub(1)
+            .min(levels.saturating_sub(3));
         for level in 0..levels {
             let inset = if level >= b.terrace_level && footprint.min_element() > 2.8 {
                 b.setback
@@ -75,7 +83,7 @@ pub(super) fn build(
             // of its openings and closes the bottom of every recessed bay.
             let rotation = Quat::from_rotation_y(p.yaw);
             let translate = Vec3::new(p.center.x, 0., p.center.y);
-            let g = a.part(b.wall, &finish(b.wall, "other_structure", p.seed));
+            let g = a.part(b.wall, &cap);
             for (y, normal) in [(bottom, Vec3::NEG_Y), (bottom + b.pitch - 0.021, Vec3::Y)] {
                 let corners = [
                     Vec2::new(-0.5, -0.5),
@@ -92,7 +100,7 @@ pub(super) fn build(
                 );
             }
             let viewed = viewed_side.filter(|&side| {
-                level < 3
+                (first..first + 3).contains(&level)
                     && (b.split >= 1.
                         || !(side == 1 && origin.x < 0. || side == 3 && origin.x > 0.))
             });
@@ -100,6 +108,7 @@ pub(super) fn build(
                 a,
                 p,
                 b,
+                facing.as_deref().unwrap_or(&cap),
                 Storey {
                     offset,
                     size,
@@ -129,7 +138,15 @@ pub(super) fn build(
             );
             top = (offset, size);
         }
-        roofs::build(a, p, b, top.0, top.1, levels as f32 * b.pitch - 0.045);
+        roofs::build(
+            a,
+            p,
+            b,
+            top.0,
+            top.1,
+            levels as f32 * b.pitch - 0.045,
+            facing.as_deref(),
+        );
     }
     if let Some(course) = &b.plinth {
         let notch = secondary.map(|(center, size, _)| center + size * Vec2::new(-0.5, 0.5));
@@ -149,6 +166,7 @@ fn facade(
     a: &mut Assembly,
     p: &Parcel,
     b: &Building,
+    wall: &str,
     storey: Storey,
     viewed_side: Option<usize>,
 ) -> Option<streets::Entrance> {
@@ -163,7 +181,6 @@ fn facade(
     let world = Vec3::new(p.center.x, 0., p.center.y);
     let recess = b.window_installation.recess(size);
     let rebate = b.window_installation.rebate_m;
-    let wall = finish(b.wall, "other_structure", p.seed);
     let frames = ["window", "door"].map(|name| finish(b.frame, name, p.seed));
     let panes = ["window", "door"].map(|name| finish(Surface::Glass, name, p.seed));
     let mut entrance = None;
@@ -184,6 +201,7 @@ fn facade(
         let normal = normal * if side < 2 { 1. } else { -1. };
         let origin = Vec3::new(offset.x, bottom, offset.y) + normal * depth * 0.5;
         let face = bay::Face {
+            stitched: b.detailed_fronts,
             origin: world + rotation * origin,
             axis: rotation * axis,
             normal: rotation * normal,
@@ -195,6 +213,14 @@ fn facade(
             interior::Room::sample(seed, width, depth, b.pitch, reveal)
         });
         let mut opening_m2 = None;
+        // Nearby sealed bays have the same glass throughout a parcel.
+        // Draw drapes independently of the geometry and roller shades.
+        let mut linen = (room.is_none() && b.site.storeys > 0).then(|| {
+            stream(
+                p.seed ^ u64::from(offset.x.to_bits()).rotate_left(17),
+                u64::from_le_bytes(*b"BayLinen") + (4 * level + side) as u64,
+            )
+        });
         let mut shade_stock = stream(p.seed, 0x5348414445 + side as u64);
         let installed = shade_stock.random_bool(b.window_installation.roller_probability);
         let typical_drop: f32 = shade_stock.random_range(0.0..0.88);
@@ -253,16 +279,10 @@ fn facade(
             if window_w < 0.16 {
                 // A deep jamb at a narrow corner can consume the bay. Preserve
                 // the structural pier rather than emitting an inverted cutout.
-                face.panel(a.part(b.wall, &wall), bounds.lo, bounds.hi, 0.);
+                face.panel(a.part(b.wall, wall), bounds.lo, bounds.hi, 0.);
                 continue;
             }
-            outer.wall(
-                &face,
-                a.part(b.wall, &wall),
-                &bounds,
-                reveal,
-                room.is_none(),
-            );
+            outer.wall(&face, a.part(b.wall, wall), &bounds, reveal, room.is_none());
             clear.sash(
                 &face,
                 a.part(b.frame, &frames[usize::from(door)]),
@@ -273,6 +293,15 @@ fn facade(
             if room.is_some() {
                 clear.clear_pane(&face, a.part(Surface::Glass, label), recess + rebate);
                 *opening_m2.get_or_insert(0.) += window_w * window_h;
+            } else if let Some(rng) = &mut linen {
+                let family = (p.seed % 4) as usize;
+                let shade = if rng.random_bool(if door { 0.11 } else { 0.36 }) {
+                    glazing::Covering::Drapes
+                } else {
+                    glazing::Covering::Bare
+                };
+                let pane = glazing::chart(family, shade, p.seed, 4 * level + side, column);
+                clear.sealed_pane(&face, a, recess + rebate, pane, door);
             } else {
                 clear.pane(
                     &face,

@@ -5,6 +5,14 @@ use crate::scene::procedural_indoor::objects::{kitchen::dishware, public::banque
 use std::cell::OnceCell;
 
 pub(crate) const MAX_DINING_REACH_M: f32 = 0.90;
+pub(crate) const VISITS_VERSION: u32 = 563;
+
+pub(crate) fn public_dining(activity: IndoorLayout) -> bool {
+    matches!(
+        activity,
+        IndoorLayout::Restaurant | IndoorLayout::Cafe | IndoorLayout::Cafeteria
+    )
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct DiningPlace {

@@ -167,7 +167,7 @@ fn patio_program_population_in_actual_neighborhoods() {
             _ => unreachable!(),
         };
         room_types[kind] += 1;
-        let plan = ExteriorPlan::new(&room, &District::sample(seed));
+        let plan = ExteriorPlan::new(&room, &District::sample(&room));
         new_area.push(roof.open_area_m2() / room.room_size.xz().element_product());
         let mut prior = room.clone();
         prior.generator_version = TERRACE_VERSION - 1;

@@ -55,6 +55,47 @@ pub(super) fn inks(seed: u64, version: u32, neutral: [Ink; 3]) -> [Ink; 3] {
     [ground, ink, accent]
 }
 
+type Family = ([&'static str; 3], [&'static str; 3]);
+const SUBJECTS: &[Family] = &[
+    (
+        ["MARINE", "FOREST", "ISLAND"],
+        ["LIFE", "ECOLOGY", "SPECIES"],
+    ),
+    (
+        ["DIGITAL", "ANALOG", "APPLIED"],
+        ["SIGNALS", "FILTERS", "CIRCUITS"],
+    ),
+    (
+        ["COLOR", "LIGHT", "SOUND"],
+        ["IN ART", "THEORY", "AND SPACE"],
+    ),
+    (["WORLD", "FOLK", "CHAMBER"], ["MUSIC", "SONGS", "DANCES"]),
+    (
+        ["MODERN", "EARLY", "CLASSIC"],
+        ["POETRY", "DRAMA", "FICTION"],
+    ),
+    (
+        ["NORTHERN", "PACIFIC", "ALPINE"],
+        ["JOURNEYS", "TRAILS", "ROUTES"],
+    ),
+    (
+        ["TEAM", "BUSINESS", "PRODUCT"],
+        ["STRATEGY", "PLANNING", "RESEARCH"],
+    ),
+    (
+        ["SEASONAL", "REGIONAL", "HOME"],
+        ["COOKING", "RECIPES", "BAKING"],
+    ),
+    (
+        ["OCEAN", "WEATHER", "CLIMATE"],
+        ["DATA", "SCIENCE", "MODELS"],
+    ),
+    (
+        ["GALLERY", "EXHIBIT", "MUSEUM"],
+        ["GUIDE", "CATALOG", "NOTES"],
+    ),
+];
+
 pub(super) fn title(
     seed: u64,
     version: u32,
@@ -79,49 +120,14 @@ pub(super) fn title(
             ),
         ][..]
     } else {
-        &[
-            (
-                ["MARINE", "FOREST", "ISLAND"],
-                ["LIFE", "ECOLOGY", "SPECIES"],
-            ),
-            (
-                ["DIGITAL", "ANALOG", "APPLIED"],
-                ["SIGNALS", "FILTERS", "CIRCUITS"],
-            ),
-            (
-                ["COLOR", "LIGHT", "SOUND"],
-                ["IN ART", "THEORY", "AND SPACE"],
-            ),
-            (["WORLD", "FOLK", "CHAMBER"], ["MUSIC", "SONGS", "DANCES"]),
-            (
-                ["MODERN", "EARLY", "CLASSIC"],
-                ["POETRY", "DRAMA", "FICTION"],
-            ),
-            (
-                ["NORTHERN", "PACIFIC", "ALPINE"],
-                ["JOURNEYS", "TRAILS", "ROUTES"],
-            ),
-            (
-                ["TEAM", "BUSINESS", "PRODUCT"],
-                ["STRATEGY", "PLANNING", "RESEARCH"],
-            ),
-            (
-                ["SEASONAL", "REGIONAL", "HOME"],
-                ["COOKING", "RECIPES", "BAKING"],
-            ),
-            (
-                ["OCEAN", "WEATHER", "CLIMATE"],
-                ["DATA", "SCIENCE", "MODELS"],
-            ),
-            (
-                ["GALLERY", "EXHIBIT", "MUSEUM"],
-                ["GUIDE", "CATALOG", "NOTES"],
-            ),
-        ][..]
+        SUBJECTS
     };
     let (a, b) = list[r.random_range(0..list.len())];
     [a[r.random_range(0..3)], b[r.random_range(0..3)]]
 }
+
+mod proofs;
+pub(crate) use proofs::{Correction, Proofs};
 
 /// A limited-ink landscape or city plate, clipped to the illustration box.
 pub(super) fn illustrate(
@@ -236,8 +242,8 @@ mod tests {
                     .all(|p| p[..3] == stock[0]));
             }
             if seed < 8 {
-                let a = print(seed, false, INTRODUCED);
-                assert_eq!(a, print(seed, false, INTRODUCED));
+                let a = print(seed, false, INTRODUCED, None);
+                assert_eq!(a, print(seed, false, INTRODUCED, None));
             }
         }
         assert!((16..52).contains(&count));

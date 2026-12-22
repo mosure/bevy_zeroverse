@@ -53,8 +53,16 @@ impl IndoorManifest {
         };
         plan.clear_center *= meal.common;
         plan.clear_half *= meal.common;
-        // Keep the same item and attempt budgets. A main course usually
-        // needs more surface area than the same number of personal effects.
+        // A main course needs more area than the same number of personal
+        // effects. A low loose-clutter prior should not leave a whole shared
+        // table with just one plate. Respect the table's activation and amount
+        // and keep the original cap on placement work.
+        if self.generator_version >= VISITS_VERSION && public_dining(activity) {
+            let amount = self.clutter.sample(table.seed) * self.density;
+            let covers = table.size.x * table.size.z * (2.6 + 6.4 * meal.fraction as f32);
+            let minimum = (covers * amount).round() as usize;
+            plan.target_items = plan.target_items.max(minimum.min(56));
+        }
         plan.target_coverage =
             (plan.target_coverage * (1. + 0.65 * meal.fraction as f32)).min(0.55);
     }

@@ -537,11 +537,19 @@ pub fn program(o: &IndoorObject) -> serde_json::Value {
     if o.kind == NoticeBoard {
         let p = equipment::parameters(o);
         let notes = equipment::pinups::placements(o);
-        let postings: Vec<_> = notes
-            .iter()
-            .map(crate::scene::procedural_indoor::materials::paper::notices::Posting::for_sheet)
-            .collect();
-        return serde_json::json!({"frame_fraction":p.board_frame_fraction, "divider_fraction":p.board_divider_fraction, "section":equipment::board_section::parameters(o), "facing":equipment::board_section::Facing::for_board(o, bevy_zeroverse_capture::GENERATOR_VERSION), "attachments": notes, "postings": postings});
+        let version = bevy_zeroverse_capture::GENERATOR_VERSION;
+        let postings =
+            crate::scene::procedural_indoor::materials::paper::notices::Posting::for_board(
+                &notes, version,
+            );
+        return serde_json::json!({
+            "frame_fraction": p.board_frame_fraction,
+            "divider_fraction": p.board_divider_fraction,
+            "section": equipment::board_section::parameters(o),
+            "facing": equipment::board_section::Facing::for_board(o, version),
+            "arrangement": equipment::pinups::Arrangement::for_board(o, p.note_count, version),
+            "attachments": notes, "postings": postings
+        });
     }
     if matches!(o.kind, InformationStand | ExhibitionPanel) {
         if let Some(menu) = public::signage::menu::MenuStand::for_object(

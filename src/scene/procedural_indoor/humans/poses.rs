@@ -55,7 +55,7 @@ impl TabletArm {
 pub use pan::PanPosture;
 pub(in crate::scene::procedural_indoor) use pan::VERSION as PAN_VERSION;
 pub(super) mod table;
-/// A zero-based place in an installed waiting bank. The height is measured
+/// A zero-based place on a shared seat, including banks, booths and sofas. The height is measured
 /// from its supporting floor to the top of the seat, in metres.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WaitingSeat {

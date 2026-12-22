@@ -24,15 +24,18 @@ impl SiteLimits {
     pub(super) fn new(scene: &IndoorManifest, district: &District) -> Self {
         let half = scene.room_size.xz() * 0.5;
         let edge = 0.65 + district.paving_width;
+        let level = district.elevation;
         Self {
             min: -half - edge,
             max: Vec2::new(
                 half.x + edge,
                 half.y + scene.adjoining_space().max_depth() + edge,
             ),
-            radius: super::super::background::radius(scene)
-                * if active(scene) { 0.965 } else { 1. }
-                - 1.,
+            radius: if level.street.is_some() || active(scene) {
+                level.radius(scene)
+            } else {
+                super::super::background::radius(scene)
+            } - 1.,
         }
     }
     pub(super) fn fits(&self, sites: &[Parcel], center: Vec2, radius: f32) -> bool {
@@ -54,7 +57,7 @@ pub(super) fn reserve_frontages(
     limits: &SiteLimits,
     sites: &mut Vec<Parcel>,
 ) {
-    if !active(scene) {
+    if !active(scene) && district.elevation.storeys == 0 {
         return;
     }
     let mut rng = stream(scene.seed, u64::from_le_bytes(*b"CourtRd1"));

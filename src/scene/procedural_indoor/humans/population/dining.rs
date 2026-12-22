@@ -2,12 +2,13 @@
 //! draw, move a guest between zones, or bypass a physical placement check.
 use super::*;
 use crate::scene::procedural_indoor::objects::kitchen::{serving_for_object, Serving};
+mod visits;
 
 /// Dish placement and fitted pelvis positions can divide a continuous
 /// banquette differently. Associate a plate with only its nearest bay.
 fn closest(seats: &[Seat], id: usize, x: f32) -> Option<usize> {
     let distance = |s: &Seat| match s {
-        Seat::Chair(_) => 0.,
+        Seat::Chair(_) | Seat::Sofa(_) => 0.,
         Seat::Booth(bay) => (bay.center_x() - x).abs(),
     };
     seats
@@ -18,9 +19,41 @@ fn closest(seats: &[Seat], id: usize, x: f32) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-pub(super) fn prefer_served(scene: &IndoorManifest, seats: &mut [Seat], requested: usize) {
+/// Keep service assignments through the first round of physical fits. A
+/// failed fit can separate a party. Once, when we reach the spare places,
+/// let an already seated guest host a companion at the same table.
+pub(super) struct Standby {
+    requested: usize,
+    busy: Vec<bool>,
+    served_tables: Vec<usize>,
+}
+
+impl Standby {
+    pub(super) fn after_first_choices(&mut self, scene: &IndoorManifest, remaining: &mut [Seat]) {
+        if remaining.len() != self.busy.len() - self.requested || scene.humans.is_empty() {
+            return;
+        }
+        let vacant = self.requested.saturating_sub(scene.humans.len());
+        if vacant == 0 || vacant >= remaining.len() {
+            return;
+        }
+        visits::gather(
+            scene,
+            remaining,
+            vacant,
+            &mut self.busy[self.requested..],
+            &self.served_tables,
+        );
+    }
+}
+
+pub(super) fn prefer_served(
+    scene: &IndoorManifest,
+    seats: &mut [Seat],
+    requested: usize,
+) -> Option<Standby> {
     if scene.generator_version < 499 || requested == 0 || requested >= seats.len() {
-        return;
+        return None;
     }
     let mut busy = vec![false; seats.len()];
     let mut served_tables = Vec::new();
@@ -47,9 +80,27 @@ pub(super) fn prefer_served(scene: &IndoorManifest, seats: &mut [Seat], requeste
             _ => {}
         }
     }
-    if !busy[requested..].contains(&true) {
-        return;
+    if busy[requested..].contains(&true) {
+        seat_at_meals(scene, seats, requested, &mut busy, &served_tables);
     }
+    if !visits::eligible(scene, requested) {
+        return None;
+    }
+    visits::gather(scene, seats, requested, &mut busy, &served_tables);
+    Some(Standby {
+        requested,
+        busy,
+        served_tables,
+    })
+}
+
+fn seat_at_meals(
+    scene: &IndoorManifest,
+    seats: &mut [Seat],
+    requested: usize,
+    busy: &mut [bool],
+    served_tables: &[usize],
+) {
     let table_of = |seat: &Seat| scene.objects[seat.support()].interaction_target;
     let venue = |seat: &Seat| {
         let table = table_of(seat)?;
@@ -95,7 +146,9 @@ pub(super) fn prefer_served(scene: &IndoorManifest, seats: &mut [Seat], requeste
             })
             .choose(&mut r)
         {
-            seats.swap(i, open.swap_remove(j).0);
+            let original = open.swap_remove(j).0;
+            seats.swap(i, original);
+            busy.swap(i, original);
         }
     }
 }

@@ -2,18 +2,17 @@
 //! each activity, so a bank of desks doesn't multiply the stocking odds.
 use super::*;
 
-pub(super) fn supply(
-    room: &IndoorManifest,
-    support: &IndoorObject,
-    height: f32,
-    depth: f32,
-    slots: usize,
-) -> Option<(usize, ObjectKind)> {
+#[derive(Default)]
+pub(super) struct Activity {
+    pub office: f32,
+    pub sound: f32,
+    pub service: f32,
+    pub speaker: bool,
+    pub files: bool,
+}
+
+pub(super) fn activity(room: &IndoorManifest, support: &IndoorObject) -> Activity {
     use ObjectKind::*;
-    let mut rng = stream(support.seed, u64::from_le_bytes(*b"LedgeJob"));
-    if rng.random_bool(0.49) {
-        return None;
-    }
     let zone = |o: &IndoorObject| {
         room.program
             .as_ref()
@@ -47,6 +46,34 @@ pub(super) fn supply(
         }
     }
 
+    Activity {
+        office,
+        sound,
+        service,
+        speaker,
+        files,
+    }
+}
+
+pub(super) fn supply(
+    room: &IndoorManifest,
+    support: &IndoorObject,
+    height: f32,
+    depth: f32,
+    slots: usize,
+) -> Option<(usize, ObjectKind)> {
+    use ObjectKind::*;
+    let mut rng = stream(support.seed, u64::from_le_bytes(*b"LedgeJob"));
+    if rng.random_bool(0.49) {
+        return None;
+    }
+    let Activity {
+        office,
+        sound,
+        service,
+        speaker,
+        files,
+    } = activity(room, support);
     // Trays need room to pull paper out. Reach matters less for reserve
     // dishes and less still for a small speaker facing into the room.
     let reachable = ((1.84 - height) / 0.53).clamp(0., 1.);

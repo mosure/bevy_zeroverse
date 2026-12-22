@@ -289,8 +289,7 @@ fn forehead_growth_follows_the_head_without_affecting_the_body_or_brows() {
 #[test]
 fn front_roots_follow_the_skull_and_leave_room_for_a_fringe() {
     use crate::scene::procedural_indoor::layout::{IndoorLayout, IndoorManifest};
-    let room =
-        IndoorManifest::generate_with_humans(547, IndoorLayout::Coworking, 0.52, 0, 1.).unwrap();
+    let room = IndoorManifest::furnished_557(547, IndoorLayout::Coworking, 0.52, 1.);
     let wearer = room.wearer(9_117_946_858_677_661_086).clone();
     let mut gaps = Vec::new();
     let mut lower = 0;
