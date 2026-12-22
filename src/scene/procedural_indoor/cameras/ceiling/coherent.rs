@@ -263,29 +263,10 @@ pub(super) fn room(
     // Nested fields of view need a shared surface, not a shared optical axis.
     // Retain the room anchor's gaze in close rigs; aim an opposite-mount peer at
     // visible primary-room content, never the ceiling above its optical center.
-    let mut target = reference?
+    let target = reference?
         .surfaces()
         .filter(|p| p.y < start.y && p.distance(start) > 1.0 && scene.in_primary_room(*p, 0.))
         .choose(rng)?;
-    // The downward grid may miss a standing person altogether. For the
-    // assigned room peer, also try the actual subject without relocating
-    // the eye outside the small horizontal baseline around the rail.
-    if scene.generator_version >= 576
-        && scene.camera_settings.multiview.as_ref()?.max_baseline < 1.
-        && super::super::sampling::requires_person(scene, index)
-        && rng.random_bool(0.6)
-    {
-        if let Some(aim) = scene
-            .humans
-            .iter()
-            .filter(|h| !h.neighbor && scene.in_primary_room(h.position, 0.))
-            .map(|h| h.transform().transform_point(h.joints[2]))
-            .filter(|aim| aim.distance(start) > 1.)
-            .choose(rng)
-        {
-            target = aim;
-        }
-    }
     let mut camera = IndoorCamera {
         output_extent: None,
         roll_radians: 0.,

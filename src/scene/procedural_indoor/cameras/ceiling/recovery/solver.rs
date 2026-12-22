@@ -46,6 +46,29 @@ impl Solver {
             .iter()
             .any(|(&[_, index, _], &accepted)| index == slot && accepted)
     }
+    // A local patch has its own candidate indices. Do not reuse cached
+    // edges from another patch, or replenish either search budget.
+    pub(super) fn begin_patch(&mut self) -> bool {
+        self.visibility.clear();
+        self.visibility_left > 0 && self.search_left > 0
+    }
+
+    /// Only successful candidates enter a temporary patch. Rejected pairs
+    /// still cost one visibility test, but need no retained path or ray grids.
+    pub(super) fn patch_edge(
+        &mut self,
+        slot: usize,
+        index: usize,
+        evaluate: impl FnOnce() -> bool,
+    ) -> Option<bool> {
+        let key = [0, slot, index];
+        let accepted = self.cached_visibility(key, 0, evaluate)?;
+        if !accepted {
+            self.visibility.remove(&key);
+        }
+        Some(accepted)
+    }
+
     fn cached_visibility(
         &mut self,
         key: [usize; 3],
@@ -224,6 +247,28 @@ fn assign<'a>(
 mod tests {
     use super::*;
     use crate::scene::procedural_indoor::cameras::multiview::MultiViewSettings;
+
+    #[test]
+    fn compact_overview_recovery_keeps_budgets_and_isolates_patch_indices() {
+        let mut solver = Solver {
+            visibility_left: 3,
+            search_left: 9,
+            ..Default::default()
+        };
+        assert!(solver.begin_patch());
+        assert_eq!(solver.patch_edge(3, 0, || false), Some(false));
+        assert_eq!(solver.patch_edge(3, 0, || true), Some(true));
+        assert_eq!(
+            solver.cached_visibility([0, 3, 0], 0, || panic!()),
+            Some(true)
+        );
+        assert!(solver.begin_patch());
+        assert!(!solver.supports_slot(3));
+        assert_eq!(solver.patch_edge(3, 0, || false), Some(false));
+        assert!(!solver.begin_patch());
+        assert_eq!(solver.patch_edge(3, 0, || panic!()), None);
+        assert_eq!(solver.search_left, 9);
+    }
 
     #[test]
     fn reference_priority_counts_supported_slots_and_keeps_stable_ties() {
