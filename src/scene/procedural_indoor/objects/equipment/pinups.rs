@@ -1,5 +1,7 @@
 //! Continuous pinboard placements, bounded by the frame and raised divider.
 use super::*;
+mod arrangement;
+pub(crate) use arrangement::{Arrangement, ARRANGEMENT_VERSION};
 pub(super) mod sheet;
 use crate::scene::procedural_indoor::placement::{Footprint, SurfacePattern};
 
@@ -20,6 +22,7 @@ struct Posting {
 }
 
 pub(crate) const MAX_POSTINGS: usize = 19;
+pub(crate) const PIN_STRIP_VERSION: u32 = 572;
 
 pub(super) fn requested_count(o: &IndoorObject) -> usize {
     let activity = stream(o.seed, u64::from_le_bytes(*b"Postings")).random::<f32>();
@@ -64,6 +67,41 @@ pub fn placements(o: &IndoorObject) -> Vec<Pinup> {
     placements_at(o, &parameters(o), bevy_zeroverse_capture::GENERATOR_VERSION)
 }
 
+struct Board {
+    bounds: (Vec2, Vec2),
+    frame: f32,
+    divider: Option<f32>,
+    area: f32,
+    used: f32,
+    occupied: Vec<Footprint>,
+    notes: Vec<Pinup>,
+}
+
+impl Board {
+    fn attach(&mut self, size: Vec2, f: Footprint, r: &mut impl Rng) -> bool {
+        if self.used + size.element_product() > self.area
+            || self
+                .divider
+                .is_some_and(|x| (f.center.x - x).abs() < f.half.x + self.frame * 0.32)
+            || self
+                .occupied
+                .iter()
+                .any(|old| old.overlaps(f, self.frame * 0.15))
+        {
+            return false;
+        }
+        self.occupied.push(f);
+        self.used += size.element_product();
+        self.notes.push(Pinup {
+            center: f.center,
+            size,
+            yaw: f.yaw,
+            seed: r.random(),
+        });
+        true
+    }
+}
+
 pub(crate) fn placements_at(o: &IndoorObject, p: &EquipmentProgram, version: u32) -> Vec<Pinup> {
     let count = p.note_count;
     if count == 0 {
@@ -90,11 +128,19 @@ pub(crate) fn placements_at(o: &IndoorObject, p: &EquipmentProgram, version: u32
     let pattern = SurfacePattern::sample(&mut r);
     let heading = r.random_range(-0.16..0.16);
     let spread = r.random_range(0.04..0.38);
-    let mut occupied: Vec<Footprint> = Vec::with_capacity(count);
-    let mut notes = Vec::with_capacity(count);
-    let mut used = 0.;
-    for _ in 0..96 {
-        if notes.len() >= count {
+    let mut board = Board {
+        bounds,
+        frame,
+        divider,
+        area: area * coverage,
+        used: 0.,
+        occupied: Vec::with_capacity(count),
+        notes: Vec::with_capacity(count),
+    };
+    let arrangement = Arrangement::for_board(o, count, version);
+    let attempts = arrangement.install(&mut board, count, o.seed);
+    for _ in attempts..96 {
+        if board.notes.len() >= count {
             break;
         }
         let size = match &posting {
@@ -104,28 +150,14 @@ pub(crate) fn placements_at(o: &IndoorObject, p: &EquipmentProgram, version: u32
                 s.y * r.random_range(0.09..0.43),
             ),
         };
-        if used + size.element_product() > area * coverage {
+        if board.used + size.element_product() > board.area {
             continue;
         }
         let yaw = heading + r.random_range(-spread..spread);
         let Some(proposal) = pattern.propose(bounds, size, yaw, frame * 0.15, &mut r) else {
             continue;
         };
-        if divider.is_some_and(|x| (proposal.center.x - x).abs() < proposal.half.x + frame * 0.32)
-            || occupied
-                .iter()
-                .any(|old| old.overlaps(proposal, frame * 0.15))
-        {
-            continue;
-        }
-        occupied.push(proposal);
-        used += size.element_product();
-        notes.push(Pinup {
-            center: proposal.center,
-            size,
-            yaw,
-            seed: r.random(),
-        });
+        board.attach(size, proposal, &mut r);
     }
-    notes
+    board.notes
 }

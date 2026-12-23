@@ -362,3 +362,45 @@ fn eccentric_circular_drains_stitch_to_wide_bowls_without_cracks_or_folded_faces
         }
     }
 }
+
+#[test]
+fn single_and_shared_traps_join_each_strainer_and_end_inside_the_backboard() {
+    let mut both = 0;
+    let mut worst = 0;
+    for seed in 0..512 {
+        let mut o = audit::fixture(ObjectKind::KitchenSink, seed);
+        o.size.x *= [0.81, 1., 1.15][seed as usize % 3];
+        o.size.z *= [0.86, 1., 1.12][seed as usize / 3 % 3];
+        let p = parameters(&o);
+        let plan = program::parameters(&o, &p);
+        both += usize::from(plan.basins.len() == 2);
+        let (d, z) = body(&o, &p);
+        let back = z - d * 0.5 + 0.018_f32.min(0.08 * d);
+        let mut metal = Assembly::default();
+        drain::build(&mut metal, &plan, back);
+        let check = audit::check(&o, &metal).unwrap_or_else(|e| panic!("trap {seed}: {e}"));
+        worst = worst.max(check.triangles);
+        let (lo, hi) = metal.bounds();
+        assert!(lo.y > 0.13 && hi.z < z + d * 0.5 - 0.04, "{seed} {lo} {hi}");
+        assert!((lo.z - back + 0.001).abs() < 1e-5, "{seed} {lo} {back}");
+        assert!(lo.x > -o.size.x * 0.5 + 0.028 && hi.x < o.size.x * 0.5 - 0.028);
+        let g = metal.part(Surface::Chrome, "sink");
+        for b in &plan.basins {
+            let bottom = b.floor_m - b.waste.as_ref().unwrap().outlet_depth(b.drain_radius);
+            // A complete ring engages the outlet inside the outer wall, without
+            // breaking through its solid underside into the basin.
+            let mut joint = 0;
+            for v in &g.positions {
+                let v = Vec3::from_array(*v);
+                if v.xz().distance(b.drain) < b.drain_radius * 0.67 {
+                    assert!(v.y < bottom + b.drain_radius * 0.09, "{seed} {v}");
+                    joint += usize::from(v.y > bottom);
+                }
+            }
+            assert!(joint >= 10, "{seed} {joint}");
+        }
+    }
+    assert!(both >= 64);
+    assert!(worst <= 640);
+    eprintln!("sink traps: {both}/512 double bowls, at most {worst} triangles");
+}

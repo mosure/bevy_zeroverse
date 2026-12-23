@@ -2,7 +2,28 @@ use super::*;
 use crate::scene::procedural_indoor::layout::IndoorLayout;
 #[cfg(not(target_arch = "wasm32"))]
 mod optical;
-const WINDOW_SITES: &[(u64, usize)] = &[(35, 0), (33, 6), (10, 9), (83, 2)];
+// Address the planted crown by form. Parcel indices can change when a
+// street is installed outside the window.
+const WINDOW_SITES: &[(u64, Habit)] = &[
+    (35, Habit::Spreading),
+    (33, Habit::Conifer),
+    (10, Habit::FlatTopped),
+    (68, Habit::Vase),
+];
+
+// Use the same aperture rule when discovering a fixture and rendering it.
+// Two trees in one neighbourhood can share a habit (e.g. room 35).
+fn facing_window(windows: &[WindowView], root: Vec2) -> Option<&WindowView> {
+    windows
+        .iter()
+        .filter(|w| w.width >= 1.0 && w.sill < 2.2 && w.head - w.sill > 0.8)
+        .filter(|w| w.normal.dot((root - w.center).normalize_or_zero()) > 0.85)
+        .min_by(|a, b| {
+            a.center
+                .distance_squared(root)
+                .total_cmp(&b.center.distance_squared(root))
+        })
+}
 
 #[test]
 #[ignore = "paired 64-room exterior mesh construction benchmark"]
@@ -58,7 +79,7 @@ fn rooted_trees_fit_their_plots_companions_and_sky_and_replay() {
     for seed in 0..96 {
         let mut scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-        let plan = ExteriorPlan::new(&scene, &District::sample(seed));
+        let plan = ExteriorPlan::new(&scene, &District::sample(&scene));
         let plots = sites(&scene, &plan.sites);
         assert!(plots.len() <= MAX_TREES);
         scene.world_yaw = 0.78;
@@ -114,7 +135,8 @@ fn rooted_trees_fit_their_plots_companions_and_sky_and_replay() {
             tall += usize::from(tree.height > 4.5);
             let mut a = Assembly::default();
             tree.build(&mut a);
-            if WINDOW_SITES.contains(&(seed, i)) {
+            let view = facing_window(&plan.windows, tree.root.xz());
+            if view.is_some() && WINDOW_SITES.contains(&(seed, tree.habit)) {
                 if let Some(dir) = std::env::var_os("ZEROVERSE_TREE_AUDIT_DIR") {
                     let dir = std::path::PathBuf::from(dir);
                     std::fs::create_dir_all(&dir).unwrap();
@@ -175,27 +197,16 @@ fn rooted_trees_fit_their_plots_companions_and_sky_and_replay() {
                 }
             }
             assert!(ymin < 0. && ymin > -0.06 && (ymax - tree.height).abs() < 0.003);
-            // Identify a permanent aperture from which this parcel is in front,
-            // for selecting full optical fixtures independently of camera count.
-            let view = plan
-                .windows
-                .iter()
-                .filter(|w| w.width >= 1.0 && w.sill < 2.2 && w.head - w.sill > 0.8)
-                .filter_map(|w| {
-                    let delta = tree.root.xz() - w.center;
-                    let align = w.normal.dot(delta.normalize_or_zero());
-                    (align > 0.85).then_some((delta.length(), align, w.width))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((distance, align, width)) = view {
+            if let Some(w) = view {
+                let delta = tree.root.xz() - w.center;
                 candidates.push((
                     seed,
                     i,
                     tree.habit as u8,
                     tree.height,
-                    distance,
-                    align,
-                    width,
+                    delta.length(),
+                    w.normal.dot(delta.normalize_or_zero()),
+                    w.width,
                 ));
             }
         }
@@ -204,6 +215,12 @@ fn rooted_trees_fit_their_plots_companions_and_sky_and_replay() {
         assert!(sites(&scene, &plan.sites).is_empty());
     }
     heights.sort_by(f32::total_cmp);
+    for &(seed, form) in WINDOW_SITES {
+        assert!(
+            candidates.iter().any(|v| v.0 == seed && v.2 == form as u8),
+            "no facing window for {form:?} at seed {seed}"
+        );
+    }
     eprintln!("landscape trees: room counts {counts:?}, forms {forms:?}, tall {tall}, sampled heights {:?}, max triangles {max_triangles}", [heights[0], heights[heights.len()/2], *heights.last().unwrap()]);
     if let Some(path) = std::env::var_os("ZEROVERSE_TREE_FIXTURES") {
         std::fs::write(path, serde_json::to_vec(&candidates).unwrap()).unwrap();

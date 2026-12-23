@@ -269,7 +269,6 @@ mod tests {
         use crate::scene::procedural_indoor::{
             humans::{build_human, poses::contact_tests::contact_above},
             objects,
-            validation::validate_layout,
         };
         use IndoorLayout::{Library, Mixed};
         for (seed, layout, owner, device) in [
@@ -306,8 +305,7 @@ mod tests {
                 ObjectKind::Keyboard,
             ),
         ] {
-            let scene = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.45).unwrap();
-            validate_layout(&scene).unwrap();
+            let scene = IndoorManifest::furnished_557(seed, layout, 0.65, 0.45);
             let h = scene.wearer(owner);
             let table = scene.objects[h.chair.unwrap()].interaction_target.unwrap();
             let asset = scene

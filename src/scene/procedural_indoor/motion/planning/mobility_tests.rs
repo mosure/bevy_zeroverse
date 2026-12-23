@@ -65,6 +65,38 @@ mod tabletop;
 mod teaching_board;
 
 #[test]
+fn choosing_other_prints_preserves_every_moving_stack_reservation() {
+    use objects::literature::collection;
+    let profile = policy();
+    let mut redirected = 0;
+    for seed in 0..64 {
+        let mut early = fixture(ObjectKind::Books, seed);
+        early.variant = 0;
+        early.support = Some(27);
+        let mut stack = early.clone();
+        stack.seed += 180;
+        stack.id = 1;
+        let mut pair = [early, stack.clone()];
+        collection::arrange(&mut pair, collection::VERSION);
+        let sample = |o| {
+            let a = objects::build_object_at_version(o, Some(&profile), collection::VERSION);
+            let j = &a.joints[0];
+            let swept: Vec<_> = admission_sweeps(&a, j, Transform::IDENTITY, collection::VERSION)
+                .into_iter()
+                .map(Sweep::world)
+                .collect();
+            assert!(!swept.is_empty());
+            (j.parts.clone(), swept)
+        };
+        let (plain, before) = sample(&stack);
+        let (other, after) = sample(&pair[1]);
+        redirected += usize::from(plain != other);
+        assert_eq!(before, after, "stack {seed}");
+    }
+    assert!(redirected > 12, "only {redirected} changed stacks");
+}
+
+#[test]
 fn lounge_storage_motion_stays_on_the_lower_deck_and_inside_its_rim() {
     let mut accepted = std::collections::BTreeSet::new();
     let (blank, mut g) = room();

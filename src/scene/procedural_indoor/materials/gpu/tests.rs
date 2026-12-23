@@ -12,20 +12,24 @@ mod web_fixtures;
 // Exercise every installation in both native and browser all-mip readback,
 // independent of the mix of products selected by the ordinary seed sweep.
 fn carpet_installations(parent: &MaterialRecipe) -> Vec<MaterialRecipe> {
+    use super::super::carpet::dye::Weave;
     use super::super::flooring::{
         carpet_tiles::{CarpetTiles, PileDirection::*},
         FloorLayout,
     };
     [
-        (Parallel, [3, 7]),
-        (OpposingCourses, [6, 3]),
-        (QuarterTurn, [4, 4]),
-        (NonDirectional, [4, 4]),
-        (NonDirectional, [5, 3]),
+        (Parallel, [3, 7], None),
+        (OpposingCourses, [6, 3], Some(Weave::RunningBond)),
+        (QuarterTurn, [4, 4], Some(Weave::Trellis)),
+        (NonDirectional, [4, 4], Some(Weave::Chevron)),
+        (NonDirectional, [5, 3], Some(Weave::PairedStriae)),
     ]
     .into_iter()
-    .map(|(direction, cells)| {
+    .map(|(direction, cells, weave)| {
         let mut r = parent.clone();
+        let d = r.carpet.as_mut().unwrap().dye.as_mut().unwrap();
+        d.weave = weave;
+        d.weights = [0., 0.29, 0.71, 0., 0., 0.];
         let f = r.flooring.as_mut().unwrap();
         f.layout = if cells[0] == cells[1] {
             FloorLayout::Straight

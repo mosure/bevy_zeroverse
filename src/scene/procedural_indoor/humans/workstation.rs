@@ -50,13 +50,15 @@ impl Trial {
         chair: &IndoorObject,
         table: &IndoorObject,
         index: u64,
+        fit: &SeatFit,
+        version: u32,
     ) -> Option<IndoorHuman> {
         debug_assert_eq!(chair.position.y, self.free.position.y);
         self.free.position = chair.position;
         self.free.yaw = chair.yaw;
         if self.palms {
             let mut planted = self.free.clone();
-            contact::plan(&mut planted, table, index);
+            contact::plan(&mut planted, table, index, fit.worktop(table, version));
             if planted.worktop_contact.is_some() {
                 update_bounds(&mut planted);
                 return Some(planted);
@@ -88,7 +90,7 @@ impl SeatPoses {
                     .push(Trial::new(original, table, index, scene.generator_version));
             }
             let t = &mut self.0[index as usize];
-            if let Some(h) = t.place(chair, table, index) {
+            if let Some(h) = t.place(chair, table, index, fit, scene.generator_version) {
                 placement_clear_at_seat(scene, &h, columns, Some(fit)).then_some(h)
             } else {
                 placement_clear_for_pose(scene, &t.free, columns, Some(fit), Some(&t.shape))
@@ -154,7 +156,7 @@ fn seated_pose_reuse_recomputes_palm_support_and_world_clearance_on_return() {
                     caller.yaw = chair.yaw;
                     caller.position = chair.position;
                     fit_worktop(&mut caller, table, index, scene.generator_version);
-                    let planted = trial.place(&chair, table, index);
+                    let planted = trial.place(&chair, table, index, &fit, scene.generator_version);
                     let actual = planted.as_ref().unwrap_or(&trial.free);
                     assert_eq!(actual, &caller);
                     let palm = actual.worktop_contact.is_some();

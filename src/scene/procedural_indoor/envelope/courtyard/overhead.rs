@@ -45,6 +45,7 @@ impl Overhead {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Wing {
+    pub stitched: bool,
     /// Centre of the courtyard-facing wall at the top of the gallery slab.
     pub origin: Vec3,
     pub normal: Vec3,
@@ -96,6 +97,7 @@ impl Wing {
             levels: if r.random_bool(0.37) { 2 } else { 1 },
             cap: r.random_range(0.10..0.23),
             stock: r.random(),
+            stitched: scene.generator_version >= outdoors::ELEVATION_VERSION,
         })
     }
 

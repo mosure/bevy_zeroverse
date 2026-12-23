@@ -5,6 +5,9 @@ use super::*;
 mod buildings;
 pub(crate) use buildings::terrace::gallery_wing;
 mod courtside;
+mod elevation;
+use elevation::Elevation;
+pub(crate) use elevation::VERSION as ELEVATION_VERSION;
 mod frontage_layout;
 mod frontages;
 mod ground;
@@ -44,8 +47,20 @@ fn counts(sites: &[Parcel]) -> [usize; 4] {
 
 /// Realized exterior construction controls for dataset distribution reports.
 pub(crate) fn measurements(scene: &IndoorManifest) -> Vec<(&'static str, f32)> {
-    let d = District::sample(scene.seed);
+    let d = District::sample(scene);
+    let level = d.elevation;
     let mut out = vec![
+        ("exterior_storeys_below_room", f32::from(level.storeys)),
+        ("exterior_floor_above_grade_m", level.rise - ground::GRADE),
+        ("exterior_solar_probability", level.solar_fraction),
+        (
+            "exterior_planted_plot_fraction",
+            buildings::skyline::planted_fraction(scene, &d),
+        ),
+        (
+            "exterior_perimeter_street",
+            u8::from(level.street.is_some()) as f32,
+        ),
         ("exterior_building_probability", d.building_fraction),
         ("exterior_parcel_scale", d.parcel_scale),
         ("exterior_walkway_width_m", d.paving_width),
@@ -92,7 +107,7 @@ pub(crate) fn measurements(scene: &IndoorManifest) -> Vec<(&'static str, f32)> {
     }
     let mut entrances = Vec::new();
     for (i, p) in parcels.iter().enumerate().filter(|(_, p)| p.kind == 0) {
-        let b = Building::in_scene(scene, p);
+        let b = Building::on_site(scene, p, level);
         if let Some(base) = &b.plinth {
             base.measure(&b, p.size, &mut out);
         }
@@ -127,7 +142,9 @@ pub(crate) fn measurements(scene: &IndoorManifest) -> Vec<(&'static str, f32)> {
         ]);
     }
     ground::measure(scene, &windows, &d, &parcels, &mut entrances, &mut out);
-    streets::measure(scene, &windows, &parcels, &terraces, &entrances, &mut out);
+    streets::measure(
+        scene, &d, &windows, &parcels, &terraces, &entrances, &mut out,
+    );
     out
 }
 /// Permanent facade apertures in the room frame. Landscape placement is
@@ -326,7 +343,7 @@ fn garden_plants(scene: &IndoorManifest, p: &Parcel) -> Vec<IndoorObject> {
 
 /// Potted exterior vegetation for callers building a palette without a list of mesh parts.
 pub(crate) fn pergola_plants(scene: &IndoorManifest) -> impl Iterator<Item = IndoorObject> + '_ {
-    ExteriorPlan::new(scene, &District::sample(scene.seed))
+    ExteriorPlan::new(scene, &District::sample(scene))
         .sites
         .into_iter()
         .filter(|p| p.kind == 3)
@@ -416,15 +433,29 @@ fn garden(
         }
     }
 }
+pub(crate) fn raised_apron(scene: &IndoorManifest) -> bool {
+    scene.generator_version >= elevation::VERSION && District::sample(scene).elevation.storeys != 0
+}
+pub(crate) fn street_finishes(scene: &IndoorManifest) -> (bool, bool, bool) {
+    let site = District::sample(scene).elevation;
+    (
+        site.solar_fraction > 0.,
+        site.street.is_some(),
+        site.storeys > 0,
+    )
+}
+
 pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
-    let district = District::sample(scene.seed);
+    debug_assert!(a.parts.is_empty(), "assemble the neighborhood separately");
+    let district = District::sample(scene);
+    let level = district.elevation;
     let ExteriorPlan {
         windows,
         sites,
         rows,
         ..
     } = ExteriorPlan::new(scene, &district);
-    ground::grade(a, scene, &windows, &district);
+    let foundation = ground::grade(a, scene, &windows, &district);
     let sides = frontages::viewed_sides(&sites, &windows);
     for row in &rows {
         buildings::terrace::build(a, row, scene.generator_version);
@@ -433,7 +464,7 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
     let tree_sites = trees::sites(scene, &sites);
     for (index, (p, side)) in sites.iter().zip(sides).enumerate() {
         if p.kind == 0 {
-            if let Some(entry) = buildings::build(a, p, &Building::in_scene(scene, p), side) {
+            if let Some(entry) = buildings::build(a, p, &Building::on_site(scene, p, level), side) {
                 entrances.push((index, entry));
             }
             continue;
@@ -501,7 +532,9 @@ pub(crate) fn build(a: &mut Assembly, scene: &IndoorManifest) {
             pergola::build(a, p, frame);
         }
     }
-    streets::build(a, scene, &windows, &sites, &rows, &entrances);
+    streets::build(a, scene, &district, &windows, &sites, &rows, &entrances);
+    buildings::skyline::build(a, scene, &district);
+    level.place(a, foundation);
 }
 
 #[cfg(test)]
@@ -519,7 +552,7 @@ mod tests {
                 0.,
             )
             .unwrap();
-            let plan = ExteriorPlan::new(&scene, &District::sample(seed));
+            let plan = ExteriorPlan::new(&scene, &District::sample(&scene));
             fractions.extend(window_context_fraction(&plan.windows, &plan.sites));
         }
         let mean = fractions.iter().sum::<f32>() / fractions.len() as f32;
@@ -541,7 +574,7 @@ mod tests {
                 0.,
             )
             .unwrap();
-            let d = District::sample(seed);
+            let d = District::sample(&scene);
             let sites = ExteriorPlan::new(&scene, &d).sites;
             assert_eq!(sites, ExteriorPlan::new(&scene, &d).sites);
             assert!(sites.len() >= 4 && sites.len() <= 18);

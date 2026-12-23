@@ -99,7 +99,9 @@ changed. Rebuilding those objects at generator 470 matched their prior
 material keys, indices, vertices, normals and UVs. No degenerate triangles
 were reported. Changing camera count in 19 rooms preserved objects and people.
 
-Native software Vulkan captures used 512 × 352 pixels, 2× supersampling
+For the [generator 564 inspection views](fitted_products_and_camera_admission.md#inspection-views-at-generator-564),
+use 467118, 467084 and 466181.
+The original native software Vulkan captures used 512 × 352 pixels, 2× supersampling
 and no sensor effects. Six views covered the carry loop, recessed button
 and printed ribs in 467064, a drinking cup and twist lid in 467084, and
 the sport valve in 467044. For 4,010 interior samples with a matching

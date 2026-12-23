@@ -196,7 +196,13 @@ fn six_package_constructions_fit_their_admission_footprints() {
                 let mut o = fixture(ObjectKind::Dishware, seed);
                 o.size = size;
                 let mut a = Assembly::default();
-                packaging::build(&mut a, Transform::IDENTITY, &p, seed);
+                packaging::build(
+                    &mut a,
+                    Transform::IDENTITY,
+                    &p,
+                    seed,
+                    bevy_zeroverse_capture::GENERATOR_VERSION,
+                );
                 assert_fits(&o, &a);
                 styles.insert(style);
                 substrates.insert(format!("{:?}", p.finish));
@@ -207,6 +213,7 @@ fn six_package_constructions_fit_their_admission_footprints() {
                         Transform::from_rotation(Quat::from_rotation_y(yaw)),
                         &p,
                         seed,
+                        bevy_zeroverse_capture::GENERATOR_VERSION,
                     );
                     let (lo, hi) = b.bounds();
                     let half = p.half_extents(yaw) + Vec2::splat(1e-5);
@@ -386,7 +393,11 @@ fn refrigerator_contents_use_the_same_shapes_for_admission_and_rendering() {
             );
             for (i, item) in items.iter().enumerate() {
                 let mut a = Assembly::default();
-                contents::build(&mut a, std::slice::from_ref(item));
+                contents::build(
+                    &mut a,
+                    std::slice::from_ref(item),
+                    bevy_zeroverse_capture::GENERATOR_VERSION,
+                );
                 let (lo, hi) = a.bounds();
                 let f = item.footprint();
                 assert!(lo.xz().cmpge(f.center - f.half - Vec2::splat(1e-5)).all());

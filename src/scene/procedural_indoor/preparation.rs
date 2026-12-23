@@ -155,7 +155,7 @@ struct Part {
     label: SemanticLabel,
     surface: Option<super::materials::Surface>,
     human_surface: Option<humans::HumanSurface>,
-    ovoxel_excluded: bool,
+    exterior: bool,
     motion: Option<super::motion::AnimatedPart>,
     drive: Option<humans::activity::equipment::DrivePart>,
     bounds: Option<(Vec3, Vec3)>,
@@ -728,6 +728,9 @@ impl PreparedIndoor {
             let root = root.id();
             for part in group.parts {
                 let sky = part.label == SemanticLabel::Sky;
+                let tag = self
+                    .material_set
+                    .shading_tag(sky, part.exterior, &part.material);
                 let backlit = part.surface.is_some_and(|surface| {
                     super::materials::window_textile::receives_transmitted_shadows(
                         surface,
@@ -743,9 +746,6 @@ impl PreparedIndoor {
                     ChildOf(root),
                 ));
                 annotation_order += 1;
-                if sky {
-                    child.insert(super::architecture::background::SKY_TAG);
-                }
                 if let Some(bounds) = part.bounds {
                     child.insert(Aabb::from_min_max(bounds.0, bounds.1));
                 }
@@ -755,8 +755,11 @@ impl PreparedIndoor {
                 if let Some(motion) = part.motion {
                     child.insert(motion);
                 }
-                if part.ovoxel_excluded {
+                if part.exterior {
                     child.insert(OvoxelExcluded);
+                }
+                if let Some(tag) = tag {
+                    child.insert(tag);
                 }
                 if let Some(surface) = part.surface {
                     if backlit {

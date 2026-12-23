@@ -13,8 +13,7 @@ fn seated_gestures_clear_the_equipment_above_the_knees() {
         (9_287_154, Mixed, 1., 9_004_901_594_200_634_644),
         (9_288_276, LectureHall, 1., 5_808_469_149_062_087_520),
     ] {
-        let mut scene =
-            IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, attendance).unwrap();
+        let mut scene = IndoorManifest::furnished_557(seed, layout, 0.65, attendance);
         let geometry = prepare_seated_motion(&mut scene, true);
         let index = scene.wearer_index(wearer);
         let h = &scene.humans[index];

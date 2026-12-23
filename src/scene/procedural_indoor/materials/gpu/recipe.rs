@@ -221,7 +221,12 @@ impl Recipe {
                 }
             }
             if let Some(d) = r.carpet.as_ref().and_then(|c| c.dye.as_ref()) {
-                p.carpet_dye = [1, d.dye_cells[0], d.dye_cells[1], (d.shear + 1) as u32];
+                p.carpet_dye = [
+                    d.weave.map_or(1, |w| w as u32),
+                    d.dye_cells[0],
+                    d.dye_cells[1],
+                    (d.shear + 1) as u32,
+                ];
                 p.carpet_weights.copy_from_slice(&d.weights[..4]);
                 p.carpet_mix = [d.weights[4], d.weights[5], d.warp, d.brokenness];
                 p.carpet_grain0.copy_from_slice(&d.grain_cells[..4]);

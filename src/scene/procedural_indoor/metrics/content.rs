@@ -307,6 +307,34 @@ pub(super) fn record_scene(
         numeric.push("adjoining_mural_height_m", (work.top - work.bottom) as f64)?;
     }
     numeric.push("feature_wall_edges", edges.len() as f64)?;
+    for edge in edges {
+        use materials::wall::paint::Field;
+        let design = match Field::for_wall(scene, edge) {
+            Field::Whole => "whole",
+            Field::Dado(height) => {
+                numeric.push("paint_dado_height_m", height as f64)?;
+                "dado"
+            }
+            Field::Upper(base) => {
+                numeric.push("paint_upper_start_m", base as f64)?;
+                "upper"
+            }
+            Field::Stripe(range) => {
+                numeric.push("paint_stripe_height_m", (range.y - range.x) as f64)?;
+                "stripe"
+            }
+            Field::Bay(span) => {
+                numeric.push("paint_bay_width_m", (span.y - span.x) as f64)?;
+                "bay"
+            }
+            Field::Arch(arch) => {
+                numeric.push("paint_arch_width_m", (arch.span.y - arch.span.x) as f64)?;
+                numeric.push("paint_arch_rise_m", arch.rise as f64)?;
+                "arch"
+            }
+        };
+        category(categories, "wall_paint_layout", design);
+    }
     numeric.push("functional_programs", groups.programs.len() as f64)?;
     for p in &groups.programs {
         service_furniture::record_dining_tables(scene, p, numeric)?;
@@ -1097,8 +1125,17 @@ fn record_equipment(
             let notes = equipment::pinups::placements_at(o, &p, scene.generator_version);
             numeric.push("noticeboard_note_count", notes.len() as f64)?;
             if scene.generator_version >= materials::paper::notices::VERSION {
-                for note in &notes {
-                    let form = materials::paper::notices::Posting::for_sheet(note);
+                if scene.generator_version >= equipment::pinups::ARRANGEMENT_VERSION {
+                    let style = equipment::pinups::Arrangement::for_board(
+                        o,
+                        p.note_count,
+                        scene.generator_version,
+                    );
+                    category(categories, "noticeboard_arrangement", format!("{style:?}"));
+                }
+                for form in
+                    materials::paper::notices::Posting::for_board(&notes, scene.generator_version)
+                {
                     category(categories, "noticeboard_posting", format!("{form:?}"));
                 }
             }
@@ -1769,8 +1806,7 @@ pub(super) fn record_object(
                 } else {
                     ("notebook_binding", "notebook_back_cover_up")
                 };
-                for i in 0..p.volumes {
-                    let volume = p.volume(o, scene.generator_version, i);
+                for (i, volume) in p.volumes(o, scene.generator_version).enumerate() {
                     category(
                         categories,
                         binding,
@@ -2066,9 +2102,7 @@ pub(super) fn record_object(
                 numeric.push("tissue_sheet_lean", p.lean as f64)?;
             }
         }
-        ObjectKind::Mug | ObjectKind::CoffeeCup => {
-            drinkware::cup(o, scene.generator_version, categories, numeric)?
-        }
+        ObjectKind::Mug | ObjectKind::CoffeeCup => drinkware::cup(o, scene, categories, numeric)?,
         ObjectKind::DrinkingGlass => drinkware::glass(o, categories, numeric)?,
         ObjectKind::TableNapkin => {
             let p = super::super::clutter::napkin::Napkin::for_object(o);
@@ -2691,6 +2725,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mug_metrics_follow_the_shelf_frame_and_exclude_off_shelf_cups() {
+        use super::super::super::{
+            clutter::beverages::{self, cups},
+            objects::audit,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let mut scene = IndoorManifest::generate_with_humans(
+            0,
+            super::super::IndoorLayout::Kitchen,
+            0.65,
+            0,
+            0.,
+        )
+        .unwrap();
+        let mut shelf = audit::fixture(ObjectKind::WallShelf, 1);
+        shelf.id = 0;
+        shelf.yaw = 1.23;
+        scene.objects = vec![shelf];
+        for version in [cups::PUT_AWAY - 1, cups::PUT_AWAY] {
+            scene.generator_version = version;
+            let mut categories = Categories::new();
+            let mut numeric = NumericCollector::new(directory.path()).unwrap();
+            for seed in 0..64 {
+                let mut m = audit::fixture(ObjectKind::Mug, seed);
+                m.support = None;
+                drinkware::cup(&m, &scene, &mut categories, &mut numeric).unwrap();
+                m.support = Some(0);
+                cups::store(&mut m, seed * 13);
+                let cup =
+                    cups::CupForm::sample_at(&m, &beverages::parameters_at(&m, version), version);
+                m.yaw = scene.objects[0].yaw + cup.yaw_rad - std::f32::consts::FRAC_PI_2;
+                drinkware::cup(&m, &scene, &mut categories, &mut numeric).unwrap();
+            }
+            let stats = numeric.finish().unwrap();
+            let heading = &stats["shelf_mug_handle_forward"];
+            assert_eq!(heading.count, 64);
+            assert!(heading.min > 0.99999);
+            let contact = &categories["shelf_mug_contact"];
+            assert!(contact.contains_key("foot"));
+            assert_eq!(contact.contains_key("rim"), version >= cups::PUT_AWAY);
+            assert_eq!(contact.values().sum::<usize>(), 64);
+        }
+    }
+
+    #[test]
     fn vessel_metrics_describe_only_the_installed_sections() {
         use super::super::super::objects::{audit, vessels};
         let directory = tempfile::tempdir().unwrap();
@@ -3159,8 +3238,7 @@ mod tests {
         let notes = equipment::pinups::placements(&notices);
         assert_eq!(values["noticeboard_note_count"].mean, notes.len() as f64);
         let mut expected = BTreeMap::new();
-        for note in &notes {
-            let form = materials::paper::notices::Posting::for_sheet(note);
+        for form in materials::paper::notices::Posting::for_board(&notes, scene.generator_version) {
             *expected.entry(format!("{form:?}")).or_default() += 1;
         }
         assert_eq!(

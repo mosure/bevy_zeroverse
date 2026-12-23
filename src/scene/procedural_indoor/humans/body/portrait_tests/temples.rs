@@ -94,8 +94,7 @@ fn uncovered_behind_forelock(person: &IndoorHuman) -> (usize, usize) {
 #[test]
 fn front_sections_follow_the_individual_temple() {
     use crate::scene::procedural_indoor::layout::{IndoorLayout, IndoorManifest};
-    let room =
-        IndoorManifest::generate_with_humans(543, IndoorLayout::Coworking, 0.52, 0, 1.).unwrap();
+    let room = IndoorManifest::furnished_557(543, IndoorLayout::Coworking, 0.52, 1.);
     let bob = room.wearer(5_369_384_354_192_698_219);
     assert_eq!(
         HairStyle::from_id(bob.hairstyle),

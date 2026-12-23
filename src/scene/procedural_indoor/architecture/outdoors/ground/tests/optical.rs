@@ -61,6 +61,8 @@ fn ground_in_daylight_through_windows() {
             ..default()
         };
         let (mut app, room) = load(config);
+        let district = District::sample(&room);
+        let rise = district.elevation.rise;
         let w = opening(&room).unwrap();
         let phot = &room.domain().unwrap().photometry;
         eprintln!(
@@ -69,15 +71,20 @@ fn ground_in_daylight_through_windows() {
             phot.sun_lux,
             phot.diffuse_sky_lux(),
             room.daylight_highlight_gamma(Default::default()),
-            Cover::site(seed, District::sample(seed).building_fraction)
+            Cover::site(seed, district.building_fraction)
         );
         let at = Vec3::new(w.center.x, w.sill + (w.head - w.sill) * 0.52, w.center.y);
         let normal = Vec3::new(w.normal.x, 0., w.normal.y);
-        let direct = at + 1.1 * normal;
+        // Aim through the same clear point even if the room is upstairs.
+        // The unglazed control stays at eye height over the street.
+        let distance = 5.;
+        let target = at + distance * normal - (1.45 + rise) * Vec3::Y;
+        let inside = at + (0.86 / distance) * (at - target);
+        let direct = at + 1.1 * normal - rise * Vec3::Y;
         aim(
             &mut app,
             &[
-                (at - 0.86 * normal, at + 5. * normal - 1.45 * Vec3::Y),
+                (inside, target),
                 (direct, direct + 5. * normal - 1.85 * Vec3::Y),
             ],
             63.,
@@ -116,7 +123,7 @@ fn ground_in_daylight_through_windows() {
                 }
                 let px = [(i % width) as f32 + 0.5, (i / width) as f32 + 0.5];
                 let hit = world.transform_point3(Vec3::from_array(k.unproject(px, d[0]).unwrap()));
-                if (-0.11..0.09).contains(&hit.y) && (hit - at).dot(normal) > 0.65 {
+                if (-0.11..0.09).contains(&(hit.y + rise)) && (hit - at).dot(normal) > 0.65 {
                     let [r, g, b, _] = colors[i];
                     let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
                     assert!(y.is_finite() && y >= 0.);

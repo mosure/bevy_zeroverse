@@ -13,6 +13,11 @@ pub(crate) struct Clearance {
     solids: Vec<Solid>,
 }
 impl Clearance {
+    /// The contact solver and the collision tests use the same local rim.
+    pub(crate) fn outline(&self) -> &[Vec2] {
+        &self.outline
+    }
+
     #[cfg(test)]
     pub(crate) fn new(o: &IndoorObject) -> Self {
         Self::at_version(o, bevy_zeroverse_capture::GENERATOR_VERSION)

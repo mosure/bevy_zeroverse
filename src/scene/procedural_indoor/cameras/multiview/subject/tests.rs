@@ -74,16 +74,40 @@ fn occupied_aisles_preserve_people_and_the_complete_moving_rig() {
             assert!(settings.accepts_motion(seed, index, c));
             assert!(coverage.suitable(c, index == role));
         }
+        // Both furnished rooms now admit a second sightline naturally.
+        assert_eq!(scene.camera_diagnostics.shared_subject_candidates, 0);
         if seed == 7_320_268 {
-            assert_shared_aisle(&scene, &coverage, role);
-        } else {
-            // A natural second view exists in this room.
-            assert_eq!(scene.camera_diagnostics.shared_subject_candidates, 0);
+            let (target, _) = coverage
+                .person_in_view(&coverage.frustum_at(&scene.cameras[role], 0.))
+                .unwrap();
+            let shared = scene
+                .cameras
+                .iter()
+                .filter(|c| {
+                    CHECK_TIMES
+                        .iter()
+                        .all(|&t| coverage.sees_body_patch(&coverage.frustum_at(c, t), target))
+                })
+                .count();
+            assert!(shared >= 2);
         }
         let replay = (scene.cameras.clone(), scene.camera_diagnostics.clone());
         scene.resample_cameras(count, settings, 1.).unwrap();
         assert_eq!((scene.cameras, scene.camera_diagnostics), replay);
     }
+}
+
+// Preserve the original obstructed aisle, where one view has to move.
+#[test]
+fn obstructed_aisle_preserves_the_initial_budget_when_sharing_the_subject() {
+    let mut scene = IndoorManifest::furnished_557(7_320_268, IndoorLayout::Mixed, 0.65, 0.45);
+    scene
+        .resample_cameras(4, CameraSettings::default(), 1.)
+        .unwrap();
+    crate::scene::procedural_indoor::validation::validate_layout_for_generator(&scene, 557)
+        .unwrap();
+    assert_eq!(scene.camera_diagnostics.person_framing_camera, Some(1));
+    assert_shared_aisle(&scene, &Coverage::new(&scene), 1);
 }
 
 fn assert_shared_aisle(scene: &IndoorManifest, coverage: &Coverage, role: usize) {

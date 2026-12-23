@@ -4,7 +4,7 @@ use crate::{
     render::{depth::DepthFormat, semantic::SemanticLabel, RenderMode},
     scene::{
         procedural_indoor::{
-            layout::IndoorLayout,
+            layout::{IndoorLayout, IndoorManifest},
             motion::capture_tests::{
                 aim, capture, labeled_depth_errors, load, save_color_gallery, SAMPLER,
             },
@@ -12,344 +12,169 @@ use crate::{
         ZeroverseSceneType,
     },
 };
-use ObjectKind::{CeilingMicrophoneArray, PcTower, TableMicrophoneArray, WirelessAccessPoint};
+use bags::BagStyle;
+use IndoorLayout::{
+    Cafeteria, ClothingStore, Conference, Coworking, FitnessRoom, Lounge, Mixed, OpenOffice,
+};
+use ObjectKind::{
+    ApparelDisplay, Bowl, CeilingMicrophoneArray, PcTower, Plant, TableMicrophoneArray, WallSconce,
+    WirelessAccessPoint,
+};
 
-#[test]
-#[ignore = "native lossless calibrated RGB, semantic and depth capture"]
-fn upright_and_flat_headphones_and_press_match_camera_depth() {
-    check(
-        465132,
-        IndoorLayout::Conference,
-        0.65,
-        0.,
-        [(Headphones, 0), (Headphones, 1), (Stapler, 0)],
-        "ZV_DESK_FITTINGS",
-    );
-}
+mod subjects;
+use subjects::Subject::{self, *};
 
-#[test]
-#[ignore = "native lossless calibrated RGB, semantic and depth capture"]
-fn inclined_and_flat_benches_match_camera_depth() {
-    check(
-        465186,
-        IndoorLayout::FitnessRoom,
-        0.90,
-        0.6,
-        [(WeightBench, 0), (WeightBench, 1)],
-        "ZV_BENCH_FITTINGS",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of installed office equipment"]
-fn office_networking_and_table_audio_match_camera_depth() {
-    check(
-        466166,
-        IndoorLayout::OpenOffice,
-        0.32,
-        0.6,
-        [
-            (PcTower, 0),
-            (TableMicrophoneArray, 0),
-            (WirelessAccessPoint, 0),
-        ],
-        "ZV_OFFICE_EQUIPMENT",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of installed coworking equipment"]
-fn coworking_desktop_and_overhead_audio_match_camera_depth() {
-    check(
-        466169,
-        IndoorLayout::Coworking,
-        0.32,
-        0.25,
-        [
-            (PcTower, 1),
-            (CeilingMicrophoneArray, 0),
-            (WirelessAccessPoint, 0),
-        ],
-        "ZV_COWORKING_EQUIPMENT",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of wall lights"]
-fn gallery_wall_lights_align_with_their_installed_geometry() {
-    check(
-        467025,
-        IndoorLayout::Mixed,
-        0.65,
-        0.25,
-        [0, 1, 2].map(|i| (ObjectKind::WallSconce, i)),
-        "ZV_GALLERY_LIGHTS",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of wall lights"]
-fn cafeteria_wall_lights_align_with_their_installed_geometry() {
-    check(
-        467212,
-        IndoorLayout::Cafeteria,
-        0.90,
-        0.,
-        [0, 1, 2].map(|i| (ObjectKind::WallSconce, i)),
-        "ZV_CAFE_LIGHTS",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of floor and table planters"]
-fn coworking_planters_match_their_mounted_sections() {
-    check(
-        467076,
-        IndoorLayout::Mixed,
-        0.32,
-        0.,
-        [0, 2, 4, 5].map(|i| (ObjectKind::Plant, i)),
-        "ZV_COWORKING_PLANTERS",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of shelf and table planters"]
-fn studio_planters_match_their_mounted_sections() {
-    check(
-        467008,
-        IndoorLayout::Mixed,
-        0.90,
-        0.,
-        [3, 4, 5, 8].map(|i| (ObjectKind::Plant, i)),
-        "ZV_STUDIO_PLANTERS",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of travel bags"]
-fn personal_luggage_matches_the_sewn_panels() {
-    check(
-        467052,
-        IndoorLayout::Mixed,
-        0.90,
-        0.,
-        [0, 1].map(|n| (ObjectKind::Bag, n)),
-        "ZV_LUGGAGE",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of a loaded stand"]
-fn personal_hat_matches_the_supported_crown() {
-    check(
-        467112,
-        IndoorLayout::Mixed,
-        0.65,
-        0.,
-        [(ObjectKind::CoatRack, 0)],
-        "ZV_HAT",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of outerwear"]
-fn personal_outerwear_matches_the_hangers() {
-    check(
-        467076,
-        IndoorLayout::Mixed,
-        0.32,
-        0.,
-        [(ObjectKind::CoatRack, 0)],
-        "ZV_COATS",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of retail lines"]
-fn personal_stock_matches_the_sewn_cloth() {
-    check(
-        467188,
-        IndoorLayout::ClothingStore,
-        0.65,
-        0.,
-        [1, 4].map(|n| (ObjectKind::ApparelDisplay, n)),
-        "ZV_SHOP",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of bottles"]
-fn bottle_loops_buttons_and_printed_ribs_align_with_the_installed_mesh() {
-    check(
-        467064,
-        IndoorLayout::Mixed,
-        0.90,
-        0.,
-        [0, 1, 2].map(|n| (ObjectKind::WaterBottle, n)),
-        "ZV_BOTTLES",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of bottles"]
-fn bottle_cup_and_twist_lids_align_with_the_installed_mesh() {
-    check(
-        467084,
-        IndoorLayout::Mixed,
-        0.90,
-        0.,
-        [0, 1].map(|n| (ObjectKind::WaterBottle, n)),
-        "ZV_BOTTLES_CUP",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of a sports bottle"]
-fn bottle_sport_valve_aligns_with_the_installed_mesh() {
-    check(
-        467044,
-        IndoorLayout::Mixed,
-        0.32,
-        0.,
-        [(ObjectKind::WaterBottle, 0)],
-        "ZV_BOTTLES_SPORT",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of dining bowls"]
-fn vessel_bowls_show_their_openings_and_rolled_rims() {
-    check(
-        467040,
-        IndoorLayout::Mixed,
-        0.90,
-        0.,
-        [0, 1, 4].map(|n| (ObjectKind::Bowl, n)),
-        "ZV_POTTERY_BOWLS",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of fluted vases"]
-fn vessel_flasks_match_their_necks_and_recessed_shoulders() {
-    check(
-        467052,
-        IndoorLayout::Mixed,
-        0.90,
-        0.,
-        [
-            (ObjectKind::Bowl, 0),
-            (ObjectKind::Vase, 0),
-            (ObjectKind::Vase, 1),
-        ],
-        "ZV_POTTERY_FLASKS",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of oval and faceted vases"]
-fn vessel_ovals_and_facets_match_their_installed_outlines() {
-    check(
-        467072,
-        IndoorLayout::Mixed,
-        0.90,
-        0.,
-        [0, 3, 4].map(|n| (ObjectKind::Vase, n)),
-        "ZV_POTTERY_OVALS",
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of tall and broad canes"]
-fn woody_studio_canopies_match_their_leaf_surfaces() {
-    inspect(
-        467036,
-        IndoorLayout::Mixed,
-        0.65,
-        0.,
-        [0, 1, 3].map(|n| (ObjectKind::Plant, n)),
-        "ZV_WOODY_STUDIO",
-        Some(0.28),
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of overhead foliage"]
-fn woody_office_canopies_match_their_leaf_surfaces() {
-    inspect(
-        467044,
-        IndoorLayout::Mixed,
-        0.32,
-        0.,
-        [3, 4, 5].map(|n| (ObjectKind::Plant, n)),
-        "ZV_WOODY_OFFICE",
-        Some(1.10),
-    );
-}
-
-#[test]
-#[ignore = "native calibrated RGB, semantic and depth capture of miniature crowns"]
-fn woody_lounge_canopies_match_their_leaf_surfaces() {
-    inspect(
-        467200,
-        IndoorLayout::Lounge,
-        0.90,
-        0.,
-        [10, 13, 17].map(|n| (ObjectKind::Plant, n)),
-        "ZV_WOODY_LOUNGE",
-        Some(0.52),
-    );
-}
-
-#[test]
-#[ignore = "native lossless calibrated RGB, semantic and depth capture of low stool frames"]
-fn fitted_stool_feet_and_seat_bearings() {
-    use ObjectKind::Chair;
-    check(
-        467136,
-        IndoorLayout::Coworking,
-        0.90,
-        0.,
-        [(Chair, 0), (Chair, 1), (Chair, 2)],
-        "ZV_STOOL_FIT",
-    );
-}
-
-#[test]
-#[ignore = "native lossless calibrated RGB, semantic and depth capture of fitted upholstery"]
-fn fitted_chair_cushions_and_bolsters() {
-    use ObjectKind::Chair;
-    check(
-        467124,
-        IndoorLayout::Mixed,
-        0.65,
-        0.,
-        [(Chair, 4), (Chair, 5), (Chair, 14)],
-        "ZV_CHAIR_FIT",
-    );
-}
-
-fn check<const N: usize>(
+struct Closeups<const N: usize> {
     seed: u64,
     layout: IndoorLayout,
     density: f32,
     people: f32,
-    targets: [(ObjectKind, usize); N],
-    output: &str,
-) {
-    inspect(seed, layout, density, people, targets, output, None);
-}
-
-fn inspect<const N: usize>(
-    seed: u64,
-    layout: IndoorLayout,
-    density: f32,
-    people: f32,
-    targets: [(ObjectKind, usize); N],
-    output: &str,
+    targets: [Subject; N],
+    output: &'static str,
     canopy_elevation: Option<f32>,
-) {
+}
+
+impl<const N: usize> Closeups<N> {
+    fn subjects<'a>(&self, room: &'a IndoorManifest) -> [&'a IndoorObject; N] {
+        let objects = self.targets.map(|target| target.select(room));
+        for (i, o) in objects.iter().enumerate() {
+            assert!(
+                objects[..i].iter().all(|other| other.id != o.id),
+                "room {} repeats object {}",
+                room.seed,
+                o.id
+            );
+        }
+        objects
+    }
+}
+
+fn room<const N: usize>(
+    seed: u64,
+    layout: IndoorLayout,
+    density: f32,
+    people: f32,
+    targets: [Subject; N],
+    output: &'static str,
+) -> Closeups<N> {
+    Closeups {
+        seed,
+        layout,
+        density,
+        people,
+        targets,
+        output,
+        canopy_elevation: None,
+    }
+}
+
+fn canopy(
+    seed: u64,
+    layout: IndoorLayout,
+    density: f32,
+    supported: bool,
+    indices: [usize; 3],
+    elevation: f32,
+    output: &'static str,
+) -> Closeups<3> {
+    let targets = indices.map(|index| Woody { supported, index });
+    Closeups {
+        canopy_elevation: Some(elevation),
+        ..room(seed, layout, density, 0., targets, output)
+    }
+}
+
+// The expensive optical tests stay opt-in. Exercise the very same subjects
+// in the ordinary CPU suite to catch stale seeds when room programs evolve.
+macro_rules! closeups {
+    ($($name:ident => $case:expr;)+) => {
+        $(
+            #[test]
+            #[ignore = "native lossless calibrated RGB, semantic and depth capture"]
+            fn $name() { inspect($case); }
+        )+
+        #[test]
+        fn all_calibrated_closeups_still_have_their_distinct_subjects() {
+            fn check<const N: usize>(case: Closeups<N>) {
+                let scene = IndoorManifest::generate_with_humans(
+                    case.seed, case.layout, case.density, 0, case.people,
+                ).unwrap();
+                case.subjects(&scene);
+            }
+            $(check($case);)+
+        }
+    };
+}
+
+closeups! {
+    upright_and_flat_headphones_and_press_match_camera_depth =>
+        room(465132, Conference, 0.65, 0., [Headset { flat: false }, Headset { flat: true },
+            Item(Stapler, 0)], "ZV_DESK_FITTINGS");
+    inclined_and_flat_benches_match_camera_depth =>
+        room(465186, FitnessRoom, 0.90, 0.6, [BenchPad { inclined: true },
+            BenchPad { inclined: false }], "ZV_BENCH_FITTINGS");
+    office_networking_and_table_audio_match_camera_depth =>
+        room(466166, OpenOffice, 0.32, 0.6, [FloorPc, Item(TableMicrophoneArray, 0),
+            Item(WirelessAccessPoint, 0)], "ZV_OFFICE_EQUIPMENT");
+    coworking_desktop_and_overhead_audio_match_camera_depth =>
+        room(466222, Coworking, 0.32, 0.25, [CompactPc, Item(CeilingMicrophoneArray, 0),
+            Item(WirelessAccessPoint, 0)], "ZV_COWORKING_EQUIPMENT");
+
+    gallery_wall_lights_align_with_their_installed_geometry =>
+        room(467025, Mixed, 0.65, 0.25, [0, 1, 2].map(|i| Item(WallSconce, i)), "ZV_GALLERY_LIGHTS");
+    cafeteria_wall_lights_align_with_their_installed_geometry =>
+        room(467212, Cafeteria, 0.90, 0., [0, 1, 2].map(|i| Item(WallSconce, i)), "ZV_CAFE_LIGHTS");
+    coworking_planters_match_their_mounted_sections =>
+        room(467076, Mixed, 0.32, 0., [0, 2, 4, 5].map(|i| Item(Plant, i)), "ZV_COWORKING_PLANTERS");
+    studio_planters_match_their_mounted_sections =>
+        room(467008, Mixed, 0.90, 0., [3, 4, 5, 8].map(|i| Item(Plant, i)), "ZV_STUDIO_PLANTERS");
+
+    personal_luggage_matches_the_sewn_panels =>
+        room(466239, Coworking, 0.32, 0., [Luggage(BagStyle::Backpack),
+            Luggage(BagStyle::Satchel)], "ZV_LUGGAGE");
+    personal_hat_matches_the_supported_crown =>
+        room(467112, Mixed, 0.65, 0., [Headwear], "ZV_HAT");
+    personal_outerwear_matches_the_hangers =>
+        room(467076, Mixed, 0.32, 0., [Outerwear], "ZV_COATS");
+    personal_stock_matches_the_sewn_cloth =>
+        room(467188, ClothingStore, 0.65, 0., [1, 4].map(|i| Item(ApparelDisplay, i)), "ZV_SHOP");
+
+    bottle_loops_buttons_and_printed_ribs_align_with_the_installed_mesh =>
+        room(467118, Conference, 0.90, 0., [Lid("Loop"), Lid("Button"), PrintedRibs], "ZV_BOTTLES");
+    bottle_cup_and_twist_lids_align_with_the_installed_mesh =>
+        room(467084, Mixed, 0.90, 0., [Lid("Cup"), Lid("Twist")], "ZV_BOTTLES_CUP");
+    bottle_sport_valve_aligns_with_the_installed_mesh =>
+        room(466181, Coworking, 0.32, 0., [Lid("Sport")], "ZV_BOTTLES_SPORT");
+    vessel_bowls_show_their_openings_and_rolled_rims =>
+        room(467041, Cafeteria, 0.90, 0., ["Oval", "Round", "Faceted"].map(ServingBowl), "ZV_POTTERY_BOWLS");
+    vessel_flasks_match_their_necks_and_recessed_shoulders =>
+        room(467052, Mixed, 0.90, 0., [Item(Bowl, 0), Outline("Faceted"), Outline("Fluted")], "ZV_POTTERY_FLASKS");
+    vessel_ovals_and_facets_match_their_installed_outlines =>
+        room(467349, Conference, 0.90, 0., [Outline("Oval"), Outline("Fluted"),
+            Outline("Faceted")], "ZV_POTTERY_OVALS");
+
+    woody_studio_canopies_match_their_leaf_surfaces =>
+        canopy(467036, Mixed, 0.65, false, [0, 1, 3], 0.28, "ZV_WOODY_STUDIO");
+    woody_office_canopies_match_their_leaf_surfaces =>
+        canopy(467044, Mixed, 0.32, false, [0, 1, 2], 1.10, "ZV_WOODY_OFFICE");
+    woody_lounge_canopies_match_their_leaf_surfaces =>
+        canopy(467142, Lounge, 0.90, true, [0, 2, 3], 0.52, "ZV_WOODY_LOUNGE");
+    fitted_stool_feet_and_seat_bearings =>
+        room(467136, Coworking, 0.90, 0., [0, 1, 2].map(Stool), "ZV_STOOL_FIT");
+    fitted_chair_cushions_and_bolsters =>
+        room(467124, Mixed, 0.65, 0., [2, 3, 6].map(Cushion), "ZV_CHAIR_FIT");
+}
+
+fn inspect<const N: usize>(case: Closeups<N>) {
+    let Closeups {
+        seed,
+        layout,
+        density,
+        people,
+        output,
+        canopy_elevation,
+        ..
+    } = case;
     let _guard = SAMPLER.lock().unwrap();
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
     let (mut app, room) = load(BevyZeroverseConfig {
@@ -380,13 +205,7 @@ fn inspect<const N: usize>(
         image_copiers: true,
         ..default()
     });
-    let objects = targets.map(|(kind, n)| {
-        room.objects
-            .iter()
-            .filter(|o| o.kind == kind && !o.neighbor)
-            .nth(n)
-            .unwrap()
-    });
+    let objects = case.subjects(&room);
     let shots = objects.map(|o| {
         if o.kind == ObjectKind::Plant {
             use crate::scene::procedural_indoor::plants::{Growth, PotProfile};
@@ -466,8 +285,11 @@ fn inspect<const N: usize>(
             }
             WeightBench => Vec3::new(-1.45, 0.90, -0.72),
             Stapler => Vec3::new(0.18, 0.11, 0.08),
-            _ if o.size.y < o.size.z => Vec3::new(0.13, 0.26, -0.12),
-            _ => Vec3::new(0.14, 0.10, 0.28),
+            Headphones if accessories::headphones::parameters(o).flat => {
+                Vec3::new(0.16, 0.32, -0.15)
+            }
+            Headphones => Vec3::new(0.14, 0.10, 0.28),
+            _ => panic!("missing inspection angle for {:?}", o.kind),
         };
         (target + o.transform().rotation * local, target)
     });

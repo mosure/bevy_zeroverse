@@ -61,6 +61,8 @@ struct Page<'a> {
     c: &'a mut Canvas,
     origin: Vec2,
     aspect: f32,
+    /// First printable row, below the upper margin occupied by the tack.
+    ink_top: i32,
     paper: Rgb,
     ink: Rgb,
     accent: Rgb,
@@ -98,19 +100,52 @@ impl Page<'_> {
             r,
         );
     }
+    fn task(&mut self, todo: tasks::Task, margin: i32, r: &mut ChaCha8Rng) {
+        // Allow for a wandering baseline on a handwritten slip.
+        let y = r.random_range(15..26_i32).max(self.ink_top + 6);
+        let width = 120 - 2 * margin;
+        self.hand(todo.action.0, margin, y, width, 14., r);
+        self.hand(todo.action.1, margin, y + 23, width, 18., r);
+        let x = if r.random_bool(0.65) {
+            margin
+        } else {
+            103 - margin
+        };
+        let top = r.random_range(79..88_i32).max(y + 51);
+        let origin = self.origin + Vec2::new(x as f32, top as f32);
+        for (dx, dy, w, h) in [(0, 0, 16, 1), (0, 15, 16, 1), (0, 0, 1, 16), (15, 0, 1, 16)] {
+            self.rect(x + dx, top + dy, w, h, self.ink);
+        }
+        if todo.done {
+            let middle = origin + Vec2::new(7., 13.);
+            for end in [Vec2::new(2., 6.), Vec2::new(20., -4.)] {
+                self.c
+                    .ink_stroke(middle.to_array(), (origin + end).to_array(), 2, self.accent);
+            }
+        }
+    }
+
     fn month(&mut self, month: Month, margin: i32, r: &mut ChaCha8Rng) {
         let monday = r.random_bool(0.57);
         let w = (120 - 2 * margin) / 7;
         let x0 = (120 - 7 * w) / 2;
+        let headline = self.ink_top.max(9) as f32;
         self.text(
             MONTHS[month.number - 1],
             x0 as f32,
-            9.,
+            headline,
             (82 - x0) as f32,
-            14.,
+            14_f32.min(26. - headline),
             self.ink,
         );
-        self.text(&month.year.to_string(), 89., 13., 23., 8., self.accent);
+        self.text(
+            &month.year.to_string(),
+            89.,
+            headline.max(13.),
+            23.,
+            8.,
+            self.accent,
+        );
         let first = month.first_column(monday);
         let rows = (first + month.days() + 6) / 7;
         let pitch = 74 / rows;
@@ -148,15 +183,24 @@ impl Page<'_> {
     }
     fn rota(&mut self, subject: &str, margin: i32, r: &mut ChaCha8Rng) {
         let width = 120 - 2 * margin;
+        let title = self.ink_top.max(8) as f32;
+        let detail = 24_f32.max(title + 12.);
         self.text(
             ["DUTY ROTA", "THIS WEEK", "SIGN UP"][r.random_range(0..3)],
             margin as f32,
-            8.,
+            title,
             width as f32,
-            13.,
+            13_f32.min(detail - title - 2.),
             self.ink,
         );
-        self.text(subject, margin as f32, 24., width as f32, 6., self.accent);
+        self.text(
+            subject,
+            margin as f32,
+            detail,
+            width as f32,
+            6.,
+            self.accent,
+        );
         let start = r.random_range(7..12);
         for day in 0..5 {
             let y = 35 + day * 15;
@@ -282,7 +326,11 @@ impl Page<'_> {
                     });
             }
         }
-        let ty = if y == 8 { y + h + 5 } else { 7 };
+        let ty = if y == 8 {
+            y + h + 5
+        } else {
+            self.ink_top.max(7)
+        };
         self.text(heading, margin as f32, ty as f32, w as f32, 17., self.ink);
         self.text(
             sub,
@@ -307,13 +355,16 @@ pub(super) fn draw(
     c: &mut Canvas,
     tile: usize,
     note: &Pinup,
+    edition: Edition,
     layout: IndoorLayout,
     seed: u64,
     month: Month,
 ) {
     let mut r = stream(note.seed ^ seed, u64::from_le_bytes(*b"NoticeAd"));
-    let (heading, sub) = copy::subject(layout, &mut r);
-    let kind = Posting::for_sheet(note);
+    let kind = edition.kind;
+    let (heading, sub) = edition
+        .topic
+        .unwrap_or_else(|| copy::legacy_topic(layout, &mut r));
     let dye = [
         [249, 227, 145],
         [187, 219, 206],
@@ -321,7 +372,9 @@ pub(super) fn draw(
         [199, 216, 231],
         [236, 208, 172],
         [224, 223, 179],
-    ][r.random_range(0..6)];
+    ][edition
+        .task
+        .map_or_else(|| r.random_range(0..6), |t| t.color)];
     let paper = mix(
         [247, 245, 239],
         dye,
@@ -354,14 +407,19 @@ pub(super) fn draw(
                 c,
                 origin: Vec2::new((x + GUTTER) as f32, (y + GUTTER) as f32),
                 aspect: note.size.x / note.size.y,
+                ink_top: edition.ink_top,
                 paper,
                 ink,
                 accent,
             };
             match kind {
                 Posting::Reminder => {
+                    if let Some(task) = edition.task {
+                        p.task(task, margin, &mut r);
+                        return;
+                    }
                     let (line, detail) = copy::reminder(layout, month, &mut r);
-                    let y = r.random_range(18..42);
+                    let y = r.random_range(18..42_i32).max(p.ink_top + 6);
                     let inset = r.random_range(0..7);
                     let gap = r.random_range(21..31);
                     p.hand(line, margin, y, 120 - 2 * margin, 13., &mut r);
@@ -387,18 +445,21 @@ pub(super) fn draw(
                 Posting::Announcement => {
                     let x = margin as f32;
                     let width = (120 - 2 * margin) as f32;
-                    p.rect(margin, 11, 120 - 2 * margin, 3, accent);
-                    p.text(heading, x, 20., width, 14., ink);
-                    p.text(sub, x, 43., width, 9., accent);
+                    // Keep the footer in place on very short landscape slips.
+                    let shift = (p.ink_top - 20).max(0) as f32;
+                    let line = |y: f32| y + shift * (101. - y) / 81.;
+                    p.rect(margin, 11 + shift as i32, 120 - 2 * margin, 3, accent);
+                    p.text(heading, x, line(20.), width, 14., ink);
+                    p.text(sub, x, line(43.), width, 9., accent);
                     let where_at = [
                         "AT RECEPTION",
                         "MEETING ROOM",
                         "ON THE TERRACE",
                         "IN THE LOBBY",
                     ][r.random_range(0..4)];
-                    p.text(where_at, x, 64., width, 7., ink);
+                    p.text(where_at, x, line(64.), width, 7., ink);
                     let when = format!("{}  {}", month.date(&mut r), copy::hour(&mut r));
-                    p.text(&when, x, 78., width, 7., ink);
+                    p.text(&when, x, line(78.), width, 7., ink);
                     p.text(
                         ["RSVP PLEASE", "ALL WELCOME", "SIGN UP HERE", "ASK AT DESK"]
                             [r.random_range(0..4)],

@@ -408,13 +408,15 @@ impl EnvelopeProgram {
             {
                 return Err("invalid or duplicated envelope wall".into());
             }
-            if w.lining.is_some_and(|s| !s.valid()) {
+            let a = self.footprint[w.edge];
+            let b = self.footprint[(w.edge + 1) % self.footprint.len()];
+            let span = a.distance(b);
+            if w.lining
+                .is_some_and(|s| !s.valid_installation(scene.generator_version, span))
+            {
                 return Err("invalid interior wall lining".into());
             }
             if let Some(bays) = &w.open_frontage {
-                let a = self.footprint[w.edge];
-                let b = self.footprint[(w.edge + 1) % self.footprint.len()];
-                let span = a.distance(b);
                 let exposed = self.courtyard.is_some_and(|r| r.open_edges(size)[w.edge]);
                 let valid = if exposed {
                     w.lining.is_none()
@@ -445,9 +447,6 @@ impl EnvelopeProgram {
                 {
                     return Err("window frame exceeds recorded wall section".into());
                 }
-                let a = self.footprint[w.edge];
-                let b = self.footprint[(w.edge + 1) % self.footprint.len()];
-                let span = a.distance(b);
                 let height = self
                     .ceiling_height(size, a)
                     .min(self.ceiling_height(size, b));

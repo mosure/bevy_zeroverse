@@ -387,11 +387,10 @@ fn close_seats_clear_the_sleeves_on_both_sides_and_keep_planted_hands() {
         (555, 197_195_908_247_869_938),
     ] {
         let scene = if seed == 555 {
-            IndoorManifest::generate_with_humans(seed, IndoorLayout::Coworking, 0.65, 0, 0.75)
+            IndoorManifest::furnished_557(seed, IndoorLayout::Coworking, 0.65, 0.75)
         } else {
-            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.7, 0, 0.7)
-        }
-        .unwrap();
+            IndoorManifest::furnished_557(seed, IndoorLayout::Mixed, 0.7, 0.7)
+        };
         assert_clear(&scene, wearer);
     }
     for (seed, wearer) in [
@@ -434,6 +433,13 @@ fn folded_arms_and_loose_hair_fit_the_same_mounted_chairs() {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Conference, 0.65, 0, 0.85)
                 .unwrap();
+        assert_backrest(&scene, wearer, style);
+    }
+    for (seed, wearer, style) in [
+        (93026, 6_407_001_125_913_429_829, 10),
+        (93010, 12_275_675_294_411_049_701, 9),
+    ] {
+        let scene = IndoorManifest::furnished_557(seed, IndoorLayout::Conference, 0.65, 0.85);
         assert_backrest(&scene, wearer, style);
     }
     // Also exercise the original loose-hair fits independently of
@@ -479,8 +485,7 @@ fn lounge_occupants_keep_their_shins_and_heels_outside_the_closed_case() {
         (5_020_945, 15),
         (5_023_549, 3),
     ] {
-        let scene =
-            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
+        let scene = IndoorManifest::furnished_557(seed, IndoorLayout::Mixed, 0.65, 0.45);
         let h = scene
             .humans
             .iter()
@@ -529,8 +534,7 @@ fn caster_legs_and_glides_clear_both_shoes_in_the_installed_pose() {
         (5_022_351, 18),
         (5_024_350, 26),
     ] {
-        let scene =
-            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
+        let scene = IndoorManifest::furnished_557(seed, IndoorLayout::Mixed, 0.65, 0.45);
         let h = scene
             .humans
             .iter()

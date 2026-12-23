@@ -3,6 +3,12 @@
 //! all start from the same wrists. Installed worktop contacts are fitted later.
 use super::*;
 
+/// Distance above the femur, from hip (0) to knee (1), before fitting
+/// the palm against the particular trouser mesh.
+pub(in super::super) fn height(t: f32, girth: f32, scale: f32) -> f32 {
+    (0.122 - 0.022 * t) * girth + 0.044 * scale
+}
+
 pub(super) fn fit(joints: &mut [Vec3], scale: f32, build: f32, across: Option<Vec3>) {
     let girth = scale * build.sqrt();
     let legs = [(joints[13], joints[14]), (joints[17], joints[18])];
@@ -34,7 +40,7 @@ pub(super) fn fit(joints: &mut [Vec3], scale: f32, build: f32, across: Option<Ve
         let goal = on_leg
             + Vec3::new(
                 0.055 * scale * ((wrist.x - on_leg.x) / (0.13 * scale)).tanh(),
-                (0.122 - 0.022 * t) * girth + 0.044 * scale,
+                height(t, girth, scale),
                 0.,
             );
         // On a turned torso the wrist can be near the shirt centreline

@@ -123,7 +123,7 @@ pub(in super::super) fn service_bays(
 /// A bent aisle can leave an entire table bank beside a short service line.
 /// Cut around each obstruction once, choosing the split that wastes less floor
 /// on slivers too narrow for even a small table. Sites are never double counted.
-pub(super) fn subtract(free: &mut Vec<Rect>, min: Vec2, max: Vec2) {
+pub(in super::super) fn subtract(free: &mut Vec<Rect>, min: Vec2, max: Vec2) {
     let usable = |r: &Rect| r.width() >= 1.25 && r.height() >= 1.6;
     for i in (0..free.len()).rev() {
         let room = free[i];

@@ -23,6 +23,47 @@ fn compact_upholstered_shells_keep_the_rear_skin_outside_the_lumbar_bend() {
 }
 
 #[test]
+fn linked_dining_frames_share_a_model_without_sharing_the_occupant_fit() {
+    let mut o = audit::fixture(ObjectKind::Chair, 118);
+    let lot = (0..128).find(|&lot| frame_model(lot).is_some()).unwrap();
+    let mixed = (0..128).find(|&lot| frame_model(lot).is_none()).unwrap();
+    let mut shapes = BTreeSet::new();
+    for family in [3, 4] {
+        o.variant = family;
+        let mut line = BTreeSet::new();
+        let mut individual = BTreeSet::new();
+        for seed in 0..64 {
+            o.seed = seed;
+            o.interaction_target = Some(0);
+            o.finish_seed = Some(lot);
+            let p = parameters_at(&o, DINING_FRAMES_VERSION);
+            line.insert((p.base_style, p.back_construction, p.frame_surface));
+            shapes.insert((p.curvature.to_bits(), p.seat_width_fraction.to_bits()));
+            let old = parameters_at(&o, DINING_FRAMES_VERSION - 1);
+            individual.insert((old.base_style, old.back_construction));
+            assert_eq!(p.seat_surface, old.seat_surface);
+            assert_eq!(p.seat_height_m, old.seat_height_m);
+            assert_eq!(p.seat_depth_fraction, old.seat_depth_fraction);
+            assert_eq!(p.armrests, old.armrests);
+            // The formed pan already uses the finish lot in old scenes.
+            // Compare each unlinked or ungrouped instance with itself.
+            for (finish, target) in [(None, Some(0)), (Some(lot), None), (Some(mixed), Some(0))] {
+                o.finish_seed = finish;
+                o.interaction_target = target;
+                let shape = |version| serde_json::to_value(parameters_at(&o, version)).unwrap();
+                assert_eq!(
+                    shape(DINING_FRAMES_VERSION - 1),
+                    shape(DINING_FRAMES_VERSION)
+                );
+            }
+        }
+        assert_eq!(line.len(), 1);
+        assert!(individual.len() >= 8);
+    }
+    assert!(shapes.len() > 60);
+}
+
+#[test]
 fn purchasing_a_set_preserves_matching_seats_and_allows_replacements() {
     for family in [0, 2, 6] {
         let mut counts = std::collections::BTreeMap::new();

@@ -1,6 +1,7 @@
 use super::*;
 use crate::scene::procedural_indoor::layout::PlacementStructure;
 use crate::scene::procedural_indoor::objects::kitchen::supplies::towels;
+mod chair_stock;
 pub(super) mod changing;
 mod classroom;
 pub(super) mod courtyard;
@@ -600,11 +601,9 @@ impl IndoorManifest {
                             },
                         );
                     } else {
-                        self.dining_table(
+                        self.recover_dining_table(
                             index,
                             Vec3::new(q.x, 0., q.y),
-                            0.90,
-                            0.,
                             linens.as_ref(),
                             &mut r,
                         );

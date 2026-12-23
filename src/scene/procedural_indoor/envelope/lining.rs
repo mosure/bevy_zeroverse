@@ -8,6 +8,7 @@ use crate::scene::procedural_indoor::{
 use rand::Rng;
 
 const HEADER_BOND_VERSION: u32 = 447;
+mod ribs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LiningStock {
@@ -97,6 +98,13 @@ impl WallLining {
     }
 
     pub(crate) fn joint_bottom_fraction(&self) -> f32 {
+        if self.is_ribbed() {
+            return if self.stock == LiningStock::Veneer {
+                0.76
+            } else {
+                0.53
+            };
+        }
         match self.stock {
             // Wrapped edges turn through the relief. A wide open joint exposes
             // more of the dark substrate than a narrow felt groove.
@@ -113,6 +121,9 @@ impl WallLining {
     }
 
     pub(super) fn valid(&self) -> bool {
+        if self.is_ribbed() {
+            return self.valid_ribs();
+        }
         let masonry = self.stock.is_masonry();
         let dimensions = match self.stock {
             LiningStock::FiredBrick => (0.19..=0.46, 0.06..=0.115),
@@ -360,7 +371,12 @@ pub(super) fn install(e: &mut EnvelopeProgram, scene: &IndoorManifest) {
         } else {
             r.random()
         };
-        e.walls[i].lining = Some(WallLining { phase, ..series });
+        let face = if order == 0 {
+            series.upright(scene, e, &e.walls[i])
+        } else {
+            series
+        };
+        e.walls[i].lining = Some(WallLining { phase, ..face });
     }
 }
 

@@ -9,8 +9,8 @@ mod lid;
 mod mesh;
 #[cfg(test)]
 mod tests;
-pub(super) use ceramic::ceramic_profile;
-pub(crate) use ceramic::{fit_height, CERAMIC_FIT};
+pub(super) use ceramic::{ceramic_profile, stored_lot};
+pub(crate) use ceramic::{fit_height, shelf_heading, store, CERAMIC_FIT, PUT_AWAY};
 pub(crate) use lid::SipLid;
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -45,6 +45,9 @@ pub(crate) struct CupForm {
     pub heel_m: f32,
     pub floor_m: f32,
     pub yaw_rad: f32,
+    /// Only dry, saucer-free storage stock can rest on its rim.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rim_down: bool,
     pub handle_gauge_m: Option<f32>,
     pub handle_reach_m: f32,
     pub sides: u32,
@@ -63,11 +66,12 @@ impl CupForm {
         let paper = o.kind == ObjectKind::CoffeeCup;
         let fitted = !paper && version >= CERAMIC_FIT;
         let s = o.size;
-        let mut r = stream(o.seed, u64::from_le_bytes(*b"CupBuild"));
+        let lot = stored_lot(o, version);
+        let mut r = stream(lot.unwrap_or(o.seed), ceramic::FORM_STREAM);
         let yaw_rad = if paper {
             r.random_range(0.0..TAU)
         } else {
-            r.random_range(-0.40..0.40) + if r.random_bool(0.5) { PI } else { 0. }
+            ceramic::handle_heading(&mut r)
         };
         let heading = Vec2::from_angle(yaw_rad);
         let mut center_m = if paper {
@@ -189,6 +193,7 @@ impl CupForm {
             heel_m,
             floor_m,
             yaw_rad,
+            rim_down: version >= PUT_AWAY && lot.is_some_and(ceramic::rim_down),
             handle_gauge_m,
             handle_reach_m,
             sides: if paper { 32 } else { p.cup_sides },
@@ -200,8 +205,15 @@ impl CupForm {
     }
 
     fn transform(&self) -> Transform {
-        Transform::from_xyz(self.center_m.x, self.base_y_m, self.center_m.y)
-            .with_rotation(Quat::from_rotation_y(-self.yaw_rad))
+        let mut tf = Transform::from_xyz(self.center_m.x, self.base_y_m, self.center_m.y)
+            .with_rotation(Quat::from_rotation_y(-self.yaw_rad));
+        if self.rim_down {
+            // Half turn about the local handle axis. Body, handle and
+            // normals turn together, leaving the fitted footprint intact.
+            tf.translation.y += self.height_m;
+            tf.rotation *= Quat::from_xyzw(1., 0., 0., 0.);
+        }
+        tf
     }
 }
 

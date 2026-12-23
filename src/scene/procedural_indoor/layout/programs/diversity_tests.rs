@@ -8,6 +8,62 @@ use crate::scene::procedural_indoor::{
 use serde_json::json;
 use std::{collections::BTreeSet, time::Instant};
 
+/// Hold the envelope, room use, floor and density draws fixed. Interleave
+/// versions in the same executable to include failed placement work while
+/// excluding camera admission, meshing, annotation and rendering.
+#[test]
+#[ignore = "paired CPU timings for furnished rooms before and after social seating"]
+fn social_seating_qualification() {
+    const NEW: u32 = SOCIAL_SPACE_VERSION;
+    const OLD: u32 = NEW - 1;
+    for (layout, count) in [
+        (IndoorLayout::Mixed, 512),
+        (IndoorLayout::Breakroom, 160),
+        (IndoorLayout::Lounge, 160),
+        (IndoorLayout::Coworking, 160),
+    ] {
+        let mut elapsed = [Vec::new(), Vec::new()];
+        let mut inventory = [[0usize; 2]; 2];
+        for i in 0..count {
+            let seed = 7_540_000 + i as u64;
+            let density = [0.1, 0.45, 0.65, 1.][i % 4];
+            let people = [0., 0.25, 0.65, 1.][i / 4 % 4];
+            let mut first = [None, None];
+            let order = if i % 2 == 0 {
+                [OLD, NEW, NEW, OLD]
+            } else {
+                [NEW, OLD, OLD, NEW]
+            };
+            for version in order {
+                let index = (version - OLD) as usize;
+                let start = Instant::now();
+                let room =
+                    IndoorManifest::furnished_fixture(version, seed, layout, density, people)
+                        .unwrap();
+                elapsed[index].push(start.elapsed().as_secs_f64() * 1000.);
+                if let Some(reference) = &first[index] {
+                    assert!(reference == &room, "replay {layout:?} {seed} v{version}");
+                } else {
+                    inventory[index][0] += room.objects.len();
+                    inventory[index][1] += room.humans.len();
+                    first[index] = Some(room);
+                }
+            }
+            let [before, after] = first.map(Option::unwrap);
+            assert_eq!(before.room_size, after.room_size);
+            assert_eq!(before.layout, after.layout);
+        }
+        for (i, mut times) in elapsed.into_iter().enumerate() {
+            times.sort_by(f64::total_cmp);
+            eprintln!(
+                "{layout:?} v{} n={count} draws={} total_ms={:.2} median_ms={:.3} p95_ms={:.3} max_ms={:.3} objects={} people={}",
+                OLD + i as u32, times.len(), times.iter().sum::<f64>(), times[count],
+                times[times.len()*95/100], times.last().unwrap(), inventory[i][0], inventory[i][1],
+            );
+        }
+    }
+}
+
 #[test]
 fn lounge_and_perimeter_sampling_preserve_function_and_vary_accepted_objects() {
     let mut storage_sizes = BTreeSet::new();
@@ -201,4 +257,56 @@ fn storage_front_opens_to_the_approach_on_each_zone_edge() {
             }
         }
     }
+}
+
+#[test]
+fn low_tables_mix_conversation_and_single_seats_without_knee_height_typing() {
+    use crate::scene::procedural_indoor::humans::HumanPoseKind;
+    let mut counts = BTreeSet::new();
+    let (mut lounge, mut groups, mut filled, mut laptops, mut open) = (0, 0, 0, 0, 0);
+    for seed in 7_531_241..7_531_305 {
+        let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::Lounge, 0.65, 0, 0.62)
+            .unwrap();
+        validation::validate_layout(&s).unwrap_or_else(|e| panic!("{seed}: {e}"));
+        for t in s
+            .objects
+            .iter()
+            .filter(|o| o.kind == ObjectKind::CoffeeTable && !o.neighbor)
+        {
+            let mut seats = 0;
+            for seat in s
+                .objects
+                .iter()
+                .filter(|o| o.kind == ObjectKind::Chair && o.interaction_target == Some(t.id))
+            {
+                assert!((t.position.y - seat.position.y).abs() <= 0.05);
+                seats += 1;
+                lounge += usize::from(seat.variant == 8);
+                if let Some(person) = s.humans.iter().find(|h| h.chair == Some(seat.id)) {
+                    filled += 1;
+                    assert_ne!(person.pose, HumanPoseKind::SeatedWorking, "seed {seed}");
+                    assert!(person.worktop_contact.is_none());
+                }
+            }
+            counts.insert(seats);
+            groups += usize::from(seats >= 2);
+            if let Some(pc) = s
+                .objects
+                .iter()
+                .find(|o| o.kind == ObjectKind::Laptop && o.support == Some(t.id))
+            {
+                let user = &s.objects[pc.interaction_target.expect("screen has an operator")];
+                assert_eq!(user.interaction_target, Some(t.id));
+                assert!(s.chair_item_in_reach(pc, user));
+                laptops += 1;
+            } else {
+                open += 1;
+            }
+        }
+    }
+    assert!(counts.contains(&1) && counts.contains(&2) && counts.iter().any(|&n| n >= 3));
+    assert!(
+        groups > 12 && lounge > 20 && filled > 8 && laptops > 0 && open > laptops,
+        "groups {groups}, lounge {lounge}, occupied {filled}, open {open}, laptops {laptops}"
+    );
 }

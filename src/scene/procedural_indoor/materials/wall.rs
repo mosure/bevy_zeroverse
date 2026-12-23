@@ -7,6 +7,8 @@ use bevy::prelude::Vec2;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod paint;
+
 /// A bounded selection of opaque primary-room wall faces. There is one shared
 /// feature-wall material; windows/reveals and the exterior back stay painted.
 pub(crate) fn feature_edges(
@@ -18,17 +20,31 @@ pub(crate) fn feature_edges(
     if envelope.courtyard.is_some() {
         return Vec::new();
     }
-    if scene
+    let Some(accent) = scene
         .program
         .as_ref()
         .and_then(|p| p.materials.get(Surface::Accent as usize))
-        .and_then(|r| r.coating.as_ref())
-        .and_then(|c| c.wall.as_ref())
-        .is_none()
+    else {
+        return Vec::new();
+    };
+    // A painted division is part of the room design and also works with
+    // unprinted paint. Changing the wall texture never moves a paint cut.
+    let painted = paint::divided(scene);
+    if !painted
+        && accent
+            .coating
+            .as_ref()
+            .and_then(|c| c.wall.as_ref())
+            .is_none()
     {
         return Vec::new();
     }
-    let mut rng = stream(scene.material_seed(), 0x57414c4c504c414e);
+    let seed = if painted {
+        scene.seed
+    } else {
+        scene.material_seed()
+    };
+    let mut rng = stream(seed, 0x57414c4c504c414e);
     if rng.random_bool(0.12) {
         return Vec::new();
     }

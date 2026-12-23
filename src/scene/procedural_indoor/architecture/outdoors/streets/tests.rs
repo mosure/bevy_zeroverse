@@ -10,7 +10,7 @@ fn patio_paths_end_at_the_dining_approach_without_displacing_a_door_path() {
     for seed in 0..256 {
         let room =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-        let d = District::sample(seed);
+        let d = District::sample(&room);
         let ExteriorPlan {
             sites,
             windows,
@@ -77,7 +77,8 @@ fn patio_paths_end_at_the_dining_approach_without_displacing_a_door_path() {
 fn approaches_land_on_thresholds_and_clear_the_real_kerb_and_railing() {
     let room =
         IndoorManifest::generate_with_humans(44214, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-    let width = District::sample(room.seed).paving_width;
+    let district = District::sample(&room);
+    let width = district.paving_width;
     let sides = strips(&room, width);
     let lip = sides[2].lip();
     let entry = Entrance {
@@ -105,6 +106,7 @@ fn approaches_land_on_thresholds_and_clear_the_real_kerb_and_railing() {
     build(
         &mut assembly,
         &room,
+        &district,
         &[],
         std::slice::from_ref(&site),
         &[],
@@ -146,7 +148,7 @@ fn walks_use_emitted_exterior_doors_across_a_population() {
     for seed in (57300..57332).chain([44214, 57496]) {
         let room =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-        let ExteriorPlan { sites, rows, .. } = ExteriorPlan::new(&room, &District::sample(seed));
+        let ExteriorPlan { sites, rows, .. } = ExteriorPlan::new(&room, &District::sample(&room));
         let entries: Vec<_> = sites
             .iter()
             .enumerate()
@@ -167,7 +169,7 @@ fn walks_use_emitted_exterior_doors_across_a_population() {
                 Some((i, entry))
             })
             .collect();
-        let sides = strips(&room, District::sample(seed).paving_width);
+        let sides = strips(&room, District::sample(&room).paving_width);
         let walks = access::plan(&sides, &sites, &rows, &entries);
         connected += usize::from(!walks.is_empty());
         assert!(walks.len() <= 5);

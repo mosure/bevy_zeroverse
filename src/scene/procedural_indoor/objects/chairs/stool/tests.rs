@@ -157,6 +157,8 @@ fn stools_at_workstations_and_cafe_tables_keep_their_installed_support() {
     for (seed, layout) in [
         (93468, IndoorLayout::Coworking),
         (93456, IndoorLayout::Cafe),
+        // A pulled-over stool can serve a knee-height coffee table.
+        (93460, IndoorLayout::Lounge),
     ] {
         let mut scene = IndoorManifest::generate_with_humans(seed, layout, 0.65, 0, 0.75).unwrap();
         humans::validate(&scene).unwrap();

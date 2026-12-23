@@ -41,16 +41,7 @@ impl SceneGeometry {
             {
                 continue;
             }
-            selection.surfaces.insert(*surface);
-            if let Some(slot) = materials::finish_slot(*surface, label) {
-                if materials::registered_finish(*surface, slot) {
-                    selection.select_finish(*surface, slot);
-                } else {
-                    selection.direct_surfaces.insert(*surface);
-                }
-            } else {
-                selection.direct_surfaces.insert(*surface);
-            }
+            selection.select_part(*surface, label);
         }
         if !manifest.humans.is_empty() {
             // Human material selection also uses neutral cloth, shoe leather

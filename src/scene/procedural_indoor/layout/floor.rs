@@ -245,16 +245,32 @@ mod tests {
 
     #[test]
     fn a_conversation_turn_keeps_both_feet_clear_of_the_installed_cover() {
-        for seed in [372806, 1655002, 1655874, 1659287, 1662953] {
-            let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45)
-                .unwrap();
+        fn check(s: &IndoorManifest) {
             let mut outlets = s
                 .objects
                 .iter()
                 .filter(|o| o.kind == ObjectKind::FloorOutlet)
                 .peekable();
-            assert!(!s.humans.is_empty() && outlets.peek().is_some(), "{seed}");
-            assert!(outlets.all(|o| detail_clear(&s, o)), "{seed}");
+            assert!(
+                !s.humans.is_empty() && outlets.peek().is_some(),
+                "{}",
+                s.seed
+            );
+            assert!(outlets.all(|o| detail_clear(s, o)), "{}", s.seed);
+        }
+        // Preserve the original fitted covers. The new conference seating
+        // in 1659287 has no floor outlets, so exercise a second occupied
+        // conference room with two service boxes in the live layout.
+        check(&IndoorManifest::furnished_557(
+            1659287,
+            IndoorLayout::Mixed,
+            0.65,
+            0.45,
+        ));
+        for seed in [372806, 1655002, 1655874, 1659307, 1662953] {
+            let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45)
+                .unwrap();
+            check(&s);
             crate::scene::procedural_indoor::validation::validate_layout(&s).unwrap();
         }
     }

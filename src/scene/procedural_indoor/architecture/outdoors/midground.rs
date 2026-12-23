@@ -81,7 +81,7 @@ pub(super) fn plan(
     let mut candidates = Vec::new();
     // The analytic sky sphere is tessellated; keep even the roof corners
     // inside its inscribed surface. The building and sidewalk are on grade.
-    let sky = super::super::background::radius(scene) * 0.965;
+    let sky = district.elevation.radius(scene);
     for _ in 0..64 {
         let pick = rng.random_range(0.0..mass);
         let b = &bearings[bearings.partition_point(|v| v.cumulative_weight < pick)];
@@ -194,7 +194,7 @@ mod tests {
             let mut s =
                 IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 3, 0.)
                     .unwrap();
-            let district = District::sample(seed);
+            let district = District::sample(&s);
             let a = ExteriorPlan::new(&s, &district);
             s.cameras.clear();
             s.world_yaw = 1.25;
@@ -212,7 +212,7 @@ mod tests {
         for seed in (57000..57096).chain([44214, 57496]) {
             let s = IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.)
                 .unwrap();
-            let d = District::sample(seed);
+            let d = District::sample(&s);
             let ExteriorPlan {
                 windows,
                 sites,

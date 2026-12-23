@@ -1,6 +1,7 @@
 //! Existing passengers may sit on an installed waiting seat. The bank faces
 //! local +Z, while a person faces local -Z. Table bays never support a person.
 use super::*;
+mod booth;
 #[cfg(test)]
 mod tests;
 use crate::scene::procedural_indoor::{
@@ -290,6 +291,9 @@ pub(in super::super) fn valid(
     h: &IndoorHuman,
     seat: poses::WaitingSeat,
 ) -> bool {
+    if bank.kind == ObjectKind::Sofa {
+        return super::sofa::valid(scene, bank, h, seat);
+    }
     scene.generator_version >= VERSION
         && h.pose.seated()
         && bank.neighbor == h.neighbor
@@ -345,6 +349,18 @@ pub(super) fn fit(
             >= crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION
     {
         place.picnic_pose(bank, h, pose, rng);
+    } else if scene.generator_version
+        >= crate::scene::procedural_indoor::layout::dining_places::VISITS_VERSION
+        && bank.kind == ObjectKind::Banquette
+        && dining(zone)
+        && bank.interaction_target.is_some()
+    {
+        let Some(table) = bank.interaction_target.and_then(|id| scene.objects.get(id)) else {
+            return false;
+        };
+        if !place.booth_pose(bank, table, h, pose, rng) {
+            return false;
+        }
     } else {
         let conversation = club_seat(bank);
         let turn = if conversation {

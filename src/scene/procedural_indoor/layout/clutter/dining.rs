@@ -4,7 +4,7 @@ use super::*;
 use crate::scene::procedural_indoor::{
     clutter::beverages::glassware::{Form, Stock},
     clutter::napkin::Fold,
-    layout::dining_places::{nearest_edge, MAX_DINING_REACH_M},
+    layout::dining_places::{nearest_edge, public_dining, MAX_DINING_REACH_M, VISITS_VERSION},
     objects::{
         kitchen::{self, dishware, flatware},
         tables,
@@ -16,6 +16,7 @@ use std::cell::OnceCell;
 
 mod occasion;
 mod setting;
+mod tableside;
 
 /// Venue stock is shared across tables. Glassware and linen use independent draws.
 pub(super) struct TableService {
@@ -24,6 +25,7 @@ pub(super) struct TableService {
     probability: f64,
     activity: IndoorLayout,
     venue: u64,
+    pub(super) tableside: Option<tableside::Tableside>,
 }
 impl TableService {
     fn new(activity: IndoorLayout, venue: u64, table: u64) -> Self {
@@ -57,6 +59,7 @@ impl TableService {
             probability,
             activity,
             venue,
+            tableside: None,
         }
     }
     pub(super) fn offer_glass(&mut self) -> Option<Stock> {
@@ -143,9 +146,23 @@ impl IndoorManifest {
             .iter()
             .enumerate()
             .find(|(_, program)| program.members.contains(&table.id))
-            .map_or((self.layout, 0), |(index, program)| {
-                (program.activity, index as u64 + 1)
-            });
+            .map(|(index, program)| (program.activity, index as u64 + 1))
+            .or_else(|| {
+                // Workplace leaves can be staff dining areas. Conversely a
+                // meeting table across a partition should not inherit a meal
+                // from the breakroom on the other side of the door.
+                if self.generator_version
+                    < crate::scene::procedural_indoor::program::SOCIAL_SPACE_VERSION
+                {
+                    return None;
+                }
+                let program = self.program.as_ref()?;
+                let id = program.containing_zone(table.position.xz())?;
+                let local = program.zones[id].activity;
+                (local == IndoorLayout::Breakroom || self.layout == IndoorLayout::Breakroom)
+                    .then_some((local, id as u64 + 1))
+            })
+            .unwrap_or((self.layout, 0));
         matches!(
             activity,
             IndoorLayout::Cafe
@@ -164,8 +181,12 @@ impl IndoorManifest {
         self.dining_venue(table).is_some()
     }
     pub(super) fn table_service(&self, table: &IndoorObject) -> Option<TableService> {
-        self.dining_venue(table)
-            .map(|(activity, venue)| TableService::new(activity, venue, table.seed))
+        let (activity, venue) = self.dining_venue(table)?;
+        let mut service = TableService::new(activity, venue, table.seed);
+        if self.generator_version >= VISITS_VERSION && public_dining(activity) {
+            service.tableside = Some(tableside::Tableside::for_venue(&service, table));
+        }
+        Some(service)
     }
 
     /// Choose a working place before loose decorations occupy its writing surface.
@@ -248,6 +269,9 @@ impl IndoorManifest {
             {
                 seats.retain(|s| Some(s.seat_id) != laptop.interaction_target);
             }
+        }
+        if let Some(tableside) = &mut service.tableside {
+            tableside.offer(&seats, table.seed);
         }
         let meal = if self.generator_version >= occasion::VERSION {
             let Some(m) = occasion::Meal::sample(service.activity, service.venue, table.seed)

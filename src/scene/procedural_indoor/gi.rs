@@ -1331,13 +1331,21 @@ mod tests {
         appearance.top = [0.21, 0.37, 0.54];
         let (mut images, mut materials) = (Assets::default(), Assets::default());
         let set = IndoorMaterials::build(&scene, &mut images, &mut materials);
-        for outfit in [
+        for (outfit, solid) in [
             HumanOutfit::Knitwear,
             HumanOutfit::Cardigan,
             HumanOutfit::Tee,
             HumanOutfit::Polo,
-        ] {
-            scene.humans[0].outfit = outfit;
+        ]
+        .into_iter()
+        .flat_map(|outfit| [(outfit, false), (outfit, true)])
+        {
+            // A new seating layout can draw a different wearer first. Test
+            // both print policies explicitly on the same off-axis weave.
+            let wearer = &mut scene.humans[0];
+            wearer.outfit = outfit;
+            let layers = wearer.appearance.as_mut().unwrap().layers.as_mut().unwrap();
+            layers.solid_dyes.as_mut().unwrap()[0] = solid;
             let person = &scene.humans[0];
             let mut assembly = humans::build_human(person);
             assembly.parts.retain(|surface, geometry| {
@@ -1356,15 +1364,22 @@ mod tests {
             assert_eq!(referenced.len(), geometry.humans[0].parts.len());
             for (&surface, index) in geometry.humans[0].parts.keys().zip(referenced) {
                 let rendered = humans::person_material(person, surface, &set, &materials);
-                assert_eq!(
-                    rendered.base_color_texture,
-                    materials.get(&set.knit).unwrap().base_color_texture
-                );
+                if solid {
+                    assert!(rendered.base_color_texture.is_none());
+                } else {
+                    assert_eq!(
+                        rendered.base_color_texture,
+                        materials.get(&set.knit).unwrap().base_color_texture
+                    );
+                }
                 let expected = DiffuseMaterial::from_standard(&rendered, &images, &set.gpu_bakes);
                 let actual = &transport.materials[index];
-                let actual_map = actual.base_map.as_ref().unwrap();
-                assert_eq!(actual_map.pixels.len(), 32 * 32);
-                assert_eq!(actual_map, expected.base_map.as_ref().unwrap());
+                assert_eq!(actual.base_map, expected.base_map);
+                if solid {
+                    assert!(actual.base_map.is_none());
+                } else {
+                    assert_eq!(actual.base_map.as_ref().unwrap().pixels.len(), 32 * 32);
+                }
                 assert_eq!(
                     actual.uv_transform.to_cols_array().map(f32::to_bits),
                     expected.uv_transform.to_cols_array().map(f32::to_bits)

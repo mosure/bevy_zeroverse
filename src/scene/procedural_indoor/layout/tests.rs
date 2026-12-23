@@ -196,6 +196,7 @@ fn measure_occupied_worktop_scale() {
 fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
     use super::super::{envelope::polygon, humans, objects};
     let mut total = 0;
+    let mut at_worktops = 0;
     let mut seated_total = 0;
     let mut tucked = 0;
     let mut occupied = 0;
@@ -306,6 +307,11 @@ fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
                 continue;
             };
             total += 1;
+            // Match settle_seating. Low coffee tables need space for feet,
+            // so a larger lounge must not dilute the worktop insertion rate.
+            // Keep checking the actual chair mesh for *every* linked seat.
+            let worktop = matches!(table.kind, ObjectKind::Table | ObjectKind::Desk);
+            at_worktops += usize::from(worktop);
             let outline = objects::tables::outline(table);
             let inverse = table.transform().compute_affine().inverse();
             let tf = inverse * chair.transform().compute_affine();
@@ -314,6 +320,11 @@ fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
             if !pan_enters_table_outline(pan, &mesh, tf, &outline) {
                 continue;
             }
+            assert!(
+                worktop,
+                "chair {} tucked into a low table in {seed}",
+                chair.id
+            );
             tucked += 1;
             supports.insert(objects::tables::parameters(table).support);
             let solid = objects::tables::Clearance::new(table);
@@ -376,7 +387,7 @@ fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
             notebook_cells.insert(((p.x * 10.).floor() as i32, (p.z * 10.).floor() as i32));
         }
     }
-    println!("seating_coverage total={total} seated_total={seated_total} tucked={tucked} occupied={occupied} empty={empty} support_families={} notebook_cells={}",supports.len(),notebook_cells.len());
+    println!("seating_coverage total={total} worktops={at_worktops} seated_total={seated_total} tucked={tucked} occupied={occupied} empty={empty} support_families={} notebook_cells={}",supports.len(),notebook_cells.len());
     println!("tucked occupied poses={occupied_poses:?}");
     println!("tucked occupied with hands over table={hands_over_table}");
     println!("clear feet-back postures={drawn_feet_total}, including {occupied_with_drawn_feet} tucked occupants");
@@ -384,7 +395,7 @@ fn tucked_seating_and_surface_programs_cover_occupied_and_empty_cases() {
     println!("max_skin_compression={max_skin_compression}");
     assert!(contact_errors.is_empty(), "{}", contact_errors.join("\n"));
     assert!(contact_people >= 8 && contact_palms > contact_people);
-    assert!(tucked > total / 8 && occupied >= 32 && empty >= 128);
+    assert!(tucked > at_worktops / 8 && occupied >= 32 && empty >= 128);
     assert!(drawn_feet_total > 0);
     assert!(
         hands_over_table * 8 >= occupied && occupied_poses.len() == 3,

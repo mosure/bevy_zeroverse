@@ -135,12 +135,16 @@ impl WorktopContact {
         Ok(())
     }
     pub(super) fn new(h: &IndoorHuman, table: &IndoorObject) -> Self {
+        Self::on_top(h, table, &tables::outline(table))
+    }
+
+    fn on_top(h: &IndoorHuman, table: &IndoorObject, outline: &[Vec2]) -> Self {
         let inverse = h.transform().compute_affine().inverse();
         let tf = inverse * table.transform().compute_affine();
         Self {
             table: table.id,
             height: table.position.y + table.size.y - h.position.y,
-            outline: tables::outline(table)
+            outline: outline
                 .iter()
                 .map(|p| tf.transform_point3(Vec3::new(p.x, 0., p.y)).xz())
                 .collect(),
@@ -229,11 +233,21 @@ impl WorktopContact {
     }
 }
 
-pub(super) fn plan(h: &mut IndoorHuman, table: &IndoorObject, proposal: u64) {
+pub(super) fn plan(
+    h: &mut IndoorHuman,
+    table: &IndoorObject,
+    proposal: u64,
+    top: Option<&tables::Clearance>,
+) {
     let mut rng = stream(h.seed, 1807 + proposal);
     let active = rng.random_range(0..2);
     let both = rng.random_bool(0.65);
-    let mut contact = WorktopContact::new(h, table);
+    // The table stays fixed in table space. Always transform the rim into
+    // the *current* chair frame before testing either hand.
+    let mut contact = match top {
+        Some(solid) => WorktopContact::on_top(h, table, solid.outline()),
+        None => WorktopContact::new(h, table),
+    };
     let s = h.stature / 1.75;
     for arm in 0..2 {
         if arm != active && !both {

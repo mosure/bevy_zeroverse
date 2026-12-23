@@ -396,7 +396,12 @@ pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifes
         let label = format!("{}#exterior", Cover::Slab.label("floor"));
         let g = a.part(Surface::Concrete, &label);
         let margin = 0.5; // Landscape grade begins half a metre beyond the building.
-        exterior_apron(g, &e.footprint, half + margin);
+        exterior_apron(
+            g,
+            &e.footprint,
+            half + margin,
+            !architecture::outdoors::raised_apron(scene),
+        );
         adjoining_apron(g, scene, margin);
     } else {
         let outer = half + 0.25;
@@ -404,6 +409,7 @@ pub(super) fn build(a: &mut Assembly, e: &EnvelopeProgram, scene: &IndoorManifes
             a.part(Surface::Concrete, "floor#exterior"),
             &e.footprint,
             outer,
+            true,
         );
     }
 }
@@ -435,8 +441,8 @@ fn adjoining_apron(g: &mut Geometry, scene: &IndoorManifest, margin: f32) {
     );
 }
 
-/// A concrete apron with vertical faces only on the room perimeter and outer rim.
-fn exterior_apron(g: &mut Geometry, footprint: &[Vec2], half_size: Vec2) {
+/// On an upper floor the foundation already closes the entire outer rim.
+fn exterior_apron(g: &mut Geometry, footprint: &[Vec2], half_size: Vec2, outer_rim: bool) {
     let top = EXTERIOR_APRON_Y;
     let bottom = top - 0.16;
     let at = |p: Vec2, y| Vec3::new(p.x, y, p.y);
@@ -454,7 +460,10 @@ fn exterior_apron(g: &mut Geometry, footprint: &[Vec2], half_size: Vec2) {
         Vec2::new(-half_size.x, half_size.y),
     ];
     // Footprints are validated counterclockwise. The inner rim faces the room.
-    for (a, b) in polygon::edges(&outer).chain(polygon::edges(footprint).map(|(a, b)| (b, a))) {
+    for (a, b) in polygon::edges(&outer)
+        .filter(|_| outer_rim)
+        .chain(polygon::edges(footprint).map(|(a, b)| (b, a)))
+    {
         quad(
             g,
             [at(a, bottom), at(b, bottom), at(b, top), at(a, top)],

@@ -728,6 +728,20 @@ impl IndoorManifest {
         )
     }
 
+    /// Exact desk, seat and wearer regressions recorded before shared sofas
+    /// changed the seat draw. Population tests use the live generator instead.
+    #[cfg(test)]
+    pub(super) fn furnished_557(
+        seed: u64,
+        layout: IndoorLayout,
+        density: f32,
+        human_density: f32,
+    ) -> Self {
+        let scene = Self::furnished_fixture(557, seed, layout, density, human_density).unwrap();
+        super::validation::validate_layout_for_generator(&scene, 557).unwrap();
+        scene
+    }
+
     fn generate_with_sampler(
         generator_version: u32,
         seed: u64,
@@ -737,6 +751,8 @@ impl IndoorManifest {
         clutter: super::items::distribution::ClutterSettings,
         resolve_layout: impl FnOnce(&mut ChaCha8Rng) -> IndoorLayout,
     ) -> Result<Self, String> {
+        use super::objects::literature::collection;
+
         if !human_density.is_finite() || !(0.0..=1.0).contains(&human_density) {
             return Err("indoor human density must be finite and between 0 and 1".into());
         }
@@ -908,6 +924,7 @@ impl IndoorManifest {
             &mut scene.program.as_mut().unwrap().materials,
             scene.floor_style,
             layout,
+            scene.generator_version,
         );
         let domain = scene.domain().unwrap().clone();
         scene.target_lux = domain.target_lux;
@@ -971,6 +988,9 @@ impl IndoorManifest {
         // for the service installations that follow occupancy.
         let service_structure = PlacementStructure::new();
         scene.furnish_shelf_stock(&service_structure);
+        if scene.generator_version >= collection::FIXED_TITLES {
+            collection::arrange(&mut scene.objects, scene.generator_version);
+        }
         super::humans::populate(&mut scene, human_density);
         scene.settle_seating();
         if !open_floor {
@@ -992,6 +1012,9 @@ impl IndoorManifest {
         scene.furnish_extinguisher(&service_structure);
         scene.furnish_ceiling_devices(&service_structure);
         scene.furnish_festoons(&service_structure);
+        if scene.generator_version < collection::FIXED_TITLES {
+            collection::arrange(&mut scene.objects, scene.generator_version);
+        }
         // Routed cables and fittings may have taken temporary person IDs.
         scene.assign_human_ids();
         super::program::room_signs::install(&mut scene);

@@ -4,6 +4,8 @@ use crate::scene::procedural_indoor::materials::exterior::recess::evening::Occup
 
 #[derive(Debug, serde::Serialize)]
 pub(super) struct District {
+    #[serde(skip)]
+    pub elevation: Elevation,
     pub building_fraction: f32,
     pub parcel_scale: f32,
     pub street_yaw: f32,
@@ -12,10 +14,12 @@ pub(super) struct District {
     pub railing_probability: f32,
 }
 impl District {
-    pub fn sample(seed: u64) -> Self {
-        let mut r = stream(seed, 6380);
+    pub fn sample(scene: &IndoorManifest) -> Self {
+        let mut r = stream(scene.seed, 6380);
+        let building_fraction = r.random_range(0.25..0.88);
         Self {
-            building_fraction: r.random_range(0.25..0.88),
+            elevation: Elevation::sample(scene, building_fraction),
+            building_fraction,
             parcel_scale: r.random_range(0.9..1.85),
             street_yaw: r.random_range(-std::f32::consts::PI..std::f32::consts::PI),
             paving_width: r.random_range(0.65..2.05),
@@ -28,6 +32,10 @@ impl District {
 #[derive(Clone, Debug, serde::Serialize)]
 pub(super) struct Building {
     pub levels: usize,
+    #[serde(skip)]
+    pub detailed_fronts: bool,
+    #[serde(skip)]
+    pub site: Elevation,
     pub pitch: f32,
     /// Only a selected upper portion steps back; most stories share a footprint.
     pub terrace_level: usize,
@@ -94,9 +102,19 @@ impl WindowInstallation {
 }
 
 impl Building {
+    /// Upper floors can see roof planes and fittings at eye level or below.
+    pub(super) fn overlooked(&self, eaves_y: f32) -> bool {
+        self.site.storeys > 0 && eaves_y < self.site.rise + 4.
+    }
+
+    #[cfg(test)]
     pub fn in_scene(scene: &IndoorManifest, p: &Parcel) -> Self {
+        Self::on_site(scene, p, District::sample(scene).elevation)
+    }
+
+    pub fn on_site(scene: &IndoorManifest, p: &Parcel, observer: Elevation) -> Self {
         let radius = super::super::background::radius(scene);
-        if courtside::active(scene) {
+        if courtside::active(scene) || observer.storeys != 0 {
             let mut building = Self::fit(
                 p,
                 radius * 0.965,
@@ -104,6 +122,7 @@ impl Building {
                 courtside::height_ratio(p),
             );
             building.occupancy = Occupancy::sample(scene, p.seed);
+            building.site = observer;
             building
         } else {
             Self::sample(p, radius, scene.generator_version)
@@ -148,6 +167,8 @@ impl Building {
         ][r.random_range(0..5)];
         Self {
             levels,
+            detailed_fronts: generator_version >= elevation::VERSION,
+            site: Elevation::default(),
             pitch,
             terrace_level,
             setback,

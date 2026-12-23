@@ -36,12 +36,12 @@ fn late_poses_preserve_the_readers_shelf_access() {
     // The live generator must also exercise a shelf within a seated
     // reader's reach, regardless of whether any one prop survives.
     let mut occupied = 0;
-    for seed in [100, 102, 116] {
+    for seed in [100, 102, 106, 116, 118, 122, 126, 127] {
         let scene =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Library, 0.7, 3, 0.7).unwrap();
         occupied += usize::from(check(&scene, GENERATOR_VERSION).1);
     }
-    assert!(occupied >= 2);
+    assert!(occupied >= 3);
 }
 
 fn fixture() -> IndoorManifest {

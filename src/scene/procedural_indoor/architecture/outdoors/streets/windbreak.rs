@@ -1,11 +1,9 @@
 //! Planting and lot boundaries beyond courts and patios. Reserve whole
 //! crowns, entrances and access walks before fitting a garden boundary.
 use super::*;
-use crate::scene::procedural_indoor::{
-    architecture::background, footprint::Footprint, plants::landscape::Habit,
-};
+use crate::scene::procedural_indoor::{footprint::Footprint, plants::landscape::Habit};
 mod boundary;
-mod canopy;
+pub(in super::super) mod canopy;
 #[cfg(test)]
 mod tests;
 mod vista;
@@ -93,6 +91,7 @@ impl Belt {
 
 pub(super) fn plan(
     scene: &IndoorManifest,
+    district: &District,
     windows: &[WindowView],
     sites: &[Parcel],
     terraces: &[midground::Terrace],
@@ -116,8 +115,7 @@ pub(super) fn plan(
     if skip_trees && style.is_none() {
         return Plan::default();
     }
-    let district = District::sample(scene.seed);
-    let mut reserved = ground::forecourts(scene, windows, &district);
+    let mut reserved = ground::forecourts(scene, windows, district);
     let half = scene.room_size.xz() * 0.5;
     reserved.push(Footprint::oriented(
         Vec2::Y * (scene.adjoining_space().max_depth() * 0.5),
@@ -140,7 +138,7 @@ pub(super) fn plan(
     let mut margin = Margin {
         reserved,
         facades,
-        limit: 0.965 * background::radius(scene),
+        limit: district.elevation.radius(scene),
     };
     let trees = if skip_trees {
         Vec::new()

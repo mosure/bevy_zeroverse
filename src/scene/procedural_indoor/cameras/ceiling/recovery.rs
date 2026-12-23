@@ -16,6 +16,7 @@ use crate::scene::procedural_indoor::{
 use rand::Rng;
 mod conditioned;
 mod mounts;
+mod overhead;
 mod paths;
 mod solver;
 
@@ -216,8 +217,14 @@ pub(super) fn sample(
     // redraw room pinholes from that same PDF on already feasible paths. Explicit
     // fixed priors, fisheye sensors, mount roles and all admission tests stay intact.
     paths::resample_intrinsics(scene, coverage, prototypes, &mut pools, &mut path_budget);
-    let policy = scene.camera_settings.multiview.as_ref().unwrap();
-    if policy.max_baseline < 1. {
+    let compact = scene
+        .camera_settings
+        .multiview
+        .as_ref()
+        .unwrap()
+        .max_baseline
+        < 1.;
+    if compact {
         if let Some(slot) =
             super::super::multiview::subject::peer_slot(scene).filter(|&i| !solver.supports_slot(i))
         {
@@ -236,11 +243,34 @@ pub(super) fn sample(
         contract,
         &mut path_budget,
     );
-    let found = solver.solve(scene, coverage, &pools, contract, 0);
-    if !found {
-        scene.cameras.clear();
+    if solver.solve(scene, coverage, &pools, contract, 0) {
+        return true;
     }
-    found
+    scene.cameras.clear();
+    // The floor-conditioned pass skips a mounted reference. Use only
+    // unspent work after all existing domains have been tried.
+    if scene.generator_version >= 576
+        && compact
+        && scene.camera_settings.handheld.is_none()
+        && scene.camera_settings.ceiling_mounted(scene.seed, 0)
+    {
+        if let Some(slot) = scene
+            .camera_diagnostics
+            .person_framing_camera
+            .filter(|&i| i != 0 && !scene.camera_settings.ceiling_mounted(scene.seed, i))
+        {
+            return overhead::recover(
+                scene,
+                (coverage, space),
+                prototypes,
+                &pools[0],
+                (contract, slot),
+                &mut solver,
+                &mut path_budget,
+            );
+        }
+    }
+    false
 }
 
 fn mounted(

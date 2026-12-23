@@ -50,7 +50,12 @@ impl SeatPath {
 
     /// Intersect a line across a convex seating perimeter. This also finds the
     /// actual chair position and edge normal on boat-shaped and oval boards.
-    pub(super) fn on_side(&self, axis: usize, sign: f32, along: f32) -> Option<(Vec2, f32)> {
+    pub(in super::super) fn on_side(
+        &self,
+        axis: usize,
+        sign: f32,
+        along: f32,
+    ) -> Option<(Vec2, f32)> {
         let cross = 1 - axis;
         let mut outermost = f32::NEG_INFINITY;
         let mut seat = None;

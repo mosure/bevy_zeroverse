@@ -1,6 +1,8 @@
 //! The placing side and the validating side use identical body envelopes. Only
 //! candidates near a person need to build that person's articulated capsules.
 mod knees;
+#[cfg(test)]
+mod near_tests;
 use super::*;
 use crate::scene::procedural_indoor::layout::IndoorObject;
 
@@ -336,14 +338,50 @@ pub(super) fn hits_prop(
 }
 
 /// Use the same broad phase during furniture adjustments and final validation.
+const FURNITURE_MARGIN: f32 = 0.01;
+
 /// A rotated object can be inside the padded capsule test even when its world
 /// bounds miss the person's bounds by a few millimetres.
 pub(in super::super) fn near_furniture(
     (lo, hi): (Vec3, Vec3),
     (object_lo, object_hi): (Vec3, Vec3),
 ) -> bool {
-    let pad = Vec3::splat(0.01);
+    let pad = Vec3::splat(FURNITURE_MARGIN);
     lo.cmplt(object_hi + pad).all() && hi.cmpgt(object_lo - pad).all()
+}
+
+/// Reject distant candidates before rotating all eight body corners on every
+/// pose retry. The corner of a yawed square reaches at most sqrt(2) times its
+/// half-width along either axis. Round outwards and keep the full padding.
+#[inline]
+fn separated(p: Vec3, half_width: f32, (lo, hi): (Vec3, Vec3)) -> bool {
+    let r = 1.5 * half_width + FURNITURE_MARGIN;
+    p.x + r < lo.x || p.x - r > hi.x || p.z + r < lo.z || p.z - r > hi.z
+}
+
+pub(super) fn person_near(h: &IndoorHuman, bounds: (Vec3, Vec3)) -> Option<(Vec3, Vec3)> {
+    // Exercise supports can displace the root and pitch the local bounds.
+    // Ordinary poses, including asymmetric reaches, rotate around position.
+    let half = |v: Vec3| v.x.abs().max(v.z.abs());
+    let radius = half(h.bounds_min).max(half(h.bounds_max));
+    if separated(h.position, radius, bounds) && h.exercise_support().is_none() {
+        return None;
+    }
+    Some(h.bounds())
+}
+
+/// Ordinary bottom-centred furniture only. Service access, floor sockets
+/// and rugs keep their wider, installation-specific tests before this point.
+pub(super) fn fixture_near(object: &IndoorObject, person: (Vec3, Vec3)) -> Option<(Vec3, Vec3)> {
+    if separated(
+        object.position,
+        0.5 * object.size.x.max(object.size.z),
+        person,
+    ) {
+        return None;
+    }
+    let bounds = object.bounds();
+    near_furniture(person, bounds).then_some(bounds)
 }
 
 /// The same capsule test as final placement for a simple, oriented box.
@@ -380,7 +418,9 @@ pub(super) fn chair_blocks(
     chair: &IndoorObject,
     (lo, hi): (Vec3, Vec3),
 ) -> bool {
-    let (a, b) = person.bounds();
+    let Some((a, b)) = person_near(person, (lo, hi)) else {
+        return false;
+    };
     (a.cmplt(hi).all() && b.cmpgt(lo).all())
         || (person.neighbor == chair.neighbor
             && near_furniture((a, b), (lo, hi))
@@ -397,7 +437,10 @@ pub(crate) fn supported_prop_clear(scene: &IndoorManifest, prop: &IndoorObject) 
         .humans
         .iter()
         .filter(|h| h.neighbor == prop.neighbor)
-        .all(|h| !near_furniture(h.bounds(), bounds) || !box_hits_body(scene, h, prop))
+        .all(|h| {
+            !person_near(h, bounds).is_some_and(|a| near_furniture(a, bounds))
+                || !box_hits_body(scene, h, prop)
+        })
 }
 
 #[test]

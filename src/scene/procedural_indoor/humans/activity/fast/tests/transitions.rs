@@ -352,10 +352,14 @@ pub(super) fn seated_gestures(
 fn furnished_seated_speakers_keep_full_gestures_after_clearance() {
     use crate::scene::procedural_indoor::{motion, preparation::SceneGeometry};
     let cfg = HumanMotionConfig::parse(SEATED_POLICY).unwrap();
-    for seed in [93006, 93026, 93009] {
-        let mut scene =
-            IndoorManifest::generate_with_humans(seed, IndoorLayout::Conference, 0.65, 0, 0.85)
-                .unwrap();
+    // Keep the original speakers and obstacles, then check a present-day
+    // gesture with the new arrangement of seats and loose belongings.
+    let fixtures = [93006, 93026, 93009]
+        .map(|seed| IndoorManifest::furnished_557(seed, IndoorLayout::Conference, 0.65, 0.85));
+    let live = IndoorManifest::generate_with_humans(93006, IndoorLayout::Conference, 0.65, 0, 0.85)
+        .unwrap();
+    for mut scene in fixtures.into_iter().chain([live]) {
+        let seed = scene.seed;
         stage(&mut scene, &cfg);
         select(&mut scene, &cfg);
         scene.sample_cameras(1).unwrap();

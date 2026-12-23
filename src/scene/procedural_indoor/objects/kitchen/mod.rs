@@ -76,13 +76,39 @@ pub struct KitchenProgram {
     pub top: Surface,
 }
 
+// Distinguish fitted staff units from islands, ordinary kitchens and loose
+// catalogue objects. The closed pose must be shared by the placement envelope,
+// the geometry builder and the articulation recipe.
+const STAFF: u32 = 0x200;
+pub(crate) const STAFF_CLOSED: u32 = 0x201;
+
+pub(crate) fn staff_unit(o: &IndoorObject) -> bool {
+    matches!(o.variant, STAFF | STAFF_CLOSED)
+        && matches!(
+            o.kind,
+            ObjectKind::KitchenCounter | ObjectKind::KitchenSink | ObjectKind::Refrigerator
+        )
+}
+
+/// Fit the adjoining slabs to one depth, leaving each unit its own opening
+/// envelope. Refrigerators keep their own cabinet depth and may project.
+pub(crate) fn fit_staff_unit(o: &mut IndoorObject, depth: f32, closed: bool) {
+    let body_depth = if o.kind == ObjectKind::Refrigerator {
+        o.size.z - extension(o, &parameters(o))
+    } else {
+        depth
+    };
+    o.variant = if closed { STAFF_CLOSED } else { STAFF };
+    o.size.z = body_depth + extension(o, &parameters(o));
+}
+
 pub fn parameters(o: &IndoorObject) -> KitchenProgram {
     let mut r = stream(o.seed, 8010);
     let door_style = r.random_range(0..4);
     let mut front_rng = stream(o.seed, 8013);
     let cabinet_motion = front_rng.random_range(0..3);
     let mut finish_rng = stream(o.finish_seed.unwrap_or(o.seed), 8012);
-    KitchenProgram {
+    let mut program = KitchenProgram {
         door_style,
         opening_radians: match r.random_range(0..10) {
             0..=4 => 0.,
@@ -156,7 +182,11 @@ pub fn parameters(o: &IndoorObject) -> KitchenProgram {
             Surface::Concrete,
             Surface::Metal,
         ][finish_rng.random_range(0..4)],
+    };
+    if o.variant == STAFF_CLOSED && (staff_unit(o) || o.kind == ObjectKind::Microwave) {
+        program.opening_radians = 0.;
     }
+    program
 }
 
 pub fn fixture_size(kind: ObjectKind) -> Vec3 {
@@ -190,6 +220,10 @@ pub fn fixture_size(kind: ObjectKind) -> Vec3 {
 
 /// Expand the placement envelope before admission, never after mesh generation.
 pub fn dimensions(kind: ObjectKind, seed: u64) -> Vec3 {
+    dimensions_for_variant(kind, seed, 0)
+}
+
+pub(crate) fn dimensions_for_variant(kind: ObjectKind, seed: u64, variant: u32) -> Vec3 {
     let mut o = IndoorObject {
         kind,
         seed,
@@ -197,7 +231,7 @@ pub fn dimensions(kind: ObjectKind, seed: u64) -> Vec3 {
         id: 0,
         position: Vec3::ZERO,
         yaw: 0.,
-        variant: 0,
+        variant,
         finish_seed: None,
         solid: true,
         support: None,
@@ -480,7 +514,7 @@ pub(crate) fn metadata_for_version(o: &IndoorObject, version: u32) -> serde_json
 
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     match o.kind {
-        ObjectKind::KitchenCounter if is_island(o) => island::build(a, o, &parameters(o)),
+        ObjectKind::KitchenCounter if is_island(o) => island::build(a, o, &parameters(o), version),
         ObjectKind::KitchenCounter | ObjectKind::KitchenCupboard | ObjectKind::Pantry => {
             cabinet::build(a, o, &parameters(o), version)
         }

@@ -116,3 +116,43 @@ fn actual_bay_has_distinct_wall_sash_glass_and_finite_backing_at_oblique_angles(
         "missing jamb at oblique incidence {t}"
     );
 }
+
+#[test]
+fn oblique_window_surrounds_share_whole_edges_with_the_jambs() {
+    use crate::scene::procedural_indoor::geometry::Geometry;
+    // 7652369 showed the street through a jamb at (423, 213) in an
+    // 864 x 540 capture. An unsplit strip met a much shorter return.
+    let outer = bay::Aperture {
+        lo: Vec2::new(-0.83, 0.),
+        hi: Vec2::new(0.76, 2.924185),
+    };
+    let aperture = bay::Aperture {
+        lo: Vec2::new(-0.71, 0.41119337),
+        hi: Vec2::new(0.61, 1.5517788),
+    };
+    let tf = Quat::from_rotation_y(0.1274);
+    for axis in [Vec3::Z, Vec3::NEG_Z] {
+        let face = bay::Face {
+            stitched: true,
+            origin: Vec3::new(-10.786833, -0.0986743, -2.641198),
+            axis: tf * axis,
+            normal: tf * Vec3::X,
+        };
+        let mut g = Geometry::default();
+        aperture.wall(&face, &mut g, &outer, 0.24346, true);
+        // Include the sealed rear. Every internal edge must be matched
+        // once in each direction, including the inclined corner joints.
+        let mut edges = std::collections::BTreeSet::new();
+        for t in g.indices.as_chunks::<3>().0 {
+            let pts = t.map(|k| g.positions[k as usize].map(f32::to_bits));
+            for i in 0..3 {
+                let pair = (pts[i], pts[(i + 1) % 3]);
+                if !edges.remove(&(pair.1, pair.0)) {
+                    assert!(edges.insert(pair));
+                }
+            }
+        }
+        assert_eq!(g.indices.len(), 18 * 3);
+        assert_eq!(edges.len(), 4, "unpaired interior edge {edges:?}");
+    }
+}

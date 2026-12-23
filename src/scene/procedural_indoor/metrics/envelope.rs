@@ -279,6 +279,7 @@ pub(super) fn record(
         numeric.push("wall_lining_joint_depth_m", lining.joint_depth_m as f64)?;
         numeric.push("wall_lining_joint_width_m", lining.joint_width_m as f64)?;
         let arrangement = match lining.courses {
+            None if lining.is_ribbed() => "Ribbed",
             None => "Upright",
             Some(c) => {
                 numeric.push("wall_lining_course_height_m", f64::from(c.height_m))?;

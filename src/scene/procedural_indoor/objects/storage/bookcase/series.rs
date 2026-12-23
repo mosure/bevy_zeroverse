@@ -18,6 +18,10 @@ fn indices(row: &[Content], ink: &mut impl Rng) -> impl Iterator<Item = char> {
 }
 
 pub(super) fn dress(row: &mut [Content], version: u32) {
+    dress_with(row, version, BookRun::new());
+}
+
+pub(super) fn dress_with(row: &mut [Content], version: u32, mut prints: BookRun) {
     if row.is_empty() {
         return;
     }
@@ -35,7 +39,6 @@ pub(super) fn dress(row: &mut [Content], version: u32) {
         }
         return;
     }
-    let mut prints = BookRun::new();
     let reverse = row[0].seed >> 63 != 0;
     let sets = row.chunk_by_mut(|a, b| a.edition.is_some() && a.edition == b.edition);
     let finish = |books: &mut [Content]| {

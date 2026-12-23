@@ -12,7 +12,7 @@ struct Streets {
 
 impl Streets {
     fn measure(&mut self, room: &IndoorManifest) {
-        let district = District::sample(room.seed);
+        let district = District::sample(room);
         let limits = SiteLimits::new(room, &district);
         let plan = ExteriorPlan::new(room, &district);
         let repeat = ExteriorPlan::new(room, &district);

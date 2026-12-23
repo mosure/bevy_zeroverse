@@ -119,6 +119,27 @@ pub(super) fn build(
         );
     });
 }
+/// Visit the bounds of the actual fitted forms without sewing or meshing them.
+pub(super) fn bounds(
+    o: &IndoorObject,
+    p: &SofaProgram,
+    widths: &[f32],
+    mut visit: impl FnMut(Vec3, Vec3),
+) {
+    if p.pillows {
+        placement::install(o, p, widths, |item, form| {
+            let mut lo = Vec3::INFINITY;
+            let mut hi = Vec3::NEG_INFINITY;
+            for &point in &form.points {
+                let v = item.center_m + item.rotation * point;
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            visit(lo, hi);
+        });
+    }
+}
+
 pub(crate) fn metadata(
     o: &IndoorObject,
     p: &SofaProgram,

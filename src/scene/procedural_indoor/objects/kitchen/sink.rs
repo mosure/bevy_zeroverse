@@ -1,6 +1,7 @@
 //! Shared washing-station construction and fitted accessory poses.
 use super::*;
 mod basin;
+mod drain;
 pub mod tap;
 pub mod waste;
 pub(crate) const FITTED_PLUMBING_VERSION: u32 = 218;
@@ -15,7 +16,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
     let s = o.size;
     let (d, z) = body(o, p);
     let toe = 0.11;
-    cabinet::open_shell(
+    let back_z = cabinet::open_shell(
         a,
         Vec3::new(s.x - 0.02, underside - toe, d),
         toe,
@@ -38,7 +39,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
         underside - door_bottom,
         Vec2::new(0., z + d * 0.5 - 0.012),
         p,
-        "cabinet",
+        version,
     );
     worktop::pierced(
         a,
@@ -54,6 +55,9 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
     for (i, bowl) in plan.basins.iter().enumerate() {
         let shared_edges = [i > 0, i + 1 < plan.basins.len()];
         basin::build(a, bowl, top, plan.basin_finish, shared_edges);
+    }
+    if version >= drain::VERSION {
+        drain::build(a, &plan, back_z);
     }
     for dish in &plan.dishes {
         dishware::build(

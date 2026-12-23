@@ -223,7 +223,8 @@ fn dining_windows() -> [WindowSite; 3] {
     for seed in 0..512 {
         let room =
             IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
-        let plan = ExteriorPlan::new(&room, &District::sample(seed));
+        let district = District::sample(&room);
+        let plan = ExteriorPlan::new(&room, &district);
         // Use an actual clear pane. The midpoint of a whole opening can be
         // solid joinery, or a closed shade can hide an otherwise visible table.
         let mut panes = Vec::new();
@@ -262,7 +263,7 @@ fn dining_windows() -> [WindowSite; 3] {
                 Furniture::Picnic { top, .. } => (0, top.y),
                 Furniture::Cafe(cafe) => (1 + usize::from(cafe.shade.is_some()), cafe.height),
             };
-            let table = dining.transform(&p).translation;
+            let table = dining.transform(&p).translation - district.elevation.rise * Vec3::Y;
             let target = table.xz();
             for w in &panes {
                 let direction = target - w.center;
@@ -317,10 +318,12 @@ fn outdoor_dining_is_visible_through_room_windows() {
         let cfg = camera_config(site.seed, IndoorLayout::Mixed);
         let modes = cfg.render_modes.clone();
         let (mut app, room) = load(cfg);
-        let plan = ExteriorPlan::new(&room, &District::sample(site.seed));
+        let district = District::sample(&room);
+        let plan = ExteriorPlan::new(&room, &district);
         let p = seating::patio_frame(&plan.sites[site.parcel], room.generator_version);
         let set = Dining::fit(&p, room.generator_version).unwrap();
-        let tf = set.transform(&p);
+        let mut tf = set.transform(&p);
+        tf.translation.y -= district.elevation.rise;
         let (h, half) = match &set.furniture {
             Furniture::Picnic { top, .. } => (top.y, top.xz() * 0.5),
             Furniture::Cafe(cafe) => (cafe.height, Vec2::splat(cafe.radius)),
@@ -366,7 +369,7 @@ fn outdoor_dining_is_visible_through_room_windows() {
                     let point = world.transform_point3(Vec3::from_array(point));
                     if *label == sky {
                         assert!(
-                            point.y >= ground::GRADE - 0.02,
+                            point.y >= ground::GRADE - district.elevation.rise - 0.02,
                             "sky below patio grade at {}: {point}",
                             site.seed
                         );
@@ -414,7 +417,7 @@ fn courtyard_pocket_patio_in_color_and_metric_depth() {
             let room =
                 IndoorManifest::generate_with_humans(seed, IndoorLayout::Courtyard, 0.65, 0, 0.)
                     .unwrap();
-            let plan = ExteriorPlan::new(&room, &District::sample(seed));
+            let plan = ExteriorPlan::new(&room, &District::sample(&room));
             trees::sites(&room, &plan.sites).into_iter().find_map(|i| {
                 let p = seating::patio_frame(&plan.sites[i], room.generator_version);
                 if p.kind != 2 || Dining::fit(&p, room.generator_version).is_some() {

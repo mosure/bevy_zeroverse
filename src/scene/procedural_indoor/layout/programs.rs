@@ -3,6 +3,7 @@ use super::*;
 pub(super) mod access;
 mod atelier;
 mod belongings;
+mod breakroom;
 #[cfg(test)]
 mod diversity_tests;
 pub(super) mod library;
@@ -13,6 +14,8 @@ mod recovery;
 #[cfg(test)]
 mod tests;
 mod workshop;
+
+use super::super::program::SOCIAL_SPACE_VERSION;
 
 /// Position on a rectangular activity-zone edge and heading of its inward normal.
 /// Shelf openings and cabinet handles are on local +Z.
@@ -55,6 +58,9 @@ impl IndoorManifest {
             None
         };
         let boardroom = self.program.as_ref().unwrap().executive_boardroom;
+        if boardroom.is_none() && self.generator_version >= SOCIAL_SPACE_VERSION {
+            self.fit_staff_pantry(&zones);
+        }
         // On split levels, total floor area overestimates the number of
         // independent workstations that fit on contiguous usable floor.
         // Leave the rest of the budget for a shared table and side pieces
@@ -112,15 +118,27 @@ impl IndoorManifest {
                     shop.random_bool(0.48)
                         && self.fit_workbenches(&zone, zone.min, zone.max, &mut shop, 2)
                 };
-            if workshop_zone == Some(zone_index) || local_shop {
+            let furnished = if workshop_zone == Some(zone_index) || local_shop {
                 self.shop_storage(&zone);
+                true
             } else if let Some(plan) = boardroom {
                 self.furnish_boardroom(plan);
+                true
+            } else if self.generator_version >= SOCIAL_SPACE_VERSION
+                && zone.activity == IndoorLayout::Breakroom
+                && self.lunch_seating(&zone, zone_index, activity, center)
+            {
+                true
             } else if activity == IndoorLayout::Lounge && w > 2.7 && d > 3.0 {
-                self.furnish_lounge(tf, Vec2::new(w, d), zone_index);
+                self.furnish_lounge(tf, Vec2::new(w, d), zone_index, zone.activity);
+                true
             } else if activity == IndoorLayout::Conference && w > 3.0 && d > 3.0 {
                 self.meeting_group(&zone, zone_index, center);
+                true
             } else {
+                false
+            };
+            if !furnished {
                 let pitch_x = zone.desk_width + zone.aisle * rng.random_range(0.65..1.0);
                 let pitch_z = zone.desk_depth + 1.25 + zone.aisle * 0.5;
                 let cols = ((w + zone.aisle * 0.5) / pitch_x).floor().max(1.0) as usize;
@@ -405,6 +423,9 @@ impl IndoorManifest {
         yaw: f32,
         rng: &mut ChaCha8Rng,
     ) -> bool {
+        if kind == ObjectKind::CoffeeTable && self.generator_version >= SOCIAL_SPACE_VERSION {
+            return self.conversation_group(position, size, yaw, rng);
+        }
         self.assembly_diagnostics.proposed_workstations += 1;
         let before = self.objects.len();
         let office = kind == ObjectKind::Desk
@@ -446,21 +467,7 @@ impl IndoorManifest {
         };
         let depth = self.objects[desk].size.z;
         let rotation = Quat::from_rotation_y(yaw);
-        let sideways = rng.random_range(-0.10..0.10);
-        let mut spacing = stream(self.objects[desk].seed, 0x5345_4154_4741_5053);
-        let initial_gap = spacing.random_range(0.48..0.62);
-        let step = spacing.random_range(0.11..0.17);
-        for gap in [initial_gap, initial_gap + step, initial_gap + step * 2.] {
-            self.chair_in_family_at_surface(
-                position + rotation * Vec3::new(sideways, 0., depth * 0.5 + gap),
-                yaw,
-                None,
-                Some(desk),
-                rng,
-            );
-            if self.objects.len() == before + 1 {
-                continue;
-            }
+        if let Some(gap) = self.fit_front_chair(desk, position, rng) {
             let mut seats = Vec::new();
             let mut capacity = 1;
             if raised {
@@ -506,6 +513,38 @@ impl IndoorManifest {
         false
     }
 
+    /// Align one local chair to a run, stepping it back from the near edge
+    /// if the first placement cannot accommodate the chair's footprint.
+    fn fit_front_chair(
+        &mut self,
+        desk: usize,
+        position: Vec3,
+        rng: &mut ChaCha8Rng,
+    ) -> Option<f32> {
+        let before = self.objects.len();
+        let table = &self.objects[desk];
+        let depth = table.size.z;
+        let yaw = table.yaw;
+        let rotation = Quat::from_rotation_y(yaw);
+        let sideways = rng.random_range(-0.10..0.10);
+        let mut spacing = stream(table.seed, 0x5345_4154_4741_5053);
+        let initial_gap = spacing.random_range(0.48..0.62);
+        let step = spacing.random_range(0.11..0.17);
+        for gap in [initial_gap, initial_gap + step, initial_gap + step * 2.] {
+            self.chair_in_family_at_surface(
+                position + rotation * Vec3::new(sideways, 0., depth * 0.5 + gap),
+                yaw,
+                None,
+                Some(desk),
+                rng,
+            );
+            if self.objects.len() > before {
+                return Some(gap);
+            }
+        }
+        None
+    }
+
     fn fill_functional_zone(
         &mut self,
         zone: &super::super::program::Zone,
@@ -525,12 +564,10 @@ impl IndoorManifest {
             .ceil()
             .clamp(1.0, 32.0) as usize;
         let mut misses = 0;
-        for _ in 0..128 {
-            if split_meeting && misses == 32 {
-                break;
-            }
-            let seats: usize = self
-                .objects
+        // Fill proposals only append objects. Failed seating transactions roll
+        // back their own tails, so count each accepted chair or sofa just once.
+        let capacity = |objects: &[IndoorObject]| -> usize {
+            objects
                 .iter()
                 .filter(|o| {
                     !o.neighbor
@@ -544,8 +581,20 @@ impl IndoorManifest {
                     ObjectKind::Sofa => (o.size.x / 0.65).floor() as usize,
                     _ => 0,
                 })
-                .sum();
-            if seats >= target {
+                .sum()
+        };
+        let mut seats = capacity(&self.objects);
+        let break_area = self.generator_version >= SOCIAL_SPACE_VERSION
+            && zone.activity == IndoorLayout::Breakroom;
+        let mut meals = break_area.then(|| {
+            let mut r = stream(
+                self.seed,
+                u64::from_le_bytes(*b"MealFill") ^ zone_index as u64,
+            );
+            (r.random_range(0.62..0.96), r)
+        });
+        for _ in 0..128 {
+            if seats >= target || (split_meeting && misses == 32) {
                 break;
             }
             let p = Vec3::new(
@@ -560,18 +609,30 @@ impl IndoorManifest {
                 .as_ref()
                 .map_or(zone.activity, |mix| mix.choose(rng))
                 == IndoorLayout::Lounge;
-            if lounge && rng.random_bool(0.55) {
-                let sofa_size = super::super::objects::seating::dimensions(rng);
-                self.add(ObjectKind::Sofa, p, sofa_size, yaw, rng);
-            }
-            self.workstation(
-                if lounge {
-                    ObjectKind::CoffeeTable
+            if let Some(meal) = meals.as_mut().and_then(|(chance, r)| {
+                (!lounge && misses < 16 && r.random_bool(*chance)).then_some(r)
+            }) {
+                self.fit_lunch_group(zone, zone_index, p.xz(), yaw, meal);
+            } else {
+                let social = self.generator_version >= SOCIAL_SPACE_VERSION;
+                // In a primary lounge a shared sofa is common. Keep the usual
+                // mix of smaller seats when infilling a work or teaching bay.
+                let sofa_chance = if social
+                    && matches!(
+                        zone.activity,
+                        IndoorLayout::Lounge | IndoorLayout::Breakroom
+                    ) {
+                    0.68
                 } else {
-                    ObjectKind::Desk
-                },
-                p,
-                Vec3::new(
+                    0.55
+                };
+                let sofa = if lounge && rng.random_bool(sofa_chance) {
+                    let sofa_size = super::super::objects::seating::dimensions(rng);
+                    self.add(ObjectKind::Sofa, p, sofa_size, yaw, rng)
+                } else {
+                    None
+                };
+                let size = Vec3::new(
                     rng.random_range(0.95..1.55),
                     if lounge {
                         dimension_rng.random_range(0.34..0.48)
@@ -579,13 +640,27 @@ impl IndoorManifest {
                         dimension_rng.random_range(0.71..0.79)
                     },
                     rng.random_range(0.56..0.76),
-                ),
-                yaw,
-                rng,
-            );
+                );
+                if let Some(id) = sofa.filter(|_| social) {
+                    self.sofa_table(id, size, rng);
+                } else {
+                    self.workstation(
+                        if lounge {
+                            ObjectKind::CoffeeTable
+                        } else {
+                            ObjectKind::Desk
+                        },
+                        p,
+                        size,
+                        yaw,
+                        rng,
+                    );
+                }
+            }
             if self.objects.len() == before {
                 misses += 1;
             } else {
+                seats += capacity(&self.objects[before..]);
                 misses = 0;
             }
         }

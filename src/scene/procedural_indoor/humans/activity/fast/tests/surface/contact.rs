@@ -280,8 +280,7 @@ fn front_lengths_clear_the_sweater_and_raised_lapels() {
         (5_020_336, 373_197_941_604_474_042),
         (5_020_336, 4_568_033_615_983_757_495),
     ] {
-        let room =
-            IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, 0.65, 0, 0.45).unwrap();
+        let room = IndoorManifest::furnished_557(seed, IndoorLayout::Mixed, 0.65, 0.45);
         let wearer = room.wearer(slug);
         let mut earlier = wearer.clone();
         let cut = &mut earlier.appearance.as_mut().unwrap().hair_program;

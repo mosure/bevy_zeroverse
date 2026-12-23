@@ -11,7 +11,7 @@ use crate::{
 };
 
 struct Subject {
-    note: Pinup,
+    form: Posting,
     /// World-space corners of the two printed quads from the generated mesh.
     faces: [[Vec3; 4]; 2],
     shots: [(Vec3, Vec3); 2],
@@ -23,14 +23,20 @@ fn subject(scene: &IndoorManifest) -> Option<Subject> {
         .iter()
         .filter(|o| o.kind == ObjectKind::NoticeBoard && !o.neighbor)
     {
-        let mut notes: Vec<_> = pinups::placements(board).into_iter().enumerate().collect();
+        let placements = pinups::placements_at(
+            board,
+            &equipment::parameters_at(board, scene.generator_version),
+            scene.generator_version,
+        );
+        let forms = Posting::for_board(&placements, scene.generator_version);
+        let mut notes: Vec<_> = placements.into_iter().enumerate().collect();
         if notes.len() < 3 {
             continue;
         }
-        notes.sort_by_key(|(_, n)| {
+        notes.sort_by_key(|(index, n)| {
             (
                 matches!(
-                    Posting::for_sheet(n),
+                    forms[*index],
                     Posting::EventPoster | Posting::MonthPlanner | Posting::WeeklyRota
                 ),
                 (n.size.element_product() * 10000.) as u32,
@@ -77,7 +83,11 @@ fn subject(scene: &IndoorManifest) -> Option<Subject> {
                             tf.transform_point(Vec3::from(mesh.positions[start + 4 * f + v]))
                         })
                     });
-                    return Some(Subject { faces, note, shots });
+                    return Some(Subject {
+                        faces,
+                        form: forms[index],
+                        shots,
+                    });
                 }
             }
         }
@@ -181,7 +191,7 @@ fn furnished_noticeboard_print_and_annotations_follow_the_same_sheet() {
         let low = measured[measured.len() / 100];
         let high = measured[measured.len() * 96 / 100];
         let contrast = (high - low) / (high + low + 1.0e-5);
-        eprintln!("print optics layout={layout:?} seed={seed} view={i} form={:?} samples={} depth_error_m={max_error:.7} normal_dot={min_normal:.6} contrast={contrast:.3}",Posting::for_sheet(&s.note),measured.len());
+        eprintln!("print optics layout={layout:?} seed={seed} view={i} form={:?} samples={} depth_error_m={max_error:.7} normal_dot={min_normal:.6} contrast={contrast:.3}",s.form,measured.len());
         assert!(max_error < 0.00085 && min_normal > 0.995);
         if i == 1 {
             assert!(contrast > 0.12, "ink was not resolved on installed paper");

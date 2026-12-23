@@ -414,21 +414,78 @@ fn service_fronts_keep_both_sides_clear_and_follow_the_installed_yaw() {
 }
 
 #[test]
+fn cafeteria_reuses_the_shared_row_and_walks_when_adding_smaller_tables() {
+    fn furnished(version: u32) -> IndoorManifest {
+        // Isolate the installed furniture. The number of seats changes
+        // attendance, and each occupant can turn or pull out their chair.
+        let room =
+            IndoorManifest::furnished_fixture(version, 7_800_009, IndoorLayout::Mixed, 0.65, 0.)
+                .unwrap();
+        validation::validate_layout_for_generator(&room, version).unwrap();
+        room.validate_public_programs().unwrap();
+        room
+    }
+    fn paths(room: &IndoorManifest) -> Vec<&Reservation> {
+        // Screens and their viewing areas are installed after tables.
+        room.functional_programs()[0]
+            .reservations
+            .iter()
+            .filter(|r| r.role != ReservationRole::Viewing)
+            .collect()
+    }
+    fn row(room: &IndoorManifest) -> Vec<&IndoorObject> {
+        let table = room
+            .objects
+            .iter()
+            .find(|o| o.kind == ObjectKind::Table && o.variant == tables::SHARED_ROW_VARIANT)
+            .unwrap();
+        room.objects
+            .iter()
+            .filter(|o| {
+                o.id == table.id
+                    || (o.kind == ObjectKind::Chair && o.interaction_target == Some(table.id))
+            })
+            .collect()
+    }
+    let original = furnished(MIXED_SEATING_VERSION - 1);
+    let mixed = furnished(MIXED_SEATING_VERSION);
+    assert_eq!(original.functional_programs()[0].accepted_capacity, 9);
+    assert_eq!(mixed.functional_programs()[0].accepted_capacity, 20);
+    assert_eq!(row(&original).len(), 10);
+    assert_eq!(row(&original), row(&mixed));
+    assert!(!paths(&original).is_empty());
+    assert_eq!(paths(&original), paths(&mixed));
+    assert_eq!(mixed.objects, furnished(MIXED_SEATING_VERSION).objects);
+}
+
+#[test]
 fn cafeteria_row_seats_can_be_occupied_and_the_staff_can_round_the_counter() {
     let room =
         IndoorManifest::generate_with_humans(37, IndoorLayout::Cafeteria, 0.65, 0, 0.25).unwrap();
     let p = &room.functional_programs()[0];
     assert!(p.parameters.table_rows.cafeteria_rows);
     let objects = || p.members.iter().map(|&id| &room.objects[id]);
-    let mut seats = 0;
+    let mut row_seats = 0;
+    let mut occupied = [0; 2];
     for chair in objects().filter(|o| o.kind == ObjectKind::Chair) {
         let table = &room.objects[chair.interaction_target.unwrap()];
-        assert_eq!(table.variant, tables::SHARED_ROW_VARIANT);
+        assert_eq!(table.kind, ObjectKind::Table);
+        let row = table.variant == tables::SHARED_ROW_VARIANT;
+        if room
+            .humans
+            .iter()
+            .any(|h| h.pose.seated() && h.chair == Some(chair.id))
+        {
+            occupied[usize::from(row)] += 1;
+        }
+        if !row {
+            continue;
+        }
         assert_ne!(chair.variant, 11);
         assert!(chairs::supports_upright_occupant(chair));
-        seats += 1;
+        row_seats += 1;
     }
-    assert!(seats >= 10 && room.humans.iter().filter(|h| h.pose.seated()).count() >= 10);
+    assert!(row_seats >= 10 && occupied[1] >= 10 && occupied[0] > 0);
     let counter = objects()
         .find(|o| o.kind == ObjectKind::ServiceCounter)
         .unwrap();

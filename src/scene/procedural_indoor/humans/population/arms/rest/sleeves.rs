@@ -6,8 +6,8 @@ use super::*;
 pub(super) fn limits(
     h: &IndoorHuman,
     mut chest: Clearance,
-    station: bool,
-    waiting: bool,
+    by_table: bool,
+    bank: Option<ObjectKind>,
     version: u32,
     reading: impl Fn() -> bool,
 ) -> Option<[Option<Allowance>; 2]> {
@@ -16,7 +16,7 @@ pub(super) fn limits(
     // scaled arm cleared it. Use the chair profile retained during fitting.
     let size = chest.scale * chest.girth;
     let narrow = size * Allowance::loose(1.).sleeve_m < 0.053;
-    if !station && !waiting && !narrow && chest.scale >= 1. {
+    if !by_table && bank.is_none() && !narrow && chest.scale >= 1. {
         return None;
     }
     if !narrow {
@@ -59,21 +59,21 @@ pub(super) fn limits(
             margin.sleeve_m = margin.sleeve_m.max((0.053 / size).min(0.076));
             margin.full_pan_travel = true;
         }
-        let near = (station || waiting || over_lap)
-            && chest.distance_squared(&h.joints, arm) < margin.ribs.powi(2);
         let pinched = chest.hits_pad(&h.joints, arm, margin)
             && !(version >= relaxed::SLEEVE_FIT_VERSION
                 && outside_corner(h, arm, chest, margin.sleeve_m * size)
                 && reading());
-        if pinched {
-            // A swivel away from the pad turns the forearm towards
-            // the chest. Reserve the jacket's actual depth even if
-            // the elbow rises or the hand leaves the lap.
+        if pinched || bank == Some(ObjectKind::Sofa) {
+            // Turning across a deep cushion and swivelling away from a pad
+            // can both fold a sleeve against the torso. Reserve the actual
+            // garment depth before testing the elbow-to-wrist segment.
             let cloth = crate::scene::procedural_indoor::humans::clearance::chest_ease_m(h);
             margin.ribs = margin
                 .ribs
                 .max(1. + cloth / (Clearance::RIB_RADIUS_M * size));
         }
+        let near = (by_table || bank.is_some() || over_lap)
+            && chest.distance_squared(&h.joints, arm) < margin.ribs.powi(2);
         (near || pinched).then_some(margin)
     });
     check.iter().any(Option::is_some).then_some(check)

@@ -159,8 +159,8 @@ mod tests {
             if seed >= 64 {
                 continue;
             }
-            let (old, accent) = artwork::print(seed, false, previous);
-            let (new, pigment) = artwork::print(seed, false, BINDING_VERSION);
+            let (old, accent) = artwork::print(seed, false, previous, None);
+            let (new, pigment) = artwork::print(seed, false, BINDING_VERSION, None);
             assert_eq!(accent, pigment);
             assert_ne!(old, new);
             const STRIDE: usize = 256 * 4;
@@ -184,8 +184,8 @@ mod tests {
             assert!(stripe(&old));
             retained_stripes += usize::from(stripe(&new));
             if seed < 8 {
-                let (a, _) = artwork::print(seed, true, previous);
-                let (b, _) = artwork::print(seed, true, BINDING_VERSION);
+                let (a, _) = artwork::print(seed, true, previous, None);
+                let (b, _) = artwork::print(seed, true, BINDING_VERSION, None);
                 assert_eq!(a, b);
             }
         }

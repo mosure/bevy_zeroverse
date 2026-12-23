@@ -329,7 +329,7 @@ pub(crate) fn select(
             {
                 let mut rng = stream(h.seed, u64::from_le_bytes(*b"SeatRole"));
                 let mut seconds = rng.random_range(3.5..6.5);
-                if h.meeting_table(scene).is_some() {
+                if h.conversation_support(scene).is_some() {
                     activity.seated_phrases =
                         fast::SeatedPhrases::sample(h, &activity, 1. / seconds, 0.72, &mut rng);
                     if let Some(phrases) = &activity.seated_phrases {

@@ -3,6 +3,7 @@
 //! wall has no visible face, including where it meets that wall's lining.
 use super::*;
 mod joint;
+mod paint;
 use architecture::facade::{solid_rectangles, WindowOpening};
 use joint::Joint;
 
@@ -41,14 +42,17 @@ impl WallSection {
         finish_line: f32,
         emit: impl FnMut(&[Vec3], Vec3, bool),
     ) {
-        self.build_with_heads(holes, finish_line, None, emit);
+        self.build_with_heads(holes, finish_line, None, Field::Whole, emit);
     }
 
+    /// The output flag selects the specified interior finish. Returns, the
+    /// outside and any uncoloured part of the plaster use ordinary paint.
     pub(super) fn build_with_heads(
         &self,
         holes: &[WindowOpening],
         finish_line: f32,
         arch_rise: Option<f32>,
+        field: Field,
         mut emit: impl FnMut(&[Vec3], Vec3, bool),
     ) {
         let half = self.span * 0.5;
@@ -92,6 +96,7 @@ impl WallSection {
             }
         }
 
+        let mut plaster = paint::Front::default();
         for (lo, hi) in solid_rectangles(
             Vec2::new(-half, 0.),
             Vec2::new(half, self.heights.max_element()),
@@ -104,14 +109,19 @@ impl WallSection {
             }
             let face = |p: &[Vec2], d| p.iter().map(|&v| at(v, d)).collect::<Vec<_>>();
             emit(&face(&poly, self.depth), -front, false);
-            if lo.y >= finish_line {
-                emit(&face(&poly, 0.), front, true);
-            } else if hi.y > finish_line {
-                emit(
-                    &face(&polygon::clip(&poly, Vec2::Y, finish_line), 0.),
-                    front,
-                    true,
-                );
+            if hi.y > finish_line {
+                let above;
+                let inside = if lo.y >= finish_line {
+                    &poly
+                } else {
+                    above = polygon::clip(&poly, Vec2::Y, finish_line);
+                    &above
+                };
+                if matches!(field, Field::Whole) {
+                    emit(&face(inside, 0.), front, true);
+                } else {
+                    paint::partition(inside, field, |p, finish| plaster.add(p, finish));
+                }
             }
             for (a, b) in polygon::edges(&poly) {
                 let direction = b - a;
@@ -186,6 +196,10 @@ impl WallSection {
                 }
             }
         }
+        if let Field::Arch(arch) = field {
+            paint::fill_arch(arch, finish_line, |p, ink| plaster.add(&p, ink));
+        }
+        plaster.finish(|p, ink| emit(&p.map(|v| at(v, 0.)), front, ink));
     }
 }
 

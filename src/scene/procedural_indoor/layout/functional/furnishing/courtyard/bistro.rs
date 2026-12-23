@@ -123,6 +123,7 @@ impl Service {
                 let phase = r.random::<f32>();
                 let mut places = [0, 1, 2, 3];
                 places[..seats].shuffle(&mut r);
+                let version = s.generator_version;
                 let order = seating::Order::sample(self.product, &table, family);
                 let mut reference = None;
                 for &station in &places[..seats] {
@@ -150,12 +151,13 @@ impl Service {
                             o.interaction_target = Some(id);
                             o.finish_seed = Some(self.product);
                             o.variant = family;
-                            order.select(o, roof.contains(o.position.xz()), reference);
+                            order.select(o, roof.contains(o.position.xz()), reference, version);
                             true
                         },
                     );
                     if let Some(id) = placed {
-                        reference.get_or_insert_with(|| seating::Frame::of(&s.objects[id]));
+                        reference
+                            .get_or_insert_with(|| seating::Frame::at(&s.objects[id], version));
                     }
                 }
                 let seated = s.objects.len() - id - 1;

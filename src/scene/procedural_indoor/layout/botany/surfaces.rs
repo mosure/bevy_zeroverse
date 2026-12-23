@@ -1,6 +1,7 @@
 //! Greenery on real furniture tops, after shelves and functional equipment exist.
 //! The entire canopy is admitted, not only the pot's smaller contact patch.
 use super::*;
+use crate::scene::procedural_indoor::layout::dining_places::{public_dining, VISITS_VERSION};
 use crate::scene::procedural_indoor::{layout::surfaces::accents::top_bounds, objects, plants};
 use std::f32::consts::TAU;
 
@@ -34,19 +35,31 @@ impl IndoorManifest {
             .collect();
         for support in supports {
             let mut rng = stream(self.seed ^ support.seed, 6262);
-            let probability = program.tabletop_fraction
+            let working = self.working_shelf(&support);
+            let mut probability = program.tabletop_fraction
                 * (0.40 + program.abundance * 0.60)
                 * support_weight(support.kind).unwrap();
+            // A broad working ledge can still take one pot. Keep most of
+            // the deck available for its supplies.
+            if working {
+                probability *= ((support.size.x - 0.58) * 0.76).clamp(0., 0.52);
+            }
             if !self.permits_table_item(&support, ObjectKind::Plant)
                 || self.reserved_landing(&support)
                 || !rng.random_bool(probability.min(0.95) as f64)
+                // Let the meal and its usable seats go first. The service
+                // pass chooses one arrangement, including a possible plant.
+                || (self.generator_version >= VISITS_VERSION
+                    && self.dining_venue(&support).is_some_and(|(activity, _)| public_dining(activity)))
             {
                 continue;
             }
-            let cluster = matches!(
-                support.kind,
-                ObjectKind::Cabinet | ObjectKind::Bookcase | ObjectKind::WallShelf
-            ) && support.size.x > 1.0
+            let cluster = !working
+                && matches!(
+                    support.kind,
+                    ObjectKind::Cabinet | ObjectKind::Bookcase | ObjectKind::WallShelf
+                )
+                && support.size.x > 1.0
                 && rng.random_bool((program.clustering * 0.55) as f64);
             for _ in 0..if cluster { 2 } else { 1 } {
                 self.plant_on_surface(&support, &program, &mut rng);

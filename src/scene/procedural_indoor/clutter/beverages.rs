@@ -41,8 +41,10 @@ pub fn parameters(o: &IndoorObject) -> BeverageProgram {
 }
 
 pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> BeverageProgram {
-    let mut rng = stream(o.seed, 831);
-    let mut profile = stream(o.seed, 7455);
+    let stored = cups::stored_lot(o, version);
+    let seed = stored.unwrap_or(o.seed);
+    let mut rng = stream(seed, 831);
+    let mut profile = stream(seed, 7455);
     let mut p = BeverageProgram {
         belly_height: profile.random_range(0.30..0.68),
         belly_fraction: profile.random_range(0.76..1.20),
@@ -73,6 +75,10 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> BeverageProgram {
         wall_m: rng.random_range(0.0014..0.0034),
         lid: rng.random_bool(0.72),
     };
+    if stored.is_some() {
+        p.empty = true;
+        p.style %= 3;
+    }
     if o.kind == ObjectKind::Mug && version >= cups::CERAMIC_FIT {
         cups::ceramic_profile(o, &mut p, &mut profile);
     }

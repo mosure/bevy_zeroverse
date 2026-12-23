@@ -142,6 +142,7 @@ impl IndoorManifest {
     fn dress_loose_surface(&mut self, support: &IndoorObject) {
         if self.density == 0.
             || self.display_shelf(support)
+            || self.working_shelf(support)
             || (items::distribution::is_table(support.kind) && !self.clutter.active(support.seed))
         {
             return;
@@ -183,7 +184,12 @@ impl IndoorManifest {
                 break;
             }
             let cluster = composition.cluster(&mut rng);
-            let (mut kind, mut size) = program.clustered_item(cluster.task, support, &mut rng);
+            let setting = service.as_ref().and_then(|s| s.tableside.as_ref());
+            let flowers = setting
+                .filter(|_| attempt == 0)
+                .and_then(|s| s.flowers(support, &budget, &mut rng));
+            let (mut kind, mut size) =
+                flowers.unwrap_or_else(|| program.clustered_item(cluster.task, support, &mut rng));
             if service.is_some()
                 && !matches!(
                     kind,
@@ -207,6 +213,7 @@ impl IndoorManifest {
             let available = |kind| {
                 budget.permits(kind)
                     && inventory.permits(kind, budget.count(kind))
+                    && setting.is_none_or(|stock| stock.permits(kind, &budget))
                     && shared
                         .as_ref()
                         .is_none_or(|group| group.permits(&budget, kind))
@@ -253,6 +260,17 @@ impl IndoorManifest {
                     )
                 });
             let Some((offset, yaw)) = paired.or_else(|| {
+                if is_drink(kind) {
+                    if let Some(site) = service
+                        .as_mut()
+                        .and_then(|service| service.tableside.as_mut())
+                        .and_then(|stock| {
+                            stock.drink(support, &outline, &composition, size, &mut rng)
+                        })
+                    {
+                        return Some(site);
+                    }
+                }
                 if let Some(group) = shared.as_ref().filter(|g| g.for_one_person(kind, &mut rng)) {
                     return group
                         .proposal(cluster, kind, size, &program, &mut rng)

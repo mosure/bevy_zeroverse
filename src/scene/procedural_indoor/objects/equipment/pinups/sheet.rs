@@ -3,6 +3,26 @@ use super::*;
 use crate::scene::procedural_indoor::materials::paper::notices;
 mod legacy;
 
+const MAX_RADIUS: f32 = 0.0057;
+
+impl Pinup {
+    // Short reminders still need enough paper under the pin head. On larger
+    // sheets limit the hole to the upper margin, away from the headline.
+    fn maximum_inset(&self) -> f32 {
+        (0.084 * self.size.y - MAX_RADIUS).clamp(0.0063, 0.023)
+    }
+
+    pub(crate) fn pin_strip_fraction(&self) -> f32 {
+        (self.maximum_inset() + MAX_RADIUS) / self.size.y
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pin_discs(&self, version: u32) -> impl Iterator<Item = (Vec2, f32)> {
+        let head = PinHead::sample(self.seed);
+        anchors(self, version).map(move |at| (at, head.radius))
+    }
+}
+
 struct Sheet {
     tf: Transform,
     half: Vec2,
@@ -130,12 +150,13 @@ pub(in super::super) fn build(
             return;
         }
     }
-    for pin in anchors(note) {
-        pushpin(a, o, note.seed, sheet.point(pin, true));
+    let head = PinHead::sample(note.seed);
+    for pin in anchors(note, version) {
+        head.attach(a, o, sheet.point(pin, true));
     }
 }
 
-fn anchors(note: &Pinup) -> impl Iterator<Item = Vec2> {
+fn anchors(note: &Pinup, version: u32) -> impl Iterator<Item = Vec2> {
     let mut r = stream(note.seed, u64::from_le_bytes(*b"PinHoles"));
     let s = note.size;
     let paired = s.x >= 0.14
@@ -147,59 +168,78 @@ fn anchors(note: &Pinup) -> impl Iterator<Item = Vec2> {
     } else {
         s.x * r.random_range(-0.20..0.20)
     };
-    let top = |inset: f32| s.y * 0.5 - inset.min(s.y * 0.24);
-    let first = Vec2::new(first_x, top(r.random_range(0.007..0.023)));
-    let second = paired.then(|| {
-        Vec2::new(
-            s.x * 0.5 - r.random_range(0.009..0.026),
-            top(r.random_range(0.007..0.023)),
-        )
-    });
+    let top = |r: &mut rand_chacha::ChaCha8Rng| {
+        let distance = if version < super::PIN_STRIP_VERSION {
+            r.random_range(0.007_f32..0.023).min(s.y * 0.24)
+        } else {
+            r.random_range(0.006..note.maximum_inset())
+        };
+        s.y * 0.5 - distance
+    };
+    let first = Vec2::new(first_x, top(&mut r));
+    let second = paired.then(|| Vec2::new(s.x * 0.5 - r.random_range(0.009..0.026), top(&mut r)));
     std::iter::once(first).chain(second)
 }
 
 /// The pin enters the flat, attached portion of the sheet. Only the exposed
 /// head is meshed. Very shallow installations constrain its height.
-fn pushpin(a: &mut Assembly, o: &IndoorObject, seed: u64, contact: Vec3) {
-    let mut r = stream(seed, u64::from_le_bytes(*b"PinHeads"));
-    let domed = r.random_bool(0.46);
-    let radius = r.random_range(0.0031..0.0057);
-    let room = o.size.z * 0.5 - contact.z;
-    let height = (if domed {
-        r.random_range(0.0013_f32..0.0029)
-    } else {
-        r.random_range(0.005..0.011)
-    })
-    .min(room * 0.96);
-    let (surface, profile) = if domed {
-        (
-            Surface::Chrome,
-            [
-                (radius, -0.00010),
-                (radius, height * 0.21),
-                (radius * 0.81, height * 0.64),
-                (radius * 0.45, height * 0.93),
-                (0., height),
-            ],
-        )
-    } else {
-        (
-            Surface::Plastic,
-            [
-                (radius, -0.00010),
-                (radius * 0.96, height * 0.15),
-                (radius * 0.51, height * 0.66),
-                (radius * 0.80, height * 0.93),
-                (0., height),
-            ],
-        )
-    };
-    a.part(surface, o.kind.class_name()).lathe(
-        &profile,
-        10,
-        Transform::from_translation(contact)
-            .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-    );
+struct PinHead {
+    domed: bool,
+    radius: f32,
+    height: f32,
+}
+
+impl PinHead {
+    fn sample(seed: u64) -> Self {
+        let mut r = stream(seed, u64::from_le_bytes(*b"PinHeads"));
+        let domed = r.random_bool(0.46);
+        let radius = r.random_range(0.0031..MAX_RADIUS);
+        let height = if domed {
+            r.random_range(0.0013_f32..0.0029)
+        } else {
+            r.random_range(0.005..0.011)
+        };
+        Self {
+            domed,
+            radius,
+            height,
+        }
+    }
+
+    fn attach(&self, a: &mut Assembly, o: &IndoorObject, contact: Vec3) {
+        let room = o.size.z * 0.5 - contact.z;
+        let height = self.height.min(room * 0.96);
+        let radius = self.radius;
+        let (surface, profile) = if self.domed {
+            (
+                Surface::Chrome,
+                [
+                    (radius, -0.00010),
+                    (radius, height * 0.21),
+                    (radius * 0.81, height * 0.64),
+                    (radius * 0.45, height * 0.93),
+                    (0., height),
+                ],
+            )
+        } else {
+            (
+                Surface::Plastic,
+                [
+                    (radius, -0.00010),
+                    (radius * 0.96, height * 0.15),
+                    (radius * 0.51, height * 0.66),
+                    (radius * 0.80, height * 0.93),
+                    (0., height),
+                ],
+            )
+        };
+        a.part(surface, o.kind.class_name()).lathe(
+            &profile,
+            10,
+            Transform::from_translation(contact)
+                .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -220,13 +260,14 @@ mod tests {
                     yaw: 0.,
                     seed,
                 };
-                let points: Vec<_> = anchors(&note).collect();
+                let points: Vec<_> = anchors(&note, super::super::PIN_STRIP_VERSION).collect();
                 if points.len() == 2 {
                     paired += 1;
                     assert!(size.x > 0.14 && points[1].x - points[0].x > size.x * 0.5);
                 }
                 for p in points {
-                    assert!((size * 0.5 - p.abs()).min_element() > 0.0057 && p.y > 0.);
+                    assert!((size * 0.5 - p.abs()).min_element() > MAX_RADIUS && p.y > 0.);
+                    assert!(size.y * 0.5 - p.y + MAX_RADIUS <= note.pin_strip_fraction() * size.y);
                 }
             }
         }

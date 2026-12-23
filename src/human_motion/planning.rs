@@ -24,10 +24,12 @@ fn supports_actor(object: &IndoorObject, person: &IndoorHuman) -> bool {
     object.kind == ObjectKind::Chair
         || (person.chair == Some(object.id)
             && person.waiting_seat().is_some()
-            && (matches!(object.kind, ObjectKind::BeamSeating | ObjectKind::Banquette)
-                || (object.kind == ObjectKind::Bench
-                    && object.variant
-                        == crate::scene::procedural_indoor::objects::tables::garden::VARIANT)))
+            && (matches!(
+                object.kind,
+                ObjectKind::BeamSeating | ObjectKind::Banquette | ObjectKind::Sofa
+            ) || (object.kind == ObjectKind::Bench
+                && object.variant
+                    == crate::scene::procedural_indoor::objects::tables::garden::VARIANT)))
 }
 
 /// Independent ARDY noise for a scene/actor pair, separate from appearance and

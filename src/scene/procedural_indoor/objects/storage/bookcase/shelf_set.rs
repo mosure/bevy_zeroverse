@@ -69,6 +69,10 @@ pub(crate) struct ShelfSet {
 }
 
 impl ShelfSet {
+    pub(crate) fn printed(&self) -> impl Iterator<Item = usize> + '_ {
+        self.copies.iter().filter_map(|copy| copy.jacket_slot)
+    }
+
     pub(crate) fn sample(o: &IndoorObject) -> Self {
         let mut r = stream(o.seed, u64::from_le_bytes(*b"BookRest"));
         let files = o.variant & FILES != 0;
@@ -177,7 +181,11 @@ impl ShelfSet {
             edge += width + spacing;
             copies.push(copy);
         }
-        series::dress(&mut copies, VERSION);
+        series::dress_with(
+            &mut copies,
+            VERSION,
+            crate::scene::procedural_indoor::objects::literature::collection::prints(o),
+        );
         Self {
             files,
             frame,

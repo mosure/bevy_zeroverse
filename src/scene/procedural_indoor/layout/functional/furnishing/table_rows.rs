@@ -61,6 +61,7 @@ impl IndoorManifest {
         let axis = p.longitudinal_axis();
         let half_aisle = p.parameters.aisle_metres * 0.5;
         let mut sites = Vec::new();
+        let mut unused = Vec::new();
         let dining = double_sided && self.generator_version >= dining::SERVICE_VERSION;
         let minimum = policy.dining_depth_metres + 1.94 + policy.aisle_metres;
         let pitch = if double_sided {
@@ -74,6 +75,9 @@ impl IndoorManifest {
             };
             for (side, regions) in banks.into_iter().enumerate() {
                 for (section, bay) in regions.into_iter().enumerate() {
+                    if self.generator_version >= dining::MIXED_SEATING_VERSION {
+                        unused.push(bay);
+                    }
                     let rows = p.parameters.lecture_seating.rows_with_clearance(
                         bay.min.y + 0.045,
                         bay.max.y - 0.045,
@@ -142,6 +146,9 @@ impl IndoorManifest {
             });
             self.assembly_diagnostics.programs[index].requested_capacity = before + planned;
             if fitted {
+                // Keep the *whole* furnished row and its rear passage clear,
+                // including any vacant places along the table.
+                dining::subtract(&mut unused, row.min, route.max);
                 self.assembly_diagnostics.programs[index]
                     .reservations
                     .push(route);
@@ -149,6 +156,9 @@ impl IndoorManifest {
             }
         }
 
+        if tables > 0 && !unused.is_empty() {
+            self.cafeteria_side_tables(index, unused, tables);
+        }
         tables
     }
 
@@ -208,6 +218,8 @@ impl IndoorManifest {
             return false;
         };
         let table = self.objects[id].clone();
+        let mut order = (self.generator_version >= chair_stock::VERSION && row.double_sided)
+            .then(|| chair_stock::Order::sample(self.program_finish_lot(index), &table));
         let mut sides = [1., -1.];
         if row.double_sided {
             sides.shuffle(r);
@@ -269,35 +281,36 @@ impl IndoorManifest {
                 } else {
                     4
                 };
-                if self
-                    .public_fit_with_structure(
-                        index,
-                        FloorProposal {
-                            kind: ObjectKind::Chair,
-                            position,
-                            size,
-                            yaw: facing,
-                        },
-                        r,
-                        &structure,
-                        |o| {
-                            o.variant = variant;
-                            o.interaction_target = Some(id);
-                            // Local recovery must not migrate a chair to the opposite side
-                            // or put it on another tier. Shared clearance checks test legs.
-                            let local = table
-                                .transform()
-                                .compute_affine()
-                                .inverse()
-                                .transform_point3(o.position);
-                            row.contains(o)
-                                && local.z * side > depth * 0.5
-                                && (local.x - x).abs() < 0.18
-                                && (o.position.y - table.position.y).abs() < 0.015
-                        },
-                    )
-                    .is_some()
-                {
+                let select = chair_stock::station(order, variant);
+                if let Some(chair) = self.public_fit_with_structure(
+                    index,
+                    FloorProposal {
+                        kind: ObjectKind::Chair,
+                        position,
+                        size,
+                        yaw: facing,
+                    },
+                    r,
+                    &structure,
+                    |o| {
+                        o.interaction_target = Some(id);
+                        select(o);
+                        // Local recovery must not migrate a chair to the opposite side
+                        // or put it on another tier. Shared clearance checks test legs.
+                        let local = table
+                            .transform()
+                            .compute_affine()
+                            .inverse()
+                            .transform_point3(o.position);
+                        row.contains(o)
+                            && local.z * side > depth * 0.5
+                            && (local.x - x).abs() < 0.18
+                            && (o.position.y - table.position.y).abs() < 0.015
+                    },
+                ) {
+                    if let Some(order) = &mut order {
+                        order.installed(&self.objects[chair]);
+                    }
                     accepted += 1;
                 }
             }

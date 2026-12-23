@@ -1,5 +1,6 @@
 //! Bound printed objects with sampled construction, stacks and fitted covers.
 use super::*;
+pub(crate) mod collection;
 mod jacket;
 pub(crate) mod media;
 mod opened;
@@ -105,40 +106,51 @@ pub(crate) struct Volume {
 }
 
 impl BindingProgram {
-    pub(crate) fn volume(&self, o: &IndoorObject, version: u32, index: usize) -> Volume {
+    pub(crate) fn volumes<'a>(
+        &'a self,
+        o: &'a IndoorObject,
+        version: u32,
+    ) -> impl Iterator<Item = Volume> + 'a {
         use super::super::materials::paper::jacket;
-        let edition = o.seed ^ (index as u64).wrapping_mul(0x9e3779b97f4a7c15);
-        let current = version >= jacket::INTRODUCED;
-        let binding = if current
-            && index > 0
-            && self.binding < 2
-            && stream(edition, u64::from_le_bytes(*b"BindMix ")).random_bool(0.28)
-        {
-            1 - self.binding
-        } else {
-            self.binding
-        };
-        let (back_up, reversed) = if current {
-            let mut resting = stream(edition, u64::from_le_bytes(*b"BookPose"));
-            let has_strap = self.strap && index + 1 == self.volumes;
-            // A closure protrudes from the front board. Keep it off the support.
-            let back_up = !has_strap
-                && resting.random_bool(if o.kind == ObjectKind::Notebook {
-                    0.09
-                } else {
-                    0.19
-                });
-            (back_up, index > 0 && resting.random_bool(0.27))
-        } else {
-            (false, false)
-        };
-        Volume {
-            edition,
-            binding,
-            back_up,
-            reversed,
-            print: jacket::slot(version, edition, o.kind == ObjectKind::Notebook),
-        }
+        let mut covers = (version >= collection::VERSION && o.kind == ObjectKind::Books)
+            .then(|| collection::prints(o));
+        (0..self.volumes).map(move |index| {
+            let edition = o.seed ^ (index as u64).wrapping_mul(0x9e3779b97f4a7c15);
+            let current = version >= jacket::INTRODUCED;
+            let binding = if current
+                && index > 0
+                && self.binding < 2
+                && stream(edition, u64::from_le_bytes(*b"BindMix ")).random_bool(0.28)
+            {
+                1 - self.binding
+            } else {
+                self.binding
+            };
+            let (back_up, reversed) = if current {
+                let mut resting = stream(edition, u64::from_le_bytes(*b"BookPose"));
+                let has_strap = self.strap && index + 1 == self.volumes;
+                // A closure protrudes from the front board. Keep it off the support.
+                let back_up = !has_strap
+                    && resting.random_bool(if o.kind == ObjectKind::Notebook {
+                        0.09
+                    } else {
+                        0.19
+                    });
+                (back_up, index > 0 && resting.random_bool(0.27))
+            } else {
+                (false, false)
+            };
+            Volume {
+                edition,
+                binding,
+                back_up,
+                reversed,
+                print: match &mut covers {
+                    Some(run) => run.take(edition),
+                    None => jacket::slot(version, edition, o.kind == ObjectKind::Notebook),
+                },
+            }
+        })
     }
 }
 impl Volume {
@@ -192,8 +204,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, version: u32) {
     let weights: Vec<f32> = (0..p.volumes).map(|_| r.random_range(0.6..1.4)).collect();
     let sum: f32 = weights.iter().sum();
     let mut y = 0.;
-    for (i, weight) in weights.into_iter().enumerate() {
-        let volume = p.volume(o, version, i);
+    for (i, (weight, volume)) in weights.into_iter().zip(p.volumes(o, version)).enumerate() {
         let binding = volume.binding;
         let h = s.y * weight / sum;
         let t = (h * p.cover_fraction * if binding == 1 { 0.55 } else { 1. })
@@ -351,16 +362,20 @@ mod tests {
                 o.variant = if single { SINGLE_VOLUME } else { 0 };
                 let now = parameters_at(&o, version);
                 let old = parameters_at(&o, version - 1);
-                let first = now.volume(&o, version, 0);
+                let first = now.volumes(&o, version).next().unwrap();
                 backs += usize::from(first.back_up);
                 assert!(!first.reversed);
                 assert!(!(now.volumes == 1 && now.strap && first.back_up));
-                let legacy = old.volume(&o, version - 1, 0);
+                let legacy = old.volumes(&o, version - 1).next().unwrap();
                 assert!(!legacy.back_up && !legacy.reversed && legacy.print.is_none());
-                if (1..now.volumes).any(|i| now.volume(&o, version, i).reversed) {
+                if now.volumes(&o, version).skip(1).any(|v| v.reversed) {
                     reversals += 1;
                 }
-                if (1..now.volumes).any(|i| now.volume(&o, version, i).binding != now.binding) {
+                if now
+                    .volumes(&o, version)
+                    .skip(1)
+                    .any(|v| v.binding != now.binding)
+                {
                     mixed_stacks += 1;
                 }
                 old_wire += usize::from(old.binding == 2);

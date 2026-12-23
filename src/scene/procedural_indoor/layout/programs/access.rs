@@ -3,8 +3,8 @@ mod storage_faces;
 
 use super::*;
 use crate::scene::procedural_indoor::footprint::{oriented_bounds, Footprint};
-use crate::scene::procedural_indoor::objects::public::furnishing::lectern;
 use crate::scene::procedural_indoor::objects::services::cart::{library, stock::CartJob};
+use crate::scene::procedural_indoor::objects::{kitchen, public::furnishing::lectern};
 
 #[derive(Clone, Copy)]
 pub(in crate::scene::procedural_indoor::layout) struct StandingSpace {
@@ -58,6 +58,7 @@ pub(in crate::scene::procedural_indoor::layout) fn envelope(
         {
             (0.025, 0.54, 0.)
         }
+        _ if kitchen::staff_unit(o) => (0., 0.76, 0.),
         ObjectKind::WaterCooler => (
             0.075,
             crate::scene::procedural_indoor::objects::public::cooler::approach_m(o.seed),

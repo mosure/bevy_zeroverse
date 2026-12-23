@@ -3,6 +3,8 @@
 use bevy::{prelude::*, shader::Source};
 
 pub(super) mod contact;
+pub(super) mod exterior;
+mod floor;
 mod frost;
 #[cfg(not(target_arch = "wasm32"))]
 mod volume;
@@ -93,10 +95,11 @@ fn install(
                 // this pixel describes the wall or furniture behind the pane.
                 let ssao = "@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {";
                 assert_eq!(source.matches(ssao).count(), 1, "requalify glass SSAO");
-                directional_sky(&source.replace(
-                ssao,
-                "@if(SCREEN_SPACE_AMBIENT_OCCLUSION && !STANDARD_MATERIAL_SPECULAR_TRANSMISSION) {",
-            ))
+                let source = source.replace(
+                    ssao,
+                    "@if(SCREEN_SPACE_AMBIENT_OCCLUSION && !STANDARD_MATERIAL_SPECULAR_TRANSMISSION) {",
+                );
+                floor::shader(&exterior::shader(&directional_sky(&source)))
             }
             1 => match *filter {
                 GlassFilter::Default => transmission_filter(source, false),

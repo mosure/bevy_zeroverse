@@ -6,6 +6,46 @@ use crate::scene::procedural_indoor::{
 use std::collections::BTreeMap;
 
 #[test]
+fn unserved_sets_use_the_same_mould_only_when_the_lot_is_recorded() {
+    for variant in [
+        EMPTY_BOWL,
+        SIDE_PLATE,
+        SPARE_PLATES,
+        SERVED_PLATE,
+        SERVED_BOWL,
+    ] {
+        for seed in 0..48 {
+            let mut o = audit::fixture(ObjectKind::Dishware, seed);
+            o.variant = variant;
+            o.finish_seed = None;
+            let old = object_parameters(&o, SERVICE_LOT_VERSION - 1);
+            assert_eq!(object_parameters(&o, SERVICE_LOT_VERSION), old);
+            o.finish_seed = Some(1000 + seed);
+            assert_eq!(object_parameters(&o, SERVICE_LOT_VERSION - 1), old);
+            let current = object_parameters(&o, SERVICE_LOT_VERSION);
+            if served_style(&o).is_some() {
+                assert_eq!(current, old);
+            } else {
+                assert_eq!(current.count, old.count);
+                let mut expected = parameters_at(
+                    o.size,
+                    old.style,
+                    old.count,
+                    1000 + seed,
+                    SERVICE_LOT_VERSION,
+                );
+                expected.surface = Surface::Ceramic;
+                assert_eq!(current, expected);
+                if current.count == 1 && variant != SPARE_PLATES {
+                    o.seed += 7000;
+                    assert_eq!(object_parameters(&o, SERVICE_LOT_VERSION), current);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn curved_bowls_rest_on_their_foot_and_keep_a_hollow_supported_well() {
     let mut counts = [0; 4];
     let mut ratio = (f32::INFINITY, 0_f32);

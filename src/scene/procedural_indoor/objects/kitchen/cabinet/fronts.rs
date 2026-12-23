@@ -1,6 +1,11 @@
 //! Construction details within the unchanged 28 mm front and motion envelope.
 use super::*;
 
+// A panel fits into a groove in the frame. Open seams belong between
+// moving leaves, never around the fixed centre of a single leaf.
+const FITTED_INSERTS: u32 = 558;
+const REBATE: f32 = 0.0005;
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct FrontProgram {
     pub frame_fraction: Vec2,
@@ -40,8 +45,10 @@ pub(in super::super) fn front_panel(
     size: Vec2,
     tf: Transform,
     p: &KitchenProgram,
-    label: &str,
+    version: u32,
 ) {
+    let label = "cabinet";
+    let fitted = version >= FITTED_INSERTS;
     let glass = p.door_style == 1;
     if p.front_profile == 0 && !glass {
         sheet(a, p.finish, label, Vec3::ZERO, size.extend(0.022), tf);
@@ -87,40 +94,23 @@ pub(in super::super) fn front_panel(
                 tf,
             );
         }
+        // Individual panes extend behind the stops. In the old generator
+        // they stopped short of the frame and of every interior glazing bar.
+        let span = |width: f32, count: usize, i: usize| {
+            let pitch = width / count as f32;
+            let outer = if fitted { -REBATE } else { 0.001 };
+            let bar = mullion * 0.5 + if fitted { -REBATE } else { 0.0005 };
+            let lo = -width * 0.5 + i as f32 * pitch + if i > 0 { bar } else { outer };
+            let hi =
+                -width * 0.5 + (i + 1) as f32 * pitch - if i + 1 < count { bar } else { outer };
+            (lo, hi)
+        };
         for row in 0..rows {
-            let cell_h = inner.y / rows as f32;
+            let (bottom, top) = span(inner.y, rows, row);
             for col in 0..columns {
-                let cell_w = inner.x / columns as f32;
-                let lo = Vec2::new(
-                    -inner.x * 0.5
-                        + col as f32 * cell_w
-                        + if col > 0 {
-                            mullion * 0.5 + 0.0005
-                        } else {
-                            0.001
-                        },
-                    -inner.y * 0.5
-                        + row as f32 * cell_h
-                        + if row > 0 {
-                            mullion * 0.5 + 0.0005
-                        } else {
-                            0.001
-                        },
-                );
-                let hi = Vec2::new(
-                    -inner.x * 0.5 + (col + 1) as f32 * cell_w
-                        - if col + 1 < columns {
-                            mullion * 0.5 + 0.0005
-                        } else {
-                            0.001
-                        },
-                    -inner.y * 0.5 + (row + 1) as f32 * cell_h
-                        - if row + 1 < rows {
-                            mullion * 0.5 + 0.0005
-                        } else {
-                            0.001
-                        },
-                );
+                let (left, right) = span(inner.x, columns, col);
+                let lo = Vec2::new(left, bottom);
+                let hi = Vec2::new(right, top);
                 sheet(
                     a,
                     Surface::GlassInterior,
@@ -132,20 +122,23 @@ pub(in super::super) fn front_panel(
             }
             if row > 0 {
                 for col in 0..columns {
+                    // An outside bay meets the stile on one end and a
+                    // glazing bar on the other. Only the latter costs width.
+                    let (x, width) = if fitted {
+                        let (left, right) = span(inner.x, columns, col);
+                        ((left + right) * 0.5, right - left - 2. * REBATE)
+                    } else {
+                        (
+                            inner.x * ((col as f32 + 0.5) / columns as f32 - 0.5),
+                            inner.x / columns as f32 - if columns > 1 { mullion } else { 0. },
+                        )
+                    };
                     sheet(
                         a,
                         p.finish,
                         label,
-                        Vec3::new(
-                            inner.x * ((col as f32 + 0.5) / columns as f32 - 0.5),
-                            inner.y * (row as f32 / rows as f32 - 0.5),
-                            0.,
-                        ),
-                        Vec3::new(
-                            inner.x / columns as f32 - if columns > 1 { mullion } else { 0. },
-                            mullion,
-                            0.016,
-                        ),
+                        Vec3::new(x, inner.y * (row as f32 / rows as f32 - 0.5), 0.),
+                        Vec3::new(width, mullion, 0.016),
                         tf,
                     );
                 }
@@ -153,14 +146,19 @@ pub(in super::super) fn front_panel(
         }
         return;
     }
-    let inner = inner - Vec2::splat(0.002);
+    let field = if fitted {
+        inner + Vec2::splat(2. * REBATE)
+    } else {
+        inner - Vec2::splat(0.002)
+    };
     let thickness = if p.front_profile == 2 {
         p.front.raised_thickness_m
     } else {
         p.front.field_thickness_m
     };
-    sheet(a, p.finish, label, Vec3::ZERO, inner.extend(thickness), tf);
+    sheet(a, p.finish, label, Vec3::ZERO, field.extend(thickness), tf);
     if p.front_profile == 3 {
+        let inner = inner - Vec2::splat(0.002);
         let horizontal = p.front.horizontal;
         let span = if horizontal { inner.y } else { inner.x };
         let n = (span / p.front.flute_pitch_m).round().clamp(2., 32.) as usize;
@@ -247,7 +245,7 @@ mod tests {
                             size,
                             Transform::from_xyz(0., size.y * 0.5, 0.),
                             &p,
-                            "cabinet",
+                            FITTED_INSERTS,
                         );
                         audit::check(&o, &a).unwrap();
                         let (lo, hi) = a.bounds();
@@ -265,6 +263,67 @@ mod tests {
             }
         }
     }
+
+    fn covers(a: &Assembly, point: Vec2, select: impl Fn(Surface, [Vec3; 3]) -> bool) -> bool {
+        a.parts.iter().any(|((surface, _), g)| {
+            g.indices.as_chunks::<3>().0.iter().any(|t| {
+                let triangle = t.map(|i| Vec3::from_array(g.positions[i as usize]));
+                if !select(*surface, triangle) {
+                    return false;
+                }
+                let [a, b, c] = triangle.map(|v| v.xy());
+                let det = (b - a).perp_dot(c - a);
+                if det.abs() < 1e-9 {
+                    return false;
+                }
+                let u = (point - a).perp_dot(c - a) / det;
+                let v = (b - a).perp_dot(point - a) / det;
+                u >= -1e-5 && v >= -1e-5 && u + v <= 1. + 1e-5
+            })
+        })
+    }
+
+    #[test]
+    fn panels_seat_in_the_frame_and_glazing_bars_reach_the_stiles() {
+        for seed in 0..12 {
+            let mut p = parameters(&audit::fixture(ObjectKind::Pantry, seed));
+            let size = Vec2::new(0.53, 0.89);
+            let edge = p.front.frame_widths(size);
+            let half = size * 0.5 - edge;
+            p.front.glazing_rows = 3;
+            p.front.glazing_columns = 2;
+            let bar = edge.min_element() * p.front.mullion_fraction;
+            for (style, profile) in [(0, 1), (0, 2), (0, 3), (1, 0)] {
+                p.front_profile = profile;
+                p.door_style = style;
+                for version in [FITTED_INSERTS - 1, FITTED_INSERTS] {
+                    let mut a = Assembly::default();
+                    front_panel(&mut a, size, Transform::IDENTITY, &p, version);
+                    let fitted = version >= FITTED_INSERTS;
+                    let insert = |s, _| (s == Surface::GlassInterior) == (style == 1);
+                    // Probe half a millimetre inside all four edges, where
+                    // a normal ray used to see the back of a closed drawer.
+                    for side in [-1., 1.] {
+                        let x = side * (half.x - 0.0005);
+                        let y = side * (half.y - 0.0005);
+                        assert_eq!(covers(&a, Vec2::new(x, 0.03), insert), fitted);
+                        assert_eq!(covers(&a, Vec2::new(0.05, y), insert), fitted);
+                        if style == 1 {
+                            let y = side * half.y / 3.;
+                            assert_eq!(
+                                covers(&a, Vec2::new(x, y), |s, _| s != Surface::GlassInterior),
+                                fitted
+                            );
+                            let lip = side * (bar * 0.5 + 0.00025);
+                            assert_eq!(covers(&a, Vec2::new(lip, 0.03), insert), fitted);
+                            assert_eq!(covers(&a, Vec2::new(0.06, y + lip), insert), fitted);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn hardware_anchors_touch_the_actual_front_triangles() {
         for seed in 0..64 {
@@ -280,7 +339,7 @@ mod tests {
                         p.front_profile = profile;
                         p.door_style = style;
                         let mut a = Assembly::default();
-                        front_panel(&mut a, size, Transform::IDENTITY, &p, "cabinet");
+                        front_panel(&mut a, size, Transform::IDENTITY, &p, FITTED_INSERTS);
                         let mut points = vec![top_pull(size, &p)];
                         if size.y > 0.2 {
                             points.extend([
@@ -290,27 +349,10 @@ mod tests {
                             ]);
                         }
                         for point in points {
-                            let attached = a
-                                .parts
-                                .iter()
-                                .filter(|((surface, _), _)| *surface != Surface::GlassInterior)
-                                .any(|(_, g)| {
-                                    g.indices.as_chunks::<3>().0.iter().any(|t| {
-                                        let v =
-                                            t.map(|i| Vec3::from_array(g.positions[i as usize]));
-                                        if v.iter().any(|p| (p.z - 0.011).abs() > 1e-5) {
-                                            return false;
-                                        }
-                                        let [a, b, c] = v.map(|v| v.xy());
-                                        let det = (b - a).perp_dot(c - a);
-                                        if det.abs() < 1e-9 {
-                                            return false;
-                                        }
-                                        let u = (point - a).perp_dot(c - a) / det;
-                                        let v = (b - a).perp_dot(point - a) / det;
-                                        u >= -1e-5 && v >= -1e-5 && u + v <= 1. + 1e-5
-                                    })
-                                });
+                            let attached = covers(&a, point, |surface, triangle| {
+                                surface != Surface::GlassInterior
+                                    && triangle.iter().all(|p| (p.z - 0.011).abs() <= 1e-5)
+                            });
                             assert!(attached,"unsupported pull {seed}/{profile}/{style} at {point:?} for {size:?}");
                         }
                     }

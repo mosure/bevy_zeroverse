@@ -5,7 +5,7 @@ use crate::scene::procedural_indoor::envelope::courtyard::OPEN_EDGE_VERSION;
 mod access;
 #[cfg(test)]
 mod tests;
-mod windbreak;
+pub(super) mod windbreak;
 
 #[derive(Clone, Copy)]
 pub(super) struct Entrance {
@@ -67,19 +67,20 @@ fn strips(scene: &IndoorManifest, width: f32) -> [Strip; 4] {
 
 pub(super) fn measure(
     scene: &IndoorManifest,
+    district: &District,
     windows: &[WindowView],
     sites: &[Parcel],
     rows: &[midground::Terrace],
     entrances: &[(usize, Entrance)],
     out: &mut Vec<(&'static str, f32)>,
 ) {
-    let sides = strips(scene, District::sample(scene.seed).paving_width);
+    let sides = strips(scene, district.paving_width);
     let walks = access::plan(&sides, sites, rows, entrances);
     if scene.generator_version >= OPEN_EDGE_VERSION {
         let windbreak::Plan {
             trees: belts,
             boundaries,
-        } = windbreak::plan(scene, windows, sites, rows, &walks);
+        } = windbreak::plan(scene, district, windows, sites, rows, &walks);
         out.push(("exterior_boundary_segments", boundaries.len() as f32));
         for segment in boundaries {
             segment.measure(out);
@@ -107,13 +108,13 @@ pub(super) fn measure(
 pub(super) fn build(
     a: &mut Assembly,
     scene: &IndoorManifest,
+    district: &District,
     windows: &[WindowView],
     sites: &[Parcel],
     terraces: &[midground::Terrace],
     entrances: &[(usize, Entrance)],
 ) {
     let mut rng = stream(scene.seed, 6370);
-    let district = District::sample(scene.seed);
     let width = district.paving_width;
     let finish = ground::paving_label(
         scene.generator_version,
@@ -135,7 +136,7 @@ pub(super) fn build(
     };
     let strips = strips(scene, width);
     let paths = access::plan(&strips, sites, terraces, entrances);
-    let landscape = windbreak::plan(scene, windows, sites, terraces, &paths);
+    let landscape = windbreak::plan(scene, district, windows, sites, terraces, &paths);
     for belt in landscape.trees {
         belt.build(a);
     }

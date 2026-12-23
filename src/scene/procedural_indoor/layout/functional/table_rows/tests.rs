@@ -16,6 +16,9 @@ fn shared_table_rows_have_seats_support_routes_and_replay() {
         let mut single_seat_sides = 0;
         let mut multiple_seat_sides = 0;
         let mut asymmetric = 0;
+        let mut mixed = 0;
+        let mut side_counts = [0; 5];
+        let mut directions = [0; 2];
         for seed in 0..128 {
             let density = [0., 0.35, 0.65, 1.][seed as usize % 4];
             let generation = std::time::Instant::now();
@@ -51,6 +54,10 @@ fn shared_table_rows_have_seats_support_routes_and_replay() {
                 })
                 .collect();
             realized += usize::from(!groups.is_empty());
+            if layout == IndoorLayout::Cafeteria && !groups.is_empty() {
+                let count = check_companion_tables(&scene, p, &mut side_counts, &mut directions);
+                mixed += usize::from(count != 0);
+            }
             if requested && layout == IndoorLayout::LectureHall {
                 assert!(
                     !groups.is_empty(),
@@ -119,6 +126,16 @@ fn shared_table_rows_have_seats_support_routes_and_replay() {
         }
         assert!(selected >= 45 && alternatives >= 30);
         if layout == IndoorLayout::Cafeteria {
+            assert!(
+                mixed >= 6 && realized >= mixed + 8,
+                "{mixed}/{realized} mixed venues"
+            );
+            assert!(
+                side_counts[2] >= 3 && side_counts[3] + side_counts[4] >= 2,
+                "{side_counts:?}"
+            );
+            assert!(directions.into_iter().all(|n| n >= 2), "{directions:?}");
+            eprintln!("mixed cafeterias {mixed}/{realized}, group sizes {side_counts:?}, seating axes {directions:?}");
             assert!(single_seat_sides >= 20 && multiple_seat_sides >= 20,
                 "dining rows collapsed to fixed side counts: single={single_seat_sides} multiple={multiple_seat_sides}");
             assert!(
@@ -138,6 +155,49 @@ fn shared_table_rows_have_seats_support_routes_and_replay() {
         "elapsed_seconds_including_validation_and_schematics":started.elapsed().as_secs_f64(),
         "rooms":records
     })).unwrap()).unwrap();
+}
+
+fn check_companion_tables(
+    scene: &IndoorManifest,
+    program: &ProgramAssembly,
+    counts: &mut [usize; 5],
+    directions: &mut [usize; 2],
+) -> usize {
+    let mut added = 0;
+    let members = || program.members.iter().map(|&id| &scene.objects[id]);
+    for table in members()
+        .filter(|o| o.kind == ObjectKind::Table && o.variant != objects::tables::SHARED_ROW_VARIANT)
+    {
+        let inv = table.transform().compute_affine().inverse();
+        let mut sides = [0; 2];
+        for seat in members()
+            .filter(|o| o.kind == ObjectKind::Chair && o.interaction_target == Some(table.id))
+        {
+            let q = inv.transform_point3(seat.position);
+            let facing = inv.transform_vector3(seat.transform().rotation * -Vec3::Z);
+            assert!(facing.xz().dot(-q.xz().normalize()) > 0.25);
+            assert!(q.y.abs() < 0.015 && scene.placement_clear(seat, 0.008));
+            sides[usize::from(q.z > 0.)] += 1;
+        }
+        assert!(
+            sides.iter().all(|n| (1..=2).contains(n)),
+            "seed {}: {sides:?}",
+            scene.seed
+        );
+        counts[sides[0] + sides[1]] += 1;
+        directions[usize::from(table.yaw.sin().abs() > 0.7)] += 1;
+        for o in members().filter(|o| {
+            o.id == table.id
+                || (o.kind == ObjectKind::Chair && o.interaction_target == Some(table.id))
+        }) {
+            let (lo, hi) = o.bounds();
+            assert!(!program.reservations.iter().any(|r| r.overlaps(lo, hi)));
+            objects::audit::check(o, &objects::build_object(o)).unwrap();
+        }
+        added += 1;
+    }
+    assert!(added <= 5);
+    added
 }
 
 #[test]

@@ -289,11 +289,19 @@ pub(in crate::scene::procedural_indoor::materials) fn sample_base(
 /// Specialize the floor recipe once, before recording it in a scene manifest.
 /// Carpet needs a textile-scale repeat, not the metre-wide plank/tile domain.
 pub(crate) fn floor_finish(recipes: &mut [MaterialRecipe], style: u32) {
+    floor_finish_at_version(
+        recipes,
+        style,
+        crate::scene::procedural_indoor::layout::GENERATOR_VERSION,
+    );
+}
+
+fn floor_finish_at_version(recipes: &mut [MaterialRecipe], style: u32, version: u32) {
     floor_finish_base(recipes, style);
     let r = &mut recipes[Surface::Floor as usize];
     if r.construction.is_some() {
         materials::construction::sample(r, style);
-        materials::flooring::sampling::expand(r, style);
+        materials::flooring::sampling::expand(r, style, version);
     }
 }
 
@@ -301,8 +309,9 @@ pub(crate) fn room_floor_finish(
     recipes: &mut [MaterialRecipe],
     style: u32,
     layout: crate::scene::procedural_indoor::layout::IndoorLayout,
+    version: u32,
 ) {
-    floor_finish(recipes, style);
+    floor_finish_at_version(recipes, style, version);
     if style == 0 && layout == crate::scene::procedural_indoor::layout::IndoorLayout::Gymnasium {
         materials::flooring::sampling::sports_timber(&mut recipes[Surface::Floor as usize]);
     } else if style == 2

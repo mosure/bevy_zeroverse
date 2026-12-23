@@ -9,13 +9,15 @@ use rand::seq::SliceRandom;
 mod access;
 use access::STAFF_TURN_M;
 mod bays;
-pub(super) use bays::service_bays;
+pub(super) use bays::{service_bays, subtract};
 mod espresso;
 mod hot_service;
 mod line;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod optical;
 mod pair;
+mod side_tables;
+pub(super) use side_tables::MIXED_SEATING_VERSION;
 mod station;
 mod waiter;
 pub(super) use line::{guest_access, Front, COUNTER_APRON_M};
@@ -101,14 +103,7 @@ impl IndoorManifest {
         let plan = bays::DiningPlan::sample(p, &self.objects, self.seed, communal);
         let linens = self.dining_linens(index);
         for site in plan.tables {
-            self.dining_table(
-                index,
-                site.position,
-                site.width,
-                site.yaw,
-                linens.as_ref(),
-                r,
-            );
+            self.fit_dining_group(index, site, linens.as_ref(), None, r);
         }
         if let Some(bench) = plan.perimeter_bench {
             let x = bench.position.x;
@@ -127,15 +122,39 @@ impl IndoorManifest {
         }
     }
 
-    pub(super) fn dining_table(
+    pub(super) fn recover_dining_table(
         &mut self,
         index: usize,
         pos: Vec3,
-        width: f32,
-        yaw: f32,
         linens: Option<&tables::DiningService>,
         r: &mut ChaCha8Rng,
     ) {
+        self.fit_dining_group(
+            index,
+            bays::TableSite {
+                position: pos,
+                width: 0.90,
+                yaw: 0.,
+            },
+            linens,
+            None,
+            r,
+        );
+    }
+
+    fn fit_dining_group(
+        &mut self,
+        index: usize,
+        site: bays::TableSite,
+        linens: Option<&tables::DiningService>,
+        paired: Option<side_tables::Opposed>,
+        r: &mut ChaCha8Rng,
+    ) {
+        let bays::TableSite {
+            position: pos,
+            width,
+            yaw,
+        } = site;
         let collection = variation::Collection::sample(self.seed, index);
         let mut table_size = collection.table(width, r);
         let activity = self.assembly_diagnostics.programs[index].activity;
@@ -155,7 +174,7 @@ impl IndoorManifest {
             },
             r,
             &structure,
-            |_| true,
+            |o| paired.is_none_or(|pair| pair.contains(o)),
         ) else {
             self.assembly_diagnostics.programs[index].requested_capacity += 2;
             return;
@@ -167,14 +186,19 @@ impl IndoorManifest {
         // Capacity follows usable tabletop perimeter, not the longer offset
         // chair path. This keeps small cafe tops from becoming six-seat tables.
         let outline = tables::outline(&table);
-        let perimeter = tables::perimeter(&outline);
         let occupancy = self.assembly_diagnostics.programs[index]
             .parameters
             .occupancy;
-        let capacity =
-            (perimeter / r.random_range(0.70..0.92) * occupancy * r.random_range(0.65..1.0))
+        let capacity = paired.map_or_else(
+            || {
+                (tables::perimeter(&outline) / r.random_range(0.70..0.92)
+                    * occupancy
+                    * r.random_range(0.65..1.0))
                 .round()
-                .clamp(2., 8.) as usize;
+                .clamp(2., 8.) as usize
+            },
+            |pair| pair.seats,
+        );
         self.assembly_diagnostics.programs[index].requested_capacity += capacity;
         let bench_side = if high_top.is_none()
             && matches!(activity, IndoorLayout::Cafe | IndoorLayout::Restaurant)
@@ -210,13 +234,23 @@ impl IndoorManifest {
         };
         let path = SeatPath::from_outline(&outline, r.random_range(0.46..0.57));
         let phase = r.random_range(0.0..1.0);
+        let mut order = (self.generator_version >= chair_stock::VERSION && high_top.is_none())
+            .then(|| chair_stock::Order::sample(self.program_finish_lot(index), &table));
         let mut stations: Vec<_> = (0..capacity).collect();
         // Neither a world axis nor the outline's first edge gets first refusal
         // when a doorway, neighboring table or bench blocks some of the seats.
         stations.shuffle(r);
         for station in stations {
-            let fraction = phase + (station as f32 + r.random_range(-0.14..0.14)) / capacity as f32;
-            let (point, facing) = path.sample(fraction);
+            let (point, facing) = if let Some(pair) = paired {
+                let Some(seat) = pair.station(&path, table.size.x, station, r) else {
+                    continue;
+                };
+                seat
+            } else {
+                let fraction =
+                    phase + (station as f32 + r.random_range(-0.14..0.14)) / capacity as f32;
+                path.sample(fraction)
+            };
             if bench_side.is_some_and(|side| point.y * side > table.size.z * 0.25) {
                 continue;
             }
@@ -225,7 +259,8 @@ impl IndoorManifest {
                 || if r.random_bool(0.5) { 3 } else { 4 },
                 |(_, stool)| stool,
             );
-            self.public_fit_with_structure(
+            let select = chair_stock::station(order, variant);
+            let placed = self.public_fit_with_structure(
                 index,
                 FloorProposal {
                     kind: ObjectKind::Chair,
@@ -240,7 +275,8 @@ impl IndoorManifest {
                 |o| {
                     // Admit the final chair geometry and pairing, so leg/top
                     // clearance is checked before this station is accepted.
-                    o.variant = variant;
+                    o.interaction_target = Some(id);
+                    select(o);
                     if high_top.is_some() {
                         let footprint = chairs::footprint(variant, table.seed, o.seed);
                         o.size = Vec3::new(
@@ -249,12 +285,16 @@ impl IndoorManifest {
                             footprint.y,
                         );
                     }
-                    o.interaction_target = Some(id);
-                    station_clear(&table, o, point)
+                    station_clear(&table, o, point) && paired.is_none_or(|pair| pair.contains(o))
                 },
             );
+            if let (Some(order), Some(chair)) = (&mut order, placed) {
+                order.installed(&self.objects[chair]);
+            }
         }
-        if self.objects.len() == start + 1 {
+        if self.objects.len() == start + 1
+            || paired.is_some_and(|_| !side_tables::both_edges(&table, &self.objects[start + 1..]))
+        {
             self.objects.truncate(start);
         }
     }

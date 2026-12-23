@@ -23,7 +23,11 @@ fn top(g: &mut Geometry, p: Vec2) -> u32 {
     i
 }
 
-pub(super) fn append(g: &mut Geometry, plots: &[(Rect, Option<Forecourt>)]) {
+pub(super) fn append(
+    g: &mut Geometry,
+    plots: &[(Rect, Option<Forecourt>)],
+    mut foundation: Option<&mut Vec<[Vec3; 2]>>,
+) {
     let mut bounds = Rect {
         lo: Vec2::splat(f32::INFINITY),
         hi: Vec2::splat(f32::NEG_INFINITY),
@@ -80,9 +84,8 @@ pub(super) fn append(g: &mut Geometry, plots: &[(Rect, Option<Forecourt>)]) {
                 q[along] = t;
                 let next = if q == outer[j] { rim[j] } else { top(g, q) };
                 g.indices.extend([prev, next, inner[i]]);
-                // The building apron sits 30 mm below the landscape.
-                // Close only that exposed step, never the common edge
-                // between two strips of ground or the far sky boundary.
+                // Only a building edge needs a return. A raised foundation
+                // reuses this exact boundary in the room's coordinates.
                 let shared = |(r, _): &(Rect, Option<Forecourt>)| {
                     let facing = if p[fixed] == rect.lo[fixed] {
                         r.hi
@@ -99,8 +102,12 @@ pub(super) fn append(g: &mut Geometry, plots: &[(Rect, Option<Forecourt>)]) {
                 {
                     let a = Vec3::from(g.positions[prev as usize]);
                     let b = Vec3::from(g.positions[next as usize]);
-                    let foot = |p: Vec3| Vec3::new(p.x, EXTERIOR_APRON_Y, p.z);
-                    g.metric_quad([b, a, foot(a), foot(b)], (b - a).cross(Vec3::Y));
+                    if let Some(edges) = &mut foundation {
+                        edges.push([a, b]);
+                    } else {
+                        let foot = |p: Vec3| Vec3::new(p.x, EXTERIOR_APRON_Y, p.z);
+                        g.metric_quad([b, a, foot(a), foot(b)], (b - a).cross(Vec3::Y));
+                    }
                 }
                 prev = next;
                 p = q;

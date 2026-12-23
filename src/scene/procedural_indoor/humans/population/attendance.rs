@@ -184,7 +184,11 @@ pub(super) fn pull_back_chair(
     let lounge = scene.generator_version
         >= crate::scene::procedural_indoor::objects::chairs::OCCUPIED_LOUNGE
         && chair.variant == 8;
-    let low = lounge && table.kind == ObjectKind::CoffeeTable;
+    let low = crate::scene::procedural_indoor::objects::chairs::at_low_table(
+        &chair,
+        table,
+        scene.generator_version,
+    );
     if chair.neighbor
         || chair.variant == 11
         || !(low || matches!(table.kind, ObjectKind::Table | ObjectKind::Desk))

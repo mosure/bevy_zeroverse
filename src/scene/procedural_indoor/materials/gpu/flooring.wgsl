@@ -5,15 +5,39 @@ fn carpet_dye_mask(uv: vec2<f32>) -> f32 {
     let b = noise(uv, r.carpet_dye.z, r.carpet_dye.y, 751u);
     let nx = f32(r.carpet_meta.y); let ny = f32(r.carpet_meta.z);
     let row = u32(floor(uv.y * ny)) % r.carpet_meta.z;
-    let shift = hash(row, 0u, 757u) * r.carpet_mix.w;
     let shear = f32(i32(r.carpet_dye.w) - 1);
     let x = unit((uv.x + shear * uv.y) * nx + (a - 0.5) * r.carpet_mix.z);
     let y = unit(uv.y * ny);
-    let aa = (nx * (1. + abs(shear)) + ny +
+    // Same registration and antialiasing as CarpetDye::mask. This is
+    // uniform per bake, independent of the camera and the draw count.
+    let loom = r.carpet_dye.x;
+    let stagger = r.carpet_mix.w;
+    var stripe_distance = abs(x - 0.5);
+    var weave_distance = 0.;
+    var ink = 1.;
+    if loom <= 2u {
+        let course = select(row, u32(floor(uv.y * ny + 0.5)) % r.carpet_meta.z, loom == 2u);
+        let shift = hash(course, 0u, 757u) * stagger;
+        weave_distance = min(abs(fract(x + shift) - 0.5), abs(y - 0.5));
+    } else if loom == 3u {
+        stripe_distance = abs(fract(x + y) - 0.5);
+        weave_distance = min(stripe_distance, abs(fract(x + 1. - y) - 0.5));
+        ink = 1. - stagger * 0.46 * b;
+    } else if loom == 4u {
+        let fold = 1. - 2. * abs(y - 0.5);
+        stripe_distance = abs(fract(x + fold * (0.38 + stagger * 0.56)) - 0.5);
+        weave_distance = abs(stripe_distance - 0.21);
+        ink = 1. - 0.39 * b;
+    } else {
+        let gap = 0.13 + 0.17 * b;
+        weave_distance = abs(stripe_distance - gap);
+        ink = 1. - stagger * smooth_curve((a - 0.2) * 1.35);
+    }
+    let across = select(ny, ny * 2., loom == 4u);
+    let aa = (nx * (1. + abs(shear)) + across +
         f32(max(r.carpet_dye.y, r.carpet_dye.z)) * r.carpet_mix.z) / f32(r.header.y);
-    let stripe = smooth_curve((r.carpet.w - abs(x - 0.5)) / aa + 0.5);
-    let weave = smooth_curve((r.carpet.w * 0.45 -
-        min(abs(fract(x + shift) - 0.5), abs(y - 0.5))) / aa + 0.5);
+    let stripe = ink * smooth_curve((r.carpet.w - stripe_distance) / aa + 0.5);
+    let weave = ink * smooth_curve((r.carpet.w * 0.45 - weave_distance) / aa + 0.5);
     let cloud = smooth_curve(a * 0.65 + b * 0.35);
     let stipple = smooth_curve((a - (0.38 + r.carpet.w * 0.5)) * 6.);
     let block = hash(u32(floor(uv.x * nx)) % r.carpet_meta.y, row, 761u);

@@ -14,6 +14,7 @@ pub(crate) const SERVED_BOWL: u32 = 17;
 pub(crate) const SPARE_PLATES: u32 = 18;
 pub(crate) const SIDE_PLATE: u32 = 19;
 pub(crate) const EMPTY_BOWL: u32 = 20;
+pub(crate) const SERVICE_LOT_VERSION: u32 = 570;
 
 pub(crate) fn served_style(o: &IndoorObject) -> Option<u8> {
     match (o.kind, o.variant) {
@@ -35,8 +36,17 @@ pub(super) fn for_object(o: &IndoorObject, p: &props::PropProgram, version: u32)
         _ => served_style(o).map(|style| (style, 1)),
     };
     if let Some((style, count)) = setting {
-        let mut dish = parameters_at(o.size, style, count, o.seed, version);
-        // Dish sets share a finish while their outlines and rim profiles vary.
+        // Empty reserve stock of a given size and finish comes from one
+        // mould. Keep the number of plates left in each stack independent.
+        // Served dishes retain their own profile and fitted food geometry.
+        let seed = if version >= SERVICE_LOT_VERSION
+            && matches!(o.variant, SPARE_PLATES | SIDE_PLATE | EMPTY_BOWL)
+        {
+            o.finish_seed.unwrap_or(o.seed)
+        } else {
+            o.seed
+        };
+        let mut dish = parameters_at(o.size, style, count, seed, version);
         dish.surface = Surface::Ceramic;
         if version >= 499 && o.variant == SERVED_PLATE {
             // A dinner plate has a broader well than a saucer. Extend the flat

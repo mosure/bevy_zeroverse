@@ -23,6 +23,7 @@ pub(crate) fn shell(
 }
 
 /// Sink bases must leave the basin aperture open all the way into the cabinet.
+/// Returns the inner face of the backboard, in local Z.
 pub(super) fn open_shell(
     a: &mut Assembly,
     size: Vec3,
@@ -30,7 +31,7 @@ pub(super) fn open_shell(
     z: f32,
     finish: Surface,
     label: &str,
-) {
+) -> f32 {
     let t = 0.018_f32.min(size.min_element() * 0.08);
     let h = size.y;
     for x in [-1., 1.] {
@@ -56,6 +57,7 @@ pub(super) fn open_shell(
         Vec3::new(size.x - 2. * t, h - 2. * t, t),
         0.001,
     );
+    z - size.z * 0.5 + t
 }
 
 pub(super) fn panel(
@@ -263,8 +265,9 @@ pub(super) fn doors(
     height: f32,
     front: Vec2,
     p: &KitchenProgram,
-    label: &str,
+    version: u32,
 ) {
+    let label = "cabinet";
     if p.door_style == 2 {
         return;
     }
@@ -317,7 +320,7 @@ pub(super) fn doors(
         let mut part = Assembly::default();
         let dest = if moving { &mut part } else { &mut *a };
         let panel_size = Vec2::new(leaf - 0.005, height - if lift { 0.045 } else { 0.006 });
-        front_panel(dest, panel_size, tf, p, label);
+        front_panel(dest, panel_size, tf, p, version);
         let pull = fronts::edge_pull(panel_size, p, side, lift);
         let mut hardware = Assembly::default();
         if sliding {
@@ -461,11 +464,22 @@ pub(crate) fn drawer_tray(
     );
 }
 
+/// The catalogue can enumerate shelf finishes before building the shell.
+/// Both paths need the same toe kick, side clearances and bearing planes.
+pub(super) fn case_size(o: &IndoorObject, depth: f32) -> (Vec3, f32) {
+    let toe = (o.size.y * 0.08).min(0.11);
+    (Vec3::new(o.size.x - 0.012, o.size.y - toe, depth), toe)
+}
+
+pub(super) fn levels(bottom: f32, h: f32, count: u32) -> impl Iterator<Item = (u32, f32)> {
+    (0..count).map(move |i| (i, bottom + 0.018 + i as f32 * (h - 0.05) / count as f32))
+}
+
 pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, version: u32) {
     let (d, z) = body(o, p);
-    let w = o.size.x - 0.012;
+    let (size, toe) = case_size(o, d);
+    let w = size.x;
     let h = o.size.y;
-    let toe = (h * 0.08).min(0.11);
     a.box_part(
         Surface::Rubber,
         "cabinet",
@@ -495,15 +509,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
         let front = z + d * 0.5;
         if p.counter_doors {
             shelves(a, o, p, Vec3::new(w, h - toe - 0.04, d), toe, z, version);
-            doors(
-                a,
-                w,
-                toe,
-                h - toe - 0.045,
-                Vec2::new(0., front),
-                p,
-                "cabinet",
-            );
+            doors(a, w, toe, h - toe - 0.045, Vec2::new(0., front), p, version);
             return;
         }
         let rows = p.shelves;
@@ -527,7 +533,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
                     )
                 },
                 |a| {
-                    front_panel(a, Vec2::new(w - 0.014, rh - 0.006), tf, p, "cabinet");
+                    front_panel(a, Vec2::new(w - 0.014, rh - 0.006), tf, p, version);
                     drawer_tray(a, w - 0.014, rh - 0.006, d, tf, "cabinet");
                     let pull = fronts::top_pull(Vec2::new(w - 0.014, rh - 0.006), p);
                     handle(a, tf, pull.x, pull.y, p, true, "cabinet");
@@ -574,7 +580,7 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
             case_top - toe - 0.02,
             Vec2::new(0., z + d * 0.5),
             p,
-            "cabinet",
+            version,
         );
         let upper = h * p.upper_bottom_fraction;
         let ud = d * p.upper_depth_fraction;
@@ -621,12 +627,12 @@ pub(super) fn build(a: &mut Assembly, o: &IndoorObject, p: &KitchenProgram, vers
             h - upper,
             Vec2::new(shift, uz + ud * 0.5),
             p,
-            "cabinet",
+            version,
         );
     } else {
-        shell(a, Vec3::new(w, h - toe, d), toe, z, p.finish, "cabinet");
-        shelves(a, o, p, Vec3::new(w, h - toe, d), toe, z, version);
-        doors(a, w, toe, h - toe, Vec2::new(0., z + d * 0.5), p, "cabinet");
+        shell(a, size, toe, z, p.finish, "cabinet");
+        shelves(a, o, p, size, toe, z, version);
+        doors(a, w, toe, h - toe, Vec2::new(0., z + d * 0.5), p, version);
     }
 }
 fn shelves(
@@ -639,8 +645,7 @@ fn shelves(
     version: u32,
 ) {
     let Vec3 { x: w, y: h, z: d } = size;
-    for level in 0..p.shelves {
-        let y = bottom + 0.018 + level as f32 * (h - 0.05) / p.shelves as f32;
+    for (level, y) in levels(bottom, h, p.shelves) {
         if level > 0 {
             a.box_part(
                 p.finish,
@@ -651,18 +656,8 @@ fn shelves(
             );
         }
         if p.contents {
-            let items = contents::shelf_contents(
-                o,
-                level,
-                (
-                    Vec2::new(-w * 0.5 + 0.025, z - d * 0.5 + 0.025),
-                    Vec2::new(w * 0.5 - 0.025, z + d * 0.5 - 0.025),
-                ),
-                y,
-                (h - 0.05) / p.shelves as f32 - 0.018,
-                version,
-            );
-            contents::build(a, &items);
+            let items = contents::case_shelf(o, level, size, y, z, p.shelves, version);
+            contents::build(a, &items, version);
         }
     }
 }

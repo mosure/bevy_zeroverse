@@ -102,6 +102,43 @@ pub(crate) fn workspace_parameters(support: &IndoorObject) -> WorkspaceProgram {
 }
 
 impl IndoorManifest {
+    /// A low surface mainly carries drinks, reading material and personal
+    /// effects from the ordinary clutter sampler. Occasionally someone has
+    /// set a laptop down in front of a seat. Leave its far edge free.
+    fn low_table_device(&mut self, table: &IndoorObject) {
+        let mut r = stream(table.seed, u64::from_le_bytes(*b"LowStudy"));
+        let amount = self.clutter.sample(table.seed);
+        if amount <= 0. || !r.random_bool(0.33 + 0.43 * f64::from(amount)) {
+            return;
+        }
+        // A deep armchair can leave an open computer out of reach. Prefer
+        // nearby seats with a little uncertainty, then check the actual edge
+        // of the top, the operator, and any existing items before committing.
+        let tf = table.transform().compute_affine().inverse();
+        let mut nearest = [(f32::INFINITY, None); 2];
+        for seat in self
+            .objects
+            .iter()
+            .filter(|o| o.kind == ObjectKind::Chair && o.interaction_target == Some(table.id))
+        {
+            let local = tf.transform_point3(seat.position).xz().abs();
+            let gap = (local - 0.5 * table.size.xz()).max(Vec2::ZERO).length();
+            let score = gap + r.random_range(-0.07..0.07);
+            if score < nearest[1].0 {
+                nearest[1] = (score, Some(seat.id));
+                if score < nearest[0].0 {
+                    nearest.swap(0, 1);
+                }
+            }
+        }
+        let available = table.size.x * table.size.z * amount.min(0.45);
+        for seat in nearest.into_iter().filter_map(|(_, id)| id) {
+            if self.place_study_laptop(table, seat, available, &mut r) {
+                break;
+            }
+        }
+    }
+
     /// A portable computer belongs to a particular chair. Use the installed
     /// top, the ordinary optical facing convention, and the caller's area budget.
     pub(super) fn place_study_laptop(
@@ -117,7 +154,13 @@ impl IndoorManifest {
         if seat.kind != ObjectKind::Chair || seat.interaction_target != Some(table.id) {
             return false;
         }
-        let width = rng.random_range(0.27..0.38);
+        let portable = table.kind == ObjectKind::CoffeeTable
+            && self.generator_version >= super::super::program::SOCIAL_SPACE_VERSION;
+        let width = if portable {
+            rng.random_range(0.245..0.34)
+        } else {
+            rng.random_range(0.27..0.38)
+        };
         let size = Vec3::new(
             width,
             width * rng.random_range(0.61..0.79),
@@ -246,6 +289,12 @@ impl IndoorManifest {
         support: &IndoorObject,
         office: Option<OfficeFitout>,
     ) {
+        if self.generator_version >= super::super::program::SOCIAL_SPACE_VERSION
+            && support.kind == ObjectKind::CoffeeTable
+        {
+            self.low_table_device(support);
+            return;
+        }
         let p = workspace_parameters(support);
         let mut rng = stream(support.seed, 908);
         if let Some(fitout) =

@@ -13,6 +13,7 @@ pub(super) struct Front {
     pull: f32,
     light: String,
     hood: Option<Hood>,
+    lot_inset: f32,
 }
 
 struct Hood {
@@ -27,7 +28,17 @@ struct Hood {
 
 impl Front {
     pub(super) fn sample(row: &Terrace, i: usize, pitch: f32, plot: f32, apron: f32) -> Self {
-        let mut r = stream(row.seed, u64::from_le_bytes(*b"BayDoors") + i as u64);
+        Self::for_lot(row.seed, row.finish_seed, i, pitch, plot, apron)
+    }
+    pub(super) fn for_lot(
+        seed: u64,
+        finish_seed: u64,
+        i: usize,
+        pitch: f32,
+        plot: f32,
+        apron: f32,
+    ) -> Self {
+        let mut r = stream(seed, u64::from_le_bytes(*b"BayDoors") + i as u64);
         let retail = r.random_bool(0.46);
         let display = retail.then(|| r.random_range(0.19..0.67));
         let lintel = r.random_range(2.09..=2.38_f32.min(pitch - 0.48));
@@ -85,9 +96,16 @@ impl Front {
             display,
             glazing,
             hood,
+            lot_inset: 0.,
             pull: r.random_range(0.16..0.57),
             hand: if r.random() { -1. } else { 1. },
-            light: finish(Surface::Glass, "door", row.finish_seed),
+            light: finish(Surface::Glass, "door", finish_seed),
+        }
+    }
+
+    pub(super) fn keep_inside(&mut self, tangent: f32) {
+        if let Some(h) = &self.hood {
+            self.lot_inset = h.depth * tangent;
         }
     }
 
@@ -122,7 +140,7 @@ impl Front {
             Vec3::new(0.034, self.pull, 0.055),
         );
         if let Some(hood) = &self.hood {
-            hood.build(a, face, x, width);
+            hood.build(a, face, x, width - 2. * self.lot_inset);
         }
     }
 }
@@ -206,6 +224,7 @@ mod tests {
                 finish_seed: r.random(),
             };
             let face = Face {
+                stitched: true,
                 origin: row.center.extend(-0.075).xzy(),
                 axis: row.axis().extend(0.).xzy(),
                 normal: row.front.extend(0.).xzy(),

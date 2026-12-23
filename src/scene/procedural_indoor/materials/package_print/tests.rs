@@ -313,3 +313,86 @@ fn furnished_grocery_pair(version: u32, include: impl Fn(&IndoorObject) -> bool)
         );
     }
 }
+
+#[test]
+fn stocked_shelves_install_the_same_two_sided_bands_and_cartons_in_both_paths() {
+    use crate::scene::procedural_indoor::objects::{
+        build_object_at_version, services::cart::stock::CartJob,
+    };
+    let mut s = IndoorManifest::generate(13, IndoorLayout::Mixed, 0.65, 0).unwrap();
+    for kind in [
+        ObjectKind::Refrigerator,
+        ObjectKind::Pantry,
+        ObjectKind::MobileCart,
+    ] {
+        s.objects.clear();
+        for seed in 0..36 {
+            let mut o = audit::fixture(kind, seed);
+            if kind == ObjectKind::MobileCart {
+                CartJob::Beverage.write(&mut o);
+            }
+            s.objects.push(o);
+        }
+        for version in [STOCK_PRINT_VERSION - 1, STOCK_PRINT_VERSION] {
+            s.generator_version = version;
+            let mut sel = MaterialSelection {
+                finishes: BTreeSet::new(),
+                surfaces: Default::default(),
+                direct_surfaces: Default::default(),
+            };
+            for o in &s.objects {
+                let mesh = build_object_at_version(o, None, version);
+                let mesh_keys = mesh
+                    .parts
+                    .keys()
+                    .filter_map(|(surface, label)| {
+                        let slot = finish_slot(*surface, label)?;
+                        supports(*surface, slot).then_some((*surface, slot))
+                    })
+                    .collect::<BTreeSet<_>>();
+                if version == STOCK_PRINT_VERSION {
+                    let mut planned = BTreeSet::new();
+                    crate::scene::procedural_indoor::objects::kitchen::contents::visit_prints(
+                        o,
+                        version,
+                        |key| {
+                            planned.insert(key);
+                        },
+                    );
+                    assert_eq!(mesh_keys, planned, "{kind:?} {}", o.seed);
+                }
+                sel.finishes.extend(mesh_keys);
+            }
+            if version < STOCK_PRINT_VERSION {
+                assert!(sel.finishes.is_empty());
+            } else if kind != ObjectKind::MobileCart {
+                assert!(sel.finishes.iter().any(|&(s, i)| chilled_print(s, i)));
+                assert!(sel
+                    .finishes
+                    .iter()
+                    .any(|&(_, i)| (FILM..FILM + LOTS).contains(&i)));
+            }
+            for selection in [None, Some(&sel)] {
+                let mut images = Assets::default();
+                let mut mats = Assets::default();
+                let mut variants = BTreeMap::new();
+                install(&s, &mut images, &mut mats, selection, &mut variants);
+                assert_eq!(
+                    variants.keys().copied().collect::<BTreeSet<_>>(),
+                    sel.finishes
+                );
+                assert!(images.len() <= LOTS * 4);
+                for ((_, slot), handle) in variants {
+                    let mat = mats.get(&handle).unwrap();
+                    let through = (FILM..FILM + LOTS).contains(&slot);
+                    assert_eq!(mat.double_sided, through);
+                    assert_eq!(mat.cull_mode.is_none(), through);
+                    let image = images
+                        .get(mat.base_color_texture.as_ref().unwrap())
+                        .unwrap();
+                    assert_eq!(image.texture_descriptor.mip_level_count, 9);
+                }
+            }
+        }
+    }
+}

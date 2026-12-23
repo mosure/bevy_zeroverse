@@ -19,7 +19,9 @@ impl IndoorManifest {
 
 #[test]
 fn empty_person_roles_fixed_and_handheld_views_are_never_substituted() {
-    let mut scene = IndoorManifest::generate(762, IndoorLayout::Mixed, 0.65, 0).unwrap();
+    let mut scene =
+        IndoorManifest::generate_with_humans(762, IndoorLayout::Mixed, 0.65, 0, 0.).unwrap();
+    assert!(scene.humans.is_empty());
     let mut rng = stream(scene.seed, 3);
     let settings = CameraSettings {
         motion_fraction: 1.,

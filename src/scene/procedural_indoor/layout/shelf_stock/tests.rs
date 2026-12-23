@@ -6,6 +6,8 @@ use crate::scene::procedural_indoor::{
 };
 use std::collections::BTreeSet;
 
+mod service;
+
 fn fixture() -> IndoorManifest {
     let mut s =
         IndoorManifest::generate_with_humans(14, IndoorLayout::Conference, 0.65, 0, 0.).unwrap();

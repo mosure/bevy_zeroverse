@@ -89,7 +89,9 @@ requested surfaces. Each view had a 95th percentile absolute depth
 difference below 0.001 mm.
 Existing tests cover a conference room, lecture hall and grocery store.
 
-Run each ignored test in its own process with the `human_motion` feature.
+The [generator 564 tests](fitted_products_and_camera_admission.md#inspection-views-at-generator-564)
+retain office 466166 and use coworking room 466222 for the compact desktop
+computer. Run each ignored test in its own process with the `human_motion` feature.
 The following environment variables optionally name PNG output files.
 
 | Test name or unique substring | Output variable |

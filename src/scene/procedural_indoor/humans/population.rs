@@ -13,6 +13,7 @@ mod dining;
 mod focus;
 pub(super) use focus::focused_tablemate;
 mod screens;
+mod sofa;
 pub use attendance::RoomAttendance;
 pub(super) use attendance::VERSION as ATTENDANCE_VERSION;
 pub(super) mod waiting;
@@ -264,6 +265,7 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
     if gathering || courtyard {
         seats.extend(waiting::dining_places(scene).map(Seat::Booth));
     }
+    sofa::offer(scene, &mut seats);
     seats.shuffle(&mut rng);
     let (attendance, mut standing) = if gathering {
         let (demand, sites) = RoomAttendance::sample(scene, seats.len(), density, &room);
@@ -272,11 +274,11 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
         (None, attendance::StandingPlan::default())
     };
     scene.attendance = attendance;
-    if let Some(demand) = attendance {
-        dining::prefer_served(scene, &mut seats, demand.requested_seated);
-    }
+    let mut standby =
+        attendance.and_then(|d| dining::prefer_served(scene, &mut seats, d.requested_seated));
     let mut pullbacks = Vec::new();
-    for seat in seats {
+    let mut seats = seats.into_iter();
+    while let Some(seat) = seats.next() {
         if let Some(demand) = attendance {
             if scene.humans.len() >= demand.requested_seated {
                 break;
@@ -304,6 +306,7 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
                 }
                 person
             }
+            Seat::Sofa(bay) => bay.fit(scene, engagement, &mut rng, &room),
             Seat::Booth(bay) => {
                 let bank = &scene.objects[bay.bank];
                 // A drink on a knee-high coffee table isn't a work surface.
@@ -328,6 +331,9 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
             scene.humans.push(person);
         } else {
             scene.rejected_human_placements += 1;
+        }
+        if let Some(standby) = &mut standby {
+            standby.after_first_choices(scene, seats.as_mut_slice());
         }
     }
     for (id, saved) in pullbacks {
@@ -379,7 +385,7 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
             }
         }
     }
-    if first_standing < scene.humans.len() && !scene.assembly_diagnostics.kitchens.is_empty() {
+    if first_standing < scene.humans.len() {
         workstation::stage(scene, first_standing);
     }
     first_standing
@@ -388,6 +394,7 @@ fn place_occupants(scene: &mut IndoorManifest, density: f32) -> usize {
 enum Seat {
     Chair(usize),
     Booth(waiting::Bay),
+    Sofa(sofa::Bay),
 }
 
 pub(super) fn terrace(scene: &IndoorManifest) -> bool {
@@ -401,6 +408,7 @@ impl Seat {
         match self {
             Self::Chair(id) => *id,
             Self::Booth(bay) => bay.bank,
+            Self::Sofa(bay) => bay.bank,
         }
     }
 
@@ -437,11 +445,10 @@ fn chair_occupant(
         .interaction_target
         .and_then(|i| scene.objects.get(i))
         .filter(|o| o.kind.is_surface());
-    // A coffee table by a lounge chair is below the knees. Keep it
-    // as an obstacle, but do not pose a typist at that height.
-    let low_table = scene.generator_version >= super::super::objects::chairs::OCCUPIED_LOUNGE
-        && chair.variant == 8
-        && surface.is_some_and(|o| o.kind == ObjectKind::CoffeeTable);
+    // Keep low tops as obstacles without posing a typist at knee height.
+    let low_table = surface.is_some_and(|o| {
+        super::super::objects::chairs::at_low_table(chair, o, scene.generator_version)
+    });
     let surface = surface.filter(|_| !low_table);
     let working_surface = surface.is_some();
     let pose = seated_pose(
@@ -535,9 +542,15 @@ fn chair_occupant(
         }
         _ => 1,
     };
+    // Share the one fixed table across all proposals for this occupant.
+    // A neighbour hit by an elbow still gets a separate clearance test.
+    let fit = surface
+        .filter(|t| t.kind.has_table_outline())
+        .map(|t| super::super::layout::SeatFit::new(chair_id, t.id));
+    let clear = |h: &IndoorHuman| placement_clear_at_seat(scene, h, &room.columns, fit.as_ref());
     let first = if pose == HumanPoseKind::SeatedWorking {
         0
-    } else if placement_clear_with_columns(scene, &person, &room.columns) {
+    } else if clear(&person) {
         return Some(person);
     } else {
         1
@@ -545,8 +558,14 @@ fn chair_occupant(
     if let Some(table) = surface {
         for proposal in first..attempts {
             let mut h = person.clone();
-            fit_worktop(&mut h, table, proposal, scene.generator_version);
-            if placement_clear_with_columns(scene, &h, &room.columns) {
+            fit_worktop_at(
+                &mut h,
+                table,
+                proposal,
+                scene.generator_version,
+                fit.as_ref(),
+            );
+            if clear(&h) {
                 return Some(h);
             }
         }
@@ -576,7 +595,7 @@ fn chair_occupant(
         let mut fit_rng = stream(person.seed, u64::from_le_bytes(*b"ChairLap"));
         fit_lap(&mut person, lap, &mut fit_rng);
         update_bounds(&mut person);
-        if placement_clear_with_columns(scene, &person, &room.columns) {
+        if clear(&person) {
             return Some(person);
         }
         // A desk crossbar can occupy the first foot position even when the
@@ -587,16 +606,26 @@ fn chair_occupant(
         {
             let tucked = drawn_feet_at_worktop(&person, surface?, scene.generator_version)?;
             return (drawn_feet_clear_chair(&tucked, chair, scene.generator_version)
-                && placement_clear_with_columns(scene, &tucked, &room.columns))
+                && clear(&tucked))
             .then_some(tucked);
         }
     }
     None
 }
 
-fn fit_lap(h: &mut IndoorHuman, mut pose: poses::PoseProgram, rng: &mut ChaCha8Rng) {
-    let neutral = pose.solve(h.stature, h.build, h.shoulder_width, true);
+fn fit_lap(h: &mut IndoorHuman, pose: poses::PoseProgram, rng: &mut ChaCha8Rng) {
     let gesture = (h.pose == HumanPoseKind::SeatedTalking).then(|| rng.random_range(0..2));
+    rest_arms(h, pose, gesture, rng);
+}
+
+/// Lower the unoccupied hand(s) without erasing a sampled reply.
+fn rest_arms(
+    h: &mut IndoorHuman,
+    mut pose: poses::PoseProgram,
+    gesture: Option<usize>,
+    rng: &mut ChaCha8Rng,
+) {
+    let neutral = pose.solve(h.stature, h.build, h.shoulder_width, true);
     for (arm, shoulder) in [5, 9].into_iter().enumerate() {
         if Some(arm) == gesture {
             continue;

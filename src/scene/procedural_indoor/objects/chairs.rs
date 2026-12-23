@@ -153,11 +153,23 @@ pub(crate) const LOUNGE_SEAT_VERSION: u32 = 346;
 pub(crate) fn working_floor_fits(chair: &IndoorObject, table: &IndoorObject, version: u32) -> bool {
     if matches!(chair.variant, 6 | 7) {
         stool::same_floor(chair, table)
+    } else if table.kind == ObjectKind::CoffeeTable
+        && version >= super::super::program::SOCIAL_SPACE_VERSION
+    {
+        (chair.position.y - table.position.y).abs() <= 0.05
     } else {
         version < METRIC_SEAT_VERSION
             || !matches!(table.kind, ObjectKind::Desk | ObjectKind::Table)
             || (chair.position.y - table.position.y).abs() <= 0.05
     }
+}
+
+/// The surface height determines whether the hands can rest there, even
+/// when a café or task chair has been pulled over to a low table.
+pub(crate) fn at_low_table(chair: &IndoorObject, table: &IndoorObject, version: u32) -> bool {
+    table.kind == ObjectKind::CoffeeTable
+        && (version >= super::super::program::SOCIAL_SPACE_VERSION
+            || (version >= OCCUPIED_LOUNGE && chair.variant == 8))
 }
 
 /// The height of the occupied seat pan above its own floor. A gas-lift chair
@@ -286,12 +298,36 @@ pub fn parameters(o: &IndoorObject) -> ChairProgram {
     parameters_at(o, super::super::layout::GENERATOR_VERSION)
 }
 
+pub(crate) const DINING_FRAMES_VERSION: u32 = 564;
+
+/// A manufacturing lot can specify a single catalogue frame or just a
+/// finish. The seat pan and the clearances of its occupant stay individual.
+pub(crate) fn frame_model(lot: u64) -> Option<u64> {
+    use super::super::domain::seed_unit;
+    let key = lot ^ u64::from_le_bytes(*b"SeatMill");
+    (seed_unit(key) < 0.46).then_some(key)
+}
+
 pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> ChairProgram {
     let (fit, mut rng) = fit::Fit::sample(o);
     let seat_height_m = seat_surface_height(o, version);
     let mut detail = stream(o.seed, 6430);
     let seat_surface = seat_material(o, &mut detail);
-    let back_construction = match (o.variant % FAMILIES, fit.initial_back) {
+    let model = o
+        .finish_seed
+        .filter(|_| {
+            version >= DINING_FRAMES_VERSION
+                && matches!(o.variant, 3 | 4)
+                && o.interaction_target.is_some()
+        })
+        .and_then(frame_model);
+    let initial_back = if let Some(key) = model {
+        detail = stream(key, u64::from_le_bytes(*b"SeatBack"));
+        detail.random_range(0..4)
+    } else {
+        fit.initial_back
+    };
+    let back_construction = match (o.variant % FAMILIES, initial_back) {
         // Keep structural/material combinations plausible. Wooden spindles are
         // a dining construction; executive backs have padded supporting shells.
         (3, _) if detail.random_bool(0.45) => 5,
@@ -376,7 +412,7 @@ pub(crate) fn parameters_at(o: &IndoorObject, version: u32) -> ChairProgram {
     };
     // Independent construction stream: new choices do not perturb the shared
     // seating datum or reinterpret the long-standing family IDs.
-    let mut structure = stream(o.seed, 6432);
+    let mut structure = stream(model.unwrap_or(o.seed), 6432);
     let family = o.variant % FAMILIES;
     p.base_style = if matches!(family, 0 | 1 | 5 | 9) {
         structure.random_range(0..4)

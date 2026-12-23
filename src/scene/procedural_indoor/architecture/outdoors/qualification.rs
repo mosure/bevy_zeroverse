@@ -355,7 +355,7 @@ fn exterior_population_qualification() {
         let hash = fingerprint(&a);
         hashes.insert(hash.clone());
         let ExteriorPlan { windows, sites, .. } =
-            ExteriorPlan::new(&scene, &District::sample(seed));
+            ExteriorPlan::new(&scene, &District::sample(&scene));
         let mut programs = Vec::new();
         for p in sites.iter().filter(|p| p.kind == 0) {
             programs.push(json!({"parcel":p,"program":Building::in_scene(&scene,p)}));
@@ -407,7 +407,7 @@ fn exterior_population_qualification() {
                 .parts
                 .contains_key(&(*s, format!("{label}#exterior"))));
         }
-        samples.push(json!({"seed":seed,"layout":scene.layout,"district":District::sample(seed),
+        samples.push(json!({"seed":seed,"layout":scene.layout,"district":District::sample(&scene),
             "parcel_counts":counts(&sites),"window_normal_context_fraction":window_context_fraction(&windows, &sites),
             "construction_ms":build_ms,"triangles":triangles,"batches":a.parts.len(),"mesh_sha256":hash,
             "building_programs":programs,"measurements":measurements(&scene),"validated_total_triangles":full.triangles}));

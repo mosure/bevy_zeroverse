@@ -348,10 +348,7 @@ mod tests {
     #[test]
     fn settling_the_sleeves_cannot_push_a_seat_into_a_power_lead() {
         for (seed, density, people) in [(393, 0.7, 0.25), (412, 0.65, 1.), (962, 1., 1.)] {
-            let scene =
-                IndoorManifest::generate_with_humans(seed, IndoorLayout::Mixed, density, 0, people)
-                    .unwrap();
-            crate::scene::procedural_indoor::validation::validate_layout(&scene).unwrap();
+            let scene = IndoorManifest::furnished_557(seed, IndoorLayout::Mixed, density, people);
             let mut checked = 0;
             for lead in scene.objects.iter().filter(|o| o.kind == ObjectKind::Cable) {
                 assert!(equipment::cable_route_clear(&scene, lead));
@@ -383,9 +380,13 @@ mod tests {
             assert!(equipment::services::mounted_clear(&room, device), "{seed}");
         }
 
-        let mut scene = crate::scene::procedural_indoor::humans::fixtures::fitted_seat(
+        // Keep the recorded backrest. On the newer matching frame the
+        // occupant sits 33 mm farther forward, leaving too little slide
+        // to isolate the service-zone check with a 69 mm pull.
+        let mut scene = crate::scene::procedural_indoor::humans::fixtures::fitted_seat_at(
             1651890,
             14_295_595_024_270_314_739,
+            crate::scene::procedural_indoor::objects::chairs::DINING_FRAMES_VERSION - 1,
         );
         let h = &scene.humans[0];
         let id = h.chair.unwrap();
@@ -406,6 +407,36 @@ mod tests {
         assert!(pull_chair(&scene, h, &columns, Some(&fit), step).is_none());
         scene.objects.pop();
         assert!(pull_chair(&scene, h, &columns, Some(&fit), step).is_some());
+    }
+
+    #[test]
+    fn a_matched_backrest_and_late_pull_share_one_seat_travel_budget() {
+        use crate::scene::procedural_indoor::{
+            humans::{fixtures::fitted_seat_at, poses::PanPosture},
+            objects::chairs::DINING_FRAMES_VERSION,
+        };
+        let mut scene = fitted_seat_at(1651890, 14_295_595_024_270_314_739, DINING_FRAMES_VERSION);
+        assert_eq!(
+            scene.objects.pop().unwrap().kind,
+            ObjectKind::FireExtinguisher
+        );
+        let h = &scene.humans[0];
+        let id = h.chair.unwrap();
+        let fit = SeatFit::new(id, scene.objects[id].interaction_target.unwrap());
+        let columns = PlacementStructure::new();
+        let forward = h
+            .pose_program
+            .as_ref()
+            .unwrap()
+            .pan_posture
+            .unwrap()
+            .forward_m;
+        assert!(forward + 0.069 > PanPosture::MAX_SLIDE);
+        assert!(pull_chair(&scene, h, &columns, Some(&fit), 0.069).is_none());
+        let short = pull_chair(&scene, h, &columns, Some(&fit), 0.035).unwrap();
+        let after = short.pose_program.as_ref().unwrap().pan_posture.unwrap();
+        assert!((after.forward_m - forward - 0.035).abs() < 1e-6);
+        assert!(after.forward_m <= PanPosture::MAX_SLIDE);
     }
 
     #[test]

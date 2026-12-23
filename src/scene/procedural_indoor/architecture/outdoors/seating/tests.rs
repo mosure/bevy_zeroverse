@@ -205,7 +205,7 @@ fn courtyard_pocket_trees_root_in_real_soil_and_respect_bench_approaches() {
             0.,
         )
         .unwrap();
-        let d = District::sample(seed);
+        let d = District::sample(&room);
         let lots = ExteriorPlan::new(&room, &d);
         let sites = trees::sites(&room, &lots.sites);
         let mut installed = 0;

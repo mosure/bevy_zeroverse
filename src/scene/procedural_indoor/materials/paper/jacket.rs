@@ -3,6 +3,9 @@ use super::*;
 
 mod artwork;
 mod spine;
+pub(crate) use artwork::{Correction, Proofs};
+
+type Title = [&'static str; 2];
 
 pub(crate) const BINDING_VERSION: u32 = 476;
 
@@ -34,6 +37,7 @@ pub(crate) fn slot(version: u32, edition: u64, notebook: bool) -> Option<usize> 
 pub(crate) struct BookRun {
     slots: [usize; BOOK_EDITIONS],
     remaining: usize,
+    deferred: usize,
 }
 
 impl BookRun {
@@ -41,7 +45,24 @@ impl BookRun {
         Self {
             slots: std::array::from_fn(|i| FIRST + i),
             remaining: BOOK_EDITIONS,
+            deferred: 0,
         }
+    }
+
+    /// Consume unrepresented titles first. Drawing from the tail means
+    /// previously seen titles can be deferred without skipping a draw,
+    /// suppressing a print or duplicating a title within the new group.
+    pub(crate) fn after(used: u8) -> Self {
+        let mut run = Self::new();
+        if used != 0 && used != u8::MAX {
+            for i in 0..BOOK_EDITIONS {
+                if used & (1 << i) != 0 {
+                    run.slots.swap(i, run.deferred);
+                    run.deferred += 1;
+                }
+            }
+        }
+        run
     }
 
     pub(crate) fn take(&mut self, edition: u64) -> Option<usize> {
@@ -59,10 +80,15 @@ impl BookRun {
         if !require_print && !r.random_bool(PRINT_CHANCE) {
             return None;
         }
-        let skip = usize::from(self.remaining == 0);
-        if self.remaining == 0 {
+        let skip = if self.remaining == 0 {
             self.remaining = BOOK_EDITIONS;
-        }
+            self.deferred = 0;
+            1
+        } else if self.remaining > self.deferred {
+            self.deferred
+        } else {
+            0
+        };
         let index = r.random_range(skip..self.remaining);
         self.remaining -= 1;
         self.slots.swap(index, self.remaining);
@@ -77,9 +103,14 @@ pub(crate) struct Prepared {
     coat: f32,
 }
 
-pub(crate) fn prepare(seed: u64, slot: usize, version: u32) -> Prepared {
+pub(crate) fn prepare(
+    seed: u64,
+    slot: usize,
+    version: u32,
+    correction: Option<Correction>,
+) -> Prepared {
     debug_assert!((FIRST..END).contains(&slot));
-    let (rgba, accent) = artwork::print(seed, slot >= FIRST + BOOK_EDITIONS, version);
+    let (rgba, accent) = artwork::print(seed, slot >= FIRST + BOOK_EDITIONS, version, correction);
     let mut stock = stream(seed, u64::from_le_bytes(*b"BookCoat"));
     let (roughness, coat) = match stock.random_range(0..6) {
         0 => (stock.random_range(0.25..0.40), 0.42),
@@ -144,6 +175,38 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn neighbouring_groups_exhaust_unseen_stock_without_changing_the_print_decisions() {
+        for used in 0..=u8::MAX {
+            let mut run = BookRun::after(used);
+            let mut seen = 0u8;
+            let mut last = None;
+            for seed in 0..BOOK_EDITIONS as u64 {
+                let slot = run.cycle(seed, true).unwrap();
+                let bit = 1 << (slot - FIRST);
+                assert_eq!(seen & bit, 0);
+                if used | seen != u8::MAX {
+                    assert_eq!(used & bit, 0);
+                }
+                seen |= bit;
+                last = Some(slot);
+            }
+            assert_eq!(seen, u8::MAX);
+            assert!(run.take(100).is_none());
+            assert_ne!(run.cycle(101, true), last);
+
+            let mut old = BookRun::new();
+            let mut current = BookRun::after(used);
+            for seed in 0..32 {
+                let (a, b) = (old.take(seed), current.take(seed));
+                assert_eq!(a.is_some(), b.is_some());
+                if used == 0 || used == u8::MAX {
+                    assert_eq!(a, b);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn jacket_editions_are_selective_replayable_and_use_distinct_notebook_stock() {
         let mut lots = [BTreeSet::new(), BTreeSet::new()];
         let mut printed = [0; 2];
@@ -173,8 +236,8 @@ mod tests {
         let mut varnished = 0;
         let mut colors = BTreeSet::new();
         for seed in 0..24 {
-            let jacket = prepare(seed, FIRST, BINDING_VERSION);
-            let (pixels, accent) = artwork::print(seed, false, BINDING_VERSION);
+            let jacket = prepare(seed, FIRST, BINDING_VERSION, None);
+            let (pixels, accent) = artwork::print(seed, false, BINDING_VERSION, None);
             let base = &jacket.color.data.as_ref().unwrap()[..256 * 256 * 4];
             assert_eq!(base, pixels);
             colors.insert((accent, pixels[..3].to_vec()));

@@ -131,3 +131,78 @@ fn cloud_field_is_distant_while_sky_depth_follows_the_finite_shell() {
         }
     }
 }
+
+#[test]
+#[ignore = "native lossless RGB, depth and semantic regression at a snapped far window jamb"]
+fn through_glass_returns_the_near_jamb_instead_of_the_street_behind_it() {
+    use crate::scene::procedural_indoor::envelope::ray_triangle;
+    let _guard = SAMPLER.lock().unwrap();
+    let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
+    let (mut app, room) = load(BevyZeroverseConfig {
+        scene_type: ZeroverseSceneType::ProceduralIndoor,
+        indoor_layout: IndoorLayout::Lounge,
+        indoor_seed: Some(7652369),
+        indoor_density: 0.65,
+        indoor_human_density: 0.,
+        indoor_camera: Some(
+            r#"{"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#
+                .into(),
+        ),
+        indoor_appearance: Some(r#"{"sensor":{"probability":0}}"#.into()),
+        num_cameras: 1,
+        width: 864.,
+        height: 540.,
+        playback_steps: 1,
+        render_modes: modes.clone(),
+        annotation_glass: AnnotationGlass::Through,
+        z_depth: true,
+        depth_format: DepthFormat::Linear,
+        initialize_scene: false,
+        rotation_augmentation: false,
+        headless: true,
+        editor: false,
+        gizmos: false,
+        keybinds: false,
+        image_copiers: true,
+        ..default()
+    });
+    let eye = Vec3::new(-2.3565, 1.64, -2.319);
+    let target = Vec3::new(-4.4465, 1.278, -2.439);
+    aim(&mut app, &[(eye, target)], 63.);
+    let sample = capture(&mut app, vec![], modes);
+    let view = &sample.views[0];
+    let k = view.calibration.as_ref().unwrap();
+    let pose = Mat4::from_cols_array_2d(&view.world_from_view);
+    let mut outdoors = Assembly::default();
+    build(&mut outdoors, &room);
+    for (x, y) in [(423, 213), (422, 213), (424, 213)] {
+        let i = y * 864 + x;
+        let pixel = [x as f32 + 0.5, y as f32 + 0.5];
+        let point = |depth| Vec3::from_array(k.unproject(pixel, depth).unwrap());
+        let ray = pose.transform_vector3(point(1.)).normalize();
+        let mut first = (f32::INFINITY, "");
+        for ((_, label), g) in &outdoors.parts {
+            for indices in g.indices.as_chunks::<3>().0 {
+                let tri = indices.map(|i| Vec3::from(g.positions[i as usize]));
+                if let Some(d) = ray_triangle(eye, ray, tri) {
+                    if d < first.0 {
+                        first = (d, label.as_str());
+                    }
+                }
+            }
+        }
+        // The erroneous centre hit was 18.06 m away, versus 8.44 m for
+        // the wall. Its semantic label alone could not reveal the hole.
+        let meters = point(pixels(&view.depth)[i][0]).length();
+        assert!(
+            first.0 < 10. && (first.0 - meters).abs() < 0.001,
+            "({x},{y}) {meters} vs {first:?}"
+        );
+        let class = SemanticLabel::from_label(first.1.split('#').next().unwrap()).unwrap();
+        assert_eq!(
+            pixels(&view.semantic)[i],
+            class.color().to_linear().to_f32_array()
+        );
+        assert!(pixels(&view.color)[i].iter().all(|v| v.is_finite()));
+    }
+}

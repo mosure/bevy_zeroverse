@@ -162,7 +162,7 @@ fn exterior_apron_leaves_the_sunken_landing_and_flight_open() {
     .map(Vec2::from_array);
     let half = Vec2::new(3.5502717, 2.8461258) + Vec2::splat(0.25);
     let mut g = Geometry::default();
-    exterior_apron(&mut g, &footprint, half);
+    exterior_apron(&mut g, &footprint, half, true);
 
     let mut areas = [0.; 3]; // top, underside, vertical returns
     for ids in g.indices.as_chunks::<3>().0 {

@@ -126,7 +126,7 @@ fn color_block(
 
 // Read two complete source rows at a time. The halves never alias, and each
 // 8-byte pair has both RGBA texels. Odd sizes drop the unpaired row/column.
-fn filter_blocks(
+pub(super) fn filter_blocks(
     mut bytes: Vec<u8>,
     size: u32,
     kind: MapType,

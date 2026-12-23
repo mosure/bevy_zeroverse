@@ -1,6 +1,7 @@
 //! Floor installation and cut-piece variation, independent of the substrate.
 //! Pieces within a finish share a bounded atlas. An enclosed bay can have a
 //! separate finish and laying direction along its existing slab boundary.
+pub(in super::super) mod patina;
 pub mod refit;
 use super::{hash, periodic_noise, program::MaterialRecipe};
 use crate::scene::procedural_indoor::layout::stream;

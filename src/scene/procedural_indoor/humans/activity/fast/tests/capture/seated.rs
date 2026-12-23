@@ -1,5 +1,7 @@
 use super::*;
 
+mod support;
+
 pub(super) const MEETING_CAMERA: &str = r#"{"duration_seconds":16,"primary_room":false,"motion_fraction":0,"lenses":{"probability":0},"ceiling_mount":{"probability":0}}"#;
 
 #[test]
@@ -14,38 +16,14 @@ fn a_supported_palm_stays_on_the_table_while_the_other_arm_moves() {
     seated_take(true);
 }
 
-fn seated_take(supported: bool) {
-    use crate::scene::procedural_indoor::{
-        humans::body::build_for_scene,
-        motion::capture_tests::{aim, capture_from, load, save_color_gallery, SAMPLER},
-    };
+fn seated_config(seed: u64, supported: bool, n: usize) -> crate::app::BevyZeroverseConfig {
     use crate::{
         app::BevyZeroverseConfig,
-        render::{depth::DepthFormat, semantic::SemanticLabel, RenderMode},
+        render::{depth::DepthFormat, RenderMode},
         scene::ZeroverseSceneType,
     };
-    let _guard = SAMPLER.lock().unwrap();
-    let seed = if supported {
-        // Mixed seating with a planted palm and a free speaking arm.
-        std::env::var("ZEROVERSE_REACH_SEED")
-            .ok()
-            .map(|s| s.parse().unwrap())
-            .unwrap_or(120)
-    } else {
-        std::env::var("ZEROVERSE_FAST_SEED")
-            .ok()
-            .map(|s| s.parse().unwrap())
-            .unwrap_or(93006)
-    };
-    let strip = if supported {
-        "ZEROVERSE_REACH_STRIP"
-    } else {
-        "ZEROVERSE_SEATED_STRIP"
-    };
-    let gallery = std::env::var_os(strip).is_some();
-    let n = if gallery { 96 } else { 8 };
     let modes = vec![RenderMode::Color, RenderMode::Depth, RenderMode::Semantic];
-    let (mut app, scene) = load(BevyZeroverseConfig {
+    BevyZeroverseConfig {
         scene_type: ZeroverseSceneType::ProceduralIndoor,
         indoor_seed: Some(seed),
         indoor_layout: if supported {
@@ -63,7 +41,7 @@ fn seated_take(supported: bool) {
         width: 288.,
         height: 288.,
         playback_steps: n as u32 + 1,
-        render_modes: modes.clone(),
+        render_modes: modes,
         initialize_scene: false,
         headless: true,
         editor: false,
@@ -71,44 +49,53 @@ fn seated_take(supported: bool) {
         gizmos: false,
         image_copiers: true,
         ..default()
-    });
+    }
+}
+
+fn seated_take(supported: bool) {
+    use crate::render::semantic::SemanticLabel;
+    use crate::scene::procedural_indoor::{
+        humans::body::build_for_scene,
+        motion::capture_tests::{aim, capture_from, load, save_color_gallery, SAMPLER},
+    };
+    let _guard = SAMPLER.lock().unwrap();
+    let seed = if supported {
+        // Mixed seating with a planted palm and a free speaking arm.
+        std::env::var("ZEROVERSE_REACH_SEED")
+            .ok()
+            .map(|s| s.parse().unwrap())
+            .unwrap_or(support::SEED)
+    } else {
+        std::env::var("ZEROVERSE_FAST_SEED")
+            .ok()
+            .map(|s| s.parse().unwrap())
+            .unwrap_or(93006)
+    };
+    let strip = if supported {
+        "ZEROVERSE_REACH_STRIP"
+    } else {
+        "ZEROVERSE_SEATED_STRIP"
+    };
+    let gallery = std::env::var_os(strip).is_some();
+    let n = if gallery { 96 } else { 8 };
+    let config = seated_config(seed, supported, n);
+    let modes = config.render_modes.clone();
+    let (mut app, scene) = load(config);
     let (a, h) = if supported {
-        scene
-            .supported_activities
-            .iter()
-            .find_map(|a| {
-                a.seated_phrases.as_ref()?;
-                let h = scene.humans.iter().find(|h| h.id == a.actor_id)?;
-                let [left, right] = h.worktop_contact.as_ref()?.palms;
-                let SupportedAction::Seated { hands } = a.action else {
-                    return None;
-                };
-                let free = usize::from(left);
-                (left != right
-                    && matches!(
-                        hands[free],
-                        SeatedHandMotion::Arm | SeatedHandMotion::Forearm
-                    ))
-                .then_some((a, h))
-            })
-            .expect("seed retains a seated gesture with one supported hand")
+        support::participant(&scene)
     } else {
         transitions::seated_speaker(&scene).expect("seed retains a full seated gesture")
     };
     let body = build_for_scene(&scene, h);
     let clip = Clip::new(a, h, &body);
-    if supported {
-        let free = usize::from(h.worktop_contact.as_ref().unwrap().palms[0]);
-        let wrist = 7 + 4 * free;
-        assert!(clip
-            .0
-            .iter()
-            .any(|frame| frame.joints[wrist].distance(body.local_joints[wrist]) > 0.08));
-    }
+    let palm = supported.then(|| support::check_arms(h, &body, &clip));
     let p = a.seated_phrases.as_ref().unwrap();
     let tf = h.transform();
     let target = tf.transform_point(body.local_joints[2].lerp(body.local_joints[4], 0.24));
-    let eye = eye_for_sitter(&scene, h, target).expect("clear view of the seated participant");
+    let contact = palm.map(|j| tf.transform_point(body.local_joints[j]));
+    let target = contact.map_or(target, |hand| target.lerp(hand, 0.18));
+    let eye =
+        eye_for_sitter(&scene, h, target, contact).expect("clear view of the seated participant");
     aim(
         &mut app,
         &[(eye, target)],
@@ -151,6 +138,7 @@ fn seated_take(supported: bool) {
     let base = rgba(&view.semantic);
     let initial = rgba(&view.depth);
     let mut changes = [0_usize; 2];
+    let mut visible = usize::MAX;
     for (i, &t) in times.iter().enumerate() {
         let frame = clip.at(a.phase(t));
         let captured = &sample.human_pose_steps[i][id];
@@ -171,6 +159,10 @@ fn seated_take(supported: bool) {
             (&view.calibration, &view.world_from_view),
             (&v.calibration, &v.world_from_view)
         );
+        if let Some(j) = palm {
+            let center = Vec3::from(captured.bone_positions[j]);
+            visible = visible.min(support::visible_pixels(v, center, person));
+        }
         let (depth, mask) = (rgba(&v.depth), rgba(&v.semantic));
         let mut changed = [0; 2];
         for j in 0..base.len() {
@@ -183,6 +175,10 @@ fn seated_take(supported: bool) {
         for k in 0..2 {
             changes[k] = changes[k].max(changed[k]);
         }
+    }
+    if supported {
+        eprintln!("Minimum visible palm pixels at seed {seed}: {visible}");
+        assert!(visible >= 12, "supported hand obscured at seed {seed}");
     }
     assert!(
         changes[0] > 180 && changes[1] > 100,
@@ -265,7 +261,7 @@ fn meeting_participants_move_and_rewind_at_the_same_exposures() {
         let target = h
             .transform()
             .transform_point(body.local_joints[2].lerp(body.local_joints[4], 0.12));
-        if let Some(eye) = eye_for_sitter(&scene, h, target) {
+        if let Some(eye) = eye_for_sitter(&scene, h, target, None) {
             seated.push((table, a, h, (eye, target), Clip::new(a, h, &body)));
         }
     }
@@ -369,7 +365,12 @@ fn meeting_participants_move_and_rewind_at_the_same_exposures() {
     }
 }
 
-fn eye_for_sitter(scene: &IndoorManifest, h: &IndoorHuman, target: Vec3) -> Option<Vec3> {
+fn eye_for_sitter(
+    scene: &IndoorManifest,
+    h: &IndoorHuman,
+    target: Vec3,
+    contact: Option<Vec3>,
+) -> Option<Vec3> {
     use crate::scene::procedural_indoor::layout::segment_hits_box;
     let tf = h.transform();
     let clearance = crate::scene::procedural_indoor::cameras::clearance::Clearance::default();
@@ -394,11 +395,16 @@ fn eye_for_sitter(scene: &IndoorManifest, h: &IndoorHuman, target: Vec3) -> Opti
                     let (up, flat) = elevation.sin_cos();
                     let eye =
                         target + tf.rotation * (distance * Vec3::new(flat * s, up, -flat * c));
-                    if clearance.point_clear(scene, eye)
-                        && !obstacles.iter().any(|&(lo, hi)| {
-                            !(lo.cmple(target).all() && hi.cmpge(target).all())
-                                && segment_hits_box(eye, target, lo, hi)
+                    // A monitor can hide the hand even with an unobstructed face.
+                    let clear = |aim: Vec3| {
+                        !obstacles.iter().any(|&(lo, hi)| {
+                            !(lo.cmple(aim).all() && hi.cmpge(aim).all())
+                                && segment_hits_box(eye, aim, lo, hi)
                         })
+                    };
+                    if clearance.point_clear(scene, eye)
+                        && clear(target)
+                        && contact.is_none_or(clear)
                     {
                         return Some(eye);
                     }

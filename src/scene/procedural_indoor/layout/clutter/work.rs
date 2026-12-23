@@ -103,7 +103,19 @@ impl Shared {
             .drink_limit
             .min((units * r.random_range(0.55..1.37) + r.random::<f32>()).round() as usize);
         let mut count = |expected: f32| (expected + r.random::<f32>()) as usize;
-        let supplies = count((0.07 + 0.61 * craft) * (1. + units / 24.));
+        // Stationery is shared. Additional conference seats are much less
+        // predictive of a second kit than of more personal notebooks.
+        let supplies = count(
+            if scene.generator_version
+                >= crate::scene::procedural_indoor::program::SOCIAL_SPACE_VERSION
+                && budget.chairs >= 5
+                && !scene.is_dining_table(table)
+            {
+                (0.045 + 0.42 * craft) * (1. + units / 32.)
+            } else {
+                (0.07 + 0.61 * craft) * (1. + units / 24.)
+            },
+        );
         let equipment = count((0.09 + 0.58 * technical + 0.27 * storage) * (1. + units / 20.));
         let bowls = count((0.15 + 1.85 * food) * (1. + units / 14.)).min(4);
         let phones = (units * r.random_range(0.14..1.03) + r.random::<f32>()) as usize;
